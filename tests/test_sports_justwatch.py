@@ -121,6 +121,28 @@ class DayTest(Base):
             self.assertIsNone(justwatch.day("US", "20261212", down))
         self.assertIsNotNone(justwatch.day("GB", "20261212", Fake()))
 
+    def test_http_status_is_logged_and_429_stops_every_country(self):
+        def refuse(code):
+            def post(url, body):
+                asked.append(body["variables"]["country"])
+                raise urllib.error.HTTPError(url, code, "refused", {}, None)
+            return post
+        asked = []
+        with self.assertLogs("coax.sports.justwatch", "WARNING") as logs:
+            self.assertIsNone(justwatch.day("ES", "20261223", refuse(503)))
+        self.assertIn("HTTP 503", logs.output[0])
+        self.assertNotIn("http", logs.output[0].replace("HTTP 503", ""))     # never the address
+        self.assertIsNotNone(justwatch.day("GB", "20261212", Fake()))        # one refused day stops no other
+        with self.assertLogs("coax.sports.justwatch", "WARNING") as logs:
+            self.assertIsNone(justwatch.day("US", "20261223", refuse(429)))
+        self.assertIn("HTTP 429", logs.output[0])
+        self.assertEqual(justwatch.sources.why["justwatch"], "HTTP 429")
+        fake = Fake()
+        self.assertIsNone(justwatch.day("GB", "20261212", fake))    # too many requests: nobody asks for a while
+        self.assertEqual(fake.asked, [])
+        with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(seconds=schedule.FAIL_SECONDS)):
+            self.assertIsNotNone(justwatch.day("GB", "20261212", fake))
+
 
 class CountriesTest(Base):
     def test_countries(self):

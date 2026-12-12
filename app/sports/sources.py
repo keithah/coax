@@ -32,7 +32,10 @@ competitions[].broadcasts[].names not already listed.
 TheSportsDB: eventsday.php?d=<date> without a league answers every sport of a day (the free key "123" answers
 3 games). Its TV listings are the v2 route /api/v2/json/filter/tv/day/<date> with the key in the X-API-KEY header
 (premium only; the response shape is TheSportsDB's published example, filter_tv_events_by_date.json, not checked
-against a live answer; each filter answers at most 100 rows). Keys are never logged.
+against a live answer; each filter answers at most 100 rows). Keys are never logged: a failure is logged as its
+HTTP status or exception type, never its URL (the v1 URL holds the key). The free key answered every day asked on
+Dec 11, 2026 (Dec 12 and Dec 25, HTTP 200): there is no horizon on the date. TheSportsDB limits requests per minute
+(HTTP 429); after one, it is not asked again for schedule.FAIL_SECONDS.
 """
 
 import concurrent.futures
@@ -60,6 +63,26 @@ WORKERS = 8
 SPORTSDB_V2 = "https://www.thesportsdb.com/api/v2/json/"
 SPORTSDB_FREE = ("123", "3")    # free keys: no v2, so no TV listings
 ZONE = zoneinfo.ZoneInfo(schedule.SCHEDULE_ZONE)
+
+
+why = {}    # source -> why its last request failed ("HTTP 429"), for the index's status
+
+
+def _failed(source, exc):
+    """Notes why a source failed and returns it for the log line: the HTTP status, a source's own message
+    (ValueError), else the exception type. Never a URL. After HTTP 429 (too many requests) the whole source is
+    not asked again for schedule.FAIL_SECONDS (busy)."""
+    code = getattr(exc, "code", None)
+    why[source] = "HTTP %d" % code if isinstance(code, int) else str(exc) if isinstance(exc, ValueError) \
+        else type(exc).__name__
+    if code == 429:
+        schedule._failed[("sports", source)] = events.clock()
+    return why[source]
+
+
+def busy(source):
+    """Whether the source answered HTTP 429 in the last schedule.FAIL_SECONDS."""
+    return schedule._backing_off(("sports", source), events.clock())
 
 
 def _unix(text):
@@ -292,15 +315,15 @@ def _date(day):
 
 def sportsdb_day(key, day, get_json=None):
     """TheSportsDB's games of a day (`YYYYMMDD`; TheSportsDB's own date, UTC) in every sport. None without a key
-    or when it does not answer."""
+    or when it does not answer (or answered HTTP 429 a moment ago)."""
     key = str(key or "").strip()
-    if not key:
+    if not key or busy("thesportsdb"):
         return None
     try:
         data = schedule._sportsdb_fetch(get_json)(schedule._sportsdb_url(key, "eventsday.php?d=%s" % _date(day))) or {}
         return [g for g in map(_sportsdb_game, data.get("events") or []) if g]
     except Exception as exc:  # noqa: BLE001
-        log.warning("TheSportsDB day %s not read (%s)", day, type(exc).__name__)
+        log.warning("TheSportsDB day %s not read (%s)", day, _failed("thesportsdb", exc))
         return None
 
 
@@ -317,11 +340,13 @@ def sportsdb_tv(key, day, get_json=None):
     key = str(key or "").strip()
     if not key or key in SPORTSDB_FREE:
         return {}
+    if busy("thesportsdb"):
+        return None
     try:
         data = (get_json or _v2_json)(SPORTSDB_V2 + "filter/tv/day/%s" % _date(day), {"X-API-KEY": key}) or {}
         rows = data.get("filter") or []
     except Exception as exc:  # noqa: BLE001
-        log.warning("TheSportsDB TV listings %s not read (%s)", day, type(exc).__name__)
+        log.warning("TheSportsDB TV listings %s not read (%s)", day, _failed("thesportsdb", exc))
         return None
     found = {}
     for row in rows if isinstance(rows, list) else []:
