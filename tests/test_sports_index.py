@@ -492,6 +492,26 @@ class TeamlessTest(unittest.TestCase):
             guide.CACHE_DIR = old
             shutil.rmtree(folder)
 
+    def test_a_numbered_and_an_unnumbered_session_are_one_game_when_nothing_else_fits(self):
+        def got(*jw):
+            espn = [session("espn", "1", "Monaco Grand Prix Practice 1", FP3, "Formula 2"),
+                    session("espn", "2", "Monaco Grand Prix Practice 2", FP3 + 4 * H, "Formula 2")]
+            return [(key, sources) for key, _, sources in built(espn, list(jw))]
+
+        def jw(gid, title, gap, league="Formula 2"):
+            return session("justwatch", gid, title, FP3 + gap, league)
+        both = ["espn", "justwatch"]
+        self.assertEqual(got(jw("p", "Monaco practice", 600)), [("espn:1", both), ("espn:2", ["espn"])])
+        self.assertEqual(got(jw("p", "Monaco practice", 4 * H)), [("espn:1", ["espn"]), ("espn:2", both)])
+        self.assertEqual(len(got(jw("p", "Monaco practice", 2 * H))), 3)                   # near neither
+        self.assertEqual(len(got(jw("p", "Monaco practice", 600, "Formula 3"))), 3)        # another series
+        self.assertEqual(len(got(jw("p", "Monaco qualifying", 600))), 3)                   # another session
+        # ambiguous: two unnumbered practices near practice 1, or one near two numbered ones
+        self.assertEqual(len(got(jw("p", "Monaco practice", 600), jw("q", "Monaco free practice", -600))), 4)
+        two = [session("espn", "1", "Monaco Practice 1", FP3, "Formula 2"),
+               session("espn", "2", "Monaco Practice 2", FP3 + 1200, "Formula 2")]
+        self.assertEqual(len(built(two, [jw("p", "Monaco practice", 600)])), 3)
+
     def test_other_sessions_stay_apart(self):
         def apart(a, b, league="Formula 1", source="thesportsdb", gap=20 * 60, espn="Formula 1"):
             return len(built([session("espn", "1", a, FP3, espn)], [session(source, "2", b, FP3 + gap, league)])) == 2

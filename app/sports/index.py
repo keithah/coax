@@ -28,7 +28,8 @@ within events.CLOCK_NEAR. A team has no league: its games carry theirs, so a clu
 Motorsport sessions carry each source's own title ("Crypto.com Miami Grand Prix Sprint" on ESPN, "Miami Grand Prix
 2026 Sprint" on JustWatch, the race as the bare "Abu Dhabi Grand Prix" on TheSportsDB), so two sources' teamless
 motorsport games are also one game when their series agree (_series), they are the same session (guide.session)
-with the same number (practice 1 is never practice 2) and start within CLOCK_NEAR. Measured on Dec 11, 2026: the
+with the same number (practice 1 is never practice 2; a numbered and an unnumbered one only when each is the
+other's only match, _join_numbers) and start within CLOCK_NEAR. Measured on Dec 11, 2026: the
 three sources gave the same minute for all 9 sessions compared (Miami and Abu Dhabi F1, a NASCAR race), and the
 nearest two sessions of one kind and number were 4 h 25 min apart (a NASCAR qualifying and its race; an F1 sprint
 qualifying and sprint 19 h 30 min), so 30 minutes joins a session and never two.
@@ -176,6 +177,27 @@ def _clock(group):
     return next((m[0]["start"] for m in group["members"] if m[0].get("timed", True)), None)
 
 
+def _kin(a, b):
+    """Two groups that may be one session: no source in both, and their series agree."""
+    return (not {m[0]["source"] for m in a["members"]} & {m[0]["source"] for m in b["members"]}
+            and _series(a["members"][0][0].get("league"), b["members"][0][0].get("league")))
+
+
+def _join_numbers(groups):
+    """A session one source numbers and another does not ("Practice 1", "Practice": a weekend with one practice) is
+    one game when, in one series and kind, exactly one unnumbered session starts within CLOCK_NEAR of exactly one
+    numbered session. Two of either near each other join nothing."""
+    def near(a):
+        return [x for x in groups if x["heat"] and x["heat"][:3] == a["heat"][:3]
+                and bool(x["heat"][3]) != bool(a["heat"][3]) and _clock(x) is not None
+                and abs(_clock(x) - _clock(a)) <= NEAR and _kin(a, x)]
+    for g in [x for x in groups if x["heat"] and not x["heat"][3] and _clock(x) is not None]:
+        found = near(g)
+        if len(found) == 1 and near(found[0]) == [g]:
+            found[0]["members"] += g["members"]
+            groups.remove(g)
+
+
 def _join_untimed(groups):
     """Each untimed motorsport session joins the timed session of another source with its series, kind and number
     on its date, when there is exactly one: first among those starting on that date in UTC, then among those within
@@ -184,10 +206,7 @@ def _join_untimed(groups):
     Two candidates (a sprint weekend's sprint qualifying and sprint are both "sprint") join nothing."""
     for g in [x for x in groups if x["heat"] and _clock(x) is None]:
         day = g["start"] - g["start"] % 86400
-        mine = {m[0]["source"] for m in g["members"]}
-        near = [x for x in groups if x["heat"] == g["heat"] and _clock(x) is not None
-                and not mine & {m[0]["source"] for m in x["members"]}
-                and _series(g["members"][0][0].get("league"), x["members"][0][0].get("league"))]
+        near = [x for x in groups if x["heat"] == g["heat"] and _clock(x) is not None and _kin(g, x)]
         for lo, hi in ((day, day + 86400), (day - 14 * 3600, day + 36 * 3600)):
             found = [x for x in near if lo <= _clock(x) < hi]
             if found:
@@ -490,6 +509,7 @@ def _build(raw, now):
             if group not in buckets.setdefault(k, []):
                 buckets[k].append(group)
         group["members"].append((g, lkey, tkeys))
+    _join_numbers(groups)
     _join_untimed(groups)
 
     # One competition under each source's own name (ESPN "NCAA - Football", JustWatch "NCAA Division I, FBS Post
