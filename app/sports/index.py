@@ -63,7 +63,7 @@ import urllib.parse
 from app import guide
 from app.guide import events
 
-from . import taxonomy
+from . import plugins, taxonomy
 from .guide import end, session
 from .match import SQUAD, _words
 
@@ -77,10 +77,9 @@ NEAR_DAYS = 2               # today and tomorrow are read again every hour, late
 NEAR_AGE = 50 * 60
 FAR_AGE = 6 * 3600 - 10 * 60
 PAUSE = 2                   # seconds between two source reads, so a low-power host is not hammered
-JW_FIRST = "US"             # JustWatch's events are read with this country's offers (else the first listed)
-JW_LATER = 30               # reads of the other countries' offers in one refresh
+JW_FIRST, JW_LATER = plugins.JW_FIRST, plugins.JW_LATER
 GIVE_UP = 2                 # reads of one source refused in a row: it is left alone until the next refresh
-SOURCES = ("espn", "justwatch", "thesportsdb")
+SOURCES = tuple(p.NAME for p in plugins.SOURCES)   # rank order, and the status keys
 NEAR = int(events.CLOCK_NEAR.total_seconds())
 WOMEN = {"women", "womens", "ladies"}
 
@@ -296,13 +295,12 @@ def _refresh(config, now, fns, sleep):
             log.warning("sports index not readable, built again (%s)", exc)
     from .sources import ZONE
     eastern, utc = _days(now, ZONE), _days(now, datetime.timezone.utc)
-    key = str(config.get("thesportsdb_key") or "").strip()
     from . import sources as told
     try:    # [[source, scope, day, reason]] of the reads that failed last time they were tried
         failed = {tuple(k[:3]): k[3] for k in json.loads(meta.get("failed") or "[]")}
     except (ValueError, TypeError, IndexError):
         failed = {}
-    streak, stopped, answered = {}, {}, {}
+    streak, stopped, answered, notes = {}, {}, {}, {}
 
     def read(source, scope, day, i, call, age=None):
         """Calls call() when (source, scope, day) is due. The answer, or None when not due or not answered."""
@@ -334,9 +332,10 @@ def _refresh(config, now, fns, sleep):
             log.warning("%s left alone until the next refresh (%s)", name, error or "not answered")
         return None
 
-    def keep(source, scope, day, answer):
-        if answer:      # an empty answer never replaces good data
-            raw[(source, scope, day)] = (now, answer)
+    def keep(r, answer):
+        for scope, part in (r.split(answer) if r.split else {r.scope: answer}).items():
+            if part:      # an empty answer never replaces good data
+                raw[(r.raw, scope, r.day)] = (now, part)
 
     first = min(eastern[0], utc[0])
     raw = {k: v for k, v in raw.items() if k[2] >= first}
@@ -361,50 +360,42 @@ def _refresh(config, now, fns, sleep):
             if name in answered or last or "source:" + name not in meta:
                 meta["source:" + name] = _status(name, mine, answered.get(name, 1)) if name in answered or last \
                     else "not read yet"
-        if "justwatch" in fns and not countries:
-            meta["source:justwatch"] = "not answered (country list)"
-        if not key:
-            meta["source:thesportsdb"] = "off"
+        for name, note in notes.items():
+            meta["source:" + name] = note
+        for source in plugins.SOURCES:
+            if not source.enabled(config):
+                meta["source:" + source.NAME] = "off"
         meta["refreshed_at"] = str(int(now))
         _write(raw, fetched, meta, matched, built)
 
-    countries = ["-"]       # not asked for yet
-    for i, day in enumerate(eastern):
-        if "espn" in fns:
-            games = read("espn", "", day, i, lambda: fns["espn"](day))
-            by_league = {}
-            for g in games or []:
-                by_league.setdefault(g.get("league_id") or g.get("league") or "", []).append(g)
-            for scope, part in by_league.items():
-                keep("espn", scope, day, part)
-    if cold and answered.get("espn"):      # a first build is usable once ESPN's days are in; the rest fills in below
-        publish(False)
+    class Context:
+        def __init__(self):
+            self.now = now
 
-    countries = []
-    if "justwatch" in fns and "justwatch_countries" in fns:
+        @staticmethod
+        def fetched(source, scope, day):
+            return fetched.get((source, scope, day), 0)
+
+        @staticmethod
+        def stopped(name):
+            return name in stopped
+
+        @staticmethod
+        def note(name, status):
+            notes[name] = status
+
+    ctx, days = Context(), {"eastern": eastern, "utc": utc}
+    for source in plugins.SOURCES:
+        if not source.enabled(config):
+            continue
         try:
-            countries = sorted(fns["justwatch_countries"]() or [], key=lambda c: (c != JW_FIRST, c))
-        except Exception as exc:  # noqa: BLE001
-            log.warning("JustWatch country list not read (%s)", _error(exc))
-
-    def justwatch(c, day, i, age=None):
-        keep("justwatch", c, day, read("justwatch", c, day, i, lambda: fns["justwatch"](c, day), age))
-
-    for i, day in enumerate(eastern):       # the events, which are the same in every country, from one
-        if countries:
-            justwatch(countries[0], day, i)
-    for i, day in enumerate(utc):
-        if key and "sportsdb" in fns:
-            keep("thesportsdb", "", day, read("thesportsdb", "", day, i, lambda: fns["sportsdb"](key, day)))
-        if key and "sportsdb_tv" in fns:
-            keep("thesportsdb-tv", "", day, read("thesportsdb-tv", "", day, i, lambda: fns["sportsdb_tv"](key, day)))
-    # the other countries' offers, JW_LATER reads a refresh: never read first, then the oldest, near days first
-    later = sorted(((fetched.get(("justwatch", c, day), 0), i, c, day)
-                    for i, day in enumerate(eastern) for c in countries[1:]))
-    for at, i, c, day in [x for x in later if not x[0] or now - x[0] >= FAR_AGE][:JW_LATER]:
-        if "justwatch" in stopped:
-            break
-        justwatch(c, day, i, FAR_AGE)
+            for r in source.reads(config, fns, days, ctx):
+                keep(r, read(r.raw, r.scope, r.day, r.i, r.call, r.age))
+        except Exception as exc:  # noqa: BLE001 - one source never stops the others
+            log.warning("%s not read (%s)", source.NAME, _error(exc))
+            notes[source.NAME] = _error(exc)
+        if source.FIRST and cold and answered.get(source.NAME):   # a first build is usable once these are in
+            publish(False)
     publish(True)
 
 

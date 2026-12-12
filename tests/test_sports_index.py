@@ -605,3 +605,45 @@ class TeamlessTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SourcePluginTest(unittest.TestCase):
+    """A source is one class in plugins.SOURCES: the index reads what it yields, files its games, and shows its
+    status; a source that cannot run shows "off"."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.old, guide.CACHE_DIR = guide.CACHE_DIR, self.dir
+
+    def tearDown(self):
+        guide.CACHE_DIR = self.old
+        shutil.rmtree(self.dir)
+
+    def test_a_new_source_is_read_and_listed(self):
+        from unittest import mock
+        from app.sports import plugins
+        bkfc = dict(game("cards", "7", "BKFC", "bkfc", NOW + 4 * H, ("A", "1"), ("B", "2"), country=""),
+                    teams=[], title="BKFC 97")
+
+        class Cards:
+            NAME, FIRST = "cards", False
+
+            def enabled(self, config):
+                return True
+
+            def reads(self, config, fns, days, ctx):
+                yield plugins.Read("cards", "", days["eastern"][0], 0, lambda: [bkfc])
+
+        class Off(Cards):
+            NAME = "off"
+
+            def enabled(self, config):
+                return False
+
+        added = plugins.SOURCES + (Cards(), Off())
+        with mock.patch.object(plugins, "SOURCES", added), \
+                mock.patch.object(index, "SOURCES", tuple(p.NAME for p in added)):
+            index.refresh({}, now=NOW, sources=Fakes().sources(), sleep=lambda s: None)
+            self.assertEqual(index.status()["sources"]["cards"], "ok")
+            self.assertEqual(index.status()["sources"]["off"], "off")
+        self.assertIn("BKFC 97", [g["title"] for g in index.games(NOW, NOW + D)])
