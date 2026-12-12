@@ -1262,6 +1262,7 @@ body.watch-only .shell { padding-left: 0; }
 .sp-node > summary .sp-name { flex: 0 1 auto; white-space: nowrap; }
 .sp-node > summary .sp-count { margin-left: auto; }
 .sp-node > summary .sp-switch { margin-left: 4px; }
+.sp-end { display: contents; }   /* one line on a wide screen; its own line under the name on a phone */
 .sp-node .sp-games { padding-left: 14px; }
 .sp-node .sp-game { padding-right: 14px; }
 .sp-kind { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-3); border: 1px solid var(--border); border-radius: 5px; padding: 0 5px; }
@@ -1332,8 +1333,10 @@ div.sp-pop { padding-left: 12px; }
   .sp-kids { padding-left: 8px; }
   .sp-node > summary { flex-wrap: wrap; padding: 9px 10px; }
   .sp-node > summary .sp-name { flex: 1 1 0; white-space: normal; }
-  .sp-node > summary .sp-switch { flex-basis: 100%; margin-left: 22px; }
-  .sp-node > summary:has(.logo) .sp-switch { margin-left: 58px; }
+  .sp-node > summary .sp-end { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; flex-basis: 100%; min-width: 0; }
+  .sp-node > summary .sp-end .sp-switch span:last-child { min-width: 0; }
+  .sp-node > summary .sp-end .sp-count { margin-left: 0; }
+  .sp-node > summary .sp-end .sp-switch { margin-left: auto; }
   .sp-where { padding-left: 0; }
   .sp-pop { left: auto; right: 0; max-width: 80vw; }
 }

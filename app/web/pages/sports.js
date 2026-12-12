@@ -404,8 +404,8 @@ export function browseHtml(b) {
   const sum = (ls) => ls.reduce((n, l) => n + (l.games || 0), 0);
   const sp = (st.day?.sports || []).find((x) => x.sport === b.sport) || { sport: b.sport };
   const countries = cs.map((c) => node(`c:${c.country}`, `<span class="sp-name">${esc(c.country)}</span>${count(sum(c.leagues || []))}`,
-    (c.leagues || []).map((l) => node(`l:${l.key}`, `${logo(l.logo, l.name, "logo-sm")}<span class="sp-name">${esc(l.name)}</span>${kindMark(l.kind)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}`,
-      (l.teams || []).map((t) => node(`t:${t.key}`, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name">${esc(t.name)}</span>${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}`,
+    (c.leagues || []).map((l) => node(`l:${l.key}`, `${logo(l.logo, l.name, "logo-sm")}<span class="sp-name" title="${esc(l.name)}">${esc(l.name)}</span><span class="sp-end">${kindMark(l.kind)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</span>`,
+      (l.teams || []).map((t) => node(`t:${t.key}`, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}">${esc(t.name)}</span><span class="sp-end">${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
         st.teams[t.key] ? gamesHtml(st.teams[t.key].games, true) : '<p class="faint small sp-pad">Loading...</p>', ` data-fill="${esc(t.key)}"`)).join("") || '<p class="faint small sp-pad">No teams listed.</p>',
       ` data-row="${esc(l.key)}"`)).join(""))).join("");
   return `<div class="sp-tree"><details class="sp-node sp-top" open><summary>${icon("chevron")}<b class="sp-name">${esc(b.sport || "")}</b>${count(sum(cs.flatMap((c) => c.leagues || [])))}${pinHtml(sp)}</summary>

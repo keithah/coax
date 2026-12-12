@@ -85,6 +85,14 @@ def _slug(text):
     return events._key(text).replace(" ", "-")
 
 
+def _espn_country(g):
+    """An ESPN game with the country (and so the kind) its league id gives, when the id gives one."""
+    country = taxonomy.espn_country(g.get("league_id"))
+    if country is None or country == g.get("country"):
+        return g
+    return dict(g, country=country, kind=taxonomy.league_kind(g.get("league"), True) if country else "international")
+
+
 def _bucket_keys(name):
     """Every key under which a team that events._same_team (levels 0 and 1) could match this name is filed: its
     words, and each run of 2 or 3 initials of words next to each other ("KC" in Kansas City). Two names that match
@@ -274,9 +282,12 @@ def _build(raw, now):
     source_games, tv = _merged_raw(raw)
     source_games = [g for g in source_games
                     if g.get("sport") and (g.get("stop") or g["start"] + KEEP_BEFORE) >= now]
+    # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
+    source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
     # JustWatch names no country: a national league takes the one another source gives the same league name
     countries = {(g["sport"], events._key(g.get("league"))): g["country"] for g in source_games if g.get("country")}
-    source_games = [dict(g, country=countries.get((g["sport"], events._key(g.get("league"))), ""))
+    source_games = [dict(g, country=countries.get((g["sport"], events._key(g.get("league"))))
+                         or taxonomy.NAMED_COUNTRY.get(events._key(g.get("league")), ""))
                     if not g.get("country") and g.get("kind") != "international" else g for g in source_games]
     rank = {s: i for i, s in enumerate(SOURCES)}
     # national games first, so a club has its country before it plays abroad
@@ -580,21 +591,22 @@ def browse(sport):
 
 
 def search(text, limit=50):
-    """{"leagues": [{key, name, sport, country, kind, games}], "teams": [{key, name, sport, country, league_names,
-    games}]} whose names hold text, ignoring case and accents; at most limit of each, only those with games."""
+    """{"leagues": [{key, name, sport, country, kind, logo, games}], "teams": [{key, name, sport, country, logo,
+    league_names, games}]} whose names hold text, ignoring case and accents; at most limit of each, only those with games."""
     needle = events._key(text)
     if not needle:
         return {"leagues": [], "teams": []}
 
     def q(con):
-        leagues = [{"key": k, "name": n, "sport": s, "country": c, "kind": kd, "games": g}
-                   for k, n, s, c, kd, g in con.execute(
-                       "SELECT l.key, l.name, l.sport, l.country, l.kind, COUNT(*) FROM league l "
+        leagues = [{"key": k, "name": n, "sport": s, "country": c, "kind": kd, "logo": lg, "games": g}
+                   for k, n, s, c, kd, lg, g in con.execute(
+                       "SELECT l.key, l.name, l.sport, l.country, l.kind, l.logo, COUNT(*) FROM league l "
                        "JOIN game g ON g.league_key = l.key GROUP BY l.key ORDER BY l.name")
                    if needle in events._key(n)][:limit]
-        teams = [{"key": k, "name": n, "sport": s, "country": c, "league_names": sorted(json.loads(ls)), "games": g}
-                 for k, n, s, c, ls, g in con.execute(
-                     "SELECT t.key, t.name, t.sport, t.country, json_group_array(DISTINCT l.name), "
+        teams = [{"key": k, "name": n, "sport": s, "country": c, "logo": lg, "league_names": sorted(json.loads(ls)),
+                  "games": g}
+                 for k, n, s, c, lg, ls, g in con.execute(
+                     "SELECT t.key, t.name, t.sport, t.country, t.logo, json_group_array(DISTINCT l.name), "
                      "COUNT(DISTINCT g.key) FROM team t "
                      "JOIN game_team gt ON gt.team_key = t.key JOIN game g ON g.key = gt.game_key "
                      "JOIN league l ON l.key = g.league_key GROUP BY t.key ORDER BY t.name")

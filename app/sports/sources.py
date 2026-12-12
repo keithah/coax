@@ -91,8 +91,10 @@ def _pool(jobs, run):
 
 def _league(sport, d):
     name = d.get("name") or d.get("shortName") or d.get("slug") or ""
-    country = ((d.get("country") or {}).get("name") or taxonomy.ESPN_COUNTRY.get(d.get("slug"), "")).strip()
-    kind = "international" if sport == "soccer" and not country else taxonomy.league_kind(name)
+    country = taxonomy.espn_country("%s/%s" % (sport, d.get("slug") or ""))
+    if country is None:
+        country = ((d.get("country") or {}).get("name") or "").strip()
+    kind = "international" if sport == "soccer" and not country else taxonomy.league_kind(name, bool(country))
     return {"sport": sport, "slug": d.get("slug") or "", "id": str(d.get("id") or ""), "name": name,
             "abbreviation": d.get("abbreviation") or "", "country": "" if kind == "international" else country,
             "kind": kind}

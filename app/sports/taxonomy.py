@@ -38,7 +38,60 @@ ESPN_COUNTRY = {
     "mens-college-hockey": US, "womens-college-hockey": US, "mlb": US, "college-baseball": US,
     "college-softball": US, "nascar-premier": US, "nascar-secondary": US, "nascar-truck": US, "irl": US,
     "mens-college-volleyball": US, "womens-college-volleyball": US, "afl": "Australia", "nbl": "Australia",
+    "nba-summer-california": US, "nba-summer-golden-state": US, "nba-summer-las-vegas": US,
+    "nba-summer-orlando": US, "nba-summer-sacramento": US, "nba-summer-utah": US, "champions-tour": US, "ntw": US,
+    "pga": US, "tgl": US, "wtgl": US, "mexican-winter-league": "Mexico",
+    "dominican-winter-league": "Dominican Republic", "puerto-rican-winter-league": "Puerto Rico",
+    "venezuelan-winter-league": "Venezuela",
 }
+
+# An ESPN soccer slug starts with its country's code ("kor.1", "eng.fa", "usa.nwsl"): FIFA's trigram, or ESPN's own.
+# The table wins over the country ESPN's league detail names, so one country has one spelling ("USA" there).
+SOCCER_COUNTRY = {
+    "alb": "Albania", "alg": "Algeria", "and": "Andorra", "ang": "Angola", "arg": "Argentina", "arm": "Armenia",
+    "aus": "Australia", "aut": "Austria", "aze": "Azerbaijan", "bah": "Bahamas", "ban": "Bangladesh",
+    "bel": "Belgium", "bhr": "Bahrain", "bih": "Bosnia and Herzegovina", "blr": "Belarus", "bol": "Bolivia",
+    "bra": "Brazil", "bul": "Bulgaria", "can": "Canada", "chi": "Chile", "chn": "China", "civ": "Ivory Coast",
+    "cmr": "Cameroon", "cod": "DR Congo", "col": "Colombia", "crc": "Costa Rica", "cro": "Croatia", "cub": "Cuba",
+    "cyp": "Cyprus", "cze": "Czech Republic", "den": "Denmark", "dom": "Dominican Republic", "ecu": "Ecuador",
+    "egy": "Egypt", "eng": "England", "esp": "Spain", "est": "Estonia", "eth": "Ethiopia", "fin": "Finland",
+    "fra": "France", "fro": "Faroe Islands", "geo": "Georgia", "ger": "Germany", "gha": "Ghana", "gre": "Greece",
+    "gua": "Guatemala", "hai": "Haiti", "hkg": "Hong Kong", "hon": "Honduras", "hun": "Hungary", "idn": "Indonesia",
+    "ind": "India", "irl": "Ireland", "irn": "Iran", "irq": "Iraq", "isl": "Iceland", "isr": "Israel",
+    "ita": "Italy", "jam": "Jamaica", "jor": "Jordan", "jpn": "Japan", "kaz": "Kazakhstan", "ken": "Kenya",
+    "kor": "South Korea", "ksa": "Saudi Arabia", "kuw": "Kuwait", "lat": "Latvia", "ltu": "Lithuania",
+    "lux": "Luxembourg", "mar": "Morocco", "mas": "Malaysia", "mys": "Malaysia", "mda": "Moldova",
+    "mex": "Mexico", "mkd": "North Macedonia", "mli": "Mali", "mlt": "Malta", "mne": "Montenegro",
+    "nca": "Nicaragua", "ned": "Netherlands", "nga": "Nigeria", "nir": "Northern Ireland", "nor": "Norway",
+    "nzl": "New Zealand", "oma": "Oman", "pak": "Pakistan", "pan": "Panama", "par": "Paraguay", "per": "Peru",
+    "phi": "Philippines", "pol": "Poland", "por": "Portugal", "pur": "Puerto Rico", "qat": "Qatar",
+    "rou": "Romania", "rsa": "South Africa", "rus": "Russia", "sco": "Scotland", "sen": "Senegal",
+    "sgp": "Singapore", "sin": "Singapore", "slv": "El Salvador", "srb": "Serbia", "sui": "Switzerland",
+    "svk": "Slovakia", "svn": "Slovenia", "swe": "Sweden", "tha": "Thailand", "tri": "Trinidad and Tobago",
+    "tun": "Tunisia", "tur": "Turkey", "uae": "United Arab Emirates", "uga": "Uganda", "ukr": "Ukraine",
+    "uru": "Uruguay", "usa": US, "uzb": "Uzbekistan", "ven": "Venezuela", "vie": "Vietnam", "wal": "Wales",
+    "zam": "Zambia", "zim": "Zimbabwe",
+}
+# Confederations, FIFA and ESPN's cross-border groups: the competition is international.
+SOCCER_INTERNATIONAL = {"fifa", "uefa", "conmebol", "concacaf", "afc", "caf", "ofc", "aff", "global", "club",
+                        "friendly", "nonfifa", "campeones"}
+
+# Competitions only JustWatch lists, which names no country (events._key of the name -> country).
+NAMED_COUNTRY = {
+    "k league 1": "South Korea", "k league 2": "South Korea", "laliga 2": "Spain", "primera federacion": "Spain",
+    "2nd bundesliga": "Germany", "3 liga": "Germany", "women bundesliga": "Germany", "bbl pokal": "Germany",
+    "serie a women": "Italy", "super lig": "Turkey", "lnb elite": "France",
+}
+
+
+def espn_country(league_id):
+    """The country of an ESPN league id ('soccer/kor.1', 'basketball/nba-summer-utah'): a name, "" for an
+    international competition, None when the id does not say."""
+    sport, _, slug = str(league_id or "").partition("/")
+    if sport == "soccer":
+        code = slug.split(".", 1)[0]
+        return "" if code in SOCCER_INTERNATIONAL else SOCCER_COUNTRY.get(code)
+    return ESPN_COUNTRY.get(slug)
 
 
 def sport_of(source, key):
@@ -55,9 +108,9 @@ _CUP = re.compile(r"\b(cup|copa|coppa|coupe|pokal|ta[cç]a|trophy|troph[eé]e|sh
                   r"supercoppa|supercup)\b", re.I)
 
 
-def league_kind(name):
-    """'international', 'cup' or 'league' for a competition name."""
+def league_kind(name, national=False):
+    """'international', 'cup' or 'league' for a competition name; never 'international' for a national one."""
     name = name or ""
-    if _INTERNATIONAL.search(name):
+    if not national and _INTERNATIONAL.search(name):
         return "international"
     return "cup" if _CUP.search(name) else "league"
