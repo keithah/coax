@@ -1,0 +1,67 @@
+[
+ {
+  "ID": "1797112800-ch1003",
+  "Name": "Cat Courtroom",
+  "Time": 1797112800,
+  "Duration": 3000,
+  "Channels": [
+   "1003"
+  ],
+  "Skipped": false,
+  "Failed": false,
+  "RuleID": "",
+  "FileID": "5940",
+  "Airing": {
+   "Title": "Cat Courtroom",
+   "Channel": "1003"
+  }
+ },
+ {
+  "ID": "1797121800-ch63",
+  "Name": "Raccoon Network Late Show",
+  "Time": 1797121800,
+  "Duration": 1800,
+  "Channels": [
+   "63"
+  ],
+  "Skipped": false,
+  "Failed": false,
+  "RuleID": "77",
+  "Airing": {
+   "Title": "Raccoon Network Late Show",
+   "Channel": "63"
+  }
+ },
+ {
+  "ID": "1797130800-ch2.1",
+  "Name": "Opossum Hour",
+  "Time": 1797130800,
+  "Duration": 3600,
+  "Channels": [
+   "2.1"
+  ],
+  "Skipped": false,
+  "Failed": false,
+  "RuleID": "",
+  "Airing": {
+   "Title": "Opossum Hour",
+   "Channel": "2.1"
+  }
+ },
+ {
+  "ID": "1797300000-ch2.1",
+  "Name": "Too Far Ahead",
+  "Time": 1797300000,
+  "Duration": 3600,
+  "Channels": [
+   "2.1"
+  ],
+  "Skipped": false,
+  "Failed": false,
+  "RuleID": "",
+  "Airing": {
+   "Title": "Too Far Ahead",
+   "Channel": "2.1"
+  }
+ }
+]

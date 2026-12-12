@@ -1,0 +1,351 @@
+"""Channels DVR monitor: activity parsing, sessions, the DVR card, device reads, actions and history, against the
+fixtures in tests/fixtures/dvrmon (no network)."""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from app import dvrmon  # noqa: E402
+
+FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "dvrmon")
+NOW = 1797114000
+
+
+def fixture(name):
+    with open(os.path.join(FIX, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+PATHS = {"/dvr": "dvr.json", "/dvr/activity": "dvr_activity.json", "/dvr/clients/info": "clients_info.json",
+         "/devices": "devices.json", "/dvr/guide/channels": "guide_channels.json",
+         "/devices/ANY/guide/now": "guide_now.json", "/api/v1/jobs": "api_v1_jobs.json", "/dvr/jobs": "dvr_jobs.json"}
+
+
+class Fake:
+    """A Channels DVR and its LAN devices answering from the fixtures."""
+
+    def __init__(self):
+        self.now = NOW
+        self.data = {p: fixture(f) for p, f in PATHS.items()}
+        self.calls, self.device_calls, self.posts = [], [], []
+        self.devices = {"192.168.1.40": fixture("device_status_live.json"),
+                        "192.168.1.41": fixture("device_status_file.json")}
+        self.fail = None
+
+    def dvr(self, method, path):
+        self.calls.append((method, path))
+        if self.fail and method == "GET" and path == "/dvr":
+            raise RuntimeError(self.fail)
+        if method != "GET":
+            return {}
+        return json.loads(json.dumps(self.data[path]))
+
+    def device_get(self, ip, path, timeout):
+        self.device_calls.append((ip, path))
+        if ip not in self.devices:
+            raise OSError("timed out")
+        return self.devices[ip]
+
+    def device_post(self, ip, path, timeout):
+        self.posts.append((ip, path))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.fake = Fake()
+        self.mon = self.make()
+
+    def make(self):
+        return dvrmon.Monitor(self.dir, self.fake.dvr, device_get=self.fake.device_get,
+                              device_post=self.fake.device_post, clock=lambda: self.fake.now)
+
+    def playing(self):
+        return {p["key"]: p for p in self.mon.snapshot()["now_playing"]}
+
+    def lines(self):
+        path = os.path.join(self.dir, "dvr-history.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+
+
+class ParseTests(unittest.TestCase):
+    def test_activity_lines(self):
+        act = fixture("dvr.json")["activity"]
+        p = {k: dvrmon.parse_activity(k, t) for k, t in act.items()}
+        live = p["7-ch63-dM3U-coaxmain-55fc9e342c5c"]
+        self.assertEqual((live["kind"], live["channel"], live["client"], live["ip"]), ("live", "63", "Den Streamer", ""))
+        ts = p["3-stream-107AD491-2.1-192.168.1.40"]
+        self.assertEqual((ts["kind"], ts["channel"], ts["channel_name"], ts["client"], ts["ip"]),
+                         ("live", "2.1", "KTVU", "Living Room", "192.168.1.40"))
+        f = p["6-file-5938-192.168.1.41"]
+        self.assertEqual((f["kind"], f["file_id"], f["ip"], f["client"], f["position"]),
+                         ("recording", "5938", "192.168.1.41", "Bedroom", 255.0))
+        self.assertEqual((f["title"], f["show"], f["season"], f["episode"], f["episode_title"]),
+                         ("Raccoon Network Late Show", "Raccoon Network Late Show", 3, 7, "Trash Panda Tuesday"))
+        # the web player's text names a client, but the key decides: it has no name of its own
+        w = p["8-file5939-ip192.168.1.77"]
+        self.assertEqual((w["kind"], w["client"], w["ip"], w["title"], w["position"]),
+                         ("web", "Web browser", "192.168.1.77", "Cat Courtroom", 3723.0))
+        j = p["0-job-1797112800-ch1003"]
+        self.assertEqual((j["kind"], j["job_id"], j["channel"], j["title"]),
+                         ("job", "1797112800-ch1003", "1003", "Cat Courtroom"))
+        self.assertIsNone(dvrmon.parse_activity("9-something", "Idle"))
+
+    def test_text_stripping(self):
+        a = dvrmon.parse_activity("4-file-1-10.0.0.2",
+                                  "Watching video Movie (2) from Den (2) (Transcoder (h264 (cuda)): 1m) at 2m: buf=1%")
+        self.assertEqual((a["client"], a["position"], a["kind"], a["title"]), ("Den (2)", 120.0, "video", "Movie (2)"))
+        w = dvrmon.parse_activity("5-ch2.1-dANY-ip192.168.1.77", "Watching ch2.1 from x: buf=0%")
+        self.assertEqual((w["kind"], w["channel"], w["client"]), ("web", "2.1", "Web browser"))
+
+    def test_brands(self):
+        got = {c["hostname"]: dvrmon.brand(c["device"], c["platform"], c["machine_id"])
+               for c in fixture("clients_info.json")}
+        self.assertEqual(got, {"Den Streamer": "android", "Living Room": "appletv", "Bedroom": "firetv",
+                               "iPad": "mac", "Office": "googletv"})
+        self.assertEqual(dvrmon.brand("iPad8,6", "iPadOS 27", "72592CB8-DC7E-444B-BAC1-7C6AD0D36A39"), "ipad")
+        self.assertEqual(dvrmon.brand("iPhone15,2", "iOS 27"), "iphone")
+
+    def test_private_and_clean(self):
+        self.assertFalse(dvrmon.private_ip("203.0.113.9"))   # ipaddress calls documentation ranges private
+        self.assertFalse(dvrmon.private_ip("127.0.0.1"))
+        self.assertTrue(dvrmon.private_ip("172.20.1.1"))
+        self.assertEqual(dvrmon.clean("failed GET https://h/p?token=x: 500"), "failed GET <url> 500")
+
+
+class PollTests(Base):
+    def test_snapshot_while_watched(self):
+        self.mon.touch()
+        self.mon.poll()
+        snap = self.mon.snapshot()
+        self.assertTrue(snap["enabled"])
+        self.assertFalse(snap["stale"])
+        p = self.playing()
+        self.assertEqual(len(p), 4)
+        den = p["7-ch63-dM3U-coaxmain-55fc9e342c5c"]
+        self.assertEqual((den["brand"], den["ip"], den["stoppable"], den["title"], den["episode_title"],
+                          den["channel_name"], den["delivery"], den["resolution"]),
+                         ("android", "203.0.113.9", False, "Raccoon Network Late Show", "Trash Panda Tuesday",
+                          "Raccoon Network HD", "remux", "1080p"))
+        self.assertEqual((den["position"], den["duration"], den["logo"], den["art"]),
+                         (600, 1800, "/api/dvr/art/logo/63", "/api/dvr/art/airing/63"))
+        lr = p["3-stream-107AD491-2.1-192.168.1.40"]
+        self.assertEqual((lr["brand"], lr["stoppable"], lr["title"], lr["episode_title"], lr["position"],
+                          lr["paused"]), ("appletv", True, "College Basketball", "Northwestern at Michigan", 2400, False))
+        bed = p["6-file-5938-192.168.1.41"]
+        self.assertEqual((bed["brand"], bed["paused"], bed["position"], bed["duration"], bed["art"]),
+                         ("firetv", True, 255.4, 1800.0, "/api/dvr/art/file/5938"))
+        web = p["8-file5939-ip192.168.1.77"]
+        self.assertEqual((web["client"], web["brand"], web["stoppable"]), ("Web browser", "web", False))
+        # only private, non-web addresses are asked
+        self.assertEqual(sorted(ip for ip, _ in self.fake.device_calls), ["192.168.1.40", "192.168.1.41"])
+
+    def test_card(self):
+        self.mon.poll()
+        snap = self.mon.snapshot()
+        self.assertEqual([r["id"] for r in snap["recording"]], ["1797112800-ch1003"])
+        rec = snap["recording"][0]
+        self.assertEqual((rec["title"], rec["channel_name"], rec["start"], rec["end"], rec["series"]),
+                         ("Cat Courtroom", "Cat Courtroom TV", 1797112800, 1797115800, False))
+        self.assertEqual([(u["id"], u["series"]) for u in snap["upcoming"]],
+                         [("1797121800-ch63", True), ("1797130800-ch2.1", False)])
+        self.assertEqual(snap["upcoming"][0]["art"], "/api/dvr/art/job/1797121800-ch63")
+        self.assertEqual(snap["tuners"], {"in_use": 3, "total": 10, "sources": [
+            {"name": "HDHomeRun QUATRO", "total": 4, "in_use": 1}, {"name": "Coax", "total": 6, "in_use": 2}]})
+        self.assertEqual(snap["disk"], {"free": 122253193216, "total": 210241560576})
+
+    def test_no_device_or_guide_reads_unless_watched(self):
+        self.mon.poll()
+        self.assertEqual(self.fake.device_calls, [])
+        self.assertNotIn(("GET", "/devices/ANY/guide/now"), self.fake.calls)
+        self.assertEqual(self.playing()["3-stream-107AD491-2.1-192.168.1.40"]["title"], "KTVU")
+
+    def test_device_backoff(self):
+        del self.fake.devices["192.168.1.40"]
+        self.mon.touch()
+        self.mon.poll()
+        for t in (10, 20, 30):
+            self.fake.now = NOW + t
+            self.mon.touch()
+            self.mon.poll()
+        self.assertEqual(self.fake.device_calls.count(("192.168.1.40", "/api/status")), 1)
+        self.fake.now = NOW + 60
+        self.mon.touch()
+        self.mon.poll()
+        self.assertEqual(self.fake.device_calls.count(("192.168.1.40", "/api/status")), 2)
+
+    def test_device_answer_for_another_episode_is_ignored(self):
+        self.fake.devices["192.168.1.41"]["now_playing"]["episode_number"] = 8
+        self.mon.touch()
+        self.mon.poll()
+        bed = self.playing()["6-file-5938-192.168.1.41"]
+        self.assertEqual((bed["paused"], bed["position"], bed["duration"]), (False, 255.0, None))
+
+    def test_file_pause_inferred_and_position_carried(self):
+        key = "6-file-5938-192.168.1.41"
+        self.mon.poll()
+        self.fake.now = NOW + 5
+        self.assertEqual(self.playing()[key]["position"], 260.0)   # carried forward between reads
+        self.fake.now = NOW + 10
+        self.fake.data["/dvr"]["activity"][key] = self.fake.data["/dvr"]["activity"][key].replace("4m15s", "4m25s")
+        self.mon.poll()
+        self.assertEqual(self.playing()[key]["position"], 265.0)   # never back
+        self.fake.now = NOW + 20
+        self.mon.poll()
+        self.assertFalse(self.playing()[key]["paused"])
+        self.fake.now = NOW + 25
+        self.assertEqual(self.playing()[key]["position"], 275.0)   # capped at one poll of carry
+        self.fake.now = NOW + 30                                    # unchanged for 20 s
+        self.mon.poll()
+        p = self.playing()[key]
+        self.assertEqual((p["paused"], p["position"]), (True, 265.0))
+
+    def test_failed_read_keeps_last_snapshot(self):
+        self.mon.poll()
+        self.fake.fail = "could not reach https://dvr.lan:8089/x?token=abc"
+        with self.assertLogs("coax.dvrmon", "INFO") as logs:
+            self.fake.now += 10
+            self.mon.poll()
+            self.fake.now += 10
+            self.mon.poll()
+        self.assertEqual(len(logs.output), 1)
+        self.assertNotIn("token", logs.output[0])
+        snap = self.mon.snapshot()
+        self.assertTrue(snap["stale"])
+        self.assertEqual(snap["error"], "could not reach <url>")
+        self.assertEqual(len(snap["now_playing"]), 4)
+        self.assertEqual(snap["at"], NOW)
+
+    def test_art_source(self):
+        self.mon.touch()
+        self.mon.poll()
+        self.assertEqual(self.mon.art_source("logo", "1003"), "/dvr/uploads/12/content")
+        self.assertEqual(self.mon.art_source("airing", "2.1"), "https://tmsimg.fancybits.co/assets/p1_h3_aa.jpg")
+        self.assertEqual(self.mon.art_source("job", "1797121800-ch63"), "https://tmsimg.fancybits.co/assets/p2_h3_aa.jpg")
+        self.assertEqual(self.mon.art_source("file", "5938"), "/dvr/files/5938/preview.jpg")
+        self.assertIsNone(self.mon.art_source("file", "../x"))
+        self.assertIsNone(self.mon.art_source("logo", "999"))
+
+
+class HistoryTests(Base):
+    def test_sessions_close_after_two_missed_polls(self):
+        act = self.fake.data["/dvr"]["activity"]
+        self.mon.poll()
+        self.fake.now = NOW + 15
+        act["9-file-77-192.168.1.41"] = "Watching video Short from Bedroom at 1s"   # seen once only
+        self.mon.poll()
+        self.fake.now = NOW + 25
+        del act["6-file-5938-192.168.1.41"]
+        del act["9-file-77-192.168.1.41"]
+        self.mon.poll()
+        self.assertEqual(self.lines(), [])
+        self.fake.now = NOW + 35
+        self.mon.poll()
+        rows = self.lines()
+        self.assertEqual([r["key"] for r in rows], ["6-file-5938-192.168.1.41"])   # the 5 s one is not written
+        r = rows[0]
+        self.assertEqual((r["started"], r["ended"], r["client"], r["brand"], r["title"], r["season"]),
+                         (NOW, NOW + 15, "Bedroom", "firetv", "Raccoon Network Late Show", 3))
+        self.assertNotIn("7-ch63-dM3U-coaxmain-55fc9e342c5c", [x["key"] for x in rows])
+        h = self.mon.history(days=1)
+        self.assertEqual((h["total"], h["stats"]["sessions"], h["stats"]["devices"]), (1, 1, 1))
+        self.assertEqual(h["devices"], [{"name": "Bedroom", "brand": "firetv"}])
+
+    def test_restore_closes_open_sessions_at_last_seen(self):
+        self.mon.poll()
+        self.fake.now = NOW + 40
+        self.mon.poll()   # 40 s after the first save: written again
+        self.fake.now = NOW + 3600
+        self.make()
+        rows = {r["key"]: r for r in self.lines()}
+        self.assertEqual(len(rows), 4)
+        self.assertEqual({r["ended"] for r in rows.values()}, {NOW + 40})
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "cache", "dvr-open.json")))
+
+    def test_prune_and_query(self):
+        day = 86400
+        rows = [{"key": "a", "kind": "live", "title": "Old", "client": "Den", "brand": "android", "started": NOW - 366 * day,
+                 "ended": NOW - 366 * day + 60, "watched_s": 60},
+                {"key": "b", "kind": "live", "title": "News", "channel": "2.1", "channel_name": "KTVU",
+                 "client": "Living Room", "brand": "appletv", "started": NOW - 2 * day, "ended": NOW - 2 * day + 3600,
+                 "watched_s": 3600},
+                {"key": "c", "kind": "recording", "title": "Cat Courtroom", "show": "", "channel": "1003",
+                 "client": "Bedroom", "brand": "firetv", "started": NOW - 3600, "ended": NOW - 1800, "watched_s": 1800}]
+        with open(os.path.join(self.dir, "dvr-history.jsonl"), "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(r) + "\n" for r in rows)
+        self.make()
+        self.assertEqual([r["key"] for r in self.lines()], ["b", "c"])
+        h = self.mon.history(days=7)
+        self.assertEqual(([s["key"] for s in h["sessions"]], h["stats"]["hours"], h["stats"]["top_channel"]),
+                         (["c", "b"], 1.5, "KTVU"))
+        self.assertEqual(len(h["stats"]["per_day"]), 7)
+        self.assertEqual(sum(d["hours"] for d in h["stats"]["per_day"]), 1.5)
+        self.assertEqual(h["stats"]["top_devices"][0], {"name": "Living Room", "hours": 1.0, "sessions": 1,
+                                                        "brand": "appletv"})
+        self.assertEqual([s["key"] for s in self.mon.history(days=7, device="Bedroom")["sessions"]], ["c"])
+        self.assertEqual([s["key"] for s in self.mon.history(days=7, q="ktvu")["sessions"]], ["b"])
+        self.assertEqual(self.mon.history(days=1)["total"], 1)
+
+
+class ActionTests(Base):
+    def test_job_actions(self):
+        mon = self.mon
+        mon.job_action("1797121800-ch63", "skip")
+        self.assertEqual(self.fake.calls[-1], ("PUT", "/dvr/jobs/1797121800-ch63/skip"))
+        mon.job_action("1797130800-ch2.1", "cancel")
+        self.assertEqual(self.fake.calls[-1], ("DELETE", "/dvr/jobs/1797130800-ch2.1"))
+        mon.job_action("1797112800-ch1003", "stop")
+        self.assertEqual(self.fake.calls[-1], ("DELETE", "/dvr/jobs/1797112800-ch1003"))
+        for job, op, status in (("1797130800-ch2.1", "skip", 409), ("1797121800-ch63", "cancel", 409),
+                                ("1797121800-ch63", "stop", 409), ("1797112800-ch1003", "cancel", 409),
+                                ("1797000000-ch9", "skip", 404), ("../x", "skip", 400),
+                                ("1797121800-ch63", "delete", 400)):
+            with self.assertRaises(dvrmon.MonitorError) as cm:
+                mon.job_action(job, op)
+            self.assertEqual(cm.exception.status, status, (job, op))
+        self.assertNotIn(("PUT", "/dvr/jobs/../x/skip"), self.fake.calls)
+
+    def test_series_check_reads_jobs_fresh(self):
+        self.mon.poll()   # caches /dvr/jobs
+        self.fake.data["/dvr/jobs"][2]["RuleID"] = "88"
+        self.mon.job_action("1797130800-ch2.1", "skip")
+        self.assertEqual(self.fake.calls[-1], ("PUT", "/dvr/jobs/1797130800-ch2.1/skip"))
+
+    def test_dvr_refusal_text_has_no_url(self):
+        def refuse(method, path):
+            if method != "GET":
+                raise RuntimeError("500 from http://dvr:8089/dvr/jobs?x=1")
+            return self.fake.dvr(method, path)
+        self.mon.dvr = refuse
+        with self.assertRaises(dvrmon.MonitorError) as cm:
+            self.mon.job_action("1797121800-ch63", "skip")
+        self.assertNotIn("http", str(cm.exception))
+
+    def test_stop_playback(self):
+        self.mon.poll()
+        self.mon.stop_playback("6-file-5938-192.168.1.41")
+        self.assertEqual(self.fake.device_calls[-1], ("192.168.1.41", "/api/status"))
+        self.assertEqual(self.fake.posts, [("192.168.1.41", "/api/stop")])
+        for key, status in (("8-file5939-ip192.168.1.77", 400), ("7-ch63-dM3U-coaxmain-55fc9e342c5c", 400),
+                            ("nope", 404)):
+            with self.assertRaises(dvrmon.MonitorError) as cm:
+                self.mon.stop_playback(key)
+            self.assertEqual(cm.exception.status, status)
+        del self.fake.devices["192.168.1.40"]
+        with self.assertRaises(dvrmon.MonitorError) as cm:
+            self.mon.stop_playback("3-stream-107AD491-2.1-192.168.1.40")
+        self.assertEqual(cm.exception.status, 502)
+        self.assertEqual(len(self.fake.posts), 1)
+        self.assertNotIn("203.0.113.9", [ip for ip, _ in self.fake.device_calls])
+
+
+if __name__ == "__main__":
+    unittest.main()

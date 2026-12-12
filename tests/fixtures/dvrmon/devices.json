@@ -1,0 +1,42 @@
+[
+ {
+  "Provider": null,
+  "DeviceID": "107AD491",
+  "TunerCount": 4,
+  "FriendlyName": "HDHomeRun QUATRO",
+  "Disabled": false,
+  "Channels": [
+   {
+    "GuideNumber": "2.1",
+    "GuideName": "KTVU"
+   }
+  ]
+ },
+ {
+  "Provider": "m3u",
+  "DeviceID": "M3U-coaxmain",
+  "TunerCount": 6,
+  "FriendlyName": "Coax",
+  "Disabled": false,
+  "Channels": [
+   {
+    "ID": "coax-12",
+    "GuideNumber": "63",
+    "GuideName": "Raccoon Network HD"
+   },
+   {
+    "ID": "coax-583",
+    "GuideNumber": "1003",
+    "GuideName": "Cat Courtroom TV"
+   }
+  ]
+ },
+ {
+  "Provider": "VIRTUAL",
+  "DeviceID": "VIRTUAL",
+  "TunerCount": 0,
+  "FriendlyName": "Virtual Channels",
+  "Disabled": false,
+  "Channels": []
+ }
+]
