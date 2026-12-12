@@ -34,6 +34,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -91,6 +92,14 @@ ESPN_LEAGUES = {
 SPORTSDB_V1 = "https://www.thesportsdb.com/api/v1/json/%s/"
 SPORTSDB_LEAGUES_DAYS = 7
 SPORTSDB_TIMEOUT = 5    # the Settings league list is asked for by a person waiting for it
+# Every TheSportsDB v1 request in the process goes through one gate. The free key answers about 9 quick requests,
+# then 429 for about 100 s (measured Dec 12, 2026); requests 2.1 s apart all pass. After a 429 nobody asks again
+# until SPORTSDB_COOL has passed, so one caller's burst no longer fails every other caller's reads.
+SPORTSDB_GAP = 2.1
+SPORTSDB_COOL = 120
+_sportsdb_gate = threading.Lock()
+_sportsdb_next = 0.0    # time.monotonic() before which no request is sent
+_sportsdb_cool = 0.0    # time.monotonic() before which every request is refused (after a 429)
 SPORTSDB_ALIASES = {    # ESPN's league name -> TheSportsDB's
     "Premier League": "English Premier League", "EFL Championship": "English League Championship",
     "La Liga": "Spanish La Liga", "Bundesliga": "German Bundesliga", "Serie A": "Italian Serie A",
@@ -172,8 +181,31 @@ def _sportsdb_url(key, rest):
     return SPORTSDB_V1 % urllib.parse.quote(key, safe="") + rest
 
 
+class SportsdbBusy(Exception):
+    """TheSportsDB answered 429 a moment ago: not asked again until the cool-down has passed."""
+
+
+def _sportsdb_get(url, sleep=time.sleep, now=time.monotonic):
+    """One request through the gate: spaced SPORTSDB_GAP apart, refused during the cool-down after a 429."""
+    global _sportsdb_next, _sportsdb_cool
+    with _sportsdb_gate:
+        if now() < _sportsdb_cool:
+            raise SportsdbBusy("HTTP 429")
+        wait = _sportsdb_next - now()
+        if wait > 0:
+            sleep(wait)
+        try:
+            return events._espn_json(url, timeout=SPORTSDB_TIMEOUT)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                _sportsdb_cool = now() + SPORTSDB_COOL
+            raise
+        finally:
+            _sportsdb_next = now() + SPORTSDB_GAP
+
+
 def _sportsdb_fetch(get_json):
-    return get_json or (lambda url: events._espn_json(url, timeout=SPORTSDB_TIMEOUT))
+    return get_json or _sportsdb_get
 
 
 def sportsdb_leagues(key, get_json=None):
