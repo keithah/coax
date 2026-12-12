@@ -114,6 +114,18 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual([(l["name"], l["logo"]) for l in index.search("league one")["leagues"]],
                          [("English League One", "")])     # no league has a logo yet: initials
 
+    def test_search_matches_words_and_names_countries(self):
+        self.assertEqual(index.search("ourne")["teams"], [])        # never inside a word (Bournemouth)
+        self.assertEqual([t["name"] for t in index.search("bourne")["teams"]], ["Bournemouth"])   # a word's start
+        for text in ("England", "uk", "ENGLISH"):                    # a country, a short form, its adjective
+            found = index.search(text)
+            self.assertIn("England", found["countries"])
+            self.assertEqual(len(found["leagues"]), 3, text)
+            self.assertIn("Wrexham", [t["name"] for t in found["teams"]], text)
+        self.assertEqual(index.countries_named("US"), ("United States",))
+        self.assertEqual(index.countries_named("España"), ("Spain",))
+        self.assertEqual(index.search("us"), {"leagues": [], "teams": [], "countries": ["United States"]})
+
     def test_sources_and_badge(self):
         by_key = {g["key"]: g for g in index.games(NOW, NOW + 3 * D)}
         self.assertEqual(by_key["espn:2"]["badge"], "iptv")

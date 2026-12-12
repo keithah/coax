@@ -153,7 +153,7 @@ class SportsApiCase(SportsBase):
         found = self.get("/api/sports/search", q="english")["leagues"]
         self.assertEqual([(x["name"], x["games"]) for x in found], [("English FA Cup", 1), ("English Premier League", 1)])
         self.assertEqual(self.get("/api/sports/search", q=" "), {"leagues": [], "teams": []})
-        self.assertEqual(len(index.search("e", limit=1)["teams"]), 1)
+        self.assertEqual(len(index.search("a", limit=1)["teams"]), 1)
 
     def test_unknown_key_is_404(self):
         self.seed()

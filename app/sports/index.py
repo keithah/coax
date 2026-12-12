@@ -897,26 +897,60 @@ def browse(sport):
     return _read(q, [])
 
 
+# A search that names a country (common._key form) finds that country's leagues and teams: the names the index files
+# under (taxonomy) in any case, and these short and native forms. "american" is left out: it names a sport too.
+COUNTRY_WORDS = {
+    "us": (taxonomy.US,), "usa": (taxonomy.US,), "united states": (taxonomy.US,), "america": (taxonomy.US,),
+    "united states of america": (taxonomy.US,),
+    "uk": ("England", "Scotland", "Wales", "Northern Ireland"),
+    "united kingdom": ("England", "Scotland", "Wales", "Northern Ireland"),
+    "great britain": ("England", "Scotland", "Wales"), "britain": ("England", "Scotland", "Wales"),
+    "espana": ("Spain",), "deutschland": ("Germany",), "italia": ("Italy",), "brasil": ("Brazil",),
+    "nederland": ("Netherlands",), "holland": ("Netherlands",), "korea": ("South Korea",),
+    "uae": ("United Arab Emirates",), "ksa": ("Saudi Arabia",),
+}
+
+
+def countries_named(text):
+    """The countries a search names: a country the index files under (or its adjective, taxonomy), or a form in
+    COUNTRY_WORDS; () when it names none."""
+    key = common._key(text)
+    if key in COUNTRY_WORDS:
+        return COUNTRY_WORDS[key]
+    found = taxonomy._LEADING.get(key) or next((c for c in taxonomy._LEADING.values() if common._key(c) == key), None)
+    return (found,) if found else ()
+
+
+def _hit(needle, name):
+    """A name holds the search as whole words or a word's start ("us" is in "US Open", never in "Augsburg")."""
+    return (" %s" % needle) in " " + common._key(name)
+
+
 def search(text, limit=50):
     """{"leagues": [{key, name, sport, country, kind, logo, games}], "teams": [{key, name, sport, country, logo,
-    league_names, games}]} whose names hold text, ignoring case and accents; at most limit of each, only those with games."""
+    league_names, games}], "countries": [country]} whose names hold text as whole words or a word's start, ignoring
+    case and accents, and every league and team of a country the text names (countries_named, given back as
+    "countries"): name hits first, at most limit of each, only those with games."""
     needle = common._key(text)
     if not needle:
         return {"leagues": [], "teams": []}
+    countries = countries_named(text)
+
+    def pick(rows):
+        hits = [r for r in rows if _hit(needle, r["name"])]
+        return (hits + [r for r in rows if r["country"] in countries and r not in hits])[:limit]
 
     def q(con):
-        leagues = [{"key": k, "name": n, "sport": s, "country": c, "kind": kd, "logo": lg, "games": g}
-                   for k, n, s, c, kd, lg, g in con.execute(
-                       "SELECT l.key, l.name, l.sport, l.country, l.kind, l.logo, COUNT(*) FROM league l "
-                       "JOIN game g ON g.league_key = l.key GROUP BY l.key ORDER BY l.name")
-                   if needle in common._key(n)][:limit]
-        teams = [{"key": k, "name": n, "sport": s, "country": c, "logo": lg, "league_names": sorted(json.loads(ls)),
-                  "games": g}
-                 for k, n, s, c, lg, ls, g in con.execute(
-                     "SELECT t.key, t.name, t.sport, t.country, t.logo, json_group_array(DISTINCT l.name), "
-                     "COUNT(DISTINCT g.key) FROM team t "
-                     "JOIN game_team gt ON gt.team_key = t.key JOIN game g ON g.key = gt.game_key "
-                     "JOIN league l ON l.key = g.league_key GROUP BY t.key ORDER BY t.name")
-                 if needle in common._key(n)][:limit]
-        return {"leagues": leagues, "teams": teams}
-    return _read(q, {"leagues": [], "teams": []})
+        leagues = pick([{"key": k, "name": n, "sport": s, "country": c, "kind": kd, "logo": lg, "games": g}
+                        for k, n, s, c, kd, lg, g in con.execute(
+                            "SELECT l.key, l.name, l.sport, l.country, l.kind, l.logo, COUNT(g.key) FROM league l "
+                            "JOIN game g ON g.league_key = l.key GROUP BY l.key ORDER BY l.name")])
+        teams = pick([{"key": k, "name": n, "sport": s, "country": c, "logo": lg, "league_names": sorted(json.loads(ls)),
+                       "games": g}
+                      for k, n, s, c, lg, ls, g in con.execute(
+                          "SELECT t.key, t.name, t.sport, t.country, t.logo, json_group_array(DISTINCT l.name), "
+                          "COUNT(DISTINCT g.key) FROM team t "
+                          "JOIN game_team gt ON gt.team_key = t.key JOIN game g ON g.key = gt.game_key "
+                          "JOIN league l ON l.key = g.league_key GROUP BY t.key ORDER BY t.name")])
+        return {"leagues": leagues, "teams": teams, "countries": list(countries)}
+    return _read(q, {"leagues": [], "teams": [], "countries": list(countries)})
