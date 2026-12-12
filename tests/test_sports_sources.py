@@ -27,6 +27,9 @@ ROUTES = {
     "https://sports.core.api.espn.com/v2/sports/soccer/leagues?limit=1000": "core-leagues-soccer.json",
     "https://sports.core.api.espn.com/v2/sports/football/leagues?limit=1000": "core-leagues-football.json",
     "https://sports.core.api.espn.com/v2/sports/cricket/leagues?limit=1000": "core-leagues-cricket.json",
+    "https://sports.core.api.espn.com/v2/sports/field-hockey/leagues?limit=1000": "core-leagues-empty.json",
+    "https://sports.core.api.espn.com/v2/sports/lacrosse/leagues?limit=1000": "core-leagues-lacrosse.json",
+    "https://sports.core.api.espn.com/v2/sports/lacrosse/leagues/nll": "core-league-lacrosse-nll.json",
     "https://sports.core.api.espn.com/v2/sports/soccer/leagues/eng.2": "core-league-soccer-eng.2.json",
     "https://sports.core.api.espn.com/v2/sports/soccer/leagues/uefa.champions":
         "core-league-soccer-uefa.champions.json",
@@ -34,6 +37,7 @@ ROUTES = {
     sources.SCOREBOARD % ("soccer/all", "20261212"): "soccer-all-20261212.json",
     sources.SCOREBOARD % ("mma/all", "20261212"): "empty-board.json",
     sources.SCOREBOARD % ("football/nfl", "20261212"): "football-nfl-20261213.json",
+    sources.SCOREBOARD % ("lacrosse/nll", "20261212"): "lacrosse-nll-20261218.json",
     sources.HEADER % ("cricket", "20261212"): "cricket-header-20261212.json",
 }
 
@@ -68,7 +72,15 @@ class TaxonomyTest(unittest.TestCase):
         self.assertEqual(taxonomy.sport_of("espn", "football"), "American Football")
         self.assertEqual(taxonomy.sport_of("espn", "australian-football"), "Australian Rules")
         self.assertEqual(taxonomy.sport_of("espn", "racing"), "Motorsport")
-        self.assertIsNone(taxonomy.sport_of("espn", "field-hockey"))
+        self.assertIsNone(taxonomy.sport_of("espn", "curling"))
+        # every sport of ESPN's list (sports.core.api.espn.com/v2/sports, Dec 12, 2026) has a label
+        for slug in ("australian-football", "baseball", "basketball", "cricket", "field-hockey", "football", "golf",
+                     "hockey", "lacrosse", "mma", "racing", "rugby", "rugby-league", "soccer", "tennis",
+                     "volleyball", "water-polo"):
+            self.assertIn(taxonomy.sport_of("espn", slug), taxonomy.SPORTS, slug)
+        self.assertEqual(taxonomy.sport_of("espn", "field-hockey"), "Field Hockey")
+        self.assertEqual(taxonomy.sport_of("espn", "lacrosse"), "Lacrosse")
+        self.assertEqual(taxonomy.sport_of("espn", "water-polo"), "Water Polo")
         self.assertEqual(taxonomy.sport_of("thesportsdb", "Soccer"), "Unamerican Football")
         self.assertEqual(taxonomy.sport_of("thesportsdb", "Fighting"), "Combat")
         self.assertEqual(taxonomy.sport_of("thesportsdb", "Ice Hockey"), "Hockey")
@@ -177,13 +189,13 @@ class EspnLeaguesTest(Base):
         fake = Fake()
         leagues = sources.espn_leagues(fake)
         by_slug = {l["slug"]: l for l in leagues}
-        self.assertEqual(set(by_slug), {"eng.2", "uefa.champions", "nfl"})
+        self.assertEqual(set(by_slug), {"eng.2", "uefa.champions", "nfl", "nll"})
         self.assertEqual(by_slug["eng.2"], {"sport": "soccer", "slug": "eng.2", "id": "3914",
                                             "name": "English League Championship", "abbreviation": "EFL Championship",
                                             "country": "England", "kind": "league"})
         self.assertEqual((by_slug["uefa.champions"]["kind"], by_slug["uefa.champions"]["country"]), ("international", ""))
         self.assertEqual(by_slug["nfl"]["country"], "United States")
-        self.assertFalse(any("field-hockey" in u for u in fake.asked))
+        self.assertEqual(by_slug["nll"]["country"], "United States")     # US and Canada, filed like the NHL
         again = Fake(fail=("https://*",))
         self.assertEqual(sources.espn_leagues(again), leagues)
         self.assertEqual(again.asked, [])
@@ -197,7 +209,7 @@ class EspnLeaguesTest(Base):
 
     def test_partial_list_is_asked_again(self):
         fake = Fake(fail=("https://sports.core.api.espn.com/v2/sports/football/leagues/nfl",))
-        self.assertEqual({l["slug"] for l in sources.espn_leagues(fake)}, {"eng.2", "uefa.champions"})
+        self.assertEqual({l["slug"] for l in sources.espn_leagues(fake)}, {"eng.2", "uefa.champions", "nll"})
         schedule._failed.clear()
         self.assertIn("nfl", {l["slug"] for l in sources.espn_leagues(Fake())})
 
@@ -206,7 +218,8 @@ class EspnLeaguesTest(Base):
         sources.espn_leagues(Fake())
         failing = Fake(fail=("https://sports.core.api.espn.com/v2/sports/soccer/leagues/eng.2",))
         with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(days=8)):
-            self.assertEqual({l["slug"] for l in sources.espn_leagues(failing)}, {"eng.2", "uefa.champions", "nfl"})
+            self.assertEqual({l["slug"] for l in sources.espn_leagues(failing)},
+                             {"eng.2", "uefa.champions", "nfl", "nll"})
 
 class EspnDayTest(Base):
     def test_day(self):
@@ -226,6 +239,10 @@ class EspnDayTest(Base):
         nfl = games["Kansas City Chiefs at Cincinnati Bengals"]
         self.assertEqual((nfl["sport"], nfl["country"], nfl["league_id"]), ("American Football", "United States", "football/nfl"))
         self.assertEqual(nfl["broadcasts"], [{"country": "US", "name": "Fox", "kind": "tv"}])
+        nll = games["Saskatchewan Rush at Toronto Rock"]     # ESPN's NLL board of Dec 18, 2026
+        self.assertEqual((nll["sport"], nll["country"], nll["league"], nll["league_id"], nll["kind"]),
+                         ("Lacrosse", "United States", "National Lacrosse League", "lacrosse/nll", "league"))
+        self.assertEqual([t["name"] for t in nll["teams"]], ["Saskatchewan Rush", "Toronto Rock"])
         cricket = games["Australia v New Zealand"]
         self.assertEqual((cricket["sport"], cricket["kind"], cricket["country"]), ("Cricket", "international", ""))
         self.assertIsNotNone(cricket["stop"])
@@ -259,7 +276,7 @@ class EspnDayTest(Base):
     def test_empty_day_and_failures(self):
         empty = {u: r for u, r in ROUTES.items() if "dates=" not in u}
         for u in (sources.SCOREBOARD % ("soccer/all", "20261220"), sources.SCOREBOARD % ("mma/all", "20261220"),
-                  sources.SCOREBOARD % ("football/nfl", "20261220")):
+                  sources.SCOREBOARD % ("football/nfl", "20261220"), sources.SCOREBOARD % ("lacrosse/nll", "20261220")):
             empty[u] = "empty-board.json"
         empty[sources.HEADER % ("cricket", "20261220")] = "cricket-header-20261212.json"   # matches end before
         self.assertEqual(sources.espn_day("20261220", Fake(empty)), [])

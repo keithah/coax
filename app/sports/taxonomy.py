@@ -1,8 +1,8 @@
 """The fixed sport labels of the Sports page, and how each source's sport names and league names map onto them.
 
 Labels are fixed (docs/superpowers/specs/2026-12-11-sports-design.md): association football is "Unamerican
-Football" and "Soccer" is never a sport title. A source sport with no label here (ESPN's field-hockey, lacrosse,
-water-polo) maps to None and its games are left out.
+Football" and "Soccer" is never a sport title. Every sport a source carries has a label; a source sport with no
+label here (TheSportsDB's Gambling) maps to None and its games are left out.
 """
 
 import re
@@ -10,7 +10,7 @@ import re
 SPORTS = (
     "American Football", "Unamerican Football", "Basketball", "Hockey", "Baseball", "Cricket", "Rugby League",
     "Rugby Union", "Australian Rules", "Tennis", "Golf", "Motorsport", "Combat", "Cycling", "Darts", "Snooker",
-    "Handball", "Volleyball", "Kabaddi", "Multi-sport",
+    "Handball", "Volleyball", "Kabaddi", "Lacrosse", "Field Hockey", "Water Polo", "Multi-sport",
 )
 
 SESSIONS = ("practice", "sprint", "qualifying", "race")     # a motorsport league follow's session filter (D6)
@@ -21,6 +21,7 @@ _ESPN = {   # ESPN sport slug (sports.core.api.espn.com/v2/sports) -> label
     "rugby": "Rugby Union", "australian-football": "Australian Rules", "tennis": "Tennis", "golf": "Golf",
     "racing": "Motorsport", "mma": "Combat", "boxing": "Combat", "cycling": "Cycling", "volleyball": "Volleyball",
     "handball": "Handball", "darts": "Darts", "snooker": "Snooker", "olympics": "Multi-sport",
+    "lacrosse": "Lacrosse", "field-hockey": "Field Hockey", "water-polo": "Water Polo",
 }
 
 _SPORTSDB = {   # TheSportsDB strSport -> label
@@ -44,7 +45,9 @@ ESPN_COUNTRY = {
     "nba-summer-orlando": US, "nba-summer-sacramento": US, "nba-summer-utah": US, "champions-tour": US, "ntw": US,
     "pga": US, "tgl": US, "wtgl": US, "mexican-winter-league": "Mexico",
     "dominican-winter-league": "Dominican Republic", "puerto-rican-winter-league": "Puerto Rico",
-    "venezuelan-winter-league": "Venezuela",
+    "venezuelan-winter-league": "Venezuela", "nll": US, "pll": US, "mens-college-lacrosse": US,
+    "womens-college-lacrosse": US, "womens-college-field-hockey": US, "mens-college-water-polo": US,
+    "womens-college-water-polo": US,
 }
 
 # An ESPN soccer slug starts with its country's code ("kor.1", "eng.fa", "usa.nwsl"): FIFA's trigram, or ESPN's own.
