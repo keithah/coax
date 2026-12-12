@@ -110,6 +110,20 @@ class GuideTest(unittest.TestCase):
         c["sports"]["guide"][0]["sessions"] = ["race"]      # a session not picked is not listed at all
         self.assertEqual(set(guide.plan([f2, race], c, NOW)), {"race"})
 
+    def test_a_league_followed_under_a_key_that_merged_away(self):
+        from unittest import mock
+        from app.sports import index
+        c = cfg(("league", "l/old"), ("league", "l/gone"))
+        c["sports"]["guide"][0]["sessions"] = ["race"]
+        with mock.patch.object(index, "canonical", lambda kind, keys: {"l/old": "l/f1"} if kind == "league" else {}):
+            self.assertEqual(guide.follows(c), ({"l/old", "l/gone", "l/f1"}, set()))
+            self.assertEqual(guide.sessions(c)["l/f1"], ["race"])
+            games = [dict(game("fp", NOW + 2 * H, league="l/f1", teams=(), sport="Motorsport"), title="Practice 1"),
+                     dict(game("race", NOW + 3 * H, league="l/f1", teams=(), sport="Motorsport"), title="Grand Prix")]
+            self.assertEqual(set(guide.plan(games, c, NOW)), {"race"})
+            c["sports"]["guide"].append({"kind": "league", "key": "l/f1"})     # its own entry: every session
+            self.assertEqual(set(guide.plan(games, c, NOW)), {"fp", "race"})
+
     def test_lengths(self):
         self.assertEqual(guide.end(game("g", 0)), 3 * H)                                   # 2 h + overtime
         self.assertEqual(guide.end(game("g", 0, sport="American Football")), int(4.5 * H))

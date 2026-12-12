@@ -166,6 +166,10 @@ class SportsIndexTest(unittest.TestCase):
             "India Women tour of South Africa 2026/27": ("International", "international"),
             "Logan Cup": ("Zimbabwe", "cup"), "Japan Rugby League One": ("Japan", "league"),
             "Indian Premier League": ("India", "league")})
+        # a follow saved while the league sat under International finds it
+        self.assertEqual(index.canonical("league", ["cricket/intl/big-bash-league", "cricket/intl/logan-cup"]),
+                         {"cricket/intl/big-bash-league": "cricket/australia/big-bash-league",
+                          "cricket/intl/logan-cup": "cricket/zimbabwe/logan-cup"})
 
     def test_womens_league_club_is_another_team(self):
         # ESPN names a WSL club like the men's ("Chelsea"); JustWatch says "Chelsea FC" in "Super League Women"
@@ -287,6 +291,14 @@ class SportsIndexTest(unittest.TestCase):
             ("NCAA Women's Basketball", "basketball/united-states/ncaa-women-s-basketball", 1)])
         bowl = index.games(NOW + 20 * H, NOW + 20 * H + 1)[0]
         self.assertEqual((bowl["key"], bowl["league"]["name"]), ("justwatch:se-afb-3", "NCAA - Football"))
+        # every key that merged away still leads to the league it is now; a key that is a league leads nowhere
+        ncaa = "american-football/united-states/ncaa-football"
+        gone = ["american-football/united-states/ncaa-regular-season",
+                "american-football/united-states/ncaa-division-i-fbs-post-season",
+                "american-football/united-states/ncaa-division-1-football"]
+        self.assertEqual(index.canonical("league", gone + [ncaa, "nope"]), dict.fromkeys(gone, ncaa))
+        self.assertEqual(index.canonical("team", gone), {})
+        self.assertEqual(index.canonical("league", []), {})
 
     def test_status_names_the_days_not_answered(self):
         """The first production build: JustWatch refused days 12 and 13 ahead in every country, and TheSportsDB

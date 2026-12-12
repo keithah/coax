@@ -26,7 +26,9 @@ An untimed game (the index's "timed" False: a date, no clock, and no timed copy 
 chosen: its start is only its date's noon, and a channel for the whole day is not wanted. plan() lists it with
 the state "no_time" and no channel, outside the cap and the counter, so the page can say why.
 
-Pure functions over index games (dicts with key, sport, league_key, start, stop, teams, sources) and config.
+Pure functions over index games (dicts with key, sport, league_key, start, stop, teams, sources) and config, but
+for one read: follows() and sessions() ask the index which league a stored league key is filed under now
+(index.canonical), since two sources' leagues can become one row after a follow was saved.
 """
 
 import bisect
@@ -80,19 +82,28 @@ def session(game):
     return next((name for name, words in _SESSION if words.search(text)), "race")
 
 
+def _now(keys):
+    """{stored league key: the key the index files it under now} of those that moved (index.canonical)."""
+    from . import index     # here: the index imports this module
+    return index.canonical("league", keys)
+
+
 def follows(config):
-    """(league keys, team keys) in the guide."""
+    """(league keys, team keys) in the guide: the keys as stored, and for a league whose key became another
+    league's (index.canonical) that league's key too, so its games are chosen and it reads as in the guide."""
     entries = ((config or {}).get("sports") or {}).get("guide") or []
-    return ({e["key"] for e in entries if e.get("kind") == "league"},
-            {e["key"] for e in entries if e.get("kind") == "team"})
+    leagues = {e["key"] for e in entries if e.get("kind") == "league"}
+    return leagues | set(_now(leagues).values()), {e["key"] for e in entries if e.get("kind") == "team"}
 
 
 def sessions(config):
-    """{league key: the sessions it is followed for} of every league in the guide: all four unless its entry stores
-    a list (app.config.sports_sessions). Only a motorsport game has a session, so only its leagues are filtered."""
+    """{league key: the sessions it is followed for} of every league in the guide (the same keys as follows): all
+    four unless its entry stores a list (app.config.sports_sessions). Only a motorsport game has a session, so only
+    its leagues are filtered. A league followed under its own key and an old one keeps its own entry's sessions."""
     entries = ((config or {}).get("sports") or {}).get("guide") or []
-    return {e["key"]: list(e["sessions"]) if isinstance(e.get("sessions"), list) else list(taxonomy.SESSIONS)
-            for e in entries if e.get("kind") == "league"}
+    out = {e["key"]: list(e["sessions"]) if isinstance(e.get("sessions"), list) else list(taxonomy.SESSIONS)
+           for e in entries if e.get("kind") == "league"}
+    return {**{new: out[old] for old, new in _now(out).items()}, **out}
 
 
 def by(game, leagues, teams):

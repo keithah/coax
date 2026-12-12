@@ -275,6 +275,46 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual(self.store.get()["sports"]["guide"], [])
 
 
+class SportsMergedLeagueApiTest(SportsBase):
+    """A league followed under one source's key, which a later refresh merges into another source's league."""
+    OLD = "unamerican-football/intl/premier-league"
+    EPL = "unamerican-football/england/english-premier-league"
+
+    def test_a_follow_under_a_key_that_merged_away_still_counts(self):
+        self.store.update(lambda cfg: cfg.update(timezone="UTC"))
+        today = index._days(self.now, ZONE)[0]
+        espn = game("1", "English Premier League", "soccer/eng.1", self.now + 2 * H, "Arsenal", "Bournemouth")
+        jw = dict(espn, source="justwatch", id="se-1", league="Premier League", league_id="scn-1", country="")
+        fns = {"justwatch": lambda c, day: [jw] if day == today else [], "justwatch_countries": lambda: ["US"]}
+        index.refresh({}, now=self.now, sleep=lambda s: None, sources=fns)
+        status, out = self.post("/api/sports/guide", {"kind": "league", "key": self.OLD, "on": True})
+        self.assertEqual((status, out["counter"]), (200, {"used": 1, "limit": 50}))
+        # ESPN lists the same game: one league row now, under ESPN's key
+        index.refresh({}, now=self.now, sleep=lambda s: None,
+                      sources=dict(fns, espn=lambda day: [espn] if day == today else []))
+        self.assertIsNone(index.league(self.OLD))
+        self.assertEqual(self.store.get()["sports"]["guide"], [{"kind": "league", "key": self.OLD}])   # not rewritten
+        date = datetime.datetime.fromtimestamp(self.now + 2 * H, datetime.timezone.utc).date().isoformat()
+        day = self.get("/api/sports/day", date=date)
+        [row] = day["leagues"]
+        self.assertEqual((row["key"], row["in_guide"]), (self.EPL, True))
+        self.assertEqual((row["games"][0]["guide"]["state"], row["games"][0]["guide"]["by"]), ("no_source", "league"))
+        self.assertTrue(row["games"][0]["league"]["in_guide"])
+        self.assertEqual(day["counter"], {"used": 1, "limit": 50})
+        self.assertTrue(self.get("/api/sports/league", key=self.EPL)["in_guide"])
+        self.assertTrue(self.get("/api/sports/search", q="premier")["leagues"][0]["in_guide"])
+        browse = self.get("/api/sports/browse", sport=SOCCER)
+        self.assertEqual([lg["in_guide"] for c in browse["countries"] for lg in c["leagues"]], [True])
+        from app.sports import channels
+        # the game is ESPN's now ("espn:1"): the same game channel and hub channel id, never a second one
+        before = channels.channels()
+        self.assertEqual([(c["name"], c["number"], c["game"]["key"]) for c in before],
+                         [("Bournemouth v Arsenal", "6000", "justwatch:se-1")])
+        channels.plan(self.store.get(), self.now)
+        self.assertEqual([(c["name"], c["number"], c["id"], c["game"]["key"]) for c in channels.channels()],
+                         [("Bournemouth v Arsenal", "6000", before[0]["id"], "espn:1")])
+
+
 class SportsSessionsApiTest(SportsBase):
     F1 = "motorsport/intl/formula-1"
     ALL = ["practice", "sprint", "qualifying", "race"]

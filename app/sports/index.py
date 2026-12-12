@@ -39,6 +39,13 @@ untimed motorsport session joins the one timed session of its series, kind and n
 and takes its start. One that joins nothing stays listed on its date, "timed" False, until the date is over
 everywhere (UNTIMED_KEEP); app.sports.guide never gives it a game channel.
 
+A league key can stop being a league: when leagues of two sources become one row the better source's key wins
+(the merge needs a shared game, so it can appear days after a follow was saved), and a league whose country was
+found from its name leaves '<sport>/intl/...'. The alias table keeps each such key (source "key", kind "league")
+with the key it is filed under now; canonical() reads it and app.sports.guide.follows resolves every stored follow
+through it, so config is never rewritten. Team keys never merge after the fact (a team is matched when it is first
+seen), so they have no such alias.
+
 Stream URLs and credentials never enter the index.
 """
 
@@ -447,16 +454,17 @@ def _build(raw, now):
         key = events._key(g.get("league"))
         cricket = taxonomy.cricket_country(key) if g["sport"] == "Cricket" else ""
         if cricket:
-            return dict(g, country=cricket, kind=taxonomy.league_kind(g.get("league"), True))
+            return dict(g, country=cricket, kind=taxonomy.league_kind(g.get("league"), True), unfiled=True)
         if g.get("kind") == "international":
             return g
-        return dict(g, country=countries.get((g["sport"], key)) or taxonomy.NAMED_COUNTRY.get(key)
-                    or taxonomy.leading_country(key))
+        country = (countries.get((g["sport"], key)) or taxonomy.NAMED_COUNTRY.get(key)
+                   or taxonomy.leading_country(key))
+        return dict(g, country=country, unfiled=bool(country))
     source_games = [g if g.get("country") else named(g) for g in source_games]
     rank = {s: i for i, s in enumerate(SOURCES)}
     # national games first, so a club has its country before it plays abroad
     source_games.sort(key=lambda g: (not g.get("country"), rank.get(g["source"], 9), g["start"], str(g["id"])))
-    leagues, teams, aliases, buckets_of, groups, buckets = {}, {}, {}, {}, [], {}
+    leagues, teams, aliases, buckets_of, groups, buckets, moved = {}, {}, {}, {}, [], {}, {}
 
     def league_of(g):
         sport, country = g["sport"], g.get("country") or ""
@@ -469,6 +477,8 @@ def _build(raw, now):
             lg["sources"].append(ref)
         if ref["id"]:
             aliases[(g["source"], ref["id"], "league")] = key
+        if g.get("unfiled"):    # its country was found here: a follow saved before that has the key without it
+            moved["%s/intl/%s" % (_slug(sport), _slug(name) or "other")] = key
         return key
 
     def team_of(g, t):
@@ -561,6 +571,9 @@ def _build(raw, now):
         gone = leagues.pop(other)
         leagues[merged(other)]["sources"] += [r for r in gone["sources"] if r not in leagues[merged(other)]["sources"]]
     aliases.update({k: merged(v) for k, v in aliases.items() if k[2] == "league"})
+    # every key that is no longer a league, with the league it is now (see the module note)
+    aliases.update({("key", old, "league"): merged(new)
+                    for old, new in list(moved.items()) + [(k, k) for k in same] if old not in leagues})
 
     games = []
     for group in groups:
@@ -766,6 +779,28 @@ def leagues_of(keys):
     return _read(lambda con: {r[0]: dict(zip(("key", "name", "sport", "country", "kind", "logo"), r)) for r in
                               con.execute("SELECT key, name, sport, country, kind, logo FROM league WHERE key IN (%s)"
                                           % ",".join("?" * len(keys)), keys)}, {}) if keys else {}
+
+
+def canonical(kind, keys):
+    """{key: the key it is filed under now} of the league keys among these that became another league's (two
+    sources' leagues merged, or a country found from the name). Other keys are left out."""
+    keys = list(keys)
+    return _read(lambda con: dict(con.execute(
+        "SELECT source_id, key FROM alias WHERE source = 'key' AND kind = ? AND source_id IN (%s)"
+        % ",".join("?" * len(keys)), [kind] + keys)), {}) if keys else {}
+
+
+def renamed(keys):
+    """{game key: the key the same game has now} of the game keys among these that a better source's copy took over
+    (a game is keyed by its first source in SOURCES order, so 'justwatch:<id>' becomes 'espn:<id>' once ESPN lists
+    it). Other keys are left out."""
+    pairs = [(k,) + tuple(k.split(":", 1)) for k in keys if ":" in k]
+
+    def q(con):
+        found = {k: con.execute("SELECT key FROM alias WHERE kind = 'game' AND source = ? AND source_id = ?",
+                                (source, sid)).fetchone() for k, source, sid in pairs}
+        return {k: row[0] for k, row in found.items() if row and row[0] != k}
+    return _read(q, {}) if pairs else {}
 
 
 def exists(kind, key):
