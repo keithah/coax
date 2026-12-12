@@ -259,6 +259,21 @@ class SportsIndexTest(unittest.TestCase):
                          {("GB", "Sky Go"), ("ES", "DAZN")})
         self.assertEqual(index.status()["sources"]["thesportsdb"], "off")
 
+    def test_a_game_espn_cancels_leaves_the_index_even_with_no_game_left_that_day(self):
+        days = {"20261213": [CUP]}
+        fakes = {"espn": lambda day: days.get(day, [])}
+        index.refresh({}, now=NOW, sources=fakes, sleep=lambda s: None)
+        self.assertIn("espn:3", [g["key"] for g in index.games(NOW, NOW + 3 * D)])
+        days["20261213"] = [{"gone": True, "id": "3"}]
+        index.refresh({}, now=NOW + 6 * H + 60, sources=fakes, sleep=lambda s: None)
+        self.assertNotIn("espn:3", [g["key"] for g in index.games(NOW, NOW + 3 * D)])
+        # a day ESPN did not answer keeps what it had
+        days["20261213"] = [CUP]
+        index.refresh({}, now=NOW + 12 * H + 120, sources=fakes, sleep=lambda s: None)
+        fakes["espn"] = lambda day: None
+        index.refresh({}, now=NOW + 18 * H + 180, sources=fakes, sleep=lambda s: None)
+        self.assertIn("espn:3", [g["key"] for g in index.games(NOW, NOW + 3 * D)])
+
     def test_fourteen_days_near_hourly_far_every_6_hours(self):
         asked = []
         fakes = {"espn": lambda day: asked.append(day) or []}

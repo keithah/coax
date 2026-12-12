@@ -254,7 +254,7 @@ class EspnDayTest(Base):
         g = sources._espn_game(dict(event, status="pre"), "cricket", None)
         self.assertEqual(g["title"], "South Africa Women v India Women")
         cancelled = dict(event, status="post", fullStatus={"type": {"name": "STATUS_CANCELED"}})
-        self.assertIsNone(sources._espn_game(cancelled, "cricket", None))
+        self.assertEqual(sources._espn_game(cancelled, "cricket", None), {"gone": True, "id": str(event["id"])})
 
     def test_empty_day_and_failures(self):
         empty = {u: r for u, r in ROUTES.items() if "dates=" not in u}

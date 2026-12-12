@@ -227,8 +227,10 @@ def _espn_game(e, sport, lg):
                   {}).get("type") or {}
     label = taxonomy.sport_of("espn", sport)
     start = _unix(e.get("date") or comp.get("date"))
-    if not label or start is None or not e.get("id") or status.get("name") in ("STATUS_POSTPONED", "STATUS_CANCELED"):
+    if not label or start is None or not e.get("id"):
         return None
+    if status.get("name") in ("STATUS_POSTPONED", "STATUS_CANCELED"):    # the index drops its kept copy
+        return {"gone": True, "id": str(e["id"])}
     name = lg["name"] if lg else comp.get("altGameNote") or ""
     kind = lg["kind"] if lg else taxonomy.league_kind(name)
     return {"source": "espn", "id": str(e["id"]), "sport": label,
@@ -274,7 +276,8 @@ def _day_bounds(day):
 
 def espn_day(day, get_json=None):
     """ESPN's games of an Eastern day (`YYYYMMDD`) in every league. None when the league list or every scoreboard
-    did not answer; a day where only some scoreboards answered gives their games (the failures are logged)."""
+    did not answer; a day where only some scoreboards answered gives their games (the failures are logged). A
+    canceled or postponed game comes as {"gone": True, "id"}, so the index drops the copy it kept."""
     fetch = get_json or events._espn_json
     if busy("espn"):
         return None
@@ -297,7 +300,7 @@ def espn_day(day, get_json=None):
                     league = _league(sport, hl)
                     for e in hl.get("events") or []:
                         g = _espn_game(e, sport, league)
-                        if g and g["start"] < hi and (g["stop"] or g["start"]) >= lo:
+                        if g and (g.get("gone") or g["start"] < hi and (g["stop"] or g["start"]) >= lo):
                             games.append(g)
             return games
         data = fetch(SCOREBOARD % ("%s/%s" % (sport, "all" if how == "all" else lg["slug"]), day)) or {}

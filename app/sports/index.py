@@ -415,8 +415,15 @@ def _refresh(config, now, fns, sleep):
     for i, day in enumerate(eastern):
         if "espn" in fns:
             games = read("espn", "", day, i, lambda: fns["espn"](day))
-            by_league = {}
+            by_league, gone = {}, {g["id"] for g in games or [] if g.get("gone")}
+            if gone:    # canceled or postponed: the copy an earlier read kept goes, even with no game left that day
+                for k in [k for k in raw if k[0] == "espn" and k[2] == day]:
+                    rest = [g for g in raw[k][1] if str(g.get("id")) not in gone]
+                    if len(rest) != len(raw[k][1]):
+                        raw[k] = (raw[k][0], rest)
             for g in games or []:
+                if g.get("gone"):
+                    continue
                 by_league.setdefault(g.get("league_id") or g.get("league") or "", []).append(g)
             for scope, part in by_league.items():
                 keep("espn", scope, day, part)
