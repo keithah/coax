@@ -25,6 +25,14 @@ clubs get " Women"); a game in an international competition finds its clubs in
 any country. Games are one game when they have the same teams (or, without teams, the same title) and start
 within events.CLOCK_NEAR. A team has no league: its games carry theirs, so a club follows itself into a cup.
 
+Motorsport sessions carry each source's own title ("Crypto.com Miami Grand Prix Sprint" on ESPN, "Miami Grand Prix
+2026 Sprint" on JustWatch, the race as the bare "Abu Dhabi Grand Prix" on TheSportsDB), so two sources' teamless
+motorsport games are also one game when their series agree (_series), they are the same session (guide.session)
+with the same number (practice 1 is never practice 2) and start within CLOCK_NEAR. Measured on Dec 11, 2026: the
+three sources gave the same minute for all 9 sessions compared (Miami and Abu Dhabi F1, a NASCAR race), and the
+nearest two sessions of one kind and number were 4 h 25 min apart (a NASCAR qualifying and its race; an F1 sprint
+qualifying and sprint 19 h 30 min), so 30 minutes joins a session and never two.
+
 Stream URLs and credentials never enter the index.
 """
 
@@ -32,6 +40,7 @@ import datetime
 import json
 import logging
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -42,6 +51,7 @@ from app import guide
 from app.guide import events
 
 from . import taxonomy
+from .guide import session
 from .match import SQUAD, _words
 
 log = logging.getLogger("coax.sports.index")
@@ -142,6 +152,16 @@ def _close(a, b):
         return False
     i = next((i for i in range(len(ja)) if ja[i] != jb[i]), len(ja))
     return jb[i] in VOWELS and ja[i:] == jb[i + 1:]
+
+
+SESSION_NUMBER = re.compile(r"\b(?:practice|fp|qualifying|sprint|shootout|race) ?(\d)\b")     # of events._key
+
+
+def _series(a, b):
+    """Two league names of one racing series: one's words are all in the other's (ESPN "NASCAR Truck Series",
+    JustWatch "NASCAR Craftsman Truck Series")."""
+    a, b = set(events._key(a).split()), set(events._key(b).split())
+    return bool(a and b) and (a <= b or b <= a)
 
 
 def _days(now, zone):
@@ -422,10 +442,19 @@ def _build(raw, now):
         tkeys = [team_of(g, t) for t in g.get("teams") or [] if t.get("name")]
         bucket = (g["sport"], frozenset(tkeys)) if len(set(tkeys)) == 2 else (g["sport"], events._key(g["title"]))
         group = next((x for x in buckets.get(bucket, []) if abs(x["start"] - g["start"]) <= NEAR), None)
+        kind = session(g) if len(set(tkeys)) != 2 else None
+        if kind:    # a motorsport session under another source's title (see the module note)
+            number = SESSION_NUMBER.search(events._key(g["title"]))
+            heat = ("session", g["sport"], kind, number.group(1) if number else "")
+            group = group or next((x for x in buckets.get(heat, []) if abs(x["start"] - g["start"]) <= NEAR
+                                   and all(m[0]["source"] != g["source"] for m in x["members"])
+                                   and _series(g.get("league"), x["members"][0][0].get("league"))), None)
         if group is None:
             group = {"start": g["start"], "members": []}
-            buckets.setdefault(bucket, []).append(group)
             groups.append(group)
+        for k in (bucket, heat) if kind else (bucket,):     # found under its title or its session by the next source
+            if group not in buckets.setdefault(k, []):
+                buckets[k].append(group)
         group["members"].append((g, lkey, tkeys))
 
     # One competition under each source's own name (ESPN "NCAA - Football", JustWatch "NCAA Division I, FBS Post

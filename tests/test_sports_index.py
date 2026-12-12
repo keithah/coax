@@ -1,5 +1,6 @@
 """app.sports.index with fake source functions: no network."""
 
+import json
 import os
 import shutil
 import random
@@ -9,7 +10,7 @@ import unittest
 
 from app import guide
 from app.guide import events
-from app.sports import index
+from app.sports import index, sources
 
 NOW = 1797012000    # Dec 11, 2026 18:00 UTC
 H, D = 3600, 86400
@@ -397,6 +398,74 @@ class TeamBucketTest(unittest.TestCase):
                       teams=[dict(t, id="x" + t["id"]) for t in g["teams"]]) for g in games]
         raw[("thesportsdb", "", "20261211")] = (NOW, again)
         self.assertEqual(len(index._build(raw, NOW)["teams"]), len(names))
+
+
+FIX = os.path.join(os.path.dirname(__file__), "fixtures", "sports")
+FP3, QUALI, RACE = 1796466600, 1796479200, 1796562000   # Abu Dhabi 2026: Dec 5 10:30 and 14:00, Dec 6 13:00 UTC
+FRIDAY = FP3 - D
+
+
+def sportsdb(name):
+    with open(os.path.join(FIX, name), encoding="utf-8") as f:
+        return [sources._sportsdb_game(e) for e in json.load(f)["events"]]
+
+
+def session(source, gid, title, start, league="Formula 1", country=""):
+    return {"source": source, "id": gid, "sport": "Motorsport", "country": country, "league": league,
+            "league_id": "", "kind": "league", "start": start, "stop": None, "title": title, "teams": [],
+            "broadcasts": []}
+
+
+def built(*answers):
+    raw = {(games[0]["source"], str(i), "20261205"): (FRIDAY, list(games)) for i, games in enumerate(answers)}
+    return [(g["key"], g["title"], [m["source"] for m in g["sources_of"]])
+            for g in index._build(raw, FRIDAY)["games"]]
+
+
+class TeamlessTest(unittest.TestCase):
+    """One session of a racing weekend under each source's own title. TheSportsDB's rows are its real answer of
+    Dec 11, 2026 (free key, 3 events a day). ESPN's are shaped like sources._espn_games: its event name carries the
+    sponsor (racing-f1-20260501.json); this weekend's was not fetched."""
+
+    def test_a_session_of_two_sources_is_one_game(self):
+        tsdb = sportsdb("sportsdb-eventsday-2026-12-05-motorsport.json")
+        self.assertEqual([(g["title"], g["league"], g["start"]) for g in tsdb], [
+            ("Abu Dhabi Grand Prix Practice 3", "Formula 1", FP3),
+            ("Abu Dhabi Grand Prix Qualifying", "Formula 1", QUALI),
+            ("Abu Dhabi Sprint Race", "Formula 2", FP3 - 10 * H - 30 * 60)])       # no time given: midnight
+        tsdb.append(dict(tsdb[0], id="2408226", title="Abu Dhabi Grand Prix", start=RACE))  # the race: the bare name
+        espn = [session("espn", "1", "Etihad Airways Abu Dhabi Grand Prix Practice 3", FP3),
+                session("espn", "2", "Etihad Airways Abu Dhabi Grand Prix Qualifying", QUALI),
+                session("espn", "3", "Etihad Airways Abu Dhabi Grand Prix Race", RACE + 300)]
+        both = ["espn", "thesportsdb"]
+        self.assertEqual(built(espn, tsdb), [
+            ("thesportsdb:2409307", "Abu Dhabi Sprint Race", ["thesportsdb"]),
+            ("espn:1", "Etihad Airways Abu Dhabi Grand Prix Practice 3", both),
+            ("espn:2", "Etihad Airways Abu Dhabi Grand Prix Qualifying", both),
+            ("espn:3", "Etihad Airways Abu Dhabi Grand Prix Race", both)])
+        raw = {("espn", "", "20261205"): (FRIDAY, espn), ("thesportsdb", "", "20261205"): (FRIDAY, tsdb)}
+        leagues = index._build(raw, FRIDAY)["leagues"]      # and so one Formula 1, not one per race's country
+        self.assertEqual([k for k in leagues if k.endswith("/formula-1")], ["motorsport/united-arab-emirates/formula-1"])
+
+    def test_other_sessions_stay_apart(self):
+        def apart(a, b, league="Formula 1", source="thesportsdb", gap=20 * 60, espn="Formula 1"):
+            return len(built([session("espn", "1", a, FP3, espn)], [session(source, "2", b, FP3 + gap, league)])) == 2
+        self.assertFalse(apart("Miami Grand Prix Practice 1", "Miami GP Practice 1"))
+        self.assertTrue(apart("Miami Grand Prix Practice 1", "Miami GP Practice 2"))       # never by the clock alone
+        self.assertTrue(apart("Miami Grand Prix Sprint", "Miami GP"))                      # a sprint is not the race
+        self.assertTrue(apart("Miami Grand Prix Sprint Shootout", "Miami GP Sprint", gap=19 * H))
+        self.assertTrue(apart("Miami Grand Prix Race", "Miami E-Prix", league="Formula E"))
+        self.assertTrue(apart("Miami Grand Prix Race", "Miami GP", source="espn"))         # one source's two games
+        # ESPN's and JustWatch's real names of one series
+        self.assertFalse(apart("SpeedyCash.com 250", "NASCAR Craftsman Truck Series at Texas SpeedyCash.com 250",
+                               league="NASCAR Craftsman Truck Series", source="justwatch", espn="NASCAR Truck Series"))
+
+    def test_a_fight_card_of_two_sources_is_one_game_by_its_title(self):
+        tsdb = sportsdb("sportsdb-eventsday-2026-12-12-fighting.json")
+        espn = dict(session("espn", "600", "UFC 335: Oliveira vs. Lopes", tsdb[2]["start"],
+                            "Ultimate Fighting Championship"), sport="Combat")
+        self.assertEqual([x for x in built([espn], tsdb) if "UFC" in x[1]],
+                         [("espn:600", "UFC 335: Oliveira vs. Lopes", ["espn", "thesportsdb"])])
 
 
 if __name__ == "__main__":
