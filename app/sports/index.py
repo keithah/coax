@@ -339,7 +339,9 @@ def _refresh(config, now, fns, sleep):
             raw[(source, scope, day)] = (now, answer)
 
     first = min(eastern[0], utc[0])
-    raw = {k: v for k, v in raw.items() if k[2] >= first}
+    # and yesterday's answers: a game that started late yesterday can still be on (_build drops those that are over)
+    since = min(_days(now - 86400, ZONE)[0], _days(now - 86400, datetime.timezone.utc)[0])
+    raw = {k: v for k, v in raw.items() if k[2] >= since}
     fetched = {k: v for k, v in fetched.items() if k[2] >= first}
     cold = "refreshed_at" not in meta
 

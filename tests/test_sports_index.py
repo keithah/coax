@@ -189,6 +189,14 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(listed(6), ["espn:2"])
         self.assertEqual(listed(6.1), [])
 
+    def test_a_late_game_stays_listed_past_eastern_midnight(self):
+        late = dict(game("espn", "8", "NFL", "football/nfl", NOW + 9 * H, ("Bears", "11"), ("Packers", "12"),
+                         country="United States"), sport="American Football")    # 22:00 Eastern on Dec 11
+        self.fakes.espn["20261211"] = [ONE, PREM, late]
+        self.refresh(NOW + H)
+        self.refresh(NOW + 11.5 * H)        # 00:30 Eastern on Dec 12: Dec 11 is no longer read
+        self.assertIn("espn:8", [g["key"] for g in index.games(NOW + 8 * H, NOW + 12 * H)])
+
     def test_womens_league_club_is_another_team(self):
         # ESPN names a WSL club like the men's ("Chelsea"); JustWatch says "Chelsea FC" in "Super League Women"
         wsl = game("espn", "8", "English Women's Super League", "soccer/eng.w.1", NOW + 5 * H,
