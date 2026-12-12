@@ -18,7 +18,7 @@ let root, asks = 0, dayAsks = 0;
 
 function reset() {
   Object.assign(st, { view: "schedule", sport: null, day: null, browse: null, focus: null,
-    q: "", found: null, counter: null, status: null, open: new Set(), teams: {}, error: null });
+    q: "", found: null, counter: null, status: null, open: new Set(), teams: {}, leagues: {}, error: null });
 }
 reset();
 
@@ -40,7 +40,11 @@ export async function mount(el) {
   root.addEventListener("toggle", (e) => {
     const n = e.target, id = n.dataset?.id;
     if (!id) return;
-    if (n.open) { st.open.add(id); if (n.dataset.fill) fillTeam(n.dataset.fill); } else st.open.delete(id);
+    if (n.open) {
+      st.open.add(id);
+      if (n.dataset.fill) fillTeam(n.dataset.fill);
+      if (n.dataset.fillLeague) fillLeague(n.dataset.fillLeague);
+    } else st.open.delete(id);
   }, true);
   root.addEventListener("change", onChange);
   await loadDay();
@@ -261,9 +265,10 @@ async function reload() {
   if (b) st.browse = b;
   if (t && st.focus === fx) fx.data = t;
   if (f) st.found = f;
-  const open = Object.keys(st.teams);
+  const open = Object.keys(st.teams), openLeagues = Object.keys(st.leagues);
   st.teams = {};
-  await Promise.all(open.map(fillTeam));
+  st.leagues = {};
+  await Promise.all([...open.map(fillTeam), ...openLeagues.map(fillLeague)]);
   draw();
 }
 
@@ -374,7 +379,8 @@ const gameName = (g) => (g.teams || []).length ? [...g.teams].reverse().map((t) 
 let panel = null;
 
 // A game on screen by its key: the day's, the team's, or a team's opened in Browse.
-const gameLists = () => [...(st.day?.leagues || []).map((l) => l.games), st.focus?.data?.games, ...Object.values(st.teams).map((t) => t.games)];
+const gameLists = () => [...(st.day?.leagues || []).map((l) => l.games), st.focus?.data?.games, ...Object.values(st.teams).map((t) => t.games),
+  ...Object.values(st.leagues).map((l) => l.games)];
 
 export function findGame(key) {
   for (const games of gameLists()) { const g = (games || []).find((x) => x.key === key); if (g) return g; }
@@ -479,17 +485,24 @@ const count = (n) => `<span class="num faint small sp-count">${fmtInt(n)} ${n ==
 const node = (id, summary, kids, attrs = "", cls = "") => `<details class="sp-node${cls ? " " + cls : ""}" data-id="${esc(id)}"${st.open.has(id) ? " open" : ""}${attrs}><summary>${icon("chevron")}${summary}</summary><div class="sp-kids">${kids}</div></details>`;
 
 // Phase 1's tree, with the switches: the sport (Pin only) > country (International first, from the server) >
-// league or cup > team, each team opening in place to its games in every competition.
+// league or cup > its games, then its clubs (fetched when opened; an event with no teams, a WWE show or a golf
+// tournament, is a game here too), each club opening in place to its games in every competition. A name opens it alone.
 export function browseHtml(b) {
   if (!b) return '<p class="faint small sp-pad">Loading...</p>';
   const cs = b.countries || [];
   const sum = (ls) => ls.reduce((n, l) => n + (l.games || 0), 0);
   const sp = (st.day?.sports || []).find((x) => x.sport === b.sport) || { sport: b.sport };
+  const team = (t) => node(`t:${t.key}`, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}"><button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button></span><span class="sp-end">${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
+    st.teams[t.key] ? gamesHtml(st.teams[t.key].games, true) : '<p class="faint small sp-pad">Loading...</p>', ` data-fill="${esc(t.key)}"`);
+  const kids = (l) => {
+    const got = st.leagues[l.key];
+    if (!got) return '<p class="faint small sp-pad">Loading...</p>';
+    const clubs = (l.teams || []).map(team).join("");
+    return `${gamesHtml(got.games, true, false)}${clubs ? `<div class="sp-label">Clubs</div>${clubs}` : ""}`;
+  };
   const countries = cs.map((c) => node(`c:${c.country}`, `<span class="sp-name">${esc(c.country)}</span>${count(sum(c.leagues || []))}`,
-    (c.leagues || []).map((l) => node(`l:${l.key}`, `${logo(l.logo, l.name, "logo-sm")}<span class="sp-name" title="${esc(l.name)}">${esc(l.name)}</span><span class="sp-end">${kindMark(l.kind)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
-      (l.teams || []).map((t) => node(`t:${t.key}`, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}">${esc(t.name)}</span><span class="sp-end">${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
-        st.teams[t.key] ? gamesHtml(st.teams[t.key].games, true) : '<p class="faint small sp-pad">Loading...</p>', ` data-fill="${esc(t.key)}"`)).join("") || '<p class="faint small sp-pad">No teams listed.</p>',
-      ` data-row="${esc(l.key)}"`)).join(""))).join("");
+    (c.leagues || []).map((l) => node(`l:${l.key}`, `${logo(l.logo, l.name, "logo-sm")}<span class="sp-name" title="${esc(l.name)}"><button type="button" class="sp-link" data-league="${esc(l.key)}">${esc(l.name)}</button></span><span class="sp-end">${kindMark(l.kind)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
+      kids(l), ` data-row="${esc(l.key)}" data-fill-league="${esc(l.key)}"`)).join(""))).join("");
   return `<div class="sp-tree"><details class="sp-node sp-top" open><summary>${icon("chevron")}<b class="sp-name">${esc(b.sport || "")}</b>${count(sum(cs.flatMap((c) => c.leagues || [])))}${pinHtml(sp)}</summary>
     <div class="sp-kids">${countries || `<p class="faint small sp-pad">No ${esc(b.sport || "")} games in the next 14 days.</p>`}</div></details></div>`;
 }
@@ -500,6 +513,13 @@ const pinHtml = (s) => `<button type="button" class="sp-pin" data-pin="${esc(s.s
 export async function fillTeam(key) {
   if (st.teams[key]) return;
   try { st.teams[key] = await api.sportsTeam(key); } catch (e) { st.teams[key] = { games: [], error: e.message }; }
+  draw();
+}
+
+// A league opened in Browse: its games, fetched once and kept until the next switch.
+export async function fillLeague(key) {
+  if (st.leagues[key]) return;
+  try { st.leagues[key] = await api.sportsLeague(key); } catch (e) { st.leagues[key] = { games: [], error: e.message }; }
   draw();
 }
 

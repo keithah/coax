@@ -47,12 +47,16 @@ FOUND = {"leagues": [{"key": "l:efl", "name": "EFL Championship", "sport": "Unam
                     "league_names": ["EFL Championship", "FA Cup"], "games": 4, "in_guide": False}]}
 LEAGUE = {"league": {"key": "l:efl", "name": "EFL Championship", "sport": "Unamerican Football", "country": "England", "kind": "league", "logo": ""},
           "teams": [{"key": "t:lee", "name": "Leeds", "logo": "", "games": 3, "in_guide": True}], "in_guide": False, "games": [GAME_NONE]}
+WWE_RAW = {**GAME_FC, "key": "g9", "title": "WWE Raw", "league": {"key": "l:wwe", "name": "WWE"}, "teams": []}
+WWE = {"league": {"key": "l:wwe", "name": "WWE", "sport": "Combat", "country": "United States", "kind": "league", "logo": ""},
+       "teams": [], "in_guide": False, "games": [WWE_RAW]}
 REFUSED = ("Saturday 12:00 to Sunday 12:00 would have 63 game channels. coax allows 50 at any one time: Channels DVR lists only the "
            "first 750 channels of a source and syncs each change slowly, so hundreds of short-lived channels make the guide slow and unusable.")
 ROUTES = {"GET /api/sports/day": day("2026-12-06"), "GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football": day("2026-12-06"),
           "GET /api/sports/day?date=2026-12-09&sport=Unamerican%20Football": day("2026-12-09"),
           "GET /api/sports/browse?sport=Unamerican%20Football": BROWSE, "GET /api/sports/team?key=t%3Alee": TEAM,
           "GET /api/sports/league?key=l%3Aefl": LEAGUE,
+          "GET /api/sports/league?key=l%3Awwe": WWE,
           "GET /api/sports/search?q=sunder": FOUND, "GET /api/sports/search?q=zzz": {"leagues": [], "teams": []}}
 
 
@@ -512,7 +516,7 @@ return { hash, team, q, league, back: bodyHtml(), asked, parsed: [parseHash("#/s
 
     def test_browse_tree_and_open_at_a_league(self):
         got = self.run_js("""await pickDay(undefined); await showView("browse"); const closed = bodyHtml();
-st.open.add("c:England"); st.open.add("l:l:efl"); draw(); const opened = bodyHtml();
+st.open.add("c:England"); st.open.add("l:l:efl"); await fillLeague("l:efl"); const opened = bodyHtml();
 await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
         closed = got["closed"]
         self.assertLess(closed.index("International"), closed.index("England"))
@@ -524,9 +528,9 @@ await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
         self.assertIn('data-id="c:England" open', opened)
         self.assertIn('data-id="l:l:efl" open data-row="l:efl"', opened)
         # the name alone on its line on a phone (full name on hover); the kind, count and switch together after it
-        self.assertRegex(opened, r'<span class="sp-name" title="EFL Championship">EFL Championship</span><span class="sp-end">'
+        self.assertRegex(opened, r'<span class="sp-name" title="EFL Championship"><button type="button" class="sp-link" data-league="l:efl">EFL Championship</button></span><span class="sp-end">'
                                  r'<span class="sp-kind">league</span><span[^>]*>10 games</span><label class="switch sp-switch".*?</label></span>')
-        self.assertRegex(opened, r'<span class="sp-name" title="Leeds">Leeds</span><span class="sp-end"><span[^>]*>3 games</span>'
+        self.assertRegex(opened, r'<span class="sp-name" title="Leeds"><button type="button" class="sp-link" data-team="t:lee">Leeds</button></span><span class="sp-end"><span[^>]*>3 games</span>'
                                  r'<label class="switch sp-switch"[^>]*>.*?data-key="t:lee".*?</label></span>')
         self.assertIn("10 games", opened)
         self.assertIn('data-guide="league" data-key="l:efl"', opened)
@@ -534,6 +538,26 @@ await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
         self.assertIn('data-guide="team" data-key="t:lee"', opened)
         self.assertIn("GET /api/sports/team?key=t%3Alee", got["asked"])  # a team opens in place to its games
         self.assertIn("Arsenal v. Bournemouth", got["team"])
+
+    def test_an_opened_league_lists_its_games_also_without_teams(self):
+        got = self.run_js("""st.browse = { sport: "Combat", countries: [{ country: "United States", leagues: [
+  { key: "l:wwe", name: "WWE", kind: "league", in_guide: false, games: 1, teams: [] }] }] };
+st.view = "browse"; st.open.add("c:United States"); st.open.add("l:l:wwe"); const loading = bodyHtml();
+await fillLeague("l:wwe"); await fillLeague("l:efl"); const g = findGame("g9")?.title;
+st.browse.countries[0].leagues.push(BROWSE_EFL); st.open.add("l:l:efl");
+return { loading, html: bodyHtml(), g, asked };""".replace("BROWSE_EFL", json.dumps(BROWSE["countries"][1]["leagues"][0])))
+        self.assertIn('data-fill-league="l:wwe"', got["loading"])
+        self.assertIn("GET /api/sports/league?key=l%3Awwe", got["asked"])
+        html = got["html"]
+        self.assertIn('data-game="g9"', html)                       # the show itself, opening the game panel
+        self.assertIn("WWE Raw", html)
+        self.assertEqual(got["g"], "WWE Raw")
+        self.assertNotIn("No teams listed", html)
+        self.assertNotIn("sp-comp", html.split('data-id="l:l:efl"')[0])   # the league names the competition
+        efl = html.split('data-id="l:l:efl"')[1]
+        self.assertLess(efl.index('data-game="g2"'), efl.index("Clubs"))   # games first, then its clubs
+        self.assertIn('data-fill="t:lee"', efl)
+        self.assertIn('data-league="l:wwe">WWE</button>', html)     # a name opens it alone
 
     def test_status_line_is_quiet_text_by_the_counter(self):
         # the day's answer carries the status: no other request on load
