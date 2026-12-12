@@ -612,7 +612,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
     GUIDE = {"dvr": {"configured": True, "stations": 120},
              "own": [{"id": "p1", "name": "Alpha", "kind": "provider", "channels": 30, "programs": 900,
                       "read_at": 1700000000, "days_ahead": 5, "error": "", "native": None}],
-             "fastchannels": {"channels": 12}, "events": 4, "no_guide": 7, "xmltv_none": 9,
+             "fastchannels": {"channels": 12}, "no_guide": 7, "xmltv_none": 9,
              "lineups": [{"id": "l1", "name": "Main", "guide": "gracenote"}, {"id": "l2", "name": "Kids", "guide": "xmltv"}]}
 
     def guide_fn(self, name, call):
@@ -824,7 +824,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
     def test_guide_summary_rows_in_order(self):
         out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(self.GUIDE))
         spots = [out.index(t) for t in ("Channels DVR", "Each channel's own guide", "FastChannels by station",
-                                        "Event slots", "No guide")]
+                                        "No guide")]
         self.assertEqual(spots, sorted(spots))
         self.assertIn("Gracenote, for 120 channels with a station", out)
         self.assertIn("5 days ahead", out)
@@ -848,13 +848,12 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertIn("9 without programs in other players", out)
 
     def test_guide_summary_plurals_and_null_days(self):
-        s = dict(self.GUIDE, dvr={"configured": True, "stations": 1}, fastchannels={"channels": 1}, events=1,
+        s = dict(self.GUIDE, dvr={"configured": True, "stations": 1}, fastchannels={"channels": 1},
                  no_guide=1, xmltv_none=1,
                  own=[dict(self.GUIDE["own"][0], channels=1, days_ahead=1),
                       dict(self.GUIDE["own"][0], id="p2", name="Beta", channels=2, days_ahead=None)])
         out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(s))
-        for text in ("1 channel with a station", "1 channel, 1 day ahead", "2 channels<", "1 channel<",
-                     "1 channel, airings"):
+        for text in ("1 channel with a station", "1 channel, 1 day ahead", "2 channels<", "1 channel<"):
             self.assertIn(text, out)
         self.assertNotIn("1 channels", out)
         self.assertNotIn("1 days", out)

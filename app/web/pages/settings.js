@@ -208,7 +208,6 @@ function guideSummaryHtml(s) {
   const subs = own.map((o) => `<div class="small" style="${COLS}"><span style="min-width:0;padding-left:16px">${esc(o.name)}</span><span style="min-width:0">${o.error ? `<span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px">${esc(o.error)}</span>` : `${plural((o.channels || 0) - (o.missing || 0), "channel")}${o.missing > 0 ? `, ${o.missing} without real programs` : ""}${o.days_ahead == null ? "" : `, ${plural(o.days_ahead, "day")} ahead`}`}</span></div>`).join("");
   rows.push(`<div class="stack" style="gap:6px">${guideRow("Each channel's own guide", own.length ? "" : "None set up", "", !own.length)}${subs}</div>`);
   if (s.fastchannels) rows.push(guideRow("FastChannels by station", plural(s.fastchannels.channels || 0, "channel"), "", !s.fastchannels.channels));
-  if (s.events > 0) rows.push(guideRow("Event slots", `${plural(s.events, "channel")}, airings from their names`, "", false));
   const other = s.xmltv_none !== s.no_guide ? `${s.xmltv_none || 0} without programs in other players` : "";
   rows.push(guideRow("No guide", plural(s.no_guide || 0, "channel"), other, !s.no_guide));
   return `<div class="card-head"><div><h2>Where your guide comes from</h2><p class="faint small">In the order coax tries them for each channel.</p></div></div><div class="card-body stack" style="gap:10px">${rows.join("")}</div>`;
