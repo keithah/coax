@@ -1,0 +1,98 @@
+"""app.sports.airings: a game channel takes its Gracenote airing's description and picture from the guides coax
+keeps (the Channels DVR guide index here), through plugins.ENRICHERS, into the stored plan and the lineup XMLTV."""
+
+import shutil
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from app import config as configmod
+from app import guide
+from app.guide import dvrguide, index
+from app.sports import airings, channels, plugins
+
+NOW = 1797012000    # Fri Dec 11, 2026 18:00 UTC
+H = 3600
+DVR = {"channels_dvr": {"url": "http://dvr:8089"}}
+
+
+def game(key="espn:1", start=NOW + 2 * H, teams=("Buffalo Bills", "Kansas City Chiefs")):
+    return {"key": key, "sport": "American Football", "league_key": "l/nfl", "league": {"key": "l/nfl", "name": "NFL"},
+            "start": start, "stop": None, "title": "%s at %s" % teams,
+            "teams": [{"key": "t/%d" % i, "name": t, "logo": "http://logo/%d" % i} for i, t in enumerate(teams)],
+            "sources": [{"provider": "p1", "stream_id": "11", "name": "x", "provider_kind": "iptv"}]}
+
+
+class GracenoteAiringsTest(unittest.TestCase):
+    def setUp(self):
+        self.cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.cache)
+        old, guide.CACHE_DIR = guide.CACHE_DIR, self.cache
+        self.addCleanup(setattr, guide, "CACHE_DIR", old)
+        data = tempfile.TemporaryDirectory()
+        self.addCleanup(data.cleanup)
+        p = mock.patch.object(configmod, "DATA_DIR", data.name)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def write(self, programs, config=DVR):
+        with index.Writer(dvrguide.SOURCE, now=NOW, origin=dvrguide._origin(config)) as w:
+            for cid in ("c1", "c2", "c3"):
+                w.channel(cid, {"id": cid, "name": cid})
+            for p in programs:
+                w.program(*p)
+            w.commit()
+
+    def airings(self):
+        start = NOW + 2 * H
+        return [
+            # coax's own game channel coming back through Channels DVR: no Gracenote id, never taken
+            ("c3", start, start + 3 * H, "NFL", "Kansas City Chiefs v Buffalo Bills", "Ours, not Gracenote's.",
+             "http://ours.png", ""),
+            # one team only, and two hours off: neither is the game
+            ("c2", start, start + 3 * H, "NFL Football", "Bills at Jets", "Wrong game.", "http://jets.png", "EP1"),
+            ("c2", start + 2 * H, start + 5 * H, "NFL Football", "Bills at Chiefs", "Too late.", "http://late.png",
+             "EP2"),
+            ("c1", start, start + 3 * H, "NFL Football", "Buffalo Bills at Kansas City Chiefs",
+             "From Arrowhead Stadium.", "http://gracenote/nfl.jpg", "EP3")]
+
+    def test_finds_the_gracenote_airing_by_both_teams_and_time(self):
+        self.write(self.airings())
+        self.assertEqual(airings.find(DVR, [game()]), {"espn:1": {
+            "desc": "From Arrowhead Stadium.", "image": "http://gracenote/nfl.jpg", "program_id": "EP3",
+            "guide": "dvr"}})
+
+    def test_off_without_a_channels_dvr(self):
+        self.write(self.airings())
+        self.assertFalse(plugins.Gracenote().enabled({}))
+        self.assertEqual(plugins.enrich({}, [game()]), {})
+
+    def test_another_servers_copy_is_not_read(self):
+        self.write(self.airings(), config={"channels_dvr": {"url": "http://other:8089"}})
+        self.assertEqual(airings.find(DVR, [game()]), {})
+
+    def test_plan_stores_it_and_the_guide_shows_it_once(self):
+        self.write(self.airings())
+        follows = dict(DVR, sports={"guide": [{"kind": "league", "key": "l/nfl"}]}, providers=[{"id": "p1"}])
+        with mock.patch("app.guide.xmltv.refresh_events") as refresh:
+            out = channels.plan(follows, NOW, games=[game()])
+            channels.plan(follows, NOW + 60, games=[game()])        # the same airing: nothing changed
+        self.assertEqual(refresh.call_count, 1)
+        (a,) = out.values()
+        self.assertEqual(a["info"], {"desc": "From Arrowhead Stadium.", "image": "http://gracenote/nfl.jpg",
+                                     "program_id": "EP3"})
+        from app.guide import xmltv
+        cfg = configmod.default_config()
+        cfg["lineups"] = [{"id": "main", "name": "Main", "guide": "xmltv", "channels": []}]
+        with mock.patch("time.time", return_value=NOW + 60):
+            chans, programs = xmltv.game_entries(cfg, "main", now=NOW + 60)
+        self.assertEqual(chans[0].find("icon").get("src"), "http://logo/1")      # the channel keeps the team logo
+        game_prog = programs[-1]
+        self.assertTrue(game_prog.findtext("desc").endswith("From Arrowhead Stadium."))
+        self.assertEqual(game_prog.find("icon").get("src"), "http://gracenote/nfl.jpg")
+        self.assertNotIn("EP3", "".join(e.text or "" for e in game_prog.iter()))   # the Gracenote id stays ours
+
+
+if __name__ == "__main__":
+    unittest.main()

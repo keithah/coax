@@ -2344,6 +2344,13 @@ There are two controls, and they do different things:
   off removes those channels at the next refresh. Pins and switches are saved in coax, so every device sees the same
   page.
 
+**What a game channel shows in the guide.** Its program is titled with the league and named for the matchup, with
+an *Upcoming* program before the start. When a Gracenote guide coax already reads lists the same game (your Channels
+DVR's guide, or a Plex guide source: an airing that names both teams and starts within half an hour of the game),
+the game channel takes that listing's description and picture. Nothing extra is downloaded for it, and the
+listing's own program id is never written into coax's guide, so a Channels DVR pass for the original airing does not
+also record the game channel.
+
 **Every game opens.** Tap a game to see its teams, its sources, best first, and the *Add to guide* switches of its
 league and teams. A game on now with a source has *Watch*, which plays it in the browser.
 

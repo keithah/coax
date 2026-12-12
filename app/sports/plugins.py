@@ -1,4 +1,5 @@
-"""The sports index's schedule sources, in rank order. Adding a source is a class here and one line in SOURCES.
+"""The sports index's schedule sources and the game enrichers, each in rank order. Adding one is a class here and
+one line in SOURCES or ENRICHERS.
 
 A source says what to read; the index reads it (when due, PAUSE apart, a refusing source left alone, failures
 kept per day) and builds games from every answer. reads(config, fns, days, ctx) yields Read rows:
@@ -21,6 +22,9 @@ earlier ones left.
 """
 
 import collections
+import logging
+
+log = logging.getLogger("coax.sports.plugins")
 
 JW_FIRST = "US"             # JustWatch's events are read with this country's offers (else the first listed)
 JW_LATER = 30               # reads of the other countries' offers in one refresh
@@ -109,3 +113,48 @@ class TheSportsDB:
 
 # Rank: when two sources list one game, the game's key and fields come from the first.
 SOURCES = (Espn(), JustWatch(), TheSportsDB())
+
+
+# ---------------------------------------------------------------- enrichers
+#
+# An enricher adds facts to games the guide lists. enrich(config, games) -> {game key: {field: value}} over the
+# fields below, and never makes a request: it reads what is kept on disk (a guide index, its own cache filled by a
+# timer of its own), so the game channel plan can ask it at once, also inside a request. For each field the first
+# enricher in ENRICHERS with a value wins.
+
+FIELDS = ("desc", "image", "program_id")
+
+
+class Gracenote:
+    """The game's Gracenote airing in coax's Gracenote guides (app.guide.airings, through app.sports.airings)."""
+    NAME = "gracenote"
+
+    def enabled(self, config):
+        from . import airings
+        return airings.enabled(config)
+
+    def enrich(self, config, games):
+        from . import airings
+        return airings.find(config, games)
+
+
+ENRICHERS = (Gracenote(),)
+
+
+def enrich(config, games):
+    """{game key: {field: value}} from every enricher that can run, first value per field wins. Never raises."""
+    out = {}
+    for e in ENRICHERS:
+        try:
+            if not e.enabled(config):
+                continue
+            found = e.enrich(config, games) or {}
+        except Exception:  # noqa: BLE001 - the games keep what the other enrichers give
+            log.exception("enricher %s failed", e.NAME)
+            continue
+        for key, info in found.items():
+            mine = out.setdefault(key, {})
+            for f in FIELDS:
+                if info.get(f) and f not in mine:
+                    mine[f] = info[f]
+    return {k: v for k, v in out.items() if v}

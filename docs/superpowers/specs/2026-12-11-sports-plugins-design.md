@@ -164,8 +164,17 @@ One change at a time; each phase ships on its own with its tests.
    `clock` and `_espn_json` (tests patch them on `events`; moved code would stop being patched), `_time_ok` (calls
    `clock`), and `parse`, whose closure is the slot-name machinery: it moves, or is rewritten, with the slot and
    teamless matcher in phase 4.
-3. **Enrichment seam.** `plugins.ENRICHERS`, the cache, the snapshot fields, `game_entries` output, the
-   plan-changed check, the background pass after a follow. First enricher: TheSportsDB (it already has a key).
+3. **Enrichment seam.** Built, with Gracenote as the first enricher. `plugins.ENRICHERS` and `plugins.enrich`
+   (first value per field wins over `desc`, `image`, `program_id`); `enrich` never makes a request, so
+   `channels._plan` calls it inline (also inside POST /api/sports/guide) and stores the result as the assignment's
+   `info`; `game_entries` writes the description after the matchup line and the picture as the programme icon
+   (the channel icon stays the team logo); the Gracenote program id stays in the snapshot only. Gracenote is core
+   coax, not sports: `app/guide/airings.py` lists the Gracenote guides coax keeps (the Channels DVR guide `dvr`, only
+   airings with a Gracenote program id, only a copy of the configured server; each Plex guide source `xmltv-<id>`)
+   and searches them for airings near a time; anything in coax can use it. `app/sports/airings.py` adds only the
+   game rule (both teams in the title or subtitle, start within `CLOCK_NEAR`) and a fixed pick, so the plan does
+   not change hourly. zap2it (being added in its own session) joins with one line in `app.guide.airings.guides()`. Next enricher: TheSportsDB, with
+   an hourly fetch into its own cache and `enrich` reading only that cache.
 4. **Combat.** Stronger teamless merge; Sherdog, WhoFights, TrillerTV as sources and enrichers; ESPN card bouts;
    teamless and slot matcher in `match.find`. The inline cases in `tests/test_event_fight_card.py` become their
    tests.
@@ -175,9 +184,8 @@ One change at a time; each phase ships on its own with its tests.
 
 ## Open questions
 
-1. **Gracenote airings.** The Channels DVR guide fetch (`Guide._fetch`) is the only rich metadata for NFL, NBA,
-   MLB and NHL games (description, image, live/new, alternate casts). Nothing in `app/sports` replaces it. Keep it
-   as an enricher (needs the Channels DVR URL; cheap, local), or drop it?
+1. **Gracenote airings.** Answered (Dec 12): kept, as one Gracenote enricher over every Gracenote guide coax
+   keeps (Channels DVR, Plex; zap2it when it exists), reading the guide indexes rather than `Guide._fetch`.
 2. **Order against sports-channels.** This touches the same files (`index.py`, `channels.py`,
    `xmltv.game_entries`, `match.py`). Land it after `feat/sports-channels` merges, or build on top of that branch
    now?
