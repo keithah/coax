@@ -9,6 +9,7 @@ from app.guide import events, xmltv
 log = logging.getLogger("coax.guide.output")
 
 STATION_ID_MODES = ("gracenote", "both")
+GAME_FIRST, GAME_LAST = 6000, 6299    # the game channel pool (app.sports.channels): reserved, never handed out here
 
 
 def _attr(value):
@@ -186,6 +187,16 @@ def unique_numbers(numbers, keep=bool, floor=0):
     return out
 
 
+def row_numbers(rows, keep=bool):
+    """unique_numbers over numbered() rows, the game channels' pool numbers claimed first, so a lineup channel on
+    one of them moves and the game channel never does."""
+    order = sorted(range(len(rows)), key=lambda i: not is_game(rows[i][0]))    # stable: the rest keep their order
+    out = [""] * len(rows)
+    for i, n in zip(order, unique_numbers([rows[i][1] for i in order], keep)):
+        out[i] = n
+    return out
+
+
 def numbered(config, lineup_id):
     """(channel, channel number, name) for each channel m3u() lists for a lineup, in its order. A lineup with a start
     number numbers its channels in its own order from there; a lineup with a TV lineup (number_lineup) takes that
@@ -193,11 +204,39 @@ def numbered(config, lineup_id):
     entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
     lineup = find_lineup(config, lineup_id)
     if lineup.get("number_lineup"):
-        return _real_numbers(config, lineup, entries)
+        return _real_numbers(config, lineup, entries) + games(config, lineup)
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     return [(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
-            for ch, position, name in entries]
+            for ch, position, name in entries] + games(config, lineup)
+
+
+def carries_games(lineup):
+    """Whether a lineup lists the game channels: switched on and sending XMLTV (D3): a Gracenote-only lineup cannot
+    carry custom programs."""
+    return lineup.get("enabled", True) is not False and (lineup.get("guide") or "per-channel") != "gracenote"
+
+
+def games(config, lineup):
+    """(channel, number, name) of the live game channels a lineup lists, after its own channels: their pool numbers
+    as they are (no start number, no TV lineup numbers). Never in channel collections (grouped), as they come and go."""
+    if not carries_games(lineup):
+        return []
+    try:
+        from app.sports import channels
+        return [(ch, str(ch["game_number"]), ch.get("name") or "") for ch in channels.channels(config)]
+    except Exception:  # noqa: BLE001 - a bug in the sports code must not empty the playlist
+        log.exception("game channels left out of lineup %s", lineup.get("id"))
+        return []
+
+
+def is_game(ch):
+    return "game_number" in ch
+
+
+def tvg_id(ch):
+    """The channel-id and tvg-id: coax-<id>, or a game channel's fixed coax-game-<n>."""
+    return "coax-game-%d" % ch["game_number"] if is_game(ch) else "coax-%s" % ch["id"]
 
 
 def _tuner_number(providers, ch):
@@ -280,6 +319,7 @@ def _real_numbers(config, lineup, entries, carried=None):
     block = block if isinstance(block, int) and not isinstance(block, bool) else block_start(numbers["stations"])
     channels = list(listing(config, lineup))
     reserved = {_num(n) for n in numbers["stations"].values()}   # the TV lineup's own numbers: never handed out
+    reserved |= {(n, "") for n in range(GAME_FIRST, GAME_LAST + 1)}   # nor the game channels'
     taken, got, wanted, near = set(), {}, {}, {}
 
     def claim(i, n):
@@ -354,7 +394,7 @@ def m3u(config, lineup_id):
     lines = ["#EXTM3U"]
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
     for ch, number, name in numbered(config, lineup_id):
-        coax_id = f"coax-{ch['id']}"
+        coax_id = tvg_id(ch)
         attrs = [
             ("channel-id", coax_id),
             ("tvg-id", coax_id),
@@ -377,7 +417,7 @@ def direct_url(config, ch):
 
     Channels DVR then plays the tuner directly and the video never passes through coax; the price is no failover
     to the channel's backups (they play only with transcoding on, where coax proxies the tuner)."""
-    if (config.get("transcode") or "off") != "off":
+    if (config.get("transcode") or "off") != "off" or is_game(ch):
         return ""
     providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)
