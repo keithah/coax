@@ -256,8 +256,25 @@ class GameDvrSync(unittest.TestCase):
         self.assertIn(self.DOWNLOAD, calls)
         self.assertNotIn(self.FORCE, calls)
 
+    def test_a_card_part_moving_downloads_the_guide(self):
+        def card(main_start):
+            return assignment("espn:1", start=NOW + H, teams=(), parts=[
+                {"key": "espn:1", "title": "UFC 300: Prelims", "start": NOW + H, "stop": None},
+                {"key": "espn:2", "title": "UFC 300: Main Card", "start": main_start, "stop": None}])
+        GameOutputs.store(self, n6000=card(NOW + 2 * H), n6001=assignment("espn:3", start=NOW + 2 * H))
+        self.syncer.sync_all(tick=True)
+        self.fake.requests.clear()
+        self.events_calls.clear()
+        GameOutputs.store(self, n6000=card(NOW + 2.5 * H), n6001=assignment("espn:3", start=NOW + 2 * H))
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(len(self.events_calls), 1)
+        self.assertIn(self.DOWNLOAD, self.fake.calls())
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)     # an unchanged card is no work
+        self.assertEqual(self.fake.calls(), [])
+
     CHANNELS = ("GET", "/devices/M3U-coaxcable/channels")
-    LISTED = [{"ID": "coax-1"}, {"ID": "coax-game-6000"}, {"ID": "coax-game-6001"}]
+    LISTED =[{"ID": "coax-1"}, {"ID": "coax-game-6000"}, {"ID": "coax-game-6001"}]
 
     def come(self):
         """A third game channel comes; the XMLTV rewrite is recorded among the DVR's requests."""

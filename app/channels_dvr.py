@@ -437,7 +437,9 @@ def _snapshot(cfg, lineup_id, m3u_func):
     # The game channels listed, as the M3U lists them (one ending hides with no plan run): a change rewrites their
     # guide and downloads it. Their numbers never count as a renumber: each number keeps its channel id, and their
     # XMLTV programs are healed by the lineup's own guide download.
-    games = tuple((ch["game_number"], ch["id"], ch["game"].get("start"), ch["game"].get("end"), name)
+    # A card part's start or title is a program of its own in the XMLTV: a part that moves is a change too.
+    games = tuple((ch["game_number"], ch["id"], ch["game"].get("start"), ch["game"].get("end"), name,
+                   tuple((p.get("key"), p.get("start"), p.get("title")) for p in ch["game"].get("parts") or []))
                   for ch, _n, name in output.games(cfg, lineup))
     numbers = {cid: n for cid, n in _numbers(text, start).items() if not cid.startswith("coax-game-")} if built else None
     return {"m3u": text, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
