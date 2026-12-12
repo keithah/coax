@@ -18,7 +18,7 @@ let root, asks = 0, dayAsks = 0;
 
 function reset() {
   Object.assign(st, { view: "schedule", sport: null, day: null, browse: null, focus: null,
-    q: "", found: null, counter: null, status: null, open: new Set(), teams: {}, leagues: {}, error: null });
+    q: "", found: null, offseason: false, counter: null, status: null, open: new Set(), teams: {}, leagues: {}, error: null });
 }
 reset();
 
@@ -27,7 +27,7 @@ export async function mount(el) {
   dayAsks++;      // a day asked by an earlier mount never lands here
   reset();
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Schedules</div><h1>Sports</h1></div></div>
-  <label class="search sp-search"><span class="sr-only">Search teams and leagues</span>${icon("search")}<input class="input" id="spQ" type="search" placeholder="Search teams and leagues" autocomplete="off"></label>
+  <div class="sp-filters"><label class="search sp-search"><span class="sr-only">Search teams and leagues</span>${icon("search")}<input class="input" id="spQ" type="search" placeholder="Search teams, leagues, countries" autocomplete="off"></label>${switchHtml("", false, "Off-season", 'data-offseason title="Also list leagues and sports with no games in the next 14 days"').replace('class="switch"', 'class="switch sp-off"')}</div>
   <div id="spBody"></div>`;
   const box = $("#spQ", root);
   box.addEventListener("input", () => search(box.value.trim()));
@@ -110,7 +110,7 @@ function draw() {
 async function loadDay(date, sport) {
   const n = ++dayAsks;
   let day, error = null;
-  try { day = await api.sportsDay(date, sport); } catch (e) { error = e.message; }
+  try { day = await api.sportsDay(date, sport, st.offseason); } catch (e) { error = e.message; }
   if (n !== dayAsks) return;      // a later day (or another mount) owns the view
   if (day) {
     st.day = day;
@@ -123,7 +123,7 @@ async function loadDay(date, sport) {
 }
 
 async function loadBrowse(sport) {
-  try { st.browse = await api.sportsBrowse(sport); st.error = null; } catch (e) { st.error = e.message; }
+  try { st.browse = await api.sportsBrowse(sport, st.offseason); st.error = null; } catch (e) { st.error = e.message; }
   draw();
 }
 
@@ -175,7 +175,7 @@ export async function search(text) {
   st.q = text;
   let ans = null;
   if (text) {
-    try { ans = await api.sportsSearch(text); } catch (e) { ans = { error: e.message }; }
+    try { ans = await api.sportsSearch(text, st.offseason); } catch (e) { ans = { error: e.message }; }
     if (n !== asks) return;
   }
   st.found = ans;
@@ -189,6 +189,13 @@ export async function pin(sport, on) {
     for (const s of st.day?.sports || []) s.pinned = pinned.has(s.sport);
   } catch (e) { toastError("Could not pin the sport", e); }
   draw();
+}
+
+// Off-season off (the default): only sports, leagues and clubs with games in the next 14 days. On: the rest too, marked.
+export async function setOffseason(on) {
+  st.offseason = on;
+  await reload();
+  return true;
 }
 
 // Pin a league or club (page only): it shows first on the day and in Browse.
@@ -213,6 +220,7 @@ export async function setGuide(kind, key, on, input, sessions) {
 
 // A change of a guide switch or of a session box, saved: null for any other change, else whether it was saved.
 export function onChange(e) {
+  if (e.target.dataset?.offseason !== undefined) return setOffseason(e.target.checked);
   const i = e.target.closest("input[data-guide], input[data-session]");
   if (!i) return null;
   if (i.dataset.guide) return setGuide(i.dataset.guide, i.dataset.key, i.checked, i);
@@ -261,10 +269,10 @@ async function reload() {
   const day = st.day, sport = st.sport;
   const fx = st.focus;
   const [d, b, t, f] = await Promise.all([
-    day ? api.sportsDay(day.date, day.sport).catch(() => day) : null,
-    st.browse ? api.sportsBrowse(st.browse.sport).catch(() => st.browse) : null,
+    day ? api.sportsDay(day.date, day.sport, st.offseason).catch(() => day) : null,
+    st.browse ? api.sportsBrowse(st.browse.sport, st.offseason).catch(() => st.browse) : null,
     fx?.data ? (fx.kind === "league" ? api.sportsLeague(fx.key) : api.sportsTeam(fx.key)).catch(() => fx.data) : null,
-    st.q ? api.sportsSearch(st.q).catch(() => st.found) : null,
+    st.q ? api.sportsSearch(st.q, st.offseason).catch(() => st.found) : null,
   ]);
   if (d) { st.day = d; st.counter = d.counter || st.counter; st.status = d.status || st.status; }
   st.sport = sport;
@@ -492,7 +500,9 @@ export function toggleSources(btn) {
 }
 
 const kindMark = (k) => `<span class="sp-kind">${k === "cup" ? "cup" : "league"}</span>`;
-const count = (n) => `<span class="num faint small sp-count">${fmtInt(n)} ${n === 1 ? "game" : "games"}</span>`;
+// a league with no games in the 14 days (listed only with Off-season on, or alone from the address) is marked
+const count = (n) => n ? `<span class="num faint small sp-count">${fmtInt(n)} ${n === 1 ? "game" : "games"}</span>`
+  : '<span class="small sp-count sp-offmark" title="No games in the next 14 days">Off-season</span>';
 const node = (id, summary, kids, attrs = "", cls = "") => `<details class="sp-node${cls ? " " + cls : ""}" data-id="${esc(id)}"${st.open.has(id) ? " open" : ""}${attrs}><summary>${icon("chevron")}${summary}</summary><div class="sp-kids">${kids}</div></details>`;
 
 // Phase 1's tree, with the switches: the sport (Pin only) > country (International first, from the server) >
@@ -552,7 +562,7 @@ export function focusHtml(f) {
   if (!x) return '<p class="faint small sp-pad">Loading...</p>';
   const league = f.kind === "league", d = f.data;
   const where = [x.sport, x.country || "International"].filter(Boolean).join(" · ");
-  const head = `<div class="sp-row sp-thead"><button type="button" class="btn btn-sm btn-ghost" data-tab="browse">${icon("chevron", 'style="transform:rotate(90deg)"')}Browse</button>${logo(x.logo, x.name, "logo-sm")}<span class="sp-name"><b>${esc(x.name)}</b> ${league ? kindMark(x.kind) : ""} <span class="faint small">${esc(where)}</span></span>${favHtml(f.kind, { ...x, pinned: d.pinned })}${guideSwitch(f.kind, x.key, d.in_guide)}${league ? sessionsHtml(x.key, d.sessions) : ""}</div>`;
+  const head = `<div class="sp-row sp-thead"><button type="button" class="btn btn-sm btn-ghost" data-tab="browse">${icon("chevron", 'style="transform:rotate(90deg)"')}Browse</button>${logo(x.logo, x.name, "logo-sm")}<span class="sp-name"><b>${esc(x.name)}</b> ${league ? kindMark(x.kind) : ""} <span class="faint small">${esc(where)}</span></span>${(d.games || []).length ? "" : count(0)}${favHtml(f.kind, { ...x, pinned: d.pinned })}${guideSwitch(f.kind, x.key, d.in_guide)}${league ? sessionsHtml(x.key, d.sessions) : ""}</div>`;
   const clubs = league && (d.teams || []).length ? `<div class="sp-label">Clubs</div>${d.teams.map((t) => teamRowHtml(t)).join("")}` : "";
   return `${head}${gamesHtml(d.games, true, !league)}${clubs}`;
 }

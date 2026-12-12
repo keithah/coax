@@ -75,9 +75,10 @@ export const routes = {
   sports: () => "/api/sports",
   sportsLeague: (key) => `/api/sports/league${qs({ key })}`,
   sportsTeam: (key) => `/api/sports/team${qs({ key })}`,
-  sportsSearch: (q) => `/api/sports/search${qs({ q })}`,
-  sportsDay: (date, sport) => `/api/sports/day${qs({ date, sport })}`,
-  sportsBrowse: (sport) => `/api/sports/browse${qs({ sport })}`,
+  // offseason: leagues and sports with no games in the 14 days listed too
+  sportsSearch: (q, offseason) => `/api/sports/search${qs({ q, offseason: offseason ? 1 : null })}`,
+  sportsDay: (date, sport, offseason) => `/api/sports/day${qs({ date, sport, offseason: offseason ? 1 : null })}`,
+  sportsBrowse: (sport, offseason) => `/api/sports/browse${qs({ sport, offseason: offseason ? 1 : null })}`,
   sportsPin: () => "/api/sports/pin",
   sportsGuide: () => "/api/sports/guide",
   sportsRecord: () => "/api/sports/record",
@@ -273,11 +274,11 @@ export const api = {
   sportsLeague: (key) => get(routes.sportsLeague(key)),
   sportsTeam: (key) => get(routes.sportsTeam(key)),
   // {leagues: [{key, name, sport, country, games}], teams: [{key, name, sport, country, league_names}]}, 50 of each at most
-  sportsSearch: (q) => get(routes.sportsSearch(q)),
+  sportsSearch: (q, offseason) => get(routes.sportsSearch(q, offseason)),
   // {date, sport, days: [{date, games}] x14, leagues: [{key, name, country, kind, logo, in_guide, games}], sports: [{sport, pinned, games}], counter: {used, limit}}
-  sportsDay: (date, sport) => get(routes.sportsDay(date, sport)),
+  sportsDay: (date, sport, offseason) => get(routes.sportsDay(date, sport, offseason)),
   // {sport, countries: [{country, leagues: [{key, name, kind, in_guide, games, teams: [{key, name, logo, in_guide, games}]}]}]}
-  sportsBrowse: (sport) => get(routes.sportsBrowse(sport)),
+  sportsBrowse: (sport, offseason) => get(routes.sportsBrowse(sport, offseason)),
   sportsPin: (sport, pinned) => post(routes.sportsPin(), { sport, pinned }),
   // a league or team pinned first on the Sports page (page only): 200 {favorites: [{kind, key}]}
   sportsFavorite: (kind, key, pinned) => post(routes.sportsPin(), { kind, key, pinned }),

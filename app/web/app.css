@@ -1225,7 +1225,11 @@ body.watch-only .shell { padding-left: 0; }
 @media (max-width: 900px) { .who { justify-content: center; padding: 0 0 6px; } .who-name, .who-label { display: none; } }
 
 /* Sports page: search, then Schedule and Browse beside a sports list; a sports list of chips on a phone */
-.sp-search { display: block; margin-bottom: 14px; }
+.sp-filters { display: flex; align-items: center; gap: 10px 16px; margin-bottom: 14px; }
+.sp-search { display: block; flex: 1 1 auto; min-width: 0; }
+.sp-off { flex: none; }
+.sp-off span:last-child { font-size: 13px; color: var(--text-2); }
+.sp-offmark { color: var(--text-3); border: 1px dashed var(--border); border-radius: 5px; padding: 0 6px; white-space: nowrap; }
 .sp-search .input { width: 100%; }
 .sp-help { margin: 0 0 16px; padding: 10px 14px; border-radius: 10px; background: var(--surface-2); color: var(--text-2); display: grid; gap: 6px; }
 .sp-help b { color: var(--text); font-weight: 600; }

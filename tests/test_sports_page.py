@@ -582,6 +582,29 @@ return { day, browse, asked };""".replace("GAME_NONE", json.dumps(GAME_NONE)))
         self.assertIn('POST /api/sports/pin {"kind":"team","key":"t:sun","pinned":true}', got["asked"])
         self.assertEqual(got["asked"][-1], "GET /api/sports/browse?sport=Unamerican%20Football")   # shown again
 
+    def test_off_season_is_off_by_default_and_the_toggle_lists_the_rest_marked(self):
+        got = self.run_js("""const b = ROUTES["GET /api/sports/browse?sport=Unamerican%20Football"];
+ROUTES["GET /api/sports/browse?sport=Unamerican%20Football&offseason=1"] = { ...b, countries: [...b.countries,
+  { country: "United States", leagues: [{ key: "l:nwsl", name: "NWSL", kind: "league", in_guide: false, games: 0, teams: [] }] }] };
+ROUTES["GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football&offseason=1"] = { ...ROUTES["GET /api/sports/day"],
+  sports: [...ROUTES["GET /api/sports/day"].sports, { sport: "Handball", pinned: false, games: 0 }] };
+await pickDay(undefined); await showView("browse"); const off = bodyHtml(), before = [...asked];
+const r = await onChange({ target: { dataset: { offseason: "" }, checked: true } });
+const on = bodyHtml(); await search("nwsl");
+return { off, before, on, r, asked };""")
+        self.assertTrue(all("offseason" not in a for a in got["before"]))     # off by default
+        self.assertNotIn("NWSL", got["off"])
+        self.assertTrue(got["r"])
+        self.assertIn("GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football&offseason=1", got["asked"])
+        self.assertIn("GET /api/sports/browse?sport=Unamerican%20Football&offseason=1", got["asked"])
+        self.assertIn("GET /api/sports/search?q=nwsl&offseason=1", got["asked"])   # search follows the toggle
+        on = got["on"]
+        self.assertRegex(on, r'data-league="l:nwsl">NWSL</button>.*?title="No games in the next 14 days">Off-season<')
+        self.assertIn('data-sport="Handball"', on)
+        alone = self.run_js('return focusHtml({ kind: "league", key: "l:wnba", data: { league: { key: "l:wnba", name: "WNBA", sport: "Basketball", country: "United States", kind: "league" }, teams: [], games: [] } });')
+        self.assertIn(">Off-season<", alone)                         # alone from the address, whatever the toggle
+        self.assertIn("No games in the next 14 days.", alone)
+
     def test_status_line_is_quiet_text_by_the_counter(self):
         # the day's answer carries the status: no other request on load
         status = {"state": "ready", "refreshed_at": NOW - 600, "sources": {"espn": "ok", "justwatch": "off", "thesportsdb": "HTTP 503"}}
