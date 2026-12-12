@@ -978,6 +978,12 @@ def probe(u, socks=None):
         BZ[0] = c if c in BUSY else 0
         return False
 
+def rwait(ra, sent):
+    # A provider's Retry-After, at most 30 s. Before the first video of a tune (nothing written yet) at most 10 s,
+    # the top of the no-header schedule: a stream that is not up yet (an event before its start) is on screen
+    # within 10 s of coming up instead of 30.
+    return min(int(ra), 30 if sent else 10)
+
 def handoff(why, depth=None, fl=None):
     global stalled, got, cur, media, last, lag, pend, rseen, bad, gap, fst, lsw, lpr, ost, plost
     fl = not_drm(fl or feeds(), cur, drms())   # every path: a probe cannot tell a DRM playlist from a live one
@@ -1856,7 +1862,7 @@ while not gone():
         rs = getattr(e, "response", None)
         c = getattr(rs, "status_code", 0)
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
-        dl = min(int(ra), 30) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
+        dl = rwait(ra, tout) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
         if not stalled:
             dl = max(0.5, min(dl, max(cushlim(), DEADT) - (mono() - got)))
         log("playlist error (%s); retry %d in %ds" % (e, err, dl))
