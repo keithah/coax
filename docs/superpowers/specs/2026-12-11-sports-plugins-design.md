@@ -1,7 +1,11 @@
 # Sports plugins: one system for schedules and enrichment
 
-Status: scope draft, nothing built. Base: `feat/sports-channels` at `db175ef` (other sessions still move that
-branch; re-check line numbers before building).
+Status: phase 1 built (source registry, `app/sports/plugins.py`). Base: `feat/sports-channels` at `33f0d89`
+(other sessions still move that branch; re-check line numbers before building).
+
+Already done on `feat/sports-channels` since this was drafted: D1 (slot and team channels are never listed, only
+sources), lending between slot and team channels (`borrowed`, `check_lent`), `collapse`/`prefer`/`visible`, the
+Settings "Event slots" row and "Games on team and event channels", and TheSportsDB backing off after a 429.
 
 ## Goal
 
@@ -135,14 +139,14 @@ The `_Site` schema.org reader and `_fits` matcher become helpers in `app/sports/
 Each line needs a config migration note and its tests removed or ported.
 
 - Slot pipeline: `record_names` and `event-names.json`, `slot_state`, `slot_labels`, `resolve` and
-  `event-resolved.json`, `visible`, `collapse`, `prefer`, `channel_game`, `fingerprint`, the events-only DVR sync.
-- Lent backups: `events.borrowed`, `lent_moved`, hub `_lent*`, `check_lent`, `LENT_CHECK`, the Status card's lent
-  rows. Game channels fail over inside their own stream list instead.
+  `event-resolved.json`, `channel_game`, `fingerprint`, the events-only DVR sync (`visible`, `collapse`, `prefer`
+  done upstream).
+- Lent backups: done upstream (da531cd).
 - Team channels: `team_state`, `team_aired`, `event-team-airings.json`, `schedule.py` entirely.
 - Guide: the `events` index in `eventindex.py`, the Settings "Event slots" source row, `_add_events`,
   `_is_event_channel`, `events.entries` and its filler rows.
-- Config: `events.prefer` and its Settings select ("Games on team and event channels"). `event_groups` slot tags
-  and zones stay only as matcher input (finding 2); team tags go.
+- Config: `events.prefer` (its Settings select is gone upstream; the key itself still to drop). `event_groups`
+  slot tags and zones stay only as matcher input (finding 2); team tags go.
 - Groups dialog: `suggest_group` stays only if slot tags stay.
 - CLAUDE.md section 4 entries retired or rewritten: "Event groups carry a per-group tag and time zone" (Dec 3,
   narrowed to matching), "A game is listed once, on the kind Settings picks" (Dec 8), "Event slots and fight cards"
@@ -152,7 +156,7 @@ Each line needs a config migration note and its tests removed or ported.
 
 One change at a time; each phase ships on its own with its tests.
 
-1. **Source registry, no behavior change.** `plugins.SOURCES`, the source interface, ESPN/JustWatch/TheSportsDB
+1. **Source registry, no behavior change.** Built. `plugins.SOURCES`, the source interface, ESPN/JustWatch/TheSportsDB
    ported; `_refresh` loops over the list. Existing sports tests pass unchanged.
 2. **Move the helpers.** Everything `app/sports` imports from `events.py` moves to `app/sports` (`names.py`,
    `parse.py`); `events.py` imports them back so the old code keeps working.
@@ -162,7 +166,7 @@ One change at a time; each phase ships on its own with its tests.
    teamless and slot matcher in `match.find`. The inline cases in `tests/test_event_fight_card.py` become their
    tests.
 5. **FloRacing** as source and enricher (with D6, the motorsport session filter).
-6. **Retire the old pipeline**, only after D1 (slot and team channels leave the playlists) is live, and after one
+6. **Retire the old pipeline**, now that D1 is in, after one
    live check that every PPV slot a viewer used last week maps to a game channel.
 
 ## Open questions
