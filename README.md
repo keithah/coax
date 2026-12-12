@@ -2396,6 +2396,14 @@ round, is one game with both. Tennis is listed by each source on its own (ESPN l
 single matches). coax checks for new games on its own
 every hour, never while you browse, and keeps the last good schedule when a source does not answer.
 
+Every sport these sources carry has a place in the list, which shows your pinned sports and the sports with games
+that day: American Football, Unamerican Football (what everyone outside the US calls football), Basketball, Hockey,
+Baseball, Cricket, Rugby League, Rugby Union, Australian Rules, Tennis, Golf, Motorsport, Combat, Cycling, Darts,
+Snooker, Handball, Volleyball, Kabaddi, Lacrosse, Field Hockey, Water Polo, Netball, Gaelic Games, Athletics,
+Badminton, Table Tennis, Winter Sports (skiing, biathlon, ski jumping and skating), Equestrian, Gymnastics,
+Shooting, Climbing, Water Sports, Weightlifting, Extreme Sports, Esports and Multi-sport (the Olympics and the
+Commonwealth Games).
+
 ## Event channels
 
 Many providers carry live sports and pay-per-view events on numbered channels that exist for one event at a

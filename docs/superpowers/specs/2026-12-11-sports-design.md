@@ -42,7 +42,12 @@ and a short help line at the top saying what the two controls do.
 - *American Football*: NFL, NCAA, CFL, UFL.
 - *Unamerican Football*: what everyone outside the US calls football. "Soccer" is never a sport title.
 - Basketball, Hockey, Baseball, Cricket, Rugby League, Rugby Union, Australian Rules, Tennis, Golf, Motorsport,
-  Combat, Cycling, Darts, Snooker, Handball, Volleyball, Kabaddi, Multi-sport (Olympics, Commonwealth Games).
+  Combat, Cycling, Darts, Snooker, Handball, Volleyball, Kabaddi, Lacrosse, Field Hockey, Water Polo, Netball,
+  Gaelic Games, Athletics, Badminton, Table Tennis, Winter Sports, Equestrian, Gymnastics, Shooting, Climbing,
+  Water Sports, Weightlifting, Extreme Sports, Esports, Multi-sport (Olympics, Commonwealth Games).
+- Every sport a source carries has a label (Dec 12, 2026): ESPN's 17 sports, TheSportsDB's 37 but Gambling
+  (Skiing, Skating and Wintersports are Winter Sports), and JustWatch's 13 sport types (its three esports types are
+  Esports).
 
 **Two controls, named for what they do:**
 
