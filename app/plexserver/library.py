@@ -6,14 +6,13 @@ groups: Movies (every movie) and TV Shows (every show), with fixed ids (MOVIES_S
 which belong to the identity sidecar's two control libraries: a client the sidecar grants "Coax Movies" sees Movies
 here, "Coax TV Shows" TV Shows. The groups a title is in become Genre tags on it, so apps can still filter by group.
 
-Versions: a provider lists one title in up to three tiers (HD, 4K, 4K Dolby Vision; app.providers.vod.best_copies
-keeps one copy per title, language and tier). Plex shows one title per title and language: a movie carries each
-tier's copy as its own Media and Part (Play Version picks one), a show takes its episodes from its best tier's copy
-(HD, else 4K, else Dolby Vision). The title keeps that copy's ratingKey; the other copies' ratingKeys still answer
-with the merged title, since apps cached them. When a better duplicate of one title, language and tier replaces a
-copy, the title plays the better file but keeps the ratingKey of the oldest copy (best_copies' first_id), so watch
-state stays; the left-out copies' keys and parts answer with it. A copy in another language than most of the
-provider's list is labeled ("Up (FR)"). Details are looked up by the title without its labels.
+Tiers are separate titles: a provider lists one title in up to three tiers (HD, 4K, 4K Dolby Vision;
+app.providers.vod.best_copies keeps one copy per title, language and tier), and Plex shows one title per title,
+language and tier, each with its own watched state, so the owner picks by title (4K Dolby Vision copies are
+flagged DOVIPresent). When a better duplicate of one title, language and tier replaces a copy, the title plays
+the better file but keeps the ratingKey of the oldest copy (best_copies' first_id), so watch state stays; the
+left-out copies' keys and parts answer with it. A copy in another language than most of the provider's list is
+labeled ("Up (FR)"). Details are looked up by the title without its labels.
 
 Plex's own details (posters, summaries, ratings, cast) come from metadata.py's store when it has them, through
 `details` (get(key), want(keys), set_catalog(catalog)); the provider's data fills in until then and for episodes.
@@ -133,29 +132,15 @@ def _web(url):
 
 # -- records --------------------------------------------------------------------------------------------------------
 
-class Version:
-    """Another tier's copy of a movie: its own file, Media and Part (the movie itself is its first version)."""
-    __slots__ = ("tier", "id", "ext", "secs", "key", "part", "media")
-
-    def __init__(self, pid, item, tier):
-        self.tier = tier
-        self.id = str(item.get("id"))
-        self.ext = (item.get("ext") or "mp4").lower()
-        self.secs = _int(item.get("secs"))
-        self.key = stable_id(NS_MOVIE, pid, "m", self.id)   # the ratingKey this copy has as a title of its own
-        self.part = stable_id(NS_PART, pid, "m", self.id)
-        self.media = stable_id(NS_MEDIA, pid, "m", self.id)
-
-
 class Movie:
     __slots__ = ("pid", "id", "title", "year", "sort", "hay", "added", "ext", "plot", "logo", "backdrop", "genres",
-                 "tmdb", "key", "part", "media", "secs", "groups", "tags", "sections", "meta_key", "tier", "others",
+                 "tmdb", "key", "part", "media", "secs", "groups", "tags", "sections", "meta_key", "tier",
                  "plain", "first", "aliases")
     kind = "movie"
 
     def __init__(self, pid, item, title, year, added, groups=(), copies=(), plain=None):
-        """`item` is the best tier's copy; `copies` every tier's ([(tier, catalog item)], `item` first); `plain` the
-        title without its labels."""
+        """`item` is this tier's copy (tiers are separate titles); `copies` carries its tier as copies[0];
+        `plain` the title without its labels."""
         self.pid = pid
         self.id = str(item.get("id"))
         self.title = title
@@ -183,15 +168,6 @@ class Movie:
         self.plain = plain or title
         self.meta_key = metamod.key_for("movie", self.plain, self.year, self.tmdb)
         self.tier = copies[0][0] if copies else "hd"
-        self.others = tuple(Version(pid, c, tier) for tier, c in copies[1:])   # the other tiers' copies
-
-    @property
-    def versions(self):
-        """Every version, best tier first: the movie's own copy, then the others."""
-        return (self,) + self.others
-
-    def version(self, part_id):
-        return next((v for v in self.versions if v.part == part_id), None)
 
 
 class Show:
@@ -493,9 +469,8 @@ class PlexLibrary:
                             item.key, item.pid, item.kind, item.id)
                 continue
             snap.by_key[item.key] = item
-            # a movie's part ids and its other versions' old keys, a show's other copies' keys: all answer with it
-            others = ([item.part] + [v.part for v in item.others] + [v.key for v in item.others]
-                      + list(item.aliases) if item.kind == "movie" else item.aliases)
+            # a movie's part id and its left-out copies' keys, a show's other copies' keys: all answer with it
+            others = ([item.part] + list(item.aliases) if item.kind == "movie" else item.aliases)
             for key in others:
                 snap.by_key.setdefault(key, item)
         snap.movies.sort(key=lambda t: (-t.added, t.sort))
@@ -609,11 +584,10 @@ class PlexLibrary:
         stored = (vod.get("episodes") or {}) if m3u else {}
         main = main_language(vod.get("series"))
         for groups, copies in titles(vod.get("series"), "s", avail_s, all_s, pick_s):
-            item = copies[0][1]   # the best tier's copy gives the show its episodes
+            item = copies[0][1]   # this tier's copy gives the show its episodes (tiers are separate titles)
             year = item.get("year") or (re.search(r"(?:19|20)\d\d", item.get("release") or "") or [""])[0]
             title, plain, year = labeled(item, year, main)
-            aliases = [stable_id(NS_SHOW, pid, "s", str(c.get("id"))) for _tier, c in copies[1:]]
-            show = Show(pid, item, title, year, _int(item.get("modified")) or fallback, groups, aliases, plain,
+            show = Show(pid, item, title, year, _int(item.get("modified")) or fallback, groups, (), plain,
                         copies[0][0])
             if m3u:
                 show.m3u = stored.get(show.id) or []
@@ -925,14 +899,8 @@ class PlexLibrary:
         out.update(self._section_fields(self._section_of(movie, sid)))
         self._watch(out, key)
         out["Media"] = [self._media(movie, part, facts, duration, detail)]
-        for version in movie.others:
-            other = self._part_info(movie, version)
-            known = self._facts(other)
-            secs = _int((known or {}).get("duration") or (known or {}).get("duration_ms")) or version.secs * 1000
-            out["Media"].append(self._media(version, other, known, secs or duration, detail))
-        if movie.others or movie.tier != "hd":   # what tells the versions apart in Play Version, and the DV flag
-            for version, media in zip(movie.versions, out["Media"]):
-                _label(media, version.tier)
+        if movie.tier != "hd":   # the title label (4K, 4K Dolby Vision) and the DV flag: tiers are separate titles
+            _label(out["Media"][0], movie.tier)
         out["Image"] = [{"alt": movie.title, "type": "coverPoster", "url": out["thumb"]},
                         {"alt": movie.title, "type": "background", "url": out["art"]}]
         genres = self._genres(movie)
@@ -1946,9 +1914,8 @@ class PlexLibrary:
             return None
         if item.kind == "movie":
             part_id = _int(part_id, None)
-            version = item.version(part_id)
-            if version is None and part_id // _SPAN == NS_PART:
-                version = item   # a left-out copy's part, from an app's cached answer: the title's file plays
+            version = item if item.part == part_id or part_id // _SPAN == NS_PART else None
+            # (a left-out copy's part, from an app's cached answer: the title's file plays)
             return self._part_info(item, version) if version is not None else None
         return self._part_info(item) if item.part == _int(part_id, None) else None
 

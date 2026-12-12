@@ -1096,12 +1096,20 @@ def _explain(exc):
 
     The probe URL carries the provider's login (player_api.php?username=...&password=...), and requests puts the
     URL in its exception text, so every message built here is passed through the repo's own redaction. Without
-    this, a timeout would print a working username and password into the log and the Settings page.
+    this, a timeout would print a working username and password into the log and the Settings page. The hub's
+    patterns run too: segment URLs carry the login in path form (/movie/<user>/<pass>/<id>.ts), which the
+    query-only masks miss, and this text is stored in the egress scores and shown on Settings, where the log
+    filter never sees it. (Dec 2026 review)
     """
     name = type(exc).__name__
     from app.providers.net import redact
 
     text = mask_login(redact(str(exc)))
+    try:
+        from app.hub import _redact
+        text = _redact(text)
+    except Exception:  # noqa: BLE001 - redaction help must never break the error path itself
+        pass
     if "Missing dependencies for SOCKS" in text or name == "InvalidSchema":
         return "this build has no SOCKS support"
     if name in ("ProxyError", "ConnectTimeout", "ConnectionError"):

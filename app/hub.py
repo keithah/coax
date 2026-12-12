@@ -116,7 +116,7 @@ _REDACT = [
                 r"(\d+(?:\.(?:ts|m3u8))?)(?=[\s?'\")]|$)"), r"\1********/********/\2"),
     # TheSportsDB v1 carries the API key in the URL path.
     (re.compile(r"(thesportsdb\.com/api/v1/json/)[^/\s]+/"), r"\1********/"),
-    (re.compile(r"((?:username|user|password|pass|pwd|token)=)[^&\s'\")]+", re.I), r"\1********"),
+    (re.compile(r"((?:username|user|password|pass|pwd|token|api_key|apikey|license_key)=)[^&\s'\")]+", re.I), r"\1********"),
     # Signed session tokens inside URL paths (/play/hls/eyJ.../...): they carry the line id and client IP.
     # Also after = or # (any query key, a fragment); whatever follows it (/index.m3u8, .m3u8, a colon or comma in
     # a log line), the token alone is masked.
@@ -146,6 +146,18 @@ def _learn_secrets(cfg):
         value = str((cfg.get("tunnel") or {}).get(key) or "")
         if len(value) >= 6:
             found.add(value)
+    # Media-server and egress-endpoint keys (Dec 2026 review): a Jellyfin/Emby api_key or an endpoint's
+    # api_key/license_key in a logged URL passed both masks before.
+    for dest, keys in (("jellyfin", ("api_key", "token")), ("emby", ("api_key",))):
+        for key in keys:
+            value = str((cfg.get(dest) or {}).get(key) or "")
+            if len(value) >= 6:
+                found.add(value)
+    for endpoint in (cfg.get("egress") or {}).get("endpoints") or []:
+        for key in ("api_key", "license_key"):
+            value = str((endpoint or {}).get(key) or "")
+            if len(value) >= 6:
+                found.add(value)
     _SECRETS[:] = sorted(found, key=len, reverse=True)
     _SECRETS_FROM[0] = cfg
 
@@ -759,6 +771,7 @@ class VodHold:
         self.channel_id = None
         self.name = name
         self.stop = stop
+        self.egress_socks = None   # the route this play fetches by, pinned at vod_hold time (None = undecided)
 
 
 class Hub:
@@ -1082,6 +1095,14 @@ class Hub:
             current = session.cur_key[0] if session.cur_key else session.provider_id
             if str(current) == provider_id:
                 return session.egress_socks or ""   # "" is direct, a real route; NO_LIVE means none
+        # No live session: a VOD play on this provider pins its route the same way (recorded at vod_hold), so
+        # its reconnects and the provider's other requests never leave by a second exit mid-play. (Dec 2026
+        # review: holds were invisible here, so a settings save could split one play across two exits.)
+        for holders in self._slots.values():
+            for hold in holders:
+                if isinstance(hold, VodHold) and hold.name != "egress probe" \
+                        and str(hold.provider_id) == provider_id and hold.egress_socks is not None:
+                    return hold.egress_socks or ""
         return NO_LIVE
 
     # -- what the hub learns from engines ------------------------------------------
@@ -1624,6 +1645,18 @@ class Hub:
                     return None   # a tune is taking a movie's line here: the movie's retry must not grab it back
                 if self._free_locked(provider, line):
                     hold = VodHold(provider, line, name, stop)
+                    # Pin the route this play will fetch by: a live session's if one is on air for the
+                    # provider, else the configured endpoint now. Every reconnect asks live_egress, which
+                    # reports this hold, so a later settings save cannot move the play to another exit.
+                    on_air = self._live_egress_locked(provider_id)
+                    if isinstance(on_air, str):
+                        hold.egress_socks = on_air
+                    else:
+                        try:
+                            from app import egress as egressmod
+                            hold.egress_socks = egressmod.endpoint_for(self._config().get("egress") or {}, provider_id)[1] or ""
+                        except Exception:  # noqa: BLE001 - a route guess must never refuse the play its line
+                            hold.egress_socks = ""
                     self._hold_locked(hold, (hold.provider_id, hold.line_id))
                     return hold
         return None

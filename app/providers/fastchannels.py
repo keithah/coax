@@ -30,7 +30,7 @@ import time
 from urllib.parse import quote
 
 from . import catalog, m3u
-from .net import ProviderError, get
+from .net import ProviderError, get, read_body
 
 log = logging.getLogger("coax.providers")
 
@@ -122,10 +122,10 @@ class NoPlayUrl(ProviderError):
     """FC answered, but gave no play address for the channel."""
 
 
-def _get(provider, path, label, params=None, deadline=None):
+def _get(provider, path, label, params=None, deadline=None, stream=False):
     """GET from FC, with a 401 or 403 said as the sign-in coax cannot do."""
     try:
-        return get(base(provider) + path, provider, params=params, label=label, deadline=deadline)
+        return get(base(provider) + path, provider, params=params, label=label, deadline=deadline, stream=stream)
     except ProviderError as exc:
         if "(HTTP 401)" in str(exc) or "(HTTP 403)" in str(exc):
             raise ProviderError("FastChannels asked for a sign-in; coax needs FastChannels without a sign-in")
@@ -216,12 +216,14 @@ def bridge_entries(provider):
     a channel another one's stream."""
     line = bridge_line(provider)
     root = line["server"].strip().rstrip("/")
-    resp = get(root + BRIDGE_PLAYLIST, provider, label="DRM bridge playlist")
+    resp = get(root + BRIDGE_PLAYLIST, provider, label="DRM bridge playlist", stream=True)
     try:
-        if not resp.content.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
+        # Streamed and capped (Dec 2026 review): resp.content would read a hostile bridge's endless body whole.
+        body = read_body(resp, time.monotonic() + 120, "DRM bridge playlist", m3u.DOWNLOAD_CAP)
+        if not body.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
             # An error or proxy page, or a bridge still starting: not a list of no channels.
             raise ProviderError("the DRM bridge answered with something other than a playlist")
-        entries = m3u.parse_bytes(resp.content)["entries"]
+        entries = m3u.parse_bytes(body)["entries"]
     finally:
         resp.close()
     return {(e["num"], e["tvg_name"] or e["name"]): (e["url"] if "://" in e["url"] else root + "/" + e["url"].lstrip("/"),
@@ -323,13 +325,14 @@ def feed_ids(provider):
     native output is off: then the plain /m3u, and the state says so for guide_url."""
     plain = False
     try:
-        resp = _get(provider, GUIDE + "/m3u", "FastChannels feed")
+        resp = _get(provider, GUIDE + "/m3u", "FastChannels feed", stream=True)
     except ProviderError as exc:
         if not str(exc).endswith("HTTP 404"):
             raise
-        plain, resp = True, _get(provider, "/m3u", "FastChannels feed")
+        plain, resp = True, _get(provider, "/m3u", "FastChannels feed", stream=True)
     try:
-        entries = m3u.parse_bytes(resp.content)["entries"]
+        body = read_body(resp, time.monotonic() + 120, "FastChannels feed", m3u.DOWNLOAD_CAP)
+        entries = m3u.parse_bytes(body)["entries"]
     finally:
         resp.close()
     set_plain_guide(provider, plain)

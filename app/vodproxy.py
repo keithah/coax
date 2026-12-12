@@ -167,18 +167,6 @@ def viewer_of(handler):
     return address
 
 
-def _window(chunks, start, end):
-    """Bytes start..end of a file read from its first byte. Yields empty chunks while skipping, so the caller can
-    still stop for a newer seek."""
-    pos = 0
-    for chunk in chunks:
-        lo, hi = max(start - pos, 0), min(end + 1 - pos, len(chunk))
-        pos += len(chunk)
-        yield chunk[lo:hi] if lo < hi else b""
-        if pos > end:
-            return
-
-
 def _player_gone(handler):
     """True when the player has closed this request (it gave the read up). Never blocks; a handler with no socket of
     its own (in a test) never counts as gone."""
@@ -491,7 +479,14 @@ class Plays:
         silence = self.longest_silence(play.provider_id, now)
         rate = self.rate_of(play)
         seconds = max(COVER_MIN, SILENCE_FACTOR * silence) * HEADROOM
-        play.ahead = int(min(AHEAD_MAX, max(AHEAD_MIN, seconds * rate)))
+        ahead = int(min(AHEAD_MAX, max(AHEAD_MIN, seconds * rate)))
+        # Shared across concurrent plays (Dec 2026 review): AHEAD_MAX per play with no aggregate budget let two
+        # plays on a bursty panel bank multiple GB between them. The cap is divided by the plays in flight
+        # (never below AHEAD_MIN, the freeze protection); one play's budget is unchanged.
+        plays = len(self._plays)
+        if plays > 1:
+            ahead = min(ahead, max(AHEAD_MIN, AHEAD_MAX // plays))
+        play.ahead = ahead
         play.ahead_at = now
         if play.ahead != play.ahead_logged:
             play.ahead_logged = play.ahead

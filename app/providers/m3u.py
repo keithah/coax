@@ -25,6 +25,17 @@ CHUNK_SIZE = 64 * 1024
 # Overall wall-clock limit for one playlist download, on top of the per-read timeout, so a
 # server trickling one byte at a time cannot stall the scheduler.
 DOWNLOAD_DEADLINE = 300
+DOWNLOAD_CAP = 512 * 1024 * 1024   # response byte cap alongside the deadline (a 30k-stream playlist is ~30 MB)
+
+
+def _capped(chunks, cap):
+    """Yield chunks until their total passes cap, then ProviderError: bounds what a parser accumulates."""
+    size = 0
+    for chunk in chunks:
+        size += len(chunk)
+        if size > cap:
+            raise ProviderError("response is larger than %d bytes" % cap)
+        yield chunk
 # Longest accepted line search pattern; the stdlib re module has no timeout.
 MAX_PATTERN = 500
 _NEWLINE = re.compile(r"\r\n|\r|\n")
@@ -269,8 +280,10 @@ def download(provider):
     deadline = time.monotonic() + DOWNLOAD_DEADLINE
     resp = get(url, provider, stream=True, label="M3U download", deadline=deadline)
     try:
-        # iter_body undoes Content-Encoding: gzip; iter_text_lines handles a raw .gz body.
-        lines = iter_text_lines(iter_body(resp, deadline, "M3U download", CHUNK_SIZE))
+        # iter_body undoes Content-Encoding: gzip; iter_text_lines handles a raw .gz body. The byte cap bounds
+        # what parse_lines can accumulate, alongside the deadline. (Dec 2026 review)
+        capped = _capped(iter_body(resp, deadline, "M3U download", CHUNK_SIZE), DOWNLOAD_CAP)
+        lines = iter_text_lines(capped)
         first = next((line for line in lines if line.strip()), "")
         if first.lstrip().lower().startswith(("<!doctype", "<html")):
             raise ProviderError("M3U download returned an HTML page instead of a playlist")

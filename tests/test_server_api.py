@@ -21,6 +21,7 @@ from app import config as configmod
 from app import server as servermod
 # Imported before any test puts its stub catalog in sys.modules: schedule takes atomic_write_json from the real one.
 from app.guide import schedule
+from app.guide.gracenote import explicit_callsign as _real_explicit_callsign
 
 STUB_NAMES = ("app.providers.catalog", "app.providers.scheduler", "app.guide.output", "app.guide.gracenote",
               "app.guide.xmltv", "app.providers", "app.backups")
@@ -90,6 +91,9 @@ def make_stubs(data_dir):
         return [{"status": "matched", "reason": "", "best": None, "channel_id": c["id"],
                  "candidates": [{"station_id": "10149", "name": c["name"], "confidence": 0.95}]} for c in channels]
     gracenote.search, gracenote.suggest, gracenote.bulk_suggest = search, suggest, bulk_suggest
+    # match.py (behind backups.suggest) also reads gracenote.explicit_callsign: delegate to the real one, or
+    # that path AttributeErrors whenever this stub is installed before match is first imported.
+    gracenote.explicit_callsign = _real_explicit_callsign
 
     xmltv = types.ModuleType("app.guide.xmltv")   # no helper: server falls back to the cache file
     scheduler = types.ModuleType("app.providers.scheduler")

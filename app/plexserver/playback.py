@@ -27,6 +27,9 @@ from app import config as configmod
 log = logging.getLogger("coax.plex")
 
 PROBE_TIMEOUT = 60
+PROBE_WAIT = 20.0            # a decision waits at most this long for its turn at the one probe (see ensure)
+SAVE_EVERY = 60.0            # watched-state and facts saves: whole dict rewritten (fsync), at most once a minute
+                             # from progress reports; terminal transitions save at once (see ViewState.timeline)
 RETRY_AFTER = 60.0           # a read that failed is not tried again for this long (a busy line is soon free again)
 PLAY_WAIT = 8.0              # a play queue waits this long for a title's facts
 WATCHED_AT = 0.9          # Plex counts a title watched past 90%
@@ -224,6 +227,7 @@ class Facts:
         self._probe = threading.Lock()        # one probe at a time
         self._failed = {}                     # key -> when the last probe failed
         self._background = False
+        self._saved = 0.0                     # last facts save (throttled like ViewState's, see SAVE_EVERY)
         self._data = self._read()
 
     def _read(self):
@@ -283,7 +287,10 @@ class Facts:
         if not wait:
             threading.Thread(target=self._run_background, args=(info,), name="plex-probe", daemon=True).start()
             return None
-        return self._run(info)
+        # Bounded wait for the one-probe lock (Dec 2026 review): unbounded, one title's 60 s probe (or a queue
+        # of them) stalled decisions for unrelated titles and piled up handler threads. Past the bound the
+        # caller decides without facts, as read_before_play already does for the play queue.
+        return self._run(info, timeout=PROBE_WAIT)
 
     def read_before_play(self, part, timeout=PLAY_WAIT):
         """A title is about to play: wait for its facts, up to `timeout` (a provider that takes longer must not hold up
@@ -312,38 +319,53 @@ class Facts:
             with self._lock:
                 self._background = False
 
-    def _run(self, info):
+    def _run(self, info, timeout=None):
         key = part_key(info)
-        with self._probe:
-            with self._lock:   # probed while this one waited its turn
-                if key in self._data:
-                    return self._data[key]
-            started = time.monotonic()
-            try:
-                facts = facts_from_probe(self.prober(self.url_for(info), PROBE_TIMEOUT), info)
-            except Exception as exc:  # noqa: BLE001 - an unreadable title still plays; Plex just knows less
-                log.warning("Plex: could not read the media facts of %s: %s", info.get("title") or key, exc)
-                with self._lock:
-                    self._failed[key] = self.clock()
-                return None
-            finally:
-                if self.after is not None:
-                    try:
-                        self.after(info)
-                    except Exception:  # noqa: BLE001
-                        log.exception("Plex: could not give the probe's line back")
-            log.debug("Plex: read the media facts of %s in %.1f s (%s, %s)", info.get("title") or key,
-                     time.monotonic() - started, facts.get("videoCodec") or "no video",
-                     facts.get("audioCodec") or "no audio")
+        acquired = self._probe.acquire() if timeout is None else self._probe.acquire(timeout=timeout)
+        if not acquired:
             with self._lock:
-                self._data[key] = facts
-                self._failed.pop(key, None)
-                payload = json.dumps(self._data, separators=(",", ":")).encode("utf-8")
-            try:
-                configmod.atomic_write(self.path, payload, mode=0o644)
-            except OSError as exc:
-                log.warning("Plex: could not save the media facts: %s", exc)
-            return facts
+                return self._data.get(key)   # another title's probe is running: answer what is known (maybe nothing)
+        try:
+            return self._probe_locked(info, key)
+        finally:
+            self._probe.release()
+
+    def _probe_locked(self, info, key):
+        """The probe itself, with _probe held by _run. Returns the facts (or what is known)."""
+        with self._lock:   # probed while this one waited its turn
+            if key in self._data:
+                return self._data[key]
+        started = time.monotonic()
+        try:
+            facts = facts_from_probe(self.prober(self.url_for(info), PROBE_TIMEOUT), info)
+        except Exception as exc:  # noqa: BLE001 - an unreadable title still plays; Plex just knows less
+            log.warning("Plex: could not read the media facts of %s: %s", info.get("title") or key, exc)
+            with self._lock:
+                self._failed[key] = self.clock()
+            return None
+        finally:
+            if self.after is not None:
+                try:
+                    self.after(info)
+                except Exception:  # noqa: BLE001
+                    log.exception("Plex: could not give the probe's line back")
+        log.debug("Plex: read the media facts of %s in %.1f s (%s, %s)", info.get("title") or key,
+                 time.monotonic() - started, facts.get("videoCodec") or "no video",
+                 facts.get("audioCodec") or "no audio")
+        with self._lock:
+            self._data[key] = facts
+            self._failed.pop(key, None)
+            # Throttled whole-dict save (Dec 2026 review): a probe per new title rewrote and fsynced the
+            # entire facts dict each time. A crash re-probes what was learned within SAVE_EVERY.
+            if self.clock() - self._saved < SAVE_EVERY:
+                return facts
+            self._saved = self.clock()
+            payload = json.dumps(self._data, separators=(",", ":")).encode("utf-8")
+        try:
+            configmod.atomic_write(self.path, payload, mode=0o644)
+        except OSError as exc:
+            log.warning("Plex: could not save the media facts: %s", exc)
+        return facts
 
 
 class ViewState:
@@ -354,6 +376,7 @@ class ViewState:
         self.clock = clock
         self._lock = threading.Lock()
         self._data = {}
+        self._saved = 0.0
         try:
             with open(path, "rb") as handle:
                 data = json.loads(handle.read() or b"{}")
@@ -384,7 +407,7 @@ class ViewState:
             raise ValueError("not a watch state")
         with self._lock:
             self._data = {str(k): v for k, v in data.items() if isinstance(v, dict)}
-            self._save()
+            self._save(force=True)
 
     def forget_place(self, rating_key):
         """Drop a title's resume point (Remove from Continue Watching, or an app starting over); watched stays."""
@@ -392,14 +415,20 @@ class ViewState:
             entry = self._data.get(str(rating_key))
             if entry and entry.pop("viewOffset", None) is not None:
                 entry["finished"] = False
-                self._save()
+                self._save(force=True)
 
     def items(self):
         """Every title's state, {rating key: state}: Continue Watching and the watched counts of shows read it."""
         with self._lock:
             return {k: dict(v) for k, v in self._data.items()}
 
-    def _save(self):
+    def _save(self, force=False):
+        # Throttled (Dec 2026 review): every progress report rewrote and fsynced the whole dict, which grows
+        # with the library. A crash loses at most SAVE_EVERY seconds of resume points; finished/stopped force.
+        now = self.clock()
+        if not force and now - self._saved < SAVE_EVERY:
+            return
+        self._saved = now
         payload = json.dumps(self._data, separators=(",", ":")).encode("utf-8")
         try:
             configmod.atomic_write(self.path, payload, mode=0o644)
@@ -418,12 +447,15 @@ class ViewState:
                 if not entry.get("finished"):   # counted once per viewing, not on every report past 90%
                     entry.update(viewCount=int(entry.get("viewCount") or 0) + 1, lastViewedAt=int(self.clock()),
                                  finished=True)
+                    entry.pop("viewOffset", None)
+                    self._save(force=True)   # the view count is the fact that must survive a crash
+                    return
                 entry.pop("viewOffset", None)
             elif offset > 0 and state in ("playing", "paused", "stopped", "buffering", None):
                 entry.update(viewOffset=offset, lastViewedAt=int(self.clock()), finished=False)
             else:
                 return
-            self._save()
+            self._save(force=state == "stopped")   # a stopped report is the last word: keep its resume point
 
     def scrobble(self, *rating_keys):
         """Marked watched by hand (or by the app at its end): one title, or every episode of a show, in one save."""
@@ -435,13 +467,13 @@ class ViewState:
                 entry.update(viewCount=int(entry.get("viewCount") or 0) + 1, lastViewedAt=int(self.clock()),
                              finished=True)
                 entry.pop("viewOffset", None)
-            self._save()
+            self._save(force=True)
 
     def unscrobble(self, *rating_keys):
         with self._lock:
             dropped = [self._data.pop(str(key), None) for key in rating_keys]
             if any(d is not None for d in dropped):
-                self._save()
+                self._save(force=True)
 
 
 class PlayQueues:

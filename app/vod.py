@@ -239,13 +239,6 @@ def materialize(vod):
     return vod
 
 
-def in_library(provider):
-    """Groups whose titles show in the main Movies and TV Shows listings: every one. Channels DVR's search only
-    finds titles listed there, so hiding them made a large provider unsearchable."""
-    movies, series = selected(provider)
-    return set(movies), set(series)
-
-
 _DV = re.compile(r"\b(dolby\s*vision|dovi|dv)\b", re.IGNORECASE)
 _UHD = re.compile(r"\b(4k|uhd|2160p?)\b", re.IGNORECASE)
 
@@ -1303,7 +1296,8 @@ class Library:
             st = self._pstate(pid)
             now = time.time()
             retry = st.setdefault("retry", {})
-            todo = [(k, v) for k, v in list(st["todo"].items()) if retry.get(k, 0) <= now]
+            with self._state_lock:   # snapshot under the lock the sync thread mutates todo under (Dec 2026 review)
+                todo = [(k, v) for k, v in list(st["todo"].items()) if retry.get(k, 0) <= now]
             todo.sort(key=lambda kv: kv[0][0] != "g")   # shows first: one match fills every episode
             if limit is not None:
                 todo = todo[:limit]
@@ -1618,12 +1612,13 @@ class Library:
         return set((self.state.get(str(pid)) or {}).get("present") or [])
 
     def _same_dvr(self, cfg, st, picks, provider=None):
-        """True when Channels DVR still holds an item coax made that is not a hand-pick (an Add all title, checked by
+        """True when Channels DVR still holds items coax made that are not hand-picks (an Add all title, checked by
         its own path, not just its id: another DVR has items with the same ids): then picks it has never heard of were
-        really deleted (and the trash emptied)."""
+        really deleted (and the trash emptied). Two matches are required: one stray file coax made on this DVR long
+        ago must not defeat the another-DVR guard for picks made elsewhere. (Dec 2026 review)"""
         where = st.get("where") or {}
         spots = [w for w in (where.get(k) for k in picks) if w]
-        tried = 0
+        tried, found = 0, 0
         for rel, fid in (st.get("files") or {}).items():
             if tried >= 5:
                 break
@@ -1635,7 +1630,9 @@ class Library:
             except Exception:  # noqa: BLE001 - not known (or not reachable): try the next one
                 continue
             if isinstance(item, dict) and not item.get("Deleted") and item.get("Path") == rel.split("/", 1)[-1]:
-                return True
+                found += 1
+                if found >= 2:
+                    return True   # two of our own non-picks live here: this is the same DVR
         return False   # only hand-picks, all unknown: keep them (it may be another Channels DVR)
 
     def _respect_deletions(self, cfg, provider):
