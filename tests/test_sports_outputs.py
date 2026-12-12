@@ -251,6 +251,58 @@ class GameDvrSync(unittest.TestCase):
         self.assertIn(self.DOWNLOAD, calls)
         self.assertNotIn(self.FORCE, calls)
 
+    CHANNELS = ("GET", "/devices/M3U-coaxcable/channels")
+    LISTED = [{"ID": "coax-1"}, {"ID": "coax-game-6000"}, {"ID": "coax-game-6001"}]
+
+    def come(self):
+        """A third game channel comes; the XMLTV rewrite is recorded among the DVR's requests."""
+        self.syncer.events_refresh = lambda c: self.fake.requests.append(("XMLTV", "", None, None))
+        GameOutputs.store(self, n6000=assignment("espn:1", start=NOW + H), n6001=assignment("espn:2", start=NOW + 2 * H),
+                          n6002=assignment("espn:3", start=NOW + 3 * H))
+        self.syncer.sync_all()
+        calls = self.fake.calls()
+        self.fake.requests.clear()
+        return calls
+
+    def test_the_guide_is_written_then_the_source_reloaded_and_known_before_the_download(self):
+        # the reload answers before Channels DVR has the new channel: the download waits until it lists it
+        self.fake.device_channels["M3U-coaxcable"] = [self.LISTED, self.LISTED + [{"ID": "coax-game-6002"}]]
+        self.assertEqual(self.come(), [("XMLTV", ""), self.REFRESH, self.CHANNELS, self.CHANNELS,
+                                       ("GET", "/dvr/lineups"), self.DOWNLOAD])
+
+    def test_a_dvr_that_never_lists_the_channel_still_gets_the_download(self):
+        self.fake.device_channels["M3U-coaxcable"] = [self.LISTED]
+        calls = self.come()
+        self.assertEqual(calls.count(self.CHANNELS), 5)
+        self.assertEqual(calls[-1], self.DOWNLOAD)
+
+    def guide_calls(self):
+        return [c for c in self.fake.calls() if c[1].startswith("/devices/M3U-coaxcable/guide?")]
+
+    def test_programs_still_missing_at_the_next_tick_are_downloaded_once_more_and_only_once(self):
+        self.come()
+        airing = [{"Source": "xmltv", "Time": NOW, "Title": "EFL"}]
+        self.fake.device_guide["M3U-coaxcable"] = [
+            {"Channel": {"ChannelID": "coax-game-6000"}, "Airings": airing},
+            {"Channel": {"ChannelID": "coax-game-6002"}, "Airings": [{"Source": "placeholder", "Time": NOW}]}]
+        self.syncer.sync_all()                       # not the tick: nothing is asked yet
+        self.assertEqual(self.fake.calls(), [])
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(len(self.guide_calls()), 1)
+        self.assertEqual(self.fake.calls()[-1], self.DOWNLOAD)
+        self.assertNotIn(self.REFRESH, self.fake.calls())
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)              # still missing: never asked again
+        self.assertEqual(self.fake.calls(), [])
+
+    def test_programs_there_at_the_next_tick_ask_nothing_more(self):
+        self.come()
+        self.fake.device_guide["M3U-coaxcable"] = [
+            {"Channel": {"ChannelID": "coax-game-6002"}, "Airings": [{"Source": "xmltv", "Time": NOW, "Title": "EFL"}]}]
+        self.syncer.sync_all(tick=True)
+        self.assertEqual(len(self.guide_calls()), 1)
+        self.assertNotIn(self.DOWNLOAD, self.fake.calls())
+
 
 if __name__ == "__main__":
     unittest.main()

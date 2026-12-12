@@ -14,6 +14,8 @@ DVR endpoints used (all JSON, values are strings):
   GET  /dvr/lineups                            {"M3U-<key>": "<lineup id>", ...}
   PUT  /dvr/lineups/{lineup id}                download guide data for that lineup
   PUT  /dvr/guide?force=true                   refresh every guide source (after a renumber, see force_guide)
+  GET  /devices/M3U-{key}/channels             the channels the DVR has for a source (a new game channel, see has_channels)
+  GET  /devices/M3U-{key}/guide                its guide (whether a new game channel got its programs, see without_programs)
 
 After each pass the Syncer also brings the Channel collections in line (app/dvr_collections.py).
 """
@@ -209,6 +211,36 @@ def download_guide(cfg, lineup_id, tries=None, stations=True):
         if stations and dvr_lineup != STATIONS_LINEUP and (_find_lineup(cfg, lineup_id) or {}).get("guide") == "both":
             _call(cfg, "PUT", "/dvr/lineups/%s" % STATIONS_LINEUP, timeout=REFRESH_TIMEOUT, missing_ok=True)
     return dvr_lineup
+
+
+def has_channels(cfg, lineup_id, ids, tries=None):
+    """Whether the DVR lists these channel ids (the M3U's channel-id) in the lineup's source, asked up to tries times.
+    The reload request can answer before the DVR has taken the new playlist in, and a guide download started then
+    files no programs for a channel the DVR does not know yet."""
+    tries = LOOKUP_TRIES if tries is None else tries
+    for attempt in range(max(1, tries)):
+        rows = _call(cfg, "GET", "/devices/%s/channels" % device_id(lineup_id))
+        if set(ids) <= {str(r.get("ID")) for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)}:
+            return True
+        if attempt < tries - 1:
+            time.sleep(LOOKUP_DELAY)
+    return False
+
+
+def without_programs(cfg, lineup_id, ids, now=None):
+    """Which of these channel ids have no program in the DVR's guide for the coming hour (its own placeholders do
+    not count)."""
+    now = int(time.time() if now is None else now)
+    rows = _call(cfg, "GET", "/devices/%s/guide?time=%d&duration=3600" % (device_id(lineup_id), now))
+    have = {str((r.get("Channel") or {}).get("ChannelID")) for r in (rows if isinstance(rows, list) else [])
+            if isinstance(r, dict) and any(isinstance(a, dict) and a.get("Source") != "placeholder"
+                                           for a in r.get("Airings") or [])}
+    return set(ids) - have
+
+
+def _game_ids(games):
+    """The DVR channel ids of a snapshot's game channels, by (number, game's channel id)."""
+    return {(g[0], g[1]): "coax-game-%d" % g[0] for g in games or ()}
 
 
 def force_guide(cfg):
@@ -439,6 +471,7 @@ class Syncer:
         self.collection_errors = {}          # lineup id -> last Channel collections error ("" when fine)
         self._running = 0                    # passes running now (background and Sync now)
         self.results = {}                    # lineup id -> last sync result for the UI
+        self._guide_check = {}               # lineup id -> DVR ids of game channels whose programs the next tick checks
         # Whole-guide refresh state, on disk so a restart keeps it: lineups owed one (it failed), and numbers a
         # channel left since the last one ({number: channel id}, every lineup: DVR numbers are one space).
         self._guide_state_path = os.path.join(os.path.dirname(store.path), GUIDE_STATE_FILE)
@@ -547,8 +580,13 @@ class Syncer:
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
         renumbered = []
         for lineup_id in lineups:
-            if (self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}).get("renumbered"):
+            # Taken off before the pass, and only the pass adds to it: each new game channel is checked once.
+            came = self._guide_check.pop(lineup_id, None) if tick else None
+            result = self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}
+            if result.get("renumbered"):
                 renumbered.append(lineup_id)
+            if came and not result.get("guide_started"):
+                self._check_games(cfg, lineup_id, came)
         self._force_guide(cfg, renumbered)
         # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
         # those passes look up new names (cached, the next 48 h only), after pushing, so a lookup that waits on
@@ -580,6 +618,19 @@ class Syncer:
                     if lineup_id in self.results:
                         self.results[lineup_id]["guide_forced"] = not self._owed
             self._save_guide_state()
+
+    def _check_games(self, cfg, lineup_id, ids):
+        """The tick after a game channel came: when Channels DVR still has no programs for it, one more guide
+        download. Once per channel, whatever the answer: the DVR's own next download is the fallback."""
+        with self.lock:
+            try:
+                listed = set(_game_ids((self.baseline.get(lineup_id) or {}).get("games")).values())
+                missing = without_programs(cfg, lineup_id, ids & listed) if ids & listed else set()
+                if missing and download_guide(cfg, lineup_id, stations=False):
+                    log.info("Channels DVR had no programs for %d new game channels of %s; guide download started "
+                             "once more", len(missing), source_key(lineup_id))
+            except DvrError as exc:
+                log.warning("could not check the new game channels' programs in Channels DVR: %s", exc.message)
 
     def _guide_state(self):
         return {"owed": sorted(self._owed), "freed": dict(self._freed)}
@@ -706,6 +757,24 @@ class Syncer:
                         if not (playlist_changed or guide_changed):
                             self.baseline[lineup_id] = new
                             return None
+                if rebuilt is None:
+                    rebuilt = []
+
+                def rebuild():
+                    if lineup.get("guide") != "gracenote" and "full" not in rebuilt and (
+                            full_guide or "events" not in rebuilt):
+                        # Rebuild the lineup's XMLTV file so the DVR downloads the new guide. A full rebuild also
+                        # rewrites the event entries, so it satisfies an events-only lineup in the same pass.
+                        rebuilt.append("full" if full_guide else "events")
+                        try:
+                            (self.xmltv_refresh if full_guide else self.events_refresh)(cfg)
+                        except Exception as exc:  # noqa: BLE001
+                            log.warning("XMLTV refresh before the DVR guide download failed: %s", exc)
+                # The game channels that came: Channels DVR must know them before it downloads their programs.
+                was = _game_ids(old.get("games"))
+                came = {dvr_id for key, dvr_id in _game_ids(new["games"]).items() if key not in was}
+                if events_only:
+                    rebuild()    # local and cheap, so first: the file is ready whenever the DVR reads it
                 if (settings_changed or old_limit) and lineup.get("dvr"):
                     # Guide mode, URLs or the tuner count changed: rewrite the source with the stored options.
                     stored = dict(lineup["dvr"], guide=LINEUP_TO_GUIDE.get(lineup.get("guide"), "gracenote_xmltv"))
@@ -722,17 +791,17 @@ class Syncer:
                 result["refreshed"] = True
                 log.info("Channels DVR source %s reloaded", source_key(lineup_id))
                 if guide_changed:
-                    if rebuilt is None:
-                        rebuilt = []
-                    if lineup.get("guide") != "gracenote" and "full" not in rebuilt and (
-                            full_guide or "events" not in rebuilt):
-                        # Rebuild the lineup's XMLTV file so the DVR downloads the new guide. A full rebuild also
-                        # rewrites the event entries, so it satisfies an events-only lineup in the same pass.
-                        rebuilt.append("full" if full_guide else "events")
+                    if full_guide:
+                        rebuild()    # downloads every source: only once the reload worked (a failed pass is retried)
+                    if came:
                         try:
-                            (self.xmltv_refresh if full_guide else self.events_refresh)(cfg)
-                        except Exception as exc:  # noqa: BLE001
-                            log.warning("XMLTV refresh before the DVR guide download failed: %s", exc)
+                            if not has_channels(cfg, lineup_id, came):
+                                log.info("Channels DVR does not list the new game channels of %s yet; their "
+                                         "programs are checked at the next pass", source_key(lineup_id))
+                        except DvrError as exc:
+                            log.warning("could not read the channels of %s from Channels DVR: %s",
+                                        source_key(lineup_id), exc.message)
+                        self._guide_check.setdefault(lineup_id, set()).update(came)
                     result["guide_lineup"] = download_guide(cfg, lineup_id, stations=full_guide)
                     result["guide_started"] = bool(result["guide_lineup"])
                     if result["guide_started"]:

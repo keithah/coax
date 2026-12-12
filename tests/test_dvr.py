@@ -32,6 +32,8 @@ class FakeDvr:
         self.fail = None          # status code to answer every request with
         self.collections = []     # Channel collections
         self.collections_fail = None
+        self.device_channels = {}  # device id -> [answer, ...] of /devices/<id>/channels, the last one repeated
+        self.device_guide = {}     # device id -> rows of /devices/<id>/guide
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -111,6 +113,13 @@ class FakeDvr:
                         self.collections.remove(c)
                         return 200, True
             return 404, False
+        if path.startswith("/devices/") and method == "GET":
+            device, _, what = path[len("/devices/"):].partition("/")
+            if what == "channels" and device in self.device_channels:
+                answers = self.device_channels[device]
+                return 200, answers.pop(0) if len(answers) > 1 else answers[0]
+            if what.startswith("guide?") and device in self.device_guide:
+                return 200, self.device_guide[device]
         if path == "/dvr/lineups" and method == "GET":
             return 200, self.lineups
         if path.startswith("/dvr/lineups/") and method == "PUT":
