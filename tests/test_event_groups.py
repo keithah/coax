@@ -250,6 +250,12 @@ def finder(streams):
     return mock.patch.object(catalog, "find_stream", lambda pid, sid: streams.get(str(sid)) if pid == "p1" else None)
 
 
+def listed(cfg, ch):
+    """Whether an event channel's state says it has something on now ("visible"); True for an ordinary channel."""
+    state = events.slot_state(cfg, ch) or events.team_state(cfg, ch)
+    return state["visible"] if state else True
+
+
 def by_id(cfg, cid):
     return next(c for c in cfg["channels"] if c["id"] == cid)
 
@@ -268,7 +274,7 @@ class SlotStateTests(unittest.TestCase):
                 with at_ny(seen, seen_hour):
                     events.seen_day("p1", "1", name, "America/New_York")
             with at_ny(day, hour):
-                return events.visible(cfg, by_id(cfg, 1))
+                return listed(cfg, by_id(cfg, 1))
 
     def test_idle_hidden(self):
         self.assertFalse(self.visible("NFL Game Pass 01: NO EVENT"))
@@ -324,14 +330,14 @@ class SlotStateTests(unittest.TestCase):
         cfg, streams = slot_config(["NFL Game Pass 01: NO EVENT"])
         with finder(streams), at_ny(3):
             self.assertIsNone(events.slot_state(cfg, by_id(cfg, 99)))
-            self.assertTrue(events.visible(cfg, by_id(cfg, 99)))
+            self.assertTrue(listed(cfg, by_id(cfg, 99)))
 
     def test_team_channel_not_a_slot(self):
         cfg, streams = slot_config(["Arsenal"])
         cfg["providers"][0]["event_groups"] = {"PPV": {"kind": "teams", "league": "eng.1"}}
         with finder(streams), at_ny(3):
             self.assertIsNone(events.slot_state(cfg, by_id(cfg, 1)))
-            self.assertTrue(events.visible(cfg, by_id(cfg, 1)))
+            self.assertTrue(listed(cfg, by_id(cfg, 1)))
 
     def test_state_fields(self):
         cfg, streams = slot_config(["NFL 02: 8am Ravens at Bills"])
@@ -472,8 +478,8 @@ class SlotGuideTests(unittest.TestCase):
         names = ["PPV 03: Boxing Night @ Dec 4 8:00 PM", "NFL Game Pass 01: NO EVENT"]
         cfg, streams = slot_config(names)
         with finder(streams), at_ny(3):
-            self.assertFalse(events.visible(cfg, by_id(cfg, 1)))
-            self.assertFalse(events.visible(cfg, by_id(cfg, 2)))
+            self.assertFalse(listed(cfg, by_id(cfg, 1)))
+            self.assertFalse(listed(cfg, by_id(cfg, 2)))
         chans, progs = self.entries(names)
         self.assertEqual({c.get("id") for c in chans}, {"coax-1", "coax-2"})
         self.assertIn("Boxing Night", [p.findtext("title") for p in self.of(progs, 1)])
@@ -786,7 +792,7 @@ class TeamTests(unittest.TestCase):
         with finder(streams), at_ny(3, 14), mock.patch.object(events, "_espn_json", network):
             text = output.m3u(cfg, "L")
             state = events.team_state(cfg, by_id(cfg, 1))
-            events.visible(cfg, by_id(cfg, 2))
+            listed(cfg, by_id(cfg, 2))
             events.fingerprint(cfg, "L")
             events.entries(cfg, "L")
         network.assert_not_called()

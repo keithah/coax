@@ -1,53 +1,19 @@
-"""Tests for one listing per game: events.collapse, the M3U leaving the others out, events.borrowed and the hub
-taking them as backups (no network)."""
+"""Tests for a game on several channels: slot and team channels are in no output, events.borrowed and the hub
+taking the other channels' streams as backups (no network)."""
 
 import unittest
 from unittest import mock
 
-from app import config as configmod
 from app import hub as hubmod
 from app.guide import events, output
 
 T, E = "team", "event"
 
 
-class CollapseTests(unittest.TestCase):
-    GAMES = [(1, (T, "g1")), (2, (E, "g1")), (3, (T, "g1")), (4, (E, "g1")), (5, (E, "g2")), (6, None)]
-
-    def test_team_keeps_the_first_team_channel(self):
-        self.assertEqual(events.collapse(self.GAMES, "team"), {2, 3, 4})
-
-    def test_event_keeps_the_first_slot(self):
-        self.assertEqual(events.collapse(self.GAMES, "event"), {1, 3, 4})
-
-    def test_both_keeps_one_of_each(self):
-        self.assertEqual(events.collapse(self.GAMES, "both"), {3, 4})
-
-    def test_a_game_on_one_kind_only_keeps_its_first(self):
-        self.assertEqual(events.collapse([(1, (E, "g")), (2, (E, "g"))], "team"), {2})
-        self.assertEqual(events.collapse([(1, (T, "g")), (2, (T, "g"))], "event"), {2})
-
-    def test_prefer_defaults_to_team(self):
-        self.assertEqual(events.prefer({}), "team")
-        self.assertEqual(events.prefer({"events": {"prefer": "nonsense"}}), "team")
-        self.assertEqual(events.prefer({"events": {"prefer": "both"}}), "both")
-        cfg = configmod.default_config()
-        self.assertEqual(cfg["events"], {"prefer": "team"})
-
-    def test_loading_a_config_fixes_events(self):
-        for events_cfg in (None, "x", {}, {"prefer": "nonsense"}):
-            cfg = {} if events_cfg is None else {"events": events_cfg}
-            configmod.fill_defaults(cfg)
-            self.assertEqual(cfg["events"]["prefer"], "team", events_cfg)
-        cfg = {"events": {"prefer": "event", "other": 1}}
-        configmod.fill_defaults(cfg)
-        self.assertEqual(cfg["events"], {"prefer": "event", "other": 1})
-
-
-def lineup_config(prefer="team"):
+def lineup_config():
     chans = [{"id": i, "uuid": "u%d" % i, "name": "Ch %d" % i, "number": str(i), "enabled": True,
               "streams": [{"provider": "p1", "stream_id": str(i)}]} for i in (1, 2, 3)]
-    return {"server": {"base_url": "http://coax.test"}, "events": {"prefer": prefer},
+    return {"server": {"base_url": "http://coax.test"}, "events": {"prefer": "both"},   # an old setting: ignored
             "providers": [{"id": "p1", "name": "One"}], "channels": chans,
             "lineups": [{"id": "main", "name": "Main", "channels": [1, 2, 3]}]}
 
@@ -65,25 +31,19 @@ class M3uTests(unittest.TestCase):
     """Channel 1 is the Seahawks' team channel, 2 a slot with the same game, 3 an ordinary channel. Since Dec 11
     neither a team channel nor a slot is listed, whatever the old setting says."""
 
-    def m3u(self, prefer):
+    def m3u(self):
         slot = lambda cfg, ch, now=None: SLOT if ch["id"] == 2 else None   # noqa: E731
         team = lambda cfg, ch, now=None, memo=None: TEAM if ch["id"] == 1 else None   # noqa: E731
         with mock.patch.object(events, "slot_state", slot), mock.patch.object(events, "team_state", team), \
                 mock.patch.object(events, "event_group", in_group), \
                 mock.patch.object(events, "game_key", lambda gid, notes=(): "g1"):
-            return output.m3u(lineup_config(prefer), "main")
+            return output.m3u(lineup_config(), "main")
 
     def names(self, text):
         return [line.rsplit(",", 1)[1] for line in text.splitlines() if line.startswith("#EXTINF")]
 
-    def test_team_mode_lists_neither(self):
-        self.assertEqual(self.names(self.m3u("team")), ["Ch 3"])
-
-    def test_event_mode_lists_neither(self):
-        self.assertEqual(self.names(self.m3u("event")), ["Ch 3"])
-
-    def test_both_lists_neither(self):
-        self.assertEqual(self.names(self.m3u("both")), ["Ch 3"])
+    def test_lists_neither(self):
+        self.assertEqual(self.names(self.m3u()), ["Ch 3"])
 
     def test_every_output_reads_the_same_list_and_a_tune_still_plays(self):
         from app import hdhr, hub, xcapi

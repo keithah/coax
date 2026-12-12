@@ -1834,25 +1834,6 @@ def _team(config, ch, tag, stream, now, memo):
     return state
 
 
-def visible(config, ch, now=None, memo=None):
-    """Whether the channel goes into the M3U as far as events go: always for an ordinary channel. memo as in
-    team_state."""
-    tag, stream = _event_stream(config, ch)
-    kind = (tag or {}).get("kind")
-    if kind == "slots":
-        return _slot(config, ch, tag, stream, now or clock())["visible"]
-    if kind == "teams":
-        return _team(config, ch, tag, stream, now or clock(), {} if memo is None else memo)["visible"]
-    return True
-
-
-def prefer(config):
-    """Which kind of channel lists a game that is on a team channel and an event channel: "team", "event", "both"."""
-    value = (config.get("events") or {}).get("prefer")
-    from app.config import EVENT_PREFER
-    return value if value in EVENT_PREFER else EVENT_PREFER[0]
-
-
 def slot_game(state):
     """("event", game key) for a listed slot carrying a resolved game, else None."""
     return ("event", state["game"]) if state and state["visible"] and state.get("game") else None
@@ -1863,29 +1844,6 @@ def team_game(team):
     if not team or not team["visible"] or team["status"] != "game" or not team.get("game"):
         return None
     return "team", game_key(team_game_id(team["game"]))
-
-
-def collapse(games, mode):
-    """The channel ids to leave out so each game is listed once: games is [(channel id, (kind, game key) or None)]
-    in lineup order. mode "team" keeps the first team channel of a game (else its first slot), "event" its first
-    slot (else its first team channel), "both" the first of each kind. Parts of a fight card and other notes that
-    make another program have other keys, so they never collapse together."""
-    by_game = {}
-    for cid, game in games:
-        if game:
-            by_game.setdefault(game[1], []).append((game[0], cid))
-    hidden = set()
-    for chans in by_game.values():
-        teams = [cid for kind, cid in chans if kind == "team"]
-        slots = [cid for kind, cid in chans if kind == "event"]
-        if mode == "event":
-            keep = slots[:1] or teams[:1]
-        elif mode == "both":
-            keep = teams[:1] + slots[:1]
-        else:
-            keep = teams[:1] or slots[:1]
-        hidden.update(cid for _kind, cid in chans if cid not in keep)
-    return hidden
 
 
 def channel_game(config, ch, now=None, memo=None):
