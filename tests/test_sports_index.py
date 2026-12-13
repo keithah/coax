@@ -842,6 +842,18 @@ class CrossBorderLeagueTest(unittest.TestCase):
             "hockey/united-states/rochester-americans", "hockey/united-states/toronto-marlies"])
         self.assertEqual(built["leagues"]["unamerican-football/intl/club-friendlies"]["kind"], "international")
 
+    def test_a_sportsdb_leagues_country_counts_the_games_that_are_over_too(self):
+        # the European Women's Handball Championship (production, Dec 12, 2026): 3 games in Romania, 3 in Poland,
+        # and once Romania's were over, only Poland's left in the window
+        def euro(gid, start, country):
+            return dict(game("thesportsdb", gid, "European Womens Handball Championship", "4893", start,
+                             ("Norway", "n%s" % gid), ("Denmark", "d%s" % gid), country=country), sport="Handball")
+        games = [euro("r%d" % i, NOW - 10 * H + i * H, "Romania") for i in range(3)] + [
+            euro("p%d" % i, NOW + H + i * H, "Poland") for i in range(3)]
+        built = index._build({("thesportsdb", "", "20261211"): (NOW, games)}, NOW)
+        self.assertEqual({g["league_key"] for g in built["games"]},
+                         {"handball/intl/european-womens-handball-championship"})
+
 
 class KeyMoveTest(unittest.TestCase):
     def setUp(self):
@@ -879,8 +891,9 @@ class KeyMoveTest(unittest.TestCase):
         self.fakes.espn = {}
         for step, (where, then) in enumerate((("Finland", None), ("Brazil", "Finland"), ("Sweden", "Brazil"),
                                               ("Finland", "Sweden"))):
-            now = NOW + step * 6 * H
-            self.fakes.sdb = dict.fromkeys(("20261211", "20261212"), league(where, now + H))
+            now = NOW + step * 2 * D    # 2 days apart: the last build's games are no longer kept, nor counted
+            day = time.strftime("%Y%m%d", time.gmtime(now))
+            self.fakes.sdb = {day: league(where, now + H)}
             index.refresh({"thesportsdb_key": "k"}, now=now, sources=self.fakes.sources(), sleep=lambda s: None)
             league_key, team_key = keys[where]
             self.assertTrue(index.exists("league", league_key) and index.exists("team", team_key))

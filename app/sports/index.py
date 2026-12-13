@@ -580,11 +580,14 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
         if g.get("timed") is False:
             return g["start"] + UNTIMED_KEEP
         return g.get("stop") or max(g["start"] + KEEP_BEFORE, end(dict(g, league={"name": g.get("league")})))
+    # a league's country is counted over every game kept (since yesterday), the ones over too: a league with one or
+    # two games left would otherwise take the venue of those
+    everything = [_espn_country(g) if g["source"] == "espn" else g for g in source_games if g.get("sport")]
     source_games = [g for g in source_games if g.get("sport") and last(g) >= now]
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
     source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
     # TheSportsDB names where a game is played: its league takes one country (_sportsdb_countries)
-    filed, espn_filed = _sportsdb_countries(source_games, filed)
+    filed, espn_filed = _sportsdb_countries(everything, filed)
     source_games = [dict(g, country=filed[g["league_id"]], kind=g.get("kind") if filed[g["league_id"]]
                          else "international") if g["source"] == "thesportsdb" and g.get("country")
                     and g.get("league_id") in filed else g for g in source_games]
