@@ -2164,6 +2164,13 @@ class Hub:
             fmt = stream_format(provider, refs[i]) or provider.get("format") or "hls"
         except Exception:  # noqa: BLE001
             fmt = provider.get("format") or "hls"
+        if fmt == "ts" and getattr(s, "hls_last_seen", None) is not None:
+            # A session Channels DVR reads as HLS has no MPEG-TS output: the engine of such a stream writes no
+            # segments, and the player would get nothing until the session was closed.
+            if not same and not reuse:
+                with self._lock:
+                    self._drop_locked(s, new_key)
+            raise ValueError("this lineup is sent to Channels DVR as HLS, and that stream only plays as MPEG-TS")
         msg = why or "Switched to stream %s by hand" % stream_id
         # The session lock keeps the copy loop from starting an engine on the old address meanwhile: an engine
         # it already started is in s.proc and gets stopped below, a later one starts on the new address.

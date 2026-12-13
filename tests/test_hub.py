@@ -1457,6 +1457,20 @@ class HlsServingTests(unittest.TestCase):
         self.assertEqual(h._hls_died["uuid-1"][0], 2)                           # died young again: twice as long
         self.assertTrue(1.0 < h._hls_died["uuid-1"][1] - time.monotonic() <= 2.0)
 
+    def test_a_serving_session_refuses_a_switch_to_an_mpeg_ts_stream(self):
+        cfg = hls_config([("fc", "x")], lines=(0,))
+        cfg["providers"].append(provider("xt", 0, fmt="ts"))
+        cfg["channels"][0]["streams"].append({"provider": "xt", "stream_id": "y", "format": "ts",
+                                              "url": "http://panel/live/2.ts"})
+        h, _ = make(cfg)
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertTrue(wait_for(lambda: session.proc is not None, 5))
+        with self.assertRaisesRegex(ValueError, "only plays as MPEG-TS"):
+            h.switch(1, session.instance, "xt", "y")
+        self.assertEqual((session.cur_key, session.closed), (("fc", "x"), False))
+        self.assertEqual(sum(l["used"] for l in h.line_status()), 1)          # the line taken for it is given back
+        session.close()
+
     def test_reaper_sweeps_idle_without_any_hls_request(self):
         cfg = hls_config([("fc", "x")], lines=(0,))
         h, _ = make(cfg)
