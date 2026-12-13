@@ -807,6 +807,60 @@ def fetch(q):
     d = c.update(d) + c.finalize()
     return tsok(q, d[:-d[-1]] if d and 0 < d[-1] <= 16 else d)
 st = "/tmp/hlsloop-" + hashlib.md5(("ch" + chid if chid.isdigit() else src).encode()).hexdigest() + re.sub("[^0-9~]", "", os.environ.get("COAX_SESSION", "")) + ".json"
+# Optional HLS serving store (COAX_HLS_SERVE=1, set by the hub for opted-in direct-HLS lineups):
+# fetched segment/init bytes are also written under COAX_SEGSTORE so coax can serve its own
+# master+variant playlists over the loop's segments — the reserve/lead/failover loop above is
+# unchanged, and subtitle renditions ride in the served master. Store failures never fail the loop.
+SEGSTORE = os.environ.get("COAX_SEGSTORE", "") if os.environ.get("COAX_HLS_SERVE") == "1" else ""
+store_win = []          # [[seq, duration], ...] newest last, mirrors the files on disk
+store_init = [False]    # an init segment is currently stored
+store_bad = [False]     # a store failure was already logged
+tgt = 10                # playlist target duration (the fetch loop refreshes it per read)
+
+def store_put(name, data):
+    try:
+        os.makedirs(SEGSTORE, exist_ok=True)
+        tmp = os.path.join(SEGSTORE, name + ".tmp")
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, os.path.join(SEGSTORE, name))
+    except Exception as e:
+        if not store_bad[0]:
+            store_bad[0] = True
+            log("segment store write failed (%s); HLS serving for this stream is off" % e)
+
+def store_seg(n, dur, data):
+    if not SEGSTORE:
+        return
+    store_put("%d.ts" % n, data)
+    store_win.append([n, dur])
+    while len(store_win) > 30:
+        old, _d = store_win.pop(0)
+        try:
+            os.remove(os.path.join(SEGSTORE, "%d.ts" % old))
+        except OSError:
+            pass
+
+def store_init_put(data):
+    if not SEGSTORE:
+        return
+    store_put("init.mp4", data)
+    store_init[0] = True
+
+def store_clear():
+    if not SEGSTORE:
+        return
+    store_win.clear()
+    store_init[0] = False
+    try:
+        for name in os.listdir(SEGSTORE):
+            try:
+                os.remove(os.path.join(SEGSTORE, name))
+            except OSError:
+                pass
+    except OSError:
+        pass
+
 last = None
 rseen = None
 seen = collections.deque(maxlen=30)
@@ -875,7 +929,7 @@ def save():
     try:
         with sl:
             with open(st + ".tmp", "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "tgt": tgt, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1753,9 +1807,11 @@ while not gone():
                 if cmap is not None:
                     enq(["remux", "new init segment", 0, None])
                     sig = None
+                    store_clear()   # a new init starts a new stored timeline
                 i = s.get(q["m"], timeout=(3, 5))
                 i.raise_for_status()
                 enq(["init", i.content, 0])
+                store_init_put(i.content)
                 cmap = q["m"]
             p0 = pts0(d)
             if PSK is not None and 3 < abs(PSK) < WR - 60:
@@ -1799,6 +1855,7 @@ while not gone():
                 o = rpart[1] - rpart[1] % 188
                 rpart = None
             enq(["seg", d, q["d"] or tgt, n, p0, o])
+            store_seg(n, q["d"] or tgt, d)   # full segment: HLS clients never resume mid-segment
             fmtnote(cur, d, q["d"] or tgt)
             dq.append((mono(), q["d"] or tgt))
             ns += 1

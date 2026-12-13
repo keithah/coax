@@ -292,6 +292,15 @@ class Session:
         # The route of the stream this session tuned, which the engine falls back to even when coax leaves that
         # stream out of its backup list (blocked, say): without it a failback kept the last backup's route.
         env["COAX_HOME_PROXY"] = self.home_socks or ""
+        # Opted-in direct-HLS lineup: the loop also stores fetched segments (COAX_SEGSTORE) so
+        # the server can answer /stream/<uuid>.m3u8 from them. Store writes are best-effort and
+        # never disturb the reserve/lead pacing; without the env the loop behaves exactly as before.
+        if self.hub.channel_hls_direct(self.channel_id):
+            env["COAX_HLS_SERVE"] = "1"
+            env["COAX_SEGSTORE"] = self.hub.segstore_dir(self.uuid)
+        else:
+            env.pop("COAX_HLS_SERVE", None)
+            env.pop("COAX_SEGSTORE", None)
         self.fresh = False
         self.spawns += 1
         self.spawned_at = time.monotonic()
@@ -749,6 +758,102 @@ class Hub:
         except Exception:  # noqa: BLE001
             log.exception("hub: could not read line logins for log masking")
         return cfg
+
+    def channel_hls_direct(self, channel_id):
+        """True when this channel sits in an opted-in all-HLS lineup (guide.output.lineup_direct_hls):
+        its engine stores fetched segments so coax can serve master/variant playlists over them."""
+        try:
+            cfg = self._config()
+            from app.guide import output as _output
+            return any(_output.lineup_direct_hls(cfg, lu.get("id"))
+                       for lu in cfg.get("lineups") or []
+                       if str(channel_id) in {str(c) for c in (lu.get("channels") or [])})
+        except Exception:  # noqa: BLE001 - a failed check keeps the historical TS path
+            return False
+
+    def segstore_dir(self, uuid):
+        """Directory holding one channel's stored HLS segments (hlsloop COAX_SEGSTORE)."""
+        return os.path.join(configmod.DATA_DIR, "hlsseg", str(uuid))
+
+    # -- HLS serving sessions (opted-in direct-HLS lineups) -----------------------------------
+    # One engine session per channel serves playlist/segment HTTP fetches: the first fetch tunes
+    # it (reserve/failover/feedhealth supervision all run as for a TS tune), later fetches reuse
+    # it, and it is closed after HLS_IDLE seconds without a fetch (the line slot goes back; the
+    # loop's state file makes the next tune a warm resume). Marked by `hls_last_seen` on the
+    # Session; regular TS sessions never carry the attribute and are never swept here.
+
+    def hls_session(self, uuid, client_ip="", user_agent=""):
+        """The live HLS-serve session for a channel, tuning one when none runs.
+
+        Returns (session, full): session None means the channel cannot play (unknown/disabled/
+        no line); full True means every line was busy for this attempt (stream limit)."""
+        self._sweep_hls_idle()
+        cfg = self._config()
+        channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
+        if channel_cfg is None or not channel_cfg.get("enabled", True) \
+                or not self.channel_hls_direct(channel_cfg.get("id")):
+            return None, False
+        with self._lock:
+            for s in self._sessions:
+                if not s.closed and str(s.channel_id) == str(channel_cfg.get("id")) \
+                        and getattr(s, "hls_last_seen", None) is not None:
+                    s.hls_last_seen = time.time()
+                    return s, False
+        session, full = self.tune(uuid, client_ip, user_agent)
+        if session is not None:
+            session.hls_last_seen = time.time()
+            # The engine stores segments (instance 0 keeps the plain state/store names); a
+            # non-zero instance would split the store, so HLS serving always rides instance 0.
+            if getattr(session, "instance", 0):
+                session.hls_last_seen = None
+                session.close()
+                return None, True
+        return session, full
+
+    def hls_touch(self, uuid):
+        """Refresh an HLS session's idle clock (segment fetches); returns the session or None."""
+        with self._lock:
+            for s in self._sessions:
+                if not s.closed and str(s.uuid) == str(uuid) \
+                        and getattr(s, "hls_last_seen", None) is not None:
+                    s.hls_last_seen = time.time()
+                    return s
+        return None
+
+    def _sweep_hls_idle(self):
+        now = time.time()
+        with self._lock:
+            idle = [s for s in self._sessions
+                    if not s.closed and getattr(s, "hls_last_seen", None) is not None
+                    and now - s.hls_last_seen > 30]
+        for s in idle:
+            try:
+                s.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def loop_state(self, channel_id):
+        """The engine loop's latest published state dict for a channel (its segment window lives
+        there), or {} when no loop has published yet. The loop writes /tmp/hlsloop-<md5>.json
+        (plus an optional ~N session suffix); the newest by mtime wins."""
+        import glob as _glob
+        import hashlib as _hashlib
+        base = "/tmp/hlsloop-" + _hashlib.md5(("ch" + str(channel_id)).encode()).hexdigest()
+        best = None
+        for path in _glob.glob(base + "*.json"):
+            try:
+                if best is None or os.path.getmtime(path) > os.path.getmtime(best):
+                    best = path
+            except OSError:
+                continue
+        if not best:
+            return {}
+        try:
+            with open(best) as f:
+                state = json.load(f)
+            return state if isinstance(state, dict) else {}
+        except Exception:  # noqa: BLE001
+            return {}
 
     @staticmethod
     def _providers(cfg):
