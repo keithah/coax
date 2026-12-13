@@ -365,7 +365,10 @@ class HubTests(unittest.TestCase):
             "enabled": True, "default_endpoint": "warp", "assignments": {"p9": "warp"},
             "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"}]}
         h, _ = make(cfg)
-        s = h.open("uuid-1", "ip", "ua")                    # p1 by warp
+        # Provider preference (PR #48) tunes FastChannels first now, so block its stream for the tune:
+        # the switch under test then starts from the IPTV warp route, as before.
+        h._bad[("p9", "d")] = [time.monotonic() + 60, 1]
+        s = h.open("uuid-1", "ip", "ua")                    # p1 by warp (the FC stream is marked bad)
         self.assertEqual((s.provider_id, s.egress_socks), ("p1", "127.0.0.1:1082"))
         h.switch(1, 0, "p9", "d")
         self.assertEqual((s.provider_id, s.egress_socks, s.egress_name), ("p9", None, "direct"))

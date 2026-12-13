@@ -1130,6 +1130,7 @@ def mark(u):
 
 BZ = [0]   # HTTP status of the last probe when the provider answered busy (429/503/509), else 0
 BZN = {}   # busy answers in a row per backup
+PR = [0.0]  # seconds probe() slept between its live-empty retries last time (handoff's budget excludes them)
 
 def via(socks):
     # requests proxies for one route: a SOCKS address, or {} for direct (the same as a stream tuned direct)
@@ -1137,6 +1138,7 @@ def via(socks):
 
 def probe(u, socks=None):
     BZ[0] = 0
+    PR[0] = 0.0
     try:
         # Through the route this backup will actually use, not the one the current stream is on: a stream that is
         # unreachable from its own exit must not look healthy, and one only reachable from its exit must not look
@@ -1162,6 +1164,7 @@ def probe(u, socks=None):
                 return "#EXT-X-ENDLIST" not in t
             if "#EXT-X-ENDLIST" in t or attempt == 2:
                 return False
+            PR[0] += 2
             time.sleep(2)
         return False
     except Exception as e:
@@ -1175,7 +1178,7 @@ def rwait(ra, sent):
     # within 10 s of coming up instead of 30.
     return min(int(ra), 30 if sent else 10)
 
-def handoff(why, depth=None, fl=None):
+def handoff(why, depth=None, fl=None, failback=False):
     global stalled, got, cur, media, last, lag, pend, rseen, bad, gap, fst, lsw, lpr, ost, plost
     fl = not_drm(fl or feeds(), cur, drms())   # every path: a probe cannot tell a DRM playlist from a live one
     if len(fl) < 2:
@@ -1193,17 +1196,23 @@ def handoff(why, depth=None, fl=None):
     lpr = mono()
     i0 = fl.index(cur) if cur in fl else 0
     nxt = None
-    pt = mono()
-    if not stalled:
+    if not stalled and not failback:
         # During provider proxy errors the whole line hiccups; the hub then does not hold it against this stream.
+        # A failback is not a failure: the stream being left is healthy and stays unmarked, ready again at once
+        # if the preferred feed dies (CodeRabbit review, PR #48).
         log("stream %d of %d failed%s; not using it again for %.0fs [ref %s]" % (i0 + 1, len(fl), " during provider proxy errors" if mono() - PXE[0] < 30 else "", mark(cur), ref(cur)))
     cand = [u for u in fl if u != cur]  # coax lists the channel's streams best first (by score)
     cand = [u for u in cand if fbad.get(u, [0])[0] <= mono()] or sorted(cand, key=lambda u: fbad.get(u, [0])[0])
     busy = False
+    spent = 0.0   # probe wall time, excluding probe()'s own live-empty retry sleeps: a bridge feed's cold-start
+                  # retries (~4s of our sleeping) must not eat the budget and starve the next candidate (#48 review)
     for u in cand:
-        if mono() - pt > 6:
+        if spent > 6:
             break
-        if probe(u, ROUTES.get(u)):
+        t0 = mono()
+        answered = probe(u, ROUTES.get(u))
+        spent += max(0.0, mono() - t0 - PR[0])
+        if answered:
             nxt = u
             BZN.pop(u, None)
             break
@@ -1222,8 +1231,9 @@ def handoff(why, depth=None, fl=None):
         if not stalled:
             ost = got
             log(why + "; no backup stream is answering right now, so staying on this feed")
-        stalled = True
-        got = mono()
+        if not failback:
+            stalled = True   # a failed failback confirmation leaves the healthy backup playing, unstalled,
+            got = mono()     # and must not touch got (video really did arrive from the backup just now)
         return
     log(why + "; switching to stream %d of %d [ref %s]" % (fl.index(nxt) + 1, len(fl), ref(nxt)))
     inc("sw")
@@ -2047,11 +2057,13 @@ while not gone():
         # forever (feeds() puts the playing stream first, so nothing else re-selects it).
         # Probe first; a failed probe re-marks src with backoff, so this cannot flap.
         if cur != src and last is not None and not stalled and fbad.get(src, [0])[0] <= now \
-                and now - got < 2 * tgt and now - globals().get("_fb_try", 0) > 60:
+                and now - got < 2 * tgt and Qs[0] > 30 and now - globals().get("_fb_try", 0) > 60:
+            # Qs[0] > 30: the probe runs in this fetch loop, and a bridge feed's cold-start retries can hold it
+            # for ~15s; only spend that while the reserve is deep enough to cover it (#48 review).
             globals()["_fb_try"] = now
             if probe(src, ROUTES.get(src)):
                 log("preferred stream %s is answering again; failing back" % ref(src))
-                handoff("preferred stream recovered", fl=[src] + [u for u in feeds() if u != src])
+                handoff("preferred stream recovered", fl=[src] + [u for u in feeds() if u != src], failback=True)
             else:
                 mark(src)
         with ql:

@@ -1492,10 +1492,12 @@ class Hub:
         if isinstance(start, (int, float)) and time.time() < start:
             log.info("[%s] %s", channel_cfg.get("name"), GAME_EARLY % _clock(cfg, start))
         providers = self._providers(cfg)
+        # Health before preference (CodeRabbit review, PR #48): a just-failed FastChannels feed must not
+        # outrank a healthy IPTV one at tune time; the provider rank breaks ties among the healthy.
         cands = sorted(self._candidates(channel_cfg, providers),
                        key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
-                                       _provider_rank(sp[1]),
-                                       self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+                                       self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
+                                       _provider_rank(sp[1])))
         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
         if session is None:
@@ -1917,8 +1919,8 @@ class Hub:
                 return None, cfg, []
             own = mine[0]
             cands = sorted(snap, key=lambda sp: (self._blocked(channel_id, sp),
-                                                 _provider_rank(sp[1]),
-                                                 self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+                                                 self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
+                                                 _provider_rank(sp[1])))
             if any(not self._blocked(channel_id, sp) for sp in cands):
                 cands = [sp for sp in cands if not self._blocked(channel_id, sp)]
             playing = (str(own.cur_key[0]), str(own.cur_key[1]))

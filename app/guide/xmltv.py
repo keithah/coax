@@ -23,6 +23,7 @@ import gzip
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -32,6 +33,14 @@ import xml.etree.ElementTree as ET
 from app import guide
 
 log = logging.getLogger("coax.guide.xmltv")
+
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def _xml_text(value):
+    """A name or logo for the guide file: characters XML 1.0 forbids removed (a strict reader rejects the
+    whole file over one such character in a channel name or icon)."""
+    return _XML_BAD.sub("", str(value or ""))
 
 GZIP_MAGIC = b"\x1f\x8b"
 DOWNLOAD_TIMEOUT = (15, 120)      # connect, read (seconds)
@@ -315,6 +324,22 @@ class _LineupWriter:
         self.covered |= stage.covered
         stage.discard()
 
+    def checkpoint(self):
+        """Fragment positions and counts before one channel's writes, for rollback()."""
+        return (self.channels.tell(), self.programmes.tell(), self.channel_count, self.programme_count)
+
+    def rollback(self, mark, coax_id, was_listed):
+        """Undo one channel's partial writes: truncate both fragments back to the checkpoint, restore the
+        counts, and unlist the channel when this write listed it. A write that fails midway (a full disk)
+        must not publish a channel's half-written programmes (PR #44/#48 review)."""
+        cpos, ppos, self.channel_count, self.programme_count = mark
+        self.channels.seek(cpos)
+        self.channels.truncate(cpos)
+        self.programmes.seek(ppos)
+        self.programmes.truncate(ppos)
+        if not was_listed:
+            self.listed.discard(coax_id)
+
     def discard(self):
         for f in (self.channels, self.programmes):
             if not f.closed:
@@ -585,9 +610,9 @@ def _add_channel(writer, coax_id, ch):
     if coax_id in writer.listed:
         return
     elem = ET.Element("channel", {"id": ""})
-    ET.SubElement(elem, "display-name").text = str(ch.get("name") or "")
+    ET.SubElement(elem, "display-name").text = _xml_text(ch.get("name"))
     if ch.get("logo"):
-        ET.SubElement(elem, "icon", {"src": str(ch["logo"])})
+        ET.SubElement(elem, "icon", {"src": _xml_text(ch["logo"])})
     writer.channels.write(_serialize(elem, coax_id, "id"))
     writer.channel_count += 1
     writer.listed.add(coax_id)
@@ -625,8 +650,15 @@ def _add_zap2it(config, writers):
                     continue
                 if not lines:
                     continue
-                _add_channel(writer, coax_id, ch)
-                writer.programmes.write("".join(lines))
+                mark = writer.checkpoint()
+                was_listed = coax_id in writer.listed
+                try:
+                    _add_channel(writer, coax_id, ch)
+                    writer.programmes.write("".join(lines))
+                except Exception as e:  # noqa: BLE001 - a failed write leaves this channel whole or not at all
+                    writer.rollback(mark, coax_id, was_listed)
+                    log.warning("zap2it listings of %s not added: %s", ch.get("name"), type(e).__name__)
+                    continue
                 writer.programme_count += len(lines)
                 writer.covered.add(coax_id)
     except Exception as e:  # noqa: BLE001
@@ -677,10 +709,16 @@ def _add_plex(config, writers):
             for coax_id, ch, writer in users:
                 if not programs:
                     continue
-                _add_channel(writer, coax_id, ch)
-                for p in programs:
-                    writer.programmes.write(_serialize(plexguide.programme_xml(key, p), coax_id, "channel"))
-                    writer.programme_count += 1
+                mark = writer.checkpoint()
+                was_listed = coax_id in writer.listed
+                try:
+                    _add_channel(writer, coax_id, ch)
+                    for p in programs:
+                        writer.programmes.write(_serialize(plexguide.programme_xml(key, p), coax_id, "channel"))
+                        writer.programme_count += 1
+                except Exception:
+                    writer.rollback(mark, coax_id, was_listed)   # whole or not at all, as for zap2it
+                    raise
                 writer.covered.add(coax_id)
         if left:
             plexguide.fill_later({"id": plexguide.ENRICH}, list(wants), _plex_filled)

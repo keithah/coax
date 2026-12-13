@@ -75,7 +75,7 @@ def fetch(path, params=None, backoff=BACKOFF, timeout=TIMEOUT):
 def clean_postal(country, postal):
     """The postal code as the site takes it, or "" when it is none of the country's."""
     postal = re.sub(r"\s+", "", str(postal or "")).upper()
-    pattern = {"USA": r"\d{5}", "CAN": r"[A-Z]\d[A-Z](\d[A-Z]\d)?"}.get(country)
+    pattern = {"USA": r"[0-9]{5}", "CAN": r"[A-Z][0-9][A-Z]([0-9][A-Z][0-9])?"}.get(country)
     return postal if pattern and re.fullmatch(pattern, postal) else ""
 
 
@@ -87,8 +87,10 @@ def providers(country, postal):
     # Someone is waiting at the button: no backoff, a short timeout.
     data = fetch("/gapzap_webapi/api/Providers/getPostalCodeProviders/%s/%s/gapzap/en-us" % (country, postal),
                  backoff=(), timeout=15)
+    if not isinstance(data, dict) or not isinstance(data.get("Providers"), list):
+        raise Zap2itError("the listings site answered unexpectedly")
     out = []
-    for p in (data or {}).get("Providers") or []:
+    for p in data["Providers"]:
         if p.get("headendId") and p.get("lineupId"):
             out.append({"country": country, "postal": postal, "headend": str(p["headendId"]),
                         "lineup": str(p["lineupId"]), "device": str(p.get("device") or ""),
@@ -173,7 +175,13 @@ def download(lineup, wanted, zone, now, carries):
             if n * CHUNK < 86400:
                 raise
             return found, str(e), start + n * CHUNK
-        for channel in (data or {}).get("channels") or []:
+        if not isinstance(data, dict) or not isinstance(data.get("channels"), list):
+            # An error-shaped answer (HTTP 200 with an error object) is a failed chunk, not an empty grid:
+            # returning empty here would replace the cached listings with nothing (PR #44 review).
+            if n * CHUNK < 86400:
+                raise Zap2itError("the listings site answered unexpectedly")
+            return found, "the listings site answered unexpectedly", start + n * CHUNK
+        for channel in data["channels"]:
             station = str(channel.get("channelId") or "")
             carries.add(station)
             if station not in wanted:
@@ -187,12 +195,25 @@ def download(lineup, wanted, zone, now, carries):
 
 
 def _later(found, kept, wanted, since):
-    """A run cut short adds nothing past `since`: the last good file's later events stay."""
+    """A run cut short adds nothing past `since`: the last good file's later events stay — except one a fresh
+    airing overlaps (a fresh 05:30-06:30 with a 06:00 cutoff must not sit beside the cached 06:00-07:00; an
+    airing starting exactly when the fresh one ends is kept)."""
+    def span(e):
+        return _epoch(e.get("startTime")), _epoch(e.get("endTime"))
     for station, events in (kept.get("found") or {}).items():
         if station not in wanted:
             continue
         have = {e.get("startTime") for e in found.get(station, ())}
-        more = [e for e in events if (_epoch(e.get("startTime")) or 0) >= since and e.get("startTime") not in have]
+        fresh = [span(e) for e in found.get(station, ())]
+        more = []
+        for e in events:
+            if e.get("startTime") in have or (_epoch(e.get("startTime")) or 0) < since:
+                continue
+            start, stop = span(e)
+            if start is not None and any(fs is not None and fe is not None and start < fe and fs < (stop or start)
+                                         for fs, fe in fresh):
+                continue   # overlaps a fresh airing: the fresh copy wins
+            more.append(e)
         if more:
             found.setdefault(station, []).extend(more)
 
@@ -338,7 +359,9 @@ def programme_xml(event):
     for name in event.get("filter") or []:
         add("category", str(name).replace("filter-", ""))
     if event.get("thumbnail"):
-        add("icon", attrs={"src": _image(str(event["thumbnail"]))})
+        src = _image(str(event["thumbnail"]))
+        if not _XML_BAD.search(src):   # an attribute is not cleaned like text: drop the icon whole instead
+            add("icon", attrs={"src": src})
     try:
         season, episode = int(program.get("season")), int(program.get("episode"))
     except (TypeError, ValueError):
@@ -365,5 +388,8 @@ def programme_xml(event):
     return out
 
 
+_XML_BAD = re.compile(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
 def _clean(text):
-    return re.sub(r"[^\t\n\r\x20-퟿-�\U00010000-\U0010ffff]", "", str(text))
+    return _XML_BAD.sub("", str(text))

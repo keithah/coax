@@ -1631,6 +1631,7 @@ class Handler(BaseHTTPRequestHandler):
         # an empty-but-valid playlist simply retried to life. Wait briefly for the first
         # segments, then serve empty (never 503) so first play cannot die on startup race.
         body = None
+        state = {}
         for _ in range(16):
             state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
             body = _output.variant_playlist(state)
@@ -1638,8 +1639,11 @@ class Handler(BaseHTTPRequestHandler):
                 break
             time.sleep(0.5)
         if body is None:
-            body = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n"
-                    "#EXT-X-MEDIA-SEQUENCE:0\n")
+            # The loop's target duration when its state already says one (a short-segment feed must not
+            # announce 6, then 2 in the next playlist — #48 review); 6 while nothing is known.
+            target = max(1, int(state.get("tgt") or 6))
+            body = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:%d\n"
+                    "#EXT-X-MEDIA-SEQUENCE:0\n" % target)
         self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
 
     def _hls_store_file(self, uuid, name, ctype):
