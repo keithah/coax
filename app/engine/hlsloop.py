@@ -1718,8 +1718,8 @@ def writer():
                 with ql:
                     Q.popleft()
                     Qs[0] -= it[2]
-                store_publish(it[3])
-                lead += it[2]
+                if store_publish(it[3]) is not None:    # not served (its write failed): the window did not advance
+                    lead += it[2]
                 wlast = it[3]
                 wpart = None
                 save()
