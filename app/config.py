@@ -34,6 +34,9 @@ SLOT_ZONES = ("America/New_York", "America/Chicago", "America/Denver", "America/
 EVENT_GROUP_KINDS = ("slots", "teams")
 GUIDE_MODES = ("gracenote", "xmltv", "none")  # a channel's guide is one source, never both
 LINEUP_GUIDES = ("gracenote", "xmltv", "both", "per-channel")
+# Which Gracenote guide coax reads for the details it adds itself (gracenote.guide; "" is off). The same names as
+# app.guide.airings.BACKENDS: a new Gracenote guide is added to both.
+GRACENOTE_GUIDES = ("", "channels_dvr", "plex")
 LINEUP_SORTS = ("manual", "provider", "alpha")  # channel order in the lineup's M3U
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -82,7 +85,7 @@ def default_config():
         "channels": [],
         "lineups": [{"id": "main", "name": "Main", "guide": "per-channel", "channels": []}],
         "xmltv_sources": [],
-        "gracenote": {"regions": []},
+        "gracenote": {"regions": [], "guide": ""},
         "timezone": "",
         "backups": {"enabled": True, "time": "03:30", "keep": 14},
         "autosave_minutes": 2,
@@ -354,6 +357,7 @@ def fill_defaults(cfg):
     if not isinstance(cfg.get("gracenote"), dict):
         cfg["gracenote"] = {}
     cfg["gracenote"].setdefault("regions", [])
+    cfg["gracenote"].setdefault("guide", "")
     if not isinstance(cfg.get("backups"), dict):
         cfg["backups"] = {}
     if not isinstance(cfg.get("thesportsdb_key"), str):
@@ -709,6 +713,8 @@ def validate(cfg):
         if guide["xmltv_provider"]:
             _require(guide["xmltv_provider"] in guide_sources,
                      label + ": guide refers to unknown provider or XMLTV source %s" % guide["xmltv_provider"])
+    _require((cfg.get("gracenote") or {}).get("guide", "") in GRACENOTE_GUIDES,
+             "gracenote.guide must be one of: off, " + ", ".join(GRACENOTE_GUIDES[1:]))
     for i, region in enumerate((cfg.get("gracenote") or {}).get("regions") or []):
         _require(isinstance(region, dict) and re.match(r"^[A-Za-z]{3}$", str(region.get("country", "")))
                  and str(region.get("postal", "")).strip(),

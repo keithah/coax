@@ -1732,7 +1732,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
             for key, value in body.items():
-                if key in ("server", "channels_dvr", "plex", "jellyfin", "emby") and isinstance(value, dict):
+                if key in ("server", "channels_dvr", "plex", "jellyfin", "emby", "gracenote") and isinstance(value, dict):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}
                     merged[key].update(value)
@@ -1795,6 +1795,7 @@ class Handler(BaseHTTPRequestHandler):
                     merged[key] = value
         before = self.app.store.get().get("xmltv_sources")
         plex_guide = self.app.store.get().get("plex_guide")
+        gracenote_guide = (self.app.store.get().get("gracenote") or {}).get("guide")
         gone = set()
         self.app.store.update(mutate)
         for source_id in gone:   # only once the save went through
@@ -1804,6 +1805,9 @@ class Handler(BaseHTTPRequestHandler):
         if (self.app.store.get().get("xmltv_sources") != before
                 or self.app.store.get().get("plex_guide") != plex_guide):
             wake_scheduler(guide=True)
+        # Another Gracenote guide picked changes the game channels' descriptions: plan them now, not at the hour.
+        if (self.app.store.get().get("gracenote") or {}).get("guide") != gracenote_guide:
+            lazy("app.sports.channels").plan(self.app.store.get(), time.time(), self.app.health)    # never raises
         cfg = self.app.store.masked()
         cfg["plex_available"] = configmod.plex_available()
         return cfg
