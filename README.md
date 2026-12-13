@@ -2108,7 +2108,7 @@ coax can read an HDHomeRun antenna tuner on your network directly, so your local
 - **Transcoding on (recommended):** coax plays the tuner like any other provider. If the tuner is busy or loses the signal, the channel fails over to its FastChannels or IPTV backup, and the player keeps going because every feed leaves coax in the same format. The tuner sends MPEG-TS while most backups are HLS, which coax plays with its other engine, so this failover starts a new one: the picture stops for a few seconds, then the channel continues from the backup. The output clock carries over, and the HLS backup joins only as far behind live as the viewer was, so nothing already shown is replayed. The same happens the other way, from an HLS stream to an HDHomeRun backup, but there the HLS reserve is not carried over, so the viewer skips forward to the tuner's live picture.
 - **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. In passthrough coax never fails over between streams on its own once a channel is playing, because a switch from the tuner's MPEG-2 to a backup's H.264 mid-stream can freeze the player. The tuner can still play through coax: when its stream is not a channel's main stream (a tune falls back to it when the streams ahead of it are blocked or failing), or when you press *Switch* on the Status page.
 
-**Its tuners.** An HDHomeRun has two to four tuners. coax does not count them: when all are busy the tuner says so and coax moves on to the next stream. If Channels DVR also has the HDHomeRun as its own source (for recordings, say), the two share the tuners without seeing each other, so remove it from Channels DVR once your channels come from coax.
+**Its tuners.** An HDHomeRun has two to four tuners. coax reads the count on every refresh (`/discover.json`) and never holds more tunes on the provider than the device has tuners, so a fifth tune falls back to the next stream instead of being refused by the tuner mid-play. If Channels DVR also has the HDHomeRun as its own source, the two share the tuners without seeing each other: remove it from Channels DVR once your channels come from coax, or channels will appear twice and recordings can lose a tuner to a coax tune (and the other way round).
 
 **Its guide.** The tuner gives channel names and numbers only, no guide ids. Auto-match finds the Gracenote station by call sign (WABC-DT, for example), which works well for local stations.
 
@@ -2382,11 +2382,12 @@ games, in every competition it plays in, so a club's cup game shows up next to i
 names it (`#/sports/browse?league=...` or `?team=...`), so the browser's Back button returns to where you were and
 the address can be bookmarked. A league opened that way is shown even in its off-season.
 
-Each game has a badge for the best of your sources that can play it (FastChannels, HDHomeRun or IPTV), or a
-highlighted *No source* when none of them carries it. Tap or hover the badge to see every source, best first, and why
-coax thinks it carries the game. An event without two teams (a fight card, a race, a golf tournament) is found by its
-name: a stream or guide listing named for it (*UFC 335*, *Grant Thornton Invitational*) with a time during the
-event.
+Each game row names the networks carrying it, then a badge with your own providers that have it (for example
+*TPS · PIA · FastChannels*), or a highlighted *No source* when none of them carries it. Tap or hover the badge to
+see every source, best first, and why coax thinks it carries the game. An event without two teams (a fight card, a
+race, a golf tournament) is found by its name: a stream or guide listing named for it (*UFC 335*, *Grant Thornton
+Invitational*) with a time during the event. A tuner channel whose name is a call sign (*KTVU*) counts for its
+network (FOX): coax reads the call sign to network map from your Gracenote lineup index.
 
 There are two controls, and they do different things:
 
