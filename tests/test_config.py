@@ -84,6 +84,16 @@ class SportsConfigTest(unittest.TestCase):
             with open(path + ".bad") as f:
                 self.assertEqual(json.load(f)["server"]["port"], 0)   # the original, preserved
 
+    def test_both_copies_unusable_refuses_with_the_main_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            with open(path, "w") as f:
+                f.write("{not json")
+            with open(path + ".bak", "w") as f:
+                f.write("{also not json")
+            with self.assertRaises(configmod.ConfigError):
+                configmod.ConfigStore(path).load()
+
     def test_filled_defaults_are_written_back_on_load(self):
         # fill_defaults mutates in place: load() must compare against a pre-fill copy, or a config missing
         # keys never gets them persisted (RevEngine review: the aliasing made the comparison always equal).

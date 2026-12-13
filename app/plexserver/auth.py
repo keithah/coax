@@ -41,6 +41,12 @@ class Unavailable(Exception):
     """The sidecar could not answer: the client gets 503, never a 401 that would make it sign out."""
 
 
+class SidecarDown(Unavailable):
+    """The sidecar could not be REACHED (or was unreachable moments ago): distinct from failing closed
+    because it lets strangers in. authorize() may serve a still-valid cached grant through a brief outage;
+    it never serves one past a fail-closed canary."""
+
+
 def token_of(headers, query):
     return ((headers.get("X-Plex-Token") or "").strip() or (query.get("X-Plex-Token") or "").strip())
 
@@ -68,9 +74,19 @@ class Authorizer:
             return DENIED
         # The canary gate comes before the cache: a sidecar recreated with its allowed networks set must not
         # serve cached grants until the next uncached check notices. The check is throttled to once a minute
-        # internally, so asking here costs a clock read on the common path. (Dec 2026 review)
-        self._check_canary()
+        # internally, so asking here costs a clock read on the common path. (Dec 2026 review) Through a brief
+        # sidecar OUTAGE (SidecarDown: unreachable, not fail-closed) a still-valid cached grant is served
+        # instead of locking every viewer out for a minute (RevEngine review).
         key = token_hash(token)
+        try:
+            self._check_canary()
+        except SidecarDown:
+            with self._lock:
+                hit = self._cache.get(key)
+                if hit is not None and self.clock() < hit[1]:
+                    self._cache.move_to_end(key)
+                    return hit[0]
+            raise
         with self._lock:
             hit = self._cache.get(key)
             if hit is not None and self.clock() < hit[1]:
@@ -149,12 +165,12 @@ class Authorizer:
             if self._canary_at is not None and now - self._canary_at < CANARY_EVERY:
                 return
             if self._canary_try is not None and now - self._canary_try < CANARY_EVERY:
-                raise Unavailable("the Plex sidecar did not answer")   # unreachable moments ago: fail fast
+                raise SidecarDown("the Plex sidecar did not answer")   # unreachable moments ago: fail fast
             try:
                 lets_in = self._ask("coax-canary-" + secrets.token_hex(16)).valid
             except Unavailable:
                 self._canary_try = self.clock()
-                raise
+                raise SidecarDown("the Plex sidecar did not answer") from None
             if lets_in:
                 log.warning("Plex: the sidecar lets any token in (its allowed networks); clearing them")
                 self.close_networks()

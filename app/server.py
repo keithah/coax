@@ -53,8 +53,8 @@ JOB_KEYS = ("id", "state", "done", "total", "phase", "ids", "started", "finished
 STREAM_CHUNK_TIMEOUT = 60
 # Socket timeout for ordinary requests, so a client trickling a body (or stalling mid-headers) cannot hold a
 # handler thread forever: ThreadingHTTPServer spawns a thread per connection. Streaming handlers raise it via
-# _stream_socket(); Auto-match runs as a background job, and provider Test (synchronous, up to its download
-# deadline) raises it for its own handler.
+# _stream_socket(). (The timeout bounds client-socket reads and writes only; a handler working on
+# another connection, like provider Test's download, is governed by that operation's own deadlines.)
 REQUEST_TIMEOUT = 30
 # How fast Channels DVR takes titles in, measured on a real server during a 130,000-title import: movies about 125 a
 # minute into an empty library, slowing in step with the movie library to about 60 a minute at 92,000 movies (every
@@ -2246,10 +2246,6 @@ class Handler(BaseHTTPRequestHandler):
             except ApiError:
                 existing = None
         provider = self._normalize_provider(body, existing)
-        try:
-            self.connection.settimeout(330)   # past the M3U download deadline; the request timeout would cut it
-        except OSError:
-            pass
         return test_provider(provider)
 
     def h_provider_test(self, provider_id):
@@ -2259,10 +2255,6 @@ class Handler(BaseHTTPRequestHandler):
             if provider_id in self.app.testing:
                 return {"ok": False, "message": "a test is already running for this provider"}
             self.app.testing.add(provider_id)
-        try:
-            self.connection.settimeout(330)   # past the M3U download deadline; the request timeout would cut it
-        except OSError:
-            pass
         try:
             return test_provider(copy.deepcopy(find_provider(self.app.store.get(), provider_id)))
         finally:

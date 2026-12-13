@@ -185,8 +185,8 @@ def _claim_pool(rows):
     game channel holds moves to the first free number above the pool, on every numbering path (its own number,
     a start number block walking into the pool, a tuner's or TV lineup's carried number). Two channels on one
     number files the game's program on the wrong channel in Channels DVR; "" (no number) is left alone. The
-    bump target is stable: it does not depend on the lineup's other numbers or on which games are live, unlike
-    row_numbers' above-the-highest rule (which HDHR/XC need, as every channel there must bear a number)."""
+    bump target (first free above the pool) is the same whenever the collision happens, unlike row_numbers'
+    above-the-highest rule (which HDHR/XC need, as every channel there must bear a number)."""
     held = {_num(str(ch["game_number"])) for ch, _n, _name in rows if is_game(ch)}
     if not held:
         return rows

@@ -106,8 +106,8 @@ def start_guide(store, prepare=lambda: None):
 def start_sports(store, health=None, first=60, every=3600):
     """Refresh the sports index shortly after start, then hourly, in its own thread (never on a request), and plan
     the game channels after each refresh. Also after the intermediate cold-start publish (so imminent games get
-    channels without waiting for the full build), on config changes (so a disabled stream leaves the game
-    channels, and new team event groups seed their follows), and once before the first refresh."""
+    channels without waiting for the full build), and promptly on config changes (so a disabled stream leaves
+    the game channels, and new team event groups seed their follows) without refreshing the index again."""
     def run():
         wake = threading.Event()   # the config listener only wakes this thread: planning reads the index and
                                    # can rebuild lineup XMLTV, too much for a saver's thread

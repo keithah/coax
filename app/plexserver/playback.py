@@ -228,6 +228,7 @@ class Facts:
         self._failed = {}                     # key -> when the last probe failed
         self._background = False
         self._saved = 0.0                     # last facts save (throttled like ViewState's, see SAVE_EVERY)
+        self._flush_pending = False           # a deferred throttled write is scheduled
         self._data = self._read()
 
     def _read(self):
@@ -360,16 +361,29 @@ class Facts:
 
     def _save_locked(self):
         """Write the facts dict unless the last save was within SAVE_EVERY (throttled whole-dict save, Dec 2026
-        review; flush() at shutdown writes whatever the throttle held back). Caller holds _lock."""
+        review). A throttled write is deferred, not dropped: one timer writes it when the minute is up, so a
+        burst's last probes still reach disk without a shutdown flush (RevEngine review). Caller holds _lock."""
         now = self.clock()
         if now - self._saved < SAVE_EVERY:
+            if not self._flush_pending:
+                self._flush_pending = True
+                timer = threading.Timer(max(SAVE_EVERY - (now - self._saved), 0.1), self._flush_deferred)
+                timer.daemon = True
+                timer.start()
             return
         self._saved = now
+        self._flush_pending = False
         payload = json.dumps(self._data, separators=(",", ":")).encode("utf-8")
         try:
             configmod.atomic_write(self.path, payload, mode=0o644)
         except OSError as exc:
             log.warning("Plex: could not save the media facts: %s", exc)
+
+    def _flush_deferred(self):
+        with self._lock:
+            self._flush_pending = False
+            self._saved = 0.0
+            self._save_locked()
 
     def flush(self):
         """Write whatever the save throttle held back (service shutdown)."""

@@ -555,6 +555,18 @@ class CorruptStateTest(unittest.TestCase):
         self.assertEqual(h.feeds, {})
         self.assertTrue(os.path.isfile(path + ".bad"))   # kept for forensics, not silently wiped (Dec 2026)
 
+    def test_a_wrong_shape_state_file_is_kept_as_bad(self):
+        import os
+        cache = os.path.join(self.tmp.name, "cache")
+        os.makedirs(cache)
+        path = os.path.join(cache, "feedhealth.json")
+        with open(path, "w") as f:
+            f.write('["not", "a", "feed", "record"]')   # valid JSON, wrong shape for this file
+        st = Store({"channels": []})
+        h = fh.FeedHealth(st, self.tmp.name)
+        self.assertEqual(h.feeds, {})
+        self.assertTrue(os.path.isfile(path + ".bad"))
+
     def test_config_writes_run_outside_the_lock(self):
         # problem() blocks a stream, which reorders via store.update: the update must not hold fh.lock, or a
         # tune sorting under the hub lock stalls behind its fsync.

@@ -71,7 +71,7 @@ class GameOutputs(unittest.TestCase):
 
     def test_an_ordinary_channel_on_a_held_game_number_moves(self):
         # Channel 2's own number is 6000 and a live game holds 6000: in the M3U the ordinary channel moves
-        # above the highest number and the game channel keeps 6000 (Channels DVR keys programs by number, so
+        # above the pool and the game channel keeps 6000 (Channels DVR keys programs by number, so
         # a shared number files the game on the wrong channel). (Dec 2026 review)
         self.store(n6000=assignment())
         cfg = config()                                 # no start_number: channels keep their own numbers (5, 6000)

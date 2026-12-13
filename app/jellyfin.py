@@ -112,12 +112,15 @@ def _show_name(show, main):
     return _title_name(show, main, show.get("year") or str(vodlib._year(show.get("release")) or ""))
 
 
-def owner(content):
+def owner(content, base=None):
     """The provider id a .strm file plays from: "p1" from "<base>/vod/p1/m/123.mkv". The COAX_STRM shape is
     required (Dec 2026 review): a user's own .strm whose URL merely contains a segment equal to a provider id
-    was treated as that provider's file (kept forever, forcing version renames on its same-named movies)."""
+    was treated as that provider's file (kept forever, forcing version renames on its same-named movies). When
+    coax's Base URL is given, the file's own base must match it: another server's /vod/ URL is not coax's file."""
     match = COAX_STRM.fullmatch((content or "").strip())
     if not match:
+        return ""
+    if base is not None and match.group(1).rstrip("/") != base.rstrip("/"):
         return ""
     parts = match.group(0).split("/")
     return parts[-3] if len(parts) >= 3 else ""
@@ -461,17 +464,17 @@ class Jellyfin:
         return written, deleted
 
     @staticmethod
-    def _owner_of(full):
-        """The provider id a .strm file plays from, or "" when it cannot be read."""
+    def _owner_of(full, base=None):
+        """The provider id a .strm file plays from (only when it points at coax's base), or "" when unreadable."""
         try:
             with open(full, encoding="utf-8") as handle:
-                return owner(handle.read(4096))
+                return owner(handle.read(4096), base)
         except (OSError, UnicodeDecodeError):
             return ""
 
-    def _kept_files(self, folder, protect):
+    def _kept_files(self, folder, protect, base):
         """The .strm files in folder of the providers in `protect`: {lower-case path: provider id}."""
-        owners = ((rel, self._owner_of(full)) for rel, full in self._existing(folder).items())
+        owners = ((rel, self._owner_of(full, base)) for rel, full in self._existing(folder).items())
         return {rel.lower(): who for rel, who in owners if who in protect}
 
     @staticmethod
@@ -638,7 +641,7 @@ class Jellyfin:
         for kind in kinds:
             protect = (pids - set(plans)) | empty[kind]
             if protect and (None, kind, None) in names:
-                kept[kind] = self._kept_files(os.path.join(root, names[(None, kind, None)]), protect)
+                kept[kind] = self._kept_files(os.path.join(root, names[(None, kind, None)]), protect, base)
         merged = merge(plans, kept)
         written = deleted = 0
         for kind in kinds:

@@ -472,9 +472,17 @@ def _bare(base, rest, notes, zone, now, group_zone, day, seen=None):
     named = bool(m.group("tz"))
     tz = zoneinfo.ZoneInfo(ZONES[m.group("tz").upper()]) if named else group_zone
     if named and tz.key != group_zone.key:
-        # The name states its own clock: the day is that clock's day (seen's moment in it, else now's), not
-        # the group zone's, which is a day off whenever the two clocks straddle midnight differently.
-        day = (seen or now).astimezone(tz).date()
+        # The name states its own clock: the day is that clock's day (seen's moment in it, else the stored
+        # first-seen day read at noon in the group zone and converted, else now's), not the group zone's,
+        # which is a day off whenever the two clocks straddle midnight differently. The stored day must not
+        # be discarded when no moment was kept (an entry from before moments, or an unreadable names file):
+        # a leftover name first seen days ago would otherwise re-date to today and list as a new event.
+        if seen is not None:
+            day = seen.astimezone(tz).date()
+        elif day is not None:
+            day = datetime.datetime.combine(day, datetime.time(12), group_zone).astimezone(tz).date()
+        else:
+            day = now.astimezone(tz).date()
     else:
         day = day or now.astimezone(group_zone).date()
     start = _wall(day, hour, minute, tz)

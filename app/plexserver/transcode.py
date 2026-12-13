@@ -804,14 +804,18 @@ class Transcoder:
         """End popped sessions off the caller's thread (Dec 2026 review): _end waits on ffmpeg (SIGTERM, then
         SIGKILL), up to ~10 s a session, and the timeline handler that asked for the stop must answer at once or
         the app retries and stacks more stop work. The sessions are already out of _sessions, so each still ends
-        exactly once."""
+        exactly once. Returns the thread: stop paths join it briefly (below) so the common fast death is done
+        before answering, keeping the next play's line free (RevEngine review)."""
         def go():
             for s in sessions:
                 self._end(s)
                 if not quiet:
                     log.info("Plex: %s stopped watching %s", s.client, s.title)
         if sessions:
-            threading.Thread(target=go, name="plex-end", daemon=True).start()
+            thread = threading.Thread(target=go, name="plex-end", daemon=True)
+            thread.start()
+            return thread
+        return None
 
     def stop(self, sid, quiet=False, sync=False):
         with self._lock:
@@ -823,7 +827,9 @@ class Transcoder:
             # returns, and that state is only complete once _hls_keep has run inside _end.
             self._end(session)
         else:
-            self._end_async([session], quiet=quiet)
+            thread = self._end_async([session], quiet=quiet)
+            if thread is not None:
+                thread.join(2.0)   # the common case dies on SIGTERM at once: answer only once it is gone
         return True
 
     def stop_viewer(self, viewer, client=None):
@@ -837,7 +843,9 @@ class Transcoder:
                         if a["viewer"] == viewer and (client in (None, viewer)
                                                       or (a.get("client_id") or viewer) in (client, viewer))]:
                 del self._idle_ended[sid]
-        self._end_async(gone)
+        thread = self._end_async(gone)
+        if thread is not None:
+            thread.join(2.0)   # as stop(): fast deaths are done before answering; wedged ones finish async
         return len(gone)
 
     def encoder_of(self, viewer, fragment):
@@ -861,7 +869,9 @@ class Transcoder:
                                                       or (a.get("client_id") or viewer) in (client, viewer))
                         and any(f in (a.get("url") or "") for f in fragments)]:
                 del self._idle_ended[sid]
-        self._end_async(gone)
+        thread = self._end_async(gone)
+        if thread is not None:
+            thread.join(2.0)   # as stop(): fast deaths are done before answering; wedged ones finish async
         return len(gone)
 
     def stop_reading(self, fragment, viewer):

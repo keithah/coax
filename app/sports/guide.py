@@ -313,11 +313,8 @@ def check(games, old_config, new_config, now):
     case: an earlier session picked today pushing an already-followed race out). The reported count is the
     global peak over the new units, for the refusal message."""
     from . import channels as store_mod
-    held = {}
     try:
-        for number, a in store_mod._load()["channels"].items():
-            for p in a.get("parts") or []:
-                held[p["key"]] = int(number)
+        held = store_mod.held()   # stored numbers under the keys the index uses now (_renamed), as plan() sees them
     except Exception:  # noqa: BLE001 - an unreadable store: simulate with nothing held, as a fresh plan would
         held = {}
     old_keys = set(chosen(games, old_config, now))

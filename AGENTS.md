@@ -1131,7 +1131,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - Never delete a user's stream; block it.
 - A main stream from the channel's top-priority provider is never moved below a lower-priority provider's stream.
 - Borrowed event streams are never written into a channel's config.
-- coax never answers the HDHomeRun search of the Channels DVR set in Settings.
+- coax never answers the HDHomeRun search of the Channels DVR set in Settings. While that DVR's host has
+  never resolved, discovery answers nobody (fail closed, logged once) rather than risk answering it.
 - Never remove and re-add a Channels DVR source to fix its guide (it loses favorites, hidden channels and
   mappings); `PUT /dvr/guide?force=true` after a renumber.
 - A disabled stream is never tuned, used as a backup or promoted; at least one stream of a channel stays

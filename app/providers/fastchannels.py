@@ -41,6 +41,7 @@ _SAFE_ID = re.compile(r"[^A-Za-z0-9_.-]")
 # reads its backup list with a 5 s timeout, and Channels DVR gives a tune 20 s. After a failed ask, tunes leave that FC
 # alone for DOWN_FOR seconds (the syncer keeps trying), so a down FC costs one short wait, not one per stream.
 TUNE_DEADLINE = 3.0
+PLAYLIST_DEADLINE = 120   # whole-playlist reads (bridge, feed): past this the answer is not trusted
 GUIDE = "/feeds/default/native"     # FC's built-in feed of all enabled channels: <GUIDE>/m3u and <GUIDE>/epg.xml
 DOWN_FOR = 30.0
 _down = {}   # provider id -> time.monotonic() until which a tune does not ask FC
@@ -219,7 +220,7 @@ def bridge_entries(provider):
     resp = get(root + BRIDGE_PLAYLIST, provider, label="DRM bridge playlist", stream=True)
     try:
         # Streamed and capped (Dec 2026 review): resp.content would read a hostile bridge's endless body whole.
-        body = read_body(resp, time.monotonic() + 120, "DRM bridge playlist", m3u.DOWNLOAD_CAP)
+        body = read_body(resp, time.monotonic() + PLAYLIST_DEADLINE, "DRM bridge playlist", m3u.DOWNLOAD_CAP)
         if not body.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
             # An error or proxy page, or a bridge still starting: not a list of no channels.
             raise ProviderError("the DRM bridge answered with something other than a playlist")
@@ -331,7 +332,7 @@ def feed_ids(provider):
             raise
         plain, resp = True, _get(provider, "/m3u", "FastChannels feed", stream=True)
     try:
-        body = read_body(resp, time.monotonic() + 120, "FastChannels feed", m3u.DOWNLOAD_CAP)
+        body = read_body(resp, time.monotonic() + PLAYLIST_DEADLINE, "FastChannels feed", m3u.DOWNLOAD_CAP)
         entries = m3u.parse_bytes(body)["entries"]
     finally:
         resp.close()
