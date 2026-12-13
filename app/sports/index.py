@@ -274,7 +274,7 @@ def _days(now, zone):
 def _default_sources():
     """The real source functions; a module not built yet is left out (its source is skipped)."""
     from . import sources
-    found = {"espn": sources.espn_day, "sportsdb": sources.sportsdb_day, "sportsdb_tv": sources.sportsdb_tv}
+    found = {"espn": sources.espn_day, "espn_leagues": sources.espn_leagues, "sportsdb": sources.sportsdb_day, "sportsdb_tv": sources.sportsdb_tv}
     try:
         from . import justwatch
         found["justwatch"], found["justwatch_countries"] = justwatch.day, justwatch.countries
@@ -393,7 +393,12 @@ def _refresh(config, now, fns, sleep):
 
     def publish(last):
         nonlocal matched
-        built = _build(raw, now, kept)
+        try:
+            known = fns["espn_leagues"]() if "espn_leagues" in fns else None
+        except Exception:  # noqa: BLE001 - the leagues with games are listed all the same
+            log.exception("ESPN league list not read for the index")
+            known = None
+        built = _build(raw, now, kept, known or ())
         if last and "match" in fns:
             try:
                 found = fns["match"](config, built["games"]) or {}
@@ -480,7 +485,14 @@ def _merged_raw(raw):
     return list(games.values()), tv
 
 
-def _build(raw, now, kept=None):
+def _league_key(sport, country, name):
+    return "%s/%s/%s" % (_slug(sport), _slug(country) or "intl", _slug(name) or "other")
+
+
+def _build(raw, now, kept=None, known=()):
+    """known: ESPN's league list (sources.espn_leagues), each league filed as a league with no games when no game
+    files it, under the key its first game will have, so a league in its off-season (the WNBA in December) can be
+    found, pinned and followed now."""
     source_games, tv = _merged_raw(raw)
     # ESPN's golf endDate is the last day's 00:00 Eastern (Nov 15 05:00Z for a final round at 03:00Z): to its end
     source_games = [dict(g, stop=g["stop"] + 86400) if g["source"] == "espn" and g.get("sport") == "Golf"
@@ -517,7 +529,7 @@ def _build(raw, now, kept=None):
     def league_of(g):
         sport, country = g["sport"], g.get("country") or ""
         name = g.get("league") or sport
-        key = "%s/%s/%s" % (_slug(sport), _slug(country) or "intl", _slug(name) or "other")
+        key = _league_key(sport, country, name)
         lg = leagues.setdefault(key, {"key": key, "sport": sport, "country": country, "name": name,
                                       "kind": g.get("kind") or "league", "logo": "", "sources": []})
         ref = {"source": g["source"], "id": str(g.get("league_id") or "")}
@@ -626,6 +638,16 @@ def _build(raw, now, kept=None):
     aliases.update({("key", old, "league"): merged(new)
                     for old, new in list(moved.items()) + [(k, k) for k in same] if old not in leagues})
     aliases.update({("key", old, "team"): new for old, new in moved_teams.items() if old not in teams})
+    for lg in known or ():      # as _espn_game and named() file a game of it
+        sport = taxonomy.sport_of("espn", lg.get("sport"))
+        g = {"source": "espn", "sport": sport, "league": lg.get("name") or "", "kind": lg.get("kind") or "league",
+             "country": "" if lg.get("kind") == "international" else lg.get("country") or ""}
+        g = g if g["country"] or not sport else named(g)
+        key = _league_key(sport or "", g.get("country") or "", g["league"] or sport or "")
+        if sport and g["league"] and key not in leagues and ("key", key, "league") not in aliases:
+            leagues[key] = {"key": key, "sport": sport, "country": g.get("country") or "", "name": g["league"],
+                            "kind": g.get("kind") or "league", "logo": "",
+                            "sources": [{"source": "espn", "id": "%s/%s" % (lg.get("sport"), lg.get("slug") or "")}]}
 
     games = []
     for group in groups:
@@ -836,6 +858,29 @@ def starts():
         "SELECT l.sport, g.start FROM game g JOIN league l ON l.key = g.league_key").fetchall(), [])
 
 
+def listing():
+    """[(sport, league country, league key, start, [team keys])] of every game, for the page's filter and counts."""
+    return [(sport, country, lk, start, tk.split("\t") if tk else []) for sport, country, lk, start, tk in _read(
+        lambda con: con.execute(
+            "SELECT l.sport, l.country, g.league_key, g.start, (SELECT group_concat(team_key, char(9)) FROM game_team "
+            "WHERE game_key = g.key) FROM game g JOIN league l ON l.key = g.league_key").fetchall(), [])]
+
+
+def countries():
+    """Every country a league or team is filed under, by name."""
+    return _read(lambda con: [r[0] for r in con.execute(
+        "SELECT country FROM league WHERE country != '' UNION SELECT country FROM team WHERE country != '' "
+        "ORDER BY 1")], [])
+
+
+def teams_of(keys):
+    """{key: {key, name, sport, country, logo}} of these team keys."""
+    keys = list(keys)
+    return _read(lambda con: {r[0]: dict(zip(("key", "name", "sport", "country", "logo"), r)) for r in
+                              con.execute("SELECT key, name, sport, country, logo FROM team WHERE key IN (%s)"
+                                          % ",".join("?" * len(keys)), keys)}, {}) if keys else {}
+
+
 def leagues_of(keys):
     """{key: {key, name, sport, country, kind, logo}} of these league keys."""
     keys = list(keys)
@@ -873,22 +918,22 @@ def exists(kind, key):
     return bool(_read(lambda con: con.execute("SELECT 1 FROM %s WHERE key = ?" % table, (key,)).fetchone()))
 
 
-def browse(sport):
-    """[{"country", "leagues": [{key, name, kind, games, teams: [{key, name, logo, games}]}]}] of one sport:
+def browse(sport, offseason=False):
+    """[{"country", "leagues": [{key, name, kind, games, teams: [{key, name, logo, country, games}]}]}] of one sport:
     "International" first, then countries, leagues and teams by name. A team's games are all of its games, in any
-    competition; leagues without games are left out."""
+    competition; leagues without games are left out, or listed with games 0 when offseason."""
     def q(con):
         teams = {}
-        for lk, tk, name, logo, n in con.execute(
-                "SELECT DISTINCT g.league_key, t.key, t.name, t.logo, "
+        for lk, tk, name, logo, country, n in con.execute(
+                "SELECT DISTINCT g.league_key, t.key, t.name, t.logo, t.country, "
                 "(SELECT COUNT(*) FROM game_team x WHERE x.team_key = t.key) FROM game g "
                 "JOIN league l ON l.key = g.league_key JOIN game_team gt ON gt.game_key = g.key "
                 "JOIN team t ON t.key = gt.team_key WHERE l.sport = ?", (sport,)):
-            teams.setdefault(lk, []).append({"key": tk, "name": name, "logo": logo, "games": n})
+            teams.setdefault(lk, []).append({"key": tk, "name": name, "logo": logo, "country": country, "games": n})
         countries = {}
         for key, name, country, kind, n in con.execute(
-                "SELECT l.key, l.name, l.country, l.kind, COUNT(*) FROM league l JOIN game g ON g.league_key = l.key "
-                "WHERE l.sport = ? GROUP BY l.key", (sport,)):
+                "SELECT l.key, l.name, l.country, l.kind, COUNT(g.key) FROM league l %s JOIN game g "
+                "ON g.league_key = l.key WHERE l.sport = ? GROUP BY l.key" % ("LEFT" if offseason else ""), (sport,)):
             countries.setdefault(country or "International", []).append(
                 {"key": key, "name": name, "kind": kind, "games": n,
                  "teams": sorted(teams.get(key, []), key=lambda t: t["name"].lower())})
@@ -897,26 +942,62 @@ def browse(sport):
     return _read(q, [])
 
 
-def search(text, limit=50):
+# A search that names a country (common._key form) finds that country's leagues and teams: the names the index files
+# under (taxonomy) in any case, and these short and native forms. "american" is left out: it names a sport too.
+COUNTRY_WORDS = {
+    "us": (taxonomy.US,), "usa": (taxonomy.US,), "united states": (taxonomy.US,), "america": (taxonomy.US,),
+    "united states of america": (taxonomy.US,),
+    "uk": ("England", "Scotland", "Wales", "Northern Ireland"),
+    "united kingdom": ("England", "Scotland", "Wales", "Northern Ireland"),
+    "great britain": ("England", "Scotland", "Wales"), "britain": ("England", "Scotland", "Wales"),
+    "espana": ("Spain",), "deutschland": ("Germany",), "italia": ("Italy",), "brasil": ("Brazil",),
+    "nederland": ("Netherlands",), "holland": ("Netherlands",), "korea": ("South Korea",),
+    "uae": ("United Arab Emirates",), "ksa": ("Saudi Arabia",),
+}
+
+
+def countries_named(text):
+    """The countries a search names: a country the index files under (or its adjective, taxonomy), or a form in
+    COUNTRY_WORDS; () when it names none."""
+    key = common._key(text)
+    if key in COUNTRY_WORDS:
+        return COUNTRY_WORDS[key]
+    found = taxonomy._LEADING.get(key) or next((c for c in taxonomy._LEADING.values() if common._key(c) == key), None)
+    return (found,) if found else ()
+
+
+def _hit(needle, name):
+    """A name holds the search as whole words or a word's start ("us" is in "US Open", never in "Augsburg")."""
+    return (" %s" % needle) in " " + common._key(name)
+
+
+def search(text, limit=50, offseason=False):
     """{"leagues": [{key, name, sport, country, kind, logo, games}], "teams": [{key, name, sport, country, logo,
-    league_names, games}]} whose names hold text, ignoring case and accents; at most limit of each, only those with games."""
+    league_names, games}], "countries": [country]} whose names hold text as whole words or a word's start, ignoring
+    case and accents, and every league and team of a country the text names (countries_named, given back as
+    "countries"): name hits first, at most limit of each. Only those with games, and leagues without games too (games
+    0) when offseason."""
     needle = common._key(text)
     if not needle:
         return {"leagues": [], "teams": []}
+    countries = countries_named(text)
+
+    def pick(rows):
+        hits = [r for r in rows if _hit(needle, r["name"])]
+        return (hits + [r for r in rows if r["country"] in countries and r not in hits])[:limit]
 
     def q(con):
-        leagues = [{"key": k, "name": n, "sport": s, "country": c, "kind": kd, "logo": lg, "games": g}
-                   for k, n, s, c, kd, lg, g in con.execute(
-                       "SELECT l.key, l.name, l.sport, l.country, l.kind, l.logo, COUNT(*) FROM league l "
-                       "JOIN game g ON g.league_key = l.key GROUP BY l.key ORDER BY l.name")
-                   if needle in common._key(n)][:limit]
-        teams = [{"key": k, "name": n, "sport": s, "country": c, "logo": lg, "league_names": sorted(json.loads(ls)),
-                  "games": g}
-                 for k, n, s, c, lg, ls, g in con.execute(
-                     "SELECT t.key, t.name, t.sport, t.country, t.logo, json_group_array(DISTINCT l.name), "
-                     "COUNT(DISTINCT g.key) FROM team t "
-                     "JOIN game_team gt ON gt.team_key = t.key JOIN game g ON g.key = gt.game_key "
-                     "JOIN league l ON l.key = g.league_key GROUP BY t.key ORDER BY t.name")
-                 if needle in common._key(n)][:limit]
-        return {"leagues": leagues, "teams": teams}
-    return _read(q, {"leagues": [], "teams": []})
+        leagues = pick([{"key": k, "name": n, "sport": s, "country": c, "kind": kd, "logo": lg, "games": g}
+                        for k, n, s, c, kd, lg, g in con.execute(
+                            "SELECT l.key, l.name, l.sport, l.country, l.kind, l.logo, COUNT(g.key) FROM league l "
+                            "%s JOIN game g ON g.league_key = l.key GROUP BY l.key ORDER BY l.name"
+                            % ("LEFT" if offseason else ""))])
+        teams = pick([{"key": k, "name": n, "sport": s, "country": c, "logo": lg, "league_names": sorted(json.loads(ls)),
+                       "games": g}
+                      for k, n, s, c, lg, ls, g in con.execute(
+                          "SELECT t.key, t.name, t.sport, t.country, t.logo, json_group_array(DISTINCT l.name), "
+                          "COUNT(DISTINCT g.key) FROM team t "
+                          "JOIN game_team gt ON gt.team_key = t.key JOIN game g ON g.key = gt.game_key "
+                          "JOIN league l ON l.key = g.league_key GROUP BY t.key ORDER BY t.name")])
+        return {"leagues": leagues, "teams": teams, "countries": list(countries)}
+    return _read(q, {"leagues": [], "teams": [], "countries": list(countries)})

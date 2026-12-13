@@ -114,6 +114,37 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual([(l["name"], l["logo"]) for l in index.search("league one")["leagues"]],
                          [("English League One", "")])     # no league has a logo yet: initials
 
+    def test_search_matches_words_and_names_countries(self):
+        self.assertEqual(index.search("ourne")["teams"], [])        # never inside a word (Bournemouth)
+        self.assertEqual([t["name"] for t in index.search("bourne")["teams"]], ["Bournemouth"])   # a word's start
+        for text in ("England", "uk", "ENGLISH"):                    # a country, a short form, its adjective
+            found = index.search(text)
+            self.assertIn("England", found["countries"])
+            self.assertEqual(len(found["leagues"]), 3, text)
+            self.assertIn("Wrexham", [t["name"] for t in found["teams"]], text)
+        self.assertEqual(index.countries_named("US"), ("United States",))
+        self.assertEqual(index.countries_named("España"), ("Spain",))
+        self.assertEqual(index.search("us"), {"leagues": [], "teams": [], "countries": ["United States"]})
+
+    def test_leagues_in_their_off_season_are_known(self):
+        known = [{"sport": "basketball", "slug": "wnba", "id": "59", "name": "WNBA", "abbreviation": "WNBA",
+                  "country": "United States", "kind": "league"},
+                 {"sport": "soccer", "slug": "eng.1", "id": "23", "name": "English Premier League",
+                  "abbreviation": "EPL", "country": "England", "kind": "league"},
+                 {"sport": "field-hockey", "slug": "x", "id": "1", "name": "No Label", "country": "", "kind": "league"}]
+        index.refresh({"thesportsdb_key": "k"}, now=NOW, sleep=lambda s: None,
+                      sources=dict(self.fakes.sources(), espn_leagues=lambda: known))
+        wnba = "basketball/united-states/wnba"
+        self.assertTrue(index.exists("league", wnba))
+        self.assertEqual(index.league(wnba)["games"], [])
+        self.assertEqual(index.league(wnba)["league"]["country"], "United States")
+        # a league with games is that one league, not a second copy; a sport with no label is left out
+        self.assertEqual(index._read(lambda con: con.execute(
+            "SELECT key FROM league WHERE name = 'English Premier League'").fetchall()),
+            [("unamerican-football/england/english-premier-league",)])
+        self.assertEqual([x["sport"] for x in index.tree()], [SOCCER])     # no games: not in the tree
+        self.assertFalse(index.exists("league", "basketball/intl/no-label"))
+
     def test_sources_and_badge(self):
         by_key = {g["key"]: g for g in index.games(NOW, NOW + 3 * D)}
         self.assertEqual(by_key["espn:2"]["badge"], "iptv")

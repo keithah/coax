@@ -45,11 +45,18 @@ TEAM = {"team": {"key": "t:lee", "name": "Leeds", "sport": "Unamerican Football"
 FOUND = {"leagues": [{"key": "l:efl", "name": "EFL Championship", "sport": "Unamerican Football", "country": "England", "kind": "league", "games": 10, "in_guide": False}],
          "teams": [{"key": "t:sun", "name": "Sunderland", "sport": "Unamerican Football", "country": "England",
                     "league_names": ["EFL Championship", "FA Cup"], "games": 4, "in_guide": False}]}
+LEAGUE = {"league": {"key": "l:efl", "name": "EFL Championship", "sport": "Unamerican Football", "country": "England", "kind": "league", "logo": ""},
+          "teams": [{"key": "t:lee", "name": "Leeds", "logo": "", "games": 3, "in_guide": True}], "in_guide": False, "games": [GAME_NONE]}
+WWE_RAW = {**GAME_FC, "key": "g9", "title": "WWE Raw", "league": {"key": "l:wwe", "name": "WWE"}, "teams": []}
+WWE = {"league": {"key": "l:wwe", "name": "WWE", "sport": "Combat", "country": "United States", "kind": "league", "logo": ""},
+       "teams": [], "in_guide": False, "games": [WWE_RAW]}
 REFUSED = ("Saturday 12:00 to Sunday 12:00 would have 63 game channels. coax allows 50 at any one time: Channels DVR lists only the "
            "first 750 channels of a source and syncs each change slowly, so hundreds of short-lived channels make the guide slow and unusable.")
 ROUTES = {"GET /api/sports/day": day("2026-12-06"), "GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football": day("2026-12-06"),
           "GET /api/sports/day?date=2026-12-09&sport=Unamerican%20Football": day("2026-12-09"),
           "GET /api/sports/browse?sport=Unamerican%20Football": BROWSE, "GET /api/sports/team?key=t%3Alee": TEAM,
+          "GET /api/sports/league?key=l%3Aefl": LEAGUE,
+          "GET /api/sports/league?key=l%3Awwe": WWE,
           "GET /api/sports/search?q=sunder": FOUND, "GET /api/sports/search?q=zzz": {"leagues": [], "teams": []}}
 
 
@@ -385,7 +392,7 @@ return { html: sessionsHtml("l:f1", ["race"]), day: boxes(day(on)), tree: boxes(
   off: [day(league({ in_guide: false, sessions: null })), tree(league({ in_guide: false, sessions: null })),
         day(league({ in_guide: true })), tree(league({ in_guide: true })), sessionsHtml("l:f1", null), sessionsHtml("l:f1"),
         panelHtml({ ...game, league: { key: "l:f1", name: "Formula 1", in_guide: false, sessions: null } })].map((h) => h.includes("sp-session")),
-  lhead: /class="sp-row sp-lhead">.*?data-guide="league".*?<div class="sp-sessions".*?<\\/div><\\/div><ul class="sp-games">/s.test(day(on)),
+  lhead: /<summary>.*?data-guide="league".*?<div class="sp-sessions".*?<\\/div><\\/summary><div class="sp-kids"><ul class="sp-games">/s.test(day(on)),
   summary: /<summary>(?:(?!<\\/summary>).)*class="sp-sessions"/s.test(tree(on)) };""")
         picked = ["practice", "sprint", "qualifying+", "race+"]
         self.assertEqual((got["day"], got["tree"], got["panel"]), (picked, picked, picked))
@@ -451,6 +458,14 @@ await pin("Unamerican Football", false); return { pinned, unpinned: sportsListHt
         self.assertNotIn("Unamerican Football", head)
         self.assertIn('aria-label="Pin Unamerican Football"', rest)
 
+    def test_day_leagues_start_closed_and_stay_as_left(self):
+        got = self.run_js("""await pickDay(undefined); const closed = bodyHtml();
+st.open.add("s:l:efl"); await setGuide("league", "l:efl", true); return { closed, opened: bodyHtml() };""")
+        self.assertIn('<details class="sp-node sp-league" data-id="s:l:efl" data-row="l:efl"><summary>', got["closed"])
+        self.assertIn('<button type="button" class="sp-link" data-league="l:efl"><b>EFL Championship</b></button>', got["closed"])
+        self.assertIn(">2 games<", got["closed"])                    # the count shows while closed
+        self.assertIn('data-id="s:l:efl" open data-row="l:efl"', got["opened"])    # kept through the refresh
+
     def test_day_change(self):
         got = self.run_js("await pickDay(undefined); await pickDay('2026-12-09'); return { asked, html: bodyHtml() };")
         self.assertEqual(got["asked"][-1], "GET /api/sports/day?date=2026-12-09&sport=Unamerican%20Football")
@@ -465,32 +480,64 @@ const html = bodyHtml();
 await setGuide("team", "t:sun", true);
 return { html, asked, none: resultsHtml({ leagues: [], teams: [] }) };""")
         html = got["html"]
-        self.assertIn('data-league="l:efl" data-league-sport="Unamerican Football">EFL Championship<', html)
+        self.assertIn('data-league="l:efl">EFL Championship<', html)
         self.assertIn('data-team="t:sun">Sunderland<', html)
         self.assertIn("Unamerican Football · EFL Championship · FA Cup", html)
         self.assertIn('data-guide="team" data-key="t:sun"', html)
         self.assertIn('data-guide="league" data-key="l:efl"', html)
-        self.assertNotIn("sp-days", html)                           # results replace the views
         self.assertIn('POST /api/sports/guide {"kind":"team","key":"t:sun","on":true}', got["asked"])
         self.assertEqual(got["asked"][-1], "GET /api/sports/search?q=sunder")   # the results are fetched again
         self.assertIn("No team or league matches", got["none"])
 
-    def test_team_schedule_and_back(self):
+    def test_the_search_box_filters_the_view_in_place(self):
+        got = self.run_js("""Object.assign(ROUTES, { "GET /api/sports/search?q=england": { leagues: [], teams: [], countries: ["England"] },
+  "GET /api/sports/search?q=ngland": { leagues: [], teams: [] }, "GET /api/sports/search?q=leeds": { leagues: [], teams: [] } });
+await pickDay(undefined); await search("sunder"); const team = bodyHtml();
+await search("england"); const country = bodyHtml();
+await search("ngland"); const inside = bodyHtml();
+await showView("browse"); await search("leeds"); const browse = bodyHtml();
+return { team, country, inside, browse };""")
+        team = got["team"]
+        self.assertIn('data-id="s:l:efl" open', team)                # opened to the games that match
+        self.assertIn('data-game="g2"', team)                       # Sunderland v Leeds
+        self.assertNotIn('data-game="g3"', team)                    # a game of other clubs is left out
+        self.assertIn("sp-days", team)                              # the day stays
+        self.assertNotIn("sp-results", team)                        # what the view shows is not listed again
+        self.assertIn('data-game="g3"', got["country"])             # a country named: all of its leagues
+        self.assertIn("No Unamerican Football league or club on this day matches.", got["inside"])   # never inside a word
+        self.assertIn("No team or league matches.", got["inside"])
+        browse = got["browse"]
+        self.assertIn('data-id="c:England" open', browse)
+        self.assertIn('data-id="l:l:efl" open', browse)              # a league opened at its club
+        self.assertNotIn("Champions League", browse)
+
+    def test_a_club_or_a_league_alone_from_the_address(self):
         got = self.run_js("""await pickDay(undefined); await search("sunder");
-await openTeam("t:lee"); const team = bodyHtml(); const q = st.q;
-st.view = st.back; st.team = null; return { team, q, back: bodyHtml(), asked };""")
+openTeam("t:lee"); const hash = location.hash; await follow(); const team = bodyHtml(); const q = st.q;
+location.hash = "#/sports/browse?league=l%3Aefl"; await follow(); const league = bodyHtml();
+location.hash = "#/sports"; await follow();
+return { hash, team, q, league, back: bodyHtml(), asked, parsed: [parseHash("#/sports/browse"), parseHash("#/sports")] };""")
+        self.assertEqual(got["hash"], "#/sports/browse?team=t%3Alee")    # a name sets the address, so Back works
         self.assertEqual(got["q"], "")                              # picking a team leaves the search
         self.assertIn("GET /api/sports/team?key=t%3Alee", got["asked"])
         team = got["team"]
-        self.assertIn("data-back", team)
+        self.assertIn('aria-selected="true">Browse<', team)
+        self.assertIn('data-tab="browse"', team)                    # back to the sport's tree
         self.assertRegex(team, r'checked data-guide="team" data-key="t:lee"><span class="track"></span><span>In guide<')
         self.assertIn("Arsenal v. Bournemouth", team)               # every competition
         self.assertIn("Channel 6003 from Sun 16:00", team)
+        league = got["league"]
+        self.assertIn("GET /api/sports/league?key=l%3Aefl", got["asked"])
+        self.assertIn("<b>EFL Championship</b>", league)
+        self.assertIn('data-game="g2"', league)                     # its games
+        self.assertIn('data-team="t:lee">Leeds</button>', league)   # and its clubs, each opening alone
+        self.assertNotIn("sp-comp", league)                         # the header names the competition
         self.assertIn("sp-days", got["back"])
+        self.assertEqual(got["parsed"], [{"view": "browse", "focus": None}, {"view": "schedule", "focus": None}])
 
     def test_browse_tree_and_open_at_a_league(self):
         got = self.run_js("""await pickDay(undefined); await showView("browse"); const closed = bodyHtml();
-await openLeague("l:efl", "Unamerican Football"); const opened = bodyHtml();
+st.open.add("c:England"); st.open.add("l:l:efl"); await fillLeague("l:efl"); const opened = bodyHtml();
 await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
         closed = got["closed"]
         self.assertLess(closed.index("International"), closed.index("England"))
@@ -502,9 +549,9 @@ await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
         self.assertIn('data-id="c:England" open', opened)
         self.assertIn('data-id="l:l:efl" open data-row="l:efl"', opened)
         # the name alone on its line on a phone (full name on hover); the kind, count and switch together after it
-        self.assertRegex(opened, r'<span class="sp-name" title="EFL Championship">EFL Championship</span><span class="sp-end">'
-                                 r'<span class="sp-kind">league</span><span[^>]*>10 games</span><label class="switch sp-switch".*?</label></span>')
-        self.assertRegex(opened, r'<span class="sp-name" title="Leeds">Leeds</span><span class="sp-end"><span[^>]*>3 games</span>'
+        self.assertRegex(opened, r'<span class="sp-name" title="EFL Championship"><button type="button" class="sp-link" data-league="l:efl">EFL Championship</button></span><span class="sp-end">'
+                                 r'<button type="button" class="sp-pin" data-fav="league" data-key="l:efl" aria-pressed="false" aria-label="Pin EFL Championship"[^>]*>.*?</button><span class="sp-kind">league</span><span[^>]*>10 games</span><label class="switch sp-switch".*?</label></span>')
+        self.assertRegex(opened, r'<span class="sp-name" title="Leeds"><button type="button" class="sp-link" data-team="t:lee">Leeds</button></span><span class="sp-end"><button type="button" class="sp-pin" data-fav="team"[^>]*>.*?</button><span[^>]*>3 games</span>'
                                  r'<label class="switch sp-switch"[^>]*>.*?data-key="t:lee".*?</label></span>')
         self.assertIn("10 games", opened)
         self.assertIn('data-guide="league" data-key="l:efl"', opened)
@@ -512,6 +559,119 @@ await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
         self.assertIn('data-guide="team" data-key="t:lee"', opened)
         self.assertIn("GET /api/sports/team?key=t%3Alee", got["asked"])  # a team opens in place to its games
         self.assertIn("Arsenal v. Bournemouth", got["team"])
+
+    def test_an_opened_league_lists_its_games_also_without_teams(self):
+        got = self.run_js("""st.browse = { sport: "Combat", countries: [{ country: "United States", leagues: [
+  { key: "l:wwe", name: "WWE", kind: "league", in_guide: false, games: 1, teams: [] }] }] };
+st.view = "browse"; st.open.add("c:United States"); st.open.add("l:l:wwe"); const loading = bodyHtml();
+await fillLeague("l:wwe"); await fillLeague("l:efl"); const g = findGame("g9")?.title;
+st.browse.countries[0].leagues.push(BROWSE_EFL); st.open.add("l:l:efl");
+return { loading, html: bodyHtml(), g, asked };""".replace("BROWSE_EFL", json.dumps(BROWSE["countries"][1]["leagues"][0])))
+        self.assertIn('data-fill-league="l:wwe"', got["loading"])
+        self.assertIn("GET /api/sports/league?key=l%3Awwe", got["asked"])
+        html = got["html"]
+        self.assertIn('data-game="g9"', html)                       # the show itself, opening the game panel
+        self.assertIn("WWE Raw", html)
+        self.assertEqual(got["g"], "WWE Raw")
+        self.assertNotIn("No teams listed", html)
+        self.assertNotIn("sp-comp", html.split('data-id="l:l:efl"')[0])   # the league names the competition
+        efl = html.split('data-id="l:l:efl"')[1]
+        self.assertLess(efl.index('data-game="g2"'), efl.index("Clubs"))   # games first, then its clubs
+        self.assertIn('data-fill="t:lee"', efl)
+        self.assertIn('data-league="l:wwe">WWE</button>', html)     # a name opens it alone
+
+    def test_pinned_leagues_and_clubs_come_first(self):
+        got = self.run_js("""const d = ROUTES["GET /api/sports/day"];
+d.leagues = [{ ...d.leagues[0], key: "l:one", name: "League One", pinned: false }, { ...d.leagues[0], pinned: true }];
+d.clubs = [{ key: "t:lee", name: "Leeds", logo: "", pinned: true, in_guide: false, games: [GAME_NONE] }];
+await pickDay(undefined); const day = bodyHtml();
+const b = ROUTES["GET /api/sports/browse?sport=Unamerican%20Football"];
+b.countries[1].leagues[0].pinned = true; b.countries[1].leagues[0].teams[0].pinned = true;
+await showView("browse"); const browse = bodyHtml();
+await favorite("team", "t:sun", true);
+return { day, browse, asked };""".replace("GAME_NONE", json.dumps(GAME_NONE)))
+        day = got["day"]
+        at = [day.index(x) for x in ("Favorites", 'data-id="k:t:lee"', 'data-id="s:l:efl"', ">Leagues<", 'data-id="s:l:one"')]
+        self.assertEqual(at, sorted(at))                             # pinned clubs and leagues, then the rest
+        self.assertIn('data-fav="league" data-key="l:efl" aria-pressed="true" aria-label="Unpin EFL Championship"', day)
+        self.assertIn('data-fav="league" data-key="l:one" aria-pressed="false"', day)
+        browse = got["browse"]
+        fav = browse.split('data-id="favorites"')[1].split('data-id="c:International"')[0]
+        self.assertIn('data-id="fl:l:efl"', fav)
+        self.assertIn('data-id="ft:t:lee"', fav)
+        self.assertLess(browse.index('data-id="favorites"'), browse.index('data-id="c:International"'))
+        self.assertIn('POST /api/sports/pin {"kind":"team","key":"t:sun","pinned":true}', got["asked"])
+        self.assertEqual(got["asked"][-1], "GET /api/sports/browse?sport=Unamerican%20Football")   # shown again
+
+    def test_off_season_is_off_by_default_and_the_toggle_lists_the_rest_marked(self):
+        got = self.run_js("""const b = ROUTES["GET /api/sports/browse?sport=Unamerican%20Football"];
+ROUTES["GET /api/sports/browse?sport=Unamerican%20Football&offseason=1"] = { ...b, countries: [...b.countries,
+  { country: "United States", leagues: [{ key: "l:nwsl", name: "NWSL", kind: "league", in_guide: false, games: 0, teams: [] }] }] };
+ROUTES["GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football&offseason=1"] = { ...ROUTES["GET /api/sports/day"],
+  sports: [...ROUTES["GET /api/sports/day"].sports, { sport: "Handball", pinned: false, games: 0 }] };
+await pickDay(undefined); await showView("browse"); const off = bodyHtml(), before = [...asked];
+const r = await onChange({ target: { dataset: { offseason: "" }, checked: true } });
+const on = bodyHtml(); await search("nwsl");
+return { off, before, on, r, asked };""")
+        self.assertTrue(all("offseason" not in a for a in got["before"]))     # off by default
+        self.assertNotIn("NWSL", got["off"])
+        self.assertTrue(got["r"])
+        self.assertIn("GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football&offseason=1", got["asked"])
+        self.assertIn("GET /api/sports/browse?sport=Unamerican%20Football&offseason=1", got["asked"])
+        self.assertIn("GET /api/sports/search?q=nwsl&offseason=1", got["asked"])   # search follows the toggle
+        on = got["on"]
+        self.assertRegex(on, r'data-league="l:nwsl">NWSL</button>.*?title="No games in the next 14 days">Off-season<')
+        self.assertIn('data-sport="Handball"', on)
+        alone = self.run_js('return focusHtml({ kind: "league", key: "l:wnba", data: { league: { key: "l:wnba", name: "WNBA", sport: "Basketball", country: "United States", kind: "league" }, teams: [], games: [] } });')
+        self.assertIn(">Off-season<", alone)                         # alone from the address, whatever the toggle
+        self.assertIn("No games in the next 14 days.", alone)
+
+    def test_filter_menu(self):
+        dims = {d: {"mode": "all", "items": []} for d in ("sports", "regions", "countries", "leagues", "teams")}
+        filt = {"filter": {**dims, "regions": {"mode": "never", "items": ["Europe"]}}, "names": {},
+                "sports": ["Hockey", "Unamerican Football"], "regions": ["Europe", "Asia", "International"],
+                "countries": [{"country": "England", "region": "Europe"}, {"country": "Japan", "region": "Asia"}]}
+        got = self.run_js("""ROUTES["GET /api/sports/filter"] = %s;
+ROUTES["GET /api/sports/search?q=leed&offseason=1&all=1"] = { leagues: [], teams: [{ key: "t:lee", name: "Leeds", sport: "Unamerican Football", country: "England" }] };
+const real = globalThis.fetch;
+const saved = ROUTES["GET /api/sports/filter"].filter;     // the server applies each change to what it has
+globalThis.fetch = async (url, opts = {}) => {
+  if (url !== "/api/sports/filter" || opts.method !== "POST") return real(url, opts);
+  asked.push(`POST ${url} ${opts.body}`);
+  const b = JSON.parse(opts.body), d = saved[b.dimension];
+  await new Promise((r) => setTimeout(r, 5));
+  if (b.mode) d.mode = b.mode;
+  if (b.item) d.items = [...d.items.filter((x) => x !== b.item), ...(b.on ? [b.item] : [])];
+  return answer(200, { filter: JSON.parse(JSON.stringify(saved)) });
+};
+await pickDay(undefined); await toggleFilter(); const first = filterHtml(st.filter);
+await onChange({ target: { dataset: { dim: "teams", mode: "only" } } }); const teams = filterHtml(st.filter);
+await pickSearch("teams", "leed"); const found = picksHtml(st.filter, "teams");
+await onChange({ target: { dataset: { pick: "teams", item: "t:lee" }, checked: true } }); const picked = filterHtml(st.filter);
+st.pickQ.countries = "jap"; const countries = picksHtml({ ...st.filter, filter: { ...st.filter.filter, countries: { mode: "only", items: [] } } }, "countries");
+await unpick("teams", "t:lee");
+await Promise.all([pick("regions", "Asia", true), pick("regions", "International", true)]);   // quick clicks
+return { first, teams, found, picked, countries, asked, regions: st.filter.filter.regions.items };""" % json.dumps(filt))
+        first = got["first"]
+        self.assertIn("Off-season", first)                           # the switch lives in the menu
+        self.assertIn("A pinned sport, league or club the filter hides stays hidden.", first)
+        self.assertIn('data-dim="regions" data-mode="never" checked', first)
+        self.assertIn('data-pick="regions" data-item="Europe" checked', first)
+        self.assertIn('aria-label="Remove Europe"', first)
+        self.assertNotIn('data-picks="teams"', first)                # Show all: no picker
+        self.assertEqual([x for x in got["asked"] if "filter" in x][:2], [
+            "GET /api/sports/filter", 'POST /api/sports/filter {"dimension":"teams","mode":"only"}'])
+        self.assertIn('data-pickq="teams"', got["teams"])
+        self.assertIn("Type to search.", got["teams"])
+        self.assertIn("GET /api/sports/search?q=leed&offseason=1&all=1", got["asked"])   # past the filter
+        self.assertIn("Leeds <span class=\"faint small\">Unamerican Football · England</span>", got["found"])
+        self.assertIn('POST /api/sports/filter {"dimension":"teams","item":"t:lee","on":true}', got["asked"])
+        self.assertIn('aria-label="Remove Leeds"', got["picked"])    # the picked team by its name
+        self.assertIn("Japan", got["countries"])
+        self.assertNotIn("England", got["countries"])
+        self.assertIn('POST /api/sports/filter {"dimension":"teams","item":"t:lee","on":false}', got["asked"])   # unpicked
+        self.assertEqual(sorted(got["regions"]), ["Asia", "Europe", "International"])     # no click lost
+        self.assertIn("GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football", got["asked"])   # the view again
 
     def test_status_line_is_quiet_text_by_the_counter(self):
         # the day's answer carries the status: no other request on load

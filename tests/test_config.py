@@ -10,7 +10,7 @@ from app import config as configmod
 
 class SportsConfigTest(unittest.TestCase):
     def test_default(self):
-        self.assertEqual(configmod.fill_defaults({})["sports"], {"pinned": [], "guide": []})
+        self.assertEqual(configmod.fill_defaults({})["sports"], {"pinned": [], "guide": [], "favorites": [], "filter": configmod.sports_filter(None)})
 
     def test_bad_entries_dropped_not_refused(self):
         cfg = configmod.fill_defaults({"sports": {
@@ -19,14 +19,29 @@ class SportsConfigTest(unittest.TestCase):
                       {"kind": "sport", "key": "Hockey"}, {"kind": "team", "key": ""}, "x",
                       {"kind": "team", "key": "unamerican-football/wales/wrexham"},
                       {"kind": "league", "key": "unamerican-football/england/efl"}],
+            "favorites": [{"kind": "team", "key": " basketball/united-states/las-vegas-aces "}, {"kind": "game", "key": "x"},
+                          {"kind": "league", "key": ""}, {"kind": "team", "key": "basketball/united-states/las-vegas-aces"}, 7],
             "unknown": True}})
         configmod.validate(cfg)
         self.assertEqual(cfg["sports"], {
             "pinned": ["Hockey", "Unamerican Football"],
             "guide": [{"kind": "league", "key": "unamerican-football/england/efl"},
-                      {"kind": "team", "key": "unamerican-football/wales/wrexham"}]})
-        for junk in (None, [], "x", {"pinned": "Hockey", "guide": {}}):
-            self.assertEqual(configmod.fill_defaults({"sports": junk})["sports"], {"pinned": [], "guide": []})
+                      {"kind": "team", "key": "unamerican-football/wales/wrexham"}],
+            "favorites": [{"kind": "team", "key": "basketball/united-states/las-vegas-aces"}],
+            "filter": configmod.sports_filter(None)})
+
+    def test_filter_kept_and_cleaned(self):
+        cfg = configmod.fill_defaults({"sports": {"filter": {
+            "sports": {"mode": "only", "items": ["Hockey", " Hockey ", 3, ""]}, "regions": {"mode": "sideways", "items": "x"},
+            "teams": {"mode": "never", "items": ["basketball/united-states/las-vegas-aces"]}, "junk": {}}}})
+        configmod.validate(cfg)
+        f = cfg["sports"]["filter"]
+        self.assertEqual(sorted(f), ["countries", "leagues", "regions", "sports", "teams"])
+        self.assertEqual(f["sports"], {"mode": "only", "items": ["Hockey"]})
+        self.assertEqual(f["regions"], {"mode": "all", "items": []})
+        self.assertEqual(f["teams"], {"mode": "never", "items": ["basketball/united-states/las-vegas-aces"]})
+        for junk in (None, [], "x", {"pinned": "Hockey", "guide": {}, "favorites": {}}):
+            self.assertEqual(configmod.fill_defaults({"sports": junk})["sports"], {"pinned": [], "guide": [], "favorites": [], "filter": configmod.sports_filter(None)})
 
     def test_league_sessions_cleaned_not_refused(self):
         def entry(**more):

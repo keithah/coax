@@ -358,6 +358,16 @@ replay words and other squads. What is left, by phase:
   only), *Add to guide* for leagues, cups, clubs and teams; search across the top. Pins and guide choices saved on
   the server. The day strip covers 14 days. The page opens on today with the pinned sports. Games without a source
   are shown, highlighted.
+- **Page follow-ups (Dec 12, from the maintainer).** Only sports, leagues and clubs with games in the 14 days are
+  listed; an *Off-season* switch (off by default) lists the rest, marked, from ESPN's league list (the WNBA in
+  December), and a league alone from the address always shows. Search filters the shown view by whole words or a
+  word's start and by country ("US" is the United States, never "Augsburg"). A day's leagues are closed until
+  opened, kept as left. A league's or club's name opens it alone at `#/sports/browse?league=<key>` or `?team=<key>`.
+  Leagues and clubs have a pin too (config `sports.favorites`, page only): pinned ones come first under
+  *Favorites*. An opened league in Browse lists its games, then its clubs (WWE and other teamless events). A Filters
+  menu holds Off-season and, per dimension (sports, regions, countries, leagues, teams), Show all, Only show or
+  Never show (config `sports.filter`, page only, never the guide); an item is listed only when every dimension lets
+  it through. Every country the index files under has a region (`app/sports/regions.py`, unknown ones "Other").
 - **4K.** Game sources rank HD and lower before 4K; a 4K stream plays only when nothing else carries the game.
 - **Watch and Record (Dec 11).** Every game opens; a live game offers *Watch* in coax, an upcoming one *Record*,
   which coax holds until the game channel is in Channels DVR's guide and then schedules. This changes the earlier

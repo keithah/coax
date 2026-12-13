@@ -2320,18 +2320,44 @@ Apart from *Watch*, nothing on this page opens a stream or uses a provider line.
 
 ## Sports
 
-The *Sports* page shows the games of today and the next 13 days. A search box across the top finds teams and leagues
-in every sport by name, ignoring case and accents: pick a team to see its games, or a league to find it in Browse.
-Press Esc or clear the box to go back.
+The *Sports* page shows the games of today and the next 13 days. Only sports, leagues and clubs with games in those
+14 days are listed.
+
+The search box across the top filters what the view shows, ignoring case and accents. It matches whole words or the
+start of a word, so "us" finds the US Open but not Augsburg. A country's name or short form (US, USA, America, UK,
+England, España) shows that country's leagues and clubs. Under the view, matches in other sports and on other days
+are listed. Press Esc or clear the box to go back.
+
+**Filters**, beside the search, opens a menu:
+
+- **Off-season**, off by default. Turned on, the page also lists sports and leagues with no games in the next 14
+  days, marked *Off-season*: the WNBA in December, for example. coax knows these leagues from ESPN's league list, so
+  they can be pinned and added to the guide before their season starts. A league added that way waits for its games.
+- **Sports, Regions, Countries, Leagues and cups, Teams and clubs.** Each is *Show all* (the default), *Only show*
+  the ones you check, or *Never show* them. Something is listed only when every one of them lets it through, so
+  *Never show* Europe hides every European league and club, and *Only show* two teams leaves just their games, in
+  any competition. International competitions, such as the Champions League, belong to the *International* region:
+  they stay listed, without the clubs of a hidden country. Leagues and teams are found with a search box in the menu, by name, sport and country.
+
+The filter applies to Schedule, Browse, the list of sports and their counts, and the search. A pinned sport, league
+or club that the filter hides stays hidden. The filter is saved in coax, so every device sees the same page, and it
+never changes your guide: a league or club in your guide keeps its game channels even when the page hides it.
 
 The page has two views and a list of sports on the left (a row of chips on a phone):
 
-- **Schedule** opens on today. Pick a day in the strip and a sport in the list to see that day's games, grouped by
-  league, with the leagues in your guide first. Each game shows its start time in your time zone (*LIVE* while it
-  is on) and its teams; tap a team to see all of its games, in every competition it plays in, so a club's cup game
-  shows up next to its league games.
-- **Browse** lists a sport's competitions by country, then league or cup, then club or team, with the number of
-  games each has in the next 14 days. International competitions come first.
+- **Schedule** opens on today. Pick a day in the strip and a sport in the list to see that day's leagues, with your
+  pinned clubs and leagues first under *Favorites*, then the leagues in your guide. Each league is closed until you
+  open it with its arrow, and the page keeps it as you left it. Each game shows its start time in your time zone
+  (*LIVE* while it is on) and its teams.
+- **Browse** lists a sport's competitions by country, then league or cup, with the number of games each has in the
+  next 14 days. International competitions come first, after your pinned leagues and clubs. An opened league lists
+  its games, then its clubs. Events without teams, such as a WWE show, a UFC card or a golf tournament, are listed
+  too. An opened club lists all of its games.
+
+Tap a league's or a club's name, in either view or in the search results, to see it alone in Browse: all of its
+games, in every competition it plays in, so a club's cup game shows up next to its league games. The page's address
+names it (`#/sports/browse?league=...` or `?team=...`), so the browser's Back button returns to where you were and
+the address can be bookmarked. A league opened that way is shown even in its off-season.
 
 Each game has a badge for the best of your sources that can play it (FastChannels, HDHomeRun or IPTV), or a
 highlighted *No source* when none of them carries it. Tap or hover the badge to see every source, best first, and why
@@ -2339,8 +2365,10 @@ coax thinks it carries the game.
 
 There are two controls, and they do different things:
 
-- **Pin** (on a sport) keeps that sport at the top of the list under *Pinned sports*, and the page opens on your
-  first pinned sport. It only changes this page and adds nothing to your guide.
+- **Pin** on a sport keeps that sport at the top of the list under *Pinned sports*, and the page opens on your
+  first pinned sport that has games. Pin on a league or a club shows it first, under *Favorites*. A pinned sport,
+  league or club with no games in the next 14 days is hidden while *Off-season* is off. Pins only change this page
+  and add nothing to your guide.
 - **Add to guide** (a switch on a league, a cup, a club or a team; never on a whole sport) gives each of its games
   its own channel in Channels DVR, from 24 hours before the start until the game ends. A league or cup brings every
   game of it; a team brings every game it plays, in any competition. Under each game the page says which channel it
