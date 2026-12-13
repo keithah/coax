@@ -538,6 +538,17 @@ return { hash, team, q, league, back: bodyHtml(), asked, parsed: [parseHash("#/s
         self.assertIn("sp-days", got["back"])
         self.assertEqual(got["parsed"], [{"view": "browse", "focus": None}, {"view": "schedule", "focus": None}])
 
+    def test_a_late_answer_never_replaces_the_sport_picked_after_it(self):
+        got = self.run_js("""await pickDay(undefined);
+const b = ROUTES["GET /api/sports/browse?sport=Unamerican%20Football"];
+ROUTES["GET /api/sports/browse?sport=Cricket"] = { ...b, sport: "Cricket" };
+const real = globalThis.fetch; let release;
+globalThis.fetch = (url, o) => url.includes("browse?sport=Unamerican") ? new Promise((r) => { release = () => r(real(url, o)); }) : real(url, o);
+const first = loadBrowse("Unamerican Football"), second = loadBrowse("Cricket");
+await second; release(); await first;
+return st.browse.sport;""")
+        self.assertEqual(got, "Cricket")
+
     def test_the_counter_warns_when_no_lineup_lists_game_channels(self):
         got = self.run_js("""return { plain: counterHtml({ used: 2, limit: 50 }), warn: counterHtml({ used: 2, limit: 50, unlisted: true }) };""")
         self.assertNotIn("No lineup", got["plain"])

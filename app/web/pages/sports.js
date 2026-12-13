@@ -131,8 +131,14 @@ async function loadDay(date, sport) {
   drawFilter(true);   // the Filters button's count, also for a filter saved on another device
 }
 
+let browseAsks = 0;
 async function loadBrowse(sport) {
-  try { st.browse = await api.sportsBrowse(sport, st.offseason); st.error = null; } catch (e) { st.error = e.message; }
+  const n = ++browseAsks;     // a sport picked meanwhile owns the view: this answer drew the old tree under its name
+  let browse = null, error = null;
+  try { browse = await api.sportsBrowse(sport, st.offseason); } catch (e) { error = e.message; }
+  if (n !== browseAsks) return;
+  if (browse) st.browse = browse;
+  st.error = error;
   draw();
 }
 
@@ -395,9 +401,9 @@ async function reload() {
     fx?.data ? (fx.kind === "league" ? api.sportsLeague(fx.key) : api.sportsTeam(fx.key)).catch(() => fx.data) : null,
     st.q ? api.sportsSearch(st.q, st.offseason).catch(() => st.found) : null,
   ]);
-  if (d) { st.day = d; st.counter = d.counter || st.counter; st.status = d.status || st.status; }
-  st.sport = sport;
-  if (b) st.browse = b;
+  // a day or sport picked while this was asking stays: the answer here is of the old one
+  if (d && st.day === day) { st.day = d; st.counter = d.counter || st.counter; st.status = d.status || st.status; }
+  if (b && st.browse?.sport === b.sport) st.browse = b;
   if (t && st.focus === fx) fx.data = t;
   if (f && askedAt === asks) st.found = f;
   const open = Object.keys(st.teams), openLeagues = Object.keys(st.leagues);
