@@ -901,6 +901,7 @@ class Hub:
         """Wait on one HLS engine process: if it exits while its session is still the serving one,
         close the session (slot freed, next fetch re-tunes). A session already closed, or one whose
         engine was superseded (a hand switch started a new proc), is left alone."""
+        began = time.monotonic()
         try:
             proc.wait()
         except Exception:  # noqa: BLE001
@@ -984,6 +985,20 @@ class Hub:
         if found is not None and self._hls_servable(found):
             self._ensure_started(found)
             return found, False
+        # One tune per channel at a time: the master and the variant are asked for within milliseconds, and two
+        # first fetches each tuned (two provider connections for one viewer). The second waits, then finds the first's.
+        with self._lock:
+            gate = self.__dict__.setdefault("_hls_gates", {}).setdefault(str(uuid), threading.Lock())
+        with gate:
+            with self._lock:
+                found = next((s for s in self._sessions if not s.closed and str(s.channel_id) == str(channel_cfg.get("id"))
+                              and getattr(s, "hls_last_seen", None) is not None and self._hls_servable(s)), None)
+            if found is not None:
+                return found, False
+            return self._hls_tune(uuid, client_ip, user_agent)
+
+    def _hls_tune(self, uuid, client_ip, user_agent):
+        """Tune a serving session (hls_session, under the channel's gate)."""
         session, full = self.tune(uuid, client_ip, user_agent)
         if session is not None and not self._hls_servable(session):
             # The tune's first free line plays a TS stream (the HLS main blocked or bad): its

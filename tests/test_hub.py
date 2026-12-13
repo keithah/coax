@@ -1418,6 +1418,29 @@ class HlsServingTests(unittest.TestCase):
         self.assertIs(again, session)
         session.close()
 
+    def test_two_first_fetches_at_once_tune_once(self):
+        # The master and the variant playlist are asked for within milliseconds: each tuned, and one viewer
+        # held two provider connections.
+        cfg = hls_config([("fc", "x")], lines=(0, 0))
+        h, _ = make(cfg)
+        real, go, got = h.tune, threading.Event(), []
+
+        def slow(*a):
+            go.wait(5)
+            return real(*a)
+        h.tune = slow
+        threads = [threading.Thread(target=lambda: got.append(h.hls_session("uuid-1", "ip", "ua")[0])) for _ in (0, 1)]
+        for t in threads:
+            t.start()
+        time.sleep(0.2)
+        go.set()
+        for t in threads:
+            t.join(10)
+        self.assertEqual(len(got), 2)
+        self.assertIs(got[0], got[1])
+        self.assertEqual(sum(l["used"] for l in h.line_status()), 1)
+        got[0].close()
+
     def test_reaper_sweeps_idle_without_any_hls_request(self):
         cfg = hls_config([("fc", "x")], lines=(0,))
         h, _ = make(cfg)
