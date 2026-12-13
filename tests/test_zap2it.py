@@ -1,3 +1,4 @@
+import calendar
 import os
 import shutil
 import tempfile
@@ -85,6 +86,35 @@ class Zap2itTest(unittest.TestCase):
             zap2it.fill(config())
         self.assertEqual([e["program"]["title"] for e in zap2it.load(LINEUP)["found"]["19"]], ["News", "Far"])
         self.assertTrue(zap2it._due(zap2it.load(LINEUP), {"19"}, NOW + zap2it.RETRY))
+
+    def test_an_error_shaped_grid_answer_keeps_the_last_listings(self):
+        # HTTP 200 with an error object instead of a grid: a failed run, not an empty one (PR #44 review).
+        zap2it._save(LINEUP, {"at": 0, "stations": ["19"], "found": {"19": [event()]}})
+        def fetch(path, params=None, **_):
+            return {"error": "service unavailable"}
+        with mock.patch.object(zap2it, "fetch", fetch), \
+                mock.patch.object(zap2it, "clock", lambda: NOW + zap2it.STALE):
+            self.assertFalse(zap2it.fill(config()))
+        kept = zap2it.load(LINEUP)
+        self.assertIn("19", kept["found"])
+        self.assertIn("unexpectedly", kept["error"])
+
+    def test_a_cut_short_merge_drops_cached_airings_a_fresh_one_overlaps(self):
+        fresh = event("Fresh", "2027-01-20T05:30:00Z", "2027-01-20T06:30:00Z")
+        overlapping = event("Stale", "2027-01-20T06:00:00Z", "2027-01-20T07:00:00Z")
+        touching = event("Next", "2027-01-20T06:30:00Z", "2027-01-20T07:30:00Z")
+        kept = {"found": {"19": [overlapping, touching]}}
+        found = {"19": [fresh]}
+        since = calendar.timegm(time.strptime("2027-01-20T06:00:00Z", "%Y-%m-%dT%H:%M:%SZ"))
+        zap2it._later(found, kept, {"19"}, since)
+        self.assertEqual([e["program"]["title"] for e in found["19"]], ["Fresh", "Next"])
+
+    def test_search_error_payload_and_unicode_digits(self):
+        with mock.patch.object(zap2it, "fetch", lambda *a, **kw: {"error": "service unavailable"}):
+            with self.assertRaises(zap2it.Zap2itError):
+                zap2it.providers("USA", "94103")
+        self.assertEqual(zap2it.clean_postal("USA", "١٢٣٤٥"), "")   # Arabic-Indic digits are not a postal code
+        self.assertEqual(zap2it.clean_postal("USA", "94103"), "94103")
 
     def test_find_fails_fast_and_reads_the_lineups(self):
         asked = []
