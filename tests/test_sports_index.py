@@ -511,6 +511,16 @@ class SportsIndexTest(unittest.TestCase):
         days = ["202612%02d" % d for d in range(11, 25)]
         self.assertEqual({a for a in asked if a[0] in ("DE", "FR")}, {(c, d) for c in ("DE", "FR") for d in days})
 
+    def test_a_kept_row_that_cannot_be_read_does_not_stop_later_refreshes(self):
+        import sqlite3
+        asked, fakes = self.cold(["US"])
+        index.refresh({}, now=NOW, sources=fakes, sleep=lambda s: None)
+        with sqlite3.connect(index.path()) as con:
+            con.execute("UPDATE raw SET data = '{'")
+        with self.assertLogs("coax", "WARNING"):
+            index.refresh({}, now=NOW + H, sources=fakes, sleep=lambda s: None)
+        self.assertEqual(index.status()["refreshed_at"], NOW + H)
+
     def test_a_first_build_is_ready_once_espn_is_in(self):
         seen = []
         asked, fakes = self.cold(["US"])

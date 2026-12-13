@@ -456,7 +456,7 @@ def _refresh(config, now, fns, sleep, on_publish=None):
             with sqlite3.connect(path()) as con:
                 raw, fetched, meta, matched = _load(con)
                 kept, rows = _kept_keys(con), _kept_rows(con)
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError) as exc:   # a kept row that is no JSON too: it stopped every refresh
             log.warning("sports index not readable, built again (%s)", exc)
     from .sources import ZONE
     eastern, utc = _days(now, ZONE), _days(now, datetime.timezone.utc)
