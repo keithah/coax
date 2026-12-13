@@ -295,6 +295,39 @@ class SportsWorkerTest(unittest.TestCase):
         self.assertEqual(fake.refresh.call_count, 1)    # the pass after the failure ran
         self.assertEqual(fake.plan.call_count, 1)
 
+    def test_config_saves_do_not_put_off_the_hourly_refresh(self):
+        from app import main
+
+        class Stop(BaseException):
+            pass
+
+        clock = [0.0]
+
+        class AlwaysWoken:              # a config save arrives every 20 minutes, for ever
+            def set(self):
+                pass
+
+            def clear(self):
+                pass
+
+            def wait(self, seconds):
+                if seconds <= 0:
+                    return False
+                clock[0] += min(seconds, 1200)
+                return seconds > 1200
+
+        fake, threads = mock.Mock(), []
+        fake.refresh.side_effect = [None, Stop()]
+        with mock.patch.object(main.threading, "Thread", side_effect=lambda **kw: threads.append(kw) or mock.Mock()):
+            main.start_sports(mock.Mock(), first=0, every=3600)
+        with mock.patch.object(main.threading, "Event", AlwaysWoken), \
+                mock.patch.object(main.importlib, "import_module", return_value=fake), \
+                mock.patch.object(main.time, "sleep", lambda _s: None), \
+                mock.patch.object(main.time, "monotonic", lambda: clock[0]), self.assertRaises(Stop):
+            threads[0]["target"]()
+        self.assertEqual(fake.refresh.call_count, 2)    # the second refresh came, an hour after the first
+        self.assertEqual(clock[0], 3600)
+
 
 class SeedFollowsTest(unittest.TestCase):
     """D1 migration seeding: team follows from teams-tagged event groups, once per team (RevEngine review)."""
