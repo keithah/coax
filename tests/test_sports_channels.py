@@ -265,12 +265,31 @@ class SportsWorkerTest(unittest.TestCase):
 
         class Stop(BaseException):
             pass
-        fake = mock.Mock()
-        threads = []
+
+        class NeverWoken:
+            def set(self):
+                pass
+
+            def clear(self):
+                pass
+
+            def wait(self, _seconds):
+                return False            # the hourly timer always expires at once here
+
+        fake, threads, calls = mock.Mock(), [], []
+
+        def imports(_name):
+            calls.append(_name)
+            if len(calls) == 1:
+                raise OSError("io")     # the first pass cannot even import: logged, not fatal
+            if len(calls) > 4:
+                raise Stop()            # enough: end the worker the way the test's clock would
+            return fake
         with mock.patch.object(main.threading, "Thread", side_effect=lambda **kw: threads.append(kw) or mock.Mock()):
             main.start_sports(mock.Mock(), first=0, every=1)
-        with mock.patch.object(main.importlib, "import_module", side_effect=[OSError("io")] + [fake] * 3), \
-                mock.patch.object(main.time, "sleep", side_effect=[None, None, Stop()]), \
+        with mock.patch.object(main.threading, "Event", NeverWoken), \
+                mock.patch.object(main.importlib, "import_module", side_effect=imports), \
+                mock.patch.object(main.time, "sleep", lambda _s: None), \
                 self.assertLogs("coax", "ERROR"), self.assertRaises(Stop):
             threads[0]["target"]()
         self.assertEqual(fake.refresh.call_count, 1)    # the pass after the failure ran

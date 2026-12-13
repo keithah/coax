@@ -30,6 +30,7 @@ import threading
 import time
 
 from app import config as configmod
+from app.guide import events
 
 from . import common, guide
 from .match import UHD
