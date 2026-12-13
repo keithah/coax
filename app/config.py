@@ -340,6 +340,7 @@ def fill_defaults(cfg):
             lineup.setdefault("number_lineup_name", "")   # its name, for the collection of the channels numbered from it
             lineup.setdefault("block_start", None)   # with number_lineup: where channels it does not carry count from (None: output.block_start)
             lineup.setdefault("tuner_numbers", True)  # with number_lineup: HDHomeRun channels keep the tuner's numbers
+            lineup.setdefault("direct_hls", False)   # opt-in: register as an HLS source served from the engine loop's segment store (guide/output.lineup_direct_hls)
             lineup.setdefault("enabled", True)
             lineup.setdefault("collections", [])
             lineup.setdefault("collections_all", False)   # every group is a Channel collection, new ones too...

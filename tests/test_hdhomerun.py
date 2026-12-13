@@ -315,6 +315,21 @@ class BridgeHlsEndpointTests(ApiTestCase):
         status, _, _ = self.request("GET", "/stream/u1/seg/999.ts")
         self.assertEqual(status, 404)
 
+    def test_direct_hls_flag_round_trips_through_lineup_api(self):
+        # The opt-in must be settable via API (create + update), or no bridge-only lineup
+        # could ever enable HLS serving (the field was silently dropped before).
+        status, lineup, _ = self.request("POST", "/api/lineups",
+                                         {"name": "HLS Test", "direct_hls": True, "channels": [9]})
+        self.assertEqual(status, 200, lineup)
+        self.assertIs(lineup.get("direct_hls"), True)
+        status, lineup, _ = self.request("PUT", "/api/lineups/%s" % lineup["id"],
+                                         {"direct_hls": False})
+        self.assertEqual(status, 200, lineup)
+        self.assertIs(lineup.get("direct_hls"), False)
+        status, _, _ = self.request("PUT", "/api/lineups/%s" % lineup["id"],
+                                    {"direct_hls": "yes"})
+        self.assertEqual(status, 400)
+
     def test_variant_503_until_segments_stored(self):
         self.state["segs"] = []
         status, _, resp = self.request("GET", "/stream/u1/variant.m3u8")

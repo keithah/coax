@@ -4722,6 +4722,7 @@ class Handler(BaseHTTPRequestHandler):
                       "number_lineup_name": self._tv_name(body) if number_lineup else "",
                       "block_start": (int(body["block_start"]) or None) if str(body.get("block_start") or "").strip().isdigit() else None,
                       "tuner_numbers": body.get("tuner_numbers") is not False,
+                      "direct_hls": body.get("direct_hls") is True,
                       "channels": members}
             cfg["lineups"].append(lineup)
             return lineup
@@ -4802,6 +4803,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body["tuner_numbers"], bool):
                     raise bad_request("tuner_numbers must be true or false")
                 lineup["tuner_numbers"] = body["tuner_numbers"]
+            if "direct_hls" in body:
+                if not isinstance(body["direct_hls"], bool):
+                    raise bad_request("direct_hls must be true or false")
+                lineup["direct_hls"] = body["direct_hls"]
             return lineup
         return self.app.store.update(mutate)
 
