@@ -3913,6 +3913,14 @@ class Handler(BaseHTTPRequestHandler):
             if (game["start"] if game.get("timed", True) else game["start"] + sguide.AHEAD) <= now:
                 raise bad_request("the game has started: Record is for a game that has not")
             cfg = self.app.store.get()
+            # The recording is made on the game's channel in a lineup Channels DVR has. With none that lists game
+            # channels (a lineup sending only Gracenote stations cannot), the request stayed held until the game
+            # was over and nothing was recorded, with no word of it.
+            output = lazy("app.guide.output")
+            if not any(l.get("dvr") and output.carries_games(l) for l in cfg.get("lineups") or []):
+                raise ApiError(409, "No lineup in Channels DVR lists game channels, so nothing would be recorded. "
+                                    "Game channels need a lineup added to Channels DVR that sends its own guide "
+                                    "(not Gracenote stations only).")
             # always the game's own entry, even beside a league or team follow: taking that follow out later must not
             # take away the channel the recording is on
             added = not any((e["kind"], e["key"]) == ("game", key) for e in cfg["sports"]["guide"])
