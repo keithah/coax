@@ -158,21 +158,30 @@ def _stem(game):
     return common._key(common._CARD_PART.sub(" ", game.get("title") or ""))
 
 
+def _card_numbers(title):
+    """The event numbers a title carries ("UFC 334" -> {334}), from its stem (card-part words removed)."""
+    return {int(w) for w in common._key(common._CARD_PART.sub(" ", title or "")).split() if w.isdigit()}
+
+
 def cards(games):
     """{game key: card key} of the combat games that are parts of one card: one league, starting within 12 hours of
     the card's first part, sharing its event name, or, when both name a card part (prelims, main card), running into
-    the part before. Two events of one league that only overlap stay apart. The card key is its first part's. Other
-    games are left out."""
+    the part before. Two events of one league that only overlap stay apart, and two numbered cards (UFC 334
+    meeting UFC 335) never join on overlap alone. The card key is its first part's. Other games are left out."""
     out, card = {}, None
     for g in sorted((g for g in games if g.get("sport") == "Combat"),
                     key=lambda g: (g.get("league_key") or "", g["start"], g["key"])):
+        nums = _card_numbers(g.get("title") or "")
         if (card and card["league"] == g.get("league_key") and g["start"] - card["start"] < WINDOW // 2
+                and not (nums and card["nums"] and nums.isdisjoint(card["nums"]))
                 and (_stem(g) and _stem(g) in card["stems"] or g["start"] < card["end"] and card["parts"]
                      and common._CARD_PART.search(g.get("title") or ""))):
             card["end"], card["stems"] = max(card["end"], end(g)), card["stems"] | {_stem(g)}
+            card["nums"] |= nums
         else:
             card = {"key": g["key"], "league": g.get("league_key"), "start": g["start"], "end": end(g),
-                    "stems": {_stem(g)}, "parts": bool(common._CARD_PART.search(g.get("title") or ""))}
+                    "stems": {_stem(g)}, "nums": nums,
+                    "parts": bool(common._CARD_PART.search(g.get("title") or ""))}
         out[g["key"]] = card["key"]
     size = collections.Counter(out.values())
     return {k: c for k, c in out.items() if size[c] > 1}

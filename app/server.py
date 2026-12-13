@@ -3703,7 +3703,10 @@ class Handler(BaseHTTPRequestHandler):
                                    {"window": {"start": over[0], "stop": over[1]}, "count": over[2]})
             if added and key not in record.requests(now):
                 self.app.store.update(mutate)
-            request = record.hold(game, added)
+            try:
+                request = record.hold(game, added)
+            except OSError:
+                raise ApiError(500, "Could not keep the recording request on disk (see Logs); nothing was recorded")
         else:
             request = record.requests(now).get(key)
             if request and request.get("job_id"):
@@ -3711,7 +3714,10 @@ class Handler(BaseHTTPRequestHandler):
                     lazy("app.channels_dvr").unschedule(self.app.store.get(), request["job_id"])
                 except lazy("app.channels_dvr").DvrError as exc:
                     raise ApiError(502, "Could not cancel the recording in Channels DVR: %s" % exc.message)
-            gone = record.drop(key)
+            try:
+                gone = record.drop(key)
+            except OSError:
+                raise ApiError(500, "Could not cancel the recording request on disk (see Logs); try again")
             if gone and gone.get("added"):
                 record.unpick(self.app.store, [key])
             request = None

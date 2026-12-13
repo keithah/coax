@@ -264,6 +264,11 @@ class GuideTest(unittest.TestCase):
                          {"early": ("in_guide", 6000, "early"), "prelims": ("in_guide", 6000, "early"),
                           "main": ("in_guide", 6000, "early"), "other": ("in_guide", 6001, None)})
         self.assertEqual(guide.counter(card + [other], plan, NOW)["used"], 1)
+        # two numbered cards overlapping (UFC 334 prelims still on as UFC 335's main card starts) stay
+        # separate channels: the overlap join never crosses event numbers (CodeRabbit review, PR #42)
+        clash = [dict(game("a334", NOW + 2 * H, league="l/ufc", teams=(), sport="Combat"), title="UFC 334: Prelims"),
+                 dict(game("b335", NOW + 3 * H, league="l/ufc", teams=(), sport="Combat"), title="UFC 335: Main Card")]
+        self.assertEqual(guide.cards(clash), {})
         # two boxing nights of one league, 2 h apart, are two channels: overlap alone never makes a card
         nights = [dict(game(k, NOW + h * H, league="l/box", teams=(), sport="Combat"), title=t)
                   for k, h, t in (("b1", 2, "Canelo vs Crawford"), ("b2", 4, "Joshua vs Fury"))]

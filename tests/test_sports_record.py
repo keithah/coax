@@ -26,6 +26,23 @@ class RecordStoreTest(unittest.TestCase):
         self.store = configmod.ConfigStore(os.path.join(tmp.name, "config.json"))
         self.store.load()
 
+    def test_a_write_failure_is_reported_not_swallowed(self):
+        # hold/drop/scheduled must not report a state change that never reached disk (CodeRabbit review,
+        # PR #42): the syncer reads the file, and an unsaved job id can never be cancelled.
+        def broken(path_, data, mode=0o600):
+            raise OSError("read-only file system")
+        with mock.patch.object(configmod, "atomic_write", broken):
+            with self.assertRaises(OSError):
+                record.hold(game("espn:1"), added=True)
+            self.assertEqual(record.requests(NOW), {})   # nothing held: the failure was not reported as success
+        record.hold(game("espn:1"), added=True)
+        with mock.patch.object(configmod, "atomic_write", broken):
+            with self.assertRaises(OSError):
+                record.scheduled("espn:1", "job-9")
+            with self.assertRaises(OSError):
+                record.drop("espn:1")
+        self.assertIn("espn:1", record.requests(NOW))   # both failures left the stored request untouched
+
     def test_hold_survives_a_restart_and_ends_with_the_game(self):
         record.hold(game("espn:1"), added=True)
         self.assertEqual(record.requests(NOW), {"espn:1": {

@@ -701,7 +701,19 @@ class Syncer:
                         continue
                     if found is None:
                         continue      # its program is not in Channels DVR's guide yet
-                    if record.scheduled(key, found["id"] if found["made"] else "", found["end"]):
+                    try:
+                        saved = record.scheduled(key, found["id"] if found["made"] else "", found["end"])
+                    except OSError:
+                        # The job id could not be kept: delete the job just made rather than strand it in
+                        # Channels DVR with no way to cancel it (CodeRabbit review, PR #42).
+                        log.exception("could not keep the recording request of %s on disk", key)
+                        if found["made"]:
+                            try:
+                                unschedule(cfg, found["id"])
+                            except Exception:  # noqa: BLE001 - the next pass retries the request whole
+                                log.exception("could not delete the unsaved recording job of %s", key)
+                        continue
+                    if saved:
                         log.info("recording of %s scheduled in Channels DVR on channel %d", key, number)
                     elif found["made"]:
                         unschedule(cfg, found["id"])     # cancelled while it was being scheduled

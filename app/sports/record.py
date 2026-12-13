@@ -44,11 +44,16 @@ def _load():
     return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
 
 
-def _save(data):
+def _save(data, must=False):
+    """Write the requests file. must=True propagates OSError: hold/drop/scheduled must not report a state
+    change that never reached disk (the DVR syncer reads the file; a job whose id was not saved can never be
+    cancelled). Best-effort saves (key migration, the failed annotation) stay logged-only. (CodeRabbit review)"""
     try:
         configmod.atomic_write(path(), json.dumps(data, sort_keys=True).encode("utf-8"))
     except OSError:
         log.exception("could not write %s", path())
+        if must:
+            raise
 
 
 def _current():
@@ -81,7 +86,7 @@ def hold(game, added):
         if game["key"] not in data:
             data[game["key"]] = {"state": "held", "start": int(game["start"]), "end": _until(game),
                                  "added": bool(added), "job_id": "", "error": ""}
-            _save(data)
+            _save(data, must=True)
         return data[game["key"]]
 
 
@@ -91,7 +96,7 @@ def drop(key):
         data = _current()
         gone = data.pop(key, None)
         if gone is not None:
-            _save(data)
+            _save(data, must=True)
         return gone
 
 
@@ -105,7 +110,7 @@ def scheduled(key, job_id, end=None):
         data[key].update(state="scheduled", job_id=job_id, error="")
         if end:
             data[key]["end"] = max(data[key].get("end", 0), int(end))
-        _save(data)
+        _save(data, must=True)
         return True
 
 
@@ -144,7 +149,7 @@ def expire(store, now=None):
                 if g["key"] in over and _until(g) > now:
                     data[g["key"]].update(start=int(g["start"]), end=_until(g))
                     del over[g["key"]]
-            _save({k: v for k, v in data.items() if k not in over})
+            _save({k: v for k, v in data.items() if k not in over}, must=True)
             if not over:
                 return []
         unpick(store, [k for k, v in over.items() if v.get("added")])
