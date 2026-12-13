@@ -330,11 +330,14 @@ class BridgeHlsEndpointTests(ApiTestCase):
                                     {"direct_hls": "yes"})
         self.assertEqual(status, 400)
 
-    def test_variant_503_until_segments_stored(self):
+    def test_variant_empty_200_until_segments_stored(self):
+        # Cold start must never 503: Channels DVR aborts its transcoder session on a
+        # first-fetch 503 ("transcoder error" in the client) but retries an empty
+        # valid playlist. The handler waits briefly, then serves empty.
         self.state["segs"] = []
-        status, _, resp = self.request("GET", "/stream/u1/variant.m3u8")
-        self.assertEqual(status, 503)
-        self.assertEqual(resp.getheader("Retry-After"), "2")
+        status, body, _ = self.request("GET", "/stream/u1/variant.m3u8")
+        self.assertEqual(status, 200)
+        self.assertIn("#EXT-X-MEDIA-SEQUENCE:0", body.decode())
 
 
 if __name__ == "__main__":

@@ -319,10 +319,24 @@ class HubTests(unittest.TestCase):
         s = h.open("uuid-1", "ip", "ua")
         self.assertEqual(s.provider_id, "p9")
         self.assertIsNone(s.egress_socks)
+        # Provider preference (HDHomeRun > FastChannels > IPTV) outranks stored order:
+        # channel 2 lists IPTV first but still tunes FastChannels, direct (never the warp route).
+        t = h.open("uuid-2", "ip", "ua")
+        self.assertEqual((t.provider_id, t.egress_socks), ("p9", None))
+        s.close()
+        t.close()
+        # With channel 2's FastChannels stream disabled, IPTV plays by its warp route.
+        import copy as _copy
+        cfg2 = _copy.deepcopy(cfg)
+        for ch in cfg2["channels"]:
+            if ch.get("id") == 2:
+                for st in ch["streams"]:
+                    if st.get("provider") == "p9":
+                        st["disabled"] = True
+        h, _ = make(cfg2)
         t = h.open("uuid-2", "ip", "ua")
         self.assertEqual((t.provider_id, t.egress_socks), ("p1", "127.0.0.1:1082"))
-        s.close()
-        self.assertEqual(dict(h.backup_streams(2))["fake://p9/l1/d"], "")
+        self.assertEqual(dict(h.backup_streams(2))["fake://p1/l1/c"], "127.0.0.1:1082")
         t.fmt = "ts"                     # tsloop reaches backups by its own (VPN) route: FC is no backup for it
         self.assertEqual(h.backup_urls(2), ["fake://p1/l1/c"])
         t.close()

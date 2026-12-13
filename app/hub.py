@@ -229,6 +229,19 @@ def _clock(cfg, epoch):
         return time.strftime("%H:%M", time.localtime(epoch))
 
 
+def _provider_rank(provider):
+    """Feed preference by provider type: HDHomeRun tuners first, then FastChannels (the DRM
+    bridge path — most reliable and the only one carrying subtitle renditions), then IPTV
+    (Xtream/M3U). Feedhealth blocks still outrank this (they sort first at call sites);
+    within a type the channel's stored stream order decides."""
+    t = str((provider or {}).get("type") or "").lower()
+    if t == "hdhomerun":
+        return 0
+    if t == "fastchannels":
+        return 1
+    return 2
+
+
 def _int(value, default=0):
     try:
         return int(value)
@@ -972,7 +985,31 @@ class Hub:
         if session is not None:
             self._ensure_started(session)
             session.hls_last_seen = time.time()
+            self._prune_segstore(uuid, getattr(session, "instance", 0))
         return session, full
+
+    def _prune_segstore(self, uuid, keep_instance):
+        """Delete segment-store dirs of this channel's instances that have no live session.
+
+        Retunes land on fresh instances (~1, ~2, ...), each with its own store dir; without
+        pruning they accumulate forever (the loop only reconciles its own/). Best-effort."""
+        import glob as _glob
+        import shutil as _shutil
+        try:
+            from app import config as configmod
+            base = os.path.join(configmod.DATA_DIR, "hlsseg")
+            with self._lock:
+                live = {getattr(s, "instance", 0) for s in self._sessions
+                        if not s.closed and str(s.uuid) == str(uuid)}
+            live.add(keep_instance)
+            for path in _glob.glob(os.path.join(base, "%s*" % uuid)):
+                name = os.path.basename(path)
+                suffix = name[len(str(uuid)):] if name.startswith(str(uuid)) else ""
+                inst = int(suffix[1:]) if suffix.startswith("~") and suffix[1:].isdigit() else 0
+                if inst not in live and os.path.isdir(path):
+                    _shutil.rmtree(path, ignore_errors=True)
+        except Exception:  # noqa: BLE001 - pruning is hygiene, never fatal
+            pass
 
     def hls_touch(self, uuid):
         """Refresh an HLS session's idle clock (segment fetches); returns the session or None."""
@@ -1457,6 +1494,7 @@ class Hub:
         providers = self._providers(cfg)
         cands = sorted(self._candidates(channel_cfg, providers),
                        key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
+                                       _provider_rank(sp[1]),
                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
@@ -1879,6 +1917,7 @@ class Hub:
                 return None, cfg, []
             own = mine[0]
             cands = sorted(snap, key=lambda sp: (self._blocked(channel_id, sp),
+                                                 _provider_rank(sp[1]),
                                                  self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
             if any(not self._blocked(channel_id, sp) for sp in cands):
                 cands = [sp for sp in cands if not self._blocked(channel_id, sp)]

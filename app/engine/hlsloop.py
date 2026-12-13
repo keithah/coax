@@ -2032,6 +2032,19 @@ while not gone():
         SW = max(300.0, 30 * tgt)
         if cur in fbad and last is not None and (not stalled) and (now - fst > 120) and (now - got < 2 * tgt):
             fbad.pop(cur, None)
+        # Failback: the hub tuned us on src (its best-ranked feed — HDHomeRun, then
+        # FastChannels, then IPTV); once an earlier failure's cooldown on src has expired
+        # and we're happily playing a backup, try src again instead of staying demoted
+        # forever (feeds() puts the playing stream first, so nothing else re-selects it).
+        # Probe first; a failed probe re-marks src with backoff, so this cannot flap.
+        if cur != src and last is not None and not stalled and fbad.get(src, [0])[0] <= now \
+                and now - got < 2 * tgt and now - globals().get("_fb_try", 0) > 60:
+            globals()["_fb_try"] = now
+            if probe(src, ROUTES.get(src)):
+                log("preferred stream %s is answering again; failing back" % ref(src))
+                handoff("preferred stream recovered", fl=[src] + [u for u in feeds() if u != src])
+            else:
+                mark(src)
         with ql:
             qs = Qs[0]
         rq.append((now, qs + max(wlead, 0.0)))

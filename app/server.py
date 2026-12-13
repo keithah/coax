@@ -1625,16 +1625,21 @@ class Handler(BaseHTTPRequestHandler):
     def h_stream_variant(self, uuid):
         from app.guide import output as _output
         ch, session = self._hls_channel(uuid)
-        state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
-        body = _output.variant_playlist(state)
+        # Cold start: the loop tunes on the master fetch just before this one and may not
+        # have stored a segment yet. Channels DVR treats a 503 on the FIRST variant fetch
+        # as fatal (transcoder session aborted — "transcoder error" in the client), while
+        # an empty-but-valid playlist simply retried to life. Wait briefly for the first
+        # segments, then serve empty (never 503) so first play cannot die on startup race.
+        body = None
+        for _ in range(16):
+            state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
+            body = _output.variant_playlist(state)
+            if body is not None:
+                break
+            time.sleep(0.5)
         if body is None:
-            # Loop is up but has stored nothing yet (starting): ask the client to retry soon,
-            # mirroring the bridge's own startup answers.
-            self.send_response(503)
-            self.send_header("Retry-After", "2")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            return
+            body = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n"
+                    "#EXT-X-MEDIA-SEQUENCE:0\n")
         self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
 
     def _hls_store_file(self, uuid, name, ctype):
