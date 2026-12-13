@@ -1144,17 +1144,26 @@ def probe(u, socks=None):
         # still goes through `s`, so it carries the provider's user agent and the 407 hook like every other fetch;
         # only the proxies are this backup's own, and the master playlist hop below uses the same ones.
         px = {} if socks is None else {"proxies": via(socks) or {"http": None, "https": None, "all": None}}
-        r = s.get(u, timeout=(2, 3), stream=True, **px)
-        t = grab(r, 6, 2000000).decode("utf-8", "replace")
-        if "#EXTM3U" not in t:
-            return False
-        if "#EXT-X-STREAM-INF" in t:
-            v = [l.strip() for l in t.splitlines() if l.strip() and (not l.startswith("#"))]
-            if not v:
-                return False
-            r = s.get(up.urljoin(r.url, v[0]), timeout=(2, 3), stream=True, **px)
+        # A bridge-backed feed answers a live-but-empty playlist while its tune starts
+        # (~2-3s to first segments): one probe would mark a perfectly good preferred
+        # feed bad and double its cooldown. Retry live-empty answers briefly.
+        for attempt in range(3):
+            r = s.get(u, timeout=(2, 3), stream=True, **px)
             t = grab(r, 6, 2000000).decode("utf-8", "replace")
-        return "#EXTINF" in t and "#EXT-X-ENDLIST" not in t
+            if "#EXTM3U" not in t:
+                return False
+            if "#EXT-X-STREAM-INF" in t:
+                v = [l.strip() for l in t.splitlines() if l.strip() and (not l.startswith("#"))]
+                if not v:
+                    return False
+                r = s.get(up.urljoin(r.url, v[0]), timeout=(2, 3), stream=True, **px)
+                t = grab(r, 6, 2000000).decode("utf-8", "replace")
+            if "#EXTINF" in t:
+                return "#EXT-X-ENDLIST" not in t
+            if "#EXT-X-ENDLIST" in t or attempt == 2:
+                return False
+            time.sleep(2)
+        return False
     except Exception as e:
         c = getattr(getattr(e, "response", None), "status_code", 0)
         BZ[0] = c if c in BUSY else 0
