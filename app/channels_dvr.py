@@ -177,7 +177,9 @@ def _call(cfg, method, path, body=None, timeout=TIMEOUT, missing_ok=False):
     try:
         resp = requests.request(method, url, json=body, timeout=timeout, headers={"User-Agent": USER_AGENT})
     except requests.RequestException as exc:
-        raise DvrError("could not reach Channels DVR at %s: %s" % (dvr_url(cfg), exc))
+        err = DvrError("could not reach Channels DVR at %s: %s" % (dvr_url(cfg), exc))
+        err.unanswered = True       # the request may have been carried out all the same
+        raise err
     if resp.status_code == 404 and missing_ok:
         return None
     if not 200 <= resp.status_code < 300:
@@ -260,12 +262,14 @@ def _padding(cfg):
     return secs(pad.get("start")), secs(pad.get("end"))
 
 
-def schedule(cfg, lineup_id, number, start):
+def schedule(cfg, lineup_id, number, start, posted=None):
     """Record the program starting at start on game channel number (coax-game-<n>) of this lineup's source, as
     Channels DVR's own web UI records one airing: POST /dvr/jobs/new with {Name, Time, Duration, Channels, Airing},
     the airing as the guide gives it, Time and Duration widened by the DVR's default padding. A job the DVR already
     has for that airing (same start, same channel) is kept, never made twice. Returns {"id", "made", "end"}, or None
-    while the DVR's guide has no such program yet. Raises DvrError."""
+    while the DVR's guide has no such program yet. Raises DvrError; one from a POST that got no answer carries
+    posted=start, since the DVR may have made the job. posted: the start of such an earlier try: a job found for
+    it is coax's own (made True), so Cancel and a moved game can delete it."""
     rows = _call(cfg, "GET", "/devices/%s/guide?time=%d&duration=%d" % (device_id(lineup_id), int(start) - 60, 7200))
     row = next((r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)
                 and str((r.get("Channel") or {}).get("ChannelID")) == "coax-game-%d" % int(number)), None)
@@ -278,12 +282,17 @@ def schedule(cfg, lineup_id, number, start):
     for job in _call(cfg, "GET", "/dvr/jobs") or []:
         if isinstance(job, dict) and (job.get("Airing") or {}).get("Time") == airing["Time"] and channel in (
                 [str(c) for c in job.get("Channels") or []] + [str(job.get("Channel") or "")]):
-            return {"id": str(job.get("ID") or ""), "made": False, "end": end}
+            return {"id": str(job.get("ID") or ""), "made": posted == airing["Time"], "end": end}
     before, after = _padding(cfg)
     airing = {k: v for k, v in airing.items() if k != "SearchScore"}
-    job = _call(cfg, "POST", "/dvr/jobs/new", {
-        "Name": airing.get("Title") or "", "Time": int(airing["Time"]) - before,
-        "Duration": int(airing.get("Duration") or 0) + before + after, "Channels": [channel], "Airing": airing})
+    try:
+        job = _call(cfg, "POST", "/dvr/jobs/new", {
+            "Name": airing.get("Title") or "", "Time": int(airing["Time"]) - before,
+            "Duration": int(airing.get("Duration") or 0) + before + after, "Channels": [channel], "Airing": airing})
+    except DvrError as exc:
+        if getattr(exc, "unanswered", False):
+            exc.posted = airing["Time"]
+        raise
     if not isinstance(job, dict) or not job.get("ID"):
         raise DvrError("Channels DVR did not return the new recording: %s" % str(job)[:200])
     return {"id": str(job["ID"]), "made": True, "end": end + after}
@@ -751,9 +760,10 @@ class Syncer:
                     number, start = live[key]
                     lineups = [l for l, snap in self.baseline.items() if any(g[0] == number for g in snap.get("games") or ())]
                     try:
-                        found = next((f for f in (schedule(cfg, l, number, start) for l in lineups) if f), None)
+                        found = next((f for f in (schedule(cfg, l, number, start, waiting[key].get("posted"))
+                                                  for l in lineups) if f), None)
                     except DvrError as exc:
-                        (log.warning if record.failed(key, exc.message) else log.debug)(
+                        (log.warning if record.failed(key, exc.message, getattr(exc, "posted", None)) else log.debug)(
                             "could not schedule the recording of %s in Channels DVR, tried again next pass: %s",
                             key, exc.message)
                         continue

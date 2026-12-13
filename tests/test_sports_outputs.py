@@ -447,6 +447,28 @@ class GameRecord(unittest.TestCase):
         self.syncer.sync_all(tick=True)
         self.assertEqual(self.record.requests()["espn:1"]["state"], "scheduled")
 
+    def test_a_job_request_that_got_no_answer_keeps_its_job(self):
+        # The POST timed out, but Channels DVR made the job. The next pass found it, took it for one the DVR
+        # already had and kept no id: Cancel and a moved game left it in Channels DVR.
+        from app import channels_dvr as dvr
+        self.guide(self.airing())
+        real = dvr._call
+
+        def lost(cfg, method, path, body=None, **kw):
+            got = real(cfg, method, path, body, **kw)
+            if path == "/dvr/jobs/new":
+                err = dvr.DvrError("could not reach Channels DVR: read timed out")
+                err.unanswered = True
+                raise err
+            return got
+        with mock.patch.object(dvr, "_call", lost), self.assertLogs("coax.dvr", "WARNING"):
+            self.syncer.sync_all(tick=True)
+        self.assertEqual((self.record.requests()["espn:1"]["state"], len(self.fake.jobs)), ("failed", 1))
+        self.syncer.sync_all(tick=True)
+        held = self.record.requests()["espn:1"]
+        self.assertEqual((held["state"], held["job_id"]), ("scheduled", "%d-6000" % (self.start - 10)))
+        self.assertEqual(len(self.fake.jobs), 1)
+
     def test_the_minute_check_after_a_new_game_channel_schedules_too(self):
         self.come()
         self.guide(self.airing())
