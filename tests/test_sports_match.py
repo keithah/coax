@@ -128,7 +128,7 @@ class FindTest(unittest.TestCase):
         cats = {3: {"streams": [stream(9, "Channel One", tvg="CH.ONE"), stream(10, "Channel Two", tvg="ch.two")]}}
         got = find([game()], cats, guide={3: reader})["g1"]
         self.assertEqual([(s["stream_id"], s["evidence"]) for s in got], [(9, True)])
-        self.assertEqual(reader.asked, ("bournemouth arsenal", ["CH.ONE", "ch.one", "ch.two"]))
+        self.assertEqual(reader.asked, ("bournemouth arsenal", ["CH.ONE", "ch.two"]))
         late = game(start=KICKOFF + 2 * 86400)
         self.assertEqual(find([late], cats, guide={3: reader})["g1"], [])
 
@@ -174,6 +174,24 @@ class FindTest(unittest.TestCase):
         self.assertEqual([s["stream_id"] for s in got], [1])
         derby = game(teams=("Manchester United", "Manchester City"), casts=[cast("Peacock", "streaming")])
         self.assertEqual(find([derby], cats)["g1"], [])
+
+    def test_guide_channel_ids_are_case_sensitive(self):
+        # The guide index compares channel ids case-sensitively ("TV20WMYD.us"): a program from
+        # "CH.ONE" must attach only to the stream whose tvg-id is "CH.ONE", never to "ch.one".
+        Program = namedtuple("Program", "channel start title")
+
+        class Reader:
+            def search(self, text, channels, start, stop, limit):
+                self.asked = channels
+                return [Program("CH.ONE", KICKOFF, "Bournemouth v Arsenal"),
+                        Program("ch.one", KICKOFF, "Bournemouth v Arsenal")]
+
+        reader = Reader()
+        cats = {3: {"streams": [stream(1, "Upper", tvg="CH.ONE"), stream(2, "Lower", tvg="ch.one")]}}
+        now = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
+        got = match.find(CONFIG, [game()], catalogs=cats, now=now, guide={3: reader})["g1"]
+        self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2])   # each program to its own stream
+        self.assertEqual(reader.asked, ["CH.ONE", "ch.one"])              # asked as written, both cases
 
     def test_tuner_callsign_matches_its_network(self):
         # A tuner names its channels by call sign ("KTVU-HD"), and a game names the network

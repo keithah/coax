@@ -239,11 +239,11 @@ class _Streams:
                 group = common._key(s.get("group") or "")
                 self.by_group.setdefault(group, []).append(rec)
                 raw = str(s.get("tvg_id") or "").strip()
-                tvg = raw.casefold()
-                if tvg:
-                    self.by_tvg.setdefault((pid, tvg), []).append(rec)
-                    # the guide index compares channel ids case-sensitively ("TV20WMYD.us"): ask it as written too
-                    self.tvgs.setdefault(pid, set()).update((raw, tvg))
+                if raw:
+                    # The guide index compares channel ids case-sensitively ("TV20WMYD.us"): index
+                    # and ask by the id as written, so case variants never merge onto one another.
+                    self.by_tvg.setdefault((pid, raw), []).append(rec)
+                    self.tvgs.setdefault(pid, set()).add(raw)
                 parsed = events.parse(_women(name), zone, now) if common._SIDES.search(name) else None
                 if parsed and parsed.get("kind") == "event" and parsed.get("start") and parsed.get("event"):
                     self._dated(rec, parsed)
@@ -360,6 +360,18 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None):
     return out
 
 
+def _guide_streams(streams, pid, channel):
+    """The provider's streams for a guide program's channel. The channel id is compared as
+    written (the guide index is case-sensitive), so a program from "CH.ONE" never attaches to a
+    stream whose tvg-id is "ch.one"; the folded form is only a fallback for an exact miss."""
+    found = streams.by_tvg.get((pid, str(channel)), [])
+    if found:
+        return found
+    folded = str(channel).casefold()
+    return [rec for (p, tvg), recs in streams.by_tvg.items()
+            if p == pid and tvg.casefold() == folded for rec in recs] if folded else []
+
+
 def _guide(guide, streams, game, teams):
     """Programs naming both teams that start within 30 min of the game, mapped to the provider's streams by tvg-id.
     The search asks for each team's longest word; the title must then give both teams."""
@@ -375,7 +387,7 @@ def _guide(guide, streams, game, teams):
             if abs(prog.start - game["start"]) > near or NOT_LIVE.search(prog.title) or not (sides and _same(sides, teams)):
                 continue
             hits += [(rec, True, GUIDE, "guide %s" % prog.title)
-                     for rec in streams.by_tvg.get((pid, str(prog.channel).casefold()), [])]
+                     for rec in _guide_streams(streams, pid, prog.channel)]
     return hits
 
 
@@ -389,7 +401,7 @@ def _guide_event(guide, streams, key, lo, hi, shows=None):
                     or shows and shows.search(prog.title):
                 continue
             hits += [(rec, True, GUIDE, "guide %s" % prog.title)
-                     for rec in streams.by_tvg.get((pid, str(prog.channel).casefold()), [])]
+                     for rec in _guide_streams(streams, pid, prog.channel)]
     return hits
 
 
