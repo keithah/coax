@@ -96,6 +96,8 @@ NAMED_COUNTRY = {
     "serie a women": "Italy", "super lig": "Turkey", "lnb elite": "France",
     # wrestling promotions, whose events TheSportsDB files by venue (production, Dec 12, 2026)
     "wwe": US, "aew": US, "njpw": "Japan", "cmll": "Mexico", "caged steel": "United Kingdom",
+    # a league of clubs of Scotland, England, Wales and Northern Ireland, played in all four
+    "uk elite ice hockey league": "United Kingdom",
 }
 
 # Cricket: ESPN's cricket league ids are numbers that carry no country, and the header names none. A league whose

@@ -854,6 +854,14 @@ class CrossBorderLeagueTest(unittest.TestCase):
         self.assertEqual({g["league_key"] for g in built["games"]},
                          {"handball/intl/european-womens-handball-championship"})
 
+    def test_the_uk_elite_ice_hockey_league_is_the_united_kingdoms(self):
+        # production, Dec 12, 2026: 5 games in Scotland, 2 in England, 1 in Northern Ireland
+        games = [dict(game("thesportsdb", str(i), "UK Elite Ice Hockey League", "4381", NOW + i * H,
+                           ("Fife Flyers", "f%d" % i), ("Belfast Giants", "b%d" % i), country=c), sport="Hockey")
+                 for i, c in enumerate(["Scotland"] * 5 + ["England"] * 2 + ["Northern Ireland"])]
+        built = index._build({("thesportsdb", "", "20261211"): (NOW, games)}, NOW)
+        self.assertEqual(set(built["leagues"]), {"hockey/united-kingdom/uk-elite-ice-hockey-league"})
+
 
 class KeyMoveTest(unittest.TestCase):
     def setUp(self):
