@@ -59,6 +59,7 @@ class Authorizer:
         self._cache = collections.OrderedDict()   # sha256 -> (Grant, expires)
         self._flights = {}                        # sha256 -> [Event, Grant | None, error | None]
         self._canary_at = None                    # when the sidecar last refused a made-up token
+        self._canary_try = None                   # when the canary last could not REACH the sidecar (outage backoff)
         self._canary_lock = threading.Lock()
 
     def authorize(self, token):
@@ -138,11 +139,23 @@ class Authorizer:
         self._check_canary()
 
     def _check_canary(self):
-        """Make sure the sidecar refuses a made-up token; else clear its allowed networks, else fail closed."""
+        """Make sure the sidecar refuses a made-up token; else clear its allowed networks, else fail closed.
+        An unreachable sidecar is remembered for CANARY_EVERY (RevEngine review): without the backoff, every
+        request re-asked serially behind this lock for a full TIMEOUT. Only a failed ASK stamps it: the
+        lets-anyone-in path below asked successfully, so the next request may ask again (and succeed once the
+        networks are cleared)."""
         with self._canary_lock:
-            if self._canary_at is not None and self.clock() - self._canary_at < CANARY_EVERY:
+            now = self.clock()
+            if self._canary_at is not None and now - self._canary_at < CANARY_EVERY:
                 return
-            if self._ask("coax-canary-" + secrets.token_hex(16)).valid:
+            if self._canary_try is not None and now - self._canary_try < CANARY_EVERY:
+                raise Unavailable("the Plex sidecar did not answer")   # unreachable moments ago: fail fast
+            try:
+                lets_in = self._ask("coax-canary-" + secrets.token_hex(16)).valid
+            except Unavailable:
+                self._canary_try = self.clock()
+                raise
+            if lets_in:
                 log.warning("Plex: the sidecar lets any token in (its allowed networks); clearing them")
                 self.close_networks()
                 if self._ask("coax-canary-" + secrets.token_hex(16)).valid:
@@ -171,6 +184,7 @@ class Authorizer:
         # instead of trusting the stamp from the previous sidecar.
         with self._canary_lock:
             self._canary_at = None
+            self._canary_try = None
 
 
 def grant_of(directories):

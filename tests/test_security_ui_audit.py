@@ -365,6 +365,15 @@ class FacadeAuditTest(unittest.TestCase):
         self.assertEqual(self.request("%s/stop?session=own2" % BASE)[0].status, 200)
         self.assertIsNone(self.service.transcoder.get("own2"))
 
+    def test_a_revoked_token_cannot_spoof_the_owners_app(self):
+        # Same address, same client identifier, but a token the sidecar refuses: denied at authorize (401),
+        # before the conversion-owner check (RevEngine review: the identifier alone used to be enough
+        # behind one NAT when no owner was recorded either).
+        self.start("own4")
+        index = "%s/session/own4/base/index.m3u8" % BASE
+        self.assertEqual(self.request(index, token="revoked", client="app-a")[0].status, 401)
+        self.assertEqual(self.request(index, token="servertoken", client="app-a")[0].status, 200)   # still-valid new token: kept
+
     def test_another_user_cannot_revive_a_conversion(self):
         self.start("own3")
         tx = self.service.transcoder

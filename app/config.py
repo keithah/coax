@@ -1011,6 +1011,12 @@ class ConfigStore:
                 except Exception:  # noqa: BLE001 - the .bak is only a fallback; its failure keeps the first error
                     raise ConfigError("%s is not usable (%s) and %s.bak does not load either" % (self.path, exc, self.path))
                 log.error("%s is not usable (%s); using %s.bak", self.path, exc, self.path)
+                # Keep the unusable original beside it (config.json.bad) before replacing: a newer-shape
+                # config a future build could read must not be destroyed by the fallback. (Dec 2026 review)
+                try:
+                    atomic_write(self.path + ".bad", raw)
+                except OSError:
+                    pass
                 atomic_write(self.path, json.dumps(cfg, indent=2).encode("utf-8"))
             self._cfg = cfg
             if cfg != original:

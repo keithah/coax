@@ -1312,3 +1312,34 @@ class HlsServingTests(unittest.TestCase):
         h.shutdown()
         h._hls_reaper.join(5)
         self.assertFalse(h._hls_reaper.is_alive())
+
+
+class VodHoldRouteTest(unittest.TestCase):
+    """A VOD play's hub hold pins its egress route (RevEngine review): the fetcher's reconnects ask
+    live_egress, which reports the hold, so a mid-play settings save cannot split the play across exits."""
+
+    def _hub(self, egress=None):
+        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a")])])
+        if egress is not None:
+            cfg["egress"] = egress
+        h, _eng = make(cfg)
+        return h
+
+    def _session(self, pid, socks):
+        return type("S", (), {"provider_id": pid, "egress_socks": socks, "on_air": True,
+                              "closed": False, "cur_key": (pid, "a")})()
+
+    def test_hold_takes_the_live_sessions_route(self):
+        h = self._hub()
+        h._sessions.append(self._session("p1", "127.0.0.1:1081"))
+        hold = h.vod_hold("p1", "VOD: a movie", lambda: None)
+        self.assertIsNotNone(hold)
+        self.assertEqual(hold.egress_socks, "127.0.0.1:1081")
+
+    def test_hold_without_a_live_session_takes_the_configured_endpoint(self):
+        h = self._hub({"enabled": True, "mode": "manual", "default_endpoint": "vpn1",
+                       "endpoints": [{"id": "vpn1", "kind": "gluetun", "socks": "127.0.0.1:1080"}],
+                       "providers": {"p1": "vpn1"}})
+        hold = h.vod_hold("p1", "VOD: a movie", lambda: None)
+        self.assertIsNotNone(hold)
+        self.assertEqual(hold.egress_socks, "127.0.0.1:1080")

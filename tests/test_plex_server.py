@@ -266,6 +266,16 @@ class AuthTest(unittest.TestCase):
         self.assertEqual(self.auth.authorize("stranger"), authmod.DENIED)
         self.assertEqual(self.auth.authorize(""), authmod.DENIED)
 
+    def test_grant_is_by_title_never_by_positional_section_id(self):
+        # A personal library at section 1 (created before Connect made the control libraries at 3/4) must
+        # not grant every Coax movie to someone shared only that library. (RevEngine review)
+        class D(dict):
+            pass
+        personal = [D(key="1", title="My Movies"), D(key="2", title="My Shows")]
+        self.assertEqual(authmod.grant_of(personal), authmod.Grant(True, False, False))
+        control = [D(key="7", title="Coax Movies"), D(key="9", title="Coax TV Shows")]
+        self.assertEqual(authmod.grant_of(control), authmod.Grant(True, True, True))
+
     def test_cache_two_minutes_valid_thirty_seconds_invalid(self):
         for _ in range(5):
             self.auth.authorize("good")

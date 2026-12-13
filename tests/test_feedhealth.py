@@ -532,3 +532,48 @@ class TopProviderMainTests(unittest.TestCase):
         st.cfg["providers"][1]["enabled"] = True
         st.cfg["channels"][0]["streams"][1]["disabled"] = True
         self.assertIsNone(h._top_main(st.cfg, 5))
+
+
+class CorruptStateTest(unittest.TestCase):
+    """A corrupt state file is loud and kept, and config writes never run under the feed-health lock."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_corrupt_feedhealth_file_is_kept_as_bad(self):
+        import os
+        cache = os.path.join(self.tmp.name, "cache")
+        os.makedirs(cache)
+        path = os.path.join(cache, "feedhealth.json")
+        with open(path, "w") as f:
+            f.write("{not json")
+        st = Store({"channels": []})
+        h = fh.FeedHealth(st, self.tmp.name)
+        self.assertEqual(h.feeds, {})
+        self.assertTrue(os.path.isfile(path + ".bad"))   # kept for forensics, not silently wiped (Dec 2026)
+
+    def test_config_writes_run_outside_the_lock(self):
+        # problem() blocks a stream, which reorders via store.update: the update must not hold fh.lock, or a
+        # tune sorting under the hub lock stalls behind its fsync.
+        import threading
+        st = Store({"channels": [{"id": 5, "name": "Bravo", "streams": [
+            {"provider": "p1", "stream_id": "main"}, {"provider": "p1", "stream_id": "b2"}]}]})
+        h = fh.FeedHealth(st, self.tmp.name)
+        held = []
+        real_update = st.update
+
+        def probing_update(mutate):
+            got = []
+            t = threading.Thread(target=lambda: got.append(h.lock.acquire(blocking=False)))
+            t.start(); t.join(5)
+            held.append(got[0] if got else None)
+            if got and got[0]:
+                h.lock.release()
+            return real_update(mutate)
+        st.update = probing_update
+        h.problem(5, K("main"), "placeholder", now=1000)
+        self.assertTrue(held, "the block must have written config")
+        self.assertTrue(all(held), "store.update ran with fh.lock free: %r" % (held,))

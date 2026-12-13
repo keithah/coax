@@ -171,6 +171,7 @@ def replies(config, request):
 
 
 _dvr_hosts = {}   # Channels DVR URL host -> (resolved at, its addresses)
+_dvr_warned = set()   # hosts already warned about as unresolvable (fail-closed discovery is logged once, not per retry)
 
 
 def dvr_addresses(config):
@@ -189,10 +190,15 @@ def dvr_addresses(config):
             resolved = {info[4][0] for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_UDP)}
             if resolved:
                 found = resolved
+                _dvr_warned.discard(host)
             _dvr_hosts[host] = (time.monotonic(), found)
         except OSError:
             if found is None and _is_ip(host):
                 found = {host}   # an address typed into Settings matches as itself, no DNS needed
+            if host not in _dvr_warned:
+                _dvr_warned.add(host)
+                log.warning("HDHomeRun discovery paused: the Channels DVR address %s does not resolve, so coax cannot "
+                            "tell its search from other apps'; check the DVR URL in Settings", host)
             _dvr_hosts[host] = (time.monotonic() - 270, found)   # retry in 30 s, not 5 minutes, keeping the last-known set
     return found
 

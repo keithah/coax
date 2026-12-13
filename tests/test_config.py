@@ -1,5 +1,6 @@
 """app.config's sports block: normalized on load and save, never a reason to refuse a save."""
 
+import copy
 import json
 import os
 import tempfile
@@ -60,6 +61,28 @@ class SportsConfigTest(unittest.TestCase):
         self.assertEqual(clean({"kind": "team", "key": "a/b/c", "sessions": ["race"]}), [{"kind": "team", "key": "a/b/c"}])
         both = configmod.fill_defaults({"sports": {"guide": [entry(sessions=["race"]), entry()]}})
         self.assertEqual(both["sports"]["guide"], [entry(sessions=["race"])])     # one entry per league
+
+    def test_an_unusable_config_falls_back_to_bak_and_keeps_the_original(self):
+        # Parseable JSON that fails validation (port 0) used to refuse to load outright; now the .bak is
+        # tried and the unusable original kept as config.json.bad (Dec 2026 review).
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            store = configmod.ConfigStore(path)
+            store.load()
+            with open(path) as f:
+                bad = json.load(f)
+            bak = copy.deepcopy(bad)
+            bak["server"]["port"] = 7799
+            bad["server"]["port"] = 0
+            with open(path, "w") as f:
+                json.dump(bad, f)
+            with open(path + ".bak", "w") as f:
+                json.dump(bak, f)
+            store2 = configmod.ConfigStore(path)
+            cfg = store2.load()
+            self.assertEqual(cfg["server"]["port"], 7799)          # the .bak's config
+            with open(path + ".bad") as f:
+                self.assertEqual(json.load(f)["server"]["port"], 0)   # the original, preserved
 
     def test_saved_through_update(self):
         with tempfile.TemporaryDirectory() as tmp:

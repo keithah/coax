@@ -1913,6 +1913,12 @@ class PlexService:
         self._wake.set()
         self.metadata.stop()
         self.transcoder.stop_all()
+        for flush in (getattr(self.facts, "flush", None), getattr(self.views, "flush", None)):
+            if flush is not None:   # whatever the minute-save throttles held back (RevEngine review)
+                try:
+                    flush()
+                except Exception:  # noqa: BLE001 - a flush must never block the shutdown
+                    log.exception("Plex: flushing state at shutdown failed")
         self._close()
 
     def _details_token(self):

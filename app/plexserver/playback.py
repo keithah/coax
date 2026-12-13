@@ -355,17 +355,27 @@ class Facts:
         with self._lock:
             self._data[key] = facts
             self._failed.pop(key, None)
-            # Throttled whole-dict save (Dec 2026 review): a probe per new title rewrote and fsynced the
-            # entire facts dict each time. A crash re-probes what was learned within SAVE_EVERY.
-            if self.clock() - self._saved < SAVE_EVERY:
-                return facts
-            self._saved = self.clock()
-            payload = json.dumps(self._data, separators=(",", ":")).encode("utf-8")
+            self._save_locked()
+        return facts
+
+    def _save_locked(self):
+        """Write the facts dict unless the last save was within SAVE_EVERY (throttled whole-dict save, Dec 2026
+        review; flush() at shutdown writes whatever the throttle held back). Caller holds _lock."""
+        now = self.clock()
+        if now - self._saved < SAVE_EVERY:
+            return
+        self._saved = now
+        payload = json.dumps(self._data, separators=(",", ":")).encode("utf-8")
         try:
             configmod.atomic_write(self.path, payload, mode=0o644)
         except OSError as exc:
             log.warning("Plex: could not save the media facts: %s", exc)
-        return facts
+
+    def flush(self):
+        """Write whatever the save throttle held back (service shutdown)."""
+        with self._lock:
+            self._saved = 0.0
+            self._save_locked()
 
 
 class ViewState:
@@ -424,7 +434,8 @@ class ViewState:
 
     def _save(self, force=False):
         # Throttled (Dec 2026 review): every progress report rewrote and fsynced the whole dict, which grows
-        # with the library. A crash loses at most SAVE_EVERY seconds of resume points; finished/stopped force.
+        # with the library. A crash loses at most SAVE_EVERY seconds of resume points; finished/stopped force,
+        # and flush() at shutdown writes whatever the throttle held back.
         now = self.clock()
         if not force and now - self._saved < SAVE_EVERY:
             return
@@ -434,6 +445,11 @@ class ViewState:
             configmod.atomic_write(self.path, payload, mode=0o644)
         except OSError as exc:
             log.warning("Plex: could not save the watched state: %s", exc)
+
+    def flush(self):
+        """Write whatever the save throttle held back (service shutdown)."""
+        with self._lock:
+            self._save(force=True)
 
     def timeline(self, rating_key, state, offset, duration=None):
         """A player's progress report (every few seconds while it plays, once when it stops)."""

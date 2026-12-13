@@ -53,7 +53,8 @@ JOB_KEYS = ("id", "state", "done", "total", "phase", "ids", "started", "finished
 STREAM_CHUNK_TIMEOUT = 60
 # Socket timeout for ordinary requests, so a client trickling a body (or stalling mid-headers) cannot hold a
 # handler thread forever: ThreadingHTTPServer spawns a thread per connection. Streaming handlers raise it via
-# _stream_socket(); long jobs (Auto-match, provider Test) run in the background instead of holding the socket.
+# _stream_socket(); Auto-match runs as a background job, and provider Test (synchronous, up to its download
+# deadline) raises it for its own handler.
 REQUEST_TIMEOUT = 30
 # How fast Channels DVR takes titles in, measured on a real server during a 130,000-title import: movies about 125 a
 # minute into an empty library, slowing in step with the movie library to about 60 a minute at 92,000 movies (every
@@ -4752,7 +4753,7 @@ class Handler(BaseHTTPRequestHandler):
         name = body.get("name")
         if not isinstance(name, str) or not name.strip():
             raise bad_request("name is required")
-        lineup_id = body.get("id") or re.sub(r"[^a-z0-9_-]+", "-", name.strip().lower()).strip("-") or "lineup"
+        lineup_id = body.get("id") or re.sub(r"[^a-z0-9_-]+", "-", name.strip().lower()).strip("-_") or "lineup"
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", str(lineup_id)):
             # guide.check_id requires a leading alphanumeric (the id names the lineup's XMLTV file); an id
             # starting with - or _ passed config validation but 500'd every XMLTV read.
