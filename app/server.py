@@ -757,7 +757,12 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     stream id is the one the Guide page's rows and the watch page's address already carry; URLs and credentials never
     leave the server."""
     sources = g["sources"]
-    uhd = lazy("app.sports.match").UHD
+    match = lazy("app.sports.match")
+    uhd = match.UHD
+    # the networks carrying it: the US ones (no country counts as US, as in match), every country's when there is none
+    casts = [c for c in g.get("broadcasts") or [] if c.get("name")]
+    us = [c for c in casts if not c.get("country") or match._country(c["country"]) == "US"]
+    on = list(dict.fromkeys(c["name"] for c in us or casts))
     best = next((s for s in sources if not uhd.search(s.get("name") or "")), sources[0] if sources else None)
     watch = None
     if best and best.get("provider") and best.get("stream_id") not in (None, ""):
@@ -770,7 +775,7 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     return {"key": g["key"], "start": g["start"], "stop": g["stop"], "title": g["title"], **more,
             "timed": g.get("timed", True), "final": bool(g.get("final")),
             "league": {**g["league"], "in_guide": g["league"].get("key") in follows[0], **league},
-            "teams": [{**t, "in_guide": t.get("key") in follows[1]} for t in g["teams"]], "badge": g["badge"],
+            "teams": [{**t, "in_guide": t.get("key") in follows[1]} for t in g["teams"]], "badge": g["badge"], "on": on,
             "sources": [{"provider": s.get("provider_name") or s.get("provider") or "",
                          "provider_kind": s.get("provider_kind") or "", "name": s.get("name") or "",
                          "why": s.get("why") or (s.get("evidence") if isinstance(s.get("evidence"), str) else "")}

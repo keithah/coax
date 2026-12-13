@@ -117,7 +117,7 @@ class SportsApiCase(SportsBase):
         self.assertEqual(data["league"]["name"], "English Premier League")
         self.assertEqual(sorted(t["name"] for t in data["teams"]), ["Arsenal", "Bournemouth"])
         g = data["games"][0]
-        self.assertEqual(set(g), {"key", "start", "stop", "title", "timed", "final", "league", "teams", "badge", "sources", "guide", "watch", "record"})
+        self.assertEqual(set(g), {"key", "start", "stop", "title", "timed", "final", "league", "teams", "badge", "on", "sources", "guide", "watch", "record"})
         # the Guide page's row of the stream and its feed, for the watch page
         self.assertEqual(g["watch"], {"row": "s:p1/777", "provider": "p1", "stream_id": "777"})
         self.assertEqual(g["badge"], "fastchannels")

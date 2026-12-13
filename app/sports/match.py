@@ -116,6 +116,23 @@ def _channel_key(name):
     return _canon(QUALITY.sub(" ", text))
 
 
+# A tuner's names are call signs ("KTVU-HD"); a game names the network ("FOX"). The stations map
+# bridges them: {"calls": {call sign: affiliate network}} from the Gracenote lineup index
+# (app.sports.index builds it; tests pass one straight in). Main channel only: a subchannel
+# (2.2, a diginet under the same call) is not the affiliate.
+_CALL = re.compile(r"^([KW][A-Z]{2,3})(?:[-\s]?(?:DT|TV|CD|LD|HD))?(?:\s*\d+\.\d+)?$", re.IGNORECASE)
+_SUB = re.compile(r"\.(\d+)$")
+
+
+def _call_sign(name, stream_id):
+    """The broadcast call sign a tuner stream's name gives, "" for the subchannels and everything else."""
+    sub = _SUB.search(str(stream_id or ""))
+    if sub and int(sub.group(1)) > 1:
+        return ""
+    m = _CALL.match((name or "").strip())
+    return m.group(1).upper() if m else ""
+
+
 def _sides(name):
     """Two team names from 'Arsenal v. Bournemouth' or 'Peacock 03: Arsenal vs Bournemouth', else None."""
     text = re.split(r"[:|]", names.clean_name(_women(name)))[-1]
@@ -178,9 +195,11 @@ def _load(pid):
 class _Streams:
     """Every playable stream of the providers switched on, indexed once per find()."""
 
-    def __init__(self, config, catalogs, zone, now):
+    def __init__(self, config, catalogs, zone, now, stations=None):
         off = _disabled(config)
         self.by_channel, self.by_group, self.rows, self.row_words, self.by_tvg = {}, {}, [], {}, {}
+        self.tvgs = {}
+        calls = (stations or {}).get("calls") or {}
         self.dated, self.dated_words = [], {}       # dated event rows, with or without sides, by event word
         for rank, prov in enumerate(config.get("providers") or []):
             if not is_enabled(prov):
@@ -201,11 +220,20 @@ class _Streams:
                 country = COUNTRIES.get(m.group(1).lower()) if m else None
                 rec["country"] = country or _group_country(s.get("group"))
                 self.by_channel.setdefault(_channel_key(name), []).append(rec)
+                if kind == "hdhomerun":
+                    call = _call_sign(name, sid)
+                    network = calls.get(call, "") if call else ""
+                    if network:
+                        rec["call_sign"] = call
+                        self.by_channel.setdefault(_canon(network), []).append(rec)
                 group = common._key(s.get("group") or "")
                 self.by_group.setdefault(group, []).append(rec)
-                tvg = str(s.get("tvg_id") or "").strip().casefold()
+                raw = str(s.get("tvg_id") or "").strip()
+                tvg = raw.casefold()
                 if tvg:
                     self.by_tvg.setdefault((pid, tvg), []).append(rec)
+                    # the guide index compares channel ids case-sensitively ("TV20WMYD.us"): ask it as written too
+                    self.tvgs.setdefault(pid, set()).update((raw, tvg))
                 parsed = events.parse(_women(name), zone, now) if common._SIDES.search(name) else None
                 if parsed and parsed.get("kind") == "event" and parsed.get("start") and parsed.get("event"):
                     self._dated(rec, parsed)
@@ -214,9 +242,7 @@ class _Streams:
                     self._row(rec, rec["sides"], parsed)
                 elif common._SIDES.search(name):
                     rec["sides"], rec["parsed"] = _both_women(name, _sides(name)), {}
-        self.tvgs = {}
-        for pid, tvg in self.by_tvg:
-            self.tvgs.setdefault(pid, []).append(tvg)
+        self.tvgs = {pid: sorted(ids) for pid, ids in self.tvgs.items()}
 
     def _row(self, rec, sides, parsed):
         i = len(self.rows)
@@ -256,16 +282,18 @@ def _other_match(rec, teams):
     return bool(rec.get("sides")) and (len(teams) != 2 or not _same(rec["sides"], teams))
 
 
-def find(config, games, guide=None, catalogs=None, now=None):
+def find(config, games, guide=None, catalogs=None, now=None, stations=None):
     """{game key: [source]} for every game, best first. catalogs ({provider id: catalog}) defaults to the provider
     cache; guide ({provider id: app.guide.index.Reader}) is optional; now (an aware datetime) defaults to now.
+    stations ({"calls": {call sign: affiliate network}}) lets a tuner's call-sign channels match the network
+    a game names; without it they match nothing by name.
 
     A source's "evidence" is true for proof (an event row with both teams and a time that agrees, a guide program
     naming both teams within 30 min of the start) and false for a guess (broadcaster channel, package group).
     Within one provider, proof comes before guesses, and an HD stream before a 4K one (4K only when nothing else
     carries the game)."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    streams = _Streams(config, catalogs, common._zone(config), now)
+    streams = _Streams(config, catalogs, common._zone(config), now, stations)
     packages = {}
     out = {}
     for game in games:
@@ -278,8 +306,10 @@ def find(config, games, guide=None, catalogs=None, now=None):
                 continue
             # no country is US (ESPN); a country with no code here (TheSportsDB's "Japan") matches no channel
             want = _country(cast.get("country")) if cast.get("country") else "US"
-            hits += [(rec, False, NETWORK, "broadcaster %s" % cast.get("name")) for rec in streams.by_channel.get(key, [])
-                     if (rec["country"] or "US") == want and not _other_match(rec, teams)]
+            hits += [(rec, False, NETWORK, "broadcaster %s%s" % (cast.get("name"),
+                    " (%s)" % rec["call_sign"] if rec.get("call_sign") else ""))
+                    for rec in streams.by_channel.get(key, [])
+                    if (rec["country"] or "US") == want and not _other_match(rec, teams)]
             if (cast.get("kind") == "streaming" or key in PACKAGES) and len(teams) == 2:
                 if key not in packages:
                     packages[key] = streams.package(key)

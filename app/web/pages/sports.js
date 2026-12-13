@@ -6,7 +6,6 @@
 import { api } from "../api.js";
 import { $, esc, icon, fmtAgo, fmtInt, emptyState, logo, openModal, switchHtml, toastError } from "../ui.js";
 
-export const BADGE = { fastchannels: "FastChannels", hdhomerun: "HDHomeRun", iptv: "IPTV" };
 const SOURCE = { espn: "ESPN", justwatch: "JustWatch", thesportsdb: "TheSportsDB" };
 // shortcut: a game without a stop time reads LIVE for 3 h after its start; drop it when every source sends a stop.
 const LIVE_FOR = 3 * 3600;
@@ -629,7 +628,7 @@ export function panelHtml(g) {
   const head = teams.length
     ? `<div class="sp-match">${teams.map((t) => `<div class="sp-side">${logo(t.logo, t.name, "logo-lg")}<b>${esc(t.name)}</b></div>`).join('<span class="sp-vs faint">v</span>')}</div>`
     : `<div class="sp-match"><b>${esc(g.title)}</b></div>`;
-  const meta = `<p class="sp-meta small">${esc(g.league?.name || "")}</p>`;
+  const meta = `<p class="sp-meta small">${esc(g.league?.name || "")}${g.on?.length ? ` · On ${esc(onText(g, true))}` : ""}</p>`;
   let now;
   if (isLive(g)) now = `<span class="sp-live">LIVE</span><span class="faint small">since ${esc(clock(g.start))}</span>${g.watch
     ? watchLink(g.watch, "btn btn-primary", `${icon("play")}Watch`) : '<span class="faint">None of your sources carries this game.</span>'}${g.record ? recordHtml(g) : ""}`;
@@ -637,7 +636,7 @@ export function panelHtml(g) {
   else if (g.timed === false) now = `<span>${esc(dateOnly(g.start, { weekday: "long", month: "short", day: "numeric" }))}, time not announced</span>${noteHtml(g.guide)}${recordHtml(g)}`;
   else now = `<span>Starts ${esc(longWhen(g.start))}</span>${noteHtml(g.guide)}${recordHtml(g)}`;
   const srcs = (g.sources || []).length
-    ? `<ol class="sp-plist">${g.sources.map((s) => `<li><span class="badge${s.provider_kind === "iptv" ? " badge-info" : " badge-ok"}">${esc(BADGE[s.provider_kind] || s.provider_kind || "Source")}</span><span>${s.provider !== BADGE[s.provider_kind] ? `<b>${esc(s.provider)}</b> ` : ""}${esc(s.name)}${s.why ? `<span class="faint small"> · ${esc(s.why)}</span>` : ""}</span></li>`).join("")}</ol>`
+    ? `<ol class="sp-plist">${g.sources.map((s) => `<li><span class="badge${s.provider_kind === "iptv" ? " badge-info" : " badge-ok"}">${esc(s.provider || "Source")}</span><span>${esc(s.name)}${s.why ? `<span class="faint small"> · ${esc(s.why)}</span>` : ""}</span></li>`).join("")}</ol>`
     : '<p class="faint small">None of your sources carries this game yet.</p>';
   const follow = [`<div class="sp-row"><span class="sp-name">${esc(g.league?.name || "")} <span class="faint small">${esc(g.league?.kind === "cup" ? "cup" : "league")}</span></span>${guideSwitch("league", g.league?.key || "", !!g.league?.in_guide)}</div>${sessionsHtml(g.league?.key || "", g.league?.sessions)}`,
     ...teams.map((t) => `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<span class="sp-name">${esc(t.name)}</span>${guideSwitch("team", t.key, !!t.in_guide)}</div>`)].join("");
@@ -655,14 +654,21 @@ export function noteHtml(x) {
   return `<span class="sp-note ok small">${icon("channels")}${x.channel ? `Channel ${esc(x.channel)}` : "In guide"}${esc(from)}</span>`;
 }
 
-// The best source as a badge, or "No source": red only for a game the user put in the guide, quiet for the rest.
+// The networks carrying the game: three, then how many more.
+const onText = (g, all) => {
+  const on = g.on || [];
+  return all || on.length <= 3 ? on.join(", ") : `${on.slice(0, 3).join(", ")} +${on.length - 3}`;
+};
+
+// The networks, then your providers that have it (best first) as a badge, or "No source": red only for a game the user put in the guide, quiet for the rest.
 // Hover, focus or a tap shows every source, best first.
 export function badgeHtml(g) {
-  const label = BADGE[g.badge] || "No source";
+  const label = [...new Set((g.sources || []).map((s) => s.provider))].join(" · ") || "No source";
+  const on = g.on?.length ? `<span class="sp-on faint small">${esc(onText(g))}</span>` : "";
   const list = g.sources?.length
     ? `<ol class="sp-pop">${g.sources.map((s) => `<li><b>${esc(s.provider)}</b> ${esc(s.name)}${s.why ? ` <span class="faint">(${esc(s.why)})</span>` : ""}</li>`).join("")}</ol>`
     : `<div class="sp-pop">None of your sources carries this game.</div>`;
-  return `<span class="sp-src"><button type="button" class="badge${!g.badge ? (g.guide ? " badge-bad" : "") : g.badge === "iptv" ? " badge-info" : " badge-ok"}" data-src aria-expanded="false">${esc(label)}</button>${list}</span>`;
+  return `${on}<span class="sp-src"><button type="button" class="badge${!g.badge ? (g.guide ? " badge-bad" : "") : g.badge === "iptv" ? " badge-info" : " badge-ok"}" data-src aria-expanded="false">${esc(label)}</button>${list}</span>`;
 }
 
 export function toggleSources(btn) {
