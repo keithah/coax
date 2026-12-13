@@ -11,7 +11,7 @@ from unittest import mock
 
 from app import guide
 from app.guide import events
-from app.sports import index, sources
+from app.sports import index, match, sources
 
 NOW = 1797012000    # Dec 11, 2026 18:00 UTC
 H, D = 3600, 86400
@@ -963,3 +963,43 @@ class KeyMoveTest(unittest.TestCase):
                              {keys[c][0]: league_key for c in others}, where)
             self.assertEqual(index.canonical("team", [keys[c][1] for c in keys]),
                              {keys[c][1]: team_key for c in others}, where)
+
+
+class StationsOfTest(unittest.TestCase):
+    """The tuner call-sign map, built from a Gracenote lineup index on disk: keys normalized to the
+    matcher's form, affiliate codes inverted to network names, and no index means no map."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.old = guide.CACHE_DIR
+        guide.CACHE_DIR = self.dir
+        self.addCleanup(setattr, guide, "CACHE_DIR", self.old)
+
+    def write_index(self, stations):
+        with open(os.path.join(self.dir, "gracenote-index-USA94112.json"), "w", encoding="utf-8") as f:
+            json.dump({"stations": stations, "lineups": 1, "problems": []}, f)
+
+    def config(self):
+        return {"gracenote": {"regions": [{"country": "USA", "postal": "94112"}]}}
+
+    def test_call_signs_normalized_and_affiliates_inverted(self):
+        # Gracenote writes "KTVULD" and "WCBS-TV"; a tuner writes "KTVU-HD". Both must land as
+        # "KTVU" / "WCBS", and the affiliate code "TELE" must come back as the network "TELEMUNDO".
+        self.write_index({
+            "1": {"station_id": "1", "call_sign": "KTVULD", "name": "KTVU-LD", "type": "TV",
+                  "affiliate": "FOX", "langs": [], "logo": "", "lineups": [], "countries": [], "outside": False},
+            "2": {"station_id": "2", "call_sign": "WCBS-TV", "name": "WCBS-TV", "type": "TV",
+                  "affiliate": "CBS", "langs": [], "logo": "", "lineups": [], "countries": [], "outside": False},
+            "3": {"station_id": "3", "call_sign": "WNJU", "name": "Telemundo WNJU", "type": "TV",
+                  "affiliate": "TELE", "langs": [], "logo": "", "lineups": [], "countries": [], "outside": False},
+            "4": {"station_id": "4", "call_sign": "KQED", "name": "KQED", "type": "TV",
+                  "affiliate": "", "langs": [], "logo": "", "lineups": [], "countries": [], "outside": False},
+        })
+        self.assertEqual(index._stations_of(match, self.config()),
+                         {"calls": {"KTVU": "FOX", "WCBS": "CBS", "WNJU": "TELEMUNDO"}})
+
+    def test_no_index_or_no_region_is_no_map(self):
+        self.assertIsNone(index._stations_of(match, self.config()))          # nothing on disk yet
+        self.assertIsNone(index._stations_of(match, {"gracenote": {"regions": []}}))
+        self.assertIsNone(index._stations_of(match, {}))

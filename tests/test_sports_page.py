@@ -128,19 +128,20 @@ Date.now = () => %d;
         self.assertNotIn("sp-comp", html)                           # the league header names the competition
         self.assertIn('<span class="sp-note bad small">In guide when a source is found</span>', html)
         self.assertIn('<span class="sp-note bad small">Over the 50 limit</span>', html)
-        self.assertRegex(html, r'class="badge badge-bad" data-src[^>]*>No source<')
+        self.assertRegex(html, r'class="badge badge-bad">No source<')
         quiet = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_NONE, "guide": None}))
-        self.assertRegex(quiet, r'class="badge" data-src[^>]*>No source<')   # red only for a game in the guide
+        self.assertRegex(quiet, r'class="badge">No source<')   # red only for a game in the guide
         row = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_FC, "on": ["ESPN", "B", "C", "D"]}))
         self.assertIn('<span class="sp-on faint small">ESPN, B, C +1</span>', row)   # the networks, then who has it
-        self.assertRegex(row, r'data-src[^>]*>FastChannels · My IPTV<')
+        # a badge per provider, each in its own kind's colour (IPTV kinds share one badge)
+        self.assertRegex(row, r'class="badge badge-ok">FastChannels</span><span class="badge badge-info">IPTV</span>')
         self.assertIn("Add to guide", html)
         self.assertNotIn("http", html)
         fc = self.run_js("return gameHtml(%s, true);" % json.dumps(GAME_FC))
         self.assertIn("Channel 6003 from Sun 16:00", fc)
         self.assertIn("Mon 16:00", fc)                              # a team's games carry their day
         self.assertIn("Premier League", fc)                         # and their competition
-        self.assertRegex(fc, r'class="badge badge-ok" data-src[^>]*>FastChannels · My IPTV<')
+        self.assertRegex(fc, r'class="badge badge-ok">FastChannels</span><span class="badge badge-info">IPTV</span>')
         self.assertRegex(fc, r"<ol class=\"sp-pop\"><li><b>FastChannels</b> Peacock 1 .*broadcaster Peacock.*<li><b>My IPTV</b> EPL 03")
 
     def test_rows_open_the_panel_and_a_live_row_plays(self):
@@ -160,7 +161,7 @@ Date.now = () => %d;
         self.assertIn("since 14:30", html)                             # the local start
         self.assertIn('<a class="btn btn-primary" href="%s" target="_blank" rel="noopener">' % WATCH, html)
         self.assertNotIn("Record", html)
-        # the kind as a badge, the provider's own name only when it is not the kind's
+        # each source's provider name (the panel names providers; only the row collapses IPTV kinds)
         self.assertRegex(html, r"FastChannels</span><span>Peacock 1<span class=\"faint small\"> · broadcaster Peacock.*My IPTV</span><span>EPL 03")
         self.assertRegex(html, r'checked data-guide="league" data-key="l:efl"')
         self.assertRegex(html, r'checked data-guide="team" data-key="t:sun"')

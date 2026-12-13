@@ -670,15 +670,27 @@ const onText = (g, all) => {
   return all || on.length <= 3 ? on.join(", ") : `${on.slice(0, 3).join(", ")} +${on.length - 3}`;
 };
 
-// The networks, then your providers that have it (best first) as a badge, or "No source": red only for a game the user put in the guide, quiet for the rest.
-// Hover, focus or a tap shows every source, best first.
+// The networks, then a badge per provider that has it (best first), or "No source": red only for
+// a game the user put in the guide, quiet for the rest. Each badge takes its own kind's colour, so
+// an IPTV provider beside FastChannels is never dressed in FastChannels' colour; the IPTV kinds
+// share one badge. Hover, focus or a tap shows every source, best first.
+const KIND_BADGE = { hdhomerun: " badge-ok", fastchannels: " badge-ok" };
 export function badgeHtml(g) {
-  const label = [...new Set((g.sources || []).map((s) => s.provider))].join(" · ") || "No source";
+  const byKind = new Map();
+  for (const s of g.sources || []) {
+    const name = s.provider_kind === "iptv" ? "IPTV" : s.provider;
+    if (!byKind.has(name)) byKind.set(name, s.provider_kind === "iptv" ? " badge-info" : (KIND_BADGE[s.provider_kind] || ""));
+  }
+  const kinds = [...byKind].map(([name, cls]) => ({ name, cls }));
+  const crumb = (text, cls) => `<span class="badge${cls}">${esc(text)}</span>`;
+  const badges = kinds.length
+    ? kinds.map((k) => crumb(k.name, k.cls)).join("")
+    : `<span class="badge${g.guide ? " badge-bad" : ""}">No source</span>`;
   const on = g.on?.length ? `<span class="sp-on faint small">${esc(onText(g))}</span>` : "";
   const list = g.sources?.length
     ? `<ol class="sp-pop">${g.sources.map((s) => `<li><b>${esc(s.provider)}</b> ${esc(s.name)}${s.why ? ` <span class="faint">(${esc(s.why)})</span>` : ""}</li>`).join("")}</ol>`
     : `<div class="sp-pop">None of your sources carries this game.</div>`;
-  return `${on}<span class="sp-src"><button type="button" class="badge${!g.badge ? (g.guide ? " badge-bad" : "") : g.badge === "iptv" ? " badge-info" : " badge-ok"}" data-src aria-expanded="false">${esc(label)}</button>${list}</span>`;
+  return `${on}<span class="sp-src"><button type="button" data-src aria-expanded="false">${badges}</button>${list}</span>`;
 }
 
 export function toggleSources(btn) {

@@ -213,9 +213,11 @@ class FindTest(unittest.TestCase):
         self.assertEqual(find([game(casts=[cast("Fox")])], cats, stations={})["g1"], [])
 
     def test_tuner_subchannel_is_not_the_network(self):
-        # 2.2 is a diginet under the same call sign, not the FOX affiliate proper.
+        # 2.2 is a diginet under the same call sign, not the FOX affiliate proper. The name
+        # carries the call sign too, so the stream-id guard (.2 and up) is what excludes it.
         stations = {"calls": {"KTVU": "FOX"}}
-        cats = {2: {"streams": [stream("2.1", "KTVU-HD", "HDHomeRun"), stream("2.2", "FOXWX", "HDHomeRun")]}}
+        cats = {2: {"streams": [stream("2.1", "KTVU-HD", "HDHomeRun"), stream("2.2", "KTVU 2.2", "HDHomeRun"),
+                                stream("2.3", "FOXWX", "HDHomeRun")]}}
         got = find([game(casts=[cast("Fox")])], cats, stations=stations)["g1"]
         self.assertEqual([s["stream_id"] for s in got], ["2.1"])
 
@@ -229,6 +231,15 @@ class FindTest(unittest.TestCase):
         self.assertEqual([(s["stream_id"], s["why"]) for s in got],
                          [("2.1", "broadcaster Fox (KTVU)"), ("2.1c", "broadcaster CBS (WCBS)"),
                           ("11.1", "broadcaster Fox")])
+
+    def test_callsign_tier_is_tuners_only(self):
+        # The bridge is for tuners: an IPTV stream named like a call sign never becomes the
+        # network's source, and a tuner call sign absent from the map matches nothing.
+        stations = {"calls": {"KTVU": "FOX"}}
+        iptv = {3: {"streams": [stream(9, "KTVU-HD", "HDHomeRun")]}}
+        self.assertEqual(find([game(casts=[cast("Fox")])], iptv, stations=stations)["g1"], [])
+        unmapped = {2: {"streams": [stream("22.1", "KRCB-DT", "HDHomeRun")]}}
+        self.assertEqual(find([game(casts=[cast("Fox")])], unmapped, stations=stations)["g1"], [])
 
     def test_replays_never_count(self):
         cats = {3: {"streams": [stream(1, "Arsenal v. Bournemouth (Replay)", "Peacock"),

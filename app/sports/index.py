@@ -351,6 +351,36 @@ def _default_sources():
     return found
 
 
+def _stations_of(match, config):
+    """The tuner call-sign map for the matcher: {"calls": {call sign: affiliate network}} from
+    the cached Gracenote lineup index, or None. Disk only (cached_matcher reads no network and
+    builds nothing); any failure loses the tuner tier, never the match. Keys are the matcher's
+    own call-sign form: Gracenote writes "KTVULD" / "WCBS-TV", a tuner writes "KTVU-HD", and
+    _call_root does not bridge those, so each station's call sign goes through match._call_sign."""
+    try:
+        from app.guide import gracenote
+        regions = gracenote.regions_of(config)
+        matcher = gracenote.cached_matcher(regions) if regions else None
+        if matcher is None:
+            return None
+        calls = {}
+        for st in matcher.stations:
+            # The network a station carries is its affiliate code's network: gracenote.AFFILIATE
+            # maps a network name to its stations' affiliate code ("FOX" -> "FOX", "TELEMUNDO" ->
+            # "TELE"), so invert it once. In the user's own lineup index a call sign is one
+            # station, so the map is unambiguous there.
+            call = match._call_sign(st.get("call_sign") or "", "1.1")
+            affiliate = (st.get("affiliate") or "").upper()
+            network = next((name for name, code in gracenote.AFFILIATE.items()
+                            if code.upper() == affiliate), "")
+            if call and network:
+                calls.setdefault(call, network)
+        return {"calls": calls} if calls else None
+    except Exception:  # noqa: BLE001 - tuner channels simply match nothing by network without it
+        log.warning("sports matching: Gracenote stations not read; tuner call signs unmatched")
+        return None
+
+
 def _match_with_guide(match):
     """match.find with the guide-evidence tier wired (Dec 2026 review): publish called find(config, games)
     with guide=None, so the tier (a provider guide program naming both teams, mapped by tvg-id) never ran in
@@ -358,32 +388,6 @@ def _match_with_guide(match):
     page already builds; a provider with no index yet simply has no guide evidence. The stations map does
     the same for tuner calls signs: an HDHomeRun names its channels KTVU-HD, a game says FOX, and the
     Gracenote lineup index already knows KTVU is FOX's affiliate."""
-    def stations_of(config):
-        try:
-            from app.guide import gracenote
-            regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
-                       for r in (config.get("gracenote") or {}).get("regions") or []
-                       if isinstance(r, dict) and r.get("country")]
-            matcher = gracenote.cached_matcher(regions) if regions else None
-            if matcher is None:
-                return None
-            calls = {}
-            for st in matcher.stations:
-                # The network a station carries is its affiliate code's network: gracenote.AFFILIATE
-                # maps a network name to its stations' affiliate code ("FOX" -> "FOX", "TELEMUNDO" ->
-                # "TELE"), so invert it once. In the user's own lineup index a call sign is one
-                # station, so the map is unambiguous there.
-                call = gracenote._call_root(st.get("call_sign") or "")
-                affiliate = (st.get("affiliate") or "").upper()
-                network = next((name for name, code in gracenote.AFFILIATE.items()
-                                if code.upper() == affiliate), "")
-                if call and network:
-                    calls.setdefault(call, network)
-            return {"calls": calls} if calls else None
-        except Exception:  # noqa: BLE001 - tuner channels simply match nothing by network without it
-            log.warning("sports matching: Gracenote stations not read; tuner call signs unmatched")
-            return None
-
     def find(config, games):
         from app.guide import index as gindex
         readers = {}
@@ -398,7 +402,7 @@ def _match_with_guide(match):
                 except Exception:  # noqa: BLE001 - an unreadable index loses its evidence, but say so
                     log.warning("sports matching: guide index of provider %s not read", p["id"])
                     continue
-            return match.find(config, games, guide=readers or None, stations=stations_of(config))
+            return match.find(config, games, guide=readers or None, stations=_stations_of(match, config))
         finally:
             for reader in readers.values():
                 reader.close()

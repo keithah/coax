@@ -334,8 +334,7 @@ def _real_numbers(config, lineup, entries, carried=None, reserved_out=None):
             reserved_out.update((_n, "") for _n in range(_sports.FIRST, _sports.LAST + 1))
         own = unique_numbers([ch.get("number") or "" for ch, _p, _n in entries])
         return [(ch, n if ch.get("number") else "", name) for (ch, _p, name), n in zip(entries, own)]
-    regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
-               for r in (config.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
+    regions = gracenote.regions_of(config)
     matcher = gracenote.cached_matcher(regions)
     providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     tuners = lineup.get("tuner_numbers", True) is not False

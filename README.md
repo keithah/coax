@@ -2382,11 +2382,12 @@ games, in every competition it plays in, so a club's cup game shows up next to i
 names it (`#/sports/browse?league=...` or `?team=...`), so the browser's Back button returns to where you were and
 the address can be bookmarked. A league opened that way is shown even in its off-season.
 
-Each game row names the networks carrying it, then a badge with your own providers that have it (for example
-*TPS · PIA · FastChannels*), or a highlighted *No source* when none of them carries it. Tap or hover the badge to
-see every source, best first, and why coax thinks it carries the game. An event without two teams (a fight card, a
-race, a golf tournament) is found by its name: a stream or guide listing named for it (*UFC 335*, *Grant Thornton
-Invitational*) with a time during the event. A tuner channel whose name is a call sign (*KTVU*) counts for its
+Each game row leads with the networks carrying it (the US ones; every country's when none is US), then a
+badge per provider that has it — FastChannels, HDHomeRun, your IPTV providers — or a highlighted *No source*
+when none of them carries it. Tap or hover the badges to see every source, best first, and why
+coax thinks it carries the game. An event without two teams (a fight card, a race, a golf tournament) is found by its
+name: a stream or guide listing named for it (*UFC 335*, *Grant Thornton Invitational*) with a time during the
+event. A tuner channel whose name is a call sign (*KTVU*) counts for its
 network (FOX): coax reads the call sign to network map from your Gracenote lineup index.
 
 There are two controls, and they do different things:

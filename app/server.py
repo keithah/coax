@@ -759,10 +759,8 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     sources = g["sources"]
     match = lazy("app.sports.match")
     uhd = match.UHD
-    # the networks carrying it: the US ones (no country counts as US, as in match), every country's when there is none
-    casts = [c for c in g.get("broadcasts") or [] if c.get("name")]
-    us = [c for c in casts if not c.get("country") or match._country(c["country"]) == "US"]
-    on = list(dict.fromkeys(c["name"] for c in us or casts))
+    # the networks carrying it, by the matcher's own US rule (one rule, displayed and matched alike)
+    on = list(dict.fromkeys(c["name"] for c in match.us_broadcasts(g.get("broadcasts"))))
     best = next((s for s in sources if not uhd.search(s.get("name") or "")), sources[0] if sources else None)
     watch = None
     if best and best.get("provider") and best.get("stream_id") not in (None, ""):

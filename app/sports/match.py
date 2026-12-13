@@ -100,6 +100,15 @@ def _country(text):
     return COUNTRIES.get(common._key(text)) if text else None
 
 
+def us_broadcasts(casts):
+    """A game's US broadcasts: those naming the US, plus those naming no country (ESPN's carry no
+    country and count as US). Every broadcast when none is US, never a mixture: the networks a row
+    shows must be the ones matching could have used, so display and matching share this one rule."""
+    named = [c for c in casts or [] if c.get("name")]
+    us = [c for c in named if not c.get("country") or _country(c["country"]) == "US"]
+    return us or named
+
+
 def _group_country(group):
     m = PREFIX.match(group or "")
     if m and m.group(1).lower() in COUNTRIES:
@@ -361,15 +370,10 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None):
 
 
 def _guide_streams(streams, pid, channel):
-    """The provider's streams for a guide program's channel. The channel id is compared as
-    written (the guide index is case-sensitive), so a program from "CH.ONE" never attaches to a
-    stream whose tvg-id is "ch.one"; the folded form is only a fallback for an exact miss."""
-    found = streams.by_tvg.get((pid, str(channel)), [])
-    if found:
-        return found
-    folded = str(channel).casefold()
-    return [rec for (p, tvg), recs in streams.by_tvg.items()
-            if p == pid and tvg.casefold() == folded for rec in recs] if folded else []
+    """The provider's streams for a guide program's channel, by the channel id as written. The
+    guide index compares ids case-sensitively and the reader was asked only for these exact
+    ids, so an exact key is the only correct answer; a case variant belongs to another channel."""
+    return streams.by_tvg.get((pid, str(channel)), [])
 
 
 def _guide(guide, streams, game, teams):

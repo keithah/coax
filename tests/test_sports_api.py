@@ -144,6 +144,19 @@ class SportsApiCase(SportsBase):
         self.assertEqual(pick(src("1", "US: FOX UHD")), "1")                    # 4K only when nothing else
         self.assertEqual(pick(src("3", "Peacock 01"), src("4", "FOX")), "3")
 
+    def test_on_lists_the_us_networks(self):
+        # The row's networks: US broadcasts (a nameless country counts as US), de-duplicated;
+        # every country's when none is US.
+        base = {"key": "g", "start": 0, "stop": None, "title": "", "league": {}, "teams": [], "badge": None, "sources": []}
+        on = lambda casts: servermod.sports_game({**base, "broadcasts": casts})["on"]
+        self.assertEqual(on([{"name": "FOX", "country": "US"}, {"name": "TSN", "country": "Canada"},
+                             {"name": "ESPN", "country": ""}, {"name": "FOX", "country": "United States"}]),
+                         ["FOX", "ESPN"])
+        self.assertEqual(on([{"name": "TSN", "country": "Canada"}, {"name": "DAZN", "country": "Canada"}]),
+                         ["TSN", "DAZN"])                                       # no US cast: all of them
+        self.assertEqual(on([]), [])
+        self.assertEqual(on(None), [])
+
     def test_search_ignores_case_and_accents(self):
         self.seed()
         data = self.get("/api/sports/search", q="ARSÉNAL")
