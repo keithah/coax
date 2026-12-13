@@ -612,6 +612,7 @@ export async function setRecord(key, on, btn) {
     // the answer first, so a refresh that fails cannot show the old state
     for (const games of gameLists()) (games || []).forEach((g) => { if (g.key === key) g.record = r?.record ?? null; });
     await reload();
+    if (btn?.isConnected) btn.disabled = false;   // not drawn again (its game left every list): never left dead
     return true;
   } catch (e) {
     if (btn) btn.disabled = false;
