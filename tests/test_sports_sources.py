@@ -207,6 +207,13 @@ class EspnLeaguesTest(Base):
         with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(days=8)):
             self.assertEqual(sources.espn_leagues(Fake(fail=("https://*",))), leagues)
 
+    def test_an_empty_answer_never_replaces_the_list(self):
+        leagues = sources.espn_leagues(Fake())
+        with mock.patch.object(events, "clock", lambda: NOW + datetime.timedelta(days=8)):
+            self.assertEqual(sources.espn_leagues(lambda url: {}), leagues)     # 200, no items
+        schedule._failed.clear()
+        self.assertEqual(sources.espn_leagues(Fake(fail=("https://*",))), leagues)  # the file still has them
+
     def test_partial_list_is_asked_again(self):
         fake = Fake(fail=("https://sports.core.api.espn.com/v2/sports/football/leagues/nfl",))
         self.assertEqual({l["slug"] for l in sources.espn_leagues(fake)}, {"eng.2", "uefa.champions", "nll"})
