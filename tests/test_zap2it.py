@@ -99,6 +99,19 @@ class Zap2itTest(unittest.TestCase):
         self.assertIn("19", kept["found"])
         self.assertIn("unexpectedly", kept["error"])
 
+    def test_a_grid_with_no_channels_keeps_the_last_listings(self):
+        # A well-formed answer with an empty channel list on every chunk is still an empty answer.
+        zap2it._save(LINEUP, {"at": 0, "stations": ["19"], "found": {"19": [event()]}})
+        later = NOW + zap2it.STALE
+        with mock.patch.object(zap2it, "fetch", lambda path, params=None, **_: {"channels": []}), \
+                mock.patch.object(zap2it, "clock", lambda: later), self.assertLogs("coax", "WARNING"):
+            self.assertFalse(zap2it.fill(config()))
+        kept = zap2it.load(LINEUP)
+        self.assertIn("19", kept["found"])
+        self.assertIn("no channels", kept["error"])
+        self.assertFalse(zap2it._due(kept, {"19"}, later + 60))                 # waits like any failed run
+        self.assertTrue(zap2it._due(kept, {"19"}, later + zap2it.RETRY))
+
     def test_a_cut_short_merge_drops_cached_airings_a_fresh_one_overlaps(self):
         fresh = event("Fresh", "2027-01-20T05:30:00Z", "2027-01-20T06:30:00Z")
         overlapping = event("Stale", "2027-01-20T06:00:00Z", "2027-01-20T07:00:00Z")

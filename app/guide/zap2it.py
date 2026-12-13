@@ -247,6 +247,12 @@ def fill(config):
             log.warning("zap2it %s: %s; kept the last listings", lineup.get("name"), e)
             _save(lineup, dict(kept, tried=now, error=str(e)))
             continue
+        if not found and (kept.get("found") or {}):
+            # every chunk answered, with no channel in any: an empty answer never replaces good listings
+            log.warning("zap2it %s: the listings site answered with no channels; kept the last listings",
+                        lineup.get("name"))
+            _save(lineup, dict(kept, tried=now, error="the listings site answered with no channels"))
+            continue
         if error:
             _later(found, kept, wanted, got_to)
         log.info("zap2it %s: %d of %d stations%s", lineup.get("name"), len(found), len(wanted),
