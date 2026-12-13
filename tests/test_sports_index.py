@@ -820,3 +820,24 @@ class CrossBorderLeagueTest(unittest.TestCase):
                          [("hockey/united-states/national-hockey-league", 2)] * 2)
         self.assertEqual({k.rsplit("/", 1)[0] for k in built["teams"]}, {"hockey/united-states"})
         self.assertEqual(set(built["leagues"]), {"hockey/united-states/national-hockey-league"})
+
+    def test_a_sportsdb_league_is_filed_in_one_country_not_by_venue(self):
+        # production, Dec 12, 2026: TheSportsDB put the AHL under Canada for its games in Canada and under the
+        # United States for the others, with its clubs twice; Club Friendlies went 2 to Finland and 2 to Brazil
+        def ahl(gid, away, home, country, day):
+            return dict(game("thesportsdb", gid, "American AHL", "4738", NOW + day * D, away, home,
+                             country=country), sport="Hockey")
+        marlies, rocket = ("Toronto Marlies", "t1"), ("Laval Rocket", "t2")
+        bears, amerks = ("Hershey Bears", "t3"), ("Rochester Americans", "t4")
+        games = [ahl("1", bears, marlies, "Canada", 1), ahl("2", marlies, amerks, "United States", 2),
+                 ahl("3", rocket, bears, "United States", 3), ahl("4", amerks, rocket, "Canada", 4),
+                 ahl("5", marlies, bears, "United States", 5), ahl("6", rocket, amerks, "United States", 6)]
+        friendlies = [game("thesportsdb", "f%d" % i, "Club Friendlies", "4569", NOW + i * H, ("A%d" % i, "a%d" % i),
+                           ("B%d" % i, "b%d" % i), country=c) for i, c in enumerate(("Finland", "Brazil") * 2)]
+        built = index._build({("thesportsdb", "", "20261212"): (NOW, games + friendlies)}, NOW)
+        self.assertEqual(set(built["leagues"]), {"hockey/united-states/american-ahl",
+                                                 "unamerican-football/intl/club-friendlies"})
+        self.assertEqual(sorted(k for k in built["teams"] if k.startswith("hockey/")), [
+            "hockey/united-states/hershey-bears", "hockey/united-states/laval-rocket",
+            "hockey/united-states/rochester-americans", "hockey/united-states/toronto-marlies"])
+        self.assertEqual(built["leagues"]["unamerican-football/intl/club-friendlies"]["kind"], "international")

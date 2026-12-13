@@ -56,6 +56,7 @@ app.sports.guide.follows resolves every stored follow through it, so config is n
 Stream URLs and credentials never enter the index.
 """
 
+import collections
 import datetime
 import json
 import logging
@@ -163,6 +164,35 @@ def _espn_filed(games):
             if abs(e["start"] - g["start"]) <= NEAR and _pair(e["teams"], g["teams"]):
                 seen.setdefault(g["league_id"], set()).add(e["country"])
     return {k: v.pop() for k, v in seen.items() if len(v) == 1}
+
+
+MOST = 0.6      # a TheSportsDB league is filed in the country of more than this share of its games, else International
+
+
+def _name_country(g):
+    """The country a league's name gives (as named() in _build reads it), else ""."""
+    key = common._key(g.get("league"))
+    return (taxonomy.cricket_country(key) if g["sport"] == "Cricket" else "") or taxonomy.NAMED_COUNTRY.get(key) \
+        or taxonomy.leading_country(key)
+
+
+def _sportsdb_countries(games):
+    """{TheSportsDB league id: country, "" for International} of every league with a two-team game TheSportsDB gives
+    a country, so all its games are filed in one country. TheSportsDB's strCountry is the venue's: the AHL was under
+    Canada (5 games) and the United States (14), with its clubs twice (production, Dec 12, 2026). The country is the
+    one ESPN files the same games in (_espn_filed), else the one its name gives, else the one of more than MOST of
+    its games, else none: a competition of clubs from several countries (Club Friendlies 2 in Finland and 2 in
+    Brazil, the European Rugby Champions Cup 4 England, 3 France, 1 each South Africa, Ireland, Wales)."""
+    venues = {}
+    for g in games:
+        if g["source"] == "thesportsdb" and len(g.get("teams") or []) == 2 and g.get("country") \
+                and g.get("league_id"):
+            venues.setdefault(g["league_id"], (g, collections.Counter()))[1][g["country"]] += 1
+    espn, out = _espn_filed(games), {}
+    for lid, (g, n) in venues.items():
+        top, count = n.most_common(1)[0]
+        out[lid] = espn.get(lid) or _name_country(g) or (top if count > MOST * sum(n.values()) else "")
+    return out
 
 
 def _bucket_keys(name):
@@ -531,9 +561,10 @@ def _build(raw, now, kept=None, known=()):
     source_games = [g for g in source_games if g.get("sport") and last(g) >= now]
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
     source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
-    # TheSportsDB names where a game is played: its league takes the country ESPN files the same games in
-    filed = _espn_filed(source_games)
-    source_games = [dict(g, country=filed[g["league_id"]]) if g["source"] == "thesportsdb" and g.get("country")
+    # TheSportsDB names where a game is played: its league takes one country (_sportsdb_countries)
+    filed = _sportsdb_countries(source_games)
+    source_games = [dict(g, country=filed[g["league_id"]], kind=g.get("kind") if filed[g["league_id"]]
+                         else "international") if g["source"] == "thesportsdb" and g.get("country")
                     and g.get("league_id") in filed else g for g in source_games]
     # and a teamless event (a golf round, a race, a card) is its series', never its venue's: below, the series' name
     # or another source's league of that name may give a country, else it is International
