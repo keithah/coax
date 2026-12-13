@@ -64,6 +64,8 @@ export const routes = {
   guide: () => "/api/guide",
   guideSources: () => "/api/guide/sources",
   guidePlex: () => "/api/guide/plex",
+  guideZap2it: () => "/api/guide/zap2it",
+  guideZap2itProviders: (p) => `/api/guide/zap2it/providers${qs(p)}`,
   // Both take the filters {q, source, collection, favorites, hd, all_groups} and {offset, limit}; on/off ones are 1 or "".
   // The grid also {start} or {day, time}, and {hours}.
   guideGrid: (p) => `/api/guide/grid${qs(p)}`,
@@ -218,6 +220,10 @@ export const api = {
   switchFeed: (id, b) => post(`/api/channels/${id}/switch`, b),
   unblockFeed: (id, b) => post(`/api/channels/${id}/unblock`, b),
   stopStream: (b) => post("/api/status/stop", b),
+  dvrMonitor: () => get("/api/dvr/monitor", { timeout: 10000 }),
+  dvrStopPlayback: (key) => post("/api/dvr/monitor/stop", { key }),
+  dvrJob: (op, id) => post(`/api/dvr/jobs/${op}`, { id }),
+  dvrHistory: (p) => get(`/api/dvr/history?${new URLSearchParams(p)}`),
   deleteChannel: (id) => del(routes.channel(id)),
   setChannelStreams: (id, streams, mode = "replace") => post(routes.channelStreams(id), { streams, mode }),
   bulkAdd: (body) => post(routes.channelsBulkAdd(), body),
@@ -270,6 +276,8 @@ export const api = {
   guideSources: () => get(routes.guideSources()),
   // {enabled, connected, region, stations, matched: [{id, name, station}], suggested: [...], different, none, waiting}
   guidePlex: () => get(routes.guidePlex()),
+  guideZap2it: () => get(routes.guideZap2it()),
+  guideZap2itProviders: (p) => get(routes.guideZap2itProviders(p)),
   guideGrid: (p) => get(routes.guideGrid(p)),
   sports: () => get(routes.sports()),
   sportsLeague: (key) => get(routes.sportsLeague(key)),

@@ -82,11 +82,13 @@ class FullBackupTests(unittest.TestCase):
         open(os.path.join(self.dir, "notifications.json"), "w").write('[{"id": "1"}]')
         open(os.path.join(self.dir, "cache", "history", "5.jsonl"), "w").write('{"t": 1}\n')
         open(os.path.join(self.dir, "dvr_collections.json"), "w").write('{"9": ["coax-1"]}')
+        open(os.path.join(self.dir, "dvr-history.jsonl"), "w").write('{"key": "k1"}\n')
         b = snapshots.create(self.store, "manual")
         self.assertTrue(b["name"].endswith(".tar.gz"))
         self.assertTrue(b["full"])
         open(os.path.join(self.dir, "cache", "feedhealth.json"), "w").write('{"feeds": {}}')
         os.remove(os.path.join(self.dir, "cache", "history", "5.jsonl"))
+        os.remove(os.path.join(self.dir, "dvr-history.jsonl"))
         called = []
         r = snapshots.restore(self.store, b["name"], on_data_restored=lambda: called.append(1))
         self.assertIn("history/5.jsonl", r["files"])
@@ -94,6 +96,7 @@ class FullBackupTests(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.dir, "cache", "history", "5.jsonl")))
         self.assertIn("dvr_collections.json", r["files"])
         self.assertEqual(json.load(open(os.path.join(self.dir, "dvr_collections.json"))), {"9": ["coax-1"]})
+        self.assertEqual(open(os.path.join(self.dir, "dvr-history.jsonl")).read(), '{"key": "k1"}\n')
         self.assertEqual(called, [1])
 
     def test_plex_watch_state_is_backed_up_and_restored(self):

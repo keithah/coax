@@ -973,6 +973,43 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .vod-card .vod-icon { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 9px; background: var(--copper-soft); color: var(--copper); }
 .vod-card .vod-icon svg { width: 18px; height: 18px; }
 
+/* ---------- Status: Channels DVR ---------- */
+.dvr-card .head { align-items: flex-start; }
+.dvr-art { width: 72px; height: 48px; flex: none; border-radius: 8px; overflow: hidden; background: var(--surface-3); display: grid; place-items: center; color: var(--text-3); }
+.dvr-art img { width: 100%; height: 100%; object-fit: cover; }
+.dvr-card .title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .dvr-art { width: 52px; height: 36px; } }
+.dvr-art svg { width: 20px; height: 20px; }
+.dvr-ch { display: flex; align-items: center; gap: 6px; margin-top: 3px; min-width: 0; }
+.dvr-ch .logo-sm { width: 22px; height: 22px; border-radius: 6px; font-size: 8.5px; }
+.dvr-dev { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dvr-dev b { font-weight: 600; flex: none; max-width: 60%; }
+.brand-ic { width: 16px; height: 16px; flex: none; color: var(--text-2); }
+.dvr-dyn { display: flex; flex-direction: column; gap: 10px; }
+.dvr-dyn .badge svg { flex: none; }
+.dvr-none { padding: 16px; }
+.dvr-body { display: flex; flex-direction: column; gap: 8px; padding-top: 14px; }
+.dvr-body > .stat-label:not(:first-child) { margin-top: 8px; }
+.dvr-job { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.dvr-job .btn { flex: none; }
+.dvr-job.skipped > :not(.btn) { opacity: .45; }
+.dvr-job.skipped .ellip { text-decoration: line-through; }
+.dvr-empty { margin: 0; padding: 4px 0 6px; }
+.dvr-meters { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.dvr-meters > div { display: flex; flex-direction: column; gap: 6px; }
+
+/* DVR page: hours per day as plain bars, top lists */
+.dvr-bars { display: flex; align-items: flex-end; gap: 3px; height: 140px; }
+.dvr-bars.dense { gap: 0; }
+.dvr-bars span { flex: 1; min-width: 0; height: 100%; display: flex; align-items: flex-end; }
+.dvr-bars i { display: block; width: 100%; background: var(--accent); border-radius: 3px 3px 0 0; opacity: .85; }
+.dvr-bars.dense i { border-radius: 0; }
+.dvr-bars span:hover i { opacity: 1; }
+.dvr-axis { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.dvr-top { display: flex; flex-direction: column; gap: 12px; }
+.dvr-top-row { display: flex; flex-direction: column; gap: 6px; }
+.dvr-hist td { max-width: 260px; }
+
 /* ---------- Guide page ---------- */
 .gd-card { overflow: hidden; --gd-channel: 236px; --gd-head: 36px; }
 .gd-time select { width: auto; min-width: 118px; }

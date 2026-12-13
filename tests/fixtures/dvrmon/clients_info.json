@@ -1,0 +1,67 @@
+[
+ {
+  "id": "a1",
+  "hostname": "Den Streamer",
+  "device": "askey sti6140d360",
+  "platform": "AndroidTV 14 API/34",
+  "connected": true,
+  "app_version": "4.10.0",
+  "machine_id": "71f70a5ce600c6eb",
+  "remote_ip": "203.0.113.9",
+  "seen_at": 1797114000,
+  "seen_from": "remote",
+  "local_ip": "192.168.1.99"
+ },
+ {
+  "id": "a2",
+  "hostname": "Living Room",
+  "device": "AppleTV14,1",
+  "platform": "tvOS 27.2.1",
+  "connected": true,
+  "app_version": "7.1.2",
+  "machine_id": "72592CB8-DC7E-444B-BAC1-7C6AD0D36A39",
+  "remote_ip": "198.51.100.7",
+  "seen_at": 1797114000,
+  "seen_from": "local",
+  "local_ip": "192.168.1.40"
+ },
+ {
+  "id": "a3",
+  "hostname": "Bedroom",
+  "device": "Amazon AFTSSS",
+  "platform": "FireTV 9 API/28",
+  "connected": true,
+  "app_version": "4.9.4",
+  "machine_id": "063ef359154328e1",
+  "remote_ip": "198.51.100.7",
+  "seen_at": 1797114000,
+  "seen_from": "local",
+  "local_ip": "192.168.1.41"
+ },
+ {
+  "id": "a4",
+  "hostname": "iPad",
+  "device": "iPad8,6",
+  "platform": "iPadOS 27.2",
+  "connected": false,
+  "app_version": "7.1.2",
+  "machine_id": "9b2f3c4d-1e2f-5a6b-8c7d-0e1f2a3b4c5d",
+  "remote_ip": "198.51.100.7",
+  "seen_at": 1797113100,
+  "seen_from": "local",
+  "local_ip": "192.168.1.50"
+ },
+ {
+  "id": "a5",
+  "hostname": "Office",
+  "device": "Google Chromecast",
+  "platform": "GoogleTV 12 API/31",
+  "connected": false,
+  "app_version": "4.9.4",
+  "machine_id": "aa11bb22cc33dd44",
+  "remote_ip": "198.51.100.7",
+  "seen_at": 1797110400,
+  "seen_from": "local",
+  "local_ip": "192.168.1.60"
+ }
+]

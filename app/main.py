@@ -76,6 +76,22 @@ def start_dvr_sync(store, m3u_func=None):
         return None
 
 
+def start_dvrmon(store, data_dir):
+    """Watch Channels DVR activity, recordings and tuners for the Status page and keep the viewing history. It reads
+    the current config on every call, so it follows the Channels DVR URL set or cleared in Settings."""
+    try:
+        dvr = importlib.import_module("app.channels_dvr")
+        mon = importlib.import_module("app.dvrmon").Monitor(
+            data_dir, lambda method, path: dvr._call(store.get(), method, path, timeout=5),
+            enabled=lambda: bool(((store.get().get("channels_dvr") or {}).get("url") or "").strip()),
+            source=lambda: ((store.get().get("channels_dvr") or {}).get("url") or "").strip())
+        mon.start()
+        return mon
+    except Exception:  # noqa: BLE001 - coax works without the DVR monitor
+        log.exception("Channels DVR monitor failed to start")
+        return None
+
+
 def start_guide(store, prepare=lambda: None):
     """Keep the Guide page's Channels DVR and event indexes fresh, and its rows ready, in their own thread."""
     try:
@@ -215,6 +231,7 @@ def main(argv=None):
     except Exception:  # noqa: BLE001 - coax streams without feed health
         log.exception("feed health failed to start")
     app.dvr = start_dvr_sync(store, app.lineup_m3u)
+    app.dvrmon = start_dvrmon(store, os.path.dirname(os.path.abspath(path)))
     try:
         app.fcsync = importlib.import_module("app.fcsync").FcSync(store).register().start()
     except Exception:  # noqa: BLE001 - coax works without the FastChannels sync

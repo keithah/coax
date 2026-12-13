@@ -42,6 +42,12 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 STREAM_LIMIT_CLIP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "stream-limit.ts")
 STREAM_LIMIT_SECONDS = 10.0
 MAX_BODY = 16 * 1024 * 1024
+# Channels DVR monitor images (logos, artwork, previews), fetched by coax so the browser never gets a DVR address.
+ART_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")   # never SVG: it can carry script
+ART_MAX = 2 * 1024 * 1024
+ART_TTL = 600
+ART_CACHE_BYTES = 32 * 1024 * 1024
+ART_CHANNEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 JOB_KEYS = ("id", "state", "done", "total", "phase", "ids", "started", "finished", "error")
 STREAM_CHUNK_TIMEOUT = 60
 # How fast Channels DVR takes titles in, measured on a real server during a 130,000-title import: movies about 125 a
@@ -273,6 +279,9 @@ class App:
             pass
         self._watches = None        # see watches
         self.fcsync = None          # app.fcsync.FcSync, set by main (turns FastChannels channels on and off)
+        self.dvrmon = None          # app.dvrmon.Monitor, set by main (Channels DVR activity and viewing history)
+        self.dvr_art = collections.OrderedDict()   # image URL -> (expires, content type, bytes)
+        self.dvr_art_lock = threading.Lock()
         # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
         self.ondemand_titles = ondemand.Catalogs()
         self.ondemand_draft = ondemand.Draft(store.data_dir)
@@ -875,6 +884,11 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/channels/(\d+)/switch", "h_channel_switch"),
         ("POST", r"/api/channels/(\d+)/unblock", "h_channel_unblock"),
         ("POST", r"/api/status/stop", "h_status_stop"),
+        ("GET", r"/api/dvr/monitor", "h_dvrmon_get"),
+        ("POST", r"/api/dvr/monitor/stop", "h_dvrmon_stop"),
+        ("POST", r"/api/dvr/jobs/(stop|skip|unskip|cancel)", "h_dvrmon_job"),
+        ("GET", r"/api/dvr/history", "h_dvrmon_history"),
+        ("GET", r"/api/dvr/art/(logo|file|airing|job)/([\w.-]{1,64})", "h_dvrmon_art"),
         ("POST", r"/api/egress/test", "h_egress_test"),
         ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
         ("POST", r"/api/egress/apply", "h_egress_apply"),
@@ -882,6 +896,8 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/guide", "h_guide"),
         ("GET", r"/api/guide/sources", "h_guide_sources"),
         ("GET", r"/api/guide/plex", "h_guide_plex"),
+        ("GET", r"/api/guide/zap2it", "h_guide_zap2it"),
+        ("GET", r"/api/guide/zap2it/providers", "h_guide_zap2it_providers"),
         ("GET", r"/api/guide/grid", "h_guide_grid"),
         ("GET", r"/api/guide/airings", "h_guide_airings"),
         ("GET", r"/api/guide/airing", "h_guide_airing"),
@@ -1796,14 +1812,16 @@ class Handler(BaseHTTPRequestHandler):
         before = self.app.store.get().get("xmltv_sources")
         plex_guide = self.app.store.get().get("plex_guide")
         gracenote_guide = (self.app.store.get().get("gracenote") or {}).get("guide")
+        zap2it = self.app.store.get().get("zap2it")
         gone = set()
         self.app.store.update(mutate)
         for source_id in gone:   # only once the save went through
             forget_source_ids(source_id)
         log.info("settings saved")
-        # The Plex guide switched on or off changes what the lineups' XMLTV holds: rebuild it now, not in hours.
+        # The Plex guide or the zap2it lineups change what the lineups' XMLTV holds: rebuild it now, not in hours.
         if (self.app.store.get().get("xmltv_sources") != before
-                or self.app.store.get().get("plex_guide") != plex_guide):
+                or self.app.store.get().get("plex_guide") != plex_guide
+                or self.app.store.get().get("zap2it") != zap2it):
             wake_scheduler(guide=True)
         # Another Gracenote guide picked changes the game channels' descriptions: plan them now, not at the hour.
         if (self.app.store.get().get("gracenote") or {}).get("guide") != gracenote_guide:
@@ -3185,6 +3203,88 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True, "text": "Stopped."} if stopped else {"ok": False, "text": "Nothing was playing."}
         raise bad_request("type must be channel or vod")
 
+    # -- Channels DVR monitor (app.dvrmon): what the DVR plays and records, its viewing history
+    def _dvrmon(self, method, *args):
+        mon = self.app.dvrmon
+        if mon is None:
+            raise ApiError(503, "the Channels DVR monitor is not running")
+        try:
+            return getattr(mon, method)(*args)
+        except lazy("app.dvrmon").MonitorError as exc:
+            raise ApiError(exc.status, str(exc))
+
+    def h_dvrmon_get(self):
+        """The Status page's Channels DVR section. Asking keeps the device and guide reads on for a while."""
+        self._dvrmon("touch")
+        return self._dvrmon("snapshot")
+
+    def h_dvrmon_stop(self):
+        """Stop a session's playback on its Channels app. The browser names the session; coax knows its address."""
+        key = self._body_object().get("key")
+        if not isinstance(key, str) or not key.strip() or len(key) > 200:
+            raise bad_request("key is required")
+        self._dvrmon("stop_playback", key)
+        return {"ok": True}
+
+    def h_dvrmon_job(self, op):
+        job_id = self._body_object().get("id")
+        if not isinstance(job_id, str):
+            raise bad_request("id is required")
+        self._dvrmon("job_action", job_id, op)
+        return {"ok": True}
+
+    def h_dvrmon_history(self):
+        try:
+            days, offset, limit = (int(self.query.get(k) or d) for k, d in (("days", 7), ("offset", 0), ("limit", 50)))
+        except ValueError:
+            raise bad_request("days, offset and limit must be numbers")
+        return self._dvrmon("history", days, self.query.get("device") or "", self.query.get("q") or "",
+                            max(0, offset), max(1, min(limit, 500)))
+
+    def h_dvrmon_art(self, kind, ident):
+        """An image the monitor names (a channel logo, a program's or job's artwork, a recording preview), looked up
+        from the monitor's own reads and fetched by coax: a URL from the browser is never fetched."""
+        valid = {"logo": ART_CHANNEL, "airing": ART_CHANNEL, "file": re.compile(r"^\d{1,12}$"),
+                 "job": lazy("app.dvrmon").JOB_ID}[kind]
+        src = self._dvrmon("art_source", kind, ident) if valid.match(ident) else None
+        if src and src.startswith("/") and not src.startswith("//"):
+            try:
+                src = lazy("app.channels_dvr").dvr_url(self.app.store.get()) + src
+            except Exception:  # noqa: BLE001 - the Channels DVR URL was cleared
+                src = None
+        if not src or urllib.parse.urlsplit(src).scheme not in ("http", "https"):
+            raise not_found("no such image")
+        ctype, body = self._dvr_art_fetch(src)
+        self._send_bytes(200, body, ctype, {"Cache-Control": "private, max-age=%d" % ART_TTL,
+                                            "X-Content-Type-Options": "nosniff"})
+
+    def _dvr_art_fetch(self, url):
+        now, cache, lock = time.time(), self.app.dvr_art, self.app.dvr_art_lock
+        with lock:
+            hit = cache.get(url)
+            if hit and hit[0] > now:
+                return hit[1], hit[2]
+        import requests
+        body = b""
+        try:
+            with requests.get(url, timeout=5, stream=True, allow_redirects=False) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                if resp.status_code != 200 or ctype not in ART_TYPES:
+                    raise not_found("no such image")
+                for chunk in resp.iter_content(65536):
+                    body += chunk
+                    if len(body) > ART_MAX:
+                        raise ApiError(502, "the image is too large")
+        except requests.RequestException:
+            raise ApiError(502, "could not fetch the image")
+        with lock:
+            for old in [k for k, v in cache.items() if v[0] <= now]:
+                del cache[old]
+            cache[url] = (now + ART_TTL, ctype, body)
+            while sum(len(v[2]) for v in cache.values()) > ART_CACHE_BYTES:
+                cache.popitem(last=False)
+        return ctype, body
+
     def h_channel_unblock(self, channel_id):
         """Lift Smart Standby's block on one stream of a channel now."""
         body = self._body_object()
@@ -3225,6 +3325,20 @@ class Handler(BaseHTTPRequestHandler):
         channel = self.app.store.update(mutate)
         cfg = self.app.store.get()
         return self._channel_view(channel, cfg, self._lineup_map(cfg))
+
+    def h_guide_zap2it(self):
+        """Settings > Guide's zap2it card: what each lineup has stored."""
+        return lazy("app.guide.zap2it").status(self.app.store.get())
+
+    def h_guide_zap2it_providers(self):
+        """The one GET here that asks another site: the lineups of the postal code the user typed."""
+        zap2it = lazy("app.guide.zap2it")
+        try:
+            return {"providers": zap2it.providers(self.query.get("country", ""), self.query.get("postal", ""))}
+        except ValueError as e:      # the postal code
+            raise bad_request(str(e))
+        except zap2it.Zap2itError as e:
+            raise ApiError(502, str(e))
 
     # ------------------------------------------------------------ the Guide page
     # The GET routes read the config, the cached catalogs and the guide indexes: no request is made, nothing changes.

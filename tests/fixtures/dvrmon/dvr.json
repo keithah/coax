@@ -1,0 +1,31 @@
+{
+ "activity": {
+  "7-ch63-dM3U-coaxmain-55fc9e342c5c": "Watching ch63 from Den Streamer (Remux Running: 11m4s): buf=0% drop=0%",
+  "3-stream-107AD491-2.1-192.168.1.40": "Watching ch2.1 KTVU from Living Room: strength=61% quality=100% symbol=100% rate=6.8Mb/sec buf=0% drop=0%",
+  "6-file-5938-192.168.1.41": "Watching recording Raccoon Network Late Show S03E07 Trash Panda Tuesday 2026-12-09-0359.mpg from Bedroom at 4m15s",
+  "8-file5939-ip192.168.1.77": "Watching recording Cat Courtroom 2026-12-10-2000.mpg from Bedroom at 1h2m3s",
+  "0-job-1797112800-ch1003": "Recording ch1003 for Cat Courtroom until 4:30PM: buf=0% drop=0%"
+ },
+ "busy": true,
+ "clients": 3,
+ "disk": {
+  "free": 122253193216,
+  "total": 210241560576,
+  "used": 77234171904
+ },
+ "enabled": true,
+ "guide": {
+  "num_lineups": 3
+ },
+ "padding": {
+  "end": "30",
+  "start": "10"
+ },
+ "path": "/shares/DVR",
+ "stats": {
+  "files": 2,
+  "jobs": 2,
+  "rules": 1
+ },
+ "status": "running"
+}

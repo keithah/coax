@@ -1794,6 +1794,26 @@ detect that: no check tells a feed whose sound is off from a good one reliably e
 out of sync is almost always built that way by the provider, so it plays the same in any player (try it in VLC)
 and tends to stay that way. Disable it and coax will not use it again.
 
+### Channels DVR monitoring
+
+With your Channels DVR set in Settings, the Status page also shows what Channels DVR itself is doing, not only
+the channels coax serves. Under *Now playing*, a *Channels DVR* section has a card for everything Channels DVR
+is playing: live channels, recordings and videos, on any device, with the program's artwork, the channel, the
+device's name and kind, and how far along it is. A *DVR* card beside it lists what is recording now, what is
+coming up in the next 24 hours, how many tuners are in use and how much disk space is free.
+
+- **Position, pause and Stop** come from the Channels app on the device itself (port 57000). coax can only
+  reach devices on your local network, so a device away from home shows what it plays but has no position and
+  no Stop. The web player in a browser cannot be stopped from coax either.
+- **Stop** on a recording ends it now. The part already recorded is kept.
+- **Skip** on an upcoming recording from a series pass skips that one airing; the series pass stays, and
+  **Unskip** brings the airing back. **Cancel** removes a one-time recording.
+
+The *DVR* page in the sidebar is the history: total sessions, hours watched, devices and the top channel for the
+last 24 hours, 7 days, 30 days or year, hours watched per day, the top devices and channels, and every session,
+searchable and filtered by device. coax reads Channels DVR every 10 seconds to build it and keeps one year of
+history in `dvr-history.jsonl` in the data folder.
+
 ## Settings reference
 
 The *Settings* page, in six sections picked from the menu beside it (above it on narrower screens): **General**,
@@ -1811,7 +1831,7 @@ section. Everything is saved in `data/config.json`.
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
 | Guide | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
-| General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
+| General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history, the Channels DVR viewing history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
 | General | Sports schedules | *TheSportsDB API key* (optional): adds leagues ESPN does not cover and is a fallback when ESPN is down, and describes event slots no league covers. A paid (premium) key adds every game of the day and TV listings by country. See [Sports](#sports) and [Event channels](#event-channels). |
 | Transcode | Transcode warning | With an HDHomeRun provider set up and transcoding off, the Transcode section warns that HDHomeRun channels then play straight from the tuner and never fail over. See [HDHomeRun](#hdhomerun). |
@@ -1819,6 +1839,7 @@ section. Everything is saved in `data/config.json`.
 | Transcode | Audio language | Transcoding only. The language coax plays when a channel carries it; otherwise the provider's main track. |
 | Outputs | Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** is the one Plex sign-in for everything coax does with Plex. It works without the Plex server: coax keeps the sign-in to read Plex's guide (*Plex guide data*, below). With the Plex server switched on, the same sign-in claims the server for your Plex account and sets it up. **Disconnect** forgets the sign-in and takes Coax out of your Plex account (a coax started without the Plex server cannot remove it: Coax stays listed in your Plex account until you remove it there, or press Disconnect once the Plex server is set up). The status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default), *Always convert old formats* (off by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
 | Outputs | Plex guide data | *Fill channels without programs from Plex's guide* (off by default). It needs **Connect to Plex** (any Plex account; no Plex server) and an Auto-match region. After each guide refresh coax looks for each channel's Plex station by call sign and name, and keeps it only when the station lists the same shows at the same time as the channel's own guide. A channel that got no programs from its own guide in a lineup then gets that station's programs in the lineup's XMLTV, for Kodi, Jellyfin and any other player that reads it. A channel with programs of its own is left alone. The card lists what was matched. |
+| Guide | Free Gracenote listings | Lineups from the public listings grid that zap2it became (United States and Canada, no account). Pick a country, type a postal code, press *Find lineups* and add your cable, satellite or antenna lineup; add as many as you like, then save. A channel with a Gracenote station and no programs from another guide then gets that station's next 14 days in the XMLTV coax serves to Kodi, Jellyfin and other players. Each lineup is downloaded in the background twice a day, and at once when a channel gets a station it carries. A failed download keeps the listings already there and is tried again after an hour. Channels DVR keeps using its own Gracenote guide, and the Guide page's search does not include these programs. It is an unofficial web address that the site can change or block at any time. |
 | Outputs | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
 | Outputs | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). |
 | Access | Accounts | The user names and passwords for signing in from outside your home network and Tailscale, and each account's *App password* for IPTV apps. See [Remote access](#remote-access). |
@@ -3337,6 +3358,7 @@ data/
   config.json.bak        the previous config.json, one rolling backup
   backups/               daily and manual backups (.tar.gz)
   notifications.json     the bell's list
+  dvr-history.jsonl      a year of what Channels DVR played, for the DVR page
   suggestions.json       Auto-match suggestions waiting for Save or Discard
   ondemand-draft.json    On demand page changes waiting for Save or Dismiss
   automatch.json         the last finished Auto-match
@@ -3545,6 +3567,11 @@ Actions by commit SHA.
   certificate and access checks come from a small claimed Plex Media Server beside it, with two control
   libraries granting Movies and TV Shows. coax's code is its own Python, written from what WonkVOD's Go code
   shows of the Plex app protocol. WonkVOD's license is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- The free Gracenote listings (`app/guide/zap2it.py`) port the request and XMLTV mapping of
+  [pyzap2xml](https://git.sr.ht/~nwgh/pyzap2xml) by nwgh, from its CC0 version (commit `4e50ce3`; later versions are
+  AGPL and nothing is taken from them), itself translated from [jef/zap2xml](https://github.com/jef/zap2xml) (MIT). The
+  lineup finder and categories follow [zap2it-GuideScraping](https://github.com/daniel-widrick/zap2it-GuideScraping) by
+  Daniel Widrick (MIT). Licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Provider ingest, group selection, connection limits and refresh follow the behavior of
   [Dispatcharr](https://github.com/Dispatcharr/Dispatcharr).
 - [Gluetun](https://github.com/qdm12/gluetun) by qdm12 (MIT), used unmodified as a separate container.
