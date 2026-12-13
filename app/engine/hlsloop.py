@@ -818,54 +818,134 @@ st = "/tmp/hlsloop-" + hashlib.md5(("ch" + chid if chid.isdigit() else src).enco
 # master+variant playlists over the loop's segments — the reserve/lead/failover loop above is
 # unchanged, and subtitle renditions ride in the served master. Store failures never fail the loop.
 SEGSTORE = os.environ.get("COAX_SEGSTORE", "") if os.environ.get("COAX_HLS_SERVE") == "1" else ""
-store_win = []          # [[seq, duration], ...] newest last, mirrors the files on disk
+store_win = []          # [[outseq, duration], ...] newest last, mirrors the files on disk
 store_init = [False]    # an init segment is currently stored
 store_bad = [False]     # a store failure was already logged
+store_next = [0]        # next coax-owned output seq (persisted as "outseq" beside the window)
 tgt = 10                # playlist target duration (the fetch loop refreshes it per read)
+STORE_MAX = 30          # stored segments kept (the reserve window the server advertises)
 
 def store_put(name, data):
+    """Write one file into the store; True only once it is on disk. A failure is logged once
+    and reported, so callers advance the window/init flag only for files that exist."""
     try:
         os.makedirs(SEGSTORE, exist_ok=True)
         tmp = os.path.join(SEGSTORE, name + ".tmp")
         with open(tmp, "wb") as f:
             f.write(data)
         os.replace(tmp, os.path.join(SEGSTORE, name))
+        return True
     except Exception as e:
         if not store_bad[0]:
             store_bad[0] = True
             log("segment store write failed (%s); HLS serving for this stream is off" % e)
+        return False
+
+def store_window_add(win, outseq, dur, keep=STORE_MAX):
+    """Append [outseq, dur] to a stored window, evicting the oldest past `keep`. Returns the
+    evicted outseqs (their files go). Pure: the bookkeeping the tests drive without an engine."""
+    win.append([outseq, dur])
+    gone = []
+    while len(win) > keep:
+        gone.append(win.pop(0)[0])
+    return gone
+
+def store_gc(directory, keep_names):
+    """Delete every file in the store dir that is not in keep_names (the previous process's
+    leftovers included); best-effort, never raises. Returns what it removed."""
+    gone = []
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return gone
+    for name in names:
+        if name in keep_names:
+            continue
+        try:
+            os.remove(os.path.join(directory, name))
+            gone.append(name)
+        except OSError:
+            pass
+    return gone
 
 def store_seg(n, dur, data):
+    """Store one fetched segment under the next coax-owned output seq and advance the window.
+
+    Output seqs are contiguous and ours, not the upstream's: a skipped upstream segment
+    (105 fails, 106 stores) must not change 106's rendered MEDIA-SEQUENCE when the window
+    slides past 104 later. `n` (upstream) stays fetch bookkeeping only (last/seen). Only a
+    successful write joins the window — a failed write keeps the last coherent window."""
     if not SEGSTORE:
-        return
-    store_put("%d.ts" % n, data)
-    store_win.append([n, dur])
-    while len(store_win) > 30:
-        old, _d = store_win.pop(0)
+        return None
+    outseq = store_next[0]
+    if not store_put("%d.ts" % outseq, data):
+        return None
+    store_next[0] = outseq + 1
+    for old in store_window_add(store_win, outseq, dur):
         try:
             os.remove(os.path.join(SEGSTORE, "%d.ts" % old))
         except OSError:
             pass
+    return outseq
 
 def store_init_put(data):
     if not SEGSTORE:
-        return
-    store_put("init.mp4", data)
+        return False
+    ok = store_put("init.mp4", data)
+    if ok:
+        store_init[0] = True
+    return ok
+
+def store_reinit(data):
+    """Publish a new init segment, then retire the old timeline. The fetch already succeeded
+    in the caller, and the new init must be on disk before the old window goes: if storing it
+    fails, the last good window keeps serving instead of an empty 503."""
+    if not SEGSTORE:
+        return False
+    if not store_init_put(data):
+        return False
+    _store_reset_win()
+    return True
+
+def _store_reset_win():
+    """Clear the stored window/listings after a new init is safely stored (init.mp4 stays)."""
+    store_win.clear()
     store_init[0] = True
+    store_gc(SEGSTORE, {"init.mp4"})
 
 def store_clear():
     if not SEGSTORE:
         return
     store_win.clear()
     store_init[0] = False
+    store_gc(SEGSTORE, set())
+
+def store_reconcile(resumed_win, resumed_init, resumed_next):
+    """Reconcile this process's store with its resumed state at startup: adopt the resumed
+    window (files named by output seq, init flag as saved) and delete every other file, so
+    segments left by earlier processes cannot grow the store past STORE_MAX unbounded.
+    Without a resumed window everything on disk is stale and goes."""
+    if not SEGSTORE:
+        return
     try:
-        for name in os.listdir(SEGSTORE):
-            try:
-                os.remove(os.path.join(SEGSTORE, name))
-            except OSError:
-                pass
-    except OSError:
-        pass
+        win = [[int(n), float(d)] for n, d in (resumed_win or [])]
+    except (TypeError, ValueError):
+        win = []
+    try:
+        nxt = int(resumed_next)
+    except (TypeError, ValueError):
+        nxt = 0
+    if win:
+        nxt = max(nxt, max(n for n, _d in win) + 1)
+    keep = {"%d.ts" % n for n, _d in win}
+    if resumed_init:
+        keep.add("init.mp4")
+    gone = store_gc(SEGSTORE, keep)
+    store_win[:] = win[-STORE_MAX:]
+    store_init[0] = bool(resumed_init)
+    store_next[0] = nxt
+    if gone:
+        log("segment store: removed %d stale file(s) from earlier runs" % len(gone))
 
 last = None
 rseen = None
@@ -895,6 +975,7 @@ def newer(o, x):
     except Exception:
         return None
 XJ = newer(st, st.replace("/tmp/hlsloop-", "/tmp/tsloop-", 1)) if os.environ.get("COAX_NEWSTREAM") else None
+resumed_store = None   # (segs, init, outseq) from the state file this process resumes, if it does
 try:
     j = XJ or json.load(open(st))
     if XJ:
@@ -924,18 +1005,30 @@ try:
         pk = max(1, int(j.get("pk", 1)))
         rstk = bool(j.get("stk")) and RST
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
+        resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"))
         log("resuming after an engine restart")
     if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3:
         AOUT[0] = tuple(j["aout"])   # the same DVR connection keeps its audio format (engine restart, hand switch)
 except Exception:
     pass
 hasseq = True
+if SEGSTORE:
+    # Adopt the resumed window (if any) and delete every other file a previous process left:
+    # eviction alone only ever removes what this process tracked.
+    _r = resumed_store or ([], False, 0)
+    try:
+        store_reconcile(_r[0], _r[1], _r[2])
+    except Exception as e:  # noqa: BLE001 - reconciliation must never stop the loop starting
+        log("segment store reconcile failed (%s); continuing with an empty store" % e)
+        store_win.clear()
+        store_init[0] = False
+        store_next[0] = 0
 
 def save():
     try:
         with sl:
             with open(st + ".tmp", "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "tgt": tgt, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "outseq": store_next[0], "tgt": tgt, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1820,14 +1913,17 @@ while not gone():
                 w = 1
                 break
             if q["m"] != cmap:
+                # Fetch the new init first: only once it is in hand (and stored, in store
+                # mode) does the old timeline go — a failed fetch keeps the last good window.
+                i = s.get(q["m"], timeout=(3, 5))
+                i.raise_for_status()
                 if cmap is not None:
                     enq(["remux", "new init segment", 0, None])
                     sig = None
-                    store_clear()   # a new init starts a new stored timeline
-                i = s.get(q["m"], timeout=(3, 5))
-                i.raise_for_status()
+                    store_reinit(i.content)   # store the new init, then retire the old window
+                else:
+                    store_init_put(i.content)
                 enq(["init", i.content, 0])
-                store_init_put(i.content)
                 cmap = q["m"]
             p0 = pts0(d)
             if PSK is not None and 3 < abs(PSK) < WR - 60:

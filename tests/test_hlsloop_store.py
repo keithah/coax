@@ -1,0 +1,127 @@
+"""Unit tests for hlsloop's segment-store bookkeeping (no engine process).
+
+hlsloop.py is a script that runs its fetch loop at import, so the store's pure parts
+(window/output-seq accounting, GC, reconcile) are exercised by exec'ing just the store
+section in a namespace with a temp SEGSTORE. The loop's own wiring (fetch order, state
+resume) is covered by the serving-layer tests in test_hdhomerun.py.
+"""
+
+import os
+import re
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(HERE, "..", "app", "engine", "hlsloop.py")
+
+
+def load_store(segstore):
+    src = open(SRC).read()
+    start = src.index("# Optional HLS serving store")
+    end = src.index("last = None", start)
+    code = src[start:end]
+    # The section reads its dir from SEGSTORE and logs through log(); provide both.
+    ns = {"os": os, "SEGSTORE": segstore, "log": lambda _m: None}
+    # HLS serving off unless the test opts in: default namespace has no SEGSTORE use until set.
+    exec(code, ns)
+    return ns
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.ns = load_store(self.dir)
+        # The exec'd section derives SEGSTORE from the environment; point it at our dir.
+        self.ns["SEGSTORE"] = self.dir
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def files(self):
+        return sorted(os.listdir(self.dir)) if os.path.isdir(self.dir) else []
+
+    def test_failed_write_does_not_advance_window_or_output_seq(self):
+        ns = self.ns
+        self.assertEqual(ns["store_seg"](104, 6.0, b"A"), 0)
+        # A store that refuses writes: the window and the next seq stay where they were.
+        ns["SEGSTORE"] = os.path.join(self.dir, "nope", "deeper")
+        # Make the dir read-only-ish by replacing it with a file: makedirs/open must fail.
+        with open(os.path.join(self.dir, "blocker"), "wb") as f:
+            f.write(b"x")
+        ns["SEGSTORE"] = os.path.join(self.dir, "blocker")
+        self.assertIsNone(ns["store_seg"](105, 6.0, b"B"))
+        self.assertEqual(ns["store_win"], [[0, 6.0]])
+        self.assertEqual(ns["store_next"][0], 1)
+        # And a failed init write never sets the flag.
+        self.assertFalse(ns["store_init_put"](b"init"))
+        self.assertFalse(ns["store_init"][0])
+
+    def test_output_seq_stable_across_skipped_upstream_segment(self):
+        ns = self.ns
+        # Upstream 104 stores, 105 is skipped (never stored), 106 stores: output seqs stay
+        # contiguous, so sliding the window can never renumber 106's file.
+        self.assertEqual(ns["store_seg"](104, 6.0, b"A"), 0)
+        self.assertEqual(ns["store_seg"](106, 6.0, b"C"), 1)
+        self.assertEqual(ns["store_win"], [[0, 6.0], [1, 6.0]])
+        self.assertEqual(self.files(), ["0.ts", "1.ts"])
+        # Eviction keeps identity: after 0 leaves, 1 is still seq 1 with its file intact.
+        ns["store_seg"](107, 6.0, b"D")
+        win = ns["store_window_add"]([[1, 6.0]], 2, 6.0)
+        self.assertEqual(win, [])                      # nothing evicted under the cap
+        big = [[i, 6.0] for i in range(ns["STORE_MAX"])]
+        self.assertEqual(ns["store_window_add"](big, 99, 6.0), [0])
+        self.assertEqual(big[0], [1, 6.0])             # seq 1 never renumbers
+
+    def test_window_eviction_bounds_the_store(self):
+        ns = self.ns
+        for i in range(35):
+            ns["store_seg"](100 + i, 6.0, b"X")
+        self.assertEqual(len(ns["store_win"]), 30)
+        self.assertEqual(len([f for f in self.files() if f.endswith(".ts")]), 30)
+
+    def test_store_reinit_keeps_last_window_when_init_store_fails(self):
+        ns = self.ns
+        ns["store_seg"](104, 6.0, b"A")
+        self.assertTrue(ns["store_init_put"](b"old-init"))
+        # Point the store at an unwritable path: reinit must not clear the good window.
+        ns["SEGSTORE"] = os.path.join(self.dir, "blocker2")
+        with open(os.path.join(self.dir, "blocker2"), "wb") as f:
+            f.write(b"x")
+        self.assertFalse(ns["store_reinit"](b"new-init"))
+        self.assertEqual(ns["store_win"], [[0, 6.0]])
+        self.assertTrue(ns["store_init"][0])
+
+    def test_store_reinit_replaces_window_after_storing(self):
+        ns = self.ns
+        ns["store_seg"](104, 6.0, b"A")
+        self.assertTrue(ns["store_reinit"](b"new-init"))
+        self.assertEqual(ns["store_win"], [])
+        self.assertTrue(ns["store_init"][0])
+        self.assertEqual(self.files(), ["init.mp4"])
+
+    def test_reconcile_adopts_resumed_window_and_deletes_stale(self):
+        ns = self.ns
+        for name in ("0.ts", "1.ts", "999.ts", "init.mp4", "junk.tmp"):
+            with open(os.path.join(self.dir, name), "wb") as f:
+                f.write(b"X")
+        ns["store_reconcile"]([[0, 6.0], [1, 6.0]], True, 2)
+        self.assertEqual(self.files(), ["0.ts", "1.ts", "init.mp4"])
+        self.assertEqual(ns["store_win"], [[0, 6.0], [1, 6.0]])
+        self.assertEqual(ns["store_next"][0], 2)
+        # Next stored segment continues the output sequence, never reusing a live file.
+        self.assertEqual(ns["store_seg"](200, 6.0, b"Z"), 2)
+
+    def test_reconcile_without_resume_clears_everything(self):
+        ns = self.ns
+        for name in ("5.ts", "6.ts", "init.mp4"):
+            with open(os.path.join(self.dir, name), "wb") as f:
+                f.write(b"X")
+        ns["store_reconcile"]([], False, 0)
+        self.assertEqual(self.files(), [])
+        self.assertEqual(ns["store_win"], [])
+        self.assertFalse(ns["store_init"][0])
+
+
+if __name__ == "__main__":
+    unittest.main()

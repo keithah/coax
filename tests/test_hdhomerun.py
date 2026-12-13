@@ -182,6 +182,11 @@ class BridgeHlsStandbyTests(unittest.TestCase):
         self.assertIn("#EXTINF:6.006,", body)
         self.assertIn("seg/105.ts", body)
         self.assertIn("#EXT-X-TARGETDURATION:7", body)
+        # EXT-X-MAP requires version 6+; plain TS segments keep version 3.
+        self.assertIn("#EXT-X-VERSION:6", body)
+        plain = output.variant_playlist({"segs": [[7, 6.0]], "init": False, "tgt": 7})
+        self.assertIn("#EXT-X-VERSION:3", plain)
+        self.assertNotIn("EXT-X-MAP", plain)
 
     def test_variant_playlist_none_when_empty(self):
         self.assertIsNone(output.variant_playlist({}))
@@ -190,10 +195,49 @@ class BridgeHlsStandbyTests(unittest.TestCase):
     def test_master_playlist_forwards_subtitle_lines(self):
         subs = ['#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",'
                 'URI="http://bridge:8765/fc/x/subs0.m3u8"']
-        body = output.master_playlist(subs, bandwidth=6802400, resolution="1920x1080")
+        body = output.master_playlist(subs, bandwidth=6802400, resolution="1920x1080",
+                                      variant="/stream/u1/variant.m3u8")
         self.assertIn(subs[0], body)
         self.assertIn("RESOLUTION=1920x1080", body)
-        self.assertTrue(body.rstrip().endswith("variant.m3u8"))
+        # The forwarded subtitle group must be associated with the variant, and the variant
+        # URI must be this channel's own (a bare variant.m3u8 loses the channel path).
+        self.assertIn('SUBTITLES="subs"', body)
+        self.assertNotIn("AUDIO=", body)
+        self.assertTrue(body.rstrip().endswith("/stream/u1/variant.m3u8"))
+
+    def test_master_playlist_associates_audio_and_subtitle_groups(self):
+        media = [
+            '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",LANGUAGE="en",URI="http://up/a0.m3u8"',
+            '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="Spanish",LANGUAGE="es",URI="http://up/a1.m3u8"',
+            '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",URI="http://up/s0.m3u8"',
+        ]
+        body = output.master_playlist(media, variant="/stream/u9/variant.m3u8")
+        self.assertIn('AUDIO="aac"', body)
+        self.assertIn('SUBTITLES="subs"', body)
+
+    def test_master_playlist_without_renditions_has_no_group_attributes(self):
+        body = output.master_playlist([], variant="/stream/u9/variant.m3u8")
+        self.assertNotIn("SUBTITLES=", body)
+        self.assertNotIn("AUDIO=", body)
+
+    def test_hls_main_url_resolves_a_catalog_stream_for_api_channels(self):
+        # A channel created through the channel APIs stores only provider + stream_id in its
+        # reference; the catalog (what the provider reports) decides eligibility.
+        from unittest import mock
+        cfg = bridge_config("off", [{"id": 1, "uuid": "u1", "name": "Api",
+                                     "streams": [{"provider": "fc", "stream_id": "x"}]}], [1])
+        ch = cfg["channels"][0]
+        with mock.patch("app.providers.catalog.find_stream",
+                        return_value={"url": BRIDGE_URL, "format": "hls"}), \
+             mock.patch("app.providers.stream_format", return_value="hls"):
+            self.assertEqual(output._hls_main_url(cfg, ch), BRIDGE_URL)
+            self.assertTrue(output.lineup_direct_hls(cfg, "drm"))
+        # A TS main reported by the catalog still never qualifies.
+        with mock.patch("app.providers.catalog.find_stream",
+                        return_value={"url": "http://panel/live/1.ts", "format": "ts"}), \
+             mock.patch("app.providers.stream_format", return_value="ts"):
+            self.assertEqual(output._hls_main_url(cfg, ch), "")
+            self.assertFalse(output.lineup_direct_hls(cfg, "drm"))
 
 
 class BridgeHlsEndpointTests(ApiTestCase):
@@ -210,11 +254,13 @@ class BridgeHlsEndpointTests(ApiTestCase):
             f.write(b"SEG105")
         self.state = {"segs": [[104, 6.006], [105, 6.006]], "init": False, "tgt": 7}
         hub = self.hub
-        hub.hls_session = lambda uuid, ip="", ua="": (object(), False) \
+        self.session = type("S", (), {"instance": 0})()
+        hub.hls_session = lambda uuid, ip="", ua="": (self.session, False) \
             if uuid == "u1" else (None, False)
         hub.hls_touch = lambda uuid: object()
-        hub.loop_state = lambda cid: self.state
-        hub.segstore_dir = lambda uuid: self.store_dir
+        self.state_calls = []
+        hub.loop_state = lambda cid, inst=0: self.state_calls.append((cid, inst)) or self.state
+        hub.segstore_dir = lambda uuid, inst=0: self.store_dir
 
         def mutate(cfg):
             cfg["providers"].append({"id": "fc", "name": "FastChannels", "type": "fastchannels",
@@ -229,16 +275,39 @@ class BridgeHlsEndpointTests(ApiTestCase):
         self.store.update(mutate)
 
     def test_master_variant_and_segment(self):
+        # Follow the variant URI the master emits (urljoin against the master URL), never a
+        # separately constructed one: a bare "variant.m3u8" would resolve to
+        # /stream/variant.m3u8 and this test must catch that.
+        import urllib.parse as _up
         status, body, _ = self.request("GET", "/stream/u1.m3u8")
         self.assertEqual(status, 200)
-        self.assertIn("variant.m3u8", body.decode())
-        status, body, _ = self.request("GET", "/stream/u1/variant.m3u8")
+        master = _up.urljoin("http://coax/stream/u1.m3u8", body.decode().strip().splitlines()[-1])
+        self.assertEqual(_up.urlsplit(master).path, "/stream/u1/variant.m3u8")
+        # State was read for the serving session (channel 9, its instance).
+        self.assertIn((9, 0), self.state_calls)
+        status, body, _ = self.request("GET", _up.urlsplit(master).path)
         self.assertEqual(status, 200)
         self.assertIn("#EXT-X-MEDIA-SEQUENCE:104", body.decode())
         self.assertIn("seg/105.ts", body.decode())
         status, body, _ = self.request("GET", "/stream/u1/seg/104.ts")
         self.assertEqual(status, 200)
         self.assertEqual(body, b"SEG104")
+
+    def test_master_forwards_audio_renditions_with_association(self):
+        import urllib.parse as _up
+        from unittest import mock
+        text = ("#EXTM3U\n"
+                '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",LANGUAGE="en",URI="a0.m3u8"\n'
+                '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",URI="s0.m3u8"\n'
+                '#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n')
+        fake = type("R", (), {"ok": True, "text": text})()
+        with mock.patch("requests.get", return_value=fake):
+            status, body, _ = self.request("GET", "/stream/u1.m3u8")
+        self.assertEqual(status, 200)
+        body = body.decode()
+        self.assertIn('AUDIO="aac"', body)
+        self.assertIn('SUBTITLES="subs"', body)
+        self.assertIn(_up.urljoin(BRIDGE_URL, "a0.m3u8"), body)
 
     def test_unknown_channel_and_missing_segment_404(self):
         status, _, _ = self.request("GET", "/stream/nope.m3u8")

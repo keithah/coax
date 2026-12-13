@@ -405,12 +405,29 @@ def _hls_main_url(config, ch):
     An HLS playlist stream is one marked format "hls" with an absolute http(s) .m3u8 address —
     what the FastChannels catalog sync stores for bridge channels. Relative or non-playlist
     addresses never qualify (a lineup serving those must keep the MPEG-TS registration).
-    """
+
+    A channel created through the channel APIs stores only provider and stream_id in its
+    reference (config.validate forbids neither, but never adds format/url), so resolve the
+    reference through the provider's catalog — the way hub._open decides the engine format —
+    before giving up: an opted-in lineup of such channels is still HLS. Only what the catalog
+    reports as an HLS playlist qualifies, never a bare stream_id on an unknown provider."""
     providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)
-    if main is None or main.get("format") != "hls":
+    if main is None:
         return ""
+    fmt = main.get("format") or ""
     url = main.get("url") or ""
+    if not fmt and not url and main.get("stream_id") not in (None, ""):
+        try:
+            from app.providers import catalog, stream_format
+            fmt = stream_format(providers[main["provider"]], main) or ""
+            hit = catalog.find_stream(main["provider"], str(main["stream_id"])) or {}
+            url = hit.get("url") or ""
+            fmt = fmt or hit.get("format") or ""
+        except Exception:  # noqa: BLE001 - no catalog: the inline check below still applies
+            pass
+    if fmt != "hls":
+        return ""
     return url if re.match(r"https?://\S+\.m3u8(?:\?\S*)?$", url) else ""
 
 
@@ -452,7 +469,9 @@ def variant_playlist(state):
         return None
     first = int(segs[0][0])
     target = state.get("tgt") or max((float(d) for _n, d in segs), default=6)
-    lines = ["#EXTM3U", "#EXT-X-VERSION:3",
+    # EXT-X-MAP needs version 6+ (without EXT-X-I-FRAMES-ONLY); plain TS segments stay at 3.
+    version = 6 if state.get("init") else 3
+    lines = ["#EXTM3U", f"#EXT-X-VERSION:{version}",
              f"#EXT-X-TARGETDURATION:{max(1, int(target))}",
              f"#EXT-X-MEDIA-SEQUENCE:{first}"]
     if state.get("init"):
@@ -463,14 +482,40 @@ def variant_playlist(state):
     return "\n".join(lines) + "\n"
 
 
-def master_playlist(subtitle_lines, bandwidth=0, resolution=""):
-    """Master playlist text: subtitle rendition lines (verbatim EXT-X-MEDIA from the upstream
-    master, already absolute-ized by the caller) plus the single looped variant."""
+def _media_groups(lines, kind):
+    """GROUP-ID values of the forwarded EXT-X-MEDIA lines of one TYPE (SUBTITLES/AUDIO), in
+    order of first appearance: what the variant's SUBTITLES=/AUDIO= must name, nothing assumed."""
+    groups = []
+    for line in lines or []:
+        if not line.startswith("#EXT-X-MEDIA:") or ("TYPE=" + kind) not in line:
+            continue
+        m = re.search(r'\bGROUP-ID="([^"]+)"', line)
+        if m and m.group(1) not in groups:
+            groups.append(m.group(1))
+    return groups
+
+
+def master_playlist(media_lines, bandwidth=0, resolution="", variant="/stream/variant.m3u8"):
+    """Master playlist text: rendition lines (verbatim EXT-X-MEDIA from the upstream master,
+    already absolute-ized by the caller) plus the single looped variant.
+
+    `variant` is the URI of this channel's variant playlist: the master lives at
+    /stream/<uuid>.m3u8, so a bare "variant.m3u8" would resolve to /stream/variant.m3u8 —
+    another channel's master route — never this channel's variant. A relative
+    "<uuid>/variant.m3u8" or the absolute /stream/<uuid>/variant.m3u8 both resolve right;
+    the server passes the absolute form. Rendition groups actually forwarded are associated
+    on the variant (SUBTITLES= for TYPE=SUBTITLES, AUDIO= for TYPE=AUDIO — one group each;
+    a variant names at most one group per kind, so the first forwarded group wins)."""
     lines = ["#EXTM3U", "#EXT-X-VERSION:3"]
-    lines.extend(subtitle_lines)
+    lines.extend(media_lines or [])
     res = f",RESOLUTION={resolution}" if resolution else ""
-    lines.append(f"#EXT-X-STREAM-INF:BANDWIDTH={int(bandwidth or 8000000)}{res}")
-    lines.append("variant.m3u8")
+    attrs = f"BANDWIDTH={int(bandwidth or 8000000)}{res}"
+    for kind in ("AUDIO", "SUBTITLES"):
+        groups = _media_groups(media_lines, kind)
+        if groups:
+            attrs += f',{kind}="{groups[0]}"'
+    lines.append(f"#EXT-X-STREAM-INF:{attrs}")
+    lines.append(variant)
     return "\n".join(lines) + "\n"
 
 
