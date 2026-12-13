@@ -66,8 +66,9 @@ def _tuners(provider):
         log.warning("HDHomeRun discover.json not read, tuner count unknown: %s", e)
         return 0
     try:
-        return max(0, int((data or {}).get("TunerCount") or 0))
-    except (TypeError, ValueError):
+        return max(0, int(data.get("TunerCount") or 0))
+    except (AttributeError, TypeError, ValueError):
+        log.warning("HDHomeRun discover.json is not what a tuner answers, tuner count unknown")
         return 0
 
 

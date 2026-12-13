@@ -47,6 +47,12 @@ class CatalogTests(unittest.TestCase):
         with self.assertLogs("coax.providers.hdhomerun", "WARNING"):
             self.assertEqual(hdhomerun.fetch_catalog(self.provider)["tuners"], 0)
 
+    def test_discover_that_is_not_an_object_is_an_unknown_count(self):
+        self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
+        self.fake.set("/discover.json", (200, {"Content-Type": "application/json"}, b'["unavailable"]'))
+        with self.assertLogs("coax.providers.hdhomerun", "WARNING"):
+            self.assertEqual(hdhomerun.fetch_catalog(self.provider)["tuners"], 0)
+
     def test_refresh_keeps_the_tuner_count_when_discover_fails(self):
         with tempfile.TemporaryDirectory() as data, mock.patch.object(catalog, "DATA_DIR", data):
             self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
