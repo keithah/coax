@@ -982,32 +982,48 @@ class ConfigStore:
 
     # -- reading
     def load(self):
-        """Read the file (or create defaults), migrate, fill defaults and validate. Returns the config."""
+        """Read the file (or create defaults), migrate, fill defaults and validate. Returns the config.
+        A main file that cannot be used at all (bad JSON, or JSON that fails validation after migration:
+        an upgrade tightening a rule, a restore carrying a newer shape) falls back to the known-good .bak;
+        only if that also fails does loading refuse, with the main file's error."""
         with self._lock:
-            if os.path.exists(self.path):
-                with open(self.path, "rb") as handle:
-                    raw = handle.read()
-                try:
-                    cfg = json.loads(raw.decode("utf-8-sig"))
-                except ValueError as exc:
-                    try:
-                        with open(self.path + ".bak", "rb") as handle:
-                            cfg = json.loads(handle.read().decode("utf-8-sig"))
-                        log.error("%s is not valid JSON (%s); using %s.bak", self.path, exc, self.path)
-                        atomic_write(self.path, json.dumps(cfg, indent=2).encode("utf-8"))
-                    except (OSError, ValueError):
-                        raise ConfigError("%s is not valid JSON: %s" % (self.path, exc))
-                created = False
-            else:
-                cfg = default_config()
-                created = True
-            original = copy.deepcopy(cfg)
-            cfg = fill_defaults(migrate(cfg))
-            validate(cfg)
-            self._cfg = cfg
-            if created or cfg != original:
+            if not os.path.exists(self.path):
+                cfg = fill_defaults(migrate(default_config()))
+                validate(cfg)
+                self._cfg = cfg
                 self._write(cfg)
-                log.info("%s %s", "created" if created else "updated defaults in", self.path)
+                log.info("created %s", self.path)
+                return cfg
+            with open(self.path, "rb") as handle:
+                raw = handle.read()
+
+            def usable(blob):
+                decoded = json.loads(blob.decode("utf-8-sig"))
+                original = copy.deepcopy(decoded)   # fill_defaults mutates in place: the comparison below
+                ready = fill_defaults(migrate(decoded))   # needs the pre-fill shape to tell whether to write
+                validate(ready)
+                return original, ready
+
+            try:
+                original, cfg = usable(raw)
+            except (ValueError, TypeError, AttributeError, KeyError) as exc:
+                try:
+                    with open(self.path + ".bak", "rb") as handle:
+                        original, cfg = usable(handle.read())
+                except Exception:  # noqa: BLE001 - the .bak is only a fallback; its failure keeps the first error
+                    raise ConfigError("%s is not usable (%s) and %s.bak does not load either" % (self.path, exc, self.path))
+                log.error("%s is not usable (%s); using %s.bak", self.path, exc, self.path)
+                # Keep the unusable original beside it (config.json.bad) before replacing: a newer-shape
+                # config a future build could read must not be destroyed by the fallback. (Dec 2026 review)
+                try:
+                    atomic_write(self.path + ".bad", raw)
+                except OSError:
+                    pass
+                atomic_write(self.path, json.dumps(cfg, indent=2).encode("utf-8"))
+            self._cfg = cfg
+            if cfg != original:
+                self._write(cfg)
+                log.info("updated defaults in %s", self.path)
             else:
                 self._ensure_mode()
             return cfg

@@ -64,9 +64,20 @@ def _load(path, default):
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, type(default)) else default
-    except (OSError, ValueError):
+        if isinstance(data, type(default)):
+            return data
+        log.error("%s has the wrong shape; starting without it (the file is kept as %s.bad)", path, path)
+    except FileNotFoundError:
         return default
+    except (OSError, ValueError) as exc:
+        # A corrupt feedhealth.json silently wiped every block and strike; a corrupt notifications.json the
+        # whole bell. Never silent: say so, and keep the unreadable file beside the original for forensics.
+        log.error("%s could not be read (%s); starting without it (kept as %s.bad)", path, exc, path)
+    try:
+        os.replace(path, path + ".bad")
+    except OSError:
+        pass
+    return default
 
 
 def _save(path, data):
@@ -221,26 +232,42 @@ class FeedHealth:
 
     # -- signals from the hub -----------------------------------------------------------------
 
+    # Config writes (store.update: deepcopy, validate, fsync) never run under self.lock: the hub takes that
+    # lock under the hub lock while sorting tunes, so a slow disk during an outage storm would stall every
+    # tune behind a config fsync. Decisions under the lock append thunks; callers run them after releasing it.
+    # Each thunk's mutate re-reads the config and re-checks its preconditions, so a decision overtaken by a
+    # concurrent change lands as no change, never as a wrong one.
+
+    def _run_deferred(self, deferred):
+        for thunk in deferred:
+            try:
+                thunk()
+            except Exception:  # noqa: BLE001 - feed health never takes coax down
+                log.exception("feed health deferred write failed")
+
     def problem(self, ch, key, kind, detail="", now=None):
         """Real trouble on a stream. Absorbed problems are never reported here."""
         now = now or time.time()
+        deferred = []
         with self.lock:
             rec = self._rec(ch, key)
             if any(k == kind and now - t < SAME_KIND_GAP for t, k in rec["ev"]):
                 return
             rec["ev"].append([now, kind])
             if kind in INSTANT:
-                self._block(ch, key, kind, detail, now)
+                self._block(ch, key, kind, detail, now, deferred)
             # REPEATED kinds (frozen, novideo) are recorded for ranking only. They come from the hub's own
             # retunes, which also happen when every stream is down, so they never block a stream on their own;
             # a stream that dies while another takes over is blocked through switched() instead.
             self._persist(now)
+        self._run_deferred(deferred)
 
     def switched(self, ch, old, new, now=None):
         """The channel left `old` for `new`: if `old` just died, it is the stream's fault, not the network's."""
         now = now or time.time()
         if old is None or old == new:
             return
+        deferred = []
         with self.lock:
             rec = self.feeds.get(self._k(ch, old)) or {}
             if any(k == "dead" and now - t < DEAD_CONFIRM for t, k in rec.get("ev", [])):
@@ -250,28 +277,33 @@ class FeedHealth:
                     c.append(now)
                 rec["confirmed"] = c
                 if len(c) >= DEAD_REPEAT:
-                    self._block(ch, old, "dead", "", now)
+                    self._block(ch, old, "dead", "", now, deferred)
                 else:
                     self.pending[str(ch)] = (old, new, now)
-                    self._try_promote(ch, now)
+                    self._try_promote(ch, now, deferred)
                 self._persist(now)
+        self._run_deferred(deferred)
 
     def good(self, ch, key, minutes, now=None):
         now = now or time.time()
+        deferred = []
         with self.lock:
             self._rec(ch, key)["good"].append([now, minutes])
-            self._try_promote(ch, now)
+            self._try_promote(ch, now, deferred)
             self._persist(now)
+        self._run_deferred(deferred)
 
     def verified(self, ch, key, now=None):
         """The stream passed the sync check (before or after a switch)."""
         now = now or time.time()
+        deferred = []
         with self.lock:
             self._rec(ch, key)["ok"] = now
-            self._try_promote(ch, now)
+            self._try_promote(ch, now, deferred)
             self._persist(now)
+        self._run_deferred(deferred)
 
-    def _try_promote(self, ch, now):
+    def _try_promote(self, ch, now, deferred):
         """After trouble, the stream coax switched to moves ahead of the troubled one, once it is proven
         (passed the sync check or played 10 minutes cleanly). Nothing else ever moves it back. Never a game channel:
         its streams are not in config, so there is nothing to reorder (and no config write)."""
@@ -311,23 +343,27 @@ class FeedHealth:
             chan["streams"] = [by[k] for k in order]
             done.update(old=keys, new=order, name=chan.get("name"))
             return True
-        try:
-            if not self.store.update(mutate):
+
+        def promote_write():
+            try:
+                if not self.store.update(mutate):
+                    return
+            except Exception:  # noqa: BLE001
+                log.exception("could not reorder streams")
                 return
-        except Exception:  # noqa: BLE001
-            log.exception("could not reorder streams")
-            return
-        keys, order = done["old"], done["new"]
-        if order[0] != keys[0]:
-            text = ("%s is now the main stream. The previous main stream had connection problems, and this one has "
-                    "been stable. coax will keep this order until another problem occurs."
-                    % _cap(_name(self.store, new)))
-        else:
-            text = ("Moved %s ahead of %s because the second one had connection problems and the first has been "
-                    "stable." % (_name(self.store, new), _name(self.store, old)))
-        log.warning("[%s] %s", done["name"], text)
-        self._note("promoted" if order[0] != keys[0] else "reordered", ch, done["name"], new, text,
-                   {"order": [list(k) for k in keys], "after": [list(k) for k in order]}, now)
+            keys, order = done["old"], done["new"]
+            if order[0] != keys[0]:
+                text = ("%s is now the main stream. The previous main stream had connection problems, and this one has "
+                        "been stable. coax will keep this order until another problem occurs."
+                        % _cap(_name(self.store, new)))
+            else:
+                text = ("Moved %s ahead of %s because the second one had connection problems and the first has been "
+                        "stable." % (_name(self.store, new), _name(self.store, old)))
+            log.warning("[%s] %s", done["name"], text)
+            with self.lock:
+                self._note("promoted" if order[0] != keys[0] else "reordered", ch, done["name"], new, text,
+                           {"order": [list(k) for k in keys], "after": [list(k) for k in order]}, now)
+        deferred.append(promote_write)
 
     RANK_W = {"desync": 100.0, "drm": 100.0, "placeholder": 20.0, "dead": 10.0, "novideo": 8.0, "frozen": 5.0,
               "avsplit": 1.0, "stall": 0.5, "keepalive": 0.5}
@@ -387,7 +423,7 @@ class FeedHealth:
         top = rank[str(main.get("provider"))]
         return _key(main) if top == min(mine) and top < max(mine) else None
 
-    def _block(self, ch, key, kind, detail, now):
+    def _block(self, ch, key, kind, detail, now, deferred):
         try:
             chan = self._channel(self.store.get(), ch)
             if chan is None:    # a game channel (app/sports/channels.py): its streams live there, never in config
@@ -410,11 +446,11 @@ class FeedHealth:
                 log.warning("[%s] %s", chan.get("name"), text)
                 self._note("blocked", ch, chan.get("name"), key, text, None, now)
                 return
-            self._fix_order(ch, key, kind, detail, dur, now)
+            self._fix_order(ch, key, kind, detail, dur, now, deferred)
         except Exception:  # noqa: BLE001 - feed health never takes coax down
             log.exception("feed health block failed")
 
-    def _fix_order(self, ch, bad, kind, detail, dur, now):
+    def _fix_order(self, ch, bad, kind, detail, dur, now, deferred):
         done = {}
 
         def mutate(cfg):
@@ -462,24 +498,28 @@ class FeedHealth:
             by = {_key(s): s for s in streams}
             chan["streams"] = [by[k] for k in new]
             return True
-        if not self.store.update(mutate):
-            return
-        old, new = done["old"], done["new"]
-        why = TEXT.get(kind, kind)
-        if kind == "desync" and detail:
-            why = "its audio was %s" % detail.replace("its picture", "the video")
-        main_old, main_new = done["main_old"], done["main_new"]
-        if done["fc"] is not None and bad == done["fc"]:
-            text = ("%s is paused until %s because %s; the backup plays meanwhile. coax goes back to it after "
-                    "that." % (_cap(_name(self.store, bad)), _when(now + dur), why))
-        else:
-            text = "Blocked %s for %s because %s." % (_name(self.store, bad), _hours(dur), why)
-            text = text[0].upper() + text[1:]
-        if main_new != main_old:
-            text += " %s is now the main stream." % _cap(_name(self.store, main_new))
-        log.warning("[%s] %s", done["name"], text)
-        self._note("promoted" if main_new != main_old else "blocked", ch, done["name"], bad, text,
-                   {"order": [list(k) for k in old], "after": [list(k) for k in new]}, now)
+
+        def fix_write():
+            if not self.store.update(mutate):
+                return
+            old, new = done["old"], done["new"]
+            why = TEXT.get(kind, kind)
+            if kind == "desync" and detail:
+                why = "its audio was %s" % detail.replace("its picture", "the video")
+            main_old, main_new = done["main_old"], done["main_new"]
+            if done["fc"] is not None and bad == done["fc"]:
+                text = ("%s is paused until %s because %s; the backup plays meanwhile. coax goes back to it after "
+                        "that." % (_cap(_name(self.store, bad)), _when(now + dur), why))
+            else:
+                text = "Blocked %s for %s because %s." % (_name(self.store, bad), _hours(dur), why)
+                text = text[0].upper() + text[1:]
+            if main_new != main_old:
+                text += " %s is now the main stream." % _cap(_name(self.store, main_new))
+            log.warning("[%s] %s", done["name"], text)
+            with self.lock:
+                self._note("promoted" if main_new != main_old else "blocked", ch, done["name"], bad, text,
+                           {"order": [list(k) for k in old], "after": [list(k) for k in new]}, now)
+        deferred.append(fix_write)
 
     # -- the bell -----------------------------------------------------------------------------------
 
@@ -531,33 +571,38 @@ class FeedHealth:
                 raise KeyError(nid)
             order = [tuple(x) for x in note["undo"].get("order") or []]
             after = note["undo"].get("after")   # the order this change left (notes from before 1.0.6-7 have none)
+            channel_id, prov, sid = note["channel_id"], note["provider"], note["stream_id"]
 
-            def mutate(cfg):
-                chan = self._channel(cfg, note["channel_id"])
-                if chan is None:
-                    return None
-                streams = chan.get("streams") or []
-                if sorted(order) != sorted(_key(s) for s in streams):
-                    return "changed"
-                if after is not None and [tuple(x) for x in after] != [_key(s) for s in streams]:
-                    return "reordered"   # restoring the old order would undo a newer drag or change
-                by = {_key(s): s for s in streams}
-                chan["streams"] = [by[k] for k in order]
-                return True
-            r = self.store.update(mutate)
-            if not r:
+        def mutate(cfg):
+            chan = self._channel(cfg, channel_id)
+            if chan is None:
+                return None
+            streams = chan.get("streams") or []
+            if sorted(order) != sorted(_key(s) for s in streams):
+                return "changed"
+            if after is not None and [tuple(x) for x in after] != [_key(s) for s in streams]:
+                return "reordered"   # restoring the old order would undo a newer drag or change
+            by = {_key(s): s for s in streams}
+            chan["streams"] = [by[k] for k in order]
+            return True
+        r = self.store.update(mutate)   # outside the lock: the write fsyncs config.json (see _run_deferred)
+        if not r:
+            raise KeyError(nid)
+        if r == "changed":
+            raise ValueError("the channel's streams have changed since then, so the old order cannot be restored")
+        if r == "reordered":
+            raise ValueError("the channel's streams were reordered since then, so the old order is not restored; "
+                             "drag them on the Status card instead")
+        with self.lock:
+            note = next((n for n in self.notes if n["id"] == str(nid)), None)
+            if note is None or note.get("undone"):
                 raise KeyError(nid)
-            if r == "changed":
-                raise ValueError("the channel's streams have changed since then, so the old order cannot be restored")
-            if r == "reordered":
-                raise ValueError("the channel's streams were reordered since then, so the old order is not restored; "
-                                 "drag them on the Status card instead")
-            key = (note["provider"], note["stream_id"])
-            rec = self.feeds.get(self._k(note["channel_id"], key))
+            key = (prov, sid)
+            rec = self.feeds.get(self._k(channel_id, key))
             if rec:
                 now = time.time()
                 rec["blocks"] = [[b[0], min(b[1], now), b[2]] for b in rec.get("blocks", [])]
-                self._forgive(note["channel_id"], key, rec)
+                self._forgive(channel_id, key, rec)
             note["undone"] = True
             note["read"] = True
             _save(self.npath, self.notes)

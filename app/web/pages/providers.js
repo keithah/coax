@@ -3,7 +3,7 @@ import { api, ApiError } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, switchHtml, checkHtml, fmtAgo, fmtInt, debounce } from "../ui.js";
 import { invalidate, loadConfig, normalizeGroups } from "../state.js";
 
-let root, providers = [], plexAvailable = false, loadGen = 0;
+let root, providers = [], plexAvailable = false, loadGen = 0, loadFailed = false;
 
 // Plex exists only when coax runs with PLEX=1; without it, no text on this page mentions Plex.
 const plexPlace = () => (plexAvailable ? "Plex, " : "");
@@ -30,26 +30,35 @@ export function unmount() {}
 
 async function load() {
   const gen = ++loadGen;   // a load overtaken by a newer one (or by a move) never renders its older list
-  let list = [];
   try {
     plexAvailable = (await loadConfig()).plex_available === true;
-    list = await api.listProviders();
+    const list = await api.listProviders();
+    if (gen !== loadGen) return;
+    providers = list; loadFailed = false;
   } catch (e) {
-    if (gen === loadGen) toastError("Could not load providers", e);
+    if (gen !== loadGen) return;
+    // Keep the previous list: a transient failure must not render "No providers yet" and invite a duplicate.
+    loadFailed = true;
+    toastError("Could not load providers", e);
   }
-  if (gen !== loadGen) return;
-  providers = list;
   render();
 }
 
 function render() {
   const list = $("#pList", root);
   if (!providers.length) {
-    list.innerHTML = `<div class="card">${emptyState({
-      title: "No providers yet",
-      text: "Add your IPTV service with its Xtream Codes login, or paste an M3U playlist URL. You can add more lines later to pool connections.",
-      actions: `<button class="btn btn-primary" data-act="add">${icon("plus")}Add provider</button>`,
-    })}</div>`;
+    // A failed load says so with a retry, never "No providers yet" (which invites creating a duplicate).
+    list.innerHTML = loadFailed
+      ? `<div class="card">${emptyState({
+          title: "Providers could not load",
+          text: "coax did not answer. Your providers were not changed.",
+          actions: `<button class="btn btn-primary" data-act="retry-load">${icon("refresh")}Retry</button>`,
+        })}</div>`
+      : `<div class="card">${emptyState({
+          title: "No providers yet",
+          text: "Add your IPTV service with its Xtream Codes login, or paste an M3U playlist URL. You can add more lines later to pool connections.",
+          actions: `<button class="btn btn-primary" data-act="add">${icon("plus")}Add provider</button>`,
+        })}</div>`;
     return;
   }
   list.innerHTML = providers.map(cardHtml).join("");
@@ -134,7 +143,13 @@ function cardHtml(p) {
     </div>
   </article>`;
 }
-const redact = (u) => u.replace(/(username|password)=[^&]*/gi, "$1=…");
+// The host line: scheme and host only. Path-form logins (/user/pass/…) and token-like query params never
+// reach the DOM (Dec 2026 review: the old query-only mask left M3U/Xtream path credentials in the card).
+const redact = (u) => {
+  const s = String(u || "");
+  const m = s.match(/^([a-z][a-z0-9+.-]*:\/\/[^/?#]+)/i);
+  return m ? m[1] : s.split("/")[0];
+};
 
 async function onClick(e) {
   const a = e.target.closest("[data-act]");
@@ -142,6 +157,7 @@ async function onClick(e) {
   const card = a.closest("[data-id]");
   const p = card ? providers.find((x) => x.id === card.dataset.id) : null;
   switch (a.dataset.act) {
+    case "retry-load": await load(); break;
     case "add": editModal(null); break;
     case "edit": editModal(p); break;
     case "up": move(p, -1); break;
@@ -396,7 +412,10 @@ async function groupsModal(p) {
     for (const g of groups) g.suggested = hints.get(g.name) || null;
     loaded = new Map(tags);
   } catch (err) {
+    // No Save without data (Dec 2026 review): the button was visible and enabled but unwired.
     $("#gList", el).innerHTML = `<div class="empty" style="padding:28px">${icon("alert", 'style="width:28px;height:28px;color:var(--bad)"')}<p>${esc(err.message)}</p><p class="small faint">Refresh the provider to download its categories.</p></div>`;
+    const save = $("[data-save]", el);
+    if (save) { save.disabled = true; save.textContent = "Save groups (unavailable)"; }
     return;
   }
   const filtered = () => { const q = $("#gQ", el).value.trim().toLowerCase(); return q ? groups.filter((g) => g.name.toLowerCase().includes(q)) : groups; };
@@ -524,7 +543,10 @@ async function vodModal(p) {
   try {
     fill(await api.getVod(p.id));
   } catch (err) {
+    // No Save without data (Dec 2026 review): the button was visible and enabled but unwired.
     $("#vList", el).innerHTML = `<div class="empty" style="padding:28px">${icon("alert", 'style="width:28px;height:28px;color:var(--bad)"')}<p>${esc(err.message)}</p></div>`;
+    const save = $("[data-save]", el);
+    if (save) { save.disabled = true; save.textContent = "Save (unavailable)"; }
     return;
   }
   $("#vTabs", el).onclick = (e) => {

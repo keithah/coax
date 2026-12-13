@@ -52,8 +52,20 @@ const jsonOf = (m) => JSON.stringify([...m].sort((a, b) => a[0] - b[0]));
 const pendingJson = () => jsonOf(S.pending);
 async function loadDraft() {
   if (!S?.channelsLoaded) return;   // never filter the server copy against a channel list that failed to load
+  const st = S;
   let d;
-  try { d = await api.suggestions(); } catch (e) { toastError("Could not load unsaved suggestions", e); return; }
+  try { d = await api.suggestions(); } catch (e) {
+    // Retry like the On demand page (Dec 2026 review): without the retry, draft.loaded stayed false forever,
+    // saveDraft no-opped, and the pending bar promised "kept" for changes that existed only in this tab.
+    if (S !== st) return;
+    if (!draft.warned) { draft.warned = true; toastError("Could not load unsaved suggestions; retrying", e); }
+    setTimeout(async () => {
+      if (S !== st || draft.loaded) return;
+      await loadDraft();
+      if (S === st && draft.loaded) renderFrame();   // recovered suggestions become visible at once
+    }, 5000);
+    return;
+  }
   if (!S) return;
   const all = new Map(Object.entries(d.pending || {}).map(([k, v]) => [Number(k), v]));
   S.pending = new Map([...all].filter(([id]) => chById(id)).map(([id, p]) => [id, structuredClone(p)]));
@@ -154,19 +166,6 @@ const hasGuide = (c) => {
   // a hint for Auto-match, not a guide.
   return g.mode === "gracenote" ? !!g.station_id : g.mode === "xmltv" ? !!g.xmltv_id : false;
 };
-// Like the original matcher: Matched (sure, pre-checked) needs nothing; Review (only weaker candidates)
-// and Unmatched (nothing found) need you. A guide you saved yourself is never second-guessed.
-function guideStatus(c) {
-  if (hasGuide(c)) return "ok";
-  const p = S.pending.get(c.id);
-  const st = p?.guide?.status;
-  if (p?.guide?.cands?.length) {
-    if (st) return st === "matched" ? "matched" : "review";
-    return pct(p.guide.cands[p.guide.idx]?.score ?? p.guide.cands[p.guide.idx]?.confidence) >= HIGH ? "matched" : "review";
-  }
-  if (hasGuide(c)) return "ok";
-  return "unmatched";
-}
 // Unmatched = no saved guide, unless you left it as is (a suggestion is not a guide until it is saved).
 const unmatched = (c) => !hasGuide(c) && !leftAsIs(c);
 // Needs attention = suggestions to review, or no guide. Missing backups have their own filter.
@@ -970,15 +969,6 @@ function downloadUnsaved() {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   toast("Downloaded", `${rows.length} channels with checked suggestions`, "ok");
-}
-
-function feedNote(c) {
-  const n = c.feed_notes || [];
-  if (!n.length) return "";
-  const t = (x) => new Date(x.t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  const sub = n.map((x) => `${t(x)}: ${x.text}`).join("\n");
-  const label = { removed: "Stream removed", promoted: "New main stream", undo: "Change undone", flagged: "Bad stream seen" }[n[0].kind] || "Streams reordered";
-  return ` <span class="badge badge-warn feed-note" data-pop="${esc(label)}, ${esc(t(n[0]))}" data-pop-sub="${esc(sub)}" data-pop-always>${icon("layers", 'style="width:12px;height:12px"')}${esc(label)}</span>`;
 }
 
 // ---------- Guide editor ----------

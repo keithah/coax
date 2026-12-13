@@ -116,7 +116,7 @@ _REDACT = [
                 r"(\d+(?:\.(?:ts|m3u8))?)(?=[\s?'\")]|$)"), r"\1********/********/\2"),
     # TheSportsDB v1 carries the API key in the URL path.
     (re.compile(r"(thesportsdb\.com/api/v1/json/)[^/\s]+/"), r"\1********/"),
-    (re.compile(r"((?:username|user|password|pass|pwd|token)=)[^&\s'\")]+", re.I), r"\1********"),
+    (re.compile(r"((?:username|user|password|pass|pwd|token|api_key|apikey|license_key)=)[^&\s'\")]+", re.I), r"\1********"),
     # Signed session tokens inside URL paths (/play/hls/eyJ.../...): they carry the line id and client IP.
     # Also after = or # (any query key, a fragment); whatever follows it (/index.m3u8, .m3u8, a colon or comma in
     # a log line), the token alone is masked.
@@ -146,6 +146,18 @@ def _learn_secrets(cfg):
         value = str((cfg.get("tunnel") or {}).get(key) or "")
         if len(value) >= 6:
             found.add(value)
+    # Media-server and egress-endpoint keys (Dec 2026 review): a Jellyfin/Emby api_key or an endpoint's
+    # api_key/license_key in a logged URL passed both masks before.
+    for dest, keys in (("jellyfin", ("api_key", "token")), ("emby", ("api_key",))):
+        for key in keys:
+            value = str((cfg.get(dest) or {}).get(key) or "")
+            if len(value) >= 6:
+                found.add(value)
+    for endpoint in (cfg.get("egress") or {}).get("endpoints") or []:
+        for key in ("api_key", "license_key"):
+            value = str((endpoint or {}).get(key) or "")
+            if len(value) >= 6:
+                found.add(value)
     _SECRETS[:] = sorted(found, key=len, reverse=True)
     _SECRETS_FROM[0] = cfg
 
@@ -347,10 +359,14 @@ class Session:
     def _pump_stderr(self, proc):
         try:
             for raw in iter(proc.stderr.readline, b""):
-                line = _redact(raw.decode("utf-8", "replace").rstrip())
-                if line:
-                    self._watch(line)
-                    log.info("[%s] %s", self.name, self.hub._label(line))
+                decoded = raw.decode("utf-8", "replace").rstrip()
+                if decoded:
+                    # Control fields are parsed from the UNMASKED line (CodeRabbit review, PR #43): a learned
+                    # secret that happens to be a substring of a control phrase ("stream" in "switching to
+                    # stream") must not hide the failover from _watch. Masking applies only to logged/shown text.
+                    self._watch(decoded)
+                    line = _redact(decoded)
+                    log.info("[%s] %s", self.name, self.hub._label(decoded, line))
         except Exception:  # noqa: BLE001
             log.exception("[%s] reading the engine's log stopped", self.name)
         finally:
@@ -389,7 +405,8 @@ class Session:
                 # while a freshly started engine gets its first video out is startup, not a correction.
                 startup = kind == "keepalive" and time.monotonic() - self.spawned_at < STARTUP_GRACE
                 if kind != "transcode" and not startup:
-                    self.event(kind, self.hub._label(line, text), level)
+                    # `line` is unmasked here (control parsing above); the timeline text is shown and kept, so mask it.
+                    self.event(kind, _redact(self.hub._label(line, text)), level)
                 if kind == "failover":
                     self.input_fmt = {}
                     try:
@@ -759,6 +776,7 @@ class VodHold:
         self.channel_id = None
         self.name = name
         self.stop = stop
+        self.egress_socks = None   # the route this play fetches by, pinned at vod_hold time (None = undecided)
 
 
 class Hub:
@@ -778,6 +796,8 @@ class Hub:
         self.health = None              # app.feedhealth.FeedHealth, set by main
         self._evicting = {}             # provider id -> {owner: monotonic deadline}: tunes freeing a line there
         self._watches = 0               # browser watches opened so far (their engines run as channel "w<n>")
+        self._direct_only = frozenset()   # provider ids that never leave by an endpoint (FastChannels, HDHomeRun);
+                                          # refreshed by _config, read by _live_egress_locked under _lock
 
     def _config(self):
         try:
@@ -789,6 +809,12 @@ class Hub:
             _learn_secrets(cfg)
         except Exception:  # noqa: BLE001
             log.exception("hub: could not read line logins for log masking")
+        try:
+            from app import egress as egressmod
+            self._direct_only = frozenset(str(p.get("id")) for p in cfg.get("providers") or []
+                                          if p.get("id") is not None and egressmod.direct_only(p))
+        except Exception:  # noqa: BLE001 - the set only ever narrows routing to direct; a stale one is harmless
+            pass
         return cfg
 
     def channel_hls_direct(self, channel_id):
@@ -1054,9 +1080,11 @@ class Hub:
                 routes[pid] = on_air if isinstance(on_air, str) else None
         if route and holds:
             from app import egress as egressmod
+            kinds = {str(p.get("id")): p.get("type") for p in self._config().get("providers") or []}
             for pid in providers:
                 if routes[pid] is None:
-                    routes[pid] = egressmod.endpoint_for(egress or {}, pid)[1] or ""
+                    routes[pid] = egressmod.endpoint_for(egress or {}, pid,
+                                                         kind=kinds.get(str(pid)))[1] or ""
             count += sum(1 for h in holds if str(routes.get(h.provider_id) or "").strip().lower() == route)
         return count
 
@@ -1071,6 +1099,10 @@ class Hub:
         provider_id = str(provider_id or "")
         if not provider_id:
             return NO_LIVE
+        if provider_id in getattr(self, "_direct_only", frozenset()):
+            return ""   # FastChannels (and HDHomeRun) never leave by an endpoint: not warp, not a VPN.
+                        # Decided here, where every live-route consumer passes, so no caller can re-point
+                        # one of these at an exit by reusing a session's route.
         for session in self._sessions:
             if session.closed or not session.on_air or session is exclude:
                 continue
@@ -1082,6 +1114,14 @@ class Hub:
             current = session.cur_key[0] if session.cur_key else session.provider_id
             if str(current) == provider_id:
                 return session.egress_socks or ""   # "" is direct, a real route; NO_LIVE means none
+        # No live session: a VOD play on this provider pins its route the same way (recorded at vod_hold), so
+        # its reconnects and the provider's other requests never leave by a second exit mid-play. (Dec 2026
+        # review: holds were invisible here, so a settings save could split one play across two exits.)
+        for holders in self._slots.values():
+            for hold in holders:
+                if isinstance(hold, VodHold) and hold.name != "egress probe" \
+                        and str(hold.provider_id) == provider_id and hold.egress_socks is not None:
+                    return hold.egress_socks or ""
         return NO_LIVE
 
     # -- what the hub learns from engines ------------------------------------------
@@ -1483,6 +1523,14 @@ class Hub:
         try:
             from app import egress as egressmod
             from app.providers.net import NO_LIVE
+            if egressmod.direct_only(provider):
+                # FastChannels and HDHomeRun always go direct: no endpoint, warp included, whatever the
+                # settings or a live session of this provider say (the live route is forced direct in
+                # _live_egress_locked too; this keeps the tune's own decision free of any reuse).
+                session.egress_name, session.egress_socks = egressmod.DIRECT, None
+                session.home_socks = None
+                egressmod.yield_to(provider.get("id"), None)
+                return
             # A provider already playing on this coax keeps that route: reaching it from a second
             # address at the same moment is exactly what the one-route-per-provider rule exists to
             # prevent, and a fresh tune has no reason to land on a different exit than the stream
@@ -1624,6 +1672,20 @@ class Hub:
                     return None   # a tune is taking a movie's line here: the movie's retry must not grab it back
                 if self._free_locked(provider, line):
                     hold = VodHold(provider, line, name, stop)
+                    # Pin the route this play will fetch by: a live session's if one is on air for the
+                    # provider, else the configured endpoint now. Every reconnect asks live_egress, which
+                    # reports this hold, so a later settings save cannot move the play to another exit.
+                    on_air = self._live_egress_locked(provider_id)
+                    if isinstance(on_air, str):
+                        hold.egress_socks = on_air
+                    else:
+                        try:
+                            from app import egress as egressmod
+                            hold.egress_socks = egressmod.endpoint_for(
+                                self._config().get("egress") or {}, provider_id,
+                                kind=provider.get("type"))[1] or ""
+                        except Exception:  # noqa: BLE001 - a route guess must never refuse the play its line
+                            hold.egress_socks = ""
                     self._hold_locked(hold, (hold.provider_id, hold.line_id))
                     return hold
         return None
@@ -2034,19 +2096,26 @@ class Hub:
                 try:
                     from app import egress as egressmod
                     from app.providers.net import NO_LIVE
-                    # If that provider is already playing here, the switch joins its route rather than deciding a
-                    # fresh one: otherwise one panel is reached from two addresses at the same moment, which is the
-                    # split this setting exists to prevent and which the initial-tune path already avoids.
-                    _route = self._live_egress_locked(provider_id)
-                    if _route != NO_LIVE:
-                        s.egress_name = "direct" if not _route else "live"
-                        s.egress_socks = _route or None
+                    if egressmod.direct_only(provider):
+                        # FastChannels and HDHomeRun always go direct, warp included (as at the tune).
+                        s.egress_name, s.egress_socks = egressmod.DIRECT, None
+                        s.home_socks = None
+                        egressmod.yield_to(provider_id, None)
                     else:
-                        name, socks = egressmod.endpoint_for(cfg.get("egress"), provider_id,
-                                                             kind=provider.get("type"))
-                        s.egress_name, s.egress_socks = name, socks
-                    s.home_socks = s.egress_socks
-                    egressmod.yield_to(provider_id, s.egress_socks)
+                        # If that provider is already playing here, the switch joins its route rather than
+                        # deciding a fresh one: otherwise one panel is reached from two addresses at the
+                        # same moment, which is the split this setting exists to prevent and which the
+                        # initial-tune path already avoids.
+                        _route = self._live_egress_locked(provider_id)
+                        if _route != NO_LIVE:
+                            s.egress_name = "direct" if not _route else "live"
+                            s.egress_socks = _route or None
+                        else:
+                            name, socks = egressmod.endpoint_for(cfg.get("egress"), provider_id,
+                                                                 kind=provider.get("type"))
+                            s.egress_name, s.egress_socks = name, socks
+                        s.home_socks = s.egress_socks
+                        egressmod.yield_to(provider_id, s.egress_socks)
                 except Exception:  # noqa: BLE001 - a route lookup must never fail a switch
                     log.exception("[%s] egress lookup failed on switch; keeping the current path", s.name)
             if same:

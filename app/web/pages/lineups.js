@@ -7,6 +7,7 @@ let root, lineups = [], channels = [], base = "";
 let dvr = {}; // lineup id -> GET /api/lineups/<id>/dvr result (or {error})
 let cols = {}; // lineup id -> GET /api/lineups/<id>/collections result (or {error})
 const openCols = new Set(); // lineups whose Channel collections list is open
+let loadGen = 0, pageGen = 0, loadFailed = false;   // loadGen: a superseded load never renders; pageGen: loops stop on unmount
 
 // Guide options for the Channels DVR source.
 const DVR_GUIDES = [
@@ -24,6 +25,7 @@ const GUIDES = [
 const guideBadge = (g) => ({ gracenote: "badge-accent", xmltv: "badge-info", both: "badge-copper" }[g] || "");
 
 export async function mount(el) {
+  pageGen++;   // loops from a previous mount (watchCols, matchLineup) stop at their next check
   root = el;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Outputs</div><h1>Lineups</h1>
     <p class="sub">Each lineup is added to your DVR as its own custom source, with its own playlist and guide.</p></div>
@@ -37,22 +39,33 @@ export async function mount(el) {
   }, true);
   await load();
 }
-export function unmount() {}
+export function unmount() {
+  pageGen++;          // watchCols/matchLineup loops stop at their next check instead of polling a dead page
+  watching.clear();
+}
 
 async function load() {
+  const gen = ++loadGen;   // a load overtaken by a newer one (power toggle then delete) never renders its older list
   try {
     const [l, c, cfg] = await Promise.all([api.listLineups(), api.listChannels().catch(() => []), loadConfig(true).catch(() => null)]);
-    lineups = l; channels = c;
+    if (gen !== loadGen) return;
+    lineups = l; channels = c; loadFailed = false;
     base = (cfg?.server?.base_url || location.origin).replace(/\/+$/, "");
-  } catch (e) { toastError("Could not load lineups", e); lineups = []; }
+  } catch (e) {
+    if (gen !== loadGen) return;
+    // Keep the previous list: a transient failure must not render "No lineups yet" and invite a duplicate.
+    loadFailed = true;
+    toastError("Could not load lineups", e);
+  }
   render();
-  loadDvr();
+  loadDvr(gen);
 }
 
 // Channels DVR status per lineup, loaded after the cards so a slow DVR never blocks the page.
-async function loadDvr() {
+async function loadDvr(gen) {
   await Promise.all(lineups.map(async (l) => {
     try { dvr[l.id] = await api.lineupDvr(l.id); } catch (e) { dvr[l.id] = { error: e.message }; }
+    if (gen !== undefined && gen !== loadGen) return;   // a superseded load: do not annotate the new list with it
     const slot = $(`[data-id="${CSS.escape(l.id)}"] [data-dvr]`, root);
     if (slot) slot.innerHTML = dvrBlock(l);
     const badge = $(`[data-id="${CSS.escape(l.id)}"] [data-dvr-badge]`, root);
@@ -63,8 +76,10 @@ async function loadDvr() {
 
 // Channel collections: the lineup's groups, each switchable into a Channels DVR Channel collection.
 async function loadCols(l) {
-  try { cols[l.id] = await api.lineupCollections(l.id); } catch (e) { cols[l.id] = { error: e.message }; }
-  paintCols(l);
+  const gen = pageGen;   // a response from an earlier mount must not overwrite the new mount's collections
+  try { const got = await api.lineupCollections(l.id); if (gen === pageGen) cols[l.id] = got; }
+  catch (e) { if (gen === pageGen) cols[l.id] = { error: e.message }; }
+  if (gen === pageGen) paintCols(l);
 }
 function paintCols(l) {
   const slot = $(`[data-id="${CSS.escape(l.id)}"] [data-cols]`, root);
@@ -168,15 +183,19 @@ async function onColSwitch(e) {
 async function matchLineup(l) {
   const tv = l.number_lineup_name || "the TV provider's lineup";
   if (!(await confirmDialog({ title: `Match ${tv}?`, message: "coax looks in FastChannels first, then in your other providers' picked groups, for every channel there that you do not have yet. A sure match becomes a channel in this lineup, switched on. A doubtful one is added switched off, and listed under To review on the Channels page. Nothing you already have is changed.", confirm: "Match" }))) return;
+  const gen = pageGen;   // the page left mid-match: stop waiting quietly instead of polling and loading a dead page
   const note = () => root?.querySelector(`[data-id="${CSS.escape(l.id)}"] [data-match]`);
   try {
     let job = await api.startLineupMatch(l.id);
     while (job.state === "running") {
+      if (gen !== pageGen) return;
       const el = note();
       if (el) el.textContent = job.total ? `Looking: ${fmtInt(job.done)} of ${fmtInt(job.total)}` : "Reading the lineup";
       await new Promise((r) => setTimeout(r, 2000));
+      if (gen !== pageGen) return;
       job = await api.lineupMatch(l.id);
     }
+    if (gen !== pageGen) return;
     if (job.state !== "done") throw new Error(job.error || "The match stopped. Start it again.");
     toast("Lineup matched", `${fmtInt(job.created)} channels added, ${fmtInt(job.off)} more switched off under To review, ${fmtInt(job.missing)} not found.`, "ok");
     invalidate("channels");
@@ -193,16 +212,19 @@ async function matchLineup(l) {
 // while it runs only gives it its 2 minutes again.
 const watching = new Map(); // lineup id -> tries left
 async function watchCols(l) {
+  const gen = pageGen;
   const running = watching.has(l.id);
   watching.set(l.id, 60);
   if (running) return;
   try {
     while (watching.get(l.id) > 0) {
       await new Promise((done) => setTimeout(done, 2000));
+      if (gen !== pageGen) return;   // page left (or remounted): stop polling and painting a dead root
       await loadCols(l);
+      if (gen !== pageGen) return;   // ...and never write the shared budget from a stale watcher
       watching.set(l.id, cols[l.id]?.syncing ? watching.get(l.id) - 1 : 0);
     }
-  } finally { watching.delete(l.id); }
+  } finally { if (gen === pageGen) watching.delete(l.id); }
 }
 
 function dvrBlock(l) {
@@ -234,7 +256,10 @@ function render() {
   const list = $("#lList", root);
   if (!lineups.length) {
     list.style.gridTemplateColumns = "1fr";
-    list.innerHTML = `<div class="card">${emptyState({ art: "tv", title: "No lineups yet", text: "Create a lineup, put channels in it, then add its M3U URL to your DVR as a custom source.", actions: `<button class="btn btn-primary" data-act="add">${icon("plus")}New lineup</button>` })}</div>`;
+    // A failed load says so with a retry, never "No lineups yet" (which invites creating a duplicate).
+    list.innerHTML = loadFailed
+      ? `<div class="card">${emptyState({ art: "tv", title: "Lineups could not load", text: "coax did not answer. Your lineups were not changed.", actions: `<button class="btn btn-primary" data-act="retry-load">${icon("refresh")}Retry</button>` })}</div>`
+      : `<div class="card">${emptyState({ art: "tv", title: "No lineups yet", text: "Create a lineup, put channels in it, then add its M3U URL to your DVR as a custom source.", actions: `<button class="btn btn-primary" data-act="add">${icon("plus")}New lineup</button>` })}</div>`;
     return;
   }
   list.style.gridTemplateColumns = "";
@@ -287,6 +312,7 @@ async function onClick(e) {
   const a = e.target.closest("[data-act]");
   if (!a) return;
   const l = lineups.find((x) => x.id === a.closest("[data-id]")?.dataset.id);
+  if (a.dataset.act === "retry-load") { await load(); return; }
   if (a.dataset.act === "add") editModal(null);
   else if (a.dataset.act === "dvr") dvrModal(l);
   else if (a.dataset.act === "match") await busy(a, () => matchLineup(l));

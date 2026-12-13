@@ -512,7 +512,7 @@ class Transcoder:
                     if not s.ended and now - s.last > (max(self.idle, WHOLE_IDLE) if s.whole else self.idle)]
         for session in idle:
             log.info("Plex: %s stopped watching %s (idle)", session.client, session.title)
-            if self.stop(session.id, quiet=True) and session.args:
+            if self.stop(session.id, quiet=True, sync=True) and session.args:
                 with self._lock:   # the player may only have had a full buffer: revive() brings it back
                     self._idle_ended[session.id] = (session.args, (session.hls_time, session.hls_next,
                                                                    list(session.made)))
@@ -798,16 +798,43 @@ class Transcoder:
         _kill(proc)
         if session.protocol != "dash" and proc is not None:
             self._hls_keep(session)   # where a revive goes on
-        shutil.rmtree(session.root, ignore_errors=True)
+        # Only remove the folder when no newer session has taken this id since (RevEngine review): the async
+        # end can outlive a restart of the same session id, and rmtree would delete the new session's output.
+        with self._lock:
+            current = self._sessions.get(session.id)
+        if current is None or current is session:
+            shutil.rmtree(session.root, ignore_errors=True)
 
-    def stop(self, sid, quiet=False):
+    def _end_async(self, sessions, quiet=False):
+        """End popped sessions off the caller's thread (Dec 2026 review): _end waits on ffmpeg (SIGTERM, then
+        SIGKILL), up to ~10 s a session, and the timeline handler that asked for the stop must answer at once or
+        the app retries and stacks more stop work. The sessions are already out of _sessions, so each still ends
+        exactly once. Returns the thread: stop paths join it briefly (below) so the common fast death is done
+        before answering, keeping the next play's line free (RevEngine review)."""
+        def go():
+            for s in sessions:
+                self._end(s)
+                if not quiet:
+                    log.info("Plex: %s stopped watching %s", s.client, s.title)
+        if sessions:
+            thread = threading.Thread(target=go, name="plex-end", daemon=True)
+            thread.start()
+            return thread
+        return None
+
+    def stop(self, sid, quiet=False, sync=False):
         with self._lock:
             session = self._sessions.pop(sid, None)
         if session is None:
             return False
-        self._end(session)
-        if not quiet:
-            log.info("Plex: %s stopped watching %s", session.client, session.title)
+        if sync:
+            # The idle sweeper ends inline: it records the revive state (where HLS was) right after stop()
+            # returns, and that state is only complete once _hls_keep has run inside _end.
+            self._end(session)
+        else:
+            thread = self._end_async([session], quiet=quiet)
+            if thread is not None:
+                thread.join(2.0)   # the common case dies on SIGTERM at once: answer only once it is gone
         return True
 
     def stop_viewer(self, viewer, client=None):
@@ -821,9 +848,9 @@ class Transcoder:
                         if a["viewer"] == viewer and (client in (None, viewer)
                                                       or (a.get("client_id") or viewer) in (client, viewer))]:
                 del self._idle_ended[sid]
-        for s in gone:
-            self._end(s)
-            log.info("Plex: %s stopped watching %s", s.client, s.title)
+        thread = self._end_async(gone)
+        if thread is not None:
+            thread.join(2.0)   # as stop(): fast deaths are done before answering; wedged ones finish async
         return len(gone)
 
     def encoder_of(self, viewer, fragment):
@@ -847,9 +874,9 @@ class Transcoder:
                                                       or (a.get("client_id") or viewer) in (client, viewer))
                         and any(f in (a.get("url") or "") for f in fragments)]:
                 del self._idle_ended[sid]
-        for s in gone:
-            self._end(s)
-            log.info("Plex: %s stopped watching %s", s.client, s.title)
+        thread = self._end_async(gone)
+        if thread is not None:
+            thread.join(2.0)   # as stop(): fast deaths are done before answering; wedged ones finish async
         return len(gone)
 
     def stop_reading(self, fragment, viewer):
@@ -860,9 +887,13 @@ class Transcoder:
             for s in gone:
                 self._sessions.pop(s.id, None)
                 self._idle_ended.pop(s.id, None)
-        for s in gone:
-            self._end(s)
-            log.info("Plex: %s's conversion of %s stopped from the Status page", s.client, s.title)
+
+        def end_stopped():
+            for s in gone:
+                self._end(s)
+                log.info("Plex: %s's conversion of %s stopped from the Status page", s.client, s.title)
+        if gone:   # off the Status handler's thread: _end waits on ffmpeg (see _end_async)
+            threading.Thread(target=end_stopped, name="plex-end", daemon=True).start()
         return len(gone)
 
     def stop_all(self):

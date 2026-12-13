@@ -171,6 +171,7 @@ RBT = 45.0
 skf = False
 rstk = False
 DEADT = 60.0
+QMAX = 60.0
 PM = 45.0
 LG = threading.Lock()
 CNT = collections.Counter()
@@ -196,7 +197,6 @@ tout = 0.0
 HW = None
 GPUDEC = [True]
 FST = [0.0]
-STL = collections.deque()
 
 def hwpick():
     global HW
@@ -466,6 +466,8 @@ AQ = {"pid": None, "t0": 0.0, "a": None, "told": False, "ever": False, "n": 0, "
 SK = set()   # encoders coax itself killed (not a GPU decoding failure)
 
 NB = [0]        # bytes sent to the running encoder
+SV = [False]    # this process has fed video to the encoder (rwait's before-first-video cap keys off this, not
+                # tout: tout is restored from the previous engine's state file on a resume)
 AOUT = [("ac3", 6, "5.1") if DOLBY51 else ("aac", 2, "stereo")]   # output audio of this DVR connection
 FEED = aslots.Feeder(ALANG, log, FF) if TRANSCODE else None
 
@@ -502,13 +504,15 @@ def fferr(p):
                 continue
             if p.pid in QF:
                 continue
-            el = FEL.get(p.pid)
-            if el is not None:
-                el.append(s)
             if DECN.search(s):
                 if mono() - t0 > 10:
                     n += 1
             else:
+                # Only meaningful lines are kept for gpufail: a flood of decoder noise in the first seconds
+                # evicted the startup GPU/audio error lines from the 20-line ring. (Dec 2026 review)
+                el = FEL.get(p.pid)
+                if el is not None:
+                    el.append(s)
                 sys.stderr.write(s + "\n")
                 sys.stderr.flush()
             if n and mono() - tl >= 60:
@@ -548,6 +552,7 @@ def pump():
     t0p = mono()
     kq = False
     stk = False
+    wk = 0.0   # last stale-writer encoder kill (see below)
     while True:
         with fql:
             p = fq[0] if fq else None
@@ -556,6 +561,18 @@ def pump():
             time.sleep(0.05)
             continue
         r, _, _ = select.select([p.stdout], [], [], 0.25)
+        if not r and mono() - wb > 10 and mono() - wk > 10:
+            # The writer is blocked feeding the CURRENT encoder (fq[0] is the old one draining; put() writes
+            # to ff, the newest): put() has no timeout, so kill ff to unblock it with EPIPE and let remux
+            # restart in-process instead of waiting for the hub's frozen-feed restart. (Dec 2026 review)
+            wk = mono()
+            if ff is not None and ff.poll() is None:
+                SK.add(ff.pid)   # coax killed it: not a GPU decoding failure
+                log("output: the encoder is not taking input; restarting it")
+                try:
+                    ff.kill()
+                except Exception as exc:
+                    log("output: could not kill the wedged encoder (%s)" % exc)
         if not r and mono() - rb >= RBT and (not stk):
             stk = True
             skf = True
@@ -597,8 +614,15 @@ def pump():
                 try:
                     p.wait(1)
                 except Exception:
-                    pass
+                    # Still alive after its stdout closed: popped, so killall could never reach it (a GPU-hung
+                    # orphan would keep its contexts until the hub kills the process group). Kill it here.
+                    try:
+                        p.kill()
+                    except Exception as exc:
+                        log("output: could not kill a drained encoder that would not exit (%s)" % exc)
                 shut.pop(p.pid, None)
+                SK.discard(p.pid)   # prune with the reap: a recycled pid must not inherit a stale mark
+                QF.discard(p.pid)
                 b = b"\xff" * ((188 - ob % 188) % 188)
             elif p.poll() is not None:
                 time.sleep(0.05)
@@ -630,6 +654,8 @@ def gone():
 def put(b):
     if SEGSTORE:
         return   # HLS serving: bytes were stored at fetch time; nothing reaches a remuxer
+    if b:
+        SV[0] = True
     if FEED:
         if NB[0] == 0 and FEED.wants_more(b):
             remux(ofs=OFS[0])   # this encoder has had nothing yet: build the one these bytes need (nobody sees
@@ -802,11 +828,9 @@ def fetch(q):
             warned.add(k[0])
         return d
     if k[1] not in keys:
-        kr = s.get(k[1], timeout=(3, 5))
-        kr.raise_for_status()
         if len(keys) > 50:   # providers that rotate the key every segment
             keys.clear()
-        keys[k[1]] = kr.content
+        keys[k[1]] = grab(s.get(k[1], timeout=(3, 5), stream=True), 30)
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     iv = int(k[2], 16).to_bytes(16, "big") if k[2] else q["s"].to_bytes(16, "big")
     c = Cipher(algorithms.AES(keys[k[1]]), modes.CBC(iv)).decryptor()
@@ -982,6 +1006,11 @@ try:
         xb = float(j.get("xb", 0.0)) if RST else 0.0
         pk = max(1, int(j.get("pk", 1)))
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
+        # The output clock too (Dec 2026 review): tsloop's offset, and its output end (dl[prim] + off, its
+        # qend) as our oend, so passthrough keeps one timeline across the switch instead of resetting it.
+        off = float(j.get("off", 0.0) or 0.0)
+        _dl, _prim = j.get("dl") or {}, j.get("prim")
+        oend = (_dl[str(_prim)] + off) if _prim is not None and str(_prim) in _dl else None
         # Join only as deep as the viewer is behind live: the MPEG-TS engine's unsent reserve plus the time since it
         # wrote it. A cold start takes the whole playlist (about 60 s back) and replays what was already shown.
         xgap = max(float(j.get("res") or 0.0), 0.0) + max(time.time() - j["t"], 0.0)
@@ -1474,9 +1503,11 @@ def watch():
         except Exception as x:
             fails += 1
             if fails == 3:
-                log("viewer buffer: Channels DVR not reachable (%s)" % str(x)[:80])
+                log("viewer buffer: Channels DVR not reachable (%s); checking again less often" % str(x)[:80])
             if not base and mono() - t0 > 120:
                 time.sleep(28)
+            elif fails >= 3:
+                time.sleep(min(5 * (fails - 2), 30))   # a hung DVR is not polled every 2 s
         time.sleep(2)
 
 def stat():
@@ -1888,6 +1919,17 @@ while not gone():
         if not new and mono() - fresh > 0.8 * tgt:
             w = min(w, max(tgt / 10, 0.5))
         bat = sum((q["d"] or tgt) for q in new)
+        if Qs[0] > QMAX:
+            # The writer is not keeping up (a wedged encoder or a stalled DVR socket): stop fetching more segments
+            # instead of growing the queue without bound at stream bitrate. Playback speed resumes as the queue drains.
+            if QMAX not in warned:
+                warned.add(QMAX)
+                log("playback is behind what has been fetched (more than %.0fs queued); reading it at playback speed" % QMAX)
+            while Qs[0] > QMAX - 5 and (not gone()):
+                rb = mono()   # the pause is deliberate: keep the pump's stuck-fetch watchdog from firing on it
+                time.sleep(0.2)
+            if gone():
+                continue
         if last is not None and len(new) > 1 and bat > since + 2 * tgt:
             # Two or three segments at a refresh are normal with short segments, and a stall's backlog is logged
             # as the stall. Only video arriving well ahead of the time since the last new segment is a burst.
@@ -1921,15 +1963,15 @@ while not gone():
             if q["m"] != cmap:
                 # Fetch the new init first: only once it is in hand (and stored, in store
                 # mode) does the old timeline go — a failed fetch keeps the last good window.
-                i = s.get(q["m"], timeout=(3, 5))
-                i.raise_for_status()
+                # Through grab() (overall deadline, always closed), as for key downloads.
+                i_content = grab(s.get(q["m"], timeout=(3, 5), stream=True), 30)
                 if cmap is not None:
                     enq(["remux", "new init segment", 0, None])
                     sig = None
-                    store_reinit(i.content)   # store the new init, then retire the old window
+                    store_reinit(i_content)   # store the new init, then retire the old window
                 else:
-                    store_init_put(i.content)
-                enq(["init", i.content, 0])
+                    store_init_put(i_content)
+                enq(["init", i_content, 0])
                 cmap = q["m"]
             p0 = pts0(d)
             if PSK is not None and 3 < abs(PSK) < WR - 60:
@@ -2031,7 +2073,7 @@ while not gone():
         rs = getattr(e, "response", None)
         c = getattr(rs, "status_code", 0)
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
-        dl = rwait(ra, tout) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
+        dl = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
         if not stalled:
             dl = max(0.5, min(dl, max(cushlim(), DEADT) - (mono() - got)))
         log("playlist error (%s); retry %d in %ds" % (e, err, dl))

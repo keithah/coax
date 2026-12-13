@@ -344,16 +344,6 @@ def _metadata(doc):
     return (doc.get("MediaContainer") or {}).get("Metadata") or []
 
 
-def _chosen_media(item, media_index):
-    """The title with the version an app picked (mediaIndex, Play Version) as its first Media, which the decision
-    and the conversion read; any other index, or none, keeps the first. A copy: the cached answer is not changed."""
-    media = item.get("Media") or []
-    index = _int(media_index, 0)
-    if not 0 < index < len(media):
-        return item
-    return dict(item, Media=[media[index]] + media[:index] + media[index + 1:])
-
-
 def _first_part(item):
     for media in item.get("Media") or []:
         for part in media.get("Part") or []:
@@ -1059,7 +1049,7 @@ class PlexHandler(BaseHTTPRequestHandler):
     # -- playback
     def _playable(self, key):
         doc = self._item(key)
-        item = _chosen_media(_metadata(doc)[0], self.query.get("mediaIndex"))
+        item = _metadata(doc)[0]   # one Media per title (tiers are separate titles): nothing to choose
         part = _first_part(item) if item.get("type") in PLAYABLE else None
         if part is None:
             raise Refused(404, "Not Found")
@@ -1073,7 +1063,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         items = _metadata(doc)
         if not items:
             raise Refused(404, "Not Found")
-        item = _chosen_media(copy.deepcopy(items[0]), self.query.get("mediaIndex"))
+        item = copy.deepcopy(items[0])
         fields = transcodemod.client_fields(self.query, self.headers)
         media0 = dict(((item.get("Media") or [{}])[0]))
         media0.setdefault("container", (part.get("container") or ""))
@@ -1267,14 +1257,25 @@ class PlexHandler(BaseHTTPRequestHandler):
 
     def _started_conversion(self, sid, viewer, client_id):
         """True when this request comes from whoever started conversion `sid`: the same token (by its hash), else the
-        same Plex app at the same address. Segment addresses carry no token: then the same address."""
+        same Plex app at the same address. Segment addresses carry no token: then the same address. When a token
+        is sent and an owner is recorded, a mismatched token needs the same app at the same address AND a token
+        the sidecar still honors (Dec 2026 review): behind one NAT the client-supplied identifier alone let a
+        revoked household member spoof the owner's app; a re-signed-in owner (new token, same app) still works."""
         token = authmod.token_of(self.headers, self.query)
         address = self.client_address[0]
         if not token:
             return address == viewer
-        if self.service.conversion_owner(sid) == authmod.token_hash(token):
+        owner = self.service.conversion_owner(sid)
+        if owner is not None and owner == authmod.token_hash(token):
             return True
-        return address == viewer and self._client_key() == (client_id or viewer)
+        if address != viewer or self._client_key() != (client_id or viewer):
+            return False
+        if owner is None:
+            return True
+        try:
+            return bool(self.service.auth.authorize(token).valid)
+        except authmod.Unavailable:
+            return False
 
     def h_transcode_start(self, extension):
         key = _key_of(self.query.get("path"))
@@ -1285,7 +1286,13 @@ class PlexHandler(BaseHTTPRequestHandler):
         info = self.library.part(int(part.get("id")))
         if not info:
             raise Refused(404, "Not Found")
-        facts = self.service.facts.ensure(part.get("id"), wait=True) or {}
+        facts = self.service.facts.ensure(part.get("id"), wait=True)
+        if facts is None and not self.service.settings().get("convert_heavy"):
+            # Unknown source (the bounded probe wait ran out, or the read failed): plan({}) reads as light and
+            # would bypass the convert_heavy refusal on a possibly-4K/HDR/DV title. Unknown counts as heavy
+            # while heavy conversion is off (CodeRabbit review, PR #43).
+            raise Refused(403, HEAVY_OFF)
+        facts = facts or {}
         fields = transcodemod.client_fields(self.query, self.headers)
         protocol = "dash" if extension == "mpd" else "hls"
         the_plan = transcodemod.plan(facts, self._plan_query(protocol), fields)
@@ -1912,6 +1919,12 @@ class PlexService:
         self._wake.set()
         self.metadata.stop()
         self.transcoder.stop_all()
+        for flush in (getattr(self.facts, "flush", None), getattr(self.views, "flush", None)):
+            if flush is not None:   # whatever the minute-save throttles held back (RevEngine review)
+                try:
+                    flush()
+                except Exception:  # noqa: BLE001 - a flush must never block the shutdown
+                    log.exception("Plex: flushing state at shutdown failed")
         self._close()
 
     def _details_token(self):

@@ -29,8 +29,10 @@ import threading
 import time
 from urllib.parse import quote
 
+import requests
+
 from . import catalog, m3u
-from .net import ProviderError, get
+from .net import ProviderError, get, read_body
 
 log = logging.getLogger("coax.providers")
 
@@ -41,6 +43,7 @@ _SAFE_ID = re.compile(r"[^A-Za-z0-9_.-]")
 # reads its backup list with a 5 s timeout, and Channels DVR gives a tune 20 s. After a failed ask, tunes leave that FC
 # alone for DOWN_FOR seconds (the syncer keeps trying), so a down FC costs one short wait, not one per stream.
 TUNE_DEADLINE = 3.0
+PLAYLIST_DEADLINE = 120   # whole-playlist reads (bridge, feed): past this the answer is not trusted
 GUIDE = "/feeds/default/native"     # FC's built-in feed of all enabled channels: <GUIDE>/m3u and <GUIDE>/epg.xml
 DOWN_FOR = 30.0
 _down = {}   # provider id -> time.monotonic() until which a tune does not ask FC
@@ -122,10 +125,10 @@ class NoPlayUrl(ProviderError):
     """FC answered, but gave no play address for the channel."""
 
 
-def _get(provider, path, label, params=None, deadline=None):
+def _get(provider, path, label, params=None, deadline=None, stream=False):
     """GET from FC, with a 401 or 403 said as the sign-in coax cannot do."""
     try:
-        return get(base(provider) + path, provider, params=params, label=label, deadline=deadline)
+        return get(base(provider) + path, provider, params=params, label=label, deadline=deadline, stream=stream)
     except ProviderError as exc:
         if "(HTTP 401)" in str(exc) or "(HTTP 403)" in str(exc):
             raise ProviderError("FastChannels asked for a sign-in; coax needs FastChannels without a sign-in")
@@ -210,20 +213,38 @@ def line_serves(provider, line, fc_id):
     return (str(fc_id) in bridged(provider)) == ((line or {}).get("id") == BRIDGE_LINE)
 
 
+def _playlist_body(fetch, label):
+    """A playlist body, fetched and read under one retry (CodeRabbit review, PR #43): streaming the read
+    after get() returned means a connection dropping mid-body is not covered by net.get's retry loop, so the
+    pair retries together once. A 404 from the request itself never retries (the feed fallback keys on it)."""
+    for attempt in range(2):
+        resp = fetch()
+        try:
+            return read_body(resp, time.monotonic() + PLAYLIST_DEADLINE, label, m3u.DOWNLOAD_CAP)
+        except requests.RequestException:
+            # A dropped connection mid-body: retry the pair once. ProviderError (deadline, size cap) is
+            # deterministic, so it propagates without a wasted second attempt.
+            if attempt:
+                raise
+            log.warning("%s: body read failed, retrying once", label)
+        finally:
+            resp.close()
+    raise ProviderError("%s not read" % label)   # unreachable: the loop returns or raises
+
+
 def bridge_entries(provider):
     """{(number, name): (play URL, XMLTV id)} of the bridge's playlist. The bridge lists FC's channels under FC's own
     number and name, so both together join them (as feed_ids does): a renumber between the two reads must not hand
     a channel another one's stream."""
     line = bridge_line(provider)
     root = line["server"].strip().rstrip("/")
-    resp = get(root + BRIDGE_PLAYLIST, provider, label="DRM bridge playlist")
-    try:
-        if not resp.content.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
-            # An error or proxy page, or a bridge still starting: not a list of no channels.
-            raise ProviderError("the DRM bridge answered with something other than a playlist")
-        entries = m3u.parse_bytes(resp.content)["entries"]
-    finally:
-        resp.close()
+    # Streamed and capped (Dec 2026 review): resp.content would read a hostile bridge's endless body whole.
+    body = _playlist_body(lambda: get(root + BRIDGE_PLAYLIST, provider, label="DRM bridge playlist", stream=True),
+                          "DRM bridge playlist")
+    if not body.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
+        # An error or proxy page, or a bridge still starting: not a list of no channels.
+        raise ProviderError("the DRM bridge answered with something other than a playlist")
+    entries = m3u.parse_bytes(body)["entries"]
     return {(e["num"], e["tvg_name"] or e["name"]): (e["url"] if "://" in e["url"] else root + "/" + e["url"].lstrip("/"),
                                                      e["tvg_id"])
             for e in entries if e["num"] and e["url"]}
@@ -322,16 +343,15 @@ def feed_ids(provider):
     feed names the guide of a channel coax has not resolved yet. The native feed (GUIDE) answers 404 while FC's
     native output is off: then the plain /m3u, and the state says so for guide_url."""
     plain = False
+    fetch = lambda: _get(provider, GUIDE + "/m3u", "FastChannels feed", stream=True)
     try:
-        resp = _get(provider, GUIDE + "/m3u", "FastChannels feed")
+        body = _playlist_body(fetch, "FastChannels feed")
     except ProviderError as exc:
         if not str(exc).endswith("HTTP 404"):
             raise
-        plain, resp = True, _get(provider, "/m3u", "FastChannels feed")
-    try:
-        entries = m3u.parse_bytes(resp.content)["entries"]
-    finally:
-        resp.close()
+        plain = True
+        body = _playlist_body(lambda: _get(provider, "/m3u", "FastChannels feed", stream=True), "FastChannels feed")
+    entries = m3u.parse_bytes(body)["entries"]
     set_plain_guide(provider, plain)
     return {(e["num"], e["tvg_name"]): e["tvg_id"] for e in entries if e["num"] and e["tvg_id"]}
 

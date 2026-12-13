@@ -171,22 +171,49 @@ def replies(config, request):
 
 
 _dvr_hosts = {}   # Channels DVR URL host -> (resolved at, its addresses)
+_dvr_warned = set()   # hosts already warned about as unresolvable (fail-closed discovery is logged once, not per retry)
 
 
 def dvr_addresses(config):
     """The addresses of the Channels DVR set in Settings, looked up at most every 5 minutes. coax already
-    reaches it by M3U, so its tuner search is never answered: an HDHomeRun source would list every channel twice."""
+    reaches it by M3U, so its tuner search is never answered: an HDHomeRun source would list every channel twice.
+    Returns None while a DVR host is set but has never resolved (a DNS failure at startup): the exclusion
+    cannot be proven, so discovery stays silent rather than risk answering the DVR itself. A failed refresh
+    keeps the last-known addresses and retries in 30 s instead of replacing them with the bare hostname,
+    which no source IP could ever equal."""
     host = urlsplit(((config.get("channels_dvr") or {}).get("url") or "").strip()).hostname
     if not host:
         return set()
-    at, found = _dvr_hosts.get(host, (float("-inf"), set()))   # never looked up: now, even on a host up under 5 minutes
+    at, found = _dvr_hosts.get(host, (float("-inf"), None))   # never looked up: now, even on a host up under 5 minutes
     if time.monotonic() - at > 300:
         try:
-            found = {info[4][0] for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_UDP)}
+            resolved = {info[4][0] for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_UDP)}
+            if resolved:
+                found = resolved
+                _dvr_warned.discard(host)
+            _dvr_hosts[host] = (time.monotonic(), found)
         except OSError:
-            found = {host}   # unresolvable now: an address typed as such still matches
-        _dvr_hosts[host] = (time.monotonic(), found)
+            if found is None and _is_ip(host):
+                found = {host}   # an address typed into Settings matches as itself, no DNS needed
+            if host not in _dvr_warned:
+                _dvr_warned.add(host)
+                log.warning("HDHomeRun discovery paused: the Channels DVR address %s does not resolve, so coax cannot "
+                            "tell its search from other apps'; check the DVR URL in Settings", host)
+            _dvr_hosts[host] = (time.monotonic() - 270, found)   # retry in 30 s, not 5 minutes, keeping the last-known set
     return found
+
+
+def _is_ip(host):
+    try:
+        socket.inet_pton(socket.AF_INET, host)
+        return True
+    except OSError:
+        pass
+    try:
+        socket.inet_pton(socket.AF_INET6, host)
+        return True
+    except OSError:
+        return False
 
 
 def serve(sock, get_config, answer=None):
@@ -202,7 +229,8 @@ def serve(sock, get_config, answer=None):
             continue
         try:
             config = get_config()
-            if addr[0] in dvr_addresses(config):
+            dvr = dvr_addresses(config)
+            if dvr is None or addr[0] in dvr:   # None: a DVR host is set but never resolved; fail closed
                 continue
             for packet in answer(config, data):
                 sock.sendto(packet, addr)

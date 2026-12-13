@@ -10,6 +10,7 @@ const POLL_MS = 1500;
 
 export async function mount(el) {
   root = el;
+  pollGen++; polling = false;   // an earlier mount's pending poll is disowned and cannot suppress this mount's first fetch
   seq = null; lines = []; follow = true; paused = false;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Diagnostics</div><h1>Logs</h1>
     <p class="sub">Everything coax is doing, live: tunes, engine output, provider and guide refreshes, Channels DVR sync. Passwords are masked.</p></div>
@@ -83,19 +84,29 @@ async function drawAudit() {
 }
 export function unmount() { clearInterval(timer); }
 
+let polling = false, pollGen = 0;
 async function poll() {
-  let r;
-  try { r = await api.log(seq ?? undefined, seq == null ? 2000 : 2000); } catch { return; }
-  if (!root || !root.isConnected) return;
-  const got = Array.isArray(r) ? r : r?.lines || [];
-  if (r?.last_seq != null) seq = r.last_seq;
-  if (got.length) {
-    lines = lines.concat(got).slice(-MAX);
-    if (paused) return;
-    if (view.level === "all" && view.source === "all" && !view.q && lines.length < MAX) append(got);
-    else draw();
-  }
-  else if (!lines.length) draw();
+  // One poll at a time per mount (Dec 2026 review): with an 8 s fetch timeout and a 1.5 s interval,
+  // overlapping polls with the same seq both appended the same lines. A poll from an earlier mount is
+  // disowned at remount (pollGen): its response changes neither seq nor lines of the new mount, and its
+  // finally must not clear the new mount's flag (CodeRabbit review, PR #43).
+  if (polling) return;
+  const gen = pollGen;
+  polling = true;
+  try {
+    let r;
+    try { r = await api.log(seq ?? undefined, seq == null ? 2000 : 2000); } catch { return; }
+    if (gen !== pollGen || !root || !root.isConnected) return;
+    const got = Array.isArray(r) ? r : r?.lines || [];
+    if (r?.last_seq != null) seq = r.last_seq;
+    if (got.length) {
+      lines = lines.concat(got).slice(-MAX);
+      if (paused) return;
+      if (view.level === "all" && view.source === "all" && !view.q && lines.length < MAX) append(got);
+      else draw();
+    }
+    else if (!lines.length) draw();
+  } finally { if (gen === pollGen) polling = false; }
 }
 
 const lvOf = (l) => String(l.level || "").toUpperCase();

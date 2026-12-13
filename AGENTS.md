@@ -797,15 +797,15 @@ Stream ids, URLs and credentials never reach the browser.
   big groups, and every Channels on demand description says so.
 - **Plex server (`app/plexserver/`).** `library.py` makes two sections, Movies (`MOVIES_SECTION` 100) and TV Shows
   (`SHOWS_SECTION` 101), of every provider's titles; a title's groups are Genre tags (`tags`, cleaned names), so the
-  `/genre` menu and filter list them. One title per title and language (`vodcat._title_key` plus `copy_language`):
-  a movie's tiers (`copy_tier`, order `TIERS` hd, 4k, dv) are its versions, one Media and Part each (titled HD, 4K,
-  4K Dolby Vision, `DOVIPresent` on DV); the best tier's copy is the `Movie` itself (its ratingKey), the others are
-  `Version`s in `others`, whose old keys and part ids map to the movie in `by_key`. A show takes the best tier's copy
-  (its episodes), the others' keys are `aliases`. The facade's `_chosen_media` puts the `mediaIndex` an app sends
-  first for the decision and start; timeline and scrobble store view state under the title's own ratingKey, and
+  `/genre` menu and filter list them. One title per title, language and tier (`vodcat._title_key` plus
+  `copy_language` plus `copy_tier`, order `TIERS` hd, 4k, dv): tiers are separate titles with their own watched
+  state, so the owner picks by title; a 4K title's Media is titled 4K (4K Dolby Vision, `DOVIPresent` on DV).
+  A better duplicate of one title, language and tier replaces the file but keeps the oldest copy's ratingKey
+  (`first_id`), and left-out copies' keys and parts map to the title in `by_key`. Timeline and scrobble store
+  view state under the title's own ratingKey, and
   Continue Watching reads only those. The sidecar's control
-  libraries are the keys: "Coax Movies" (section 1, or matched by title) grants every movie section, "Coax TV Shows"
-  every show section (`auth.grant_of`); the
+  libraries are the keys, matched by title only ("Coax Movies" grants every movie section, "Coax TV Shows"
+  every show section, `auth.grant_of`; never by positional section id); the
   facade asks the library for each section's kind. `connect.py` is Settings' Connect button: a plex.tv PIN under
   the install id in `<data>/cache/plex-client-id`, then (user token, not kept by this class) claim, FriendlyName
   "Coax", the missing control libraries. The button runs `app.guide.plexaccount.Account`, a Connector that keeps
@@ -949,7 +949,7 @@ Stream ids, URLs and credentials never reach the browser.
   is one more version (`(<pid>)` after the label), its show of the same name is left out. Folder names `Movies`/`TV
   Shows` (`(coax)` when taken); per-group folders and libraries of the older layout (state entries with a `group`)
   are removed once their provider is read. `.strm` files of a provider not read in the sync (switched off, list
-  missing) are kept (`owner()` of the file's address).
+  missing) are kept (`owner()`: the COAX_STRM shape, `<base>/vod/<pid>/<m|e>/<id>.<ext>`, whatever base the file carries).
   Episodes: `episodes_for` cache first, then `BATCH_SERIES` batches within `EPISODE_BUDGET`, skipped while the
   Channels DVR `Library.running` has that provider (`busy`); left-overs set `continue_at`. Libraries: `GET/POST/
   DELETE /Library/VirtualFolders` with `X-Emby-Token` (and the `Authorization: MediaBrowser Token=` form), made
@@ -1131,7 +1131,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - Never delete a user's stream; block it.
 - A main stream from the channel's top-priority provider is never moved below a lower-priority provider's stream.
 - Borrowed event streams are never written into a channel's config.
-- coax never answers the HDHomeRun search of the Channels DVR set in Settings.
+- coax never answers the HDHomeRun search of the Channels DVR set in Settings. While that DVR's host has
+  never resolved, discovery answers nobody (fail closed, logged once) rather than risk answering it.
 - Never remove and re-add a Channels DVR source to fix its guide (it loses favorites, hidden channels and
   mappings); `PUT /dvr/guide?force=true` after a renumber.
 - A disabled stream is never tuned, used as a backup or promoted; at least one stream of a channel stays

@@ -423,6 +423,31 @@ class SportsDbTest(unittest.TestCase):
             raise urllib.error.URLError("down")
         self.assertIsNone(sources.sportsdb_tv("paid", "20261212", down))
 
+    def test_tv_reads_go_through_the_gate_and_cool_down_on_429(self):
+        """The TV listings go through the shared gate like every TheSportsDB read: after a 429 (with the
+        server's Retry-After) the next read is refused by the gate without a request being sent, so a
+        burst of TV reads cannot re-trigger the lock-out a day read just took (Dec 12, 2026 log)."""
+        schedule._sportsdb_next = schedule._sportsdb_cool = 0.0
+        self.addCleanup(lambda: setattr(schedule, "_sportsdb_next", 0.0))
+        self.addCleanup(lambda: setattr(schedule, "_sportsdb_cool", 0.0))
+        patch = mock.patch.dict(schedule._failed, clear=True)      # the 429 below stamps the source backoff
+        patch.start()
+        self.addCleanup(patch.stop)
+        asked = []
+
+        def busy(url, timeout=5):
+            asked.append(url)
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests",
+                                         {"Retry-After": "300"}, None)
+        with mock.patch.object(events, "_espn_json", side_effect=busy):
+            self.assertIsNone(sources.sportsdb_tv("paid", "20240622"))
+        self.assertEqual(len(asked), 1)
+        self.assertIn("eventstv.php", asked[0])     # the v1 listings read, through the gate's fetch
+        del asked[:]
+        schedule._failed.pop(("sports", "thesportsdb"), None)        # the source backoff cleared...
+        self.assertIsNone(sources.sportsdb_tv("paid", "20240622"))   # ...the gate still refuses, no request sent
+        self.assertEqual(asked, [])
+
 
 if __name__ == "__main__":
     unittest.main()

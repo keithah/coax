@@ -150,6 +150,18 @@ class AuthServerTests(ApiTestCase):
         self.assertEqual(self.raw("POST", "/api/users", {"name": "Sam", "password": "short"})[0], 400)
         self.assertEqual(self.raw("DELETE", "/api/users/nobody")[0], 404)
 
+    def test_the_last_account_cannot_be_deleted_with_the_tunnel_on(self):
+        # Deleting the only account while the tunnel is on would lock remote access out forever (403 on
+        # every sign-in): refused until the tunnel is off or a second account exists. (RevEngine review)
+        self.assertEqual(self.raw("POST", "/api/users", {"name": "Keith", "password": "s3cret-pass"})[0], 200)
+        self.store.update(lambda c: c["tunnel"].update(mode="free"))
+        status, data, _ = self.raw("DELETE", "/api/users/Keith")
+        self.assertEqual(status, 400)
+        self.assertIn("tunnel", data["error"])
+        self.assertEqual(self.app.users.list(), ["Keith"])   # still there
+        self.raw("POST", "/api/users", {"name": "Sam", "password": "other-pass"})
+        self.assertEqual(self.raw("DELETE", "/api/users/Keith")[0], 200)   # a second account: allowed
+
     def test_change_audited_without_body(self):
         status, _, _ = self.raw("PUT", "/api/config?x=1", {"timezone": "America/New_York"})
         self.assertEqual(status, 200)

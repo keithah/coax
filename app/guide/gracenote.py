@@ -881,6 +881,10 @@ def global_candidates(cdvr_url, name, matcher, limit=8, search_fn=None):
             if unusable(result):
                 continue
             st = matcher.by_id.get(sid) or result
+            if unusable(st):
+                # The lineup-index copy of this station is retired/junk while the search copy is clean (same
+                # station id): the substitute must pass the same gate as the result it replaces.
+                st = result
             score = name_score(name, st["name"], bare_call(st))
             shares = bool(set(distinct) & tokens(st["name"]))
             # "CNN" -> Cable News Network (call sign CNN): the call sign is the name's acronym.

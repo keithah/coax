@@ -23,6 +23,11 @@ UNCATEGORIZED = "Uncategorized"
 API_DEADLINE = 120
 EXPIRY_DEADLINE = 10   # the plan expiry read at a catalog refresh: a slow answer must not hold the refresh (the
                        # last read can run past it by up to its own timeout, so about 20 s at worst)
+# Response byte caps alongside the deadlines (read_body): lists can be legitimately huge, the rest cannot.
+LIST_ACTIONS = {"get_live_categories", "get_live_streams", "get_vod_categories", "get_series_categories",
+                "get_vod_streams", "get_series"}
+API_LIST_CAP = 512 * 1024 * 1024
+API_SMALL_CAP = 16 * 1024 * 1024
 
 
 def base_url(server):
@@ -101,7 +106,11 @@ def _api(provider, action=None, limit=None, **extra):
     resp = get(base_url(line_server(provider, line)) + "/player_api.php", provider, params=params, label=label,
                stream=True, deadline=deadline)
     try:
-        raw = read_body(resp, deadline, label)
+        # Byte cap as well as the deadline: a hostile or broken panel streaming forever within the deadline
+        # must not exhaust memory. List actions legitimately run to hundreds of MB (137k-title VOD lists);
+        # account info and one series' info are small. (Dec 2026 review)
+        cap = API_LIST_CAP if action in LIST_ACTIONS else API_SMALL_CAP
+        raw = read_body(resp, deadline, label, cap)
     except (requests.RequestException, urllib3.exceptions.HTTPError, OSError) as exc:
         raise ProviderError("%s failed while reading: %s" % (label, redact(exc, secrets_of(provider))))
     finally:

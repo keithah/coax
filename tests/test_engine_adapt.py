@@ -385,11 +385,13 @@ class RetryAfterTest(unittest.TestCase):
     def test_wait_is_short_until_video_was_written(self):
         for name in ENGINES:
             rwait = extract(name, {"rwait"}, {})["rwait"]
-            self.assertEqual(rwait("30", 0.0), 10, name)     # tout 0.0: nothing written on this tune yet
-            self.assertEqual(rwait("5", 0.0), 5, name)
-            self.assertEqual(rwait("30", 12.5), 30, name)    # after video: the provider's value, as before
-            self.assertEqual(rwait("120", 12.5), 30, name)
-            self.assertIn("rwait(ra, tout) if ra.isdigit()", engine_source(name))
+            self.assertEqual(rwait("30", False), 10, name)   # nothing written on this tune yet
+            self.assertEqual(rwait("5", False), 5, name)
+            self.assertEqual(rwait("30", True), 30, name)    # after video: the provider's value, as before
+            self.assertEqual(rwait("120", True), 30, name)
+            # Keyed off SV (this process fed video), not tout: a resumed tune restores tout from the previous
+            # engine's state file and got the 30s cap before its first video. (Dec 2026 review)
+            self.assertIn("rwait(ra, SV[0]) if ra.isdigit()", engine_source(name))
 
 
 if __name__ == "__main__":
@@ -404,8 +406,31 @@ class FfmpegArgsTest(unittest.TestCase):
             i = src.index("def ffcmd():")
             body = src[i:src.index("\ndef ", i + 10)]
             self.assertNotIn('"-muxpreload"', body, name)
+            # The settled probe is 1 MB / 1 s on both paths (Dec 2026 review: tsloop transcoding appended a
+            # second pair at 5 MB / 3 s, which every encoder restart then paid before output resumed).
+            self.assertIn('"-probesize", "1000000", "-analyzeduration", "1000000"', body, name)
+            self.assertNotIn('"5000000"', body, name)
+            self.assertNotIn('"3000000"', body, name)
             self.assertIn("min_hard_comp=0.1", body, name)
             self.assertNotIn("async=1000", body, name)
+
+    def test_cross_engine_handoff_carries_the_output_clock(self):
+        # Both XJ branches restore the other engine's offset (and output end), so passthrough keeps one
+        # timeline across an HLS<->TS switch instead of resetting it. (RevEngine review)
+        hls = engine_source("hlsloop")
+        self.assertIn('off = float(j.get("off", 0.0) or 0.0)', hls)
+        self.assertIn('oend = (_dl[str(_prim)] + off)', hls)   # tsloop's qend (dl[prim] + off) becomes our oend
+        ts = engine_source("tsloop")
+        self.assertIn('off = float(j.get("off", 0.0) or 0.0)', ts)
+        self.assertIn('XQEND[0] = float(j["oend"])', ts)       # hlsloop's oend becomes our qend at the init below
+        self.assertIn("elif XQEND[0] is not None:", ts)
+
+    def test_hls_fetch_pauses_at_the_queue_cap(self):
+        # The backpressure pause: fetch stops past QMAX queued seconds and resumes below QMAX-5, leaving at
+        # once when the socket is gone (RevEngine review).
+        hls = engine_source("hlsloop")
+        self.assertIn("QMAX = 60.0", hls)
+        self.assertIn("while Qs[0] > QMAX - 5 and (not gone()):", hls)
 
     def test_hls_engine_taking_over_from_mpegts_joins_at_the_viewers_depth(self):
         """A switch from the MPEG-TS engine to HLS joins only as deep as the viewer is behind live (the TS engine's
@@ -631,36 +656,39 @@ class HandSwitchOutputEndTest(unittest.TestCase):
         self.assertEqual([round(m, 3) for _, m in ix], [0.0, 0.033, 0.067])
 
     def test_stop_saves_the_output_end_after_the_remuxer_is_gone(self):
-        ns = extract("hlsloop", ["stop"], {})
-        calls = []
+        # Both engines: tsloop's handler saved no state at all until the Dec 2026 review gave it the same stop.
+        for name in ("hlsloop", "tsloop"):
+            ns = extract(name, ["stop"], {})
+            calls = []
 
-        class Exit(Exception):
-            pass
+            class Exit(Exception):
+                pass
 
-        def _exit(code):
-            raise Exit(code)
-        ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
-                  sl=threading.Lock(), os=type("os", (), {"_exit": staticmethod(_exit)}))
-        with self.assertRaises(Exit):
-            ns["stop"](15, None)
-        self.assertEqual(calls, ["killall", "save"])
-
-    def test_stop_never_waits_on_a_state_lock_its_own_thread_holds(self):
-        ns = extract("hlsloop", ["stop"], {})
-        calls = []
-
-        class Exit(Exception):
-            pass
-
-        def _exit(code):
-            raise Exit(code)
-        sl = threading.Lock()
-        ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
-                  sl=sl, os=type("os", (), {"_exit": staticmethod(_exit)}))
-        with sl:   # the signal arrived while the main thread was saving (a handoff)
+            def _exit(code):
+                raise Exit(code)
+            ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
+                      sl=threading.Lock(), os=type("os", (), {"_exit": staticmethod(_exit)}))
             with self.assertRaises(Exit):
                 ns["stop"](15, None)
-        self.assertEqual(calls, ["killall"])
+            self.assertEqual(calls, ["killall", "save"], name)
+
+    def test_stop_never_waits_on_a_state_lock_its_own_thread_holds(self):
+        for name in ("hlsloop", "tsloop"):
+            ns = extract(name, ["stop"], {})
+            calls = []
+
+            class Exit(Exception):
+                pass
+
+            def _exit(code):
+                raise Exit(code)
+            sl = threading.Lock()
+            ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
+                      sl=sl, os=type("os", (), {"_exit": staticmethod(_exit)}))
+            with sl:   # the signal arrived while the main thread was saving (a handoff)
+                with self.assertRaises(Exit):
+                    ns["stop"](15, None)
+            self.assertEqual(calls, ["killall"], name)
 
     def test_killall_never_waits_on_a_remuxer_lock_its_own_thread_holds(self):
         killed = []

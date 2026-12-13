@@ -69,6 +69,21 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual(lines[6], "http://coax:7780/stream/game-6000.ts")
         self.assertIn('channel-number="100"', lines[1])
 
+    def test_an_ordinary_channel_on_a_held_game_number_moves(self):
+        # Channel 2's own number is 6000 and a live game holds 6000: in the M3U the ordinary channel moves
+        # above the pool and the game channel keeps 6000 (Channels DVR keys programs by number, so
+        # a shared number files the game on the wrong channel). (Dec 2026 review)
+        self.store(n6000=assignment())
+        cfg = config()                                 # no start_number: channels keep their own numbers (5, 6000)
+        rows = output.numbered(cfg, "main")
+        by_id = {str(ch.get("id")): n for ch, n, _name in rows}
+        self.assertEqual(by_id["1"], "5")
+        self.assertNotEqual(by_id["2"], "6000")
+        games = [n for ch, n, _name in rows if output.is_game(ch)]
+        self.assertEqual(games, ["6000"])
+        numbers = [n for _ch, n, _name in rows if n]
+        self.assertEqual(len(numbers), len(set(numbers)))     # no shared number anywhere in the playlist
+
     def test_game_channel_never_plays_a_tuner_directly(self):
         self.store(n6000=assignment())
         cfg = config()
@@ -103,7 +118,7 @@ class GameOutputs(unittest.TestCase):
         self.store(n6000=assignment())
         rows = hdhr.lineup_json(config(), "main", "http://coax:7780")
         self.assertEqual([(r["GuideNumber"], r["URL"]) for r in rows],
-                         [("5", "http://coax:7780/stream/u1.ts"), ("6001", "http://coax:7780/stream/u2.ts"),
+                         [("5", "http://coax:7780/stream/u1.ts"), ("6300", "http://coax:7780/stream/u2.ts"),
                           ("6000", "http://coax:7780/stream/game-6000.ts")])
 
     def test_tv_lineup_numbers_skip_the_game_pool(self):
@@ -128,7 +143,7 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual(len(streams), 3)
         self.assertEqual((game["num"], game["stream_id"], game["epg_channel_id"], game["name"]),
                          (6000, 2_000_006_000, "coax-game-6000", "Home v Away"))
-        self.assertEqual(streams[1]["num"], 6001)      # the lineup channel on 6000 moves, the game channel never
+        self.assertEqual(streams[1]["num"], 6300)      # the lineup channel on 6000 moves above the pool, the game channel never
         self.assertEqual(xcapi.find(cfg, "2000006000")["uuid"], "game-6000")
         self.assertIsNone(xcapi.find(cfg, "2000006001"))
         self.assertEqual(xcapi.find(cfg, "1")["uuid"], "u1")

@@ -197,7 +197,7 @@ def run_once(get_config, state, on_refresh=None):
     guide_due = clock() - state.get("guide_at", 0) >= _guide_hours(config) * 3600
     requested = _guide_wanted.is_set()
     _guide_wanted.clear()
-    if refreshed or guide_due or requested or state.pop("guide_requested", False):
+    if refreshed or guide_due or requested:
         state["guide_at"] = clock()
         try:
             refresh_guide(get_config() or config)

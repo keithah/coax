@@ -345,10 +345,36 @@ def _default_sources():
         log.info("JustWatch Sports source not available")
     try:
         from . import match
-        found["match"], found["badge"] = match.find, match.badge
+        found["match"], found["badge"] = _match_with_guide(match), match.badge
     except ImportError:
         log.info("sports stream matching not available")
     return found
+
+
+def _match_with_guide(match):
+    """match.find with the guide-evidence tier wired (Dec 2026 review): publish called find(config, games)
+    with guide=None, so the tier (a provider guide program naming both teams, mapped by tvg-id) never ran in
+    production and its by_tvg indexing was dead. Readers are the per-provider XMLTV guide indexes the Guide
+    page already builds; a provider with no index yet simply has no guide evidence."""
+    def find(config, games):
+        from app.guide import index as gindex
+        readers = {}
+        try:
+            for p in (config or {}).get("providers") or []:
+                if not p.get("enabled", True):
+                    continue
+                try:
+                    readers[str(p["id"])] = gindex.Reader("xmltv-%s" % p["id"])
+                except FileNotFoundError:
+                    continue   # no index built for this provider yet: no guide evidence, expected
+                except Exception:  # noqa: BLE001 - an unreadable index loses its evidence, but say so
+                    log.warning("sports matching: guide index of provider %s not read", p["id"])
+                    continue
+            return match.find(config, games, guide=readers or None)
+        finally:
+            for reader in readers.values():
+                reader.close()
+    return find
 
 
 def _error(exc):
@@ -380,20 +406,22 @@ def _kept_rows(con):
     return rows
 
 
-def refresh(config, now=None, sources=None, sleep=time.sleep):
+def refresh(config, now=None, sources=None, sleep=time.sleep, on_publish=None):
     """Read what is due from every source, then build the index again. sources: {"espn": day -> games,
     "justwatch": (country, day) -> games, "justwatch_countries": () -> [country], "sportsdb": (key, day) -> games,
     "sportsdb_tv": (key, day) -> {event id: [broadcast]}, "match": (config, games) -> {game key: [source]},
-    "badge": [source] -> str or None}; a missing function skips its part. Never raises."""
+    "badge": [source] -> str or None}; a missing function skips its part. Never raises. on_publish, when given,
+    runs after the intermediate (cold-start) publish too, so game channels can be planned from the ESPN-only
+    index instead of waiting for the whole build (Dec 2026 review)."""
     with _lock:
         try:
             _refresh(config, time.time() if now is None else now, _default_sources() if sources is None else sources,
-                     sleep)
+                     sleep, on_publish)
         except Exception:  # noqa: BLE001 - the next hour tries again; the old index stays
             log.exception("sports index refresh failed")
 
 
-def _refresh(config, now, fns, sleep):
+def _refresh(config, now, fns, sleep, on_publish=None):
     raw, fetched, meta, matched, kept, rows = {}, {}, {}, {}, {}, {}
     if os.path.exists(path()):
         try:
@@ -418,6 +446,10 @@ def _refresh(config, now, fns, sleep):
             return None
         name = _name(source)
         if name in stopped:     # refused a moment ago: not asked, and still due at the next refresh
+            failed[(source, scope, day)] = stopped[name]
+            return None
+        if told.busy(name):     # still cooling down from an earlier 429: not asked, and left alone this refresh
+            stopped[name] = told.why.get(name) or "HTTP 429"
             failed[(source, scope, day)] = stopped[name]
             return None
         told.why.pop(name, None)
@@ -527,6 +559,11 @@ def _refresh(config, now, fns, sleep):
             notes[source.NAME] = _error(exc)
         if source.FIRST and cold and answered.get(source.NAME):   # a first build is usable once these are in
             publish(False)
+            if on_publish is not None:
+                try:
+                    on_publish()
+                except Exception:  # noqa: BLE001 - a planning hook must never stop the refresh
+                    log.exception("sports publish hook failed")
     publish(True)
 
 
@@ -1024,6 +1061,14 @@ def exists(kind, key):
     """Whether the index knows this league or team key."""
     table = {"league": "league", "team": "team"}[kind]
     return bool(_read(lambda con: con.execute("SELECT 1 FROM %s WHERE key = ?" % table, (key,)).fetchone()))
+
+
+def league_key_for(source, ref_id):
+    """The league key a source's own league id files under now (the alias table: ESPN's "football/nfl",
+    TheSportsDB's numeric id), or None. For seeding follows from event-group tags (app.sports.channels)."""
+    row = _read(lambda con: con.execute(
+        "SELECT key FROM alias WHERE source = ? AND kind = 'league' AND source_id = ?", (source, ref_id)).fetchone())
+    return row[0] if row else None
 
 
 def browse(sport, offseason=False):

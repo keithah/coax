@@ -751,6 +751,7 @@ class HubLiveEgressTest(unittest.TestCase):
 
         class Fake:
             _sessions = sessions
+            _slots = {}   # a real Hub always has it; _live_egress_locked also reports VOD holds' routes
             _lock = threading.Lock()
             live_egress = Hub.live_egress
             _live_egress_locked = Hub._live_egress_locked   # live_egress delegates to it
@@ -795,6 +796,22 @@ class HubLiveEgressTest(unittest.TestCase):
         from app.providers.net import NO_LIVE
         fn, hub = self.hub_with([self.session("p1", "127.0.0.1:1082")])
         self.assertIs(fn(hub, ""), NO_LIVE)
+
+    def test_a_vod_play_reports_its_pinned_route_without_a_live_session(self):
+        # Dec 2026 review: holds were invisible to live_egress, so a VOD play's reconnects could leave by a
+        # different exit than its first connection after a settings save. The hold pins its route at vod_hold.
+        from app.hub import VodHold
+        from app.providers.net import NO_LIVE
+        fn, hub = self.hub_with([])
+        hold = VodHold({"id": "p1", "name": "P1"}, {"id": "l1", "name": "L1"}, "VOD: a movie", lambda: None)
+        hold.egress_socks = "127.0.0.1:1083"
+        hub._slots[("p1", "l1")] = [hold]
+        self.assertEqual(fn(hub, "p1"), "127.0.0.1:1083")
+        self.assertIs(fn(hub, "p9"), NO_LIVE)   # another provider is unaffected
+        probe = VodHold({"id": "p1", "name": "P1"}, {"id": "l2", "name": "L2"}, "egress probe", lambda: None)
+        probe.egress_socks = "127.0.0.1:9999"
+        hub._slots[("p1", "l2")] = [probe]
+        self.assertEqual(fn(hub, "p1"), "127.0.0.1:1083")   # the probe's own hold never speaks for the provider
 
 
 class NoiseTest(unittest.TestCase):
@@ -1222,6 +1239,7 @@ class TuneRouteTest(unittest.TestCase):
 
         class Fake:
             _sessions = sessions
+            _slots = {}
             _lock = threading.Lock()
             live_egress = Hub.live_egress              # the public lookup takes the lock
             _live_egress_locked = Hub._live_egress_locked   # the tuning path already holds it
@@ -1482,6 +1500,7 @@ class FailoverRouteTest(unittest.TestCase):
 
         class Fake:
             _sessions = sessions
+            _slots = {}
             _lock = threading.Lock()
             live_egress = Hub.live_egress
             _live_egress_locked = Hub._live_egress_locked
@@ -2018,6 +2037,7 @@ class BackupRouteTest(unittest.TestCase):
         class Fake(Hub):
             def __init__(self):
                 self._sessions = []
+                self._slots = {}
                 self._lock = threading.Lock()
                 self._refs = {}
                 self._bad = {}
@@ -2772,10 +2792,13 @@ class FastChannelsDirectTest(unittest.TestCase):
         from app.providers import net
         self.addCleanup(setattr, net, "EGRESS", net.EGRESS)
         self.addCleanup(setattr, net, "LIVE_EGRESS", net.LIVE_EGRESS)
-        net.EGRESS = FakeStore({"egress": self.settings()})
-        net.LIVE_EGRESS = lambda pid: "127.0.0.1:1081"   # even a (stale) live route never applies
-        self.assertIsNotNone(net.proxies_for("p9"))
+        net.EGRESS = FakeStore({"egress": self.settings(),
+                                "providers": [{"id": "p9", "type": "fastchannels"},
+                                              {"id": "p1", "type": "xtream"}]})
+        net.LIVE_EGRESS = None        # nothing on air: the config alone decides
         self.assertIsNone(net.proxies_for("p9", kind="fastchannels"))
+        self.assertIsNone(net.proxies_for("p9"))          # kind-less: the type comes from the config
+        self.assertIsNotNone(net.proxies_for("p1"))       # an IPTV provider still takes its endpoint
 
     def test_a_round_never_measures_a_fastchannels_provider(self):
         httpd, url = _server()

@@ -292,6 +292,20 @@ class XcOutputTests(unittest.TestCase):
         with mock.patch.object(hdhr.time, "monotonic", return_value=10.0):   # a host up for 10 s looks it up too
             self.assertEqual(hdhr.dvr_addresses({"channels_dvr": {"url": "http://127.0.0.1:8089/"}}), {"127.0.0.1"})
         self.assertEqual(hdhr.dvr_addresses({}), set())
+        # A DVR URL naming a host that does not resolve: exclusion fails closed (None: answer nobody) instead
+        # of caching the hostname, which no source IP could equal; once resolved, a later DNS failure keeps
+        # the last-known addresses. (Dec 2026 review)
+        hdhr._dvr_hosts.clear()
+        cfg = {"channels_dvr": {"url": "http://dvr.home:8089/"}}
+        with mock.patch.object(hdhr.socket, "getaddrinfo", side_effect=OSError("no such host")):
+            self.assertIsNone(hdhr.dvr_addresses(cfg))
+        hdhr._dvr_hosts.clear()
+        with mock.patch.object(hdhr.socket, "getaddrinfo", return_value=[(2, 2, 17, "", ("192.0.2.9", 0))]):
+            self.assertEqual(hdhr.dvr_addresses(cfg), {"192.0.2.9"})
+        hdhr._dvr_hosts["dvr.home"] = (hdhr.time.monotonic() - 301, {"192.0.2.9"})
+        with mock.patch.object(hdhr.socket, "getaddrinfo", side_effect=OSError("no such host")):
+            self.assertEqual(hdhr.dvr_addresses(cfg), {"192.0.2.9"})   # last-known kept, not the hostname
+        hdhr._dvr_hosts.clear()
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.bind(("127.0.0.1", 0))
         threading.Thread(target=hdhr.serve, args=(sock, self.store.get), daemon=True).start()

@@ -198,7 +198,6 @@ tout = 0.0
 HW = None
 GPUDEC = [True]
 FST = [0.0]
-STL = collections.deque()
 
 def hwpick():
     global HW
@@ -289,7 +288,7 @@ def avlead(d, k):
     return 0.0
 
 def ffcmd():
-    b = [FF, "-hide_banner", "-loglevel", "error", "-dts_delta_threshold", "86400", "-fflags", "+discardcorrupt", "-probesize", "1000000", "-analyzeduration", "1000000"] + (["-probesize", "5000000", "-analyzeduration", "3000000"] if TRANSCODE else [])
+    b = [FF, "-hide_banner", "-loglevel", "error", "-dts_delta_threshold", "86400", "-fflags", "+discardcorrupt", "-probesize", "1000000", "-analyzeduration", "1000000"]
     if not TRANSCODE:
         return b + ["-i", "pipe:0", "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-copyts"] + (["-output_ts_offset", "%.3f" % off] if off else []) + ["-f", "mpegts", "pipe:1"]
     # Decode Dolby at the provider's own levels: ffmpeg applies the stream's dynamic range compression by
@@ -397,6 +396,8 @@ AQ = {"pid": None, "t0": 0.0, "a": None, "told": False, "ever": False, "n": 0, "
 SK = set()   # encoders coax itself killed (not a GPU decoding failure)
 
 NB = [0]        # bytes sent to the running encoder
+SV = [False]    # this process has fed video to the encoder (rwait's before-first-video cap keys off this, not
+                # tout: tout is restored from the previous engine's state file on a resume)
 OADJ = [0.0]    # the audio lead the running encoder was started with (a rebuild before any input keeps it)
 AOUT = [("ac3", 6, "5.1") if DOLBY51 else ("aac", 2, "stereo")]   # output audio of this DVR connection
 FEED = aslots.Feeder(ALANG, log, FF) if TRANSCODE else None
@@ -434,13 +435,15 @@ def fferr(p):
                 continue
             if p.pid in QF:
                 continue
-            el = FEL.get(p.pid)
-            if el is not None:
-                el.append(s)
             if DECN.search(s):
                 if mono() - t0 > 10:
                     n += 1
             else:
+                # Only meaningful lines are kept for gpufail: a flood of decoder noise in the first seconds
+                # evicted the startup GPU/audio error lines from the 20-line ring. (Dec 2026 review)
+                el = FEL.get(p.pid)
+                if el is not None:
+                    el.append(s)
                 sys.stderr.write(s + "\n")
                 sys.stderr.flush()
             if n and mono() - tl >= 60:
@@ -480,6 +483,7 @@ def pump():
     t0p = mono()
     kq = False
     kag = False
+    wk = 0.0   # last stale-writer encoder kill (see below)
     while True:
         with fql:
             p = fq[0] if fq else None
@@ -488,6 +492,18 @@ def pump():
             time.sleep(0.05)
             continue
         r, _, _ = select.select([p.stdout], [], [], 0.5)
+        if not r and mono() - wb > 10 and mono() - wk > 10:
+            # The writer is blocked feeding the CURRENT encoder (fq[0] is the old one draining; put() writes
+            # to ff, the newest): put() has no timeout, so kill ff to unblock the writer with EPIPE and let
+            # remux restart in-process (as hlsloop's pump does). (Dec 2026 review)
+            wk = mono()
+            if ff is not None and ff.poll() is None:
+                SK.add(ff.pid)   # coax killed it: not a GPU decoding failure
+                log("output: the encoder is not taking input; restarting it")
+                try:
+                    ff.kill()
+                except Exception as exc:
+                    log("output: could not kill the wedged encoder (%s)" % exc)
         if skf and mono() - rb < 25:
             skf = False
         if not r and mono() - lw > 3 and (not ob % 188) and (mono() - wb < 10) and (mono() - rb < 25):
@@ -531,8 +547,14 @@ def pump():
                 try:
                     p.wait(1)
                 except Exception:
-                    pass
+                    # Still alive after its stdout closed: popped, so killall could never reach it. Kill here.
+                    try:
+                        p.kill()
+                    except Exception as exc:
+                        log("output: could not kill a drained encoder that would not exit (%s)" % exc)
                 shut.pop(p.pid, None)
+                SK.discard(p.pid)   # prune with the reap: a recycled pid must not inherit a stale mark
+                QF.discard(p.pid)
                 b = b"\xff" * ((188 - ob % 188) % 188)
             elif p.poll() is not None:
                 time.sleep(0.05)
@@ -564,6 +586,8 @@ def gone():
         return False
 
 def put(b):
+    if b:
+        SV[0] = True
     if FEED:
         if NB[0] == 0 and FEED.wants_more(b):
             ADJ[0] = OADJ[0]   # the same output timeline as the encoder it replaces
@@ -627,6 +651,7 @@ def iskey(p):
 st = "/tmp/tsloop-" + hashlib.md5(("ch" + chid if chid.isdigit() else src).encode()).hexdigest() + re.sub("[^0-9~]", "", os.environ.get("COAX_SESSION", "")) + ".json"
 last = {}
 dl = {}
+XQEND = [None]   # the HLS engine's output end when this engine took over from it (XJ): our qend
 rcur = None
 wlead = 0.0
 prim = None
@@ -656,6 +681,11 @@ try:
         vpk = max(1, int(j.get("pk", 1)))
         vlj = mono() if xb > JB else 0.0
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
+        # The output clock too (Dec 2026 review): hlsloop's offset and output end (its oend becomes our
+        # qend below), so passthrough keeps one timeline across the switch instead of resetting it.
+        off = float(j.get("off", 0.0) or 0.0)
+        if j.get("oend") is not None:
+            XQEND[0] = float(j["oend"])
         log("keeping the output clock of the HLS engine")
     elif time.time() - j["t"] < RSW and (j.get("src") == src or RST):
         dl = {int(k): v for k, v in j["dl"].items()}
@@ -868,8 +898,18 @@ def killall():
             p.kill()
         except Exception:
             pass
+def stop(*a):
+    # Stopped by the hub (a hand switch, a retune, the viewer leaving): stop the remuxer first so nothing more is fed,
+    # then record the output end, as hlsloop does. The writer saves at most 5 times a second, so without this a hand
+    # switch read an output end up to 0.2 s old and the successor stepped back in time at the splice. The handler runs
+    # in the main thread, which may already hold the state lock: never wait for it.
+    killall()
+    if sl.acquire(timeout=0.5):
+        sl.release()
+        save()
+    os._exit(0)
 for g in (15, 2, 1):
-    signal.signal(g, lambda *a: (killall(), os._exit(0)))
+    signal.signal(g, stop)
 Q = collections.deque()
 Qs = [0.0]
 ql = threading.Lock()
@@ -879,6 +919,8 @@ wput = mono()
 if (prim if prim is not None else oprim) in dl:
     # Also after a restart on another URL (a line move or a hand switch), so the output timeline continues.
     qend = dl[prim if prim is not None else oprim] + off
+elif XQEND[0] is not None:
+    qend = XQEND[0]   # took over from the HLS engine: its output end continues our timeline
 
 FMTU = [None]
 
@@ -1094,9 +1136,11 @@ def watch():
         except Exception as x:
             fails += 1
             if fails == 3:
-                log("viewer buffer: Channels DVR not reachable (%s)" % str(x)[:80])
+                log("viewer buffer: Channels DVR not reachable (%s); checking again less often" % str(x)[:80])
             if not base and mono() - t0 > 120:
                 time.sleep(28)
+            elif fails >= 3:
+                time.sleep(min(5 * (fails - 2), 30))   # a hung DVR is not polled every 2 s
         time.sleep(2)
 
 def writer():
@@ -1597,7 +1641,7 @@ def conn(r):
         if Qs[0] > QMAX:
             if QMAX not in warned:
                 warned.add(QMAX)
-                log("input stream is arriving faster than real time (more than %.0fs queued); reading it at playback speed" % QMAX)
+                log("playback is behind what has been fetched (more than %.0fs queued); reading it at playback speed" % QMAX)
             while run and Qs[0] > QMAX - 5 and (not gone()):
                 rb = mono()
                 time.sleep(0.2)
@@ -1744,7 +1788,7 @@ while not gone():
         rs = getattr(e, "response", None)
         c = getattr(rs, "status_code", 0)
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
-        dl_ = rwait(ra, tout) if ra.isdigit() else min(2 * err, 10) if c in BUSY else 0.2 if err == 1 else min(err - 1, 5)
+        dl_ = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else 0.2 if err == 1 else min(err - 1, 5)
         if stalled and Qs[0] <= RLOW and (mono() - lv > FAILT):
             dl_ = max(dl_, 1.0 if "slower than real time" in str(e) else 5.0)
         if not stalled or Qs[0] > RLOW:

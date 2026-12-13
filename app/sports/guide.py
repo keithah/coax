@@ -224,11 +224,11 @@ def _worst(starts, ends, start, stop):
                key=lambda x: x[1], default=(start - AHEAD, 0))
 
 
-def plan(games, config, now, held=None):
-    """{game key: {"state": "in_guide", "no_source" or "over_limit", "channel": number or None, "from", "by"}} of
-    every followed game not over yet; the parts of a card also carry "card", the card's key. held: {game key: number}
-    of the stored game channels (a card is held when any of its parts is). A followed untimed game is
-    {"state": "no_time", "channel": None, "from": None, "by"} until its date is over everywhere."""
+def _place(units, held, config, now):
+    """(placed, refused) units of plan()'s placement loop: priority order (held numbers first), a unit refused
+    when the running peak in its window (itself included) passes LIMIT, held units never refused. held:
+    {game key: number}. Shared by plan() and check() so the gate and the planner run the same placement
+    (Dec 2026 review)."""
     held = held or {}
     order = {str(p.get("id")): i for i, p in enumerate((config or {}).get("providers") or [])}
 
@@ -241,7 +241,31 @@ def plan(games, config, now, held=None):
         return (mine(parts) is None, g["start"] - AHEAD > now, ("team", "league", "game").index(b), g["start"], order.get(str(first), len(order)),
                 g["key"])
 
-    placed, starts, ends, out = [], [], [], {}
+    placed, refused, starts, ends = [], [], [], []
+    for g, b, parts in sorted(units, key=priority):
+        bisect.insort(starts, g["start"])
+        bisect.insort(ends, end(g))
+        if mine(parts) is None and _worst(starts, ends, g["start"], end(g))[1] > LIMIT:
+            starts.remove(g["start"])
+            ends.remove(end(g))
+            refused.append((g, b, parts))
+            continue
+        placed.append((g, b, parts))
+    return placed, refused
+
+
+def plan(games, config, now, held=None):
+    """{game key: {"state": "in_guide", "no_source" or "over_limit", "channel": number or None, "from", "by"}} of
+    every followed game not over yet; the parts of a card also carry "card", the card's key. held: {game key: number}
+    of the stored game channels (a card is held when any of its parts is). A followed untimed game is
+    {"state": "no_time", "channel": None, "from": None, "by"} until its date is over everywhere."""
+    held = held or {}
+
+    def mine(parts):
+        return next((held[k] for k in parts if k in held), None)
+
+    placed, refused = _place(_units(chosen(games, config, now)), held, config, now)
+    out = {}
 
     def put(g, b, parts, state, number):
         for k in parts:
@@ -249,15 +273,8 @@ def plan(games, config, now, held=None):
             if len(parts) > 1:
                 out[k]["card"] = g["key"]
 
-    for g, b, parts in sorted(_units(chosen(games, config, now)), key=priority):
-        bisect.insort(starts, g["start"])
-        bisect.insort(ends, end(g))
-        if mine(parts) is None and _worst(starts, ends, g["start"], end(g))[1] > LIMIT:
-            starts.remove(g["start"])
-            ends.remove(end(g))
-            put(g, b, parts, "over_limit", None)
-            continue
-        placed.append((g, b, parts))
+    for g, b, parts in refused:
+        put(g, b, parts, "over_limit", None)
     taken = []      # (from, end, number)
     for g, b, parts in sorted(placed, key=lambda x: (mine(x[2]) is None, x[0]["start"], x[0]["key"])):
         lo, hi = g["start"] - AHEAD, end(g)
@@ -288,12 +305,36 @@ def counter(games, planned, now):
 def check(games, old_config, new_config, now):
     """The fullest moment of a game channel the new follows add, as (moment, 24 hours later, count: the games under
     way then plus those starting in between) when it has more than LIMIT game channels, else None. games must hold every game of both configs' follows. Every chosen game counts, with or
-    without a source; a change that adds no game is never refused."""
-    old, new = chosen(games, old_config, now), _units(chosen(games, new_config, now))
-    starts, ends = sorted(g["start"] for g, _, _ in new), sorted(end(g) for g, _, _ in new)
-    worst = max((_worst(starts, ends, g["start"], end(g)) for g, _, parts in new if set(parts) - old.keys()),
+    without a source; a change that adds no game is never refused.
+
+    The decision runs plan()'s own placement (_place) on both configs with the stored held numbers, so the
+    gate and the planner cannot disagree (Dec 2026 review, refined after RevEngine): refused when the new
+    placement refuses a unit carrying a new part, or refuses a unit the old placement placed (the eviction
+    case: an earlier session picked today pushing an already-followed race out). The reported count is the
+    global peak over the new units, for the refusal message."""
+    from . import channels as store_mod
+    try:
+        held = store_mod.held()   # stored numbers under the keys the index uses now (_renamed), as plan() sees them
+        # plan() also weighs stored parts the index no longer lists (with_stored): simulate on the same games
+        # (RevEngine review), or the gate accepts follows the planner then refuses.
+        games = store_mod.with_stored(games, store_mod._renamed(store_mod._load()["channels"]))
+    except Exception:  # noqa: BLE001 - an unreadable store: simulate with nothing held, as a fresh plan would
+        held = {}
+    old_keys = set(chosen(games, old_config, now))
+    placed_old, _refused_old = _place(_units(chosen(games, old_config, now)), held, old_config, now)
+    units = _units(chosen(games, new_config, now))
+    _placed_new, refused_new = _place(units, held, new_config, now)
+    was_placed = {tuple(parts) for _g, _b, parts in placed_old}
+    if not any(set(parts) - old_keys or tuple(parts) in was_placed for _g, _b, parts in refused_new):
+        return None
+    all_starts = sorted(g["start"] for g, _, _ in units)
+    all_ends = sorted(end(g) for g, _, _ in units)
+    worst = max((_worst(all_starts, all_ends, g["start"], end(g)) for g, _, parts in units if set(parts) - old_keys),
                 key=lambda x: x[1], default=None)
-    return (worst[0], worst[0] + WINDOW, worst[1]) if worst and worst[1] > LIMIT else None
+    if worst is None:   # the eviction case: every refused unit was already followed; still name the window
+        worst = max((_worst(all_starts, all_ends, g["start"], end(g)) for g, _, _parts in refused_new),
+                    key=lambda x: x[1], default=None)
+    return (worst[0], worst[0] + WINDOW, worst[1]) if worst else None
 
 
 def message(window, zone):

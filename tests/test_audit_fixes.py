@@ -114,7 +114,9 @@ class AuditFixes(ApiTestCase):
         held = {str(cid): {"backups": [{"provider": "p1", "stream_id": "2", "checked": True}]}}
         self.request("PUT", "/api/suggestions", {"rev": 0, "pending": held})
         now = __import__("time").time()
-        self.app.health._block(cid, ("p1", "1"), "placeholder", "", now)
+        deferred = []
+        self.app.health._block(cid, ("p1", "1"), "placeholder", "", now, deferred)
+        self.app.health._run_deferred(deferred)
         self.app._apply_renamed("p1", {"1": "101", "2": "102"})
         self.assertIn("101", [r["stream_id"] for r in self.store.get()["channels"][0]["streams"]])
         self.assertEqual(self.request("GET", "/api/suggestions")[1]["pending"][str(cid)]["backups"][0]["stream_id"],
@@ -138,9 +140,9 @@ class AuditFixes(ApiTestCase):
         self.addCleanup(setattr, backups, "suggest", saved)
         self.refreshed_provider()   # picks US| NEWS
         self.request("POST", "/api/channels", {"name": "CNN", "streams": [{"provider": "p1", "stream_id": "1"}]})
-        self.request("POST", "/api/automatch", {"ids": [1]})
+        self.automatch([1])
         self.request("PUT", "/api/providers/p1/groups", {"groups": []})
-        self.request("POST", "/api/automatch", {"ids": [1]})
+        self.automatch([1])
         self.assertEqual(seen, [["1", "2"], []])
 
 

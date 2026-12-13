@@ -513,6 +513,26 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(index.status()["sources"], {"espn": "ok", "justwatch": "ok", "thesportsdb": "ok"})
         self.assertEqual(len(index.games(NOW, NOW + D)), 3)
 
+    def test_on_publish_fires_at_the_intermediate_publish(self):
+        # The hook main.start_sports uses to plan game channels from the ESPN-only cold-start publish
+        # instead of waiting for the full build (Dec 2026 review): it fires once, when the index first
+        # reads ready, before any JustWatch read.
+        order, seen = [], []
+        asked, fakes = self.cold(["US"])
+        real_justwatch = fakes["justwatch"]
+
+        def justwatch(country, day):
+            order.append("justwatch")
+            return real_justwatch(country, day)
+
+        def hook():
+            order.append("hook")
+            seen.append((index.status()["state"], len(index.games(NOW, NOW + D))))
+        fakes["justwatch"] = justwatch
+        index.refresh({"thesportsdb_key": "k"}, now=NOW, sources=fakes, sleep=lambda s: None, on_publish=hook)
+        self.assertEqual(seen, [("ready", 2)])                    # ESPN's two games, ready at the hook
+        self.assertEqual(order[0], "hook")                        # ...before the first JustWatch read
+
     def test_no_index_yet(self):
         os.remove(index.path())
         self.assertEqual(index.tree(), [])

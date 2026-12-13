@@ -114,7 +114,9 @@ export function openModal({ title, body = "", foot = "", wide = false, onClose }
       setTimeout(() => back.remove(), 160);
       document.removeEventListener("keydown", onKey, true);
       onClose && onClose();
-      prevFocus && prevFocus.focus && prevFocus.focus();
+      // Focus the opener only if it is still in the document: a redraw while the dialog was up (the common
+      // save-then-render flow) detached it, and focusing a detached node drops keyboard focus to <body>.
+      if (prevFocus && prevFocus.focus && prevFocus.isConnected) prevFocus.focus();
     },
   };
   const onKey = (e) => {

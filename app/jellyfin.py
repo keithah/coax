@@ -113,8 +113,15 @@ def _show_name(show, main):
 
 
 def owner(content):
-    """The provider id a .strm file plays from: "p1" from "<base>/vod/p1/m/123.mkv"."""
-    parts = content.strip().split("/")
+    """The provider id a .strm file plays from: "p1" from "<base>/vod/p1/m/123.mkv". The COAX_STRM shape is
+    required (Dec 2026 review): a user's own .strm whose URL merely contains a segment equal to a provider id
+    was treated as that provider's file (kept forever, forcing version renames on its same-named movies). The
+    base is deliberately NOT compared (RevEngine review): after a Base URL change every existing .strm still
+    carries the old base, and attribution must survive that or the keep-guard would delete protected files."""
+    match = COAX_STRM.fullmatch((content or "").strip())
+    if not match:
+        return ""
+    parts = match.group(0).split("/")
     return parts[-3] if len(parts) >= 3 else ""
 
 

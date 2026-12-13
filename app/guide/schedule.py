@@ -193,9 +193,22 @@ class SportsdbBusy(Exception):
     code = 429      # read as the 429 it stands for (sports.sources._failed)
 
 
+def _retry_after(headers):
+    """Seconds from a Retry-After header (delta-seconds only), or None. A date form is ignored."""
+    try:
+        value = headers.get("Retry-After") if headers is not None else None
+    except Exception:  # noqa: BLE001 - no header is no instruction
+        return None
+    try:
+        seconds = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds > 0 else None
+
+
 def _sportsdb_get(url, sleep=time.sleep, now=time.monotonic):
     """One request through the gate: spaced SPORTSDB_GAP apart (SPORTSDB_PREMIUM_GAP with a premium key), refused
-    during the cool-down after a 429."""
+    during the cool-down after a 429. The cool-down is the server's Retry-After when it sends one, else SPORTSDB_COOL."""
     global _sportsdb_next, _sportsdb_cool
     with _sportsdb_gate:
         if now() < _sportsdb_cool:
@@ -207,7 +220,7 @@ def _sportsdb_get(url, sleep=time.sleep, now=time.monotonic):
             return events._espn_json(url, timeout=SPORTSDB_TIMEOUT)
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                _sportsdb_cool = now() + SPORTSDB_COOL
+                _sportsdb_cool = now() + (_retry_after(exc.headers) or SPORTSDB_COOL)
             raise
         finally:
             _sportsdb_next = now() + _sportsdb_gap(url)

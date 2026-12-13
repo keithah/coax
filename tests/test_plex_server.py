@@ -266,6 +266,16 @@ class AuthTest(unittest.TestCase):
         self.assertEqual(self.auth.authorize("stranger"), authmod.DENIED)
         self.assertEqual(self.auth.authorize(""), authmod.DENIED)
 
+    def test_grant_is_by_title_never_by_positional_section_id(self):
+        # A personal library at section 1 (created before Connect made the control libraries at 3/4) must
+        # not grant every Coax movie to someone shared only that library. (RevEngine review)
+        class D(dict):
+            pass
+        personal = [D(key="1", title="My Movies"), D(key="2", title="My Shows")]
+        self.assertEqual(authmod.grant_of(personal), authmod.Grant(True, False, False))
+        control = [D(key="7", title="Coax Movies"), D(key="9", title="Coax TV Shows")]
+        self.assertEqual(authmod.grant_of(control), authmod.Grant(True, True, True))
+
     def test_cache_two_minutes_valid_thirty_seconds_invalid(self):
         for _ in range(5):
             self.auth.authorize("good")
@@ -354,9 +364,15 @@ class ViewStateTest(unittest.TestCase):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root, True)
         path = os.path.join(root, "cache", "plex-viewstate.json")
-        views = playback.ViewState(path)
+        now = [1000.0]   # a controllable clock: saves from progress reports are throttled to SAVE_EVERY
+        views = playback.ViewState(path, clock=lambda: now[0])
         views.timeline("101", "playing", 60000, 100000)
         self.assertEqual(playback.ViewState(path).get("101")["viewOffset"], 60000)
+        views.timeline("101", "playing", 61000, 100000)   # inside the throttle: in memory, not yet on disk
+        self.assertEqual(playback.ViewState(path).get("101")["viewOffset"], 60000)
+        now[0] += playback.SAVE_EVERY + 1
+        views.timeline("101", "playing", 62000, 100000)   # past it: written
+        self.assertEqual(playback.ViewState(path).get("101")["viewOffset"], 62000)
         for offset in (91000, 95000, 99000):   # past 90%: watched once, not once per report
             views.timeline("101", "playing", offset, 100000)
         state = playback.ViewState(path).get("101")
@@ -364,7 +380,8 @@ class ViewStateTest(unittest.TestCase):
         self.assertNotIn("viewOffset", state)
         views.scrobble("101")
         saves = []
-        views._save = lambda real=views._save: (saves.append(1), real())
+        real_save = views._save
+        views._save = lambda **kw: (saves.append(1), real_save(**kw))
         views.scrobble("303", "304")
         views.unscrobble("303", "304")
         self.assertEqual(saves, [1, 1])   # a whole show in one write each way
@@ -372,6 +389,8 @@ class ViewStateTest(unittest.TestCase):
         views.unscrobble("101")
         self.assertEqual(playback.ViewState(path).get("101"), {})
         views.timeline("202", "paused", 30000, 100000)
+        now[0] += playback.SAVE_EVERY + 1
+        views.timeline("202", "paused", 31000, 100000)
         with open(path, "w") as handle:
             handle.write('{"303": {"viewOffset": 5000}}')
         views.reload()   # a restored backup
@@ -379,7 +398,7 @@ class ViewStateTest(unittest.TestCase):
         views.restore(b'{"404": {"viewOffset": 7000}}')   # file and memory together
         self.assertEqual(views.items(), {"404": {"viewOffset": 7000}})
         self.assertEqual(playback.ViewState(path).items(), {"404": {"viewOffset": 7000}})
-        views.timeline("202", "paused", 30000, 100000)
+        views.timeline("202", "stopped", 30000, 100000)   # a stopped report saves at once (throttle bypassed)
         self.assertEqual(playback.ViewState(path).items()["202"]["viewOffset"], 30000)   # Continue Watching lists it
 
 
@@ -732,16 +751,11 @@ class FacadeTest(unittest.TestCase):
             self.cfg["plex"]["identity_url"] = saved
 
 
-class ChosenMediaTest(unittest.TestCase):
-    def test_media_index_puts_the_chosen_version_first(self):
-        item = {"type": "movie", "Media": [{"id": 1, "Part": [{"id": 11}]}, {"id": 2, "Part": [{"id": 22}]},
-                                           {"id": 3, "Part": [{"id": 33}]}]}
-        chosen = plexserver._chosen_media(item, "2")
-        self.assertEqual([m["id"] for m in chosen["Media"]], [3, 1, 2])
-        self.assertEqual(plexserver._first_part(chosen)["id"], 33)
-        self.assertEqual([m["id"] for m in item["Media"]], [1, 2, 3])   # the cached answer is untouched
-        for index in (None, "0", "7", "-1", "x"):
-            self.assertIs(plexserver._chosen_media(item, index), item)
+class FirstPartTest(unittest.TestCase):
+    def test_first_part_finds_the_first_media_part(self):
+        item = {"type": "movie", "Media": [{"id": 1, "Part": [{"id": 11}]}, {"id": 2, "Part": [{"id": 22}]}]}
+        self.assertEqual(plexserver._first_part(item)["id"], 11)
+        self.assertIsNone(plexserver._first_part({"type": "movie", "Media": []}))
 
 
 class SectionsFacadeTest(unittest.TestCase):

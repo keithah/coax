@@ -13,6 +13,7 @@ let root, timer, logTimer, history = new Map(), lastBytes = new Map(), logSeq = 
 export async function mount(el) {
   root = el;
   dvrMount++; dvrBusy = false;   // a read started by an earlier mount must neither render here nor block this mount's own read
+  logPollGen++; logPolling = false;   // the same, for the log tail: this mount's first fetch must not be skipped
   history = new Map(); lastBytes = new Map(); logSeq = null; logLines = []; follow = true; dvrAt = 0;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Live</div><h1>Status</h1><p class="sub">Sessions, connection slots and provider health, updated every few seconds.</p></div></div>
     <div class="kpis" id="kpis">${'<div class="card kpi"><span class="skel" style="width:50%"></span><span class="skel" style="width:40%;height:26px;margin-top:10px"></span></div>'.repeat(4)}</div>
@@ -624,23 +625,32 @@ function drawRefresh(map) {
   }).join("");
 }
 
+let logPolling = false, logPollGen = 0;
 async function pollLog() {
-  let r;
-  try { r = await api.log(logSeq ?? undefined, logSeq == null ? 300 : 500); } catch { return; }
-  if (!root.isConnected) return;
-  const lines = Array.isArray(r) ? r : r?.lines || [];
-  if (r?.last_seq != null) logSeq = r.last_seq;
-  if (!lines.length && logLines.length) return;
-  logLines = logLines.concat(lines).slice(-1000);
-  const el = $("#log", root);
-  if (!logLines.length) { el.innerHTML = `<span class="ts">Waiting for log lines…</span>`; return; }
-  el.innerHTML = logLines.map((l) => {
-    if (typeof l === "string") return esc(l);
-    const lv = ({ WARNING: "WARN", CRITICAL: "CRIT", ERROR: "ERROR" })[String(l.level || "").toUpperCase()] || String(l.level || "").toUpperCase();
-    const cls = lv.startsWith("ERR") || lv === "CRIT" ? "lv-err" : lv.startsWith("WARN") ? "lv-warn" : "";
-    const ts = l.ts ? (typeof l.ts === "number" ? new Date(l.ts * 1000) : new Date(l.ts)).toLocaleTimeString([], { hour12: false }) : "";
-    return `<span class="ts">${esc(ts)}</span> <span class="${cls}">${esc(lv.padEnd(5).slice(0, 5))}</span> ${l.name ? `<span class="ts">${esc(l.name)}</span> ` : ""}<span class="${cls}">${esc(l.msg ?? "")}</span>`;
-  }).join("\n");
-  if (follow) scrollLog();
+  // One poll at a time per mount (Dec 2026 review, as in logs.js): overlapping polls with the same seq
+  // duplicated lines, and an earlier mount's pending poll must neither suppress this mount's initial tail
+  // nor feed it a stale delta (CodeRabbit review, PR #43).
+  if (logPolling) return;
+  const gen = logPollGen;
+  logPolling = true;
+  try {
+    let r;
+    try { r = await api.log(logSeq ?? undefined, logSeq == null ? 300 : 500); } catch { return; }
+    if (gen !== logPollGen || !root.isConnected) return;
+    const lines = Array.isArray(r) ? r : r?.lines || [];
+    if (r?.last_seq != null) logSeq = r.last_seq;
+    if (!lines.length && logLines.length) return;
+    logLines = logLines.concat(lines).slice(-1000);
+    const el = $("#log", root);
+    if (!logLines.length) { el.innerHTML = `<span class="ts">Waiting for log lines…</span>`; return; }
+    el.innerHTML = logLines.map((l) => {
+      if (typeof l === "string") return esc(l);
+      const lv = ({ WARNING: "WARN", CRITICAL: "CRIT", ERROR: "ERROR" })[String(l.level || "").toUpperCase()] || String(l.level || "").toUpperCase();
+      const cls = lv.startsWith("ERR") || lv === "CRIT" ? "lv-err" : lv.startsWith("WARN") ? "lv-warn" : "";
+      const ts = l.ts ? (typeof l.ts === "number" ? new Date(l.ts * 1000) : new Date(l.ts)).toLocaleTimeString([], { hour12: false }) : "";
+      return `<span class="ts">${esc(ts)}</span> <span class="${cls}">${esc(lv.padEnd(5).slice(0, 5))}</span> ${l.name ? `<span class="ts">${esc(l.name)}</span> ` : ""}<span class="${cls}">${esc(l.msg ?? "")}</span>`;
+    }).join("\n");
+    if (follow) scrollLog();
+  } finally { if (gen === logPollGen) logPolling = false; }
 }
 function scrollLog() { const el = $("#log", root); if (el) el.scrollTop = el.scrollHeight; }

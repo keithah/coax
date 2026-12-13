@@ -247,9 +247,19 @@ class GroupZoneParseTests(unittest.TestCase):
         p = self.gparse("LIVE EVENT 01 - 1:30am X", day=datetime.date(2026, 11, 1))
         self.assertEqual(p["start"].fold, 0)
         self.assertEqual(p["start"].utcoffset(), datetime.timedelta(hours=-4))
-        # 2:30 am does not exist on Mar 8, 2026: still one instant, no exception.
+        # 2:30 am does not exist on Mar 8, 2026 (clocks jump 2:00 -> 3:00): the first instant that exists
+        # is taken, not combine()'s silent 3:30 reading an hour late. (Dec 2026 review)
         p = self.gparse("LIVE EVENT 01 - 2:30am X", day=datetime.date(2026, 3, 8))
         self.assertEqual(p["kind"], "event")
+        self.assertEqual(p["start"], datetime.datetime(2026, 3, 8, 3, 0, tzinfo=NY))
+        self.assertEqual(p["start"].utcoffset(), datetime.timedelta(hours=-4))
+
+    def test_bare_time_named_zone_takes_its_own_day(self):
+        # Group zone PT, name says ET: at Mon 01:00 ET (Sun 22:00 PT) the day is Monday in the name's clock,
+        # not Sunday in the group's. (Dec 2026 review)
+        now = datetime.datetime(2026, 12, 7, 6, 0, tzinfo=datetime.timezone.utc)   # Mon 1am ET, Sun 10pm PT
+        p = self.gparse("LIVE EVENT 01 - 10:00pm ET Snowball Derby Five Flags", group_zone=self.LA, now=now)
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 7, 22, 0, tzinfo=NY))
 
     def test_bare_24_hour_time(self):
         p = self.gparse("LIVE EVENT 01 - 19:30 Snowball Derby", day=self.DAY)
@@ -329,6 +339,22 @@ class EntriesTests(unittest.TestCase):
     def programs(self, cfg=None):
         _channels, progs = events.entries(cfg or make_config(), "main", NOW)
         return [(p.get("channel"), p) for p in progs], _channels
+
+    def test_a_far_future_event_gets_one_long_row_not_hundreds_of_hourly_ones(self):
+        # A name dated weeks out used to write one programme per hour from the build hour: ~500 rows per
+        # channel bloating the lineup XMLTV. Hourly rows now cover only the last day before kickoff, with
+        # one long programme before that. (Dec 2026 review)
+        far = "NHL 01: New Jersey Devils vs. Vegas Golden Knights @ 19 Nov 06:00 PM ET"
+        with mock.patch.dict(STREAMS, {("p1", "1"): far}):
+            progs, _chans = self.programs()
+        one = [p for c, p in progs if c == "coax-1"]
+        before = [p for p in one if events._NOT_A_PROGRAM.match(p.findtext("title"))]
+        self.assertLessEqual(len(before), 25)                     # 1 long row + at most 24 hourly rows
+        first = before[0]
+        self.assertEqual(first.get("start")[8:12], "1600")        # NOW's hour (the build hour, as in test_airings_and_blocks)
+        self.assertEqual(first.get("stop")[:8], "20261118")       # the long row ends a day before kickoff
+        airings = [p for p in one if p.find("episode-num") is not None]
+        self.assertEqual([p.findtext("title") for p in airings], ["NHL Hockey"])   # the game itself, once
 
     def test_airings_and_blocks(self):
         progs, chans = self.programs()
@@ -734,6 +760,20 @@ class EspnScoreboardTests(unittest.TestCase):
         self.assertIsNone(espn.game(parse("ESPN+ 20: Tulsa vs. Temple @ Oct 30 7:00PM ET")))     # on the refused board
         self.assertEqual(espn.game(parse("ESPN+ 110: Georgia Southern vs. Kentucky @ Oct 30 7:00PM ET"))["league"],
                          "NCAA Men's Soccer")                            # the other boards still count
+
+    def test_every_board_refused_is_down_not_an_empty_day(self):
+        # Every board answering HTTP error (an ESPN outage) used to keep an authoritative empty day:
+        # resolve() stored the miss for RESOLVE_RETRY and the kept copy read as "no games" for 2 h.
+        # All-refused is down now: nothing is kept, and the next rebuild asks again. (Dec 2026 review)
+        import urllib.error
+
+        def get_json(url):
+            raise urllib.error.HTTPError(url, 503, "Service Unavailable", {}, None)
+        espn = events.Espn(get_json=get_json)
+        with mock.patch.object(events, "_keep_day") as kept:
+            self.assertIsNone(espn.game(parse("ESPN+ 110: Georgia Southern vs. Kentucky @ Oct 30 7:00PM ET")))
+            kept.assert_not_called()
+        self.assertTrue(espn._down)
 
     def test_slow_espn_stops_at_the_deadline(self):
         ticks = iter(range(0, 10000, 30))

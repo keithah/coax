@@ -167,18 +167,6 @@ def viewer_of(handler):
     return address
 
 
-def _window(chunks, start, end):
-    """Bytes start..end of a file read from its first byte. Yields empty chunks while skipping, so the caller can
-    still stop for a newer seek."""
-    pos = 0
-    for chunk in chunks:
-        lo, hi = max(start - pos, 0), min(end + 1 - pos, len(chunk))
-        pos += len(chunk)
-        yield chunk[lo:hi] if lo < hi else b""
-        if pos > end:
-            return
-
-
 def _player_gone(handler):
     """True when the player has closed this request (it gave the read up). Never blocks; a handler with no socket of
     its own (in a test) never counts as gone."""
@@ -354,6 +342,8 @@ class Play:
         self.stray = stray             # made only by reads that look stray (see Plays.serve), not yet any other read
         self.resting = False           # its player opened another title: it holds no provider connection while idle
         self.ahead = AHEAD_MIN         # its read-ahead in bytes (Plays.ahead_for), worked out again every AHEAD_RECHECK
+        self.hold_floor = 0            # eviction threshold floor while a paused buffer built under a larger
+                                       # read-ahead drains (ahead_for sets it when the cap shrinks)
         self.ahead_at = None           # when it was last worked out (monotonic)
         self.ahead_logged = 0          # the read-ahead last written to the log
         self.unneeded = None           # since when no request has wanted bytes from the provider (monotonic)
@@ -387,7 +377,7 @@ class Play:
 
     def hold_limit(self):
         """The most this play keeps in memory for its players: its read-ahead plus two pieces, PLAY_HOLD at least."""
-        return max(PLAY_HOLD, self.ahead + 2 * PIECE_HOLD)
+        return max(PLAY_HOLD, self.ahead + 2 * PIECE_HOLD, self.hold_floor)
 
     def keeps_line_for(self):
         """Seconds it keeps its line once nothing wants bytes from the provider (see LINGER). 0 for a title left."""
@@ -491,7 +481,26 @@ class Plays:
         silence = self.longest_silence(play.provider_id, now)
         rate = self.rate_of(play)
         seconds = max(COVER_MIN, SILENCE_FACTOR * silence) * HEADROOM
-        play.ahead = int(min(AHEAD_MAX, max(AHEAD_MIN, seconds * rate)))
+        ahead = int(min(AHEAD_MAX, max(AHEAD_MIN, seconds * rate)))
+        # Shared across concurrent plays (Dec 2026 review): AHEAD_MAX per play with no aggregate budget let two
+        # plays on a bursty panel bank multiple GB between them. The cap is divided by the plays in flight
+        # (never below AHEAD_MIN, the freeze protection); one play's budget is unchanged. ahead_for runs under
+        # play.cond, so the count is a snapshot: stopped plays excluded, no lock taken (RevEngine review).
+        try:
+            plays = sum(1 for p in list(self._plays.values()) if not p.stopped)
+        except Exception:  # noqa: BLE001 - a racing dict resize: the plain length is close enough
+            plays = len(self._plays)
+        if plays > 1:
+            ahead = min(ahead, max(AHEAD_MIN, AHEAD_MAX // plays))
+        # A smaller fetch window must not evict a buffered paused response built under the larger one
+        # (CodeRabbit review, PR #43): keep the previous eviction threshold as a floor until the buffer drains.
+        new_limit = max(PLAY_HOLD, ahead + 2 * PIECE_HOLD)
+        held_now = sum(len(w.buf) for w in play.wants)
+        if held_now > new_limit:
+            play.hold_floor = max(play.hold_floor, play.hold_limit())
+        elif held_now <= new_limit:
+            play.hold_floor = 0
+        play.ahead = ahead
         play.ahead_at = now
         if play.ahead != play.ahead_logged:
             play.ahead_logged = play.ahead

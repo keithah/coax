@@ -265,13 +265,92 @@ class SportsWorkerTest(unittest.TestCase):
 
         class Stop(BaseException):
             pass
-        fake = mock.Mock()
-        threads = []
+
+        class NeverWoken:
+            def set(self):
+                pass
+
+            def clear(self):
+                pass
+
+            def wait(self, _seconds):
+                return False            # the hourly timer always expires at once here
+
+        fake, threads, calls = mock.Mock(), [], []
+
+        def imports(_name):
+            calls.append(_name)
+            if len(calls) == 1:
+                raise OSError("io")     # the first pass cannot even import: logged, not fatal
+            if len(calls) > 4:
+                raise Stop()            # enough: end the worker the way the test's clock would
+            return fake
         with mock.patch.object(main.threading, "Thread", side_effect=lambda **kw: threads.append(kw) or mock.Mock()):
             main.start_sports(mock.Mock(), first=0, every=1)
-        with mock.patch.object(main.importlib, "import_module", side_effect=[OSError("io")] + [fake] * 3), \
-                mock.patch.object(main.time, "sleep", side_effect=[None, None, Stop()]), \
+        with mock.patch.object(main.threading, "Event", NeverWoken), \
+                mock.patch.object(main.importlib, "import_module", side_effect=imports), \
+                mock.patch.object(main.time, "sleep", lambda _s: None), \
                 self.assertLogs("coax", "ERROR"), self.assertRaises(Stop):
             threads[0]["target"]()
         self.assertEqual(fake.refresh.call_count, 1)    # the pass after the failure ran
         self.assertEqual(fake.plan.call_count, 1)
+
+
+class SeedFollowsTest(unittest.TestCase):
+    """D1 migration seeding: team follows from teams-tagged event groups, once per team (RevEngine review)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for patch in (mock.patch.object(configmod, "DATA_DIR", self.tmp.name),
+                      mock.patch("app.guide.CACHE_DIR", self.tmp.name)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_seeds_once_and_never_resurrects_an_unfollowed_team(self):
+        import copy as _copy
+        from app.sports import index as sports_index
+        from tests.test_sports_index import game as source_game
+
+        # A one-game index: an NFL game, so the alias table files league_id "football/nfl".
+        nfl = source_game("espn", "nfl1", "National Football League", "football/nfl", NOW + 2 * H,
+                          ("Kansas City Chiefs", "kc1"), ("Buffalo Bills", "buf1"), country="United States")
+        sports_index.refresh({}, now=NOW, sources={"espn": lambda day: [nfl] if day == "20261211" else []},
+                             sleep=lambda s: None)
+        league_key = sports_index.league_key_for("espn", "football/nfl")
+        self.assertTrue(league_key, sports_index.tree())
+        kc = next(t["key"] for t in sports_index.league(league_key)["teams"] if "Kansas City" in t["name"])
+
+        # The provider catalog the channel's stream is read from.
+        os.makedirs(os.path.join(self.tmp.name, "cache"), exist_ok=True)
+        with open(os.path.join(self.tmp.name, "cache", "catalog-p1.json"), "w") as f:
+            json.dump({"streams": [{"stream_id": "1", "name": "Kansas City Chiefs", "group": "NFL Teams"}],
+                       "groups": ["NFL Teams"]}, f)
+
+        cfg = {"providers": [{"id": "p1", "groups": ["NFL Teams"],
+                              "event_groups": {"NFL Teams": {"kind": "teams", "league": "football/nfl"}}}],
+               "channels": [{"id": 1, "name": "Kansas City Chiefs", "enabled": True,
+                             "streams": [{"provider": "p1", "stream_id": "1"}],
+                             "guide": {"mode": "gracenote", "station_id": "", "xmltv_id": ""}}],
+               "sports": {"guide": []}}
+
+        class Store:
+            def __init__(self, c):
+                self.cfg = c
+
+            def get(self):
+                return self.cfg
+
+            def update(self, mutate):
+                c = _copy.deepcopy(self.cfg)
+                r = mutate(c)
+                self.cfg = c
+                return r
+
+        store = Store(cfg)
+        self.assertEqual(channels.seed_follows(store), 1)                       # seeded once
+        self.assertEqual(store.cfg["sports"]["guide"], [{"kind": "team", "key": kc}])
+        self.assertEqual(channels.seed_follows(store), 0)                       # not again
+        store.cfg["sports"]["guide"] = []                                       # the user unfollows
+        self.assertEqual(channels.seed_follows(store), 0)                       # never resurrected
+        self.assertEqual(store.cfg["sports"]["guide"], [])
