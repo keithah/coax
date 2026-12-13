@@ -68,7 +68,8 @@ class UiPageTests(unittest.TestCase):
         js = source("status.js")
         about = re.search(r"^function viewerAbout\(.*?^}\n", js, re.S | re.M).group(0)
         vod = re.search(r"^function vodCardInner\(.*?^}\n", js, re.S | re.M).group(0)
-        card = re.search(r"^function cardInner\(.*?^}\n", js, re.S | re.M).group(0)
+        card = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
+                       for n in ("viewerRows", "viewerHtml", "cardInner"))
         stubs = ("const history = new Map(); const esc = (s) => String(s); const icon = () => '';"
                  "const spark = () => ''; const fmtRate = () => ''; const fmtDuration = () => '';"
                  "const fmtBytes = () => ''; const stopVodButton = () => ''; const stopChannelButton = () => '';"
@@ -96,6 +97,24 @@ class UiPageTests(unittest.TestCase):
         self.assertIn("<b>Den</b>", named)                   # Channels DVR named its viewer: shown, not the DVR
         self.assertIn("AppleTV14,1 · tvOS 27", named)
         self.assertNotIn("10.9.9.9", named)
+
+    def test_channels_dvr_plays_go_on_their_channels_card(self):
+        js = source("status.js")
+        fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
+                      for n in ("joinPlays", "viewerRows"))
+        sessions = [{"channel_id": 1}, {"channel_id": 1}, {"channel_id": 2, "kind": "watch"}]
+        dvr = [{"key": "a", "kind": "live", "coax_id": 1, "client": "Den"},
+               {"key": "b", "kind": "live", "coax_id": 2, "client": "Loft"},
+               {"key": "c", "kind": "recording", "client": "Den"}]
+        card = {"channel_id": 1, "clients": [{"ip": "172.18.0.1"}]}   # Channels DVR's own connection
+        got = run(fns + "const j = joinPlays(%s, %s); console.log(JSON.stringify([j.mine.map((m) => m.map((d) => d.key)),"
+                  " j.left.map((d) => d.key), viewerRows(%s, j.mine[0]).map((r) => r.c.name),"
+                  " viewerRows({watchers: [{name: 'Den'}, {name: 'Porch'}]}, j.mine[0]).map((r) => [r.c.name, !!r.d])]))"
+                  % (json.dumps(sessions), json.dumps(dvr), json.dumps(card)))
+        self.assertEqual(got[0], [["a"], [], []])          # the first instance takes it; a browser watch takes none
+        self.assertEqual(got[1], ["b", "c"])
+        self.assertEqual(got[2], ["Den"])
+        self.assertEqual(got[3], [["Den", True], ["Porch", False]])
 
     def test_status_card_lists_only_the_playing_stream_until_opened(self):
         js = source("status.js")

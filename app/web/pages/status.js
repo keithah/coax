@@ -8,19 +8,19 @@ const SPARK_N = 40;
 const VOD_RATE_MS = 60000;   // an on demand play's bitrate is its average over this long
 const DVR_MS = 5000;         // Channels DVR monitor: asked at most this often
 let dvrAt = 0, dvrBusy = false, dvrMount = 0;
+let dvrPlays = [], shown = null;   // Channels DVR's plays, and coax's sessions and on demand plays: one grid, two reads
 let root, timer, logTimer, history = new Map(), lastBytes = new Map(), logSeq = null, logLines = [], failed = false, follow = true, net = null;
 
 export async function mount(el) {
   root = el;
   dvrMount++; dvrBusy = false;   // a read started by an earlier mount must neither render here nor block this mount's own read
   logPollGen++; logPolling = false;   // the same, for the log tail: this mount's first fetch must not be skipped
-  history = new Map(); lastBytes = new Map(); logSeq = null; logLines = []; follow = true; dvrAt = 0;
+  history = new Map(); lastBytes = new Map(); logSeq = null; logLines = []; follow = true; dvrAt = 0; dvrPlays = []; shown = null;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Live</div><h1>Status</h1><p class="sub">Sessions, connection slots and provider health, updated every few seconds.</p></div></div>
     <div class="kpis" id="kpis">${'<div class="card kpi"><span class="skel" style="width:50%"></span><span class="skel" style="width:40%;height:26px;margin-top:10px"></span></div>'.repeat(4)}</div>
     <div class="grid" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr);align-items:start">
       <div class="stack">
-        <section><div class="row" style="margin-bottom:10px"><h2 style="font-size:15px;font-weight:620">Now playing</h2></div><div class="grid grid-auto" id="sessions"></div></section>
-        <section id="dvrSec" hidden><div class="row" style="margin-bottom:10px;gap:10px"><h2 style="font-size:15px;font-weight:620">Channels DVR</h2><span class="faint small ellip" id="dvrNote"></span></div><div class="grid grid-auto" id="dvrSessions"></div></section>
+        <section><div class="row" style="margin-bottom:10px;gap:10px"><h2 style="font-size:15px;font-weight:620">Now playing</h2><span class="faint small ellip" id="dvrNote"></span></div><div class="grid grid-auto" id="sessions"></div></section>
         <section class="card"><div class="card-head"><h2>Log</h2><label class="switch small"><input type="checkbox" id="follow" checked><span class="track"></span><span>Follow</span></label></div><div class="log" id="log" tabindex="0" aria-label="Log tail" aria-live="off"></div></section>
       </div>
       <div class="stack">
@@ -113,43 +113,46 @@ async function poll() {
     kpi("Line slots", `${used}<span class="faint" style="font-size:16px"> / ${cap}</span>`, "gauge", `${lines.length} line${lines.length === 1 ? "" : "s"}`),
     kpi("Throughput", fmtRate(total), "signal", `up ${fmtDuration(s.uptime)}${s.hub_running === false ? " · hub stopped" : ""}`),
   ].join("");
+  shown = { sessions, plays };
   drawSessions(sessions, plays);
   drawLines(lines);
   drawRefresh(s.refresh || {});
 }
 const kpi = (label, value, ic, sub) => `<div class="card kpi"><div class="kpi-icon">${icon(ic)}</div><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="faint small">${esc(sub)}</div></div>`;
 
+// Each session with the Channels DVR plays of its channel (the first instance takes them: the DVR does not say which
+// of two it reads), and the plays no card takes: recordings, videos, channels coax is not serving.
+function joinPlays(sessions, dvr) {
+  const left = new Set(dvr);
+  const mine = sessions.map((x) => {
+    const p = x.kind === "watch" ? [] : [...left].filter((d) => d.kind === "live" && d.coax_id === x.channel_id);
+    p.forEach((d) => left.delete(d));
+    return p;
+  });
+  return { mine, left: [...left] };
+}
 function drawSessions(sessions, plays = []) {
   const el = $("#sessions", root);
-  if (!sessions.length && !plays.length) {
+  const { mine, left } = joinPlays(sessions, dvrPlays);
+  if (!sessions.length && !plays.length && !left.length) {
     el.style.gridTemplateColumns = "minmax(0, 1fr)";
     el.innerHTML = `<div class="card">${emptyState({ art: "signal", title: "Nothing is playing", text: "When a client tunes a channel or plays a movie or episode on demand, it appears here with its viewer, line and throughput." })}</div>`;
     return;
   }
   el.style.gridTemplateColumns = "";
   if (!el.querySelector(".session-card")) el.innerHTML = "";
+  const cards = [
+    ...plays.map((x) => { const key = vkey(x); return [key, "vod-card", vodCardInner(x, key)]; }),
+    ...sessions.map((x, i) => { const key = skey(x); return [key, "", cardInner(x, key, mine[i])]; }),
+    ...left.map((x) => [`dvr~${x.key}`, "dvr-card", dvrInner(x)]),
+  ];
   const keep = new Set();
-  for (const x of plays) {
-    const key = vkey(x);
+  for (const [key, cls, inner] of cards) {
     keep.add(key);
-    const inner = vodCardInner(x, key);
     let card = el.querySelector(`.session-card[data-key="${CSS.escape(key)}"]`);
     if (!card) {
       card = document.createElement("article");
-      card.className = "card session-card vod-card";
-      card.dataset.key = key;
-      el.appendChild(card);
-    }
-    if (card._html !== inner) { card.innerHTML = inner; card._html = inner; }
-  }
-  for (const x of sessions) {
-    const key = skey(x);
-    keep.add(key);
-    const inner = cardInner(x, key);
-    let card = el.querySelector(`.session-card[data-key="${CSS.escape(key)}"]`);
-    if (!card) {
-      card = document.createElement("article");
-      card.className = "card session-card";
+      card.className = `card session-card ${cls}`.trim();
       card.dataset.key = key;
       el.appendChild(card);
     }
@@ -159,8 +162,11 @@ function drawSessions(sessions, plays = []) {
     const ol = card.querySelector("details.events ol");
     const top = ol ? ol.scrollTop : 0;
     const focused = focusOf(card);
+    const pic = card.querySelector(".dvr-art img");
     card.innerHTML = inner;
     card._html = inner;
+    const fresh = card.querySelector(".dvr-art img");   // keep the loaded picture: a new element blinks each poll
+    if (pic && fresh && pic.getAttribute("src") === fresh.getAttribute("src")) fresh.replaceWith(pic);
     showFeeds(card);
     refocus(card, focused);   // the card is redrawn every poll; keep the grip or button the user is on
     // Reopen the list before restoring its scroll: setting scrollTop forces a layout, and with the list still
@@ -186,6 +192,7 @@ function focusOf(card) {
   const a = document.activeElement;
   if (!a || !card.contains(a)) return null;
   if (a.hasAttribute("data-feeds-toggle")) return { toggle: true };
+  if (a.hasAttribute("data-dvr-stop")) return { dvr: a.dataset.dvrStop };
   const role = FOCUS_ROLES.find((r) => a.hasAttribute(r));
   const row = a.closest(".feed");
   return role && row ? { role, p: row.dataset.p, s: row.dataset.s } : null;
@@ -193,6 +200,7 @@ function focusOf(card) {
 function refocus(card, f) {
   if (!f) return;
   if (f.toggle) return card.querySelector("[data-feeds-toggle]")?.focus({ preventScroll: true });
+  if (f.dvr) return card.querySelector(`[data-dvr-stop="${CSS.escape(f.dvr)}"]`)?.focus({ preventScroll: true });
   const row = [...card.querySelectorAll(".feed")].find((r) => r.dataset.p === f.p && r.dataset.s === f.s);
   row?.querySelector(`[${f.role}]`)?.focus({ preventScroll: true });   // never pull a scrolled page back to the card
 }
@@ -225,24 +233,51 @@ function viewerAbout(host, loc) {
   return lines.length ? `<span class="faint viewer-about">${lines.join("")}</span>` : "";
 }
 function stopChannelButton(x) {
-  return `<button type="button" class="btn btn-sm btn-danger" data-stop="channel"${x.kind === "watch" ? ` data-watch="1"` : ""} data-ch="${esc(x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-n="${esc(x.channel || `Channel ${x.channel_id}`)}">Stop stream</button>`;
+  return `<button type="button" class="btn btn-sm btn-danger" data-stop="channel"${x.kind === "watch" ? ` data-watch="1"` : ""} data-ch="${esc(x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-n="${esc(x.channel || `Channel ${x.channel_id}`)}">${(x.watchers?.length || 0) > 1 ? "Stop stream for all" : "Stop stream"}</button>`;
 }
-function cardInner(x, key) {
+// The people on a channel: whoever coax sees (Channels DVR's names when it has them), each with what the DVR says
+// of their play. A play coax has no name for yet gets its own row.
+function viewerRows(x, plays) {
+  const left = new Set(plays);
+  const rows = (x.watchers?.length ? x.watchers : x.clients || []).map((c) => {
+    const d = c.name ? [...left].find((p) => p.client === c.name) : null;
+    left.delete(d);
+    return { c, d };
+  });
+  // Channels DVR's own connection says nothing once its plays name the people behind it.
+  const named = x.watchers?.length || !plays.length ? rows : [];
+  return [...named, ...[...left].map((d) => ({ c: { name: d.client, device: d.device, platform: d.platform, ip: d.ip }, d }))];
+}
+function viewerHtml({ c, d }) {
+  const about = [c.device, c.platform].filter(Boolean).join(" · ");
+  const conn = c.connected ? fmtDuration(c.connected > 1e9 ? Date.now() / 1000 - c.connected : c.connected) : "";
+  return `<div class="viewer-row" title="${esc(c.name ? "Watching through Channels DVR" : c.user_agent || "")}">
+    ${d ? brandIcon(d.brand) : icon("users", 'class="brand-ic"')}
+    <div class="viewer-who">${c.name ? `<span><b>${esc(c.name)}</b>${about ? ` <span class="faint">${esc(about)}</span>` : ""}</span>` : ""}
+      <span><span class="num">${esc(c.ip)}</span>${conn ? ` <span class="faint">${conn}</span>` : ""}</span>${viewerAbout(c.host, c.location)}
+      ${d ? `<span class="row row-wrap" style="gap:6px">${playBadges(d)}</span>` : ""}</div>
+    ${d ? dvrStopButton(d) : ""}</div>`;
+}
+function cardInner(x, key, plays = []) {
   {
     const h = history.get(key) || [];
-    // The people watching through Channels DVR when it names them, else whoever is connected to coax (the DVR itself).
-    const clients = x.watchers?.length ? x.watchers : x.clients || [];
+    const viewers = viewerRows(x, plays);
     const state = (x.state || "live").toLowerCase();
-    return `<div class="head">${logo(x.logo, x.channel)}<div style="min-width:0;flex:1"><div class="title">${esc(x.channel || `Channel ${x.channel_id}`)}</div>
-        <div class="faint small ellip">${esc(x.provider || x.provider_id || "")}${x.line ? ` · ${esc(x.line)}` : ""}</div></div>
+    const d = plays[0];
+    const name = x.channel || `Channel ${x.channel_id}`;
+    const via = [x.provider || x.provider_id || "", x.line || ""];
+    return `<div class="head">${d && d.art ? dvrArt(d) : logo(x.logo, x.channel)}<div style="min-width:0;flex:1"><div class="title${d ? " two" : ""}"${d ? ` data-pop="${esc(d.show || d.title || name)}"` : ""}>${esc(d ? d.show || d.title || name : name)}</div>
+        ${d && epLine(d) ? `<div class="faint small ellip">${esc(epLine(d))}</div>` : ""}
+        <div class="faint small ellip">${(d ? [d.channel, name, ...via] : via).filter(Boolean).map(esc).join(" · ")}</div></div>
         ${state === "live" || state === "running" ? `<span class="live-pill">LIVE</span>` : `<span class="badge badge-warn">${esc(state)}</span>`}</div>
+      ${d ? progressHtml(d) : ""}
       ${spark(h, key)}
       <div class="session-stats">
-        <div><div class="stat-label">Viewers</div><div class="stat-value">${clients.length}</div></div>
+        <div><div class="stat-label">Viewers</div><div class="stat-value">${viewers.length}</div></div>
         <div><div class="stat-label">Bitrate</div><div class="stat-value">${fmtRate(h[h.length - 1] || 0)}</div></div>
         <div><div class="stat-label">Uptime</div><div class="stat-value">${fmtDuration(x.uptime)}</div></div>
       </div>
-      ${clients.length ? `<div class="client-list">${clients.map((c) => `<span class="chip viewer-chip" title="${esc(c.name ? "Watching through Channels DVR" : c.user_agent || "")}" style="padding-right:10px">${icon("users", 'style="width:12px;height:12px"')}<span class="viewer-who">${c.name ? `<span><b>${esc(c.name)}</b>${c.device || c.platform ? ` <span class="faint">${esc([c.device, c.platform].filter(Boolean).join(" · "))}</span>` : ""}</span>` : ""}<span><span class="num">${esc(c.ip)}</span>${c.connected ? ` <span class="faint">${fmtDuration(c.connected > 1e9 ? Date.now() / 1000 - c.connected : c.connected)}</span>` : ""}</span>${viewerAbout(c.host, c.location)}</span></span>`).join("")}</div>` : ""}
+      ${viewers.length ? `<div class="viewer-list">${viewers.map(viewerHtml).join("")}</div>` : ""}
       <div class="row row-wrap" style="gap:6px">${tcBadge(x)}${speedBadge(x)}${feedBadge(x)}${x.degraded ? `<span class="badge badge-warn" title="The last 10 minutes had repeated failovers or long gaps without video. coax is still recovering it on its own."><span class="dot"></span>Unsteady feed</span>` : ""}</div>
       ${gameHtml(x)}
       ${fmtHtml(x)}
@@ -486,10 +521,11 @@ async function pollDvr(force = false) {
   dvrBusy = false;   // this mount's own read is done (an older mount's read never flips the flag of its successor)
   if (mine !== dvrMount || !root.isConnected) return;   // from an earlier mount: the new page reads afresh
   const on = !!d?.enabled;
-  $("#dvrSec", root).hidden = !on; $("#dvrCard", root).hidden = !on;
-  if (!on) return;
+  $("#dvrCard", root).hidden = !on;
+  dvrPlays = on ? d.now_playing || [] : [];
+  if (shown) drawSessions(shown.sessions, shown.plays);
+  if (!on) { $("#dvrNote", root).textContent = ""; return; }
   $("#dvrNote", root).textContent = d.stale ? `Channels DVR is not answering${d.at ? `, last read ${fmtAgo(new Date(d.at * 1000).toISOString())}` : ""}` : "";
-  drawDvrSessions(d.now_playing || []);
   const body = dvrCardHtml(d), el = $("#dvrBody", root);
   if (el._html !== body) { el.innerHTML = body; el._html = body; }
 }
@@ -501,55 +537,28 @@ const clock = (s) => {
 };
 const epLine = (x) => [x.season != null && x.episode != null ? `S${x.season} E${x.episode}` : "", x.episode_title && x.episode_title !== x.title ? x.episode_title : ""].filter(Boolean).join(" · ");
 const KIND = { live: "", recording: "Recording", video: "Video", web: "Web player" };
-function drawDvrSessions(list) {
-  const el = $("#dvrSessions", root);
-  if (!list.length) {
-    el.style.gridTemplateColumns = "minmax(0, 1fr)";
-    if (!el.querySelector(".dvr-none")) el.innerHTML = `<div class="card dvr-none faint small">Nothing is playing in Channels DVR.</div>`;
-    return;
-  }
-  el.style.gridTemplateColumns = "";
-  el.querySelector(".dvr-none")?.remove();
-  const keep = new Set();
-  for (const x of list) {
-    keep.add(x.key);
-    let card = el.querySelector(`.dvr-card[data-key="${CSS.escape(x.key)}"]`);
-    if (!card) {
-      card = document.createElement("article");
-      card.className = "card session-card dvr-card";
-      card.dataset.key = x.key;
-      el.appendChild(card);
-    }
-    // The head (images) is redrawn only when it changes; position, pause and the buttons every read.
-    const head = dvrHead(x), dyn = dvrDyn(x);
-    if (card._head !== head) { card.innerHTML = `${head}<div class="dvr-dyn"></div>`; card._head = head; card._dyn = null; }
-    if (card._dyn !== dyn) {
-      // A keyboard user on Stop keeps focus when the position under it is redrawn.
-      const had = card.querySelector(".dvr-dyn").contains(document.activeElement) && document.activeElement.hasAttribute("data-dvr-stop");
-      card.querySelector(".dvr-dyn").innerHTML = dyn; card._dyn = dyn;
-      if (had) card.querySelector(".dvr-dyn [data-dvr-stop]")?.focus({ preventScroll: true });
-    }
-  }
-  for (const card of [...el.querySelectorAll(".dvr-card")]) if (!keep.has(card.dataset.key)) card.remove();
+const dvrArt = (x) => `<span class="dvr-art">${x.art ? `<img src="${esc(art(x.art))}" alt="" data-fb="">` : icon("film")}</span>`;
+const playBadges = (x) => [x.paused ? `<span class="badge badge-warn">${icon("pause", 'style="width:11px;height:11px"')}Paused</span>` : "",
+  x.delivery ? `<span class="badge" title="How Channels DVR sends it to the device">${esc(x.delivery)}</span>` : "",
+  x.resolution ? `<span class="badge">${esc(x.resolution)}</span>` : ""].join("");
+const dvrStopButton = (x) => x.stoppable ? `<button type="button" class="btn btn-sm btn-danger" data-dvr-stop="${esc(x.key)}" data-n="${esc(x.show || x.title || "")}" data-c="${esc(x.client || "")}" title="Stops playback on this device only">Stop</button>` : "";
+function progressHtml(x) {
+  const dur = Number(x.duration) || 0, pos = Math.min(Number(x.position) || 0, dur || Infinity);
+  if (x.position == null) return "";
+  const bar = dur ? `<div class="meter fill" role="progressbar" aria-label="${x.kind === "live" ? "Program progress" : "Playback position"}" aria-valuemin="0" aria-valuemax="${Math.round(dur)}" aria-valuenow="${Math.round(pos)}"><span style="width:${(pos / dur * 100).toFixed(1)}%"></span></div>` : "";
+  return `<div class="dvr-dyn">${bar}<span class="faint small num">${clock(pos)}${dur ? ` / ${clock(dur)}` : ""}${x.kind === "live" ? " of this program" : ""}</span></div>`;
 }
-function dvrHead(x) {
+// A play Channels DVR has that is no coax session: a recording, a video, another source's channel.
+function dvrInner(x) {
   const name = x.show || x.title || "Unknown", ep = epLine(x);
   const ch = x.channel ? `${logo(art(x.logo), x.channel_name || x.channel, "logo-sm")}<span class="ellip">${esc(x.channel)}${x.channel_name ? ` · ${esc(x.channel_name)}` : ""}</span>` : "";
-  return `<div class="head"><span class="dvr-art">${x.art ? `<img src="${esc(art(x.art))}" alt="" loading="lazy" decoding="async" data-fb="">` : icon("film")}</span>
+  const badges = playBadges(x), stop = dvrStopButton(x);
+  return `<div class="head">${dvrArt(x)}
       <div style="min-width:0;flex:1"><div class="title" data-pop="${esc(name)}"${ep ? ` data-pop-sub="${esc(ep)}"` : ""}>${esc(name)}</div>
       ${ep ? `<div class="faint small ellip">${esc(ep)}</div>` : ""}${ch ? `<div class="dvr-ch faint small">${ch}</div>` : ""}</div>
       ${x.kind === "live" ? `<span class="live-pill">LIVE</span>` : `<span class="badge">${esc(KIND[x.kind] || x.kind)}</span>`}</div>
-    <div class="dvr-dev">${brandIcon(x.brand)}<b class="ellip">${esc(x.client || "Unknown device")}</b>${x.device || x.platform ? `<span class="faint small ellip">${esc([x.device, x.platform].filter(Boolean).join(" · "))}</span>` : ""}</div>`;
-}
-function dvrDyn(x) {
-  const dur = Number(x.duration) || 0, pos = Math.min(Number(x.position) || 0, dur || Infinity);
-  const bar = dur ? `<div class="meter fill" role="progressbar" aria-label="${x.kind === "live" ? "Program progress" : "Playback position"}" aria-valuemin="0" aria-valuemax="${Math.round(dur)}" aria-valuenow="${Math.round(pos)}"><span style="width:${(pos / dur * 100).toFixed(1)}%"></span></div>` : "";
-  const times = x.position != null ? `<span class="num">${clock(pos)}${dur ? ` / ${clock(dur)}` : ""}</span>` : "";
-  const badges = [x.paused ? `<span class="badge badge-warn">${icon("pause", 'style="width:11px;height:11px"')}Paused</span>` : "",
-    x.delivery ? `<span class="badge" title="How Channels DVR sends it to the device">${esc(x.delivery)}</span>` : "",
-    x.resolution ? `<span class="badge">${esc(x.resolution)}</span>` : ""].join("");
-  const stop = x.stoppable ? `<button type="button" class="btn btn-sm btn-danger" data-dvr-stop="${esc(x.key)}" data-n="${esc(x.show || x.title || "")}" data-c="${esc(x.client || "")}">Stop</button>` : "";
-  return `${bar}<div class="row row-wrap" style="gap:6px">${times ? `<span class="faint small">${times}${x.kind === "live" ? " of this program" : ""}</span>` : ""}${badges}${stop ? `<span style="margin-left:auto">${stop}</span>` : ""}</div>`;
+    <div class="dvr-dev">${brandIcon(x.brand)}<b class="ellip">${esc(x.client || "Unknown device")}</b>${x.device || x.platform ? `<span class="faint small ellip">${esc([x.device, x.platform].filter(Boolean).join(" · "))}</span>` : ""}</div>
+    ${progressHtml(x)}${badges || stop ? `<div class="row row-wrap" style="gap:6px">${badges}${stop ? `<span style="margin-left:auto">${stop}</span>` : ""}</div>` : ""}`;
 }
 function dvrWhen(t) {
   const d = new Date(t * 1000), time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

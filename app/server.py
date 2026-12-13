@@ -3437,7 +3437,13 @@ class Handler(BaseHTTPRequestHandler):
     def h_dvrmon_get(self):
         """The Status page's Channels DVR section. Asking keeps the device and guide reads on for a while."""
         self._dvrmon("touch")
-        return self._dvrmon("snapshot")
+        snap = self._dvrmon("snapshot")
+        # Which plays are coax channels: Status shows those on the channel's own card.
+        for p in (snap or {}).get("now_playing") or []:
+            cid = viewers.channel_of(p.get("device_id"), p.get("channel")) if p.get("kind") == "live" else None
+            if cid is not None:
+                p["coax_id"] = cid
+        return snap
 
     def h_dvrmon_stop(self):
         """Stop a session's playback on its Channels app. The browser names the session; coax knows its address."""

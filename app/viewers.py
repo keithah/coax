@@ -106,6 +106,12 @@ def dvr_watchers(cfg, lineup_ids, start=None):
     return _dvr["watchers"]
 
 
+def channel_of(device_id, number):
+    """The coax channel id behind the DVR's channel `number` on source `device_id`, or None (not coax's, or not
+    read yet: dvr_watchers fills the map while Status has a session)."""
+    return (_dvr["maps"].get(device_id) or {}).get(str(number))
+
+
 def _dvr_start(cfg, devices):
     threading.Thread(target=dvr_read, args=(cfg, devices), name="dvr-watchers", daemon=True).start()
 

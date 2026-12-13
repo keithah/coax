@@ -1797,9 +1797,9 @@ and tends to stay that way. Disable it and coax will not use it again.
 ### Channels DVR monitoring
 
 With your Channels DVR set in Settings, the Status page also shows what Channels DVR itself is doing, not only
-the channels coax serves. Under *Now playing*, a *Channels DVR* section has a card for everything Channels DVR
-is playing: live channels, recordings and videos, on any device, with the program's artwork, the channel, the
-device's name and kind, and how far along it is. A *DVR* card beside it lists what is recording now, what is
+the channels coax serves. *Now playing* has one card for each channel coax is streaming: the program's artwork
+and progress, then each device watching it with its own *Stop*, address. Anything else
+Channels DVR plays (recordings, videos, other sources' channels) has a card of its own beside them. A *DVR* card beside it lists what is recording now, what is
 coming up in the next 24 hours, how many tuners are in use and how much disk space is free.
 
 - **Position, pause and Stop** come from the Channels app on the device itself (port 57000). coax can only
