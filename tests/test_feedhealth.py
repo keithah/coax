@@ -3,6 +3,7 @@
 import copy
 import tempfile
 import unittest
+from unittest import mock
 
 from app import feedhealth as fh
 
@@ -483,6 +484,16 @@ class TopProviderMainTests(unittest.TestCase):
         self.assertTrue(h.is_blocked(5, ("a", "1"), now=1000))
         self.assertEqual(self.order(st), [("a", "1"), ("b", "2")])
         self.assertIn("is paused until", h.list()["items"][0]["text"])
+
+    def test_a_game_channel_is_not_blocked_for_a_placeholder_before_its_game(self):
+        from app.sports import channels as games
+        st, h = self.make([("a", "1"), ("b", "2")])
+        chan = {"game": {"start": 2000}, "streams": [{"provider": "a", "stream_id": "1"}, {"provider": "b", "stream_id": "2"}]}
+        with mock.patch.object(games, "find", return_value=chan):
+            h.problem(900000001, ("a", "1"), "placeholder", now=1000)      # tuned early: the slot is not up yet
+            self.assertFalse(h.is_blocked(900000001, ("a", "1"), now=1000))
+            h.problem(900000001, ("a", "1"), "placeholder", now=2500)      # during the game: blocked as ever
+            self.assertTrue(h.is_blocked(900000001, ("a", "1"), now=2500))
 
     def test_no_promotion_of_a_lower_provider_over_top_main(self):
         st, h = self.make([("a", "1"), ("b", "2")])
