@@ -102,6 +102,18 @@ class RealModules(unittest.TestCase):
         status, got = self.request("GET", "/api/guide/plex")
         self.assertEqual((status, got["enabled"], got["matched"], got["waiting"]), (200, True, [], 0))
 
+    def test_the_gracenote_guide_is_saved_and_plans_the_game_channels(self):
+        from unittest import mock
+        from app.sports import channels
+        with mock.patch.object(channels, "plan") as plan:
+            status, saved = self.request("PUT", "/api/config", {"gracenote": {"guide": "channels_dvr"}})
+            self.assertEqual((status, saved["gracenote"]["guide"]), (200, "channels_dvr"))
+            self.assertEqual(plan.call_count, 1)
+            self.request("PUT", "/api/config", {"server": {"base_url": "http://coax:7780"}})
+            self.assertEqual(plan.call_count, 1)      # nothing about Gracenote changed: no plan
+            self.assertEqual(self.request("PUT", "/api/config", {"gracenote": {"guide": "tvtv"}})[0], 400)
+        self.assertEqual(self.app.store.get()["gracenote"]["guide"], "channels_dvr")
+
     def test_connect_to_plex_works_without_the_plex_server_and_the_guide_uses_it(self):
         from unittest import mock
         from app import guide

@@ -34,6 +34,9 @@ SLOT_ZONES = ("America/New_York", "America/Chicago", "America/Denver", "America/
 EVENT_GROUP_KINDS = ("slots", "teams")
 GUIDE_MODES = ("gracenote", "xmltv", "none")  # a channel's guide is one source, never both
 LINEUP_GUIDES = ("gracenote", "xmltv", "both", "per-channel")
+# Which Gracenote guide coax reads for the details it adds itself (gracenote.guide; "" is off). The same names as
+# app.guide.airings.BACKENDS: a new Gracenote guide is added to both.
+GRACENOTE_GUIDES = ("", "channels_dvr", "plex")
 LINEUP_SORTS = ("manual", "provider", "alpha")  # channel order in the lineup's M3U
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -65,7 +68,6 @@ def language_codes():
     return tuple(x["code"] for x in languages()["languages"])
 
 
-EVENT_PREFER = ("team", "event", "both")
 
 
 def default_config():
@@ -86,7 +88,7 @@ def default_config():
         "channels": [],
         "lineups": [{"id": "main", "name": "Main", "guide": "per-channel", "channels": []}],
         "xmltv_sources": [],
-        "gracenote": {"regions": []},
+        "gracenote": {"regions": [], "guide": ""},
         "timezone": "",
         "backups": {"enabled": True, "time": "03:30", "keep": 14},
         "autosave_minutes": 2,
@@ -106,9 +108,14 @@ def default_config():
         # Emby, the same way as Jellyfin (`emby_folder` is the folder as Emby sees it), with an API key only.
         "emby": {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax"},
         "thesportsdb_key": "",   # TheSportsDB API key for event groups; masked like the Jellyfin API key
-        # A game on a team channel and on an event (slot) channel is listed once: "team" (the first team channel in
-        # lineup order), "event" (the first slot) or "both" (one of each). The others become its backups.
-        "events": {"prefer": "team"},
+        # The Sports page: sports pinned first (taxonomy labels) and what goes in the guide as game channels, each
+        # {"kind": "league", "team" or "game", "key": the sports index key}. A whole sport is never followed. A motorsport
+        # league may carry "sessions": those of practice, sprint, qualifying, race it is followed for (missing: all).
+        # A "game" entry is one game, added by Record on the Sports page (app/sports/record.py) and removed with it.
+        # "favorites": leagues and teams pinned on the Sports page (page only), each {"kind": "league" or "team", "key"}.
+        # "filter": what the page lists, per dimension (SPORTS_FILTER): {"mode": "all", "only" or "never", "items": [sport
+        # labels, region names, country names, league keys or team keys]}. Page only: never the guide.
+        "sports": {"pinned": [], "guide": [], "favorites": [], "filter": {}},
         # Channel collections coax keeps in Channels DVR, by group name: {"mode": "mine" (coax made it) or
         # "shared" (the user's, coax adds to it), "slug": the DVR collection, "separate": named "<group> (coax)"}.
         # Which groups a lineup puts there is lineup["collections"].
@@ -149,6 +156,59 @@ def default_provider():
                                                     "emby_all": {"movies": [], "series": []},
                                                     "emby_picks": {"movies": [], "series": []}},
     }
+
+
+SPORTS_GUIDE_KINDS = ("league", "team", "game")
+SPORTS_FILTER = ("sports", "regions", "countries", "leagues", "teams")
+SPORTS_FILTER_MODES = ("all", "only", "never")
+
+
+def sports_filter(value):
+    """The Sports page's filter with every dimension: a known mode (else "all") and its items, strings, each once."""
+    value = value if isinstance(value, dict) else {}
+    out = {}
+    for dim in SPORTS_FILTER:
+        d = value.get(dim) if isinstance(value.get(dim), dict) else {}
+        items = d.get("items") if isinstance(d.get("items"), list) else []
+        out[dim] = {"mode": d.get("mode") if d.get("mode") in SPORTS_FILTER_MODES else "all",
+                    "items": list(dict.fromkeys(i.strip() for i in items if isinstance(i, str) and i.strip()))}
+    return out
+
+
+def normalize_sports(value):
+    """The sports block with only what can be used: pins that are sport labels, favorites of a league or a team with a
+    key, guide entries of a league, a team or a game with a key, each once (a league's "sessions" cleaned by sports_sessions). Anything else is dropped, never refused, so one stale entry cannot block a save."""
+    from app.sports import taxonomy
+    value = value if isinstance(value, dict) else {}
+    pinned = [p for p in value.get("pinned") or [] if isinstance(p, str) and p in taxonomy.SPORTS] \
+        if isinstance(value.get("pinned"), list) else []
+    guide = []
+    for e in value.get("guide") if isinstance(value.get("guide"), list) else []:
+        if (isinstance(e, dict) and e.get("kind") in SPORTS_GUIDE_KINDS and isinstance(e.get("key"), str)
+                and e["key"].strip()):
+            entry = {"kind": e["kind"], "key": e["key"].strip()}
+            picked = sports_sessions(e.get("sessions")) if e["kind"] == "league" else None
+            if picked is not None:
+                entry["sessions"] = picked
+            if not any((x["kind"], x["key"]) == (entry["kind"], entry["key"]) for x in guide):
+                guide.append(entry)
+    favorites = []
+    for e in value.get("favorites") if isinstance(value.get("favorites"), list) else []:
+        if isinstance(e, dict) and e.get("kind") in ("league", "team") and isinstance(e.get("key"), str) \
+                and e["key"].strip() and {"kind": e["kind"], "key": e["key"].strip()} not in favorites:
+            favorites.append({"kind": e["kind"], "key": e["key"].strip()})
+    return {"pinned": list(dict.fromkeys(pinned)), "guide": guide, "favorites": favorites,
+            "filter": sports_filter(value.get("filter"))}
+
+
+def sports_sessions(value):
+    """A league follow's session filter (motorsport, D6) as stored: the sessions picked, in taxonomy.SESSIONS order,
+    unknown values left out; None (nothing stored: every session) for all four or anything that is not a list."""
+    from app.sports import taxonomy
+    if not isinstance(value, list):
+        return None
+    picked = [s for s in taxonomy.SESSIONS if s in value]
+    return None if len(picked) == len(taxonomy.SESSIONS) else picked
 
 
 def normalize_event_groups(value):
@@ -300,14 +360,12 @@ def fill_defaults(cfg):
     if not isinstance(cfg.get("gracenote"), dict):
         cfg["gracenote"] = {}
     cfg["gracenote"].setdefault("regions", [])
+    cfg["gracenote"].setdefault("guide", "")
     if not isinstance(cfg.get("backups"), dict):
         cfg["backups"] = {}
     if not isinstance(cfg.get("thesportsdb_key"), str):
         cfg["thesportsdb_key"] = ""
-    if not isinstance(cfg.get("events"), dict):
-        cfg["events"] = {}
-    if cfg["events"].get("prefer") not in EVENT_PREFER:
-        cfg["events"]["prefer"] = EVENT_PREFER[0]
+    cfg["sports"] = normalize_sports(cfg.get("sports"))
     for key, value in (("enabled", True), ("time", "03:30"), ("keep", 14)):
         cfg["backups"].setdefault(key, value)
     if not isinstance(cfg.get("tunnel"), dict):
@@ -673,6 +731,8 @@ def validate(cfg):
         if guide["xmltv_provider"]:
             _require(guide["xmltv_provider"] in guide_sources,
                      label + ": guide refers to unknown provider or XMLTV source %s" % guide["xmltv_provider"])
+    _require((cfg.get("gracenote") or {}).get("guide", "") in GRACENOTE_GUIDES,
+             "gracenote.guide must be one of: off, " + ", ".join(GRACENOTE_GUIDES[1:]))
     for i, region in enumerate((cfg.get("gracenote") or {}).get("regions") or []):
         _require(isinstance(region, dict) and re.match(r"^[A-Za-z]{3}$", str(region.get("country", "")))
                  and str(region.get("postal", "")).strip(),

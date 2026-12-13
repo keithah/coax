@@ -148,7 +148,7 @@ class GuideApiCase(unittest.TestCase):
 class BrowseTest(GuideApiCase):
     def test_guide_sources_route(self):
         data = self.get("/api/guide/sources")
-        self.assertEqual(set(data), {"dvr", "own", "fastchannels", "events", "no_guide", "xmltv_none", "lineups", "lineups_off"})
+        self.assertEqual(set(data), {"dvr", "own", "fastchannels", "no_guide", "xmltv_none", "lineups", "lineups_off"})
         self.assertEqual([lu["id"] for lu in data["lineups"]], ["main", "second"])
 
     def test_info(self):

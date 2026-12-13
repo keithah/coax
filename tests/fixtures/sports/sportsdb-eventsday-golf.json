@@ -1,0 +1,74 @@
+{
+ "events": [
+  {
+   "idEvent": "2360241",
+   "strEvent": "DP WORLD TOUR CHAMPIONSHIP DUBAI Final Round",
+   "strSport": "Golf",
+   "idLeague": "4426",
+   "strLeague": "European Tour",
+   "strHomeTeam": null,
+   "strAwayTeam": null,
+   "strTimestamp": "2026-11-15T03:00:00",
+   "dateEvent": "2026-11-15",
+   "strTime": "03:00:00",
+   "strCountry": "United Arab Emirates",
+   "strPostponed": "no"
+  },
+  {
+   "idEvent": "2428945",
+   "strEvent": "Mitsui Sumitomo Visa Taiheiyo Masters",
+   "strSport": "Golf",
+   "idLeague": "4760",
+   "strLeague": "Japan Golf Tour",
+   "strHomeTeam": null,
+   "strAwayTeam": null,
+   "strTimestamp": "2026-11-15T00:00:00",
+   "dateEvent": "2026-11-15",
+   "strTime": "00:00:00",
+   "strCountry": "Japan",
+   "strPostponed": "no"
+  },
+  {
+   "idEvent": "2475898",
+   "strEvent": "The Hyundai Open",
+   "strSport": "Golf",
+   "idLeague": "4740",
+   "strLeague": "South African Sunshine Tour",
+   "strHomeTeam": null,
+   "strAwayTeam": null,
+   "strTimestamp": "2026-11-15T00:00:00",
+   "dateEvent": "2026-11-15",
+   "strTime": "00:00:00",
+   "strCountry": "South Africa",
+   "strPostponed": "no"
+  },
+  {
+   "idEvent": "2600434",
+   "strEvent": "Philippine Open Final Round",
+   "strSport": "Golf",
+   "idLeague": "4762",
+   "strLeague": "Asian Tour",
+   "strHomeTeam": null,
+   "strAwayTeam": null,
+   "strTimestamp": "2026-11-15T01:00:00",
+   "dateEvent": "2026-11-15",
+   "strTime": "01:00:00",
+   "strCountry": "Philippines",
+   "strPostponed": "no"
+  },
+  {
+   "idEvent": "2607599",
+   "strEvent": "AfrAsia Bank Mauritius Open  Final Round",
+   "strSport": "Golf",
+   "idLeague": "4426",
+   "strLeague": "European Tour",
+   "strHomeTeam": null,
+   "strAwayTeam": null,
+   "strTimestamp": "2026-12-13T00:00:00",
+   "dateEvent": "2026-12-13",
+   "strTime": "00:00:00",
+   "strCountry": "Mauritius",
+   "strPostponed": "no"
+  }
+ ]
+}

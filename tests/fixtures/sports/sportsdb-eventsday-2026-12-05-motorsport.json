@@ -1,0 +1,52 @@
+{
+ "events": [
+  {
+   "dateEvent": "2026-12-05",
+   "idAwayTeam": null,
+   "idEvent": "2408224",
+   "idHomeTeam": null,
+   "idLeague": "4370",
+   "strAwayTeam": null,
+   "strCountry": "United Arab Emirates",
+   "strEvent": "Abu Dhabi Grand Prix Practice 3",
+   "strHomeTeam": null,
+   "strLeague": "Formula 1",
+   "strPostponed": "no",
+   "strSport": "Motorsport",
+   "strTime": "10:30:00",
+   "strTimestamp": "2026-12-05T10:30:00"
+  },
+  {
+   "dateEvent": "2026-12-05",
+   "idAwayTeam": null,
+   "idEvent": "2408225",
+   "idHomeTeam": null,
+   "idLeague": "4370",
+   "strAwayTeam": null,
+   "strCountry": "United Arab Emirates",
+   "strEvent": "Abu Dhabi Grand Prix Qualifying",
+   "strHomeTeam": null,
+   "strLeague": "Formula 1",
+   "strPostponed": "no",
+   "strSport": "Motorsport",
+   "strTime": "14:00:00",
+   "strTimestamp": "2026-12-05T14:00:00"
+  },
+  {
+   "dateEvent": "2026-12-05",
+   "idAwayTeam": null,
+   "idEvent": "2409307",
+   "idHomeTeam": null,
+   "idLeague": "4486",
+   "strAwayTeam": null,
+   "strCountry": "United Arab Emirates",
+   "strEvent": "Abu Dhabi Sprint Race",
+   "strHomeTeam": null,
+   "strLeague": "Formula 2",
+   "strPostponed": "no",
+   "strSport": "Motorsport",
+   "strTime": "00:00:00",
+   "strTimestamp": "2026-12-05T00:00:00"
+  }
+ ]
+}

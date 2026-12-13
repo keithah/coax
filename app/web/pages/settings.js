@@ -70,8 +70,8 @@ export async function mount(el) {
     audio_language: cfg.audio_language || "",
     xmltv_sources: JSON.parse(JSON.stringify(cfg.xmltv_sources || [])),
     regions: JSON.parse(JSON.stringify(cfg.gracenote?.regions || [])),
+    gracenote_guide: cfg.gracenote?.guide || "",
     timezone: cfg.timezone || "",
-    events_prefer: cfg.events?.prefer || "team",
     backups: { enabled: cfg.backups?.enabled !== false, time: cfg.backups?.time || "03:30", keep: cfg.backups?.keep ?? 14 },
     plex: { enabled: cfg.plex?.enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert: cfg.plex?.convert !== false, convert_old_formats: cfg.plex?.convert_old_formats === true, convert_heavy: cfg.plex?.convert_heavy === true },
     // api_key stays out of the form: the field is for a new key only (empty keeps the saved one).
@@ -216,6 +216,19 @@ function plexGuideHtml(s, on) {
       ${lines.map((l) => `<p class="small" style="margin:0;overflow-wrap:anywhere">${l}</p>`).join("")}
     </div>`;
 }
+// gracenote.guide: which Gracenote guide coax reads for the details it adds itself (app.guide.airings.BACKENDS).
+const GRACENOTE_GUIDES = [["", "Off"], ["channels_dvr", "Channels DVR"], ["plex", "Plex"]];
+function gracenoteHtml(d) {
+  const g = d.gracenote_guide || "";
+  let note = "";
+  if (g === "channels_dvr" && !String(d.dvr || "").trim()) note = `Channels DVR has no address yet. Set it in the Channels DVR card on the <a href="#/settings/outputs">Outputs</a> tab.`;
+  if (g === "plex" && !(d.xmltv_sources || []).some((s) => s.plex)) note = "No Plex lineup is set up as a guide source yet. Add one under Standalone XMLTV sources below (the Plex guide data switch on the Outputs tab is not read here).";
+  return `<div class="card-head"><div><h2>Gracenote details</h2><p class="faint small">Which of your Gracenote guides coax reads for details it adds itself, such as the description and picture of a game channel from the Sports page. Nothing extra is downloaded: coax reads the copy of that guide it already keeps.</p></div></div>
+    <div class="card-body stack" style="gap:10px">
+      <div class="field"><label for="gnGuide">Gracenote guide</label><select id="gnGuide" data-gnguide>${GRACENOTE_GUIDES.map(([v, label]) => `<option value="${v}" ${v === g ? "selected" : ""}>${label}</option>`).join("")}</select></div>
+      ${note ? `<p class="small" style="margin:0;overflow-wrap:anywhere">${note}</p>` : ""}
+    </div>`;
+}
 function drawGuide() {
   const set = (id, html) => { const el = $(id, root); if (el) el.innerHTML = html; };
   set("#gPlex", plexGuideHtml(plexGuide, !!draft?.plex_guide));
@@ -248,7 +261,6 @@ function guideSummaryHtml(s) {
   const subs = own.map((o) => `<div class="small" style="${COLS}"><span style="min-width:0;padding-left:16px">${esc(o.name)}</span><span style="min-width:0">${o.error ? `<span class="badge badge-warn" style="white-space:normal;height:auto;min-height:22px;max-width:100%;padding-top:2px;padding-bottom:2px">${esc(o.error)}</span>` : `${plural((o.channels || 0) - (o.missing || 0), "channel")}${o.missing > 0 ? `, ${o.missing} without real programs` : ""}${o.days_ahead == null ? "" : `, ${plural(o.days_ahead, "day")} ahead`}`}</span></div>`).join("");
   rows.push(`<div class="stack" style="gap:6px">${guideRow("Each channel's own guide", own.length ? "" : "None set up", "", !own.length)}${subs}</div>`);
   if (s.fastchannels) rows.push(guideRow("FastChannels by station", plural(s.fastchannels.channels || 0, "channel"), "", !s.fastchannels.channels));
-  if (s.events > 0) rows.push(guideRow("Event slots", `${plural(s.events, "channel")}, airings from their names`, "", false));
   const other = s.xmltv_none !== s.no_guide ? `${s.xmltv_none || 0} without programs in other players` : "";
   rows.push(guideRow("No guide", plural(s.no_guide || 0, "channel"), other, !s.no_guide));
   return `<div class="card-head"><div><h2>Where your guide comes from</h2><p class="faint small">In the order coax tries them for each channel.</p></div></div><div class="card-body stack" style="gap:10px">${rows.join("")}</div>`;
@@ -397,6 +409,7 @@ function render() {
     <section class="card" data-tab="guide" id="gSummary"></section>
     <section class="card" data-tab="guide" id="gSources"></section>
     <section class="card" data-tab="guide" id="gPlayers"></section>
+    <section class="card" data-tab="guide" id="gGracenote">${gracenoteHtml(d)}</section>
 
     <section class="card" data-tab="guide"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
       <div class="card-body stack" id="xsList" style="gap:10px">${xsHtml()}</div></section>
@@ -409,7 +422,6 @@ function render() {
     <section class="card" data-tab="general"><div class="card-head"><div><h2>Sports schedules</h2><p class="faint small">Event groups that follow teams look up when they play. ESPN is the default source.</p></div></div><div class="card-body form-grid">
       <div class="field"><label for="sTsdb">TheSportsDB API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sTsdb" data-k="thesportsdb_key" value="" placeholder="${esc(cfg.thesportsdb_key ? "Saved" : "Optional")}"><span class="hint">Optional. Adds leagues ESPN does not cover and is a fallback when ESPN is down. ${cfg.thesportsdb_key ? "Type a new key to replace the saved one, or leave it empty to keep it." : ""}</span>
         ${cfg.thesportsdb_key ? tsdbClearHtml(d.thesportsdb_clear) : ""}</div>
-      <div class="field"><label for="sPrefer">Games on team and event channels</label><select class="input" id="sPrefer" data-k="events_prefer">${[["team", "Team channel"], ["event", "Event channel"], ["both", "Both"]].map(([v, n]) => `<option value="${v}" ${d.events_prefer === v ? "selected" : ""}>${n}</option>`).join("")}</select><span class="hint">When the same game is on a team channel and an event channel, list it once on this kind (the first in lineup order). Its other channels become its backups.</span></div>
     </div></section>
 
     <section class="card" data-tab="general"><div class="card-head"><div><h2>Backups</h2><p class="faint small">Copies of every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks, kept in <code>/data/backups</code>. Restoring backs up the current state first.</p></div><button class="btn btn-sm" data-bknow>${icon("download")}Back up now</button></div>
@@ -1063,6 +1075,10 @@ function wire() {
       draft.plex_guide = t.checked;
       const card = $("#gPlex", root);     // the lines under the switch follow it; the switch keeps the focus
       if (card) { card.innerHTML = plexGuideHtml(plexGuide, draft.plex_guide); $("[data-plexguide]", card)?.focus(); }
+    } else if (t.matches("[data-gnguide]")) {
+      draft.gracenote_guide = t.value;
+      const card = $("#gGracenote", root);   // the note under the choice follows it; the choice keeps the focus
+      if (card) { card.innerHTML = gracenoteHtml(draft); $("[data-gnguide]", card)?.focus(); }
     } else if (t.matches("[data-dvron]")) {
       draft.dvr_on = t.checked;
     } else if (t.matches("[data-tcd]")) {
@@ -1234,10 +1250,9 @@ async function save() {
       plex_guide: { enabled: !!d.plex_guide },
       zap2it: { lineups: d.zap2it },
       audio_language: d.audio_language || "",
-      events: { prefer: d.events_prefer || "team" },
       xmltv_sources: sources,
       timezone: (d.timezone || "").trim(),
-      gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()) },
+      gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()), guide: d.gracenote_guide || "" },
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
       plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy, convert_old_formats: !!d.plex.convert_old_formats },
       jellyfin,

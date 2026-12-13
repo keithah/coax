@@ -218,6 +218,17 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(configmod.next_id("l", set()), "l1")
 
 
+class OldEventsSettingTest(unittest.TestCase):
+    def test_a_config_with_the_old_events_prefer_loads(self):
+        # "Games on team and event channels" is gone: whatever an old config holds there is ignored, never an error.
+        self.assertNotIn("events", configmod.default_config())
+        for old in ({"prefer": "both"}, {"prefer": "nonsense"}, "x", None):
+            cfg = configmod.default_config()
+            cfg["events"] = old
+            configmod.fill_defaults(cfg)
+            configmod.validate(cfg)
+
+
 class EventGroupsConfigTest(unittest.TestCase):
     def test_defaults(self):
         self.assertEqual(configmod.default_provider()["event_groups"], {})

@@ -50,7 +50,6 @@ Credits list them all):
 
 import collections
 import datetime
-import difflib
 import hashlib
 import html
 import json
@@ -64,14 +63,15 @@ import urllib.error
 import xml.etree.ElementTree as ET
 import zoneinfo
 
+from app.sports.common import (CARD_PART, CLOCK_NEAR, GENERIC_HOURS, OVERTIME, ZONES, _CARD_PART, _SIDES,  # noqa: F401
+                             _STOP, _key, _same_team, _zone)
+
 log = logging.getLogger("coax.guide.events")
 
-GENERIC_HOURS = 3.0          # an event of no known league
 START_PAD = datetime.timedelta(minutes=15)   # a game read from a name or ESPN starts this early (pregame, early starts)
 FILLER_HOURS = 24            # a block with nothing on covers this much from the hour it was built in
 FAR_DAYS = 30                # a date further than this from today is a sentinel ("2098 12 31"), not an event
 ROLL_HOURS = 12              # a bare time already over when its name appeared is the next day's, if this near
-OVERTIME = datetime.timedelta(hours=1)   # a game stays listed this long past its expected end (overtime, delays)
 
 # League words in slot labels, with what Gracenote calls their airings, the genre, and how long a game runs.
 LEAGUES = {
@@ -135,16 +135,6 @@ ESPN_BOARDS = (
 )
 SPORTS = {"mma": "Mixed martial arts", "field-hockey": "Field hockey"}
 
-# Zone abbreviations as providers write them. "EST" all year means New York, not a fixed offset: providers never
-# switch to "EDT".
-ZONES = {
-    "ET": "America/New_York", "EST": "America/New_York", "EDT": "America/New_York",
-    "CT": "America/Chicago", "CST": "America/Chicago", "CDT": "America/Chicago",
-    "MT": "America/Denver", "MST": "America/Denver", "MDT": "America/Denver",
-    "PT": "America/Los_Angeles", "PST": "America/Los_Angeles", "PDT": "America/Los_Angeles",
-    "GMT": "UTC", "UTC": "UTC", "UK": "Europe/London", "BST": "Europe/London",
-    "CET": "Europe/Berlin", "CEST": "Europe/Berlin",
-}
 MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
                                       "nov", "dec"), 1)}
 
@@ -192,13 +182,9 @@ _TRAIL_DASH = re.compile(r"\s+[-|]\s+([^-|()@]+?)\s*$")   # "... 08:15 PM ET - S
 # Broadcast", "In-Arena", "FOX") name a feed, and every feed shares one listing.
 LANGUAGE = (r"espa[nñ]ol|spanish|french|fran[cç]ais|portugu[eê]se?|portugu[eê]s|deutsch|german|italiano|italian|"
             r"arabic")
-# A fight card's parts are separate programs too: early prelims, prelims, main card, and a multiview of the card.
-CARD_PART = (r"(?:early\s+)?prelim(?:s|inary(?:\s+card)?)?|main\s*card|multi[\s-]?view|weigh[\s-]?ins?"
-             r"|press\s+conference|countdown|embedded")
 DISTINCT = re.compile(r"\b(?:w|m|women|men|women's|men's|womens|mens|game\s*\d+|%s|%s)\b" % (CARD_PART, LANGUAGE),
                       re.I)
 _LANGUAGE = re.compile(r"\b(?:%s)\b" % LANGUAGE, re.I)
-_CARD_PART = re.compile(r"\b(?:%s)\b" % CARD_PART, re.I)
 
 
 def _distinct_notes(notes):
@@ -227,7 +213,6 @@ CLOCK24_LAST = re.compile(r"^(?P<body>.+?)\s*[@|,-]?\s*%s\s*$" % _CLOCK24, re.I)
 _CLOCK_ONLY = (re.compile(r"^%s$" % _CLOCK, re.I), re.compile(r"^%s$" % _CLOCK24, re.I))
 _ALT_CAST = re.compile(r"\b(?:alt(?:ernate)?\s*cast|simulcast|megacast|manningcast|prime vision)\b", re.I)
 _LEAD_DATE = re.compile(r"^(?:%s\s+)?\d{1,2}/\d{1,2}\s+-\s+" % _WDAY, re.I)
-_SIDES = re.compile(r"\s+(?:vs\.?|v\.?|versus|x|at|@)\s+", re.I)
 
 
 def _clean(name):
@@ -236,10 +221,6 @@ def _clean(name):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _key(text):
-    """Lower case letters and digits only, for comparing names."""
-    text = unicodedata.normalize("NFKD", text or "")
-    return re.sub(r"[^a-z0-9]+", " ", "".join(c for c in text if not unicodedata.combining(c)).lower()).strip()
 
 
 def _year(month, day, today):
@@ -504,39 +485,16 @@ def _undated(base, rest, notes):
 # Channels DVR's Gracenote guide
 # ----------------------------------------------------------------------
 
-_STOP = {"the", "fc", "sc", "cf", "afc", "club", "university", "of"}
 
 
 def _tokens(text):
     return set(_key(text).split()) - _STOP
 
 
-FUZZY = 0.9     # how alike two words of 5 letters or more must be to count as one misspelled ("Clevland")
 
 
-def _word_in(word, words, loose):
-    """A word is in a name when it is one of its words, the initials of words next to each other ("NY" in "New
-    York Jets", "KC"), or, loose, the same word misspelled."""
-    if word in words:
-        return True
-    if 2 <= len(word) <= 3 and word.isalpha() and word in "".join(w[0] for w in words):
-        return True
-    return loose and len(word) >= 5 and any(
-        len(w) >= 5 and difflib.SequenceMatcher(None, word, w).ratio() >= FUZZY for w in words)
 
 
-def _same_team(ours, theirs, level=1):
-    """Level 0: the same words. Level 1: every word of one name is in the other ("Devils" is "New Jersey Devils",
-    "NY Jets" is "New York Jets"). Level 2: a word may also be misspelled ("Clevland"). Callers try the levels in
-    turn (_hits), so "Kansas State" is Kansas State and not Kansas, and "Kansas" never becomes "Arkansas"."""
-    a, b = _key(ours).split(), _key(theirs).split()
-    a, b = [w for w in a if w not in _STOP], [w for w in b if w not in _STOP]
-    if not a or not b:
-        return False
-    if level == 0:
-        return set(a) == set(b)
-    loose = level == 2
-    return all(_word_in(w, b, loose) for w in a) or all(_word_in(w, a, loose) for w in b)
 
 
 def _same_game(sides, teams, level=1):
@@ -1559,12 +1517,6 @@ def guide_source(lineup_guide, g):
     return "xmltv" if mode == "xmltv" and xmltv_id else ""
 
 
-def _zone(config):
-    from app import tz
-    try:
-        return zoneinfo.ZoneInfo(tz.effective(config)[0])
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
-        return datetime.timezone.utc
 
 
 def _stream_name(ref):
@@ -1652,13 +1604,13 @@ DEFAULT_SLOT_ZONE = "America/New_York"
 
 
 def slot_state(config, ch, now=None):
-    """Whether a slot channel is listed in the M3U right now, and its M3U name. None for a channel that is not
-    in a slot event group (ordinary and team channels).
+    """What a slot channel has on right now ("visible": something is; the channel itself is in no output,
+    output.source_only). None for a channel that is not in a slot event group (ordinary and team channels).
 
     {"visible", "label", "parsed", "end", "name"}: name is the stream's catalog name; label is "<label> <slot>" from the name ("NFL Game Pass 01"), else the
     channel's own name; parsed is parse's answer (None for no name or a name it rejects); end is an event's end.
-    Listed: an event starting today in coax's zone or airing now (start <= now < end), an untimed slot, a name the
-    parser rejects. Not listed: idle, ended, a later day, no catalog name. Never raises for a bad stored day."""
+    Visible: an event starting today in coax's zone or airing now (start <= now < end), an untimed slot, a name the
+    parser rejects. Not visible: idle, ended, a later day, no catalog name. Never raises for a bad stored day."""
     tag, stream = _event_stream(config, ch)
     if tag is None or tag.get("kind") != "slots":
         return None
@@ -1852,116 +1804,6 @@ def _team(config, ch, tag, stream, now, memo):
     return state
 
 
-def visible(config, ch, now=None, memo=None):
-    """Whether the channel goes into the M3U as far as events go: always for an ordinary channel. memo as in
-    team_state."""
-    tag, stream = _event_stream(config, ch)
-    kind = (tag or {}).get("kind")
-    if kind == "slots":
-        return _slot(config, ch, tag, stream, now or clock())["visible"]
-    if kind == "teams":
-        return _team(config, ch, tag, stream, now or clock(), {} if memo is None else memo)["visible"]
-    return True
-
-
-def prefer(config):
-    """Which kind of channel lists a game that is on a team channel and an event channel: "team", "event", "both"."""
-    value = (config.get("events") or {}).get("prefer")
-    from app.config import EVENT_PREFER
-    return value if value in EVENT_PREFER else EVENT_PREFER[0]
-
-
-def slot_game(state):
-    """("event", game key) for a listed slot carrying a resolved game, else None."""
-    return ("event", state["game"]) if state and state["visible"] and state.get("game") else None
-
-
-def team_game(team):
-    """("team", game key) for a listed team channel with its game today, else None."""
-    if not team or not team["visible"] or team["status"] != "game" or not team.get("game"):
-        return None
-    return "team", game_key(team_game_id(team["game"]))
-
-
-def collapse(games, mode):
-    """The channel ids to leave out so each game is listed once: games is [(channel id, (kind, game key) or None)]
-    in lineup order. mode "team" keeps the first team channel of a game (else its first slot), "event" its first
-    slot (else its first team channel), "both" the first of each kind. Parts of a fight card and other notes that
-    make another program have other keys, so they never collapse together."""
-    by_game = {}
-    for cid, game in games:
-        if game:
-            by_game.setdefault(game[1], []).append((game[0], cid))
-    hidden = set()
-    for chans in by_game.values():
-        teams = [cid for kind, cid in chans if kind == "team"]
-        slots = [cid for kind, cid in chans if kind == "event"]
-        if mode == "event":
-            keep = slots[:1] or teams[:1]
-        elif mode == "both":
-            keep = teams[:1] + slots[:1]
-        else:
-            keep = teams[:1] or slots[:1]
-        hidden.update(cid for _kind, cid in chans if cid not in keep)
-    return hidden
-
-
-def channel_game(config, ch, now=None, memo=None):
-    """(kind, game key) of an event channel listed right now with a real game, else None. memo as in team_state."""
-    now = now or clock()
-    return slot_game(slot_state(config, ch, now)) or team_game(team_state(config, ch, now, memo))
-
-
-def borrowed(config, ch, now=None):
-    """Stream refs to add after a channel's own as backups: the streams of every other enabled channel carrying the
-    same game right now (same kind first, then the other kind, in config order), never one already on the channel,
-    never a disabled one. Read from the caches only (no network). Never written into the channel."""
-    memo = {}
-    now = now or clock()
-    mine = channel_game(config, ch, now, memo)
-    if mine is None:
-        return []
-    same, other = [], []
-    for c in config.get("channels") or []:
-        if c is ch or c.get("id") == ch.get("id") or not c.get("enabled", True):
-            continue
-        game = channel_game(config, c, now, memo)
-        if game is not None and game[1] == mine[1]:
-            (same if game[0] == mine[0] else other).append(c)
-    have = {(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or []}
-    out = []
-    for c in same + other:
-        for ref in c.get("streams") or []:
-            key = (str(ref.get("provider")), str(ref.get("stream_id")))
-            if ref.get("disabled") or key in have:
-                continue
-            have.add(key)
-            out.append(dict(ref, borrowed_from=c.get("id")))
-    return out
-
-
-def lent_moved(config, ch, key, now=None):
-    """Whether stream key, borrowed by ch, is known to carry another game now: ch has its game and no enabled channel
-    owning key lists the same game or an unresolved name (a renamed slot not looked up yet is not a moved game).
-    Read from the caches only."""
-    memo = {}
-    now = now or clock()
-    mine = channel_game(config, ch, now, memo)
-    if mine is None:
-        return False
-    for c in config.get("channels") or []:
-        if c is ch or c.get("id") == ch.get("id") or not c.get("enabled", True) or key not in {
-                (str(r.get("provider")), str(r.get("stream_id"))) for r in c.get("streams") or []}:
-            continue
-        game = channel_game(config, c, now, memo)
-        if game is not None and game[1] == mine[1]:
-            return False
-        slot = slot_state(config, c, now) if game is None else None
-        if slot and slot["visible"] and (slot.get("parsed") or {}).get("kind") in ("event", "untimed"):
-            return False
-    return True
-
-
 _NAMES_LOCK = threading.Lock()
 
 
@@ -2114,7 +1956,6 @@ def record_names(config, provider_id, loaded=None):
 RESOLVE_BACK = datetime.timedelta(hours=6)     # a slot game that started this long ago is still looked up
 RESOLVE_AHEAD = datetime.timedelta(hours=48)   # and one starting this far ahead
 RESOLVE_RETRY = datetime.timedelta(hours=2)    # a name no schedule had is asked again after this
-CLOCK_NEAR = datetime.timedelta(minutes=30)    # a name with one team matches a game starting this close to its time
 _RESOLVED_LOCK = threading.Lock()
 _RESOLVED_MEMO_LOCK = threading.Lock()   # short: a read never puts older games back over a write's
 _resolved_memo = {"stamp": None, "data": {}}
@@ -2444,9 +2285,9 @@ def lineup_events(config, lineup_id, now=None, covered=None):
     return [(ch, parsed) for ch, parsed, _state, _team in _lineup_events(config, lineup_id, now, covered)]
 
 
-def _lineup_events(config, lineup_id, now=None, covered=None, only=None):
+def _lineup_events(config, lineup_id, now=None, covered=None):
     """lineup_events as (channel, parsed, slot_state, team_state) tuples (a state is None for a channel not in a
-    group of that kind; a team channel has parsed None); only, when given, limits it to those channel ids. Every
+    group of that kind; a team channel has parsed None). Every
     team channel is in, like a slot channel."""
     from app.guide import output
     lineup = output.find_lineup(config, lineup_id)
@@ -2460,8 +2301,6 @@ def _lineup_events(config, lineup_id, now=None, covered=None, only=None):
     for cid in lineup.get("channels") or []:
         ch = channels.get(str(cid))
         if ch is None or str(cid) in seen or not output.listed(ch, off) or not ch.get("uuid"):
-            continue
-        if only is not None and ch.get("id") not in only:
             continue
         seen.add(str(cid))
         tag, stream = _event_stream(config, ch)
@@ -2485,29 +2324,15 @@ def _lineup_events(config, lineup_id, now=None, covered=None, only=None):
 
 
 def fingerprint(config, lineup_id):
-    """What the lineup's event entries say, without the filler around them, and whether each slot or team channel
-    is listed: the DVR sync downloads the guide again when it changes (a catalog refresh gave a slot a new event, a
-    slot came on or went off the M3U, a team's game was found or ended). The last field says whether the channel is
-    in an event group: only those entries can be rewritten by xmltv.refresh_events, an untagged event channel needs
-    a full refresh. A slot with no time (or a name that cannot be read) adds the text its guide entry is titled
-    with: it has no key or start, and its M3U name is the slot label, so a new title shows nowhere else."""
+    """What the lineup's event entries say, without the filler around them: the DVR sync rebuilds the guide when it
+    changes (a catalog refresh gave a channel with no guide a new event name). Slot and team channels are in no
+    output (output.source_only), so they have no entry here. An untimed name adds the text its guide entry is
+    titled with: it has no key or start."""
     out = []
     for ch, p, state, team in _lineup_events(config, lineup_id):
-        if team is not None:
-            g = team["game"] or {}
-            out.append((ch.get("id"), "team:" + team["status"], g.get("id") or "",
-                        g["start"].isoformat() if g.get("start") else "", team["visible"], True))
-            continue
-        text = ""
-        if p is not None and p.get("kind") == "untimed":
-            text = p.get("event") or ""
-        elif p is None and state is not None:
-            text = state.get("name") or ""
-        p = p or {}
-        game = (state or {}).get("resolved") or {}
-        out.append((ch.get("id"), p.get("kind"), p.get("key"), p["start"].isoformat() if p.get("start") else "",
-                    state["visible"] if state is not None else True, state is not None, text,
-                    game.get("game_id") or ("%s:%s" % (game["source"], game["id"]) if game else "")))
+        if team is None and state is None:
+            out.append((ch.get("id"), p.get("kind"), p.get("key"), p["start"].isoformat() if p.get("start") else "",
+                        (p.get("event") or "") if p.get("kind") == "untimed" else ""))
     return out
 
 
@@ -2532,10 +2357,10 @@ def _program(cid, start, stop, title, desc="", logo=""):
     return elem
 
 
-def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, only=None):
+def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None):
     """XMLTV channel and program elements for the lineup's event channels: (channels, programs).
     covered as in lineup_events; listed holds channel ids that already have a channel element; guide is the
-    rebuild's Guide (one for every lineup, so Channels DVR is asked once); only limits it to those channel ids.
+    rebuild's Guide (one for every lineup, so Channels DVR is asked once).
     A slot channel's display name is its slot label. A listed slot whose name cannot be read is shown like an
     untimed one, titled with the stream's name; a hidden one (no name) gets its channel element only. A team
     channel keeps its own name: its game today, else "No game today"; with an unknown team or no schedule, its
@@ -2547,7 +2372,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, on
     guide = guide or Guide(config, now=now)
     channels, programs = [], []
     warned, aired = set(), {}
-    for ch, p, state, team in _lineup_events(config, lineup_id, now, covered, only):
+    for ch, p, state, team in _lineup_events(config, lineup_id, now, covered):
         nothing = "No game today"   # team channels only: a slot with nothing on says nothing (it is hidden)
         if team is not None and team["status"] == "unknown_team" and team["name"] not in warned:
             warned.add(team["name"])

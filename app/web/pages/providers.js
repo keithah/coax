@@ -130,7 +130,7 @@ function cardHtml(p) {
       <div><div class="stat-label">Lines</div><div class="stat-value">${lines.length}</div></div>
       <div><div class="stat-label">Max streams</div><div class="stat-value">${slots === Infinity ? "∞" : slots}</div></div>
       <div><div class="stat-label">Groups selected</div><div class="stat-value">${(p.groups || []).length}<span class="faint" style="font-size:12px"> / ${fmtInt(cat.groups ?? 0)}</span></div></div>
-      <div><div class="stat-label">Catalog</div><div class="stat-value">${fmtInt(cat.streams ?? 0)}</div><div class="faint small">${cat.fetched_at ? `updated ${fmtAgo(cat.fetched_at)}` : "never refreshed"} · every ${esc(p.refresh_hours ?? 24)} h</div></div>
+      <div><div class="stat-label">Catalog</div><div class="stat-value">${fmtInt(cat.streams ?? 0)}</div><div class="faint small">${cat.fetched_at ? `updated ${fmtAgo(cat.fetched_at)}` : "never refreshed"} · every ${esc(p.type === "fastchannels" && p.refresh_hours !== 0 ? 1 : p.refresh_hours ?? 24)} h</div></div>
     </div>
   </article>`;
 }

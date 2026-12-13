@@ -265,6 +265,33 @@ class SyncTest(unittest.TestCase):
         self.store.load()
         return self.store.get()
 
+    def test_game_channels_get_their_own_collection_without_a_switch(self):
+        from unittest import mock
+        cfg = base_config()
+        cfg["sports"]["guide"] = [{"kind": "league", "key": "unamerican-football/england/english-premier-league"}]
+        self.save(cfg)
+        call = FakeCall([{"slug": "5", "name": "News", "items": []}])
+        posted = call.__call__
+
+        def dvr(cfg, method, path, body=None, **kw):      # a made collection is listed from then on
+            got = posted(cfg, method, path, body, **kw)
+            if method == "POST":
+                call.cols.append(dict(got, items=list(body.get("items") or [])))
+            return got
+        game = {"id": "900000000", "game_number": 6000, "name": "Arsenal v Chelsea"}
+        with mock.patch.object(output, "games", return_value=[(game, "6000", "Arsenal v Chelsea")]):
+            result = dc.sync(self.store, self.state_path, call=dvr)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(self.store.get()["dvr_collections"]["Sports Events"]["mode"], "mine")
+            self.assertIn(("PUT", dc.PATH + "/77", {"items": ["coax-game-6000"]}), call.calls)
+            next(c for c in call.cols if c["slug"] == "77")["items"] = ["coax-game-6000"]
+            dc.sync(self.store, self.state_path, call=dvr)      # one collection, never a second
+            self.assertEqual(len([c for c in call.cols if c["name"] == "Sports Events"]), 1)
+        # nothing followed any more: coax's own collection goes
+        self.store.update(lambda c: c["sports"].update(guide=[]))
+        dc.sync(self.store, self.state_path, call=dvr)
+        self.assertIn(("DELETE", dc.PATH + "/77", None), call.calls)
+
     def test_sync_writes_slug_from_create(self):
         self.save(with_groups(base_config(), ["News"], {"News": {"mode": "mine", "slug": ""}}))
         call = FakeCall([])
@@ -536,8 +563,8 @@ class SafetyTest(unittest.TestCase):
 
 
 class EventSlotTest(unittest.TestCase):
-    """An event slot hidden from the playlist is not in its collection either, and the Syncer's five-minute tick
-    (no config change, only the clock or the catalog) moves it in and out in the same pass that reloads the source."""
+    """An event slot is never in the playlist, so it is never in its collection either: the Syncer's five-minute
+    tick does nothing when its event comes and goes."""
 
     def setUp(self):
         import datetime
@@ -578,23 +605,18 @@ class EventSlotTest(unittest.TestCase):
     def puts(self):
         return [body["items"] for method, path, body in self.dvr.calls if method == "PUT"]
 
-    def test_tick_moves_slot_in_and_out_of_its_collection(self):
+    def test_tick_never_puts_a_slot_in_its_collection(self):
         ids = lambda: [c["id"] for c in output.listed_channels(self.store.get(), "main")]  # noqa: E731
-        self.assertEqual(ids(), [1, 2, 5])                    # the idle slot is hidden from the playlist...
+        self.assertEqual(ids(), [1, 2, 5])                    # the idle slot is not in the playlist...
         self.syncer.sync_all(tick=True)
-        self.assertEqual(self.puts(), [])                     # ...and stays out of its collection
+        self.assertEqual(self.puts(), [])                     # ...nor in its collection
         self.assertEqual(self.source_calls, [])               # nothing changed for the source either
 
         self.slot_name = "PPV 01: 8pm Fight Night"            # the provider names tonight's event
         self.syncer.sync_all(tick=True)
-        self.assertEqual(ids(), [1, 2, 5, 6])
-        self.assertIn(("POST", "/providers/m3u/sources/coaxmain/refresh"), self.source_calls)
-        self.assertEqual(self.puts(), [["coax-6"]])           # the same tick puts it in the collection
-
-        self.dvr.cols[0]["items"] = ["coax-6"]
-        self.slot_name = "PPV 01: NO EVENT"                   # the event is over
-        self.syncer.sync_all(tick=True)
-        self.assertEqual(self.puts(), [["coax-6"], []])       # and takes it out again
+        self.assertEqual(ids(), [1, 2, 5])                    # still a source only
+        self.assertEqual(self.source_calls, [])
+        self.assertEqual(self.puts(), [])
         self.assertEqual(self.syncer.collections_error("main"), "")
 
 

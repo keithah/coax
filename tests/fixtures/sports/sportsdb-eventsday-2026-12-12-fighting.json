@@ -1,0 +1,52 @@
+{
+ "events": [
+  {
+   "dateEvent": "2026-12-12",
+   "idAwayTeam": null,
+   "idEvent": "2557432",
+   "idHomeTeam": null,
+   "idLeague": "5836",
+   "strAwayTeam": null,
+   "strCountry": "United Kingdom",
+   "strEvent": "Caged Steel 44",
+   "strHomeTeam": null,
+   "strLeague": "Caged Steel",
+   "strPostponed": "no",
+   "strSport": "Fighting",
+   "strTime": "00:00:00",
+   "strTimestamp": "2026-12-12T00:00:00"
+  },
+  {
+   "dateEvent": "2026-12-12",
+   "idAwayTeam": null,
+   "idEvent": "2599797",
+   "idHomeTeam": null,
+   "idLeague": "4444",
+   "strAwayTeam": null,
+   "strCountry": "Australia",
+   "strEvent": "Wrestlepalooza",
+   "strHomeTeam": null,
+   "strLeague": "WWE",
+   "strPostponed": "no",
+   "strSport": "Fighting",
+   "strTime": "12:00:00",
+   "strTimestamp": "2026-12-12T12:00:00"
+  },
+  {
+   "dateEvent": "2026-12-12",
+   "idAwayTeam": null,
+   "idEvent": "2601530",
+   "idHomeTeam": null,
+   "idLeague": "4443",
+   "strAwayTeam": null,
+   "strCountry": "United States",
+   "strEvent": "UFC 335 Oliveira vs Lopes",
+   "strHomeTeam": null,
+   "strLeague": "UFC",
+   "strPostponed": "no",
+   "strSport": "Fighting",
+   "strTime": "22:00:00",
+   "strTimestamp": "2026-12-12T22:00:00"
+  }
+ ]
+}

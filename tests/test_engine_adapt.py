@@ -379,6 +379,19 @@ class ViewerBufferMatchTest(unittest.TestCase):
         self.assertIn(uid, "http://192.168.1.50:7780/stream/%s.ts" % uid)
 
 
+class RetryAfterTest(unittest.TestCase):
+    """A provider's Retry-After before the first video of a tune is capped at 10 s (30 s after)."""
+
+    def test_wait_is_short_until_video_was_written(self):
+        for name in ENGINES:
+            rwait = extract(name, {"rwait"}, {})["rwait"]
+            self.assertEqual(rwait("30", 0.0), 10, name)     # tout 0.0: nothing written on this tune yet
+            self.assertEqual(rwait("5", 0.0), 5, name)
+            self.assertEqual(rwait("30", 12.5), 30, name)    # after video: the provider's value, as before
+            self.assertEqual(rwait("120", 12.5), 30, name)
+            self.assertIn("rwait(ra, tout) if ra.isdigit()", engine_source(name))
+
+
 if __name__ == "__main__":
     unittest.main()
 

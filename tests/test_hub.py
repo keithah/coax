@@ -141,6 +141,30 @@ class HubTests(unittest.TestCase):
         finally:
             hubmod.BACKOFF_MAX = old_max
 
+    def test_null_packets_fill_the_restart_wait_before_any_video(self):
+        """Before a tune's first video the engines send null packets; the hub's wait between them must too,
+        or a long backoff is silence past the DVR's watchdog."""
+        hubmod.RESTART_DELAY, old_max = 2.5, hubmod.BACKOFF_MAX
+        hubmod.BACKOFF_MAX = 2.5
+        try:
+            h, eng = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]), "--nulls-only", "--exit-after", "0.3")
+            s = h.open("uuid-1", "ip", "ua")
+            times = []
+
+            def read():
+                for data in s.iter_bytes():
+                    times.append((time.monotonic(), data))
+            threading.Thread(target=read, daemon=True).start()
+            self.assertTrue(wait_for(lambda: eng.count() >= 2, 10))
+            time.sleep(0.5)
+            s.close()
+            self.assertFalse(s.had_video)
+            gaps = [b[0] - a[0] for a, b in zip(times, times[1:])]
+            self.assertLess(max(gaps), 1.5)
+            self.assertTrue(all(len(d) % 188 == 0 and d[0] == 0x47 for _, d in times))
+        finally:
+            hubmod.BACKOFF_MAX = old_max
+
     def test_frozen_engine_is_restarted(self):
         old = hubmod.STALL_TIMEOUT
         hubmod.STALL_TIMEOUT = 0.6
@@ -659,53 +683,6 @@ class CrossEngineFailoverTest(unittest.TestCase):
         s._watch(self.NO_BACKUP)   # before any video reached the DVR
         self.assertTrue(wait_for(lambda: s.cur_key == ("p2", "b")))
         s.close()
-
-    def test_a_borrowed_stream_of_the_same_format_is_the_engines_own_backup(self):
-        from unittest import mock
-        from app.guide import events
-        cfg = config([provider("p1", 1, fmt="ts"), provider("p3", 1, fmt="ts")], [channel(1, [("p1", "a")])])
-        h, _ = make(cfg)
-        with mock.patch.object(events, "borrowed", lambda c, ch: [{"provider": "p3", "stream_id": "g", "borrowed_from": 2}]):
-            s = h.open("uuid-1", "ip", "ua")
-            self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p3/l1/g"])
-        s.close()
-
-    def test_the_engine_switch_reaches_a_borrowed_stream_of_the_other_format(self):
-        from unittest import mock
-        from app.guide import events
-        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a")])])
-        h, eng = make(cfg)
-        with mock.patch.object(events, "borrowed", lambda c, ch: [{"provider": "p2", "stream_id": "g", "borrowed_from": 2}]):
-            s = h.open("uuid-1", "ip", "ua")
-            r = Reader(s)
-            r.start()
-            self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
-            s._watch(self.NO_BACKUP)
-            self.assertTrue(wait_for(lambda: eng.count() == 2))
-            self.assertEqual(eng.calls[-1][:2], ("hls", "fake://p2/l1/g"))
-            self.assertEqual(s.cur_key, ("p2", "g"))
-            self.assertEqual([r["stream_id"] for r in cfg["channels"][0]["streams"]], ["a"], "a borrowed stream is never saved")
-            r.stop()
-            self.assertTrue(r.finished.wait(10))
-
-    def test_a_failing_game_lookup_keeps_the_engine_switch_to_the_channels_own_stream(self):
-        from unittest import mock
-        from app.guide import events
-        cfg = config([provider("p1", 1, fmt="ts"), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
-        h, eng = make(cfg)
-
-        def boom(c, ch):
-            raise RuntimeError("bad cache")
-        with mock.patch.object(events, "borrowed", boom), self.assertLogs("coax.hub", "ERROR"):
-            s = h.open("uuid-1", "ip", "ua")
-            r = Reader(s)
-            r.start()
-            self.assertTrue(wait_for(lambda: eng.count() == 1 and s.proc is not None))
-            s._watch(self.NO_BACKUP)
-            self.assertTrue(wait_for(lambda: eng.count() == 2))
-            self.assertEqual(eng.calls[-1][:2], ("hls", "fake://p2/l1/b"))
-            r.stop()
-            self.assertTrue(r.finished.wait(10))
 
     def test_a_backup_with_no_address_does_not_hide_the_next_one(self):
         # FastChannels can answer with no play address: that HLS stream must not keep the TS backup after it hidden.

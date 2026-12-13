@@ -72,7 +72,7 @@ def discover(config, lineup, base, root=False):
 
 def lineup_json(config, lineup_id, base):
     rows = output.numbered(config, lineup_id)
-    numbers = output.unique_numbers([number for _ch, number, _name in rows])   # Plex keys channels by number
+    numbers = output.row_numbers(rows)   # Plex keys channels by number
     return [{"GuideNumber": number, "GuideName": name, "URL": "%s/stream/%s.ts" % (base, ch["uuid"])}
             for (ch, _n, name), number in zip(rows, numbers)]
 

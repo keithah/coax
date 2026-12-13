@@ -421,7 +421,7 @@ function rowHtml(c) {
     <td class="keep">${checkHtml(sel, `data-sel aria-label="Select ${esc(c.name)}"`)}</td>
     <td class="keep">${S.sort !== "manual" ? "" : `<button class="drag-handle" draggable="true" data-drag aria-label="Reorder ${esc(c.name)}, Alt plus arrow keys" title="Drag to reorder (Alt+↑/↓)">${icon("grip")}</button>`}</td>
     <td><input class="input num-input" data-num value="${esc(c.number ?? "")}" aria-label="Channel number for ${esc(c.name)}" inputmode="decimal">${c.tv_number ? `<div class="small mono" style="margin-top:3px;white-space:nowrap;font-weight:600;text-align:right" title="${esc(`Channel ${c.tv_number} in Channels DVR: its lineup takes the numbers of ${c.tv_lineup}. The number in the box is coax's own, used by lineups without a TV provider's numbers.`)}"><span class="faint" style="font-weight:400">DVR</span> ${esc(c.tv_number)}</div>` : ""}</td>
-    <td><div class="cell-name">${logo(c.logo, c.name)}<div style="min-width:0"><div class="row" style="gap:4px;flex-wrap:nowrap"><div class="name">${esc(c.name)}</div><button class="btn btn-ghost btn-sm btn-icon edit-ch" data-act="edit" aria-label="Edit name, number, group and logo of ${esc(c.name)}" data-pop="Edit channel" data-pop-sub="Name, number, group and logo" data-pop-always>${icon("edit")}</button></div><div class="meta">${lineupCell(c)}${c.missing_streams ? ` <span class="badge badge-bad" title="A stream vanished from the provider catalog">${icon("alert", 'style="width:12px;height:12px"')}${c.missing_streams} vanished</span>` : ""}</div></div></div></td>
+    <td><div class="cell-name">${logo(c.logo, c.name)}<div style="min-width:0"><div class="row name-row" style="gap:4px"><div class="name">${esc(c.name)}</div>${sourceOnly(c)}<button class="btn btn-ghost btn-sm btn-icon edit-ch" data-act="edit" aria-label="Edit name, number, group and logo of ${esc(c.name)}" data-pop="Edit channel" data-pop-sub="Name, number, group and logo" data-pop-always>${icon("edit")}</button></div><div class="meta">${lineupCell(c)}${c.missing_streams ? ` <span class="badge badge-bad" title="A stream vanished from the provider catalog">${icon("alert", 'style="width:12px;height:12px"')}${c.missing_streams} vanished</span>` : ""}</div>${sourceNote(c)}</div></div></td>
     <td class="keep">${switchHtml("", c.enabled !== false, "", `data-enabled aria-label="Enabled"`)}</td>
     <td>${guideCell(c, p)}</td>
     <td>${backupsCell(c, p)}</td>
@@ -450,6 +450,13 @@ function guideCell(c, p) {
   if (p && p.guide && !p.guide.cands?.length && !hasGuide(c)) return `${currentGuide(c)}<div class="faint small">No confident match</div>`;
   return currentGuide(c);
 }
+// A slot or team channel (c.event) is in no output: its games are listed as game channels.
+// A slot or team channel is in no output. The tag sits right after the name (on a phone on its own line under it:
+// app.css).
+// A pointer gets the popover; a tap (the popover has no touch) opens the same text as a note under the name.
+const SOURCE_ONLY = ["Not sent to Channels DVR.", "Its games appear as game channels from the Sports page."];
+const sourceOnly = (c) => (c.event ? `<button type="button" class="badge src-only" data-act="source-note" aria-expanded="false" data-pop="${SOURCE_ONLY[0]}" data-pop-sub="${SOURCE_ONLY[1]}" data-pop-always>Source only</button>` : "");
+const sourceNote = (c) => (c.event ? `<div class="meta src-note" hidden>${SOURCE_ONLY.join(" ")}</div>` : "");
 function currentGuide(c) {
   if (c.event) return `<span class="badge badge-info">XMLTV · event</span>`;
   const g = c.guide || {};
@@ -537,6 +544,11 @@ async function onClick(e) {
     }); break;
     case "lineups": if (c) lineupModal([c.id]); break;
     case "edit": if (c) editModal(c); break;
+    case "source-note": {
+      const note = tr?.querySelector(".src-note");
+      if (note) { note.hidden = !note.hidden; a.setAttribute("aria-expanded", String(!note.hidden)); }
+      break;
+    }
     case "sel-enable": bulkSet({ enabled: true }); break;
     case "sel-disable": bulkSet({ enabled: false }); break;
     case "sel-lineup": lineupModal([...S.selected]); break;

@@ -1,0 +1,204 @@
+{
+ "events": [
+  {
+   "id": "600057432",
+   "uid": "s:2000~l:2030~e:600057432",
+   "date": "2026-05-01T16:00Z",
+   "endDate": "2026-05-03T17:00Z",
+   "name": "Crypto.com Miami Grand Prix",
+   "shortName": "Crypto.com Miami GP",
+   "competitions": [
+    {
+     "id": "401839053",
+     "date": "2026-05-01T16:00Z",
+     "type": {
+      "id": "1",
+      "abbreviation": "FP1"
+     },
+     "broadcasts": [
+      {
+       "market": "national",
+       "names": [
+        "Apple TV"
+       ]
+      }
+     ],
+     "status": {
+      "type": {
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "5498",
+       "type": "athlete",
+       "order": 1
+      },
+      {
+       "id": "4665",
+       "type": "athlete",
+       "order": 2
+      },
+      {
+       "id": "5752",
+       "type": "athlete",
+       "order": 3
+      }
+     ]
+    },
+    {
+     "id": "401839054",
+     "date": "2026-05-01T20:30Z",
+     "type": {
+      "id": "5",
+      "abbreviation": "SS"
+     },
+     "broadcasts": [
+      {
+       "market": "national",
+       "names": [
+        "Apple TV"
+       ]
+      }
+     ],
+     "status": {
+      "type": {
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "5579",
+       "type": "athlete",
+       "order": 1
+      },
+      {
+       "id": "5829",
+       "type": "athlete",
+       "order": 2
+      },
+      {
+       "id": "5752",
+       "type": "athlete",
+       "order": 3
+      }
+     ]
+    },
+    {
+     "id": "401839055",
+     "date": "2026-05-02T16:00Z",
+     "type": {
+      "id": "6",
+      "abbreviation": "SR"
+     },
+     "broadcasts": [
+      {
+       "market": "national",
+       "names": [
+        "Apple TV"
+       ]
+      }
+     ],
+     "status": {
+      "type": {
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "5579",
+       "type": "athlete",
+       "order": 1
+      },
+      {
+       "id": "5752",
+       "type": "athlete",
+       "order": 2
+      },
+      {
+       "id": "5498",
+       "type": "athlete",
+       "order": 3
+      }
+     ]
+    },
+    {
+     "id": "401839056",
+     "date": "2026-05-02T20:00Z",
+     "type": {
+      "id": "2",
+      "abbreviation": "Qual"
+     },
+     "broadcasts": [
+      {
+       "market": "national",
+       "names": [
+        "Apple TV"
+       ]
+      }
+     ],
+     "status": {
+      "type": {
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "5829",
+       "type": "athlete",
+       "order": 1
+      },
+      {
+       "id": "4665",
+       "type": "athlete",
+       "order": 2
+      },
+      {
+       "id": "5498",
+       "type": "athlete",
+       "order": 3
+      }
+     ]
+    },
+    {
+     "id": "401839057",
+     "date": "2026-05-03T17:00Z",
+     "type": {
+      "id": "3",
+      "abbreviation": "Race"
+     },
+     "broadcasts": [
+      {
+       "market": "national",
+       "names": [
+        "Apple TV"
+       ]
+      }
+     ],
+     "status": {
+      "type": {
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "5829",
+       "type": "athlete",
+       "order": 1
+      },
+      {
+       "id": "5579",
+       "type": "athlete",
+       "order": 2
+      },
+      {
+       "id": "5752",
+       "type": "athlete",
+       "order": 3
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -260,11 +260,14 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   hours off. A deliberate exception to the no-knobs rule. Everything else is fixed: slots are listed only with an event today or
   airing now, hiding never edits config (the one config edit is the channels switching to XMLTV when a group is tagged), and a
   channel is always Gracenote or XMLTV.
-- **A game is listed once, on the kind Settings picks** (Dec 8). When a team channel and event slots carry the same game,
-  Settings > Sports schedules > *Games on team and event channels* (Team, the default; Event; Both) picks which is listed,
-  the first in lineup order; the others keep their numbers and lend their streams as backups after the channel's own,
-  never written into it. Asked for by the maintainer: a deliberate exception to the no-knobs rule. Slot names are looked
-  up against real schedules after each refresh (never the 5-minute tick), 6 h back to 48 h ahead.
+- **Slot and team channels are never listed; a game is a game channel** (Dec 11, replacing Dec 8's "A game is
+  listed once, on the kind Settings picks"). A channel in an event group is a source only: it is in no output (M3U,
+  XMLTV, HDHomeRun, Xtream Codes, channel collections, the DVR sync), whatever its event is doing, and keeps its
+  number reserved so no other channel moves. It stays in config and on the Channels page (*Source only*), and a tune
+  of its address still plays. A game appears only as a game channel (6000 to 6299) when its league or team is in the
+  guide. Settings > Sports schedules > *Games on team and event channels* and the collapse behind it are removed
+  (an old config's `events.prefer` is ignored). The lending of streams between slot and team channels was removed
+  with D1 (Dec 12, 2026): a slot or team channel tuned by hand plays only its own streams.
 - **The UI works on a phone** (quick fixes are often made from a phone).
   Check every page and dialog at phone width before shipping a UI change.
 - **Tuner sharing stays on.** A joining Channels device starts at the newest byte; coax gives each join a 5 s
@@ -428,7 +431,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **Event lookups:** slot names starting 6 h back (`RESOLVE_BACK`) to 48 h ahead (`RESOLVE_AHEAD`), after each
   pass that is not the 5-minute tick; a miss is asked again after 2 h (`RESOLVE_RETRY`); one team and a time match
   within 30 min (`CLOCK_NEAR`); a Gracenote airing and an ESPN game within 1 h are one game (`AIRING_NEAR`);
-  listed 1 h past the expected end (`OVERTIME`); a borrowed stream is checked once a minute (`LENT_CHECK`).
+  listed 1 h past the expected end (`OVERTIME`). `LENT_CHECK` (the minute check of a borrowed stream) was removed
+  with lending (D1, Dec 12, 2026).
 - **HDHomeRun:** discovery on UDP 65001 and SSDP UDP 1900 (Linux only, through the discovery compose files);
   TunerCount sums each provider switched on (its line limits, capped by its total stream limit), 10 when a
   provider has no limit at all (FastChannels always). As a provider: `/lineup.json`,
@@ -698,6 +702,5 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - HDHomeRun discovery (the README's "Not tested yet" list): Plex actually adding coax, an app on Windows, networks
     with IGMP snooping, older Docker versions, Unraid's Compose Manager and Portainer, and a Channels DVR on another
     machine being ignored.
-  - An offline end-to-end engine run with borrowed event backups. Still proposals in
-    `docs/research/teamarr-events.md`: the Groups dialog's zone hint, D1 group detection, E3 combat lengths, P3, P4.
+  - Still proposals in `docs/research/teamarr-events.md`: the Groups dialog's zone hint, D1 group detection, E3 combat lengths, P3, P4.
   - Auto-match's Dec 9 rules on a live lineup (dry run over 1,439 real names only).

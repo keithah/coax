@@ -1,0 +1,20 @@
+{
+ "count": 5,
+ "items": [
+  {
+   "$ref": "http://sports.core.api.espn.com/v2/sports/cricket?lang=en&region=us"
+  },
+  {
+   "$ref": "http://sports.core.api.espn.com/v2/sports/field-hockey?lang=en&region=us"
+  },
+  {
+   "$ref": "http://sports.core.api.espn.com/v2/sports/lacrosse?lang=en&region=us"
+  },
+  {
+   "$ref": "http://sports.core.api.espn.com/v2/sports/football?lang=en&region=us"
+  },
+  {
+   "$ref": "http://sports.core.api.espn.com/v2/sports/soccer?lang=en&region=us"
+  }
+ ]
+}

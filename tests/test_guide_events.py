@@ -403,7 +403,6 @@ class EntriesTests(unittest.TestCase):
         cfg = make_config()
         first = events.fingerprint(cfg, "main")
         self.assertEqual(len(first), 3)
-        self.assertFalse(any(entry[5] for entry in first))   # untagged: only a full refresh rewrites them
         self.assertEqual(first, events.fingerprint(cfg, "main"))
         with mock.patch.dict(STREAMS, {("p1", "3"): "NHL 06: Rangers vs Bruins @ 31 Oct 07:00 PM ET"}):
             self.assertNotEqual(events.fingerprint(cfg, "main"), first)

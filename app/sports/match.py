@@ -1,0 +1,358 @@
+"""Streams for each indexed game, ranked. Pure: reads config and provider catalogs, writes nothing.
+
+find(config, games) returns {game_key: [source]} where a source is
+{"provider" (provider id), "provider_name", "provider_kind" ("iptv"|"fastchannels"|"hdhomerun"), "stream_id", "name",
+"why"}. Never a URL or a login. Candidates come from every group of every provider switched on, three ways:
+
+  1. broadcaster: a broadcast's network name ("Fox", "USA Net") against channel names with their country prefix and
+     quality tags off ("US: FOX 4K"). A prefixed name ("AU:", "UK|") or a group naming a country must be on the
+     broadcast's country; an unprefixed name counts as US. A streaming package (Peacock, DAZN, Kayo...) is the
+     provider groups of that name, where the game is found by both team names in the stream name.
+  2. event rows and slots: events.parse on every stream name; both teams and the start time must agree.
+  3. guide: programs naming both teams in a provider's guide index, for games starting within 24 h.
+  A game without two sides (a card, a race, a tournament) is found by its event's name instead (_event_words):
+  an event row or guide program whose event text has every word of it and whose time is within the game, from
+  CLOCK_NEAR before its start to its end (app.sports.guide.end; a fight card CARD_HOURS), never a show around a
+  card (NOT_CARD: weigh-ins, countdown). Its broadcasters count as for any game.
+
+Rank: Providers page order, then network channel, event row, guide. badge(sources) is the first source's kind.
+"""
+
+import datetime
+import functools
+import re
+import zoneinfo
+
+from app import names
+from app.guide import events
+from app.providers import is_enabled
+
+from . import common
+from .guide import end
+
+KINDS = {"xtream": "iptv", "m3u": "iptv", "fastchannels": "fastchannels", "hdhomerun": "hdhomerun"}
+NETWORK, EVENT, GUIDE = 0, 1, 2
+GUIDE_AHEAD = 24 * 3600
+
+# Broadcast and stream name words to one spelling ("USA Net", "Golf Chnl", "NBC Sports Phil").
+WORDS = {"net": "network", "ntwk": "network", "chnl": "channel", "chan": "channel", "phil": "philadelphia",
+         "plus": "+"}
+# Whole names to one spelling, after WORDS.
+ALIASES = {"fox sports 1": "fs1", "fox sports 2": "fs2", "espn 2": "espn2", "espnu": "espnu",
+           "cbs sports network": "cbssn", "cbs sports": "cbssn", "nfl net": "nfl network",
+           "paramount": "paramount+", "big ten network": "btn", "nbc sports ba": "nbc sports bay area",
+           "nbc sports bo": "nbc sports boston", "paramount+ essential": "paramount+"}
+PACKAGES = {"peacock", "paramount+", "kayo", "dazn", "espn+", "prime video", "amazon prime video", "apple tv",
+            "apple tv+", "fubo", "max", "stan sport", "optus sport", "sling", "nfl+", "mlb tv", "nba league pass",
+            "nhl tv", "tsn+", "sportsnet+", "fox one", "foxtel", "now", "sky go", "jiocinema", "jiohotstar", "hotstar"}
+UHD = re.compile(r"\b(?:4k|uhd|2160p?)\b", re.I)    # ranked after an HD stream of the same game: never 4K first
+QUALITY = re.compile(r"\b(?:4k|uhd|2160p?|fhd|hd|sd|hevc|h265|1080p?|720p?|60fps|50fps|raw|backup|east|feed)\b", re.I)
+BRACKETS = re.compile(r"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}")
+# "classic" alone is a tournament name (World Baseball Classic, Winter Classic), not a replay: only replay wording counts.
+NOT_LIVE = re.compile(r"\b(?:replays?|highlights?|encore|classics?\s+(?:replay|game|match|highlights?|encore)|reruns?|re-?air|condensed|recap)\b", re.I)
+# "(W)" only in brackets (a bare W is too often something else), and the names of women's sides
+WOMEN = re.compile(r"\(\s*w\s*\)|\b(?:lionesses|femenino|feminino|femenil|frauen)\b", re.I)
+SQUAD = {"women", "womens", "ladies", "u17", "u18", "u19", "u20", "u21", "u23", "b", "ii", "reserves", "res"}
+VAGUE = {"united", "city"}
+PREFIX = re.compile(r"^\s*\[?([A-Za-z]{2,3})\]?\s*[:|│｜\]]")
+COUNTRIES = {"us": "US", "usa": "US", "united states": "US", "uk": "GB", "gb": "GB", "united kingdom": "GB",
+             "england": "GB", "scotland": "GB", "wales": "GB", "au": "AU", "aus": "AU", "australia": "AU",
+             "in": "IN", "ind": "IN", "india": "IN", "ca": "CA", "can": "CA", "canada": "CA", "ie": "IE",
+             "ireland": "IE", "nz": "NZ", "new zealand": "NZ", "de": "DE", "germany": "DE", "fr": "FR",
+             "france": "FR", "es": "ES", "spain": "ES", "it": "IT", "italy": "IT", "mx": "MX", "mexico": "MX",
+             "br": "BR", "brazil": "BR", "pt": "PT", "portugal": "PT", "nl": "NL", "netherlands": "NL",
+             "za": "ZA", "south africa": "ZA", "ar": "AR", "argentina": "AR"}
+
+LEADING = {"us", "usa", "uk", "gb", "au", "aus", "nz", "ie", "ca"}   # codes a group may start with ("UK Sports"); never "in"
+
+
+# Words left out when an event's name is compared ("Mens Giant Slalom at Val d'Isère", "Men's Giant Slalom Run 1 -
+# Val d'Isère"): connectors and the "s" of a possessive. Men's and Mens are one word.
+EVENT_SKIP = {"s", "at", "in", "and", "vs", "v", "presented", "by"}
+EVENT_SAME = {"mens": "men", "womens": "women"}
+HEAD = re.compile(r":| - | \| ")
+# Shows around a fight card that are not the card (the prelims and a multiview are); never proof of a teamless game
+# unless its own title says so. Two-team matching never reads these.
+NOT_CARD = re.compile(r"\b(?:weigh[\s-]?ins?|press\s+conference|countdown|embedded)\b", re.I)
+CARD_HOURS = 7      # a card from its first prelims: UFC 335's main card began 4 h after (Dec 12, 2026: 5 and 9 PM ET)
+
+
+def _event_words(text):
+    return frozenset(EVENT_SAME.get(w, w) for w in _words(text) if w not in EVENT_SKIP)
+
+
+def _event_key(title):
+    """The words a teamless game's event is named by: its title up to the first ':' or ' - ' ("UFC 335" of "UFC 335:
+    Oliveira vs. Lopes") when that is two words or more, else the whole title. None under two words ("Final")."""
+    head = _event_words(HEAD.split(title or "", 1)[0])
+    words = head if len(head) >= 2 else _event_words(title)
+    return words if len(words) >= 2 else None
+
+
+def _canon(text):
+    words = [WORDS.get(w, w) for w in common._key(text.replace("+", " plus ")).split()]
+    key = " ".join(words).replace(" +", "+")
+    return ALIASES.get(key, key)
+
+
+def _country(text):
+    """The country code a name or broadcast names, or None."""
+    return COUNTRIES.get(common._key(text)) if text else None
+
+
+def _group_country(group):
+    m = PREFIX.match(group or "")
+    if m and m.group(1).lower() in COUNTRIES:
+        return COUNTRIES[m.group(1).lower()]
+    key = " " + common._key(group) + " "
+    first = key.split()[:1]
+    if first and first[0] in LEADING:
+        return COUNTRIES[first[0]]
+    return next((code for word, code in COUNTRIES.items() if len(word) > 3 and " %s " % word in key), None)
+
+
+def _channel_key(name):
+    text = BRACKETS.sub(" ", names.clean_name(name))
+    return _canon(QUALITY.sub(" ", text))
+
+
+def _sides(name):
+    """Two team names from 'Arsenal v. Bournemouth' or 'Peacock 03: Arsenal vs Bournemouth', else None."""
+    text = re.split(r"[:|]", names.clean_name(_women(name)))[-1]
+    parts = [p.strip() for p in common._SIDES.split(BRACKETS.sub(" ", text))]
+    return parts if len(parts) == 2 and all(parts) else None
+
+
+def _both_women(name, sides):
+    """A name that says Women once ("Barclays Women's Super League - Chelsea vs. Arsenal") says it of both sides."""
+    if not sides or not {"women", "womens", "ladies"} & set(_words(name)):
+        return sides
+    return [side if SQUAD.intersection(_words(side)) else side + " Women" for side in sides]
+
+
+def _women(text):
+    return WOMEN.sub(" Women ", text or "")
+
+
+@functools.lru_cache(maxsize=65536)
+def _words(text):
+    return tuple(w for w in common._key(_women(text)).split() if w not in common._STOP)
+
+
+@functools.lru_cache(maxsize=262144)
+def _same_team(side, team):
+    """common._same_team, but a squad word (Women, U21, B, Reserves) must be on both or neither, and a name that is
+    only 'United' or 'City' never matches."""
+    a, b = _words(side), _words(team)
+    if SQUAD.intersection(a) != SQUAD.intersection(b) or not set(a) - VAGUE - SQUAD or not set(b) - VAGUE - SQUAD:
+        return False
+    return common._same_team(" ".join(a), " ".join(b))
+
+
+def _same(sides, teams):
+    (a, b), (x, y) = sides, teams
+    return (_same_team(a, x) and _same_team(b, y)) or (_same_team(a, y) and _same_team(b, x))
+
+
+def _when_agrees(row, start):
+    """True when an event row's time is within CLOCK_NEAR of start (an aware datetime); None when it states none."""
+    if row.get("kind") == "event" and row.get("start"):
+        return abs(row["start"] - start) <= common.CLOCK_NEAR
+    if row.get("kind") == "undated" and row.get("clock") and row.get("tz") in common.ZONES:
+        local = start.astimezone(zoneinfo.ZoneInfo(common.ZONES[row["tz"]]))
+        at = local.replace(hour=row["clock"][0], minute=row["clock"][1], second=0, microsecond=0)
+        return min(abs(at + datetime.timedelta(days=d) - local) for d in (-1, 0, 1)) <= common.CLOCK_NEAR
+    return None
+
+
+def _disabled(config):
+    return {(str(ref.get("provider")), str(ref.get("stream_id")))
+            for ch in config.get("channels") or [] for ref in ch.get("streams") or [] if ref.get("disabled")}
+
+
+def _load(pid):
+    from app.providers import catalog
+    return catalog.load(pid)
+
+
+class _Streams:
+    """Every playable stream of the providers switched on, indexed once per find()."""
+
+    def __init__(self, config, catalogs, zone, now):
+        off = _disabled(config)
+        self.by_channel, self.by_group, self.rows, self.row_words, self.by_tvg = {}, {}, [], {}, {}
+        self.dated, self.dated_words = [], {}       # dated event rows, with or without sides, by event word
+        for rank, prov in enumerate(config.get("providers") or []):
+            if not is_enabled(prov):
+                continue
+            pid = prov.get("id")
+            data = catalogs.get(pid, catalogs.get(str(pid))) if catalogs is not None else _load(pid)
+            kind = KINDS.get((prov.get("type") or "xtream").lower(), "iptv")
+            for order, s in enumerate((data or {}).get("streams") or []):
+                sid = s.get("stream_id")
+                if sid in (None, "") or (str(pid), str(sid)) in off:
+                    continue
+                name = str(s.get("name") or "")
+                if NOT_LIVE.search(name):
+                    continue   # a replay or highlights is never the game
+                rec = {"rank": rank, "order": order, "provider": pid, "provider_name": prov.get("name") or str(pid),
+                       "provider_kind": kind, "stream_id": sid, "name": name}
+                m = PREFIX.match(name)
+                country = COUNTRIES.get(m.group(1).lower()) if m else None
+                rec["country"] = country or _group_country(s.get("group"))
+                self.by_channel.setdefault(_channel_key(name), []).append(rec)
+                group = common._key(s.get("group") or "")
+                self.by_group.setdefault(group, []).append(rec)
+                tvg = str(s.get("tvg_id") or "").strip().casefold()
+                if tvg:
+                    self.by_tvg.setdefault((pid, tvg), []).append(rec)
+                parsed = events.parse(_women(name), zone, now) if common._SIDES.search(name) else None
+                if parsed and parsed.get("kind") == "event" and parsed.get("start") and parsed.get("event"):
+                    self._dated(rec, parsed)
+                if parsed and parsed.get("kind") in ("event", "undated") and len(parsed.get("sides") or []) == 2:
+                    rec["sides"], rec["parsed"] = _both_women(name, parsed["sides"]), parsed
+                    self._row(rec, rec["sides"], parsed)
+                elif common._SIDES.search(name):
+                    rec["sides"], rec["parsed"] = _both_women(name, _sides(name)), {}
+        self.tvgs = {}
+        for pid, tvg in self.by_tvg:
+            self.tvgs.setdefault(pid, []).append(tvg)
+
+    def _row(self, rec, sides, parsed):
+        i = len(self.rows)
+        self.rows.append((rec, sides, parsed))
+        for side in sides:
+            for w in _words(side):
+                if w not in VAGUE:
+                    self.row_words.setdefault(w, set()).add(i)
+
+    def _dated(self, rec, parsed):
+        i, words = len(self.dated), _event_words(parsed["event"])
+        self.dated.append((rec, words, parsed))
+        for w in words:
+            self.dated_words.setdefault(w, set()).add(i)
+
+    def titled(self, key, lo, hi):
+        """Dated event rows whose event text has every word of key and whose time is in [lo, hi]."""
+        found = set.intersection(*(self.dated_words.get(w, set()) for w in key))
+        return [(rec, parsed) for rec, words, parsed in (self.dated[i] for i in sorted(found))
+                if lo <= parsed["start"].timestamp() <= hi]
+
+    def package(self, key):
+        """Streams in groups named for a streaming package, with the two sides their names give."""
+        found = []
+        for group, recs in self.by_group.items():
+            if re.search(r"(?:^| )%s(?: |$)" % re.escape(key.replace("+", "")), group):
+                found += [rec for rec in recs if rec.get("sides")]
+        return found
+
+
+def _teams(game):
+    return [t.get("name") or "" for t in game.get("teams") or []]
+
+
+def _other_match(rec, teams):
+    """True when the stream's name gives two sides that are not this game's teams."""
+    return bool(rec.get("sides")) and (len(teams) != 2 or not _same(rec["sides"], teams))
+
+
+def find(config, games, guide=None, catalogs=None, now=None):
+    """{game key: [source]} for every game, best first. catalogs ({provider id: catalog}) defaults to the provider
+    cache; guide ({provider id: app.guide.index.Reader}) is optional; now (an aware datetime) defaults to now.
+
+    A source's "evidence" is true for proof (an event row with both teams and a time that agrees, a guide program
+    naming both teams within 30 min of the start) and false for a guess (broadcaster channel, package group).
+    Within one provider, proof comes before guesses, and an HD stream before a 4K one (4K only when nothing else
+    carries the game)."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    streams = _Streams(config, catalogs, common._zone(config), now)
+    packages = {}
+    out = {}
+    for game in games:
+        teams = _teams(game)
+        start = datetime.datetime.fromtimestamp(int(game.get("start") or 0), datetime.timezone.utc)
+        hits = []   # (rec, evidence, tier, why)
+        for cast in game.get("broadcasts") or []:
+            key = _canon(cast.get("name") or "")
+            if not key:
+                continue
+            # no country is US (ESPN); a country with no code here (TheSportsDB's "Japan") matches no channel
+            want = _country(cast.get("country")) if cast.get("country") else "US"
+            hits += [(rec, False, NETWORK, "broadcaster %s" % cast.get("name")) for rec in streams.by_channel.get(key, [])
+                     if (rec["country"] or "US") == want and not _other_match(rec, teams)]
+            if (cast.get("kind") == "streaming" or key in PACKAGES) and len(teams) == 2:
+                if key not in packages:
+                    packages[key] = streams.package(key)
+                hits += [(rec, False, EVENT, "package %s" % cast.get("name")) for rec in packages[key]
+                         if _same(rec["sides"], teams) and _when_agrees(rec["parsed"], start) is not False]
+        if len(teams) == 2:
+            seen = set()
+            # either side's words: a row can name one side by its initials ("PSG"), which _same accepts
+            for w in set(_words(teams[0]) + _words(teams[1])) - VAGUE:
+                seen |= streams.row_words.get(w, set())
+            for i in sorted(seen):
+                rec, sides, parsed = streams.rows[i]
+                if _same(sides, teams) and _when_agrees(parsed, start):
+                    hits.append((rec, True, EVENT, "event %s" % parsed.get("event", rec["name"])))
+        if guide and len(teams) == 2 and 0 <= game["start"] - now.timestamp() <= GUIDE_AHEAD:
+            hits += _guide(guide, streams, game, teams)
+        key = _event_key(game.get("title")) if len(teams) != 2 and game.get("timed", True) else None
+        if key:
+            # to its expected end even once a source says it is over, a card to its main card
+            lo, hi = game["start"] - int(common.CLOCK_NEAR.total_seconds()), end(dict(game, final=False))
+            if game.get("sport") == "Combat":
+                hi = max(hi, game["start"] + CARD_HOURS * 3600)
+            shows = None if NOT_CARD.search(game.get("title") or "") else NOT_CARD
+            hits += [(rec, True, EVENT, "event %s" % parsed["event"]) for rec, parsed in streams.titled(key, lo, hi)
+                     if not (shows and shows.search(parsed["event"]))]
+            if guide and 0 <= game["start"] - now.timestamp() <= GUIDE_AHEAD:
+                hits += _guide_event(guide, streams, key, lo, hi, shows)
+        best = {}
+        for hit in hits:
+            rec = hit[0]
+            k = (str(rec["provider"]), str(rec["stream_id"]))
+            if k not in best or (not hit[1], hit[2]) < (not best[k][1], best[k][2]):
+                best[k] = hit
+        ranked = sorted(best.values(), key=lambda h: (h[0]["rank"], not h[1], bool(UHD.search(h[0]["name"])),
+                                                         h[2], h[0]["order"]))
+        out[game["key"]] = [{f: rec[f] for f in ("provider", "provider_name", "provider_kind", "stream_id", "name")}
+                            | {"why": why, "evidence": evidence} for rec, evidence, _tier, why in ranked]
+    return out
+
+
+def _guide(guide, streams, game, teams):
+    """Programs naming both teams that start within 30 min of the game, mapped to the provider's streams by tvg-id.
+    The search asks for each team's longest word; the title must then give both teams."""
+    words = [max(set(_words(t)) - SQUAD, key=len, default="") for t in teams]
+    if not all(words):
+        return []
+    near = int(common.CLOCK_NEAR.total_seconds())
+    hits = []
+    for pid, reader in guide.items():
+        for prog in reader.search(" ".join(words), streams.tvgs.get(pid, []), game["start"] - near,
+                                  game["start"] + near, 20):
+            sides = _sides(prog.title)
+            if abs(prog.start - game["start"]) > near or NOT_LIVE.search(prog.title) or not (sides and _same(sides, teams)):
+                continue
+            hits += [(rec, True, GUIDE, "guide %s" % prog.title)
+                     for rec in streams.by_tvg.get((pid, str(prog.channel).casefold()), [])]
+    return hits
+
+
+def _guide_event(guide, streams, key, lo, hi, shows=None):
+    """Programs whose title has every word of a teamless game's event and that start within it (never one of the
+    shows around it)."""
+    hits = []
+    for pid, reader in guide.items():
+        for prog in reader.search(" ".join(sorted(key)), streams.tvgs.get(pid, []), lo, hi, 20):
+            if not lo <= prog.start <= hi or NOT_LIVE.search(prog.title) or not key <= _event_words(prog.title) \
+                    or shows and shows.search(prog.title):
+                continue
+            hits += [(rec, True, GUIDE, "guide %s" % prog.title)
+                     for rec in streams.by_tvg.get((pid, str(prog.channel).casefold()), [])]
+    return hits
+
+
+def badge(sources):
+    """The kind of the best source: 'fastchannels', 'hdhomerun', 'iptv', or None when there is none."""
+    return sources[0]["provider_kind"] if sources else None

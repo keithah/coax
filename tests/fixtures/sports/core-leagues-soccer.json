@@ -1,0 +1,11 @@
+{
+ "count": 2,
+ "items": [
+  {
+   "$ref": "http://sports.core.api.espn.com/v2/sports/soccer/leagues/eng.2?lang=en&region=us"
+  },
+  {
+   "$ref": "http://sports.core.api.espn.com/v2/sports/soccer/leagues/uefa.champions?lang=en&region=us"
+  }
+ ]
+}

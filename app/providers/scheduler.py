@@ -146,6 +146,22 @@ def _is_due(provider, now, next_retry):
     return age is None or age >= hours
 
 
+LOCAL_HOURS = 1     # FastChannels runs on the user's own server: its channel list is read this often whatever
+                    # refresh_hours says (no provider line, no request limit), so a channel turned on in FC reaches the
+                    # Sports matcher within the hour. These reads never start a guide refresh (that downloads every
+                    # provider's XMLTV); the guide keeps its own schedule.
+
+
+def _local_due(provider, now, next_retry):
+    """A FastChannels provider whose catalog is at least LOCAL_HOURS old, not manual, not in failure backoff."""
+    if provider.get("type") != "fastchannels" or not is_enabled(provider) or is_manual(provider):
+        return False
+    if now < next_retry.get(str(provider.get("id")), 0):
+        return False
+    age = catalog.age_hours(catalog.load(str(provider.get("id"))) or {})
+    return age is None or age >= LOCAL_HOURS
+
+
 def run_once(get_config, state, on_refresh=None):
     """One scheduler pass. `state` carries backoff and guide timing between passes."""
     try:
@@ -162,7 +178,8 @@ def run_once(get_config, state, on_refresh=None):
         if not isinstance(provider, dict) or not provider.get("id"):
             continue
         try:
-            if not _is_due(provider, now, next_retry):
+            due = _is_due(provider, now, next_retry)
+            if not due and not _local_due(provider, now, next_retry):
                 continue
             summary = refresh_provider(provider, on_refresh)
         except Exception:  # noqa: BLE001
@@ -171,7 +188,7 @@ def run_once(get_config, state, on_refresh=None):
         pid = str(provider["id"])
         if summary.get("ok"):
             next_retry.pop(pid, None)
-            refreshed = True
+            refreshed = refreshed or due
         else:
             hours = _refresh_hours(provider)
             wait = RETRY_AFTER_FAILURE if hours == 0 else min(RETRY_AFTER_FAILURE, hours * 3600)

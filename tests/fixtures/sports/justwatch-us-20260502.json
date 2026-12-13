@@ -1,0 +1,286 @@
+{
+ "data": {
+  "sportEventBucketsV2": {
+   "pageInfo": {
+    "endCursor": "MjQ=",
+    "hasNextPage": false
+   },
+   "edges": [
+    {
+     "key": {
+      "competition": {
+       "id": "scn-foo-32174646",
+       "sport": "FOOTBALL",
+       "content": {
+        "name": "K-League 1",
+        "iconUrl": "/icon/304710356/{profile}/k-league-1.{format}"
+       }
+      }
+     },
+     "node": {
+      "totalCount": 1,
+      "edges": [
+       {
+        "node": {
+         "id": "se-foo-52701376",
+         "sport": "FOOTBALL",
+         "offers": [
+          {
+           "monetizationType": "FREE",
+           "package": {
+            "packageId": 2335,
+            "clearName": "K League TV"
+           }
+          },
+          {
+           "monetizationType": "FREE",
+           "package": {
+            "packageId": 2335,
+            "clearName": "K League TV"
+           }
+          }
+         ],
+         "content": {
+          "name": "FC Seoul vs Gimcheon Sangmu FC",
+          "status": "CLOSED",
+          "startAt": "2026-05-02T05:00:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-73193498",
+             "content": {
+              "name": "FC Seoul",
+              "iconUrl": "/icon/304738321/{profile}/fc-seoul.png"
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-73193533",
+             "content": {
+              "name": "Gimcheon Sangmu FC",
+              "iconUrl": "/icon/325514447/{profile}/gimcheon-sangmu-fc.png"
+             }
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "key": {
+      "competition": {
+       "id": "scn-for-1422294",
+       "sport": "FORMULA_RACING",
+       "content": {
+        "name": "Formula 1",
+        "iconUrl": "/icon/301125868/{profile}/formula-1.{format}"
+       }
+      }
+     },
+     "node": {
+      "totalCount": 2,
+      "edges": [
+       {
+        "node": {
+         "id": "se-for-53252173",
+         "sport": "FORMULA_RACING",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2243,
+            "clearName": "Apple TV Amazon Channel"
+           }
+          }
+         ],
+         "content": {
+          "name": "sprint",
+          "status": "CLOSED",
+          "startAt": "2026-05-02T16:00:00Z",
+          "endAt": "2026-05-02T17:00:00Z"
+         },
+         "parent": {
+          "id": "se-for-53252154",
+          "content": {
+           "name": "Miami Grand Prix 2026",
+           "startAt": "2026-05-01T16:00:00Z"
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-for-53252170",
+         "sport": "FORMULA_RACING",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2677,
+            "clearName": "F1 on Apple TV"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2243,
+            "clearName": "Apple TV Amazon Channel"
+           }
+          }
+         ],
+         "content": {
+          "name": "qualifying",
+          "status": "CLOSED",
+          "startAt": "2026-05-02T20:00:00Z",
+          "endAt": "2026-05-02T21:00:00Z"
+         },
+         "parent": {
+          "id": "se-for-53252154",
+          "content": {
+           "name": "Miami Grand Prix 2026",
+           "startAt": "2026-05-01T16:00:00Z"
+          }
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "key": {
+      "competition": {
+       "id": "scn-nas-15796799",
+       "sport": "NASCAR",
+       "content": {
+        "name": "NASCAR Cup Series",
+        "iconUrl": "/icon/331320456/{profile}/nascar-cup-series.{format}"
+       }
+      }
+     },
+     "node": {
+      "totalCount": 1,
+      "edges": [
+       {
+        "node": {
+         "id": "se-nas-52859892",
+         "sport": "NASCAR",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 9,
+            "clearName": "Amazon Prime Video"
+           }
+          }
+         ],
+         "content": {
+          "name": "Würth 400 presented by LIQUI MOLY",
+          "status": "CLOSED",
+          "startAt": "2026-05-02T17:40:00Z",
+          "endAt": "2026-05-02T18:55:00Z"
+         },
+         "parent": {
+          "id": "se-nas-52859893",
+          "content": {
+           "name": "NASCAR Cup Series at Texas",
+           "startAt": "2026-05-03T19:30:00Z"
+          }
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "key": {
+      "competition": {
+       "id": "scn-nas-15782712",
+       "sport": "NASCAR",
+       "content": {
+        "name": "NASCAR O'Reilly Auto Parts Series",
+        "iconUrl": "/icon/341652894/{profile}/nascar-oreilly-auto-parts-series.{format}"
+       }
+      }
+     },
+     "node": {
+      "totalCount": 2,
+      "edges": [
+       {
+        "node": {
+         "id": "se-nas-52860065",
+         "sport": "NASCAR",
+         "offers": [],
+         "content": {
+          "name": "NASCAR O'Reilly Auto Parts Series at Texas",
+          "status": "CLOSED",
+          "startAt": "2026-05-02T19:30:00Z",
+          "endAt": "2026-05-02T22:00:00Z"
+         },
+         "parent": null
+        }
+       },
+       {
+        "node": {
+         "id": "se-nas-52860067",
+         "sport": "NASCAR",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 15,
+            "clearName": "Hulu"
+           }
+          }
+         ],
+         "content": {
+          "name": "Andy's Frozen Custard 340",
+          "status": "CLOSED",
+          "startAt": "2026-05-02T19:30:00Z",
+          "endAt": "2026-05-02T22:00:00Z"
+         },
+         "parent": {
+          "id": "se-nas-52860065",
+          "content": {
+           "name": "NASCAR O'Reilly Auto Parts Series at Texas",
+           "startAt": "2026-05-02T19:30:00Z"
+          }
+         }
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

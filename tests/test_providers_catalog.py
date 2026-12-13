@@ -201,6 +201,25 @@ class SchedulerTests(CatalogTestCase):
         old = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=25)
         catalog.atomic_write_json(catalog.cache_path("p1"), dict(catalog.load("p1"), fetched_at=old.isoformat()))
 
+    def test_fastchannels_list_is_read_hourly_without_a_guide_refresh(self):
+        fc = {"id": "p9", "type": "fastchannels", "refresh_hours": 24}
+        calls = []
+        ages = {"p9": 1.5}
+        with mock.patch.object(scheduler, "refresh_provider", side_effect=lambda p, h: calls.append(p["id"]) or {"ok": True}), \
+                mock.patch.object(scheduler.catalog, "load", side_effect=lambda pid: {"pid": pid}), \
+                mock.patch.object(scheduler.catalog, "age_hours", side_effect=lambda c: ages[c["pid"]]):
+            state = {"guide_at": scheduler.clock()}
+            scheduler.run_once(lambda: {"providers": [fc]}, state)
+            self.assertEqual((calls, self.guide_calls), (["p9"], []))
+            ages["p9"] = 0.5        # read within the hour: not again
+            scheduler.run_once(lambda: {"providers": [fc]}, state)
+            self.assertEqual(calls, ["p9"])
+            ages["p9"], fc["refresh_hours"] = 5, 0      # manual stays manual
+            scheduler.run_once(lambda: {"providers": [fc]}, state)
+            fc["type"], fc["refresh_hours"] = "xtream", 24      # an IPTV provider keeps its own schedule
+            scheduler.run_once(lambda: {"providers": [fc]}, state)
+            self.assertEqual(calls, ["p9"])
+
     def test_manual_only_provider_refreshes_only_without_cache(self):
         self.set_streams(("1", "A", "1"))
         self.provider["refresh_hours"] = 0

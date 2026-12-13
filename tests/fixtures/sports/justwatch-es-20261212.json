@@ -1,0 +1,524 @@
+{
+ "data": {
+  "sportEventBucketsV2": {
+   "pageInfo": {
+    "endCursor": "MjQ=",
+    "hasNextPage": false
+   },
+   "edges": [
+    {
+     "key": {
+      "competition": {
+       "id": "scn-bkb-44650965",
+       "sport": "BASKETBALL",
+       "content": {
+        "name": "NCAA, Regular Season",
+        "iconUrl": "/icon/322053505/{profile}/ncaa-regular-season.{format}"
+       }
+      }
+     },
+     "node": {
+      "totalCount": 347,
+      "edges": [
+       {
+        "node": {
+         "id": "se-bkb-56960278",
+         "sport": "BASKETBALL",
+         "offers": [],
+         "content": {
+          "name": "Hawaii Pacific Sharks vs Hawaii Hilo Vulcans",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T05:00:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99193696",
+             "content": {
+              "name": "Hawaii Pacific Sharks",
+              "iconUrl": "/icon/338792481/{profile}/hawaii-pacific-sharks.png"
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99191833",
+             "content": {
+              "name": "Hawaii Hilo Vulcans",
+              "iconUrl": ""
+             }
+            }
+           ]
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-bkb-56960289",
+         "sport": "BASKETBALL",
+         "offers": [],
+         "content": {
+          "name": "Lake Superior State Lakers vs Algoma Thunderbirds",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T16:00:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99191839",
+             "content": {
+              "name": "Lake Superior State Lakers",
+              "iconUrl": ""
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99216954",
+             "content": {
+              "name": "Algoma Thunderbirds",
+              "iconUrl": ""
+             }
+            }
+           ]
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-bkb-57021899",
+         "sport": "BASKETBALL",
+         "offers": [],
+         "content": {
+          "name": "Framingham State Rams vs Emerson Lions",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T17:00:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99192037",
+             "content": {
+              "name": "Framingham State Rams",
+              "iconUrl": ""
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-bkb-99193875",
+             "content": {
+              "name": "Emerson Lions",
+              "iconUrl": ""
+             }
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "key": {
+      "competition": {
+       "id": "scn-foo-31024449",
+       "sport": "FOOTBALL",
+       "content": {
+        "name": "Serie A, Women",
+        "iconUrl": "/icon/354911310/{profile}/serie-a-women.{format}"
+       }
+      }
+     },
+     "node": {
+      "totalCount": 3,
+      "edges": [
+       {
+        "node": {
+         "id": "se-foo-55104172",
+         "sport": "FOOTBALL",
+         "offers": [
+          {
+           "monetizationType": "FREE",
+           "package": {
+            "packageId": 695,
+            "clearName": "DAZN"
+           }
+          }
+         ],
+         "content": {
+          "name": "AC Milan vs ACF Fiorentina",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T11:30:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-70842942",
+             "content": {
+              "name": "AC Milan",
+              "iconUrl": "/icon/304645597/{profile}/ac-milan.png"
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-70842947",
+             "content": {
+              "name": "ACF Fiorentina",
+              "iconUrl": "/icon/304645605/{profile}/acf-fiorentina.png"
+             }
+            }
+           ]
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-foo-55104322",
+         "sport": "FOOTBALL",
+         "offers": [
+          {
+           "monetizationType": "FREE",
+           "package": {
+            "packageId": 695,
+            "clearName": "DAZN"
+           }
+          }
+         ],
+         "content": {
+          "name": "AS Roma vs Inter Milano",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T14:00:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-46130943",
+             "content": {
+              "name": "AS Roma",
+              "iconUrl": "/icon/292990232/{profile}/as-roma.png"
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-70842945",
+             "content": {
+              "name": "Inter Milano",
+              "iconUrl": "/icon/304645600/{profile}/inter-milano.png"
+             }
+            }
+           ]
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-foo-55104098",
+         "sport": "FOOTBALL",
+         "offers": [
+          {
+           "monetizationType": "FREE",
+           "package": {
+            "packageId": 695,
+            "clearName": "DAZN"
+           }
+          }
+         ],
+         "content": {
+          "name": "Juventus Turin vs SSD FC Como",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T17:00:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-46130916",
+             "content": {
+              "name": "Juventus Turin",
+              "iconUrl": "/icon/288854278/{profile}/juventus-turin.png"
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-70842951",
+             "content": {
+              "name": "SSD FC Como",
+              "iconUrl": "/icon/304645607/{profile}/ssd-fc-como.png"
+             }
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "key": {
+      "competition": {
+       "id": "scn-foo-2164036",
+       "sport": "FOOTBALL",
+       "content": {
+        "name": "LaLiga",
+        "iconUrl": "/icon/306481074/{profile}/laliga.{format}"
+       }
+      }
+     },
+     "node": {
+      "totalCount": 4,
+      "edges": [
+       {
+        "node": {
+         "id": "se-foo-54956364",
+         "sport": "FOOTBALL",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2372,
+            "clearName": "Movistar Plus+ Deportes"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2372,
+            "clearName": "Movistar Plus+ Deportes"
+           }
+          }
+         ],
+         "content": {
+          "name": "Levante UD vs Deportivo Alaves",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T13:00:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-5008606",
+             "content": {
+              "name": "Levante UD",
+              "iconUrl": "/icon/294931616/{profile}/levante-ud.png"
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-5008589",
+             "content": {
+              "name": "Deportivo Alaves",
+              "iconUrl": "/icon/294876294/{profile}/deportivo-alaves.png"
+             }
+            }
+           ]
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-foo-54956857",
+         "sport": "FOOTBALL",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2372,
+            "clearName": "Movistar Plus+ Deportes"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2372,
+            "clearName": "Movistar Plus+ Deportes"
+           }
+          }
+         ],
+         "content": {
+          "name": "Villarreal CF vs Rayo Vallecano",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T15:15:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-1207",
+             "content": {
+              "name": "Villarreal CF",
+              "iconUrl": "/icon/292990186/{profile}/villarreal-cf.png"
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-5008600",
+             "content": {
+              "name": "Rayo Vallecano",
+              "iconUrl": "/icon/292989813/{profile}/rayo-vallecano.png"
+             }
+            }
+           ]
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-foo-54956489",
+         "sport": "FOOTBALL",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2372,
+            "clearName": "Movistar Plus+ Deportes"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2372,
+            "clearName": "Movistar Plus+ Deportes"
+           }
+          }
+         ],
+         "content": {
+          "name": "Malaga CF vs FC Barcelona",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T17:30:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-6862426",
+             "content": {
+              "name": "Malaga CF",
+              "iconUrl": "/icon/294876867/{profile}/malaga-cf.png"
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-1242",
+             "content": {
+              "name": "FC Barcelona",
+              "iconUrl": "/icon/288605007/{profile}/fc-barcelona.png"
+             }
+            }
+           ]
+          }
+         }
+        }
+       },
+       {
+        "node": {
+         "id": "se-foo-54955895",
+         "sport": "FOOTBALL",
+         "offers": [
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 695,
+            "clearName": "DAZN"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2372,
+            "clearName": "Movistar Plus+ Deportes"
+           }
+          },
+          {
+           "monetizationType": "FLATRATE",
+           "package": {
+            "packageId": 2372,
+            "clearName": "Movistar Plus+ Deportes"
+           }
+          }
+         ],
+         "content": {
+          "name": "Real Betis Seville vs Racing Santander",
+          "status": "NOT_STARTED",
+          "startAt": "2026-12-12T20:00:00Z",
+          "endAt": null
+         },
+         "competitors": {
+          "homeTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-1071",
+             "content": {
+              "name": "Real Betis Seville",
+              "iconUrl": "/icon/288605065/{profile}/real-betis-seville.png"
+             }
+            }
+           ]
+          },
+          "awayTeam": {
+           "competitors": [
+            {
+             "id": "scr-foo-6862848",
+             "content": {
+              "name": "Racing Santander",
+              "iconUrl": "/icon/294876304/{profile}/racing-santander.png"
+             }
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

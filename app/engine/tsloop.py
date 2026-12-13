@@ -904,6 +904,12 @@ def enq(it):
         Qs[0] += it[2]
         nrx[0] += it[0] == "remux"
 
+def rwait(ra, sent):
+    # A provider's Retry-After, at most 30 s. Before the first video of a tune (nothing written yet) at most 10 s,
+    # the top of the no-header schedule: a stream that is not up yet (an event before its start) is on screen
+    # within 10 s of coming up instead of 30.
+    return min(int(ra), 30 if sent else 10)
+
 def clcap():
     return max(CL, dmx - STALL - RLOW)
 
@@ -1738,7 +1744,7 @@ while not gone():
         rs = getattr(e, "response", None)
         c = getattr(rs, "status_code", 0)
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
-        dl_ = min(int(ra), 30) if ra.isdigit() else min(2 * err, 10) if c in BUSY else 0.2 if err == 1 else min(err - 1, 5)
+        dl_ = rwait(ra, tout) if ra.isdigit() else min(2 * err, 10) if c in BUSY else 0.2 if err == 1 else min(err - 1, 5)
         if stalled and Qs[0] <= RLOW and (mono() - lv > FAILT):
             dl_ = max(dl_, 1.0 if "slower than real time" in str(e) else 5.0)
         if not stalled or Qs[0] > RLOW:

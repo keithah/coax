@@ -1,0 +1,12 @@
+{
+ "abbreviation": "EFL Championship",
+ "country": {
+  "abbreviation": "ENG",
+  "name": "England"
+ },
+ "id": "3914",
+ "isTournament": false,
+ "name": "English League Championship",
+ "shortName": "EFL Championship",
+ "slug": "eng.2"
+}

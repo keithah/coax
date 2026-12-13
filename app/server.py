@@ -8,6 +8,7 @@ See AGENTS.md for an overview of the routes.
 
 import collections
 import copy
+import datetime
 import email.utils
 import importlib
 import inspect
@@ -24,6 +25,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zoneinfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from app import audit
@@ -641,6 +643,19 @@ def find_channel(cfg, channel_id):
     raise not_found("unknown channel %s" % channel_id)
 
 
+def find_playable(cfg, channel_id):
+    """find_channel, else the live game channel with this id (app/sports/channels.py; never in config): what an
+    engine asks about."""
+    try:
+        return find_channel(cfg, channel_id)
+    except ApiError:
+        from app.sports import channels as games
+        channel = games.find(cfg, id=channel_id)
+        if channel is None:
+            raise
+        return channel
+
+
 def default_lineup(cfg):
     """Where new channels go: the first lineup that is switched on. When every lineup is switched off, a new one
     is made for them (they have to go somewhere); with no lineups at all, none."""
@@ -720,6 +735,35 @@ def channel_fields_from_stream(provider_id, stream, event=False):
         "streams": [{"provider": provider_id, "stream_id": str(stream.get("stream_id"))}],
         "guide": guide,
     }
+
+
+def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
+    """A sports index game for the browser: only the listed fields, its league and teams marked "in_guide" from
+    follows (league keys, team keys), each stream source cut to who carries it and why, a motorsport game's
+    "session" and its league's "sessions" (from picked, app.sports.guide.sessions; None when not in the guide),
+    and "watch": the Guide page row and feed of its best source that is not 4K (else the best), None without one. The
+    stream id is the one the Guide page's rows and the watch page's address already carry; URLs and credentials never
+    leave the server."""
+    sources = g["sources"]
+    uhd = lazy("app.sports.match").UHD
+    best = next((s for s in sources if not uhd.search(s.get("name") or "")), sources[0] if sources else None)
+    watch = None
+    if best and best.get("provider") and best.get("stream_id") not in (None, ""):
+        pid, sid = str(best["provider"]), str(best["stream_id"])
+        watch = {"row": "s:%s/%s" % (pid, sid), "provider": pid, "stream_id": sid}
+    more, league = {}, {}
+    if g.get("sport") == "Motorsport":
+        more = {"session": lazy("app.sports.guide").session(g)}
+        league = {"sessions": (picked or {}).get(g["league"].get("key"))}
+    return {"key": g["key"], "start": g["start"], "stop": g["stop"], "title": g["title"], **more,
+            "timed": g.get("timed", True), "final": bool(g.get("final")),
+            "league": {**g["league"], "in_guide": g["league"].get("key") in follows[0], **league},
+            "teams": [{**t, "in_guide": t.get("key") in follows[1]} for t in g["teams"]], "badge": g["badge"],
+            "sources": [{"provider": s.get("provider_name") or s.get("provider") or "",
+                         "provider_kind": s.get("provider_kind") or "", "name": s.get("name") or "",
+                         "why": s.get("why") or (s.get("evidence") if isinstance(s.get("evidence"), str) else "")}
+                        for s in sources],
+            "watch": watch}
 
 
 def parse_int(value, what, default=None, low=None, high=None):
@@ -866,6 +910,17 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/guide/add", "h_guide_add_options"),
         ("POST", r"/api/guide/add", "h_guide_add"),
         ("GET", r"/api/guide/backup-targets", "h_guide_backup_targets"),
+        ("GET", r"/api/sports", "h_sports"),
+        ("GET", r"/api/sports/league", "h_sports_league"),
+        ("GET", r"/api/sports/team", "h_sports_team"),
+        ("GET", r"/api/sports/search", "h_sports_search"),
+        ("GET", r"/api/sports/day", "h_sports_day"),
+        ("GET", r"/api/sports/browse", "h_sports_browse"),
+        ("GET", r"/api/sports/filter", "h_sports_filter"),
+        ("POST", r"/api/sports/filter", "h_sports_filter_save"),
+        ("POST", r"/api/sports/pin", "h_sports_pin"),
+        ("POST", r"/api/sports/guide", "h_sports_guide"),
+    ("POST", r"/api/sports/record", "h_sports_record"),
         ("GET", r"/api/watch", "h_watch"),
         ("GET", r"/api/watch\.m3u", "h_watch_m3u"),
         ("GET", r"/api/watch/([A-Za-z0-9-]{8,40})", "h_watch_status"),
@@ -1039,8 +1094,14 @@ class Handler(BaseHTTPRequestHandler):
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS
                 if method == "HEAD" and name == "h_stream":
                     uuid = match.group(1)
+                    cfg_now = self.app.store.get()
                     ok = any(str(c.get("uuid")) == uuid and c.get("enabled", True)
-                             for c in self.app.store.get().get("channels") or [])
+                             for c in cfg_now.get("channels") or [])
+                    if not ok:   # a live game channel (uuid game-<n>) is stored outside cfg["channels"]
+                        try:
+                            ok = lazy("app.sports.channels").by_uuid(cfg_now, uuid) is not None
+                        except Exception:  # noqa: BLE001 - metadata only; never reserve a line for a HEAD
+                            ok = False
                     if not ok:
                         raise ApiError(503, "channel unavailable")
                     return self._send_bytes(200, b"", "video/mp2t", head_only=True)
@@ -1732,7 +1793,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_internal_streams(self, channel_id):
         channel_id = int(channel_id)
         cfg = self.app.store.get()
-        channel = find_channel(cfg, channel_id)
+        channel = find_playable(cfg, channel_id)
         pairs = None
         hub = self.app.hub
         # The exit each stream must leave by, decided per provider: a failover onto another provider's stream is
@@ -1759,7 +1820,7 @@ class Handler(BaseHTTPRequestHandler):
         return out
 
     def h_internal_channel(self, channel_id):
-        channel = find_channel(self.app.store.get(), int(channel_id))
+        channel = find_playable(self.app.store.get(), int(channel_id))
         return {"id": channel["id"], "uuid": channel["uuid"], "name": channel["name"],
                 "number": channel["number"]}
 
@@ -1814,13 +1875,10 @@ class Handler(BaseHTTPRequestHandler):
             if tzname and not lazy("app.tz").valid(tzname):
                 raise bad_request("unknown time zone %s (use a name like America/New_York)" % tzname)
             body["timezone"] = tzname
-        if "events" in body:
-            events_body = body.get("events")
-            if not isinstance(events_body, dict) or events_body.get("prefer") not in configmod.EVENT_PREFER:
-                raise bad_request("events.prefer must be one of: %s" % ", ".join(configmod.EVENT_PREFER))
-            body["events"] = {"prefer": events_body["prefer"]}
+        body.pop("events", None)   # the old "Games on team and event channels" choice: read by nothing, never saved
         body.pop("timezone_effective", None)
         body.pop("tunnel", None)   # Settings > Access > Tunnel saves it (PUT /api/tunnel), never a whole-config save
+        body.pop("sports", None)   # the Sports page saves it (POST /api/sports/pin and /guide), never a whole-config save
         body.pop("plex_available", None)
         if not configmod.plex_available():
             body.pop("plex", None)   # Plex is off (PLEX not set): its saved settings stay as they are
@@ -1833,7 +1891,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
             for key, value in body.items():
-                if key in ("server", "channels_dvr", "plex", "jellyfin", "emby") and isinstance(value, dict):
+                if key in ("server", "channels_dvr", "plex", "jellyfin", "emby", "gracenote") and isinstance(value, dict):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}
                     merged[key].update(value)
@@ -1896,6 +1954,7 @@ class Handler(BaseHTTPRequestHandler):
                     merged[key] = value
         before = self.app.store.get().get("xmltv_sources")
         plex_guide = self.app.store.get().get("plex_guide")
+        gracenote_guide = (self.app.store.get().get("gracenote") or {}).get("guide")
         zap2it = self.app.store.get().get("zap2it")
         gone = set()
         self.app.store.update(mutate)
@@ -1907,6 +1966,9 @@ class Handler(BaseHTTPRequestHandler):
                 or self.app.store.get().get("plex_guide") != plex_guide
                 or self.app.store.get().get("zap2it") != zap2it):
             wake_scheduler(guide=True)
+        # Another Gracenote guide picked changes the game channels' descriptions: plan them now, not at the hour.
+        if (self.app.store.get().get("gracenote") or {}).get("guide") != gracenote_guide:
+            lazy("app.sports.channels").plan(self.app.store.get(), time.time(), self.app.health)    # never raises
         cfg = self.app.store.masked()
         cfg["plex_available"] = configmod.plex_available()
         return cfg
@@ -3428,6 +3490,384 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_guide_sources(self):
         return lazy("app.guide.sources").summary(self.app.store.get())
+
+    def h_sports(self):
+        """The Sports page's tree: sport, country, league or cup, with the index's refresh status."""
+        index = lazy("app.sports.index")
+        return {"status": index.status(), "sports": index.tree()}
+
+    def _sports_plan(self, cfg, now):
+        """The followed games, their game channel plan and the counter."""
+        index, sguide = lazy("app.sports.index"), lazy("app.sports.guide")
+        channels = lazy("app.sports.channels")
+        # the stored numbers first, planned from the same games as the pool (stored ones the index dropped too)
+        games = channels.with_stored(index.followed(*sguide.follows(cfg), sguide.picks(cfg)))
+        plan = sguide.plan(games, cfg, now, held=channels.held())
+        return plan, sguide.counter(games, plan, now)
+
+    @staticmethod
+    def _sports_games(games, plan, follows, picked):
+        record = lazy("app.sports.record")
+        held = record.requests()
+        return [dict(sports_game(g, follows, picked), guide=plan.get(g["key"]), record=record.public(held.get(g["key"])))
+                for g in games]
+
+    def h_sports_league(self):
+        found = lazy("app.sports.index").league(self.query.get("key") or "")
+        if found is None:
+            raise not_found("unknown league")
+        cfg = self.app.store.get()
+        plan = self._sports_plan(cfg, time.time())[0]
+        follows = lazy("app.sports.guide").follows(cfg)
+        favs = self._sports_favorites(cfg)
+        for t in found["teams"]:
+            t["in_guide"], t["pinned"] = t["key"] in follows[1], t["key"] in favs[1]
+        return {**found, "in_guide": found["league"]["key"] in follows[0], "pinned": found["league"]["key"] in favs[0],
+                "games": self._sports_games(found["games"], plan, follows, lazy("app.sports.guide").sessions(cfg))}
+
+    def h_sports_team(self):
+        found = lazy("app.sports.index").team(self.query.get("key") or "")
+        if found is None:
+            raise not_found("unknown team")
+        cfg = self.app.store.get()
+        plan = self._sports_plan(cfg, time.time())[0]
+        follows = lazy("app.sports.guide").follows(cfg)
+        return {**found, "in_guide": found["team"]["key"] in follows[1],
+                "pinned": found["team"]["key"] in self._sports_favorites(cfg)[1],
+                "games": self._sports_games(found["games"], plan, follows, lazy("app.sports.guide").sessions(cfg))}
+
+    @staticmethod
+    def _sports_favorites(cfg):
+        """(league keys, team keys) pinned on the page, with the key each became (index.canonical), as follows."""
+        return lazy("app.sports.guide").follows({"sports": {"guide": cfg["sports"]["favorites"]}})
+
+    def _sports_offseason(self):
+        """offseason=1: leagues and sports with no games in the index's 14 days are listed too."""
+        return self.query.get("offseason") == "1"
+
+    def h_sports_search(self):
+        """Leagues and teams by name or country (index.search), through the page's filter unless all=1 (the filter's
+        own pickers, which must find what it hides)."""
+        found = lazy("app.sports.index").search(self.query.get("q") or "", offseason=self._sports_offseason())
+        cfg = self.app.store.get()
+        if self.query.get("all") != "1":
+            f = lazy("app.sports.pagefilter").Filter(cfg)
+            found["leagues"] = [x for x in found["leagues"] if f.league(x["sport"], x["country"], x["key"])]
+            found["teams"] = [x for x in found["teams"] if f.team(x["sport"], x["country"], x["key"])]
+        follows, favs = lazy("app.sports.guide").follows(cfg), self._sports_favorites(cfg)
+        for i, kind in enumerate(("leagues", "teams")):
+            for row in found[kind]:
+                row["in_guide"], row["pinned"] = row["key"] in follows[i], row["key"] in favs[i]
+        return found
+
+    def _sports_sport(self, cfg, counts, window):
+        """The sport asked for (400 when not a sport label), else the first pinned with games in the 14 days (window:
+        the sports with any), else the first with games (counts), else the first with any."""
+        taxonomy = lazy("app.sports.taxonomy")
+        sport = (self.query.get("sport") or "").strip()
+        if sport:
+            if sport not in taxonomy.SPORTS:
+                raise bad_request("unknown sport %s" % sport)
+            return sport
+        return next((s for s in cfg["sports"]["pinned"] if s in window), None) or next(
+            (s for s in taxonomy.SPORTS if counts.get(s)), None) or next(
+            (s for s in taxonomy.SPORTS if s in window), taxonomy.SPORTS[0])
+
+    def h_sports_day(self):
+        """One day of one sport (days in coax's time zone): its games by league (pinned leagues first), the games of
+        each pinned club that day ("clubs"), the next 14 days' counts, each
+        sport's count that day, the game channel counter and the index's refresh status. The sports listed are the
+        pinned ones with games in the 14 days, then the others with games that day; every sport with offseason=1.
+        Everything goes through the page's filter (sports.filter, app.sports.pagefilter)."""
+        index, taxonomy = lazy("app.sports.index"), lazy("app.sports.taxonomy")
+        cfg, now = self.app.store.get(), time.time()
+        zone = zoneinfo.ZoneInfo(lazy("app.tz").effective(cfg)[0])
+        today = datetime.datetime.fromtimestamp(now, zone).date()
+        text = (self.query.get("date") or "").strip()
+        try:
+            date = datetime.date.fromisoformat(text) if text else today
+        except ValueError:
+            raise bad_request("date must be YYYY-MM-DD")
+
+        def bounds(day):
+            first = datetime.datetime.combine(day, datetime.time(), zone)
+            return int(first.timestamp()), int((first + datetime.timedelta(days=1)).timestamp())
+
+        dates = [today + datetime.timedelta(days=i) for i in range(index.DAYS)]
+        lo, hi = bounds(date)
+        by_sport, by_day = {}, {}
+        f = lazy("app.sports.pagefilter").Filter(cfg)
+        for sport, country, lk, start, tks in index.listing():
+            if not f.game(sport, country, lk, tks):
+                continue
+            if lo <= start < hi:
+                by_sport[sport] = by_sport.get(sport, 0) + 1
+            by_day[(sport, datetime.datetime.fromtimestamp(start, zone).date())] = by_day.get(
+                (sport, datetime.datetime.fromtimestamp(start, zone).date()), 0) + 1
+        window = {s for s, _ in by_day}
+        sport = self._sports_sport(cfg, by_sport, window)
+        plan, counter = self._sports_plan(cfg, now)
+        follows, picked = lazy("app.sports.guide").follows(cfg), lazy("app.sports.guide").sessions(cfg)
+        followed, (fav_leagues, fav_teams) = follows[0], self._sports_favorites(cfg)
+        games = index.starting(lo, hi, sport)
+        info = index.leagues_of({g["league_key"] for g in games})
+        games = [g for g in games if f.game(sport, (info.get(g["league_key"]) or {}).get("country", ""),
+                                            g["league_key"], [t["key"] for t in g["teams"]])]
+        record = lazy("app.sports.record")
+        held = record.requests(now)
+        leagues, clubs = {}, {}
+        # a pinned club by its own country: one of a hidden country stays hidden, also when it plays abroad
+        fav_teams = {k for k, t in index.teams_of(fav_teams).items() if f.team(sport, t["country"], k)}
+        for g in games:
+            lg = info.get(g["league_key"]) or {"key": g["league_key"], "name": g["league"]["name"], "country": "",
+                                                "kind": "league", "logo": ""}
+            row = leagues.setdefault(g["league_key"], {k: lg[k] for k in ("key", "name", "country", "kind", "logo")}
+                                     | {"in_guide": g["league_key"] in followed,
+                                        "pinned": g["league_key"] in fav_leagues, "games": []}
+                                     # a motorsport league's session filter: what is picked, None when not in the guide
+                                     | ({"sessions": picked.get(g["league_key"])} if sport == "Motorsport" else {}))
+            shown = dict(sports_game(g, follows, picked), guide=plan.get(g["key"]),
+                         record=record.public(held.get(g["key"])))
+            row["games"].append(shown)
+            for t in g["teams"]:
+                if t["key"] in fav_teams:
+                    clubs.setdefault(t["key"], {"key": t["key"], "name": t["name"], "logo": t["logo"], "pinned": True,
+                                                "in_guide": t["key"] in follows[1], "games": []})["games"].append(shown)
+        pinned, every = cfg["sports"]["pinned"], self._sports_offseason()
+        sports = [{"sport": s, "pinned": s in pinned, "games": by_sport.get(s, 0)}
+                  for s in [s for s in pinned if every or s in window]
+                  + [s for s in taxonomy.SPORTS if s not in pinned and (every or by_sport.get(s))]
+                  if f.ok("sports", s)]
+        return {"date": date.isoformat(), "sport": sport,
+                "days": [{"date": d.isoformat(), "games": by_day.get((sport, d), 0)} for d in dates],
+                "leagues": sorted(leagues.values(), key=lambda x: (not x["pinned"], not x["in_guide"],
+                                                                   x["games"][0]["start"])),
+                "clubs": sorted(clubs.values(), key=lambda x: x["name"].lower()),
+                "sports": sports, "counter": counter, "status": index.status(), "filters": f.active()}
+
+    def h_sports_browse(self):
+        """One sport's countries, leagues and teams over the index's 14 days, with what is in the guide (and each
+        motorsport league's "sessions": those picked, None when not in the guide)."""
+        index = lazy("app.sports.index")
+        cfg = self.app.store.get()
+        counts, f = {}, lazy("app.sports.pagefilter").Filter(cfg)
+        for s, country, lk, _, tks in index.listing():
+            if f.game(s, country, lk, tks):
+                counts[s] = counts.get(s, 0) + 1
+        sport = self._sports_sport(cfg, counts, set(counts))
+        leagues, teams = lazy("app.sports.guide").follows(cfg)
+        picked = lazy("app.sports.guide").sessions(cfg)
+        countries = []
+        for c in index.browse(sport, self._sports_offseason()):      # through the page's filter
+            country = "" if c["country"] == "International" else c["country"]
+            kept = []
+            for lg in c["leagues"]:
+                if f.league(sport, country, lg["key"]):
+                    # a club by its own country too: a club of a hidden country is hidden in an international cup
+                    lg["teams"] = [t for t in lg["teams"] if f.team(sport, t["country"], t["key"])]
+                    if lg["teams"] or not f.only_teams():
+                        kept.append(lg)
+            if kept:
+                countries.append(dict(c, leagues=kept))
+        fav_leagues, fav_teams = self._sports_favorites(cfg)
+        for c in countries:
+            for lg in c["leagues"]:
+                lg["in_guide"], lg["pinned"] = lg["key"] in leagues, lg["key"] in fav_leagues
+                if sport == "Motorsport":
+                    lg["sessions"] = picked.get(lg["key"])
+                for t in lg["teams"]:
+                    t["in_guide"], t["pinned"] = t["key"] in teams, t["key"] in fav_teams
+        return {"sport": sport, "countries": countries}
+
+    def h_sports_filter(self):
+        """The page's filter as saved, with what it can pick: every sport, region and country (with its region), and
+        the names of the leagues and teams picked."""
+        index, regions = lazy("app.sports.index"), lazy("app.sports.regions")
+        cfg = self.app.store.get()
+        f = cfg["sports"]["filter"]
+        moved = [index.canonical(kind, f[kind + "s"]["items"]) for kind in ("league", "team")]
+        names = {**index.leagues_of(set(f["leagues"]["items"]) | set(moved[0].values())),
+                 **index.teams_of(set(f["teams"]["items"]) | set(moved[1].values()))}
+        # an item saved under a key that became another's is named as that one is now
+        names.update({old: names[new] for old, new in {**moved[0], **moved[1]}.items() if new in names})
+        return {"filter": f, "names": names, "sports": list(lazy("app.sports.taxonomy").SPORTS),
+                "regions": list(regions.REGIONS),
+                "countries": [{"country": c, "region": regions.region(c)} for c in index.countries()]}
+
+    def h_sports_filter_save(self):
+        """Change one dimension of the page's filter on the server's current state: {dimension, mode: all|only|never}
+        sets its mode and keeps its items; {dimension, item, on} adds or removes one item."""
+        body = self._body_object()
+        dim, mode, item, on = body.get("dimension"), body.get("mode"), body.get("item"), body.get("on")
+        configmod = lazy("app.config")
+        if dim not in configmod.SPORTS_FILTER:
+            raise bad_request("dimension must be one of %s" % ", ".join(configmod.SPORTS_FILTER))
+        if mode is not None and mode not in configmod.SPORTS_FILTER_MODES:
+            raise bad_request("mode must be all, only or never")
+        if item is not None and (not isinstance(item, str) or not item.strip() or not isinstance(on, bool)):
+            raise bad_request("item must be a name or key, with on true or false")
+        if mode is None and item is None:
+            raise bad_request("mode or item is required")
+
+        def mutate(cfg):
+            d = dict(cfg["sports"]["filter"][dim])
+            if mode is not None:
+                d["mode"] = mode
+            if item is not None:
+                d["items"] = [i for i in d["items"] if i != item.strip()] + ([item.strip()] if on else [])
+            cfg["sports"]["filter"] = dict(cfg["sports"]["filter"], **{dim: d})
+        self.app.store.update(mutate)
+        return {"filter": self.app.store.get()["sports"]["filter"]}
+
+    def h_sports_pin(self):
+        """Pin a sport ({sport, pinned}: answers {pinned: sports}) or a league or team ({kind, key, pinned}: answers
+        {favorites}); page only. A league or team is pinned only when the index knows it, and unpinned always, with
+        any entry stored under a key that became this one."""
+        body = self._body_object()
+        sport, pinned, kind = body.get("sport"), body.get("pinned"), body.get("kind")
+        if not isinstance(pinned, bool):
+            raise bad_request("pinned must be true or false")
+        if kind is not None:
+            index, key = lazy("app.sports.index"), body.get("key")
+            if kind not in ("league", "team"):
+                raise bad_request("kind must be league or team")
+            if not isinstance(key, str) or not key.strip():
+                raise bad_request("key is required")
+            key = key.strip()
+            if pinned and not index.exists(kind, key):
+                raise bad_request("unknown %s %s" % (kind, key))
+
+            def pin(cfg):
+                favs = cfg["sports"]["favorites"]
+                moved = index.canonical(kind, [e["key"] for e in favs if e["kind"] == kind])
+                favs = [e for e in favs if not (e["kind"] == kind and key in (e["key"], moved.get(e["key"])))]
+                cfg["sports"]["favorites"] = favs + ([{"kind": kind, "key": key}] if pinned else [])
+                return list(cfg["sports"]["favorites"])
+            return {"favorites": self.app.store.update(pin)}
+        if sport not in lazy("app.sports.taxonomy").SPORTS:
+            raise bad_request("unknown sport %s" % sport)
+
+        def mutate(cfg):
+            pins = [p for p in cfg["sports"]["pinned"] if p != sport]
+            cfg["sports"]["pinned"] = pins + [sport] if pinned else pins
+            return list(cfg["sports"]["pinned"])
+        return {"pinned": self.app.store.update(mutate)}
+
+    def h_sports_guide(self):
+        """Add a league or team to the guide, or take it out. Refused (409) when it would put more than 50 game
+        channels in a 24-hour window. "sessions" (a list out of practice, sprint, qualifying, race) with "on": true
+        sets what a motorsport league is followed for, also on one already in the guide; without it a league keeps
+        what it had."""
+        index, sguide = lazy("app.sports.index"), lazy("app.sports.guide")
+        body = self._body_object()
+        kind, key, on = body.get("kind"), body.get("key"), body.get("on")
+        if kind == "sport":
+            raise bad_request("a whole sport cannot be added to the guide: add its leagues or teams")
+        if kind not in ("league", "team"):
+            raise bad_request("kind must be league or team")
+        if not isinstance(key, str) or not key.strip():
+            raise bad_request("key is required")
+        if not isinstance(on, bool):
+            raise bad_request("on must be true or false")
+        key = key.strip()
+        # an unknown key can always be taken out (a league with no games left drops out of the index)
+        if on and not index.exists(kind, key):
+            raise bad_request("unknown %s %s" % (kind, key))
+        sessions = body.get("sessions")
+        if sessions is not None and not isinstance(sessions, list):
+            raise bad_request("sessions must be a list")
+        # only a motorsport league has sessions: for anything else they are left out, not refused
+        if kind != "league" or not on or (index.leagues_of([key]).get(key) or {}).get("sport") != "Motorsport":
+            sessions = None
+        now = time.time()
+
+        def mutate(cfg):
+            old = copy.deepcopy(cfg)
+            entries = cfg["sports"]["guide"]
+            was = next((e for e in entries if (e["kind"], e["key"]) == (kind, key)), None)
+            if not on and kind in ("league", "team"):   # also the entries stored under a key that became this one
+                moved = index.canonical(kind, [e["key"] for e in entries if e["kind"] == kind])
+                entries = cfg["sports"]["guide"] = [e for e in entries if not (
+                    e["kind"] == kind and moved.get(e["key"]) == key)]
+            entry = {"kind": kind, "key": key}
+            picked = (was or {}).get("sessions") if sessions is None else lazy("app.config").sports_sessions(sessions)
+            if picked is not None:
+                entry["sessions"] = picked
+            if on and was:      # a change of sessions keeps the entry's place
+                cfg["sports"]["guide"] = [entry if e is was else e for e in entries]
+            else:
+                cfg["sports"]["guide"] = [e for e in entries if e is not was] + ([entry] if on else [])
+            if on:
+                leagues, teams = sguide.follows(cfg)
+                over = sguide.check(index.followed(leagues, teams, sguide.picks(cfg)), old, cfg, now)
+                if over:
+                    zone = zoneinfo.ZoneInfo(lazy("app.tz").effective(cfg)[0])
+                    raise ApiError(409, sguide.message(over, zone),
+                                   {"window": {"start": over[0], "stop": over[1]}, "count": over[2]})
+        self.app.store.update(mutate)
+        cfg = self.app.store.get()
+        lazy("app.sports.channels").plan(cfg, now, self.app.health)    # never raises
+        return {"guide": cfg["sports"]["guide"], "counter": self._sports_plan(cfg, now)[1]}
+
+    def h_sports_record(self):
+        """Record one game, or cancel it. on: a game that has not started is held until Channels DVR has the
+        recording (app.sports.record) and gets its own guide entry (kind game), even when a follow covers it; refused
+        (409) like any follow over the 50 cap. off: the request goes, with the Channels DVR job coax made (502 when
+        Channels DVR cannot be reached; the request stays) and the guide entry Record added."""
+        index, sguide, record = lazy("app.sports.index"), lazy("app.sports.guide"), lazy("app.sports.record")
+        body = self._body_object()
+        key, on = body.get("key"), body.get("on")
+        if not isinstance(key, str) or not key.strip():
+            raise bad_request("key is required")
+        if not isinstance(on, bool):
+            raise bad_request("on must be true or false")
+        key, now = key.strip(), time.time()
+        key = index.renamed([key]).get(key, key)    # a page opened before a better source's copy took the game
+        if on:
+            game = next((g for g in index.followed((), (), [key]) if g["key"] == key), None)
+            if game is None:
+                raise bad_request("unknown game %s" % key)
+            # an untimed game's start is 12:00 UTC of its date: it can be recorded until that day is over everywhere
+            if (game["start"] if game.get("timed", True) else game["start"] + sguide.AHEAD) <= now:
+                raise bad_request("the game has started: Record is for a game that has not")
+            cfg = self.app.store.get()
+            # always the game's own entry, even beside a league or team follow: taking that follow out later must not
+            # take away the channel the recording is on
+            added = not any((e["kind"], e["key"]) == ("game", key) for e in cfg["sports"]["guide"])
+
+            def mutate(cfg):
+                old = copy.deepcopy(cfg)
+                cfg["sports"]["guide"].append({"kind": "game", "key": key})
+                leagues, teams = sguide.follows(cfg)
+                over = sguide.check(index.followed(leagues, teams, sguide.picks(cfg)), old, cfg, now)
+                if over:
+                    zone = zoneinfo.ZoneInfo(lazy("app.tz").effective(cfg)[0])
+                    raise ApiError(409, sguide.message(over, zone),
+                                   {"window": {"start": over[0], "stop": over[1]}, "count": over[2]})
+            if added and key not in record.requests(now):
+                self.app.store.update(mutate)
+            try:
+                request = record.hold(game, added)
+            except OSError:
+                raise ApiError(500, "Could not keep the recording request on disk (see Logs); nothing was recorded")
+        else:
+            key = index.renamed([key]).get(key, key)    # a page can still hold the key from before its source moved
+            request = record.requests(now).get(key)
+            if request and request.get("job_id"):
+                try:
+                    lazy("app.channels_dvr").unschedule(self.app.store.get(), request["job_id"])
+                except lazy("app.channels_dvr").DvrError as exc:
+                    raise ApiError(502, "Could not cancel the recording in Channels DVR: %s" % exc.message)
+            try:
+                gone = record.drop(key)
+            except OSError:
+                raise ApiError(500, "Could not cancel the recording request on disk (see Logs); try again")
+            if gone and gone.get("added"):
+                record.unpick(self.app.store, [key])
+            request = None
+        cfg = self.app.store.get()
+        lazy("app.sports.channels").plan(cfg, now, self.app.health)    # never raises
+        return {"record": record.public(request), "counter": self._sports_plan(cfg, now)[1]}
 
     def h_guide_plex(self):
         """The Plex guide (Settings > Guide): whether it can work and which channels have a Plex station."""

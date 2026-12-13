@@ -8,7 +8,7 @@ refreshed at most hourly. When ESPN does not answer, the cached copy is used wha
 day (or that league's team list) is not asked again for FAIL_SECONDS.
 
 TheSportsDB (optional, only with config["thesportsdb_key"]) is a second source. Its v1 API (the key is part of the
-URL path; v2 is premium and not used). Confirmed 2026-12-03 against the published free test key:
+URL path; v2 is premium and not used: a premium key answers every v1 call with larger lists). Confirmed 2026-12-03 against the published free test key:
     league list   https://www.thesportsdb.com/api/v1/json/{key}/all_leagues.php
                   -> {"leagues": [{"idLeague", "strLeague", "strSport"}]}
     events by day https://www.thesportsdb.com/api/v1/json/{key}/eventsday.php?d=YYYY-MM-DD&l=<idLeague>
@@ -34,6 +34,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -92,6 +93,19 @@ ESPN_LEAGUES = {
 SPORTSDB_V1 = "https://www.thesportsdb.com/api/v1/json/%s/"
 SPORTSDB_LEAGUES_DAYS = 7
 SPORTSDB_TIMEOUT = 5    # the Settings league list is asked for by a person waiting for it
+# Every TheSportsDB v1 request in the process goes through one gate. The free key answers about 9 quick requests,
+# then 429 for about 100 s (measured Dec 12, 2026); requests 2.1 s apart all pass. After a 429 nobody asks again
+# until SPORTSDB_COOL has passed, so one caller's burst no longer fails every other caller's reads.
+SPORTSDB_GAP = 2.1
+# A premium key may ask 100 requests a minute (thesportsdb.com/documentation, "Rate Limits"; free 30, business 120):
+# 0.7 s apart leaves room under it. The gap is read from the key in a v1 URL.
+SPORTSDB_PREMIUM_GAP = 0.7
+SPORTSDB_FREE = ("123", "3")    # the published free keys
+SPORTSDB_COOL = 120
+_SPORTSDB_KEY = re.compile(r"/api/v1/json/([^/?]+)/")
+_sportsdb_gate = threading.Lock()
+_sportsdb_next = 0.0    # time.monotonic() before which no request is sent
+_sportsdb_cool = 0.0    # time.monotonic() before which every request is refused (after a 429)
 SPORTSDB_ALIASES = {    # ESPN's league name -> TheSportsDB's
     "Premier League": "English Premier League", "EFL Championship": "English League Championship",
     "La Liga": "Spanish La Liga", "Bundesliga": "German Bundesliga", "Serie A": "Italian Serie A",
@@ -173,8 +187,41 @@ def _sportsdb_url(key, rest):
     return SPORTSDB_V1 % urllib.parse.quote(key, safe="") + rest
 
 
+class SportsdbBusy(Exception):
+    """TheSportsDB answered 429 a moment ago: not asked again until the cool-down has passed."""
+
+    code = 429      # read as the 429 it stands for (sports.sources._failed)
+
+
+def _sportsdb_get(url, sleep=time.sleep, now=time.monotonic):
+    """One request through the gate: spaced SPORTSDB_GAP apart (SPORTSDB_PREMIUM_GAP with a premium key), refused
+    during the cool-down after a 429."""
+    global _sportsdb_next, _sportsdb_cool
+    with _sportsdb_gate:
+        if now() < _sportsdb_cool:
+            raise SportsdbBusy("HTTP 429")
+        wait = _sportsdb_next - now()
+        if wait > 0:
+            sleep(wait)
+        try:
+            return events._espn_json(url, timeout=SPORTSDB_TIMEOUT)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                _sportsdb_cool = now() + SPORTSDB_COOL
+            raise
+        finally:
+            _sportsdb_next = now() + _sportsdb_gap(url)
+
+
+def _sportsdb_gap(url):
+    """SPORTSDB_PREMIUM_GAP after a request with a key that is not a free one, else SPORTSDB_GAP."""
+    found = _SPORTSDB_KEY.search(url)
+    return SPORTSDB_PREMIUM_GAP if found and urllib.parse.unquote(found.group(1)) not in SPORTSDB_FREE \
+        else SPORTSDB_GAP
+
+
 def _sportsdb_fetch(get_json):
-    return get_json or (lambda url: events._espn_json(url, timeout=SPORTSDB_TIMEOUT))
+    return get_json or _sportsdb_get
 
 
 def sportsdb_leagues(key, get_json=None):
@@ -199,6 +246,8 @@ def sportsdb_leagues(key, get_json=None):
         if not found:
             raise ValueError("no leagues in the answer")
     except _Stop:
+        return leagues or {}
+    except SportsdbBusy:   # the gate's cool-down is not a failed read: asking again when it lifts may succeed
         return leagues or {}
     except Exception as exc:  # noqa: BLE001
         log.warning("TheSportsDB league list not read (%s)%s", type(exc).__name__,

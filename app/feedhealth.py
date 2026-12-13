@@ -273,7 +273,11 @@ class FeedHealth:
 
     def _try_promote(self, ch, now):
         """After trouble, the stream coax switched to moves ahead of the troubled one, once it is proven
-        (passed the sync check or played 10 minutes cleanly). Nothing else ever moves it back."""
+        (passed the sync check or played 10 minutes cleanly). Nothing else ever moves it back. Never a game channel:
+        its streams are not in config, so there is nothing to reorder (and no config write)."""
+        if self._channel(self.store.get(), ch) is None:
+            self.pending.pop(str(ch), None)
+            return
         p = self.pending.get(str(ch))
         if p is None:
             return
@@ -386,6 +390,9 @@ class FeedHealth:
     def _block(self, ch, key, kind, detail, now):
         try:
             chan = self._channel(self.store.get(), ch)
+            if chan is None:    # a game channel (app/sports/channels.py): its streams live there, never in config
+                from app.sports import channels as games
+                chan = games.find(self.store.get(), id=str(ch))
             # Blocking only moves playback to another stream, so a channel with one enabled stream is left alone.
             if chan is None or len([s for s in chan.get("streams") or [] if not s.get("disabled")]) < 2:
                 return
@@ -396,6 +403,13 @@ class FeedHealth:
             prior = sum(1 for b in rec["blocks"] if now - b[0] < WEEK and (b[2] == "desync") == (kind == "desync"))
             dur = ladder[min(prior, len(ladder) - 1)]
             rec["blocks"].append([now, now + dur, kind])
+            if chan.get("game"):
+                # Not in config: the block alone moves playback; no reorder, so no Undo.
+                text = "Blocked %s for %s because %s." % (_name(self.store, key), _hours(dur), TEXT.get(kind, kind))
+                text = text[0].upper() + text[1:]
+                log.warning("[%s] %s", chan.get("name"), text)
+                self._note("blocked", ch, chan.get("name"), key, text, None, now)
+                return
             self._fix_order(ch, key, kind, detail, dur, now)
         except Exception:  # noqa: BLE001 - feed health never takes coax down
             log.exception("feed health block failed")
@@ -478,6 +492,11 @@ class FeedHealth:
                               "undone": False, "read": False})
         del self.notes[MAX_NOTES:]
         _save(self.npath, self.notes)
+
+    def note(self, kind, name, text, now=None):
+        """A bell note that is not about one stream (no Undo): the sports game channels' overflow."""
+        with self.lock:
+            self._note(kind, "", name, ("", ""), text, None, time.time() if now is None else now)
 
     def list(self):
         with self.lock:
