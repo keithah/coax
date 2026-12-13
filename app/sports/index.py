@@ -176,11 +176,13 @@ def _name_country(g):
         or taxonomy.leading_country(key)
 
 
-def _sportsdb_countries(games):
-    """{TheSportsDB league id: country, "" for International} of every league with a two-team game TheSportsDB gives
-    a country, so all its games are filed in one country. TheSportsDB's strCountry is the venue's: the AHL was under
+def _sportsdb_countries(games, remembered=None):
+    """({TheSportsDB league id: country, "" for International} of every league with a two-team game TheSportsDB
+    gives a country, so all its games are filed in one country; {league id: country} of the ESPN decisions to
+    remember for the next build). TheSportsDB's strCountry is the venue's: the AHL was under
     Canada (5 games) and the United States (14), with its clubs twice (production, Dec 12, 2026). The country is the
-    one ESPN files the same games in (_espn_filed), else the one its name gives, else the one of more than MOST of
+    one ESPN files the same games in (_espn_filed, or remembered: what it filed in an earlier build, so a build
+    without ESPN's answers, ESPN down or the league between ESPN's windows, keeps it), else the one its name gives, else the one of more than MOST of
     its games, else none: a competition of clubs from several countries (Club Friendlies 2 in Finland and 2 in
     Brazil, the European Rugby Champions Cup 4 England, 3 France, 1 each South Africa, Ireland, Wales)."""
     venues = {}
@@ -188,11 +190,11 @@ def _sportsdb_countries(games):
         if g["source"] == "thesportsdb" and len(g.get("teams") or []) == 2 and g.get("country") \
                 and g.get("league_id"):
             venues.setdefault(g["league_id"], (g, collections.Counter()))[1][g["country"]] += 1
-    espn, out = _espn_filed(games), {}
+    espn, out = {**(remembered or {}), **_espn_filed(games)}, {}
     for lid, (g, n) in venues.items():
         top, count = n.most_common(1)[0]
         out[lid] = espn.get(lid) or _name_country(g) or (top if count > MOST * sum(n.values()) else "")
-    return out
+    return out, espn
 
 
 def _bucket_keys(name):
@@ -454,7 +456,12 @@ def _refresh(config, now, fns, sleep):
         except Exception:  # noqa: BLE001 - the leagues with games are listed all the same
             log.exception("ESPN league list not read for the index")
             known = None
-        built = _build(raw, now, kept, known or ())
+        try:
+            filed = json.loads(meta.get("filed") or "{}")
+        except ValueError:
+            filed = {}
+        built = _build(raw, now, kept, known or (), filed)
+        meta["filed"] = json.dumps(built["filed"], sort_keys=True)
         if last and "match" in fns:
             try:
                 found = fns["match"](config, built["games"]) or {}
@@ -545,10 +552,11 @@ def _league_key(sport, country, name):
     return "%s/%s/%s" % (_slug(sport), _slug(country) or "intl", _slug(name) or "other")
 
 
-def _build(raw, now, kept=None, known=()):
+def _build(raw, now, kept=None, known=(), filed=None):
     """known: ESPN's league list (sources.espn_leagues), each league filed as a league with no games when no game
     files it, under the key its first game will have, so a league in its off-season (the WNBA in December) can be
-    found, pinned and followed now."""
+    found, pinned and followed now. filed: the last build's "filed" ({TheSportsDB league id: the country ESPN files
+    it in}, _sportsdb_countries)."""
     source_games, tv = _merged_raw(raw)
     # ESPN's golf endDate is the last day's 00:00 Eastern (Nov 15 05:00Z for a final round at 03:00Z): to its end
     source_games = [dict(g, stop=g["stop"] + 86400) if g["source"] == "espn" and g.get("sport") == "Golf"
@@ -562,7 +570,7 @@ def _build(raw, now, kept=None, known=()):
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
     source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
     # TheSportsDB names where a game is played: its league takes one country (_sportsdb_countries)
-    filed = _sportsdb_countries(source_games)
+    filed, espn_filed = _sportsdb_countries(source_games, filed)
     source_games = [dict(g, country=filed[g["league_id"]], kind=g.get("kind") if filed[g["league_id"]]
                          else "international") if g["source"] == "thesportsdb" and g.get("country")
                     and g.get("league_id") in filed else g for g in source_games]
@@ -747,7 +755,7 @@ def _build(raw, now, kept=None, known=()):
         new = aliases.get(("key", new, k[2]), new)
         if k not in aliases and k[1] not in live and new in live:
             aliases[k] = new
-    return {"leagues": leagues, "teams": teams, "aliases": aliases, "games": games}
+    return {"leagues": leagues, "teams": teams, "aliases": aliases, "games": games, "filed": espn_filed}
 
 
 def _write(raw, fetched, meta, matched, built):

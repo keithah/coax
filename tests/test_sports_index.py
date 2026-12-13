@@ -841,3 +841,30 @@ class CrossBorderLeagueTest(unittest.TestCase):
             "hockey/united-states/hershey-bears", "hockey/united-states/laval-rocket",
             "hockey/united-states/rochester-americans", "hockey/united-states/toronto-marlies"])
         self.assertEqual(built["leagues"]["unamerican-football/intl/club-friendlies"]["kind"], "international")
+
+
+class RememberedCountryTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.old, guide.CACHE_DIR = guide.CACHE_DIR, self.dir
+        self.fakes = Fakes()
+
+    def tearDown(self):
+        guide.CACHE_DIR = self.old
+        shutil.rmtree(self.dir)
+
+    def test_a_build_without_espns_copy_keeps_the_country_espn_gave(self):
+        # the PWHL: ESPN files it in the United States, TheSportsDB's venues are mostly in Canada
+        def pwhl(source, gid, lid, start, country):
+            return dict(game(source, gid, "PWHL", lid, start, ("Boston Fleet", "b"), ("Toronto Sceptres", "t"),
+                             country=country), sport="Hockey")
+        self.fakes.espn = {"20261211": [pwhl("espn", "1", "hockey/pwhl", NOW + 2 * H, "")]}
+        self.fakes.sdb = {"20261211": [pwhl("thesportsdb", "s1", "5928", NOW + 2 * H, "Canada")],
+                          "20261212": [pwhl("thesportsdb", "s2", "5928", NOW + D, "Canada")],
+                          "20261213": [pwhl("thesportsdb", "s3", "5928", NOW + 2 * D, "United States")]}
+        refresh = lambda now: index.refresh({"thesportsdb_key": "k"}, now=now, sources=self.fakes.sources(),
+                                            sleep=lambda s: None)
+        refresh(NOW)
+        self.assertEqual({g["league_key"] for g in index.games(NOW, NOW + 3 * D)}, {"hockey/united-states/pwhl"})
+        refresh(NOW + 8 * H)     # the game ESPN and TheSportsDB shared is over
+        self.assertEqual({g["league_key"] for g in index.games(NOW, NOW + 3 * D)}, {"hockey/united-states/pwhl"})
