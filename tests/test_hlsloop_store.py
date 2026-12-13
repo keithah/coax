@@ -61,6 +61,30 @@ class StoreTests(unittest.TestCase):
         fresh["store_seg"](50, 6.0, b"C", "backup")
         self.assertEqual(len(fresh["store_win"][-1]), 3)
 
+    def test_held_segments_are_served_only_when_published(self):
+        # The fetch loop holds a segment on disk; the writer publishes it at real-time pace. What is held is the
+        # reserve: Channels DVR plays at the newest segment of the playlist, so it must not see these yet.
+        ns = self.ns
+        for n in (104, 105, 106, 107):
+            self.assertTrue(ns["store_hold"](n, 6.0, b"S%d" % n, "main"))
+        self.assertEqual((ns["store_win"], self.files()), ([], ["q1.ts", "q2.ts", "q3.ts", "q4.ts"]))
+        self.assertEqual(ns["store_publish"](104), 0)
+        self.assertEqual((ns["store_win"], self.files()), ([[0, 6.0]], ["0.ts", "q2.ts", "q3.ts", "q4.ts"]))
+        # 105 never reached the writer (a handoff dropped it from the queue): its file goes, 106 is seq 1
+        self.assertEqual(ns["store_publish"](106), 1)
+        self.assertEqual((ns["store_win"], self.files()), ([[0, 6.0], [1, 6.0]], ["0.ts", "1.ts", "q4.ts"]))
+        with open(os.path.join(self.dir, "1.ts"), "rb") as f:
+            self.assertEqual(f.read(), b"S106")
+        self.assertIsNone(ns["store_publish"](999))             # nothing held under that seq: nothing served
+        self.assertEqual((ns["store_win"], self.files()), ([[0, 6.0], [1, 6.0]], ["0.ts", "1.ts"]))
+
+    def test_the_window_runs_three_target_durations_ahead_and_never_under_six_seconds(self):
+        ns = self.ns
+        ns["tgt"] = 10
+        self.assertEqual(ns["store_lead"](), 30.0)
+        ns["tgt"] = 1
+        self.assertEqual(ns["store_lead"](), 6.0)
+
     def test_failed_write_does_not_advance_window_or_output_seq(self):
         ns = self.ns
         self.assertEqual(ns["store_seg"](104, 6.0, b"A"), 0)
