@@ -332,7 +332,7 @@ class SportsGuideApiTest(SportsBase):
         # Never show Europe: nothing of England on the day, in Browse, in the counts or in search
         self.assertEqual(save("regions", "never", ["Europe"])["regions"], {"mode": "never", "items": ["Europe"]})
         day = self.get("/api/sports/day", date=self.date)
-        self.assertEqual((day["leagues"], day["sports"]), ([], []))
+        self.assertEqual((day["leagues"], day["sports"], day["filters"]), ([], [], 1))
         self.assertEqual(self.get("/api/sports/browse", sport=SOCCER)["countries"], [])
         self.assertEqual(self.get("/api/sports/search", q="arsenal")["teams"], [])
         self.assertEqual(len(self.get("/api/sports/search", q="arsenal", all="1")["teams"]), 1)   # the pickers find it

@@ -124,6 +124,7 @@ async function loadDay(date, sport) {
   }
   st.error = error;
   draw();
+  drawFilter(true);   // the Filters button's count, also for a filter saved on another device
 }
 
 async function loadBrowse(sport) {
@@ -218,14 +219,17 @@ export async function toggleFilter() {
   drawFilter();
 }
 
-export function drawFilter() {
+// countOnly: just the button's count (a day loaded), so a picker being typed in keeps its focus
+export function drawFilter(countOnly = false) {
   const el = root && $("#spFilter", root);
   if (!el) return;
-  el.hidden = !st.filterOpen;
-  el.innerHTML = st.filterOpen ? filterHtml(st.filter) : "";
+  if (!countOnly) {
+    el.hidden = !st.filterOpen;
+    el.innerHTML = st.filterOpen ? filterHtml(st.filter) : "";
+  }
   const btn = $("[data-filter-toggle]", root);
   btn.setAttribute("aria-expanded", String(st.filterOpen));
-  const n = activeDims(st.filter);
+  const n = st.filter ? activeDims(st.filter) : st.day?.filters || 0;
   $(".sp-fcount", btn).textContent = n ? ` · ${n}` : "";
 }
 

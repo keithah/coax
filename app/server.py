@@ -3382,7 +3382,7 @@ class Handler(BaseHTTPRequestHandler):
                 "leagues": sorted(leagues.values(), key=lambda x: (not x["pinned"], not x["in_guide"],
                                                                    x["games"][0]["start"])),
                 "clubs": sorted(clubs.values(), key=lambda x: x["name"].lower()),
-                "sports": sports, "counter": counter, "status": index.status()}
+                "sports": sports, "counter": counter, "status": index.status(), "filters": f.active()}
 
     def h_sports_browse(self):
         """One sport's countries, leagues and teams over the index's 14 days, with what is in the guide (and each

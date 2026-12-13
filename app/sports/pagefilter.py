@@ -31,6 +31,10 @@ class Filter:
     def team(self, sport, country, key):
         return self.place(sport, country) and self.ok("teams", key)
 
+    def active(self):
+        """How many dimensions filter something."""
+        return sum(1 for mode, items in self.dims.values() if mode != "all" and items)
+
     def only_teams(self):
         mode, items = self.dims["teams"]
         return mode == "only" and bool(items)
