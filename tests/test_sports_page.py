@@ -133,15 +133,15 @@ Date.now = () => %d;
         self.assertRegex(quiet, r'class="badge">No source<')   # red only for a game in the guide
         row = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_FC, "on": ["ESPN", "B", "C", "D"]}))
         self.assertIn('<span class="sp-on faint small">ESPN, B, C +1</span>', row)   # the networks, then who has it
-        # a badge per provider, each in its own kind's colour (IPTV kinds share one badge)
-        self.assertRegex(row, r'class="badge badge-ok">FastChannels</span><span class="badge badge-info">IPTV</span>')
+        # a badge per provider, each in its own kind's colour
+        self.assertRegex(row, r'class="badge badge-ok">FastChannels</span><span class="badge badge-info">My IPTV</span>')
         self.assertIn("Add to guide", html)
         self.assertNotIn("http", html)
         fc = self.run_js("return gameHtml(%s, true);" % json.dumps(GAME_FC))
         self.assertIn("Channel 6003 from Sun 16:00", fc)
         self.assertIn("Mon 16:00", fc)                              # a team's games carry their day
         self.assertIn("Premier League", fc)                         # and their competition
-        self.assertRegex(fc, r'class="badge badge-ok">FastChannels</span><span class="badge badge-info">IPTV</span>')
+        self.assertRegex(fc, r'class="badge badge-ok">FastChannels</span><span class="badge badge-info">My IPTV</span>')
         self.assertRegex(fc, r"<ol class=\"sp-pop\"><li><b>FastChannels</b> Peacock 1 .*broadcaster Peacock.*<li><b>My IPTV</b> EPL 03")
 
     def test_rows_open_the_panel_and_a_live_row_plays(self):
@@ -161,7 +161,7 @@ Date.now = () => %d;
         self.assertIn("since 14:30", html)                             # the local start
         self.assertIn('<a class="btn btn-primary" href="%s" target="_blank" rel="noopener">' % WATCH, html)
         self.assertNotIn("Record", html)
-        # each source's provider name (the panel names providers; only the row collapses IPTV kinds)
+        # each source's provider name (the panel names providers, as the row badges do)
         self.assertRegex(html, r"FastChannels</span><span>Peacock 1<span class=\"faint small\"> · broadcaster Peacock.*My IPTV</span><span>EPL 03")
         self.assertRegex(html, r'checked data-guide="league" data-key="l:efl"')
         self.assertRegex(html, r'checked data-guide="team" data-key="t:sun"')

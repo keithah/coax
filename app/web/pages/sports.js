@@ -671,17 +671,16 @@ const onText = (g, all) => {
 };
 
 // The networks, then a badge per provider that has it (best first), or "No source": red only for
-// a game the user put in the guide, quiet for the rest. Each badge takes its own kind's colour, so
-// an IPTV provider beside FastChannels is never dressed in FastChannels' colour; the IPTV kinds
-// share one badge. Hover, focus or a tap shows every source, best first.
+// a game the user put in the guide, quiet for the rest. Each badge is named for its provider and
+// takes that provider's kind colour, so TPS beside FastChannels is never dressed in FastChannels'
+// colour. Hover, focus or a tap shows every source, best first.
 const KIND_BADGE = { hdhomerun: " badge-ok", fastchannels: " badge-ok" };
 export function badgeHtml(g) {
-  const byKind = new Map();
+  const byName = new Map();
   for (const s of g.sources || []) {
-    const name = s.provider_kind === "iptv" ? "IPTV" : s.provider;
-    if (!byKind.has(name)) byKind.set(name, s.provider_kind === "iptv" ? " badge-info" : (KIND_BADGE[s.provider_kind] || ""));
+    if (!byName.has(s.provider)) byName.set(s.provider, s.provider_kind === "iptv" ? " badge-info" : (KIND_BADGE[s.provider_kind] || ""));
   }
-  const kinds = [...byKind].map(([name, cls]) => ({ name, cls }));
+  const kinds = [...byName].map(([name, cls]) => ({ name, cls }));
   const crumb = (text, cls) => `<span class="badge${cls}">${esc(text)}</span>`;
   const badges = kinds.length
     ? kinds.map((k) => crumb(k.name, k.cls)).join("")
