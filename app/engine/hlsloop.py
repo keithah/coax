@@ -422,6 +422,10 @@ def rtgt():
 
 def remux(why=None, ofs=None):
     global ff, SPA
+    if SEGSTORE:
+        # HLS serving: no remuxer at all (segments are stored at fetch time and served as-is;
+        # the writer discards queue items). Pacing/feeds bookkeeping elsewhere is unaffected.
+        return
     if why:
         log("restarting remuxer: " + why)
     old = ff
@@ -624,6 +628,8 @@ def gone():
         return False
 
 def put(b):
+    if SEGSTORE:
+        return   # HLS serving: bytes were stored at fetch time; nothing reaches a remuxer
     if FEED:
         if NB[0] == 0 and FEED.wants_more(b):
             remux(ofs=OFS[0])   # this encoder has had nothing yet: build the one these bytes need (nobody sees
@@ -1481,7 +1487,7 @@ def writer():
             lead = max(lead - (now - t), 0.0)
             t = now
             wlead = lead
-            if ff.poll() is not None:
+            if ff is not None and ff.poll() is not None:
                 remux("remuxer exited")
                 time.sleep(1)
                 continue
@@ -1494,6 +1500,16 @@ def writer():
                     Qs[0] = 0.0
             if it is None:
                 time.sleep(0.05)
+                continue
+            if SEGSTORE and it[0] == "seg":
+                # HLS serving: the segment is already in the store (written at fetch time).
+                # Drain the queue at fetch speed with the usual bookkeeping, no pacing/remux.
+                with ql:
+                    Q.popleft()
+                    Qs[0] -= it[2]
+                wlast = it[3]
+                wpart = None
+                save()
                 continue
             if it[0] != "seg":
                 with ql:

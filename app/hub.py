@@ -773,6 +773,7 @@ class Hub:
 
     def segstore_dir(self, uuid):
         """Directory holding one channel's stored HLS segments (hlsloop COAX_SEGSTORE)."""
+        from app import config as configmod
         return os.path.join(configmod.DATA_DIR, "hlsseg", str(uuid))
 
     # -- HLS serving sessions (opted-in direct-HLS lineups) -----------------------------------
@@ -781,6 +782,17 @@ class Hub:
     # it, and it is closed after HLS_IDLE seconds without a fetch (the line slot goes back; the
     # loop's state file makes the next tune a warm resume). Marked by `hls_last_seen` on the
     # Session; regular TS sessions never carry the attribute and are never swept here.
+
+    def _ensure_started(self, session):
+        """Spawn the engine now if it has not started (HLS serving has no iter_bytes reader to
+        trigger the lazy spawn; the loop must run so its segment store fills)."""
+        with session._lock:
+            if session.closed or session.proc is not None:
+                return
+            try:
+                session.proc = session._spawn()
+            except Exception as exc:  # noqa: BLE001
+                log.error("[%s] cannot start the engine: %s", session.name, exc)
 
     def hls_session(self, uuid, client_ip="", user_agent=""):
         """The live HLS-serve session for a channel, tuning one when none runs.
@@ -798,9 +810,16 @@ class Hub:
                 if not s.closed and str(s.channel_id) == str(channel_cfg.get("id")) \
                         and getattr(s, "hls_last_seen", None) is not None:
                     s.hls_last_seen = time.time()
-                    return s, False
+                    found = s
+                    break
+            else:
+                found = None
+        if found is not None:
+            self._ensure_started(found)
+            return found, False
         session, full = self.tune(uuid, client_ip, user_agent)
         if session is not None:
+            self._ensure_started(session)
             session.hls_last_seen = time.time()
             # The engine stores segments (instance 0 keeps the plain state/store names); a
             # non-zero instance would split the store, so HLS serving always rides instance 0.
