@@ -382,9 +382,9 @@ def direct_url(config, ch):
     - the main stream is an HLS playlist (a DRM bridge's play URL, format "hls" with an absolute
       http(s) .m3u8 address): the playlist itself. Channels DVR then speaks HLS to the bridge
       directly — multi-audio tracks and WebVTT subtitle renditions in the bridge's master playlist
-      reach the client untouched, which coax's MPEG-TS output cannot carry. Only sound when the
-      whole lineup registers as an HLS source (see lineup_direct_hls); a mixed lineup keeps
-      today's MPEG-TS registration and every channel plays through coax.
+      reach the client untouched, which coax's MPEG-TS output cannot carry. Only used when the
+      whole lineup opts in and registers as an HLS source (see lineup_direct_hls); otherwise the
+      lineup keeps today's MPEG-TS registration and every channel plays through coax.
     """
     if (config.get("transcode") or "off") != "off":
         return ""
@@ -407,13 +407,20 @@ def direct_url(config, ch):
 
 
 def lineup_direct_hls(config, lineup_id):
-    """True when every channel m3u() lists for an enabled lineup direct-plays an HLS playlist URL.
+    """True when an enabled lineup opts in ("direct_hls": true) and every channel m3u() lists
+    for it direct-plays an HLS playlist URL.
 
-    Channels DVR registers a source in one format for all its channels, so an HLS source is only
-    sound when no listed channel would fall back to coax's MPEG-TS stream URL. An empty or
-    switched-off lineup is never direct (nothing to gain, and its registration stays the
-    historical MPEG-TS). Unknown lineup: False (registration fails elsewhere as before).
+    Direct playback trades coax's engine (reserve buffer, shared-viewer lead, keepalive,
+    failover) for the provider's own HLS delivery (multi-audio and WebVTT subtitle renditions
+    reaching clients untouched), so it is opt-in per lineup, never a default. Channels DVR also
+    registers a source in one format for all its channels, so an HLS source is only sound when
+    no listed channel would fall back to coax's MPEG-TS stream URL; a mixed lineup stays
+    MPEG-TS even with the flag on. An empty or switched-off lineup is never direct. Unknown
+    lineup: False (registration fails elsewhere as before).
     """
+    lineup = find_lineup(config, lineup_id)
+    if lineup is None or lineup.get("direct_hls") is not True:
+        return False
     try:
         listed = listed_channels(config, lineup_id)
     except KeyError:

@@ -110,12 +110,13 @@ class DirectUrlTests(unittest.TestCase):
 BRIDGE_URL = "http://192.168.1.60:8765/fc/hbomax/channel-x/playlist.m3u8"
 
 
-def bridge_config(transcode, channels, lineup_channels):
+def bridge_config(transcode, channels, lineup_channels, direct_hls=True):
     return {"transcode": transcode, "server": {"base_url": "http://coax:7780"},
             "providers": [{"id": "fc", "type": "fastchannels",
                            "server": "http://192.168.1.60:5523"}],
             "channels": channels,
             "lineups": [{"id": "drm", "name": "DRM", "guide": "xmltv",
+                         "direct_hls": direct_hls,
                          "channels": lineup_channels}]}
 
 
@@ -149,6 +150,15 @@ class BridgeDirectHlsTests(unittest.TestCase):
     def test_all_hls_lineup_is_direct(self):
         cfg = bridge_config("off", [bridge_channel(1), bridge_channel(2)], [1, 2])
         self.assertTrue(output.lineup_direct_hls(cfg, "drm"))
+
+    def test_direct_requires_the_lineup_opt_in(self):
+        # Direct playback surrenders the engine (reserve, lead, failover), so it is never a
+        # default: without "direct_hls": true the lineup registers MPEG-TS as before.
+        cfg = bridge_config("off", [bridge_channel(1)], [1], direct_hls=False)
+        self.assertFalse(output.lineup_direct_hls(cfg, "drm"))
+        cfg = bridge_config("off", [bridge_channel(1)], [1])
+        del cfg["lineups"][0]["direct_hls"]
+        self.assertFalse(output.lineup_direct_hls(cfg, "drm"))
 
     def test_mixed_lineup_is_not_direct(self):
         other = {"id": 2, "uuid": "u2", "name": "Plain",
