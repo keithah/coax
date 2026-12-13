@@ -611,6 +611,27 @@ class TranscodeFacadeTest(unittest.TestCase):
         finally:
             self.cfg["plex"]["convert_heavy"] = True
 
+    def test_a_title_not_read_yet_is_not_called_4k(self):
+        # The read of the file failed or is still waiting: with heavy conversion off the start refuses, and the
+        # decision says the same, as "not read yet", never "this title is 4K".
+        from unittest import mock
+        self.cfg["plex"]["convert_heavy"] = False
+        try:
+            before = len(self.runs())
+            with mock.patch.object(self.service.facts, "ensure", return_value=None), \
+                    mock.patch.object(self.service.facts, "get", return_value=None):
+                resp, body = self.request("/video/:/transcode/universal/decision?path=%s&session=u1&directPlay=0" % PATH)
+                box = json.loads(body)["MediaContainer"]
+                self.assertEqual(box["generalDecisionCode"], 2000)
+                self.assertIn("could not read", box["generalDecisionText"])
+                self.assertNotIn("This title is 4K", box["generalDecisionText"])
+                resp, body = self.request("/video/:/transcode/universal/start.m3u8?path=%s&session=u1" % PATH)
+                self.assertEqual(resp.status, 403)
+                self.assertNotIn(b"This title is 4K", body)
+            self.assertEqual(len(self.runs()), before)   # no ffmpeg
+        finally:
+            self.cfg["plex"]["convert_heavy"] = True
+
     def test_a_dash_decision_plans_like_start_mpd(self):
         # the app takes HEVC, so HLS would copy the 4K picture; DASH always converts it, and that is heavy
         extra = urllib.parse.quote("append-transcode-target-codec(type=videoProfile&videoCodec=hevc)")
