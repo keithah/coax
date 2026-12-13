@@ -33,6 +33,17 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([(s["stream_id"], s["name"], s["format"]) for s in got["streams"]], [("7.1", "WABC-DT", "ts")])
         self.assertTrue(got["streams"][0]["url"].endswith(":5004/auto/v7.1"))
 
+    def test_discover_reads_the_tuner_count(self):
+        self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
+        self.fake.set("/discover.json", (200, {"Content-Type": "application/json"},
+                                         json.dumps({"TunerCount": 2}).encode()))
+        self.assertEqual(hdhomerun.fetch_catalog(self.provider)["tuners"], 2)
+
+    def test_discover_count_survives_a_discover_failure(self):
+        # A tuner that answers the lineup but not discover: the count is unknown (0), never an error.
+        self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
+        self.assertEqual(hdhomerun.fetch_catalog(self.provider)["tuners"], 0)
+
     def test_not_a_tuner(self):
         self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, b'{"channels": []}'))
         self.assertFalse(hdhomerun.test_connection(self.provider)["ok"])

@@ -266,6 +266,34 @@ class HubTests(unittest.TestCase):
         b.close()
         c.close()
 
+    def test_hdhomerun_tuner_count_is_the_provider_cap(self):
+        # A QUATRO has four tuners: coax may hold four sessions on it, never a fifth -- whatever the
+        # line's own limit says. The count comes from the tuner's catalog (discover.json).
+        p = provider("hd", 0)
+        p["type"] = "hdhomerun"
+        p["tuners"] = 2
+        h, _ = make(config([p], [channel(i, [("hd", "%d.1" % i)]) for i in (1, 2, 3)]))
+        a = h.open("uuid-1", "ip", "ua")
+        b = h.open("uuid-2", "ip", "ua")
+        self.assertIsNotNone(a)
+        self.assertIsNotNone(b)
+        self.assertIsNone(h.open("uuid-3", "ip", "ua"))
+        a.close()
+        c = h.open("uuid-3", "ip", "ua")
+        self.assertIsNotNone(c)
+        b.close()
+        c.close()
+
+    def test_hdhomerun_without_a_count_is_uncapped(self):
+        # No catalog count read yet (0/absent): the tuner cap stays off, as before.
+        p = provider("hd", 0)
+        p["type"] = "hdhomerun"
+        h, _ = make(config([p], [channel(i, [("hd", "%d.1" % i)]) for i in (1, 2, 3)]))
+        got = [h.open("uuid-%d" % i, "ip", "ua") for i in (1, 2, 3)]
+        self.assertTrue(all(got))
+        for s in got:
+            s.close()
+
     def test_close_from_other_thread_while_reading(self):
         h, _ = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]))
         for _ in range(5):

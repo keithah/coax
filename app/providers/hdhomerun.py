@@ -44,7 +44,27 @@ def fetch_catalog(provider):
         streams.append({"stream_id": number, "name": str(ch.get("GuideName") or number), "group": GROUP,
                         "logo": "", "num": number, "tvg_id": "", "url": stream_url(provider, number),
                         "format": "ts"})
-    return {"groups": [GROUP] if streams else [], "streams": streams}
+    return {"groups": [GROUP] if streams else [], "streams": streams, "tuners": _tuners(provider)}
+
+
+def _tuners(provider):
+    """How many tuners the device has (/discover.json TunerCount), 0 when it does not answer.
+
+    The hub holds at most that many sessions on the provider, so a QUATRO in two lineups (or
+    beside Channels DVR's own tuner source) is never asked for a fifth tune it cannot give.
+    Best effort: a lineup the tuner answers without discover still lists its channels."""
+    try:
+        resp = get(base(provider) + "/discover.json", provider, label="HDHomeRun discover")
+        try:
+            data = resp.json()
+        finally:
+            resp.close()
+    except Exception:  # noqa: BLE001 - the count is a cap, not the catalog; unknown stays uncapped
+        return 0
+    try:
+        return max(0, int((data or {}).get("TunerCount") or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def test_connection(provider):

@@ -1059,11 +1059,26 @@ class Hub:
             if provider is not None and stream.get("stream_id") not in (None, ""):
                 yield stream, provider
 
+    def _provider_cap(self, provider):
+        """The provider-wide tune cap: max_streams, and for an HDHomeRun also its tuner count
+        (the catalog's `tuners`, from discover.json; a `tuners` on the provider wins over the
+        cached catalog's), whichever is smaller. 0 = no cap."""
+        caps = [_int(provider.get("max_streams"))]
+        if (provider.get("type") or "").lower() == "hdhomerun":
+            tuners = _int(provider.get("tuners"))
+            if tuners <= 0:
+                from app.providers import catalog
+                tuners = _int((catalog.load(provider.get("id")) or {}).get("tuners"))
+            if tuners > 0:
+                caps.append(tuners)
+        caps = [c for c in caps if c > 0]
+        return min(caps) if caps else 0
+
     def _free_locked(self, provider, line):
         limit = _int(line.get("max_streams"))
         if limit > 0 and len(self._slots.get((provider.get("id"), line.get("id")), ())) >= limit:
             return False
-        cap = _int(provider.get("max_streams"))  # provider-wide total; 0 = no cap
+        cap = self._provider_cap(provider)  # provider-wide total; 0 = no cap
         if cap > 0:
             used = sum(len(v) for (pid, _), v in self._slots.items() if pid == provider.get("id"))
             if used >= cap:
@@ -1653,7 +1668,7 @@ class Hub:
             for provider, stream_id in pairs:
                 pid = provider.get("id")
                 keys |= {(pid, l.get("id")) for l in self._lines(provider, stream_id)}
-                cap = _int(provider.get("max_streams"))
+                cap = self._provider_cap(provider)
                 if cap > 0 and sum(len(v) for (p, _l), v in self._slots.items() if p == pid) >= cap:
                     keys |= {k for k in self._slots if k[0] == pid}
         return keys
