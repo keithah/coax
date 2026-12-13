@@ -731,7 +731,10 @@ class Monitor:
         rows = []
         for line in lines:
             try:
-                rows.append(json.loads(line))
+                row = json.loads(line)
+                if not isinstance(row, dict):   # valid JSON that is no record: prune() and history() read fields
+                    raise ValueError(line)
+                rows.append(row)
             except ValueError:
                 log.info("dvrmon: skipped a damaged history line")
         return rows

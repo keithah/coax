@@ -414,6 +414,7 @@ class HistoryTests(Base):
                  "client": "Bedroom", "brand": "firetv", "started": NOW - 3600, "ended": NOW - 1800, "watched_s": 1800}]
         with open(os.path.join(self.dir, "dvr-history.jsonl"), "w", encoding="utf-8") as f:
             f.writelines(json.dumps(r) + "\n" for r in rows)
+            f.write("5\n")     # valid JSON that is no record: skipped, never stops the monitor
         self.make()
         self.assertEqual([r["key"] for r in self.lines()], ["b", "c"])
         h = self.mon.history(days=7)
