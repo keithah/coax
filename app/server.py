@@ -15,6 +15,7 @@ import inspect
 import ipaddress
 import json
 import select
+import shutil
 import socket
 import logging
 import os
@@ -835,6 +836,10 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u"),
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream"),
+        ("GET", r"/stream/([A-Za-z0-9-]+)\.m3u8", "h_stream_master"),
+        ("GET", r"/stream/([A-Za-z0-9-]+)/variant\.m3u8", "h_stream_variant"),
+        ("GET", r"/stream/([A-Za-z0-9-]+)/seg/(\d+)\.ts", "h_stream_seg"),
+        ("GET", r"/stream/([A-Za-z0-9-]+)/init\.mp4", "h_stream_init"),
         ("GET", r"/player_api\.php", "h_xc_api"),
         ("GET", r"/get\.php", "h_xc_m3u"),
         ("GET", r"/xmltv\.php", "h_xc_xmltv"),
@@ -1485,6 +1490,138 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 log.exception("error closing session for %s", uuid)
             log.debug("stream %s to %s ended after %d bytes", uuid, self.client_address[0], sent)
+
+    # -- HLS serving over the engine loop's segment store (opted-in direct-HLS lineups)
+    #
+    # Channels DVR is registered an HLS source whose entries are these coax master playlists.
+    # The variant is rendered from the running loop's published segment window (its reserve
+    # pre-fetch, failover and feedhealth supervision are unchanged — the loop still fetches
+    # ahead into the store); subtitle renditions are forwarded verbatim from the upstream
+    # (bridge) master, absolutized. First fetch tunes the channel's HLS session; fetches keep
+    # it warm; the hub sweeps it after 30s idle. Non-opted channels 404 here (their TS path
+    # is h_stream, untouched).
+
+    def _hls_channel(self, uuid):
+        """(channel_cfg, session) for HLS serving, or raise ApiError. Tunes on demand."""
+        hub = self.app.hub
+        if hub is None:
+            raise ApiError(503, "stream hub is not running")
+        session, full = hub.hls_session(uuid, self.client_address[0],
+                                        self.headers.get("User-Agent", ""))
+        if session is None:
+            if full:
+                raise ApiError(503, "channel unavailable: every line is busy (stream limit)")
+            raise ApiError(404, "no such HLS channel")
+        cfg = self.app.store.get()
+        ch = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
+        return ch, session
+
+    def _upstream_media_lines(self, ch):
+        """EXT-X-MEDIA SUBTITLES and AUDIO lines from the channel's upstream master, URIs
+        absolutized, so separate audio renditions keep their language choices too (bridge
+        masters mux audio in-band and emit no AUDIO lines, so bridge channels are unaffected).
+
+        The loop still stores the one variant playlist it plays; forwarded rendition
+        playlists are fetched by clients directly from these upstream URIs — the same
+        direct-fetch semantics forwarded subtitles always had. Cached 5s per URL (playlist
+        polls are frequent; the rendition set changes rarely). Any failure degrades to no
+        renditions — the variant still plays."""
+        from app.guide import output as _output
+        cfg = self.app.store.get()
+        url = _output._hls_main_url(cfg, ch) if ch else ""
+        if not url:
+            return []
+        cache = getattr(self.app, "_hls_subs_cache", None)
+        if cache is None:
+            cache = self.app._hls_subs_cache = {}
+        hit = cache.get(url)
+        if hit and time.time() - hit[0] < 5:
+            return hit[1]
+        lines = []
+        try:
+            import requests as _rq
+            r = _rq.get(url, timeout=5)
+            if r.ok:
+                for line in r.text.splitlines():
+                    line = line.strip()
+                    if line.startswith("#EXT-X-MEDIA:") and ("TYPE=SUBTITLES" in line or "TYPE=AUDIO" in line):
+                        m = re.search(r'URI="([^"]+)"', line)
+                        if m:
+                            abs_uri = urllib.parse.urljoin(url, m.group(1))
+                            lines.append(line[:m.start(1)] + abs_uri + line[m.end(1):])
+        except Exception:  # noqa: BLE001 - renditions are an enhancement, never fatal
+            lines = []
+        cache[url] = (time.time(), lines)
+        return lines
+
+    def h_stream_master(self, uuid):
+        from app.guide import output as _output
+        ch, session = self._hls_channel(uuid)
+        # State/store bind to the serving session's instance (its own loop state file
+        # and store dir), never to whatever session happens to be newest.
+        state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
+        media = self._upstream_media_lines(ch)
+        desc = (ch.get("video") or {}) if isinstance(ch.get("video"), dict) else {}
+        res = ""
+        if desc.get("width") and desc.get("height"):
+            res = "%sx%s" % (desc["width"], desc["height"])
+        body = _output.master_playlist(media, bandwidth=desc.get("bandwidth") or 0,
+                                       resolution=res, variant="/stream/%s/variant.m3u8" % uuid)
+        self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
+
+    def h_stream_variant(self, uuid):
+        from app.guide import output as _output
+        ch, session = self._hls_channel(uuid)
+        state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
+        body = _output.variant_playlist(state)
+        if body is None:
+            # Loop is up but has stored nothing yet (starting): ask the client to retry soon,
+            # mirroring the bridge's own startup answers.
+            self.send_response(503)
+            self.send_header("Retry-After", "2")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
+
+    def _hls_store_file(self, uuid, name, ctype):
+        ch, session = self._hls_channel(uuid)
+        hub = self.app.hub
+        hub.hls_touch(uuid)
+        path = os.path.join(hub.segstore_dir(uuid, getattr(session, "instance", 0)), name)
+        self._send_file(path, ctype)
+
+    def h_stream_seg(self, uuid, seq):
+        self._hls_store_file(uuid, "%s.ts" % seq, "video/mp2t")
+
+    def h_stream_init(self, uuid):
+        self._hls_store_file(uuid, "init.mp4", "video/mp4")
+
+    def _send_raw(self, code, body, ctype):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_file(self, path, ctype):
+        # Open first, size from that fd, stream from the same fd: the engine can evict the
+        # file at any moment, and a 200 already sent must never turn into a failed open.
+        try:
+            f = open(path, "rb")
+        except FileNotFoundError:
+            raise ApiError(404, "segment not stored (yet)")
+        try:
+            size = os.fstat(f.fileno()).st_size
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            shutil.copyfileobj(f, self.wfile, 1024 * 256)
+        finally:
+            f.close()
 
     # -- Xtream Codes output (app/xcapi.py)
     def _xc_login(self, username, password):

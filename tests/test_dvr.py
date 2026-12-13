@@ -372,6 +372,32 @@ class SyncerTests(DvrTestCase):
         self.syncer.sync_all()
         self.assertEqual(self.fake.calls(), [])
 
+    def test_source_type_flip_rewrites_the_source(self):
+        """Enabling direct-HLS (or transcoding) flips the DVR source type with only a
+        playlist change: the source must be PUT, not merely refreshed."""
+        bridge = "http://192.168.1.60:8765/fc/hbomax/channel-x/playlist.m3u8"
+
+        def to_bridge(cfg):
+            cfg["transcode"] = "off"
+            cfg["providers"][0]["type"] = "fastchannels"
+            cfg["channels"][0]["streams"] = [{"provider": "p1", "stream_id": "1",
+                                              "format": "hls", "url": bridge}]
+            cfg["lineups"][0]["direct_hls"] = True
+        self.store.update(to_bridge)
+        self.wait_idle()
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcable"), self.fake.calls())
+        self.assertEqual(self.fake.sources["coaxcable"]["type"], "HLS")
+
+        self.fake.requests.clear()
+
+        def back_to_ts(cfg):
+            cfg["lineups"][0]["direct_hls"] = False
+        self.store.update(back_to_ts)
+        self.wait_idle()
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcable"), self.fake.calls())
+        self.assertEqual(self.fake.sources["coaxcable"]["type"], "MPEG-TS")
+        self.assertTrue(self.syncer.last_result("cable")["source_updated"])
+
     def test_source_rewrite_with_a_failed_reload_is_tried_again(self):
         """The count is stored as done only once the source was reloaded, so a failed reload is retried."""
         self.syncer.stop()

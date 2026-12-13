@@ -154,8 +154,14 @@ def source_payload(cfg, lineup_id, opts):
     """JSON body for PUT /providers/m3u/sources/{key}."""
     m3u_url, xml_url = output_urls(cfg, lineup_id)
     guide = opts["guide"]
+    # An opted-in all-HLS lineup (guide.output.lineup_direct_hls) registers as an HLS source:
+    # its entries are coax's own master playlists over the engine loop's segment store, so the
+    # loop's reserve/lead/failover stay in coax while the bridge's multi-audio tracks and
+    # WebVTT subtitle renditions reach clients. Anything else keeps MPEG-TS, as before.
+    from app.guide import output as _output
+    source_type = "HLS" if _output.lineup_direct_hls(cfg, lineup_id) else "MPEG-TS"
     return {
-        "name": opts["name"], "type": "MPEG-TS", "source": "URL", "url": m3u_url, "text": "",
+        "name": opts["name"], "type": source_type, "source": "URL", "url": m3u_url, "text": "",
         "refresh": "24", "limit": opts["limit"], "satip": "",
         "numbering": opts["numbering"], "start_number": opts["start_number"], "logos": opts["logos"],
         "xmltv_url": "" if guide == "gracenote" else xml_url, "xmltv_refresh": "",
@@ -403,9 +409,12 @@ def add_or_update(store, lineup_id, opts):
 
 # ---------------------------------------------------------------- automatic sync
 
+_visible_failing = set()   # channel ids whose visibility check is failing, each logged once until it works again
+
+
 def _snapshot(cfg, lineup_id, m3u_func):
-    """What the DVR cares about for one lineup: playlist text, member channels (listed, and no slot or team
-    channel: output.source_only), and their guide fields."""
+    """What the DVR cares about for one lineup: playlist text, visible member channels (listed and not hidden as
+    an idle event slot, and no slot or team channel: output.source_only), all listed members and guide fields."""
     from app.guide import output
     lineup = _find_lineup(cfg, lineup_id)
     by_id = {c.get("id"): c for c in cfg.get("channels") or []}
@@ -416,6 +425,22 @@ def _snapshot(cfg, lineup_id, m3u_func):
     members = [] if lineup.get("enabled", True) is False else [
         cid for cid in lineup.get("channels") or []
         if output.listed(by_id.get(cid) or {}, off) and not output.source_only(cfg, by_id.get(cid) or {})]
+    from app.guide import events
+    visible = set()
+    memo = {}   # team schedules, asked once per league and day
+    for cid in members:
+        # One channel at a time, like the M3U: a channel whose check fails counts as visible (the M3U lists it).
+        try:
+            shown = events.visible(cfg, by_id.get(cid) or {}, memo=memo)
+            _visible_failing.discard(cid)
+        except Exception:  # noqa: BLE001 - visibility never stops the syncer
+            shown = True
+            if cid not in _visible_failing:
+                _visible_failing.add(cid)
+                log.exception("could not tell whether channel %s of lineup %s is visible; counted as listed",
+                              cid, lineup_id)
+        if shown:
+            visible.add(cid)
     guide_fields = []
     for cid in members:
         g = (by_id.get(cid) or {}).get("guide") or {}
@@ -434,6 +459,13 @@ def _snapshot(cfg, lineup_id, m3u_func):
     dvr = lineup.get("dvr") or {}
     first = str(dvr.get("start_number") or "")
     start = (int(first) if first.isdigit() else 0) if dvr.get("numbering") == "ignore" else None
+    # The source type the DVR holds for this lineup (source_payload's HLS/MPEG-TS choice): a
+    # flip (opt-in toggled, transcoding switched) changes only the playlist's entry URLs, so
+    # without tracking it here a refresh would leave the DVR source registered in the old type.
+    try:
+        source_type = "HLS" if output.lineup_direct_hls(cfg, lineup_id) else "MPEG-TS"
+    except Exception:  # noqa: BLE001 - the snapshot must never fail over the type alone
+        source_type = None
     # The game channels listed, as the M3U lists them (one ending hides with no plan run): a change rewrites their
     # guide and downloads it. Their numbers never count as a renumber: each number keeps its channel id, and their
     # XMLTV programs are healed by the lineup's own guide download.
@@ -442,9 +474,14 @@ def _snapshot(cfg, lineup_id, m3u_func):
                    tuple((p.get("key"), p.get("start"), p.get("title")) for p in ch["game"].get("parts") or []))
                   for ch, _n, name in output.games(cfg, lineup))
     numbers = {cid: n for cid, n in _numbers(text, start).items() if not cid.startswith("coax-game-")} if built else None
-    return {"m3u": text, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
-            "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"), "games": games,
-            "numbers": numbers}    # None: unknown, the caller keeps the last
+    return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
+            "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"), "source_type": source_type,
+            "games": games, "numbers": numbers}    # None: unknown, the caller keeps the last
+
+
+def _in_event_group(entry):
+    """Whether an events.fingerprint entry belongs to a channel in an event group (its last field)."""
+    return len(entry) > 5 and bool(entry[5])
 
 
 def _default_m3u(cfg, lineup_id):
@@ -681,12 +718,14 @@ class Syncer:
         try:
             from app.sports import channels as games, record
             record.expire(self.store)
-            waiting = {k: r for k, r in record.requests().items() if r.get("state") != "scheduled"}
-            if not waiting:
-                return
             live = {p["key"]: (ch["game_number"], p["start"]) for ch in games.channels(cfg)
                     for p in ch["game"].get("parts") or []}
             with self.lock:
+                # Read inside the lock: a caller that scheduled a request while this one waited must not have
+                # its job id overwritten by a second, stale pass (CodeRabbit review).
+                waiting = {k: r for k, r in record.requests().items() if r.get("state") != "scheduled"}
+                if not waiting:
+                    return
                 for key in waiting:
                     if key not in live:
                         continue
@@ -803,22 +842,28 @@ class Syncer:
                     return None
                 old = old or {}
                 settings_changed = any(old.get(k) != new[k] for k in ("guide", "base_url"))
+                # The selected source type flipped (HLS <-> MPEG-TS) without a guide/base
+                # change: the DVR source must be rewritten, or it keeps serving the old type.
+                # A baseline from before type tracking (no source_type) counts as changed, so
+                # an opted-in lineup is rewritten once into its correct type.
+                type_changed = new.get("source_type") is not None and old.get("source_type") != new["source_type"]
                 # A source added before the tuner count was fixed at TUNERS is rewritten once.
                 old_limit = bool(lineup.get("dvr")) and lineup["dvr"].get("limit") != TUNERS
                 # New DVR numbering (an Add/Update whose reload failed) renumbers without a new playlist.
                 playlist_changed = force or old.get("m3u") != new["m3u"] or old.get("numbers") != new["numbers"]
                 # An event entry that differs (a channel with no guide whose stream name is an event) is written by
                 # the full rebuild alone. The events-only rebuild rewrites the game channels' entries.
-                changed_events = set(old.get("events", [])) != set(new["events"])
+                changed_events = set(old.get("events", [])) ^ set(new["events"])
+                untagged_event = any(not _in_event_group(e) for e in changed_events)
                 full_guide = (force or settings_changed or bool(new["listed"] - old.get("listed", set()))
-                              or old.get("guide_fields") != new["guide_fields"] or changed_events)
+                              or old.get("guide_fields") != new["guide_fields"] or untagged_event)
                 games_changed = old.get("games", ()) != new["games"]
                 events_only = not full_guide and games_changed
                 guide_changed = full_guide or events_only
-                if not (settings_changed or playlist_changed or guide_changed or old_limit):
+                if not (settings_changed or type_changed or playlist_changed or guide_changed or old_limit):
                     return None
-                if tick and changed_events and not (
-                        settings_changed or old_limit or playlist_changed
+                if tick and untagged_event and not (
+                        settings_changed or type_changed or old_limit or playlist_changed
                         or bool(new["listed"] - old.get("listed", set()))
                         or old.get("guide_fields") != new["guide_fields"] or games_changed):
                     # Only a channel's event entry moved with the clock (a dated name aging out): a full
@@ -856,8 +901,8 @@ class Syncer:
                 came = {dvr_id for key, dvr_id in _game_ids(new["games"]).items() if key not in was}
                 if events_only:
                     rebuild()    # local and cheap, so first: the file is ready whenever the DVR reads it
-                if (settings_changed or old_limit) and lineup.get("dvr"):
-                    # Guide mode, URLs or the tuner count changed: rewrite the source with the stored options.
+                if (settings_changed or type_changed or old_limit) and lineup.get("dvr"):
+                    # Guide mode, URLs, source type or the tuner count changed: rewrite the source with the stored options.
                     stored = dict(lineup["dvr"], guide=LINEUP_TO_GUIDE.get(lineup.get("guide"), "gracenote_xmltv"))
                     opts = clean_opts(cfg, lineup_id, stored)
                     _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id),
