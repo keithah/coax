@@ -657,6 +657,19 @@ return { asked_for, focused, source: setOffseason.toString() };""")
         self.assertTrue(got["focused"])
         self.assertIn("drawFilter()", got["source"])
 
+    def test_a_tapped_date_is_selected_before_its_games_answer(self):
+        got = self.run_js("""await pickDay(undefined);
+const real = globalThis.fetch; let go;
+globalThis.fetch = async (url, o) => { await new Promise((r) => { go = r; }); return real(url, o); };
+const p = pickDay("2026-12-09"), during = bodyHtml();
+go(); await p;
+return { during, after: bodyHtml() };""")
+        self.assertRegex(got["during"], r'data-date="2026-12-09" aria-pressed="true"')
+        self.assertRegex(got["during"], r'data-date="2026-12-06" aria-pressed="false"')
+        self.assertIn("Loading...", got["during"])
+        self.assertRegex(got["after"], r'data-date="2026-12-09" aria-pressed="true"')
+        self.assertNotIn("Loading...", got["after"])
+
     def test_filter_menu(self):
         dims = {d: {"mode": "all", "items": []} for d in ("sports", "regions", "countries", "leagues", "teams")}
         filt = {"filter": {**dims, "regions": {"mode": "never", "items": ["Europe"]}}, "names": {},

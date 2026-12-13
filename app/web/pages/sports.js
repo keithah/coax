@@ -128,8 +128,11 @@ function draw() {
 async function loadDay(date, sport) {
   const n = ++dayAsks;
   let day, error = null;
+  st.picking = date && st.day && date !== st.day.date ? date : null;
+  if (st.picking) draw();         // the tapped date moves at once; its games follow when the answer lands
   try { day = await api.sportsDay(date, sport, st.offseason); } catch (e) { error = e.message; }
   if (n !== dayAsks) return;      // a later day (or another mount) owns the view
+  st.picking = null;
   if (day) {
     st.day = day;
     st.sport = day.sport;
@@ -520,7 +523,7 @@ const when = (ts) => `${weekday(new Date(ts * 1000))} ${clock(ts)}`;
 export function scheduleHtml(d) {
   if (!d) return '<p class="faint small sp-pad">Loading...</p>';
   const strip = (d.days || []).map((x, i) => { const dt = dayDate(x.date);
-    return `<button type="button" data-date="${esc(x.date)}" aria-pressed="${x.date === d.date}" title="${fmtInt(x.games)} ${x.games === 1 ? "game" : "games"}"><b>${i ? esc(weekday(dt)) : "Today"}</b><span class="small">${esc(monthDay(dt))}</span></button>`; }).join("");
+    return `<button type="button" data-date="${esc(x.date)}" aria-pressed="${x.date === (st.picking || d.date)}" title="${fmtInt(x.games)} ${x.games === 1 ? "game" : "games"}"><b>${i ? esc(weekday(dt)) : "Today"}</b><span class="small">${esc(monthDay(dt))}</span></button>`; }).join("");
   const ls = d.leagues || [];
   // each league and club closed until opened (st.open keeps it across a redraw); its name opens it alone
   const league = (l) => node(`s:${l.key}`, `<span class="sp-name"><button type="button" class="sp-link" data-league="${esc(l.key)}"><b>${esc(l.name)}</b></button> <span class="faint">${esc(l.country || "International")}${l.kind === "cup" ? " · cup" : ""}</span></span><span class="sp-end">${favHtml("league", l)}${count(l.games.length)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
@@ -531,7 +534,7 @@ export function scheduleHtml(d) {
   const favs = [...(d.clubs || []).map(club), ...ls.filter((l) => l.pinned).map(league)].join(""), rest = ls.filter((l) => !l.pinned).map(league).join("");
   const body = favs || rest ? (favs ? `<div class="sp-label">Favorites</div>${favs}${rest ? '<div class="sp-label">Leagues</div>' : ""}` : "") + rest
     : `<p class="faint small sp-pad">${st.q ? `No ${esc(d.sport || "")} league or club on this day matches.` : `No ${esc(d.sport || "")} games on this day.`}</p>`;
-  return `<div class="sp-days">${strip}</div>${body}`;
+  return `<div class="sp-days">${strip}</div>${st.picking ? '<p class="faint small sp-pad">Loading...</p>' : body}`;
 }
 
 // an untimed game (a date with no clock; start is 12:00 UTC of that date) is never LIVE; a game ESPN marks final is over
