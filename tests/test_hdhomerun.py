@@ -1,11 +1,13 @@
 """HDHomeRun provider: catalog from the tuner, server handling, and the direct M3U address with transcoding off."""
 
 import json
+import tempfile
 import unittest
+from unittest import mock
 
 from app import providers
 from app.guide import output
-from app.providers import hdhomerun, net
+from app.providers import catalog, hdhomerun, net
 from tests.test_providers_support import FakeProvider
 from tests.test_server_api import ApiTestCase
 
@@ -44,6 +46,15 @@ class CatalogTests(unittest.TestCase):
         self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
         with self.assertLogs("coax.providers.hdhomerun", "WARNING"):
             self.assertEqual(hdhomerun.fetch_catalog(self.provider)["tuners"], 0)
+
+    def test_refresh_keeps_the_tuner_count_when_discover_fails(self):
+        with tempfile.TemporaryDirectory() as data, mock.patch.object(catalog, "DATA_DIR", data):
+            self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
+            self.fake.set("/discover.json", (200, {"Content-Type": "application/json"}, b'{"TunerCount": 4}'))
+            catalog.refresh(self.provider)
+            self.fake.set("/discover.json", (500, {}, b""))
+            catalog.refresh(self.provider)
+            self.assertEqual(catalog.load("p3")["tuners"], 4)
 
     def test_not_a_tuner(self):
         self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, b'{"channels": []}'))
