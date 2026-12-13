@@ -537,10 +537,6 @@ class SportsSessionsApiTest(SportsBase):
         self.assertEqual(self.store.get()["sports"]["guide"], [{"kind": "league", "key": self.F1, "sessions": ["race"]}])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SportsRecordApiTest(SportsGuideApiTest):
     def games(self):
         return {g["title"]: g for lg in self.get("/api/sports/day", date=self.date)["leagues"] for g in lg["games"]}
@@ -635,3 +631,7 @@ class SportsRecordApiTest(SportsGuideApiTest):
             status, out = self.post("/api/sports/record", {"key": key, "on": True})
         self.assertEqual((status, out["count"]), (409, 51))
         self.assertEqual((self.store.get()["sports"]["guide"], record.requests()), ([], {}))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -112,7 +112,12 @@ def _streams(parts, config):
                 continue
             seen.add(k)
             found.append(s)
-    found.sort(key=lambda s: (bool(UHD.search(s.get("name") or "")), order.get(str(s.get("provider")), len(order))))
+    # Named sources rank 4K last, then provider order. Stored refs carry no name and arrive in the plan's
+    # order already: sorting them by provider would put a later provider's UHD stream ahead of an earlier
+    # provider's HD one on a rebuild, so an all-stored list keeps its order (CodeRabbit review).
+    if any(s.get("name") for s in found):
+        found.sort(key=lambda s: (bool(UHD.search(s.get("name") or "")),
+                                  order.get(str(s.get("provider")), len(order))))
     return [{"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))} for s in found]
 
 
@@ -203,6 +208,10 @@ def _plan(config, now, health, games):
         if p["from"] > now and not any(g["key"] in owner for g in parts):
             continue    # not due yet
         logo = next((t.get("logo") for t in reversed(lead.get("teams") or []) if t.get("logo")), "") or ""
+        held_entry = stored.get(str(number))
+        if held_entry is not None and held_entry.get("game_key") != game_key and held_entry.get("end", 0) > now:
+            channels[str(number)] = held_entry    # a retained postponed game still holds this number: keep its entry
+            continue
         cid = ids.get(game_key)
         if cid is None:
             cid, next_id = next_id, next_id + 1

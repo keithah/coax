@@ -247,6 +247,8 @@ def sportsdb_leagues(key, get_json=None):
             raise ValueError("no leagues in the answer")
     except _Stop:
         return leagues or {}
+    except SportsdbBusy:   # the gate's cool-down is not a failed read: asking again when it lifts may succeed
+        return leagues or {}
     except Exception as exc:  # noqa: BLE001
         log.warning("TheSportsDB league list not read (%s)%s", type(exc).__name__,
                     "; using the last copy" if leagues else "")

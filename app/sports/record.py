@@ -91,10 +91,12 @@ def hold(game, added):
 
 
 def drop(key):
-    """Take the request off; the dropped request (None when there was none)."""
+    """Take the request off; the dropped request (None when there was none). The key is resolved first, so a
+    caller holding the key from before the game moved to a better source still cancels it (CodeRabbit review)."""
     with _lock:
         data = _current()
-        gone = data.pop(key, None)
+        from . import index
+        gone = data.pop(index.renamed([key]).get(key, key), None)
         if gone is not None:
             _save(data, must=True)
         return gone
@@ -149,10 +151,24 @@ def expire(store, now=None):
                 if g["key"] in over and _until(g) > now:
                     data[g["key"]].update(start=int(g["start"]), end=_until(g))
                     del over[g["key"]]
-            _save({k: v for k, v in data.items() if k not in over}, must=True)
-            if not over:
-                return []
-        unpick(store, [k for k, v in over.items() if v.get("added")])
+            # The request stays, flagged for cleanup, until its guide entry is out: deleting it first would
+            # lose the `added` marker when unpick's config save fails, and the entry would never be removed.
+            for k in over:
+                data[k]["cleanup"] = True
+            _save(data, must=True)
+            pending = [k for k, v in over.items() if v.get("added")]
+            if not pending:
+                for k in over:
+                    data.pop(k, None)
+                _save(data, must=True)
+                return list(over)
+        unpick(store, pending)
+        with _lock:
+            data = _current()
+            for k in over:
+                if data.get(k, {}).get("cleanup"):
+                    data.pop(k, None)
+            _save(data, must=True)
         return list(over)
     except Exception:  # noqa: BLE001 - the next pass tries again
         log.exception("could not drop the recordings of games that are over")

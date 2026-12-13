@@ -98,6 +98,7 @@ function onClick(e) {
   else if (d.sport) pickSport(d.sport);
   else if (d.team) openTeam(d.team);
   else if (d.league) openLeague(d.league);
+  else if (d.retryfill) { const [kind, key] = d.retryfill.split(":"); (kind === "league" ? fillLeague : fillTeam)(key); }
 }
 
 function draw() {
@@ -384,6 +385,7 @@ function showRefused(anchor, text) {
 async function reload() {
   const day = st.day, sport = st.sport;
   const fx = st.focus;
+  const askedAt = asks;   // a newer search supersedes this reload's search answer (CodeRabbit review)
   const [d, b, t, f] = await Promise.all([
     day ? api.sportsDay(day.date, day.sport, st.offseason).catch(() => day) : null,
     st.browse ? api.sportsBrowse(st.browse.sport, st.offseason).catch(() => st.browse) : null,
@@ -394,7 +396,7 @@ async function reload() {
   st.sport = sport;
   if (b) st.browse = b;
   if (t && st.focus === fx) fx.data = t;
-  if (f) st.found = f;
+  if (f && askedAt === asks) st.found = f;
   const open = Object.keys(st.teams), openLeagues = Object.keys(st.leagues);
   st.teams = {};
   st.leagues = {};
@@ -558,9 +560,14 @@ const gameName = (g) => (g.teams || []).length ? [...g.teams].reverse().map((t) 
 
 let panel = null;
 
-// A game on screen by its key: the day's, the team's, or a team's opened in Browse.
-const gameLists = () => [...(st.day?.leagues || []).map((l) => l.games), st.focus?.data?.games, ...Object.values(st.teams).map((t) => t.games),
-  ...Object.values(st.leagues).map((l) => l.games)];
+// A game on screen by its key, the active view first (its copy is the freshest for the row clicked), then the rest.
+const gameLists = () => {
+  const day = (st.day?.leagues || []).map((l) => l.games), focus = [st.focus?.data?.games],
+    teams = Object.values(st.teams).map((t) => t.games), leagues = Object.values(st.leagues).map((l) => l.games);
+  return st.view === "focus" ? [...focus, ...day, ...teams, ...leagues]
+    : st.view === "browse" ? [...teams, ...leagues, ...day, ...focus]
+    : [...day, ...focus, ...teams, ...leagues];
+};
 
 export function findGame(key) {
   for (const games of gameLists()) { const g = (games || []).find((x) => x.key === key); if (g) return g; }
@@ -674,10 +681,13 @@ export function browseHtml(b) {
   const cs = b.countries || [];
   const sum = (ls) => ls.reduce((n, l) => n + (l.games || 0), 0);
   const sp = (st.day?.sports || []).find((x) => x.sport === b.sport) || { sport: b.sport };
+  const failed = (e2, retry) => `<p class="faint small sp-pad">${esc(e2)} <button type="button" class="btn btn-sm" data-retryfill="${esc(retry)}">Retry</button></p>`;
   const team = (t, at = "t") => node(`${at}:${t.key}`, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}"><button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button></span><span class="sp-end">${favHtml("team", t)}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
-    st.teams[t.key] ? gamesHtml(st.teams[t.key].games, true) : '<p class="faint small sp-pad">Loading...</p>', ` data-fill="${esc(t.key)}"`);
+    st.teams[t.key]?.error ? failed(st.teams[t.key].error, "team:" + t.key)
+      : st.teams[t.key] ? gamesHtml(st.teams[t.key].games, true) : '<p class="faint small sp-pad">Loading...</p>', ` data-fill="${esc(t.key)}"`);
   const kids = (l) => {
     const got = st.leagues[l.key];
+    if (got?.error) return failed(got.error, "league:" + l.key);
     if (!got) return '<p class="faint small sp-pad">Loading...</p>';
     const clubs = (l.teams || []).map((t) => team(t)).join("");
     return `${gamesHtml(got.games, true, false)}${clubs ? `<div class="sp-label">Clubs</div>${clubs}` : ""}`;
@@ -699,16 +709,17 @@ export function browseHtml(b) {
 export const favHtml = (kind, x) => `<button type="button" class="sp-pin" data-fav="${kind}" data-key="${esc(x.key)}" aria-pressed="${!!x.pinned}" aria-label="${x.pinned ? "Unpin" : "Pin"} ${esc(x.name)}" title="${x.pinned ? "Unpin" : "Pin"}">${icon("pin")}</button>`;
 const pinHtml = (s) => `<button type="button" class="sp-pin" data-pin="${esc(s.sport)}" aria-pressed="${!!s.pinned}" aria-label="${s.pinned ? "Unpin" : "Pin"} ${esc(s.sport)}" title="${s.pinned ? "Unpin" : "Pin"}">${icon("pin")}</button>`;
 
-// A team opened in Browse: its games, fetched once and kept until the next switch.
+// A team opened in Browse: its games, fetched once and kept until the next switch. A failed load is shown
+// with a Retry and never cached as an empty success, so reopening asks again (CodeRabbit review).
 export async function fillTeam(key) {
-  if (st.teams[key]) return;
+  if (st.teams[key] && !st.teams[key].error) return;
   try { st.teams[key] = await api.sportsTeam(key); } catch (e) { st.teams[key] = { games: [], error: e.message }; }
   draw();
 }
 
 // A league opened in Browse: its games, fetched once and kept until the next switch.
 export async function fillLeague(key) {
-  if (st.leagues[key]) return;
+  if (st.leagues[key] && !st.leagues[key].error) return;
   try { st.leagues[key] = await api.sportsLeague(key); } catch (e) { st.leagues[key] = { games: [], error: e.message }; }
   draw();
 }

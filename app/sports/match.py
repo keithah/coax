@@ -48,7 +48,8 @@ PACKAGES = {"peacock", "paramount+", "kayo", "dazn", "espn+", "prime video", "am
 UHD = re.compile(r"\b(?:4k|uhd|2160p?)\b", re.I)    # ranked after an HD stream of the same game: never 4K first
 QUALITY = re.compile(r"\b(?:4k|uhd|2160p?|fhd|hd|sd|hevc|h265|1080p?|720p?|60fps|50fps|raw|backup|east|feed)\b", re.I)
 BRACKETS = re.compile(r"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}")
-NOT_LIVE = re.compile(r"\b(?:replays?|highlights?|encore|classics?|reruns?|re-?air|condensed|recap)\b", re.I)
+# "classic" alone is a tournament name (World Baseball Classic, Winter Classic), not a replay: only replay wording counts.
+NOT_LIVE = re.compile(r"\b(?:replays?|highlights?|encore|classics?\s+(?:replay|game|match|highlights?|encore)|reruns?|re-?air|condensed|recap)\b", re.I)
 # "(W)" only in brackets (a bare W is too often something else), and the names of women's sides
 WOMEN = re.compile(r"\(\s*w\s*\)|\b(?:lionesses|femenino|feminino|femenil|frauen)\b", re.I)
 SQUAD = {"women", "womens", "ladies", "u17", "u18", "u19", "u20", "u21", "u23", "b", "ii", "reserves", "res"}

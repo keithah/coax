@@ -863,16 +863,18 @@ def _games(con, where="1", args=()):
 
 
 def _read(fn, default=None):
-    con = _open()
-    if con is None:
-        return default
+    con = None
     try:
+        con = _open()
+        if con is None:
+            return default
         return fn(con)
     except sqlite3.Error as exc:
         log.warning("sports index not readable (%s)", exc)
         return default
     finally:
-        con.close()
+        if con is not None:
+            con.close()
 
 
 def status():

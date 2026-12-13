@@ -203,7 +203,10 @@ def _units(picked):
         over = all(g.get("final") for g in parts)       # a card is final when its last part is
         unit = dict(parts[0], key=k, stop=max(end(g) for g in parts) - (0 if over else OVERTIME), final=over,
                     sources=[s for g in parts for s in g.get("sources") or []])
-        out.append((unit, "team" if any(b == "team" for _, b in members) else "league", [g["key"] for g in parts]))
+        # The unit takes the highest priority any part carries (team, then league, then game): parts recorded
+        # one by one (by="game") must not be promoted past a league follow at the cap (CodeRabbit review).
+        by = next((p for p in ("team", "league") if any(b == p for _, b in members)), "game")
+        out.append((unit, by, [g["key"] for g in parts]))
     return out
 
 
@@ -259,10 +262,12 @@ def plan(games, config, now, held=None):
     for g, b, parts in sorted(placed, key=lambda x: (mine(x[2]) is None, x[0]["start"], x[0]["key"])):
         lo, hi = g["start"] - AHEAD, end(g)
         number = mine(parts)
+        # a held number is never given to another game, even one that ends before it (a postponed game)
+        busy = {n for f, e, n in taken if f <= hi and lo <= e}
+        if number is not None and number in busy:
+            number = None   # overlapping units may not share a number, held or not: this one takes a free number
         if number is None:
-            # a held number is never given to another game, even one that ends before it (a postponed game)
-            busy = {n for f, e, n in taken if f <= hi and lo <= e} | set(held.values())
-            number = next((n for n in range(FIRST, LAST + 1) if n not in busy), None)
+            number = next((n for n in range(FIRST, LAST + 1) if n not in busy | set(held.values())), None)
         taken.append((lo, hi, number))
         put(g, b, parts, "over_limit" if number is None else "no_source" if not g.get("sources") else "in_guide",
             number)

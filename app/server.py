@@ -1094,8 +1094,14 @@ class Handler(BaseHTTPRequestHandler):
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS
                 if method == "HEAD" and name == "h_stream":
                     uuid = match.group(1)
+                    cfg_now = self.app.store.get()
                     ok = any(str(c.get("uuid")) == uuid and c.get("enabled", True)
-                             for c in self.app.store.get().get("channels") or [])
+                             for c in cfg_now.get("channels") or [])
+                    if not ok:   # a live game channel (uuid game-<n>) is stored outside cfg["channels"]
+                        try:
+                            ok = lazy("app.sports.channels").by_uuid(cfg_now, uuid) is not None
+                        except Exception:  # noqa: BLE001 - metadata only; never reserve a line for a HEAD
+                            ok = False
                     if not ok:
                         raise ApiError(503, "channel unavailable")
                     return self._send_bytes(200, b"", "video/mp2t", head_only=True)
@@ -3845,6 +3851,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 raise ApiError(500, "Could not keep the recording request on disk (see Logs); nothing was recorded")
         else:
+            key = index.renamed([key]).get(key, key)    # a page can still hold the key from before its source moved
             request = record.requests(now).get(key)
             if request and request.get("job_id"):
                 try:
