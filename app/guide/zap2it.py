@@ -28,6 +28,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 from app import guide
+from app.providers import net
 
 log = logging.getLogger("coax.guide.zap2it")
 
@@ -42,6 +43,7 @@ BACKOFF = (30, 60, 120)     # waits after a 429, then the run ends
 STALE = 12 * 3600           # a lineup is downloaded again after this
 RETRY = 3600                # and after a failed run, not before this
 TIMEOUT = 30
+OVERALL = 120       # a whole answer; TIMEOUT only bounds one read
 
 
 class Zap2itError(Exception):
@@ -63,7 +65,7 @@ def fetch(path, params=None, backoff=BACKOFF, timeout=TIMEOUT):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": AGENT}),
                                         timeout=timeout) as response:
-                return json.load(response)
+                return json.loads(net.read_within(response, OVERALL, "listings site"))
         except urllib.error.HTTPError as e:
             if e.code != 429 or wait is None:
                 raise Zap2itError("the listings site answered HTTP %d" % e.code) from None

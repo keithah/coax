@@ -248,9 +248,12 @@ def _contradicts(s, st):
 
 def _http_get(ip, path, timeout):
     import requests
-    resp = requests.get("http://%s:%d%s" % (ip, DEVICE_PORT, path), timeout=timeout, allow_redirects=False)
-    resp.raise_for_status()
-    return resp.json()
+    from app.providers import net
+    # stream + read_body: an overall deadline, not only a read timeout (a device answering a byte at a time)
+    with requests.get("http://%s:%d%s" % (ip, DEVICE_PORT, path), timeout=timeout, allow_redirects=False,
+                      stream=True) as resp:
+        resp.raise_for_status()
+        return json.loads(net.read_body(resp, time.monotonic() + 3 * timeout, "device status", limit=1 << 20))
 
 
 def _http_post(ip, path, timeout):

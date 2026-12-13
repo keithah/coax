@@ -257,8 +257,10 @@ class PollTests(Base):
 
     def test_device_calls_follow_no_redirects(self):
         with mock.patch("requests.get") as get, mock.patch("requests.post") as post:
-            get.return_value.json.return_value = {}
-            dvrmon._http_get("192.168.1.40", "/api/status", 1)
+            resp = mock.Mock(spec=["iter_content", "close", "raise_for_status"])
+            resp.iter_content.return_value = [b'{"status": ', b'"playing"}']
+            get.return_value.__enter__.return_value = resp
+            self.assertEqual(dvrmon._http_get("192.168.1.40", "/api/status", 1), {"status": "playing"})
             dvrmon._http_post("192.168.1.40", "/api/stop", 1)
         self.assertIs(get.call_args.kwargs["allow_redirects"], False)
         self.assertIs(post.call_args.kwargs["allow_redirects"], False)

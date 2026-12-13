@@ -206,6 +206,22 @@ def iter_body(resp, deadline, label, chunk_size=64 * 1024):
         yield chunk
 
 
+def read_within(response, seconds, label, limit=64 << 20):
+    """Read a urllib response's whole body within `seconds` overall (and a byte limit). The socket timeout only
+    bounds one read: a server sending a few bytes at a time otherwise holds its caller for as long as it likes."""
+    end, parts, size = time.monotonic() + seconds, [], 0
+    while True:
+        chunk = response.read(65536)
+        if not chunk:
+            return b"".join(parts)
+        parts.append(chunk)
+        size += len(chunk)
+        if size > limit:
+            raise OSError("%s response is larger than %d bytes" % (label, limit))
+        if time.monotonic() > end:
+            raise TimeoutError("%s took longer than %d s" % (label, seconds))
+
+
 def read_body(resp, deadline, label, limit=None):
     """Read a whole streamed body within the deadline (and an optional byte limit)."""
     parts = []
