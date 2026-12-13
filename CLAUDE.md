@@ -689,8 +689,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real
   engine, a local 4 s HLS feed, a 24 s feed pause), never on a Channels DVR. Not tested on a player: the
   `EXT-X-DISCONTINUITY` at a failover, a Switch on a serving session, and how Channels DVR takes a window that
-  starts three target durations long. A Switch onto a stream that plays as MPEG-TS leaves the serving session
-  without a store. Two first fetches at the same moment can each tune (`hub.hls_session` is not atomic).
+  starts three target durations long. A Switch onto a stream that only plays as MPEG-TS is refused on a serving
+  session; a failover onto one inside the engine is not handled.
 - Plex: after the 20 s wait for another title's probe, a decision is made without the file's facts (direct play is
   tried; a conversion is refused as "not read yet" while heavy conversion is off). Waiting longer was the old
   behavior that stalled unrelated titles; left as it is.
