@@ -309,6 +309,25 @@ class HistoryTests(Base):
         self.assertEqual(len(self.lines()), 4)
         self.assertEqual(self.mon.snapshot()["now_playing"], [])
 
+    def test_failed_history_write_is_kept_and_retried_once(self):
+        self.mon.poll()
+        self.fake.now = NOW + 20
+        self.mon.poll()
+        self.mon.enabled = lambda: False
+        write = self.mon._write
+        self.mon._write = mock.Mock(side_effect=OSError("disk full"))
+        with self.assertLogs("coax.dvrmon", "INFO"):
+            self.mon.poll()   # the DVR was cleared while the disk is full
+        with open(os.path.join(self.dir, "cache", "dvr-open.json"), encoding="utf-8") as f:
+            self.assertEqual(len(json.load(f)), 4)
+        self.mon._write = write
+        self.mon.poll()
+        self.assertEqual(len(self.lines()), 4)
+        with open(os.path.join(self.dir, "cache", "dvr-open.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {})   # written now: a restart must not write them again
+        self.make()
+        self.assertEqual(len(self.lines()), 4)
+
     def test_restore_closes_open_sessions_at_last_seen(self):
         self.mon.poll()
         self.fake.now = NOW + 40
@@ -395,12 +414,27 @@ class ActionTests(Base):
         self.assertEqual(cm.exception.status, 502)
         self.assertEqual(len(self.fake.posts), 1)
         self.assertNotIn("203.0.113.9", [ip for ip, _ in self.fake.device_calls])
-        # The device moved to another program since the last read: nothing is stopped.
-        self.fake.devices["192.168.1.41"] = dict(self.fake.devices["192.168.1.41"], now_playing={"title": "Other"})
+        # A file's title from its name need not equal the app's: without an earlier match, Stop still goes through.
+        status = self.fake.devices["192.168.1.41"]
+        self.fake.devices["192.168.1.41"] = dict(status, now_playing={"title": "Other"})
+        self.mon.stop_playback("6-file-5938-192.168.1.41")
+        self.assertEqual(len(self.fake.posts), 2)
+        # Matched on the last read, then another title: the device moved on, nothing is stopped.
+        self.fake.devices["192.168.1.41"] = status
+        self.mon.touch()
+        self.mon.poll()
+        self.fake.devices["192.168.1.41"] = dict(status, now_playing={"title": "Other"})
         with self.assertRaises(dvrmon.MonitorError) as cm:
             self.mon.stop_playback("6-file-5938-192.168.1.41")
         self.assertEqual(cm.exception.status, 409)
-        self.assertEqual(len(self.fake.posts), 1)
+        # Another live channel, or nothing playing, refuses too.
+        self.fake.devices["192.168.1.41"] = {"status": "stopped"}
+        with self.assertRaises(dvrmon.MonitorError):
+            self.mon.stop_playback("6-file-5938-192.168.1.41")
+        self.fake.devices["192.168.1.40"] = {"status": "playing", "channel": {"number": "5.1"}}
+        with self.assertRaises(dvrmon.MonitorError):
+            self.mon.stop_playback("3-stream-107AD491-2.1-192.168.1.40")
+        self.assertEqual(len(self.fake.posts), 2)
         # Den Streamer is away from home: its local_ip is on its own network and is never contacted.
         self.assertNotIn("192.168.1.99", [ip for ip, _ in self.fake.device_calls])
 

@@ -234,6 +234,18 @@ def _device_match(s, st):
     return st
 
 
+def _contradicts(s, st):
+    """True when a 57000 answer shows the device is not playing session `s`: nothing playing, another live channel,
+    or another title where the last read had matched. A file's title from its name rarely equals the app's own
+    title, so without a match before, a title difference alone does not refuse Stop."""
+    if not isinstance(st, dict) or st.get("status") not in ("playing", "paused"):
+        return True
+    if s["kind"] == "live":
+        number = (st.get("channel") or {}).get("number")
+        return number is not None and str(number) != s["channel"]
+    return bool(s.get("dev")) and not _device_match(s, st)
+
+
 def _http_get(ip, path, timeout):
     import requests
     resp = requests.get("http://%s:%d%s" % (ip, DEVICE_PORT, path), timeout=timeout, allow_redirects=False)
@@ -304,13 +316,8 @@ class Monitor:
             with self._lock:
                 closed, self._sessions = list(self._sessions.values()), {}
                 self._view, self._busy_jobs = {}, None
-            for s in closed:
-                try:
-                    self._write(self._record(s))
-                except OSError as exc:
-                    log.info("dvrmon: could not write history (%s)", type(exc).__name__)
-            if closed:
-                self._save_open({})
+            if closed or self._unwritten:
+                self._flush([self._record(s) for s in closed], {})
             return
         now = self.clock()
         src = self.source()
@@ -361,21 +368,11 @@ class Monitor:
             if save:
                 self._saved = now
                 opened = {k: self._record(s) for k, s in self._sessions.items()}
-        pending, self._unwritten = self._unwritten + [self._record(s) for s in closed], []
-        for i, r in enumerate(pending):
-            try:
-                self._write(r)
-            except OSError as exc:   # a full or read-only disk: keep them and try again next pass
-                if not self._unwritten:
-                    log.info("dvrmon: could not write history (%s)", type(exc).__name__)
-                self._unwritten = pending[i:]
-                break
-        if save or self._unwritten:
+        if save or closed or self._unwritten:
             if not save:
                 with self._lock:
                     opened = {k: self._record(s) for k, s in self._sessions.items()}
-            # Sessions a failed write left stay in the checkpoint, so a restart still writes them.
-            self._save_open(dict(opened, **{"unwritten-%d" % i: r for i, r in enumerate(self._unwritten)}))
+            self._flush([self._record(s) for s in closed], opened)
         if now - self._pruned >= 86400:
             self._pruned = now
             self.prune()
@@ -436,7 +433,7 @@ class Monitor:
             answer = self.device_get(s["ip"], "/api/status", STOP_TIMEOUT)
         except Exception:  # noqa: BLE001 - reported to the user below
             raise MonitorError("the Channels app on %s does not answer" % s["client"], 502)
-        if not _device_match(s, answer):   # it moved on since the last read: never stop what was not chosen
+        if _contradicts(s, answer):   # it moved on since the last read: never stop what was not chosen
             raise MonitorError("%s is playing something else now" % s["client"], 409)
         try:
             self.device_post(s["ip"], "/api/stop", STOP_TIMEOUT)
@@ -491,7 +488,7 @@ class Monitor:
         log.info("dvrmon: %s job %s", op, job_id)
 
     def history(self, days=7, device="", q="", offset=0, limit=50):
-        """Finished sessions that ended within `days` (1 to 365), newest first, filtered by device (client name)
+        """Finished sessions that started within `days` (1 to 365), newest first, filtered by device (client name)
         and text (title, show, episode, channel or client, any case):
 
         {"sessions": [record...] (RECORD fields; kind live|recording|video|web), "total": matching count,
@@ -727,6 +724,20 @@ class Monitor:
             except ValueError:
                 log.info("dvrmon: skipped a damaged history line")
         return rows
+
+    def _flush(self, records, opened):
+        """Append finished sessions (and any a failed write left) to history, then checkpoint the open ones. Those a
+        full or read-only disk refuses stay in memory and in the checkpoint, so the next pass or a restart writes
+        them; once written they leave the checkpoint at once (a restart must not write them twice)."""
+        pending, self._unwritten = self._unwritten + records, []
+        for i, r in enumerate(pending):
+            try:
+                self._write(r)
+            except OSError as exc:
+                log.info("dvrmon: could not write history (%s)", type(exc).__name__)
+                self._unwritten = pending[i:]
+                break
+        self._save_open(dict(opened, **{"unwritten-%d" % i: r for i, r in enumerate(self._unwritten)}))
 
     def _save_open(self, opened):
         try:
