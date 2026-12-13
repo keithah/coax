@@ -64,6 +64,8 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
         pass
 
     cache = os.path.join(data_dir, "cache")
+    from app.guide import zap2it
+    zapped = {os.path.basename(zap2it.path_of(x)) for x in zap2it.lineups(cfg)}
     providers = _ids(cfg.get("providers")) | _ids(cfg.get("xmltv_sources"))
     lineups = _ids(cfg.get("lineups"))
     channels = _ids(cfg.get("channels"))
@@ -99,6 +101,8 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
             stale = age > DAY
         elif re.match(r"^(hlsloop|tsloop)-jobs-", name):
             stale = age > DAY
+        elif name.startswith("zap2it-"):
+            stale = name not in zapped and age > DAY
         elif m_cat:
             stale = m_cat.group(1) not in providers and age > DAY
         elif m_ids:

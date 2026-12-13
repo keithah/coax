@@ -838,6 +838,8 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/guide", "h_guide"),
         ("GET", r"/api/guide/sources", "h_guide_sources"),
         ("GET", r"/api/guide/plex", "h_guide_plex"),
+        ("GET", r"/api/guide/zap2it", "h_guide_zap2it"),
+        ("GET", r"/api/guide/zap2it/providers", "h_guide_zap2it_providers"),
         ("GET", r"/api/guide/grid", "h_guide_grid"),
         ("GET", r"/api/guide/airings", "h_guide_airings"),
         ("GET", r"/api/guide/airing", "h_guide_airing"),
@@ -1743,14 +1745,16 @@ class Handler(BaseHTTPRequestHandler):
                     merged[key] = value
         before = self.app.store.get().get("xmltv_sources")
         plex_guide = self.app.store.get().get("plex_guide")
+        zap2it = self.app.store.get().get("zap2it")
         gone = set()
         self.app.store.update(mutate)
         for source_id in gone:   # only once the save went through
             forget_source_ids(source_id)
         log.info("settings saved")
-        # The Plex guide switched on or off changes what the lineups' XMLTV holds: rebuild it now, not in hours.
+        # The Plex guide or the zap2it lineups change what the lineups' XMLTV holds: rebuild it now, not in hours.
         if (self.app.store.get().get("xmltv_sources") != before
-                or self.app.store.get().get("plex_guide") != plex_guide):
+                or self.app.store.get().get("plex_guide") != plex_guide
+                or self.app.store.get().get("zap2it") != zap2it):
             wake_scheduler(guide=True)
         cfg = self.app.store.masked()
         cfg["plex_available"] = configmod.plex_available()
@@ -3169,6 +3173,20 @@ class Handler(BaseHTTPRequestHandler):
         channel = self.app.store.update(mutate)
         cfg = self.app.store.get()
         return self._channel_view(channel, cfg, self._lineup_map(cfg))
+
+    def h_guide_zap2it(self):
+        """Settings > Guide's zap2it card: what each lineup has stored."""
+        return lazy("app.guide.zap2it").status(self.app.store.get())
+
+    def h_guide_zap2it_providers(self):
+        """The one GET here that asks another site: the lineups of the postal code the user typed."""
+        zap2it = lazy("app.guide.zap2it")
+        try:
+            return {"providers": zap2it.providers(self.query.get("country", ""), self.query.get("postal", ""))}
+        except ValueError as e:      # the postal code
+            raise bad_request(str(e))
+        except zap2it.Zap2itError as e:
+            raise ApiError(502, str(e))
 
     # ------------------------------------------------------------ the Guide page
     # The GET routes read the config, the cached catalogs and the guide indexes: no request is made, nothing changes.

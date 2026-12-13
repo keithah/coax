@@ -59,6 +59,39 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER I
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+## pyzap2xml, jef/zap2xml and zap2it-GuideScraping
+
+<https://git.sr.ht/~nwgh/pyzap2xml> (commit `4e50ce3`, CC0 1.0), <https://github.com/jef/zap2xml> (MIT),
+<https://github.com/daniel-widrick/zap2it-GuideScraping> (MIT)
+
+Used for: the free Gracenote listings source (`app/guide/zap2it.py`): the grid request and XMLTV mapping (pyzap2xml,
+translated from jef/zap2xml), the lineup finder and categories (zap2it-GuideScraping).
+
+```
+MIT License
+
+Copyright (c) 2021 Jeffrey LeCompte
+Copyright (c) 2021 Daniel Widrick
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Bundled in the image
 
 - **Jellyfin's ffmpeg** (<https://github.com/jellyfin/jellyfin-ffmpeg>), GPL-3.0: installed unmodified from

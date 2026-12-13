@@ -816,6 +816,34 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         out = self.plex_card(None, on=True)
         self.assertIn("checked", out.split("data-plexguide")[1][:40])
 
+    def test_zap2it_card_matches_status_by_lineup_not_position(self):
+        js = source("settings.js")
+        parts = "".join(re.search(p, js, re.S | re.M).group(0) for p in (
+            r"^function plural\(.*?^}\n", r"^const zapKey =.*?\n", r"^function zapListHtml\(.*?^}\n"))
+        a = {"country": "USA", "postal": "94103", "headend": "A", "lineup": "a", "name": "Alpha"}
+        b = dict(a, headend="B", lineup="b", name="Beta")
+        status = {"wanted": 3, "lineups": [{"key": "USA|94103|A|a|", "stations": 1, "read_at": 1},
+                                           {"key": "USA|94103|B|b|", "stations": 2, "read_at": 1}]}
+        out = run("const esc = (s) => String(s); const draft = %s, cfg = %s, zapStatus = %s;" % (
+            json.dumps({"zap2it": [b]}), json.dumps({"zap2it": {"lineups": [b]}}), json.dumps(status))
+            + parts + "console.log(JSON.stringify(zapListHtml()))")
+        self.assertIn("2 of 3 stations", out)
+
+    def test_zap2it_card_says_save_added_and_errors(self):
+        js = source("settings.js")
+        parts = "".join(re.search(p, js, re.S | re.M).group(0) for p in (
+            r"^function plural\(.*?^}\n", r"^const zapKey =.*?\n", r"^function zapListHtml\(.*?^}\n",
+            r"^function zapFoundHtml\(.*?^}\n"))
+        a = {"country": "USA", "postal": "94103", "headend": "A", "lineup": "a", "name": "Alpha", "type": "CABLE"}
+
+        def html(found, call):
+            return run("const esc = (s) => String(s); const draft = %s, cfg = {}, zapStatus = null, zapFound = %s;" % (
+                json.dumps({"zap2it": [a]}), json.dumps(found)) + parts + "console.log(JSON.stringify(%s))" % call)
+        self.assertIn("Save to start the download.", html([], "zapListHtml()"))
+        self.assertIn(">Added<", html([a], "zapFoundHtml()"))
+        self.assertIn("site down", html({"error": "site down"}, "zapFoundHtml()"))
+        self.assertIn("No lineups for that postal code.", html([], "zapFoundHtml()"))
+
     def test_guide_summary_rows_in_order(self):
         out = self.guide_fn("guideSummaryHtml", "guideSummaryHtml(%s)" % json.dumps(self.GUIDE))
         spots = [out.index(t) for t in ("Channels DVR", "Each channel's own guide", "FastChannels by station",

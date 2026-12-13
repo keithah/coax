@@ -81,6 +81,7 @@ app/
     plexmatch.py     a channel's Plex station: candidates by call sign and name, kept only when its shows agree
     plexjob.py       after a guide refresh, finds each channel's Plex station (cache/plexmatch.json) while
                      plex_guide is on; guide.plex_key on a channel is a station set by hand and wins
+    zap2it.py        Gracenote's free listings grid by station id, stored per lineup, filled in the background
     plexaccount.py   Connect to Plex, the one Plex sign-in: keeps the token for the guide and, where coax serves
                      the Coax server, sets it up (App._plex_setup); works without PLEX=1
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
