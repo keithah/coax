@@ -354,7 +354,10 @@ class Session:
         # a shared directory (and its fixed .tmp names) would let them overwrite each other's
         # segments. Store writes are best-effort and never disturb the reserve/lead pacing;
         # without the env the loop behaves exactly as before.
-        if self.hub.channel_hls_direct(self.channel_id):
+        # Only a session that serves HLS (hub.hls_session marks it): in store mode the engine writes no
+        # MPEG-TS, so a /stream/<uuid>.ts tune of the same channel (another lineup, the HDHomeRun or
+        # Xtream output) would get no video.
+        if getattr(self, "hls_last_seen", None) is not None:
             env["COAX_HLS_SERVE"] = "1"
             env["COAX_SEGSTORE"] = self.hub.segstore_dir(self.uuid, self.instance)
         else:
@@ -983,8 +986,8 @@ class Hub:
             session.close()
             return None, False
         if session is not None:
+            session.hls_last_seen = time.time()   # before the spawn: it is what puts the engine in store mode
             self._ensure_started(session)
-            session.hls_last_seen = time.time()
             self._prune_segstore(uuid, getattr(session, "instance", 0))
         return session, full
 

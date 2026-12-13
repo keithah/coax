@@ -1312,6 +1312,31 @@ class HlsServingTests(unittest.TestCase):
         session.close()
         ts_viewer.close()
 
+    def test_only_the_hls_serving_session_runs_in_store_mode(self):
+        # The same channel tuned as MPEG-TS (another lineup, HDHomeRun, Xtream) must get a remuxer:
+        # store mode writes no MPEG-TS at all.
+        cfg = hls_config([("fc", "x")], lines=(0, 0))
+        h, _ = make(cfg)
+        real, envs = hubmod.subprocess.Popen, []
+
+        def spy(cmd, **kw):
+            envs.append(kw["env"])
+            return real(cmd, **kw)
+        hubmod.subprocess.Popen = spy
+        try:
+            ts_viewer = h.open("uuid-1", "ip", "ua")
+            ts_viewer.proc = ts_viewer._spawn()
+            session, _ = h.hls_session("uuid-1", "ip", "ua")
+            self.assertTrue(wait_for(lambda: len(envs) == 2, 5))
+        finally:
+            hubmod.subprocess.Popen = real
+        self.assertNotIn("COAX_HLS_SERVE", envs[0])
+        self.assertNotIn("COAX_SEGSTORE", envs[0])
+        self.assertEqual(envs[1].get("COAX_HLS_SERVE"), "1")
+        self.assertTrue(envs[1]["COAX_SEGSTORE"].endswith("uuid-1~1"))
+        session.close()
+        ts_viewer.close()
+
     def test_ts_engine_tune_is_not_lent_to_hls_serving(self):
         # The HLS main is blocked, so tune takes the TS backup: its engine (tsloop) writes no
         # store, so HLS serving must refuse it instead of 503-ing on its variant forever. The
