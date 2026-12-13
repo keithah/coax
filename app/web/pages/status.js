@@ -101,7 +101,7 @@ async function poll() {
     while (h.length > SPARK_N) h.shift();
     history.set(key, h);
   }
-  const viewers = sessions.reduce((a, x) => a + (x.clients || []).length, 0) + plays.length;
+  const viewers = countViewers(sessions, plays, dvrPlays);
   const total = sessions.reduce((a, x) => a + (Number(x.bitrate_bps) || (history.get(skey(x)) || []).slice(-1)[0] || 0), 0)
     + plays.reduce((a, x) => a + ((history.get(vkey(x)) || []).slice(-1)[0] || 0), 0);
   const lines = s.lines || [];
@@ -109,7 +109,7 @@ async function poll() {
   const cap = lines.some((l) => !l.max) ? "∞" : lines.reduce((a, l) => a + (l.max || 0), 0);
   $("#kpis", root).innerHTML = [
     kpi("Live channels", fmtInt(sessions.filter((x) => x.kind !== "watch").length), "channels", `${fmtInt(s.channels?.enabled ?? 0)} of ${fmtInt(s.channels?.total ?? 0)} enabled${plays.length ? ` · ${fmtInt(plays.length)} on demand` : ""}`),
-    kpi("Viewers", fmtInt(viewers), "users", plays.length ? "channels and on demand" : "across all channels"),
+    kpi("Viewers", fmtInt(viewers), "users", "watching now"),
     kpi("Line slots", `${used}<span class="faint" style="font-size:16px"> / ${cap}</span>`, "gauge", `${lines.length} line${lines.length === 1 ? "" : "s"}`),
     kpi("Throughput", fmtRate(total), "signal", `up ${fmtDuration(s.uptime)}${s.hub_running === false ? " · hub stopped" : ""}`),
   ].join("");
@@ -130,6 +130,16 @@ function joinPlays(sessions, dvr) {
     return p;
   });
   return { mine, left: [...left] };
+}
+// Everyone watching: the rows on each channel's cards (once per channel, however many instances stream it), the
+// Channels DVR plays with a card of their own, and on demand plays.
+function countViewers(sessions, plays, dvr) {
+  const { mine, left } = joinPlays(sessions, dvr), seen = new Set();
+  return sessions.reduce((a, x, i) => {
+    if (seen.has(x.channel_id)) return a;
+    seen.add(x.channel_id);
+    return a + viewerRows(x, mine[i]).length;
+  }, left.length + plays.length);
 }
 function drawSessions(sessions, plays = []) {
   const el = $("#sessions", root);

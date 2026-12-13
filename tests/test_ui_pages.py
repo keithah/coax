@@ -101,7 +101,7 @@ class UiPageTests(unittest.TestCase):
     def test_channels_dvr_plays_go_on_their_channels_card(self):
         js = source("status.js")
         fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
-                      for n in ("joinPlays", "viewerRows"))
+                      for n in ("joinPlays", "viewerRows", "countViewers"))
         sessions = [{"channel_id": 1}, {"channel_id": 1}, {"channel_id": 2, "kind": "watch"}]
         dvr = [{"key": "a", "kind": "live", "coax_id": 1, "client": "Den"},
                {"key": "b", "kind": "live", "coax_id": 2, "client": "Loft"},
@@ -115,6 +115,9 @@ class UiPageTests(unittest.TestCase):
         self.assertEqual(got[1], ["b", "c"])
         self.assertEqual(got[2], ["Den"])
         self.assertEqual(got[3], [["Den", True], ["Porch", False]])
+        both = [{"channel_id": 1, "watchers": [{"name": "Den"}, {"name": "Porch"}], "clients": [{}]}] * 2
+        self.assertEqual(run(fns + "console.log(JSON.stringify(countViewers(%s, [{}], %s)))"
+                             % (json.dumps(both), json.dumps(dvr))), 5)   # 2 on the channel, 2 other plays, 1 on demand
 
     def test_status_card_lists_only_the_playing_stream_until_opened(self):
         js = source("status.js")
