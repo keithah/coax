@@ -235,6 +235,31 @@ own while the DVR is connected:
   so do the Status timeline patterns. Grep them before adding or rewording an engine log line; an
   informational line once blocked a good stream for 24 h.
 
+### Direct HLS lineups (hub.hls_session, hlsloop's segment store, server h_stream_master / _variant / _seg)
+
+A lineup with `"direct_hls": true`, transcoding off and an HLS main stream on every channel
+(`output.lineup_direct_hls`) is handed to Channels DVR as an HLS source: its M3U lists `/stream/<uuid>.m3u8`,
+coax's own master playlist over one variant, served from the engine's segment store (`<data>/hlsseg/<uuid>`,
+`~<instance>` beyond the first). Such a lineup lists no game channels (`output.carries_games`).
+
+- **One session serves.** The first playlist fetch tunes (`hub.hls_session`), later fetches reuse the session, and
+  30 s without a fetch closes it. `hls_last_seen` on the Session marks it, and only a marked session's engine gets
+  `COAX_HLS_SERVE` / `COAX_SEGSTORE`: in store mode the engine writes no MPEG-TS, so a `.ts` tune of the same
+  channel (another lineup, the HDHomeRun or Xtream output) must run a normal engine. A HEAD on these routes
+  answers without a tune.
+- **The window is paced.** The fetch loop holds each segment on disk (`store_hold`, `q<n>.ts`); the writer moves
+  it into the served window (`store_publish`, `<outseq>.ts`, coax's own contiguous numbers) while the window is
+  less than `store_lead()` ahead of real time (three target durations, at least 6 s). What is held is the reserve,
+  so the reserve figure and the switching rules mean what they mean for MPEG-TS. Channels DVR holds about 6 s
+  and plays at the newest segment: a window that advanced at fetch speed had no reserve.
+- **A failover is a discontinuity.** A segment of another stream, or the first after an engine restart, is stored
+  as `[outseq, duration, 1]`; `output.variant_playlist` writes `EXT-X-DISCONTINUITY` before it and
+  `EXT-X-DISCONTINUITY-SEQUENCE` from the state's `dseq` (marks that left the window).
+- **Nothing reads the engine's output**, so `_watch_hls_engine` waits on the process: an exit after a Switch
+  (`fresh`) starts the next engine, any other exit closes the session and the next fetch tunes again.
+- The upstream master is read only for its `EXT-X-MEDIA` lines, through `providers.net.get` (user agent, route,
+  deadline). Stores of channels not played for a day are removed by the daily cleanup.
+
 ## The engines (app/engine/)
 
 Single-file programs ported from the Dispatcharr stream profiles; they keep that style (short names, globals,
@@ -263,7 +288,8 @@ threads). `hlsloop.py` is the recommended path.
   every input), and a codec switch only drops the half-cut buffer. With the feeder the engine's own
   "stream layout changed" restart ignores audio-only changes (hlsloop `tsig`).
 - **ffmpeg flags** (pinned by `FfmpegArgsTest` and `TranscodeAudioTest` in `tests/test_engine_adapt.py`):
-  - Probe: the base `-probesize 1000000 -analyzeduration 1000000` (tsloop transcode adds 5 MB / 3 s). The
+  - Probe: the base `-probesize 1000000 -analyzeduration 1000000` on both engines, transcode included (tsloop's
+    extra 5 MB / 3 s for transcode was removed Dec 12, 2026). The
     1.0.4 5 s probe and `-muxdelay 0 -muxpreload 0` were removed in 1.0.5: they were believed to fix an HE-AAC
     lip-sync problem, but that feed was out of sync at the provider itself (see HISTORY.md 4.7). The test
     asserts no `-muxpreload` in `ffcmd()`. The restart timestamp shift (`tsfix.py`) and the keyframe-start
