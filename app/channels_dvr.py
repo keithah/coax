@@ -728,6 +728,20 @@ class Syncer:
             with self.lock:
                 # Read inside the lock: a caller that scheduled a request while this one waited must not have
                 # its job id overwritten by a second, stale pass (CodeRabbit review).
+                for key, r in record.requests().items():
+                    # The game moved before it began: the job coax made is one fixed time in Channels DVR and
+                    # stays at the old one. Delete it and schedule again (below, or once the guide has the new
+                    # program). A job the DVR already had (no id kept) is the user's and is left alone.
+                    if (r.get("state") == "scheduled" and r.get("job_id") and isinstance(r.get("at"), int)
+                            and key in live and int(live[key][1]) != r["at"] and time.time() < r["at"]):
+                        try:
+                            unschedule(cfg, r["job_id"])
+                        except DvrError as exc:
+                            log.warning("could not move the recording of %s in Channels DVR, tried again next "
+                                        "pass: %s", key, exc.message)
+                            continue
+                        record.rehold(key)
+                        log.info("recording of %s moved with its game: scheduled again at the new time", key)
                 waiting = {k: r for k, r in record.requests().items() if r.get("state") != "scheduled"}
                 if not waiting:
                     return
@@ -746,7 +760,7 @@ class Syncer:
                     if found is None:
                         continue      # its program is not in Channels DVR's guide yet
                     try:
-                        saved = record.scheduled(key, found["id"] if found["made"] else "", found["end"])
+                        saved = record.scheduled(key, found["id"] if found["made"] else "", found["end"], int(start))
                     except OSError:
                         # The job id could not be kept: delete the job just made rather than strand it in
                         # Channels DVR with no way to cancel it (CodeRabbit review, PR #42).

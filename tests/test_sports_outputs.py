@@ -403,6 +403,23 @@ class GameRecord(unittest.TestCase):
         self.syncer.sync_all(tick=True)                 # scheduled: never asked again
         self.assertEqual(self.fake.calls(), [])
 
+    def test_a_game_that_moves_takes_its_recording_along(self):
+        self.guide(self.airing())
+        self.syncer.sync_all(tick=True)
+        old = self.record.requests()["espn:1"]["job_id"]
+        later = self.start + H
+        GameOutputs.store(self, n6000=assignment("espn:1", start=later), n6001=assignment("espn:2", start=NOW + 2 * H))
+        self.guide(self.airing(Time=later))
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)
+        self.assertIn(("DELETE", "/dvr/jobs/%s" % old), self.fake.calls())
+        held = self.record.requests()["espn:1"]
+        self.assertEqual((held["state"], held["job_id"], held["at"]), ("scheduled", "%d-6000" % (later - 10), later))
+        self.assertEqual([j["Airing"]["Time"] for j in self.fake.jobs], [later])
+        self.fake.requests.clear()
+        self.syncer.sync_all(tick=True)                 # settled: nothing asked again
+        self.assertEqual(self.fake.calls(), [])
+
     def test_a_job_the_dvr_already_has_is_kept_and_never_deleted(self):
         self.guide(self.airing())
         self.fake.jobs.append({"ID": "pass-1", "Channels": ["6000"], "Airing": {"Time": self.start}})
@@ -410,6 +427,10 @@ class GameRecord(unittest.TestCase):
         self.assertNotIn(self.NEW, self.fake.calls())
         self.assertEqual(self.record.requests()["espn:1"]["state"], "scheduled")
         self.assertEqual(self.record.requests()["espn:1"]["job_id"], "")
+        # nor when the game moves: that job is the user's
+        GameOutputs.store(self, n6000=assignment("espn:1", start=self.start + H))
+        self.syncer.sync_all(tick=True)
+        self.assertNotIn("DELETE", [m for m, _ in self.fake.calls()])
 
     def test_a_failure_is_stored_logged_once_and_tried_again(self):
         self.guide(self.airing())
