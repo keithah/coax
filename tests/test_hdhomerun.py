@@ -351,7 +351,9 @@ class BridgeHlsEndpointTests(ApiTestCase):
         # first-fetch 503 ("transcoder error" in the client) but retries an empty
         # valid playlist. The handler waits briefly, then serves empty.
         self.state["segs"] = []
-        status, body, _ = self.request("GET", "/stream/u1/variant.m3u8")
+        # The handler waits up to ~8s for first segments before answering empty, which
+        # outlasts the shared 10s client timeout measured end to end (~9.6s).
+        status, body, _ = self.request("GET", "/stream/u1/variant.m3u8", timeout=30)
         self.assertEqual(status, 200)
         self.assertIn("#EXT-X-MEDIA-SEQUENCE:0", body.decode())
 

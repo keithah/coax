@@ -1195,7 +1195,7 @@ def rwait(ra, sent):
     # within 10 s of coming up instead of 30.
     return min(int(ra), 30 if sent else 10)
 
-def handoff(why, depth=None, fl=None, failback=False):
+def handoff(why, depth=None, fl=None, failback=False, take=None):
     global stalled, got, cur, media, last, lag, pend, rseen, bad, gap, fst, lsw, lpr, ost, plost
     fl = not_drm(fl or feeds(), cur, drms())   # every path: a probe cannot tell a DRM playlist from a live one
     if len(fl) < 2:
@@ -1223,7 +1223,14 @@ def handoff(why, depth=None, fl=None, failback=False):
     busy = False
     spent = 0.0   # probe wall time, excluding probe()'s own live-empty retry sleeps: a bridge feed's cold-start
                   # retries (~4s of our sleeping) must not eat the budget and starve the next candidate (#48 review)
+    if take is not None:
+        if take not in cand:
+            return          # the caller named this feed (failback, already probed): if it is not
+                            # eligible now, stay on the playing stream instead of switching elsewhere
+        nxt = take          # failback already probed this feed: do not probe it again here
     for u in cand:
+        if nxt is not None:
+            break
         if spent > 6:
             break
         t0 = mono()
@@ -2072,15 +2079,21 @@ while not gone():
         # FastChannels, then IPTV); once an earlier failure's cooldown on src has expired
         # and we're happily playing a backup, try src again instead of staying demoted
         # forever (feeds() puts the playing stream first, so nothing else re-selects it).
+        # Only when feeds() still lists src: coax left it out when it is blocked, disabled,
+        # or (in passthrough after the first video) the playing stream is the only one a
+        # decoder may be switched to. Reading feeds() first also refreshes src's route.
         # Probe first; a failed probe re-marks src with backoff, so this cannot flap.
         if cur != src and last is not None and not stalled and fbad.get(src, [0])[0] <= now \
                 and now - got < 2 * tgt and Qs[0] > 30 and now - globals().get("_fb_try", 0) > 60:
             # Qs[0] > 30: the probe runs in this fetch loop, and a bridge feed's cold-start retries can hold it
             # for ~15s; only spend that while the reserve is deep enough to cover it (#48 review).
             globals()["_fb_try"] = now
-            if probe(src, ROUTES.get(src)):
+            fb_feeds = feeds()
+            if src not in fb_feeds:
+                pass            # coax excludes src now: no probe, no switch
+            elif probe(src, ROUTES.get(src)):
                 log("preferred stream %s is answering again; failing back" % ref(src))
-                handoff("preferred stream recovered", fl=[src] + [u for u in feeds() if u != src], failback=True)
+                handoff("preferred stream recovered", fl=[src] + [u for u in fb_feeds if u != src], failback=True, take=src)
             else:
                 mark(src)
         with ql:
