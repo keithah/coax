@@ -174,6 +174,19 @@ class FindTest(unittest.TestCase):
         derby = game(teams=("Manchester United", "Manchester City"), casts=[cast("Peacock", "streaming")])
         self.assertEqual(find([derby], cats)["g1"], [])
 
+    def test_netflix_and_ppv_packages_match_like_other_streamers(self):
+        # A game only on Netflix (a WWE premium live event) or PPV: the schedule source may list it as a
+        # plain channel (TheSportsDB's TV listings are kind "tv"), so the package tier must know the names,
+        # and the provider's Netflix/PPV group carries the event rows naming both sides.
+        cats = {1: {"streams": [stream(7, "WWE: Cody Rhodes vs. Roman Reigns", "Netflix Events"),
+                                stream(8, "UFC 320: Ankalaev vs. Pereira", "PPV")]}}
+        fight = game(teams=("Cody Rhodes", "Roman Reigns"), casts=[cast("Netflix")])
+        got = find([fight], cats)["g1"]
+        self.assertEqual([(s["stream_id"], s["why"]) for s in got], [(7, "package Netflix")])
+        ppv = game(teams=("Magomed Ankalaev", "Alex Pereira"), casts=[cast("PPV")])
+        got = find([ppv], cats)["g1"]
+        self.assertEqual([(s["stream_id"], s["why"]) for s in got], [(8, "package PPV")])
+
     def test_replays_never_count(self):
         cats = {3: {"streams": [stream(1, "Arsenal v. Bournemouth (Replay)", "Peacock"),
                                 stream(2, "EPL 01: Arsenal vs Bournemouth Highlights @ 10:00 AM ET"),

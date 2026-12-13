@@ -44,7 +44,8 @@ ALIASES = {"fox sports 1": "fs1", "fox sports 2": "fs2", "espn 2": "espn2", "esp
            "nbc sports bo": "nbc sports boston", "paramount+ essential": "paramount+"}
 PACKAGES = {"peacock", "paramount+", "kayo", "dazn", "espn+", "prime video", "amazon prime video", "apple tv",
             "apple tv+", "fubo", "max", "stan sport", "optus sport", "sling", "nfl+", "mlb tv", "nba league pass",
-            "nhl tv", "tsn+", "sportsnet+", "fox one", "foxtel", "now", "sky go", "jiocinema", "jiohotstar", "hotstar"}
+            "nhl tv", "tsn+", "sportsnet+", "fox one", "foxtel", "now", "sky go", "jiocinema", "jiohotstar", "hotstar",
+            "netflix", "ppv"}   # a live event carried only there (WWE on Netflix, a PPV fight): a schedule may list it as a plain channel, not "streaming"
 UHD = re.compile(r"\b(?:4k|uhd|2160p?)\b", re.I)    # ranked after an HD stream of the same game: never 4K first
 QUALITY = re.compile(r"\b(?:4k|uhd|2160p?|fhd|hd|sd|hevc|h265|1080p?|720p?|60fps|50fps|raw|backup|east|feed)\b", re.I)
 BRACKETS = re.compile(r"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}")
