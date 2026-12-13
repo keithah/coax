@@ -411,6 +411,7 @@ def m3u(config, lineup_id):
         raise KeyError(f"unknown lineup: {lineup_id}")
     base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
     lines = ["#EXTM3U"]
+    direct_hls = lineup_direct_hls(config, lineup_id)    # once: asked per channel, it walked the lineup each time
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
     for ch, number, name in numbered(config, lineup_id):
         coax_id = tvg_id(ch)
@@ -431,7 +432,7 @@ def m3u(config, lineup_id):
         # playlist, backed by the engine loop's segment store — standby/retry/failover stay in
         # coax, and the bridge's subtitle renditions are forwarded in the master. Everything
         # else keeps the historical preference: tuner-direct, else coax's MPEG-TS stream.
-        if lineup_direct_hls(config, lineup_id):
+        if direct_hls:
             lines.append(f"{base_url}/stream/{ch['uuid']}.m3u8")
         else:
             lines.append(direct_url(config, ch) or f"{base_url}/stream/{ch['uuid']}.ts")
