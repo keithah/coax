@@ -726,7 +726,13 @@ of ESPN's league list (`fns["espn_leagues"]`, `_build(known=)`) as a league with
 will have, so `league`, `exists` and a guide follow work in its off-season. `POST /api/sports/pin` takes `{sport,
 pinned}` or `{kind: league|team, key, pinned}` (`sports.favorites`, keys resolved like guide follows); `day` puts
 pinned leagues first and lists pinned clubs' games in `clubs`, and league, team, browse and search rows carry
-`pinned`. The page follows `#/sports`, `#/sports/browse` and `#/sports/browse?league=<key>|team=<key>` (`reroute`). Every game
+`pinned`. The page follows `#/sports`, `#/sports/browse` and `#/sports/browse?league=<key>|team=<key>` (`reroute`). The page's
+filter, `sports.filter` (`config.sports_filter`: per dimension sports, regions, countries, leagues, teams a mode
+all|only|never and items; leagues and teams by key, resolved through `index.canonical`), is applied by
+`app.sports.pagefilter.Filter` to `day` (games, counts, sport list), `browse` and `search` (not with `all=1`, the
+menu's pickers), never to the guide or to a league's or team's own route. `GET /api/sports/filter` answers it with
+the sports, regions and countries (`index.countries`, `regions.region`) and the picked keys' names;
+`POST /api/sports/filter` {dimension, mode, items} saves one dimension. Every game
 goes through `server.sports_game`: listed fields only, each stream source cut to provider, provider_kind, name and why.
 Stream ids, URLs and credentials never reach the browser.
 

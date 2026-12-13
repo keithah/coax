@@ -2326,10 +2326,19 @@ start of a word, so "us" finds the US Open but not Augsburg. A country's name or
 England, España) shows that country's leagues and clubs. Under the view, matches in other sports and on other days
 are listed. Press Esc or clear the box to go back.
 
-The **Off-season** switch beside the search is off by default. Turned on, the page also lists sports and leagues
-with no games in the next 14 days, marked *Off-season*: the WNBA in December, for example. coax knows these leagues
-from ESPN's league list, so they can be pinned and added to the guide before their season starts. A league added
-that way waits for its games.
+**Filters**, beside the search, opens a menu:
+
+- **Off-season**, off by default. Turned on, the page also lists sports and leagues with no games in the next 14
+  days, marked *Off-season*: the WNBA in December, for example. coax knows these leagues from ESPN's league list, so
+  they can be pinned and added to the guide before their season starts. A league added that way waits for its games.
+- **Sports, Regions, Countries, Leagues and cups, Teams and clubs.** Each is *Show all* (the default), *Only show*
+  the ones you check, or *Never show* them. Something is listed only when every one of them lets it through, so
+  *Never show* Europe hides every European league and club, and *Only show* two teams leaves just their games, in
+  any competition. Leagues and teams are found with a search box in the menu, by name, sport and country.
+
+The filter applies to Schedule, Browse, the list of sports and their counts, and the search. A pinned sport, league
+or club that the filter hides stays hidden. The filter is saved in coax, so every device sees the same page, and it
+never changes your guide: a league or club in your guide keeps its game channels even when the page hides it.
 
 The page has two views and a list of sports on the left (a row of chips on a phone):
 
