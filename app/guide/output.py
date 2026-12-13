@@ -180,21 +180,26 @@ def row_numbers(rows, keep=bool):
     return out
 
 
-def _claim_pool(rows, reserved=()):
+def _claim_pool(rows, reserved=(), whole=False):
     """Game channels hold their pool numbers (6000-6299) outright: an ordinary channel numbered on one a live
     game channel holds moves to the first free number above the pool, on every numbering path (its own number,
     a start number block walking into the pool, a tuner's or TV lineup's carried number). Two channels on one
     number files the game's program on the wrong channel in Channels DVR; "" (no number) is left alone. The
     bump target (first free above the pool) is the same whenever the collision happens, unlike row_numbers'
-    above-the-highest rule (which HDHR/XC need, as every channel there must bear a number)."""
+    above-the-highest rule (which HDHR/XC need, as every channel there must bear a number).
+    whole: the lineup lists game channels and something is followed, so the whole pool is held whether a game is
+    live or not. Held only while live, a channel on 6001 read 6001, 6300 or 6301 as games came and went, and each
+    move is a renumber in Channels DVR."""
     held = {_num(str(ch["game_number"])) for ch, _n, _name in rows if is_game(ch)}
-    if not held:
-        return rows
     try:
         from app.sports import guide as sports
         top = sports.LAST
+        if whole:
+            held |= {(n, "") for n in range(sports.FIRST, sports.LAST + 1)}
     except Exception:  # noqa: BLE001 - no sports code: the bump target only needs to clear the rows below
         top = 0
+    if not held:
+        return rows
 
     def key_of(n):
         whole, _dot, frac = n.partition(".")
@@ -222,13 +227,15 @@ def numbered(config, lineup_id):
     lineup's numbers (_real_numbers); else a channel keeps its own number ("" for none)."""
     entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
     lineup = find_lineup(config, lineup_id)
+    whole = carries_games(lineup) and bool((config.get("sports") or {}).get("guide"))
     if lineup.get("number_lineup"):
         reserved = set()
-        return _claim_pool(_real_numbers(config, lineup, entries, reserved_out=reserved) + games(config, lineup), reserved)
+        return _claim_pool(_real_numbers(config, lineup, entries, reserved_out=reserved) + games(config, lineup), reserved,
+                           whole)
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     return _claim_pool([(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
-                        for ch, position, name in entries] + games(config, lineup))
+                        for ch, position, name in entries] + games(config, lineup), whole=whole)
 
 
 def carries_games(lineup):

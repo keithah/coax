@@ -69,6 +69,18 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual(lines[6], "http://coax:7780/stream/game-6000.ts")
         self.assertIn('channel-number="100"', lines[1])
 
+    def test_an_ordinary_channel_in_the_pool_keeps_one_number_as_games_come_and_go(self):
+        # It read 6000 with no game live, 6300 while a game held 6000: every change a renumber in Channels DVR.
+        cfg = config()
+        cfg["sports"]["guide"] = [{"kind": "league", "key": "l/epl"}]
+        number = lambda: {str(ch.get("id")): n for ch, n, _ in output.numbered(cfg, "main")}["2"]
+        idle = number()
+        self.store(n6000=assignment())
+        self.assertEqual((idle, number()), ("6300", "6300"))
+        cfg["sports"]["guide"] = []                    # nothing followed: no game channels, nothing moves
+        self.store()
+        self.assertEqual(number(), "6000")
+
     def test_an_ordinary_channel_on_a_held_game_number_moves(self):
         # Channel 2's own number is 6000 and a live game holds 6000: in the M3U the ordinary channel moves
         # above the pool and the game channel keeps 6000 (Channels DVR keys programs by number, so
