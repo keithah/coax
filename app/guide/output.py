@@ -368,7 +368,14 @@ def m3u(config, lineup_id):
             attrs.append(("tvc-guide-stationid", station_id))
         attr_text = " ".join(f'{key}="{_attr(value)}"' for key, value in attrs)
         lines.append(f"#EXTINF:-1 {attr_text},{_title(name)}")
-        lines.append(direct_url(config, ch) or f"{base_url}/stream/{ch['uuid']}.ts")
+        # An opted-in all-HLS lineup (lineup_direct_hls) is served by coax's own HLS master
+        # playlist, backed by the engine loop's segment store — standby/retry/failover stay in
+        # coax, and the bridge's subtitle renditions are forwarded in the master. Everything
+        # else keeps the historical preference: tuner-direct, else coax's MPEG-TS stream.
+        if lineup_direct_hls(config, lineup_id):
+            lines.append(f"{base_url}/stream/{ch['uuid']}.m3u8")
+        else:
+            lines.append(direct_url(config, ch) or f"{base_url}/stream/{ch['uuid']}.ts")
     return "\n".join(lines) + "\n"
 
 
@@ -390,6 +397,126 @@ def direct_url(config, ch):
         log.warning("no tuner address for channel %s on provider %s (%s); it plays through coax",
                     ch.get("id"), main["provider"], exc)
         return ""
+
+
+def _hls_main_url(config, ch):
+    """The channel's main-stream URL when it is an HLS playlist address, else "".
+
+    An HLS playlist stream is one marked format "hls" with an absolute http(s) .m3u8 address —
+    what the FastChannels catalog sync stores for bridge channels. Relative or non-playlist
+    addresses never qualify (a lineup serving those must keep the MPEG-TS registration).
+
+    A channel created through the channel APIs stores only provider and stream_id in its
+    reference (config.validate forbids neither, but never adds format/url), so resolve the
+    reference through the provider's catalog — the way hub._open decides the engine format —
+    before giving up: an opted-in lineup of such channels is still HLS. Only what the catalog
+    reports as an HLS playlist qualifies, never a bare stream_id on an unknown provider."""
+    providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
+    main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)
+    if main is None:
+        return ""
+    fmt = main.get("format") or ""
+    url = main.get("url") or ""
+    if not fmt and not url and main.get("stream_id") not in (None, ""):
+        try:
+            from app.providers import catalog, stream_format
+            fmt = stream_format(providers[main["provider"]], main) or ""
+            hit = catalog.find_stream(main["provider"], str(main["stream_id"])) or {}
+            url = hit.get("url") or ""
+            fmt = fmt or hit.get("format") or ""
+        except Exception:  # noqa: BLE001 - no catalog: the inline check below still applies
+            pass
+    if fmt != "hls":
+        return ""
+    return url if re.match(r"https?://\S+\.m3u8(?:\?\S*)?$", url) else ""
+
+
+def lineup_direct_hls(config, lineup_id):
+    """True when an enabled lineup opts in ("direct_hls": true), transcoding is off, and every
+    channel m3u() lists for it has an HLS playlist as its main stream.
+
+    Such a lineup registers with Channels DVR as an HLS source whose entries are coax's own
+    master playlists (/stream/<uuid>.m3u8), served from the engine loop's segment store: the
+    loop keeps its reserve buffer, shared-viewer behavior, keepalive and failover exactly as
+    for MPEG-TS output, while the bridge's multi-audio tracks and WebVTT subtitle renditions
+    (forwarded in the master) reach clients untouched — coax's TS output cannot carry them.
+    Channels registers one format per source, so any listed channel without an HLS main (or
+    transcoding on, which reshapes streams through coax) keeps the whole lineup on the
+    historical MPEG-TS registration. Opt-in only: never a default. Unknown lineup: False.
+    """
+    lineup = find_lineup(config, lineup_id)
+    if lineup is None or lineup.get("direct_hls") is not True \
+            or (config.get("transcode") or "off") != "off":
+        return False
+    try:
+        listed = listed_channels(config, lineup_id)
+    except KeyError:
+        return False
+    if not listed:
+        return False
+    return all(_hls_main_url(config, ch) for ch in listed)
+
+
+def variant_playlist(state):
+    """Media playlist text for the loop's stored segment window, or None when nothing is stored yet.
+
+    `state` is the engine loop's published state dict (its "segs" window of [seq, duration]
+    pairs plus "init"/"tgt"). Segment URIs are relative to the channel's variant URL
+    (/stream/<uuid>/variant.m3u8), so they resolve beside it.
+    """
+    segs = state.get("segs") or []
+    if not segs:
+        return None
+    first = int(segs[0][0])
+    target = state.get("tgt") or max((float(d) for _n, d in segs), default=6)
+    # EXT-X-MAP needs version 6+ (without EXT-X-I-FRAMES-ONLY); plain TS segments stay at 3.
+    version = 6 if state.get("init") else 3
+    lines = ["#EXTM3U", f"#EXT-X-VERSION:{version}",
+             f"#EXT-X-TARGETDURATION:{max(1, int(target))}",
+             f"#EXT-X-MEDIA-SEQUENCE:{first}"]
+    if state.get("init"):
+        lines.append('#EXT-X-MAP:URI="init.mp4"')
+    for n, d in segs:
+        lines.append(f"#EXTINF:{float(d):.3f},")
+        lines.append(f"seg/{int(n)}.ts")
+    return "\n".join(lines) + "\n"
+
+
+def _media_groups(lines, kind):
+    """GROUP-ID values of the forwarded EXT-X-MEDIA lines of one TYPE (SUBTITLES/AUDIO), in
+    order of first appearance: what the variant's SUBTITLES=/AUDIO= must name, nothing assumed."""
+    groups = []
+    for line in lines or []:
+        if not line.startswith("#EXT-X-MEDIA:") or ("TYPE=" + kind) not in line:
+            continue
+        m = re.search(r'\bGROUP-ID="([^"]+)"', line)
+        if m and m.group(1) not in groups:
+            groups.append(m.group(1))
+    return groups
+
+
+def master_playlist(media_lines, bandwidth=0, resolution="", variant="/stream/variant.m3u8"):
+    """Master playlist text: rendition lines (verbatim EXT-X-MEDIA from the upstream master,
+    already absolute-ized by the caller) plus the single looped variant.
+
+    `variant` is the URI of this channel's variant playlist: the master lives at
+    /stream/<uuid>.m3u8, so a bare "variant.m3u8" would resolve to /stream/variant.m3u8 —
+    another channel's master route — never this channel's variant. A relative
+    "<uuid>/variant.m3u8" or the absolute /stream/<uuid>/variant.m3u8 both resolve right;
+    the server passes the absolute form. Rendition groups actually forwarded are associated
+    on the variant (SUBTITLES= for TYPE=SUBTITLES, AUDIO= for TYPE=AUDIO — one group each;
+    a variant names at most one group per kind, so the first forwarded group wins)."""
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3"]
+    lines.extend(media_lines or [])
+    res = f",RESOLUTION={resolution}" if resolution else ""
+    attrs = f"BANDWIDTH={int(bandwidth or 8000000)}{res}"
+    for kind in ("AUDIO", "SUBTITLES"):
+        groups = _media_groups(media_lines, kind)
+        if groups:
+            attrs += f',{kind}="{groups[0]}"'
+    lines.append(f"#EXT-X-STREAM-INF:{attrs}")
+    lines.append(variant)
+    return "\n".join(lines) + "\n"
 
 
 def xmltv_path(lineup_id):

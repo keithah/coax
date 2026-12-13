@@ -150,8 +150,14 @@ def source_payload(cfg, lineup_id, opts):
     """JSON body for PUT /providers/m3u/sources/{key}."""
     m3u_url, xml_url = output_urls(cfg, lineup_id)
     guide = opts["guide"]
+    # An opted-in all-HLS lineup (guide.output.lineup_direct_hls) registers as an HLS source:
+    # its entries are coax's own master playlists over the engine loop's segment store, so the
+    # loop's reserve/lead/failover stay in coax while the bridge's multi-audio tracks and
+    # WebVTT subtitle renditions reach clients. Anything else keeps MPEG-TS, as before.
+    from app.guide import output as _output
+    source_type = "HLS" if _output.lineup_direct_hls(cfg, lineup_id) else "MPEG-TS"
     return {
-        "name": opts["name"], "type": "MPEG-TS", "source": "URL", "url": m3u_url, "text": "",
+        "name": opts["name"], "type": source_type, "source": "URL", "url": m3u_url, "text": "",
         "refresh": "24", "limit": opts["limit"], "satip": "",
         "numbering": opts["numbering"], "start_number": opts["start_number"], "logos": opts["logos"],
         "xmltv_url": "" if guide == "gracenote" else xml_url, "xmltv_refresh": "",
@@ -376,8 +382,15 @@ def _snapshot(cfg, lineup_id, m3u_func):
     dvr = lineup.get("dvr") or {}
     first = str(dvr.get("start_number") or "")
     start = (int(first) if first.isdigit() else 0) if dvr.get("numbering") == "ignore" else None
+    # The source type the DVR holds for this lineup (source_payload's HLS/MPEG-TS choice): a
+    # flip (opt-in toggled, transcoding switched) changes only the playlist's entry URLs, so
+    # without tracking it here a refresh would leave the DVR source registered in the old type.
+    try:
+        source_type = "HLS" if output.lineup_direct_hls(cfg, lineup_id) else "MPEG-TS"
+    except Exception:  # noqa: BLE001 - the snapshot must never fail over the type alone
+        source_type = None
     return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
-            "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"),
+            "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"), "source_type": source_type,
             "numbers": _numbers(text, start) if built else None}    # None: unknown, the caller keeps the last
 
 
@@ -658,6 +671,11 @@ class Syncer:
                     return None
                 old = old or {}
                 settings_changed = any(old.get(k) != new[k] for k in ("guide", "base_url"))
+                # The selected source type flipped (HLS <-> MPEG-TS) without a guide/base
+                # change: the DVR source must be rewritten, or it keeps serving the old type.
+                # A baseline from before type tracking (no source_type) counts as changed, so
+                # an opted-in lineup is rewritten once into its correct type.
+                type_changed = new.get("source_type") is not None and old.get("source_type") != new["source_type"]
                 # A source added before the tuner count was fixed at TUNERS is rewritten once.
                 old_limit = bool(lineup.get("dvr")) and lineup["dvr"].get("limit") != TUNERS
                 # New DVR numbering (an Add/Update whose reload failed) renumbers without a new playlist.
@@ -675,10 +693,10 @@ class Syncer:
                 shown_or_hidden = (old.get("channels", set()) ^ new["channels"]) & listed_both
                 events_only = not full_guide and (bool(changed_events) or bool(shown_or_hidden))
                 guide_changed = full_guide or events_only
-                if not (settings_changed or playlist_changed or guide_changed or old_limit):
+                if not (settings_changed or type_changed or playlist_changed or guide_changed or old_limit):
                     return None
                 if tick and untagged_event and not (
-                        settings_changed or old_limit or playlist_changed
+                        settings_changed or type_changed or old_limit or playlist_changed
                         or bool(new["listed"] - old.get("listed", set()))
                         or old.get("guide_fields") != new["guide_fields"] or shown_or_hidden
                         or any(_in_event_group(e) for e in changed_events)):
@@ -699,8 +717,8 @@ class Syncer:
                         if not (playlist_changed or guide_changed):
                             self.baseline[lineup_id] = new
                             return None
-                if (settings_changed or old_limit) and lineup.get("dvr"):
-                    # Guide mode, URLs or the tuner count changed: rewrite the source with the stored options.
+                if (settings_changed or type_changed or old_limit) and lineup.get("dvr"):
+                    # Guide mode, URLs, source type or the tuner count changed: rewrite the source with the stored options.
                     stored = dict(lineup["dvr"], guide=LINEUP_TO_GUIDE.get(lineup.get("guide"), "gracenote_xmltv"))
                     opts = clean_opts(cfg, lineup_id, stored)
                     _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id),

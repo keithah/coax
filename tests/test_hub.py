@@ -1236,3 +1236,102 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.assertEqual((s.line_id, t.line_id), ("l1", "l1"))
         s.close()
         t.close()
+
+
+BRIDGE_URL = "http://192.168.1.60:8765/fc/hbomax/channel-x/playlist.m3u8"
+
+
+def hls_config(streams, lines=(0, 0)):
+    """An opted-in direct-HLS lineup config for the hub's HLS serving tests."""
+    cfg = config([provider("fc", *lines, fmt="hls")], [channel(1, streams)], transcode="off")
+    cfg["providers"][0]["type"] = "fastchannels"
+    ch = cfg["channels"][0]
+    ch["uuid"] = "uuid-1"
+    ch["streams"] = [{"provider": "fc", "url": BRIDGE_URL, "format": "hls", "stream_id": s}
+                     for _p, s in streams]
+    cfg["lineups"] = [{"id": "drm", "name": "DRM", "guide": "xmltv", "direct_hls": True, "channels": [1]}]
+    return cfg
+
+
+class HlsServingTests(unittest.TestCase):
+    """HLS serving sessions: per-instance store/state binding, any-instance serving, the idle
+    reaper, and engine-death supervision."""
+
+    def setUp(self):
+        hubmod.RESTART_DELAY = 0.05
+
+    def test_segstore_and_state_paths_are_per_instance(self):
+        h, _ = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]))
+        self.assertTrue(h.segstore_dir("u1").endswith(os.path.join("hlsseg", "u1")))
+        self.assertTrue(h.segstore_dir("u1", 1).endswith(os.path.join("hlsseg", "u1~1")))
+        self.assertNotEqual(h.segstore_dir("u1", 0), h.segstore_dir("u1", 1))
+        self.assertTrue(h.loop_state_path(9).endswith(".json"))
+        self.assertNotIn("~", os.path.basename(h.loop_state_path(9)))
+        self.assertTrue(h.loop_state_path(9, 2).endswith("~2.json"))
+        self.assertEqual(h.loop_state(424242, 0), {})   # nothing published for this channel:id
+
+    def test_any_instance_can_serve_hls(self):
+        # A TS viewer already holds instance 0 on a free second line: the HLS tune lands on
+        # instance 1 and must serve (per-instance store), not report the stream limit.
+        cfg = hls_config([("fc", "x")], lines=(0, 0))
+        h, _ = make(cfg)
+        ts_viewer = h.open("uuid-1", "ip", "ua")          # instance 0, line l1
+        session, full = h.hls_session("uuid-1", "ip", "ua")
+        self.assertFalse(full)
+        self.assertIsNotNone(session)
+        self.assertEqual(session.instance, 1)
+        self.assertTrue(wait_for(lambda: session.proc is not None, 5))
+        self.assertTrue(h.segstore_dir("uuid-1", session.instance).endswith("uuid-1~1"))
+        # The serving session is reused, not re-tuned.
+        again, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertIs(again, session)
+        session.close()
+        ts_viewer.close()
+
+    def test_ts_engine_tune_is_not_lent_to_hls_serving(self):
+        # The HLS main is blocked, so tune takes the TS backup: its engine (tsloop) writes no
+        # store, so HLS serving must refuse it instead of 503-ing on its variant forever. The
+        # backup is an xtream TS stream (a fastchannels stream always resolves to the HLS
+        # engine, so it cannot exercise the tsloop path).
+        cfg = hls_config([("fc", "x")], lines=(0,))
+        cfg["providers"].append(provider("xt", 0, fmt="ts"))
+        cfg["channels"][0]["streams"].append({"provider": "xt", "stream_id": "y", "format": "ts",
+                                              "url": "http://panel/live/2.ts"})
+
+        class Health:
+            def is_blocked(self, _ch, key):
+                return key[1] == "x"
+
+            def rank(self, *a):
+                return (0, 0.0)
+        h, _ = make(cfg)
+        h.health = Health()
+        session, full = h.hls_session("uuid-1", "ip", "ua")
+        self.assertIsNone(session)
+        self.assertFalse(full)                            # unavailable, not the stream limit
+        self.assertEqual(h.status(), [])                  # the TS tune was handed back
+
+    def test_engine_death_closes_the_serving_session(self):
+        cfg = hls_config([("fc", "x")], lines=(0,))
+        h, eng = make(cfg, "--exit-after", "0.3")
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertIsNotNone(session)
+        self.assertTrue(wait_for(lambda: session.proc is not None, 5))
+        # The watcher notices the exit and closes the session: slot freed for a re-tune.
+        self.assertTrue(wait_for(lambda: session.closed, 10))
+        self.assertEqual(h.status(), [])
+        self.assertEqual(sum(l["used"] for l in h.line_status()), 0)
+
+    def test_reaper_sweeps_idle_without_any_hls_request(self):
+        cfg = hls_config([("fc", "x")], lines=(0,))
+        h, _ = make(cfg)
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertIsNotNone(session)
+        session.hls_last_seen = time.time() - h.HLS_IDLE - 1
+        h._sweep_hls_idle()
+        self.assertTrue(session.closed)
+        # The reaper thread itself starts lazily and stops with the Hub.
+        self.assertIsNotNone(getattr(h, "_hls_reaper", None))
+        h.shutdown()
+        h._hls_reaper.join(5)
+        self.assertFalse(h._hls_reaper.is_alive())
