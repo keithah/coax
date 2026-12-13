@@ -339,6 +339,36 @@ class HistoryTests(Base):
         self.assertEqual({r["ended"] for r in rows.values()}, {NOW + 40})
         self.assertFalse(os.path.exists(os.path.join(self.dir, "cache", "dvr-open.json")))
 
+    def test_restore_skips_a_session_already_in_history(self):
+        self.mon.poll()
+        self.fake.now = NOW + 40
+        self.mon.poll()   # checkpointed open at NOW + 40
+        open_path = os.path.join(self.dir, "cache", "dvr-open.json")
+        with open(open_path, encoding="utf-8") as f:
+            records = list(json.load(f).values())
+        self.fake.now = NOW + 50
+        self.mon.enabled = lambda: True
+        self.mon._flush([dict(r, ended=NOW + 50) for r in records], {})   # the append lands...
+        with open(open_path, "w", encoding="utf-8") as f:   # ...but the checkpoint replacement is lost
+            json.dump({r["key"]: dict(r, ended=NOW + 50) for r in records}, f)
+        self.make()
+        self.assertEqual(len(self.lines()), len(records))   # not written twice
+
+    def test_restore_keeps_records_whose_write_fails(self):
+        self.mon.poll()
+        self.fake.now = NOW + 40
+        self.mon.poll()
+        open_path = os.path.join(self.dir, "cache", "dvr-open.json")
+        write = self.mon._write
+        self.mon._write = mock.Mock(side_effect=OSError("disk full"))
+        with self.assertLogs("coax.dvrmon", "INFO"):
+            self.mon._restore()   # the checkpoint keeps them, so the next start retries
+        self.assertTrue(os.path.exists(open_path))
+        self.mon._write = write
+        self.make()   # the next start writes them, once only
+        self.assertEqual(len(self.lines()), 4)
+        self.assertFalse(os.path.exists(open_path))
+
     def test_prune_and_query(self):
         day = 86400
         rows = [{"key": "a", "kind": "live", "title": "Old", "client": "Den", "brand": "android", "started": NOW - 366 * day,

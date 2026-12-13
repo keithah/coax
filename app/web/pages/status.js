@@ -7,11 +7,12 @@ const POLL_MS = 3000;
 const SPARK_N = 40;
 const VOD_RATE_MS = 60000;   // an on demand play's bitrate is its average over this long
 const DVR_MS = 5000;         // Channels DVR monitor: asked at most this often
-let dvrAt = 0, dvrBusy = false;
+let dvrAt = 0, dvrBusy = false, dvrMount = 0;
 let root, timer, logTimer, history = new Map(), lastBytes = new Map(), logSeq = null, logLines = [], failed = false, follow = true, net = null;
 
 export async function mount(el) {
   root = el;
+  dvrMount++; dvrBusy = false;   // a read started by an earlier mount must neither render here nor block this mount's own read
   history = new Map(); lastBytes = new Map(); logSeq = null; logLines = []; follow = true; dvrAt = 0;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Live</div><h1>Status</h1><p class="sub">Sessions, connection slots and provider health, updated every few seconds.</p></div></div>
     <div class="kpis" id="kpis">${'<div class="card kpi"><span class="skel" style="width:50%"></span><span class="skel" style="width:40%;height:26px;margin-top:10px"></span></div>'.repeat(4)}</div>
@@ -468,12 +469,13 @@ function spark(vals, key) {
 async function pollDvr(force = false) {
   if (dvrBusy) { if (force) dvrAt = 0; return; }   // forced during a read: the next tick asks again
   if (!force && Date.now() - dvrAt < DVR_MS) return;
+  const mine = dvrMount;
   dvrBusy = true; dvrAt = Date.now();
   let d = null;
   try { d = await api.dvrMonitor(); }
   catch (e) { if (e.status !== 503) { dvrBusy = false; return; } }   // 503: no monitor; anything else keeps what is shown
-  dvrBusy = false;
-  if (!root.isConnected) return;
+  dvrBusy = false;   // this mount's own read is done (an older mount's read never flips the flag of its successor)
+  if (mine !== dvrMount || !root.isConnected) return;   // from an earlier mount: the new page reads afresh
   const on = !!d?.enabled;
   $("#dvrSec", root).hidden = !on; $("#dvrCard", root).hidden = !on;
   if (!on) return;

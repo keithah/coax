@@ -728,7 +728,8 @@ class Monitor:
     def _flush(self, records, opened):
         """Append finished sessions (and any a failed write left) to history, then checkpoint the open ones. Those a
         full or read-only disk refuses stay in memory and in the checkpoint, so the next pass or a restart writes
-        them; once written they leave the checkpoint at once (a restart must not write them twice)."""
+        them; once written they leave the checkpoint at once (_restore also skips a record history already has,
+        so a stop between the append and the checkpoint replacement cannot write it twice)."""
         pending, self._unwritten = self._unwritten + records, []
         for i, r in enumerate(pending):
             try:
@@ -750,7 +751,9 @@ class Monitor:
             log.info("dvrmon: could not save open sessions (%s)", type(exc).__name__)
 
     def _restore(self):
-        """Close the sessions a restart left open, at their last-seen time."""
+        """Close the sessions a restart left open, at their last-seen time. A record already in history (the
+        append landed but the checkpoint replacement did not) is not written twice; one whose write fails stays
+        in the checkpoint, so the next start writes only what is left."""
         try:
             with open(self.open_path, encoding="utf-8") as f:
                 opened = json.load(f)
@@ -759,17 +762,26 @@ class Monitor:
         except (OSError, ValueError) as exc:
             log.info("dvrmon: could not read open sessions (%s)", type(exc).__name__)
             opened = {}
-        try:
-            for r in (opened.values() if isinstance(opened, dict) else []):
-                if isinstance(r, dict) and isinstance(r.get("started"), (int, float)) \
-                        and isinstance(r.get("ended"), (int, float)):
-                    self._write(r)
-        except OSError as exc:
-            log.info("dvrmon: could not write the open sessions to history (%s)", type(exc).__name__)
-        try:   # always: a file that cannot be read must not stop every later start
-            os.remove(self.open_path)
-        except OSError:
-            pass
+        seen = {(r.get("key"), r.get("started"), r.get("ended")) for r in self._load() if isinstance(r, dict)}
+        left = []
+        for r in (opened.values() if isinstance(opened, dict) else []):
+            if not (isinstance(r, dict) and isinstance(r.get("started"), (int, float))
+                    and isinstance(r.get("ended"), (int, float))):
+                continue
+            if (r.get("key"), r.get("started"), r.get("ended")) in seen:
+                continue    # written before the restart: the checkpoint is simply stale
+            try:
+                self._write(r)
+            except OSError as exc:
+                log.info("dvrmon: could not write the open sessions to history (%s)", type(exc).__name__)
+                left.append(r)
+        if left:
+            self._save_open({"unwritten-%d" % i: r for i, r in enumerate(left)})
+        else:
+            try:   # every record preserved: a file that cannot be read must not stop every later start
+                os.remove(self.open_path)
+            except OSError:
+                pass
 
 
 def _stats(rows, days, now):

@@ -1,9 +1,9 @@
 // DVR: what Channels DVR played, from coax's viewing history (app.dvrmon): totals, hours per day, top devices and
 // channels, and every session, filtered by range, device and text.
 import { api } from "../api.js";
-import { $, esc, icon, brandIcon, emptyState, fmtDuration, fmtInt, debounce } from "../ui.js";
+import { $, esc, icon, brandIcon, emptyState, fmtDuration, fmtInt } from "../ui.js";
 
-let root, turn = 0;
+let root, turn = 0, busy = false, searchTimer = null;
 const view = { days: 7, device: "", q: "", offset: 0 };
 const LIMIT = 50;
 const RANGES = [[1, "24 h"], [7, "7 d"], [30, "30 d"], [365, "1 y"]];
@@ -13,7 +13,7 @@ export async function mount(el) {
   root = el;
   let cfg = null;
   try { cfg = await api.getConfig(); } catch { /* shown as the page's own error below */ }
-  if (!root.isConnected) return;
+  if (root !== el || !el.isConnected) return;   // a newer mount has taken over: never render or wire a second set of handlers
   if (cfg && !(cfg.channels_dvr?.url || "").trim()) {
     root.innerHTML = `<div class="card">${emptyState({ art: "tv", title: "Channels DVR is not set up", text: "Add your Channels DVR address in Settings and coax keeps a history of what it plays here.", actions: `<a class="btn btn-primary" href="#/settings/outputs">Open Settings</a>` })}</div>`;
     return;
@@ -38,28 +38,39 @@ export async function mount(el) {
     <div class="pager" id="dvrPager"></div>
   </section>`;
   root.addEventListener("click", (e) => {
+    if (busy) return;   // a load is in flight: rapid clicks must not run past the last page
     const r = e.target.closest("[data-days]");
     if (r) { view.days = +r.dataset.days; view.offset = 0; for (const b of root.querySelectorAll("[data-days]")) b.setAttribute("aria-pressed", String(b === r)); load(); }
     const p = e.target.closest("[data-page]");
     if (p && !p.disabled) { view.offset = Math.max(0, view.offset + +p.dataset.page * LIMIT); load(); }
   });
   $("#dvrQ", root).value = view.q;
-  $("#dvrQ", root).addEventListener("input", debounce((e) => { view.q = e.target.value.trim(); view.offset = 0; load(); }, 250));
+  $("#dvrQ", root).addEventListener("input", (e) => {
+    if (searchTimer !== null) clearTimeout(searchTimer);
+    const el2 = e.target;   // keep the debounced callback of this mount only (unmount clears it)
+    searchTimer = setTimeout(() => { searchTimer = null; view.q = el2.value.trim(); view.offset = 0; load(); }, 250);
+  });
   $("#dvrDev", root).addEventListener("change", (e) => { view.device = e.target.value; view.offset = 0; load(); });
   await load();
 }
 
-export function unmount() { turn++; }
+export function unmount() {
+  turn++;   // an in-flight load's answer is dropped
+  if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }   // no stale search on the next mount
+}
 
 async function load() {
   const t = ++turn;
+  busy = true;
   let d;
   try {
     d = await api.dvrHistory({ days: view.days, device: view.device, q: view.q, offset: view.offset, limit: LIMIT });
   } catch (e) {
+    busy = false;
     if (t === turn && root.isConnected) $("#dvrErr", root).innerHTML = `<div class="callout" style="margin-bottom:14px">${icon("alert")}<div>The viewing history could not be read: ${esc(e.message || "error")}</div></div>`;
     return;
   }
+  busy = false;
   if (t !== turn || !root.isConnected) return;
   $("#dvrErr", root).innerHTML = "";
   const s = d.stats || {};
@@ -107,6 +118,7 @@ function drawTable(rows, total) {
       <td class="ellip">${esc(r.channel_name || r.channel || "")}</td>
       <td class="num nowrap">${fmtDuration(r.watched_s)}</td></tr>`;
   }).join("")}</tbody></table>` : `<p class="faint small" style="padding:16px">No sessions match.</p>`;
+  if (view.offset >= total) view.offset = total ? Math.floor((total - 1) / LIMIT) * LIMIT : 0;   // never show a range past the end
   const end = Math.min(view.offset + LIMIT, total);
   $("#dvrPager", root).innerHTML = total > LIMIT ? `<span class="num">${fmtInt(view.offset + 1)} to ${fmtInt(end)} of ${fmtInt(total)}</span>
     <span style="margin-left:auto"></span><button type="button" class="btn btn-sm" data-page="-1"${view.offset ? "" : " disabled"}>Previous</button><button type="button" class="btn btn-sm" data-page="1"${end < total ? "" : " disabled"}>Next</button>` : "";
