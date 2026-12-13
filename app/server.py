@@ -3932,7 +3932,7 @@ class Handler(BaseHTTPRequestHandler):
             if not any(l.get("dvr") and output.carries_games(l) for l in cfg.get("lineups") or []):
                 raise ApiError(409, "No lineup in Channels DVR lists game channels, so nothing would be recorded. "
                                     "Game channels need a lineup added to Channels DVR that sends its own guide "
-                                    "(not Gracenote stations only).")
+                                    "(not Gracenote stations only) with direct HLS off.")
             # always the game's own entry, even beside a league or team follow: taking that follow out later must not
             # take away the channel the recording is on
             added = not any((e["kind"], e["key"]) == ("game", key) for e in cfg["sports"]["guide"])

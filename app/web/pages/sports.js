@@ -475,8 +475,8 @@ function searchedHtml() {
 
 export function counterHtml(c) {
   if (!c) return "";
-  // unlisted: every lineup switched on sends Gracenote stations only, so no lineup lists the game channels
-  const unlisted = c.unlisted ? ' <span class="sp-note bad small">No lineup lists game channels: they need a lineup that sends its own guide, not Gracenote stations only</span>' : "";
+  // unlisted: every lineup switched on sends Gracenote stations only or is a direct HLS lineup, so none lists the game channels
+  const unlisted = c.unlisted ? ' <span class="sp-note bad small">No lineup lists game channels: they need a lineup that sends its own guide (not Gracenote stations only) with direct HLS off</span>' : "";
   return `<b class="num">${fmtInt(c.used)}</b> of <span class="num">${fmtInt(c.limit)}</span> game channels in the next 24 h${unlisted}`;
 }
 
