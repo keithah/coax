@@ -1,0 +1,29 @@
+{
+ "63": {
+  "CallSign": "RACC",
+  "ChannelID": "coax-12",
+  "DeviceID": "M3U-coaxmain",
+  "ID": "coax-12",
+  "Image": "https://tmsimg.fancybits.co/assets/s99999_ll_h15_aa.png",
+  "Name": "Raccoon Network HD",
+  "Number": "63"
+ },
+ "1003": {
+  "CallSign": "CATS",
+  "ChannelID": "coax-583",
+  "DeviceID": "M3U-coaxmain",
+  "ID": "coax-583",
+  "Image": "/dvr/uploads/12/content",
+  "Name": "Cat Courtroom TV",
+  "Number": "1003"
+ },
+ "2.1": {
+  "CallSign": "KTVUDT",
+  "ChannelID": "2.1",
+  "DeviceID": "107AD491",
+  "ID": "2.1",
+  "Image": "https://tmsimg.fancybits.co/assets/s19571_ll_h15_aa.png",
+  "Name": "KTVU",
+  "Number": "2.1"
+ }
+}

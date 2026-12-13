@@ -22,6 +22,7 @@ const P = {
   status: '<path d="M3 12h3.5l2.5-6 4 12 2.5-6H21"/>',
   pause: '<path d="M9 5v14M15 5v14"/>',
   play: '<path d="M7 5l12 7-12 7z"/>',
+  dvr: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><circle cx="12" cy="10" r="3.2"/><path d="M12 8.6V10l1 .8"/>',
   logs: '<path d="M4 6h16M4 10h16M4 14h10M4 18h7"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
@@ -56,6 +57,22 @@ const P = {
 };
 export function icon(name, extra = "") {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${P[name] || ""}</svg>`;
+}
+
+// A Channels DVR client's device family (app.dvrmon.brand): simple drawn glyphs, not the companies' artwork.
+const APPLE = '<path fill="currentColor" stroke="none" d="M16.4 12.6c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.9-3.5.9-.7 0-1.8-.8-3-.8-1.5 0-3 .9-3.8 2.3-1.6 2.8-.4 7 1.2 9.2.8 1.1 1.7 2.3 2.9 2.3 1.1 0 1.6-.7 3-.7s1.8.7 3 .7c1.2 0 2-1.1 2.8-2.2.9-1.3 1.2-2.5 1.3-2.6-.1 0-2.5-1-2.5-3.8zM14.1 5.8c.6-.8 1.1-1.8.9-2.8-.9 0-2 .6-2.7 1.4-.6.7-1.1 1.7-1 2.7 1 .1 2.1-.5 2.8-1.3z"/>';
+const BRAND = {
+  appletv: ["Apple TV", APPLE], iphone: ["iPhone", APPLE], ipad: ["iPad", APPLE],
+  mac: ["Mac", '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>'],
+  firetv: ["Fire TV", '<path d="M3 13.5c5 4 13 4 18 0"/><path d="M17.5 12.5 21 13.5l-1 3.5"/>'],
+  googletv: ["Google TV", '<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 12h-7.5"/>'],
+  android: ["Android", '<path fill="currentColor" fill-rule="evenodd" stroke="none" d="M4.5 17a7.5 7.5 0 0 1 15 0zM8 14a1 1 0 1 0 2 0 1 1 0 1 0-2 0zM14 14a1 1 0 1 0 2 0 1 1 0 1 0-2 0z"/><path d="m7.5 10.5-2-3M16.5 10.5l2-3"/>'],
+  web: ["Web browser", '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.5 3.5 5.5 3.5 8.5s-1 6-3.5 8.5c-2.5-2.5-3.5-5.5-3.5-8.5s1-6 3.5-8.5z"/>'],
+  other: ["Device", '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 20h8"/>'],
+};
+export function brandIcon(brand, extra = "") {
+  const [name, d] = BRAND[brand] || BRAND.other;
+  return `<svg class="brand-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="${name}" ${extra}><title>${name}</title>${d}</svg>`;
 }
 
 // ---------- Toasts ----------

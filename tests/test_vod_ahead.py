@@ -96,8 +96,26 @@ class ProviderServer(ThreadingHTTPServer):
     epoch = time.monotonic()
 
 
+def _viewer_address():
+    """A loopback address that is not coax's own (OWN_READS). Linux routes all of 127/8; macOS only has 127.0.0.1,
+    so there the viewer stays on 127.0.0.1 and coax's own address is moved instead (see setUp)."""
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.2", 0))
+        return "127.0.0.2"
+    except OSError:
+        return "127.0.0.1"
+
+
+VIEWER = _viewer_address()
+
+
 class AheadTest(unittest.TestCase):
     def setUp(self):
+        if VIEWER == vodproxy.OWN_READS:
+            patcher = mock.patch.object(vodproxy, "OWN_READS", "127.0.0.250")
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.provider = ProviderServer(("127.0.0.1", 0), BurstyProvider)
@@ -125,7 +143,7 @@ class AheadTest(unittest.TestCase):
         """Read the whole title from byte 0 to the end at PLAYER_RATE, from an address that is not Coax's own.
         Returns (longest wait for the next bytes once playing, total bytes, bytes all as the provider sent them)."""
         sock = socket.create_connection(("127.0.0.1", self.httpd.server_address[1]), timeout=60,
-                                        source_address=("127.0.0.2", 0))
+                                        source_address=(VIEWER, 0))
         sock.sendall(b"GET /vod/p1/e/77.mkv HTTP/1.1\r\nHost: x\r\nRange: bytes=0-\r\nUser-Agent: test-player\r\n\r\n")
         head = b""
         while b"\r\n\r\n" not in head:
@@ -172,7 +190,7 @@ class AheadTest(unittest.TestCase):
 
     def connect(self, start):
         sock = socket.create_connection(("127.0.0.1", self.httpd.server_address[1]), timeout=60,
-                                        source_address=("127.0.0.2", 0))
+                                        source_address=(VIEWER, 0))
         sock.sendall(b"GET /vod/p1/e/77.mkv HTTP/1.1\r\nHost: x\r\nRange: bytes=%d-\r\nUser-Agent: test-player\r\n\r\n"
                      % start)
         return sock

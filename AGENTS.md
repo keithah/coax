@@ -29,6 +29,8 @@ app/
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
   channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync
   dvr_collections.py lineup groups as Channels DVR Channel collections, synced at the end of each Syncer pass
+  dvrmon.py          Channels DVR monitoring: what every client plays, recordings, coming up, tuners, disk, and the
+                     DVR page's year of history (dvr-history.jsonl); see "Channels DVR monitoring" below
   backups.py         backup stream suggestions (name, call sign, tvg-id matching across selected groups). A shared
                      tvg-id is sure only when `names_agree` (a shared word, or a rename keeping the first two
                      letters with a SequenceMatcher ratio of 0.5 or more); `filler_only` names ("NFL Channel"/"NFL Network") are weak (`SCORE_FILLER_ONLY`);
@@ -128,7 +130,9 @@ Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (l
 guide refresh and numbers channels left, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
 as a renumber anyway), `cache/` (catalogs, XMLTV,
 `guide-<source>.db`, Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
-`/tmp` (`hlsloop-<md5>.json`, rewritten at most 5 times a second while playing).
+`/tmp` (`hlsloop-<md5>.json`, rewritten at most 5 times a second while playing). `dvr-history.jsonl` (finished
+Channels DVR sessions, a year, `app/dvrmon.py`; in backups) and `cache/dvr-open.json` (its open sessions, closed at
+their last-seen time on the next start).
 
 ## Request flow
 
@@ -427,6 +431,25 @@ coax removes only what it added and never claims an entry that was already there
 `last_sync.collections_error`; the source sync is unaffected. The first switch-on of a name the DVR already has
 answers 409 `{clash: {name, items}}` (`POST /api/lineups/<id>/collections`); the UI asks and posts again with
 `clash: "shared"|"mine"`. `POST /api/collections/mode` moves a group between the user's collection and coax's own. Dropping a record (the user's collection is gone, or no lineup in the DVR switches the group on) also takes the group out of every lineup's `collections`. An empty or broken collection list while records exist is an error: nothing is changed that pass. Collections have their own `Syncer.collections_lock`, so a switch never waits for a source sync. Safety rules: a slug whose collection now has another name (renamed, or another Channels DVR) is forgotten with no DVR call; a collection coax made is deleted only while every entry is coax's, otherwise coax PUTs its own entries out; a deleted coax collection is made again only if no collection of the user's has its name; a list that is not a list of objects with slugs is an error; a create whose answer is lost is found again by listing (`create()`); a PUT that fails keeps claimed only the entries a fresh GET shows landed. Switch-on accepts only the lineup's groups, and deletes a collection it made if the config save fails. `Syncer.busy()` counts background passes and Sync now.
+
+## Channels DVR monitoring (app/dvrmon.py)
+
+`main.start_dvrmon` runs `dvrmon.Monitor` while `channels_dvr.url` is set: every 10 s it reads `GET /dvr` (the
+`activity` map: live, file playback, web player and `0-job-<id>` recording lines; `disk`) and `/dvr/activity` (stream
+details), plus cached `/dvr/clients/info` (60 s), `/devices` (5 min, tuners), `/dvr/guide/channels` (10 min, names and
+logos), `/api/v1/jobs` and `/dvr/jobs` (60 s, Coming up and the series-pass `RuleID`), and `/devices/ANY/guide/now`
+(60 s, only while Status is open or something plays live). Session identity is the activity key; a key gone for two
+reads closes the session into `dvr-history.jsonl` (sessions under 10 s are dropped; pruned past 365 days). A non-JSON
+answer is a failed read and a failed pass never ends the thread.
+
+Port 57000 (the Channels app on a device): `GET /api/status` for real position and pause, only while Status is open
+(`touch()`), only for private IPv4 addresses, 60 s backoff per address; Stop is `POST /api/stop` after a status probe.
+A client's `local_ip` counts only when `seen_from` is "local" (a client away from home reports its own home LAN
+address). No redirects are followed. Job actions: Stop (`DELETE /dvr/jobs/<id>`, a job recording now by the activity,
+padding included), Skip/Unskip (`PUT .../skip|unskip`, series pass only), Cancel (`DELETE`, one-time and not started).
+Routes `/api/dvr/monitor`, `/api/dvr/monitor/stop`, `/api/dvr/jobs/<op>`, `/api/dvr/history` and the image proxy
+`/api/dvr/art/(logo|file|airing|job)/<id>` (the URL comes from the monitor's own reads, never the browser; images only,
+2 MB, 10-minute memory cache). Tracearr (AGPL) was studied for the endpoints; no code was taken from it.
 
 ## Event channels (app/guide/events.py)
 

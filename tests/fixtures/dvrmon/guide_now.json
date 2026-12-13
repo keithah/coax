@@ -1,0 +1,52 @@
+[
+ {
+  "Channel": {
+   "CallSign": "KTVUDT",
+   "ChannelID": "2.1",
+   "DeviceID": "107AD491",
+   "Number": "2.1",
+   "Name": "KTVU"
+  },
+  "Airings": [
+   {
+    "Source": "tms",
+    "Channel": "2.1",
+    "Time": 1797111600,
+    "Duration": 7200,
+    "Title": "College Basketball",
+    "EventTitle": "Northwestern at Michigan",
+    "Summary": "A Big Ten game.",
+    "Image": "https://tmsimg.fancybits.co/assets/p1_h3_aa.jpg",
+    "Categories": [
+     "Sports"
+    ],
+    "Genres": [
+     "Basketball"
+    ]
+   }
+  ]
+ },
+ {
+  "Channel": {
+   "CallSign": "RACC",
+   "ChannelID": "coax-12",
+   "DeviceID": "M3U-coaxmain",
+   "Number": "63",
+   "Name": "Raccoon Network HD"
+  },
+  "Airings": [
+   {
+    "Source": "tms",
+    "Channel": "63",
+    "Time": 1797113400,
+    "Duration": 1800,
+    "Title": "Raccoon Network Late Show",
+    "EpisodeTitle": "Trash Panda Tuesday",
+    "SeasonNumber": 3,
+    "EpisodeNumber": 7,
+    "Summary": "Bins at midnight.",
+    "Image": "https://tmsimg.fancybits.co/assets/p2_h3_aa.jpg"
+   }
+  ]
+ }
+]

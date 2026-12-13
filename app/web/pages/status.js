@@ -1,24 +1,29 @@
 // Status: live sessions with sparklines, line usage, refresh results, network, and the log tail. Polls every 3 s.
 import { api } from "../api.js";
-import { $, $$, esc, flag, icon, logo, emptyState, fmtBytes, fmtRate, fmtDuration, fmtAgo, fmtInt, toast, toastError, confirmDialog } from "../ui.js";
+import { $, $$, esc, flag, icon, logo, brandIcon, emptyState, fmtBytes, fmtRate, fmtDuration, fmtAgo, fmtInt, toast, toastError, confirmDialog } from "../ui.js";
 import { refreshNetwork, placeName } from "../app.js";
 
 const POLL_MS = 3000;
 const SPARK_N = 40;
 const VOD_RATE_MS = 60000;   // an on demand play's bitrate is its average over this long
+const DVR_MS = 5000;         // Channels DVR monitor: asked at most this often
+let dvrAt = 0, dvrBusy = false, dvrMount = 0;
 let root, timer, logTimer, history = new Map(), lastBytes = new Map(), logSeq = null, logLines = [], failed = false, follow = true, net = null;
 
 export async function mount(el) {
   root = el;
-  history = new Map(); lastBytes = new Map(); logSeq = null; logLines = []; follow = true;
+  dvrMount++; dvrBusy = false;   // a read started by an earlier mount must neither render here nor block this mount's own read
+  history = new Map(); lastBytes = new Map(); logSeq = null; logLines = []; follow = true; dvrAt = 0;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Live</div><h1>Status</h1><p class="sub">Sessions, connection slots and provider health, updated every few seconds.</p></div></div>
     <div class="kpis" id="kpis">${'<div class="card kpi"><span class="skel" style="width:50%"></span><span class="skel" style="width:40%;height:26px;margin-top:10px"></span></div>'.repeat(4)}</div>
     <div class="grid" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr);align-items:start">
       <div class="stack">
         <section><div class="row" style="margin-bottom:10px"><h2 style="font-size:15px;font-weight:620">Now playing</h2></div><div class="grid grid-auto" id="sessions"></div></section>
+        <section id="dvrSec" hidden><div class="row" style="margin-bottom:10px;gap:10px"><h2 style="font-size:15px;font-weight:620">Channels DVR</h2><span class="faint small ellip" id="dvrNote"></span></div><div class="grid grid-auto" id="dvrSessions"></div></section>
         <section class="card"><div class="card-head"><h2>Log</h2><label class="switch small"><input type="checkbox" id="follow" checked><span class="track"></span><span>Follow</span></label></div><div class="log" id="log" tabindex="0" aria-label="Log tail" aria-live="off"></div></section>
       </div>
       <div class="stack">
+        <section class="card" id="dvrCard" hidden><div class="card-head"><h2>DVR</h2></div><div class="card-body dvr-body" id="dvrBody"></div></section>
         <section class="card"><div class="card-head"><h2>Network</h2><button class="btn btn-ghost btn-sm btn-icon" id="netRefresh" aria-label="Check public IP again">${icon("refresh")}</button></div><div class="card-body" id="net"><span class="skel" style="width:60%"></span></div></section>
         <section class="card"><div class="card-head"><h2>Lines</h2></div><div class="card-body" id="lines" style="padding-top:6px;padding-bottom:6px"></div></section>
         <section class="card"><div class="card-head"><h2>Last refresh</h2></div><div class="card-body" id="refresh" style="padding-top:6px;padding-bottom:6px"></div></section>
@@ -57,6 +62,7 @@ function drawNet() {
 }
 
 async function poll() {
+  pollDvr();
   let s;
   try { s = await api.status(); failed = false; }
   catch (e) {
@@ -371,6 +377,8 @@ async function onStop(b) {
   poll();
 }
 async function onFeedClick(e) {
+  const dv = e.target.closest("[data-dvr-stop], [data-job]");
+  if (dv) return onDvrAction(dv);
   const st = e.target.closest("[data-stop]");
   if (st) return onStop(st);
   const tg = e.target.closest("[data-feeds-toggle]");
@@ -455,6 +463,132 @@ function spark(vals, key) {
     <path d="${line} L${pts[pts.length - 1][0]} ${h} L${pts[0][0]} ${h} Z" fill="url(#${id})"/>
     <path d="${line}" fill="none" stroke="url(#${id}l)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
     <circle cx="${pts[pts.length - 1][0]}" cy="${pts[pts.length - 1][1]}" r="2.6" fill="var(--copper)"/></svg>`;
+}
+
+// ---------- Channels DVR: what its clients play, what it records, tuners and disk (app.dvrmon) ----------
+async function pollDvr(force = false) {
+  if (dvrBusy) { if (force) dvrAt = 0; return; }   // forced during a read: the next tick asks again
+  if (!force && Date.now() - dvrAt < DVR_MS) return;
+  const mine = dvrMount;
+  dvrBusy = true; dvrAt = Date.now();
+  let d = null;
+  try { d = await api.dvrMonitor(); }
+  catch (e) { if (e.status !== 503) { dvrBusy = false; return; } }   // 503: no monitor; anything else keeps what is shown
+  dvrBusy = false;   // this mount's own read is done (an older mount's read never flips the flag of its successor)
+  if (mine !== dvrMount || !root.isConnected) return;   // from an earlier mount: the new page reads afresh
+  const on = !!d?.enabled;
+  $("#dvrSec", root).hidden = !on; $("#dvrCard", root).hidden = !on;
+  if (!on) return;
+  $("#dvrNote", root).textContent = d.stale ? `Channels DVR is not answering${d.at ? `, last read ${fmtAgo(new Date(d.at * 1000).toISOString())}` : ""}` : "";
+  drawDvrSessions(d.now_playing || []);
+  const body = dvrCardHtml(d), el = $("#dvrBody", root);
+  if (el._html !== body) { el.innerHTML = body; el._html = body; }
+}
+const art = (p) => p ? location.origin + p : "";   // logo() takes only absolute addresses; these are coax's own
+const clock = (s) => {
+  s = Math.max(0, Math.floor(Number(s) || 0));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`;
+};
+const epLine = (x) => [x.season != null && x.episode != null ? `S${x.season} E${x.episode}` : "", x.episode_title && x.episode_title !== x.title ? x.episode_title : ""].filter(Boolean).join(" · ");
+const KIND = { live: "", recording: "Recording", video: "Video", web: "Web player" };
+function drawDvrSessions(list) {
+  const el = $("#dvrSessions", root);
+  if (!list.length) {
+    el.style.gridTemplateColumns = "minmax(0, 1fr)";
+    if (!el.querySelector(".dvr-none")) el.innerHTML = `<div class="card dvr-none faint small">Nothing is playing in Channels DVR.</div>`;
+    return;
+  }
+  el.style.gridTemplateColumns = "";
+  el.querySelector(".dvr-none")?.remove();
+  const keep = new Set();
+  for (const x of list) {
+    keep.add(x.key);
+    let card = el.querySelector(`.dvr-card[data-key="${CSS.escape(x.key)}"]`);
+    if (!card) {
+      card = document.createElement("article");
+      card.className = "card session-card dvr-card";
+      card.dataset.key = x.key;
+      el.appendChild(card);
+    }
+    // The head (images) is redrawn only when it changes; position, pause and the buttons every read.
+    const head = dvrHead(x), dyn = dvrDyn(x);
+    if (card._head !== head) { card.innerHTML = `${head}<div class="dvr-dyn"></div>`; card._head = head; card._dyn = null; }
+    if (card._dyn !== dyn) {
+      // A keyboard user on Stop keeps focus when the position under it is redrawn.
+      const had = card.querySelector(".dvr-dyn").contains(document.activeElement) && document.activeElement.hasAttribute("data-dvr-stop");
+      card.querySelector(".dvr-dyn").innerHTML = dyn; card._dyn = dyn;
+      if (had) card.querySelector(".dvr-dyn [data-dvr-stop]")?.focus({ preventScroll: true });
+    }
+  }
+  for (const card of [...el.querySelectorAll(".dvr-card")]) if (!keep.has(card.dataset.key)) card.remove();
+}
+function dvrHead(x) {
+  const name = x.show || x.title || "Unknown", ep = epLine(x);
+  const ch = x.channel ? `${logo(art(x.logo), x.channel_name || x.channel, "logo-sm")}<span class="ellip">${esc(x.channel)}${x.channel_name ? ` · ${esc(x.channel_name)}` : ""}</span>` : "";
+  return `<div class="head"><span class="dvr-art">${x.art ? `<img src="${esc(art(x.art))}" alt="" loading="lazy" decoding="async" data-fb="">` : icon("film")}</span>
+      <div style="min-width:0;flex:1"><div class="title" data-pop="${esc(name)}"${ep ? ` data-pop-sub="${esc(ep)}"` : ""}>${esc(name)}</div>
+      ${ep ? `<div class="faint small ellip">${esc(ep)}</div>` : ""}${ch ? `<div class="dvr-ch faint small">${ch}</div>` : ""}</div>
+      ${x.kind === "live" ? `<span class="live-pill">LIVE</span>` : `<span class="badge">${esc(KIND[x.kind] || x.kind)}</span>`}</div>
+    <div class="dvr-dev">${brandIcon(x.brand)}<b class="ellip">${esc(x.client || "Unknown device")}</b>${x.device || x.platform ? `<span class="faint small ellip">${esc([x.device, x.platform].filter(Boolean).join(" · "))}</span>` : ""}</div>`;
+}
+function dvrDyn(x) {
+  const dur = Number(x.duration) || 0, pos = Math.min(Number(x.position) || 0, dur || Infinity);
+  const bar = dur ? `<div class="meter fill" role="progressbar" aria-label="${x.kind === "live" ? "Program progress" : "Playback position"}" aria-valuemin="0" aria-valuemax="${Math.round(dur)}" aria-valuenow="${Math.round(pos)}"><span style="width:${(pos / dur * 100).toFixed(1)}%"></span></div>` : "";
+  const times = x.position != null ? `<span class="num">${clock(pos)}${dur ? ` / ${clock(dur)}` : ""}</span>` : "";
+  const badges = [x.paused ? `<span class="badge badge-warn">${icon("pause", 'style="width:11px;height:11px"')}Paused</span>` : "",
+    x.delivery ? `<span class="badge" title="How Channels DVR sends it to the device">${esc(x.delivery)}</span>` : "",
+    x.resolution ? `<span class="badge">${esc(x.resolution)}</span>` : ""].join("");
+  const stop = x.stoppable ? `<button type="button" class="btn btn-sm btn-danger" data-dvr-stop="${esc(x.key)}" data-n="${esc(x.show || x.title || "")}" data-c="${esc(x.client || "")}">Stop</button>` : "";
+  return `${bar}<div class="row row-wrap" style="gap:6px">${times ? `<span class="faint small">${times}${x.kind === "live" ? " of this program" : ""}</span>` : ""}${badges}${stop ? `<span style="margin-left:auto">${stop}</span>` : ""}</div>`;
+}
+function dvrWhen(t) {
+  const d = new Date(t * 1000), time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
+  return days === 1 ? `Tomorrow ${time}` : days ? `${d.toLocaleDateString([], { weekday: "short" })} ${time}` : time;
+}
+function dvrJob(j, buttons, cls = "") {
+  const ep = epLine(j), ch = j.channel ? `${esc(j.channel)}${j.channel_name ? ` · ${esc(j.channel_name)}` : ""}` : "";
+  const when = j.end ? `${dvrWhen(j.start)}–${new Date(j.end * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : dvrWhen(j.start);
+  return `<div class="dvr-job${cls}">${logo(art(j.logo), j.channel_name || j.title, "logo-sm")}
+    <div style="min-width:0;flex:1"><div class="ellip" style="font-weight:600">${esc(j.title)}</div>
+    <div class="faint small ellip">${[ep && esc(ep), ch].filter(Boolean).join(" · ")}</div><div class="faint small num">${esc(when)}</div></div>${buttons}</div>`;
+}
+function dvrCardHtml(d) {
+  const at = (j, op, label, kind = "") => `<button type="button" class="btn btn-sm${kind}" data-job="${esc(op)}" data-id="${esc(j.id)}" data-n="${esc(j.title)}">${label}</button>`;
+  const rec = d.recording || [], up = d.upcoming || [];
+  const t = d.tuners || {}, disk = d.disk || {};
+  const used = disk.total ? Math.min(100, (1 - disk.free / disk.total) * 100) : 0;
+  return `<div class="stat-label">Recording now</div>
+    ${rec.length ? rec.map((j) => dvrJob(j, at(j, "stop", "Stop", " btn-danger"))).join("") : `<p class="faint small dvr-empty">Nothing is recording.</p>`}
+    <div class="stat-label">Coming up</div>
+    ${up.length ? up.map((j) => dvrJob(j, j.skipped ? at(j, "unskip", "Unskip") : j.series ? at(j, "skip", "Skip") : at(j, "cancel", "Cancel"), j.skipped ? " skipped" : "")).join("") : `<p class="faint small dvr-empty">Nothing in the next 24 hours.</p>`}
+    <div class="dvr-meters">
+      ${t.total ? `<div><div class="row"><span class="small">Tuners</span><span class="spacer"></span><span class="num small">${fmtInt(t.in_use)} of ${fmtInt(t.total)} in use</span></div>
+        <div class="meter fill"><span style="width:${Math.min(100, (t.in_use / t.total) * 100)}%"></span></div></div>` : ""}
+      ${disk.total ? `<div><div class="row"><span class="small">Disk</span><span class="spacer"></span><span class="num small">${fmtBytes(disk.free)} free of ${fmtBytes(disk.total)}</span></div>
+        <div class="meter fill"><span style="width:${used.toFixed(1)}%"></span></div></div>` : ""}
+    </div>`;
+}
+const DVR_ASK = {
+  stop: (n) => ({ title: `Stop recording ${n}?`, message: "The recording stops now. What has been recorded so far is kept in Channels DVR.", confirm: "Stop recording", danger: true }),
+  skip: (n) => ({ title: `Skip ${n}?`, message: "Channels DVR will not record this airing. The series pass keeps recording the others, and Unskip brings this one back.", confirm: "Skip", danger: true }),
+  unskip: (n) => ({ title: `Record ${n} again?`, message: "Channels DVR puts this airing back on its schedule.", confirm: "Unskip" }),
+  cancel: (n) => ({ title: `Cancel the recording of ${n}?`, message: "This one-time recording is removed from the Channels DVR schedule.", confirm: "Cancel recording", danger: true }),
+};
+const DVR_DONE = { stop: "Recording stopped", skip: "Airing skipped", unskip: "Airing back on the schedule", cancel: "Recording canceled" };
+async function onDvrAction(b) {
+  if (b.disabled) return;
+  const stop = b.hasAttribute("data-dvr-stop"), op = b.dataset.job, n = b.dataset.n || "this";
+  const ask = stop ? { title: `Stop playback on ${b.dataset.c}?`, message: `${n} stops playing in the Channels app on ${b.dataset.c}.`, confirm: "Stop", danger: true } : DVR_ASK[op]?.(n);
+  if (ask && !(await confirmDialog(ask))) return;
+  b.disabled = true;
+  try {
+    if (stop) await api.dvrStopPlayback(b.dataset.dvrStop);
+    else await api.dvrJob(op, b.dataset.id);
+    toast(stop ? "Playback stopped" : DVR_DONE[op], n, "ok", 5000);
+  } catch (err) { toastError(stop ? "Could not stop playback" : "Channels DVR did not take it", err); b.disabled = false; }
+  pollDvr(true);
 }
 
 function drawLines(lines) {

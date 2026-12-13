@@ -1,0 +1,51 @@
+{
+ "streams": [
+  {
+   "key": "7-ch63-dM3U-coaxmain-55fc9e342c5c",
+   "source": "hls",
+   "activity": "Watching ch63 from Den Streamer (Remux Running: 11m4s): buf=0% drop=0%",
+   "client": {
+    "session_id": "55fc9e342c5c"
+   },
+   "kind": "live",
+   "channel": "63",
+   "delivery": "remux",
+   "source_format": {
+    "vcodec": "h264",
+    "width": 1920,
+    "height": 1080,
+    "frame_rate": "60000/1001",
+    "acodec": "ac3",
+    "achannels": 2,
+    "bitrate": 4575
+   },
+   "tuner": {
+    "device_id": "M3U-coaxmain",
+    "device_tuner": "M3U-coaxmain",
+    "channel": "63",
+    "readers": 1
+   }
+  },
+  {
+   "key": "3-stream-107AD491-2.1-192.168.1.40",
+   "source": "mpegts",
+   "activity": "Watching ch2.1 KTVU from Living Room: strength=61% quality=100% symbol=100% rate=6.8Mb/sec buf=0% drop=0%",
+   "client": {},
+   "kind": "live",
+   "channel": "2.1",
+   "delivery": "direct",
+   "tuner": {
+    "device_id": "107AD491",
+    "device_tuner": "107AD491-0",
+    "channel": "2.1",
+    "readers": 1
+   }
+  }
+ ],
+ "recordings": [],
+ "workers": [],
+ "queues": {
+  "comskip": 0
+ },
+ "other": []
+}

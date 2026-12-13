@@ -1,0 +1,70 @@
+[
+ {
+  "id": "1797112800-ch1003",
+  "name": "Cat Courtroom",
+  "start_time": 1797112800,
+  "end_time": 1797115800,
+  "duration": 3000,
+  "channels": [
+   "1003"
+  ],
+  "skipped": false,
+  "failed": false,
+  "item": {
+   "title": "Cat Courtroom",
+   "show_id": "9001",
+   "image_url": "https://tmsimg.fancybits.co/assets/p3_h3_aa.jpg"
+  }
+ },
+ {
+  "id": "1797121800-ch63",
+  "name": "Raccoon Network Late Show",
+  "start_time": 1797121800,
+  "end_time": 1797123600,
+  "duration": 1800,
+  "channels": [
+   "63"
+  ],
+  "skipped": false,
+  "failed": false,
+  "item": {
+   "title": "Raccoon Network Late Show",
+   "show_id": "9002",
+   "episode_title": "Bin Night",
+   "season_number": 3,
+   "episode_number": 8,
+   "image_url": "https://tmsimg.fancybits.co/assets/p2_h3_aa.jpg"
+  }
+ },
+ {
+  "id": "1797130800-ch2.1",
+  "name": "Opossum Hour",
+  "start_time": 1797130800,
+  "end_time": 1797134400,
+  "duration": 3600,
+  "channels": [
+   "2.1"
+  ],
+  "skipped": false,
+  "failed": false,
+  "item": {
+   "title": "Opossum Hour",
+   "show_id": "9003"
+  }
+ },
+ {
+  "id": "1797300000-ch2.1",
+  "name": "Too Far Ahead",
+  "start_time": 1797300000,
+  "end_time": 1797303600,
+  "duration": 3600,
+  "channels": [
+   "2.1"
+  ],
+  "skipped": false,
+  "failed": false,
+  "item": {
+   "title": "Too Far Ahead"
+  }
+ }
+]
