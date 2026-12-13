@@ -386,7 +386,7 @@ def _match_with_guide(match):
     with guide=None, so the tier (a provider guide program naming both teams, mapped by tvg-id) never ran in
     production and its by_tvg indexing was dead. Readers are the per-provider XMLTV guide indexes the Guide
     page already builds; a provider with no index yet simply has no guide evidence. The stations map does
-    the same for tuner calls signs: an HDHomeRun names its channels KTVU-HD, a game says FOX, and the
+    the same for tuner call signs: an HDHomeRun names its channels KTVU-HD, a game says FOX, and the
     Gracenote lineup index already knows KTVU is FOX's affiliate."""
     def find(config, games):
         from app.guide import index as gindex

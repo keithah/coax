@@ -143,6 +143,13 @@ Date.now = () => %d;
         self.assertIn("Premier League", fc)                         # and their competition
         self.assertRegex(fc, r'class="badge badge-ok">FastChannels</span><span class="badge badge-info">My IPTV</span>')
         self.assertRegex(fc, r"<ol class=\"sp-pop\"><li><b>FastChannels</b> Peacock 1 .*broadcaster Peacock.*<li><b>My IPTV</b> EPL 03")
+        # same-named providers of different kinds keep separate badges; same kind shares one
+        twin = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_FC, "sources": [
+            {"provider": "TV", "provider_kind": "hdhomerun", "name": "KTVU-HD", "why": "broadcaster Fox (KTVU)"},
+            {"provider": "TV", "provider_kind": "iptv", "name": "US: FOX", "why": "broadcaster Fox"},
+            {"provider": "TV", "provider_kind": "iptv", "name": "US: FOX HD", "why": "broadcaster Fox"}]}))
+        self.assertRegex(twin, r'class="badge badge-ok">TV</span><span class="badge badge-info">TV</span>')
+        self.assertIn('aria-label="Sources: TV, TV"', twin)
 
     def test_rows_open_the_panel_and_a_live_row_plays(self):
         html = self.run_js("return gamesHtml(%s, true);" % json.dumps([GAME_LIVE, GAME_FC, GAME_NONE]))
@@ -163,6 +170,9 @@ Date.now = () => %d;
         self.assertNotIn("Record", html)
         # each source's provider name (the panel names providers, as the row badges do)
         self.assertRegex(html, r"FastChannels</span><span>Peacock 1<span class=\"faint small\"> · broadcaster Peacock.*My IPTV</span><span>EPL 03")
+        # the panel's network line lists every network, uncapped (the row caps at three)
+        net = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE_TEAMS, "on": ["ESPN", "FOX", "CBS", "NBC", "USA"]}))
+        self.assertIn("On ESPN, FOX, CBS, NBC, USA", net)
         self.assertRegex(html, r'checked data-guide="league" data-key="l:efl"')
         self.assertRegex(html, r'checked data-guide="team" data-key="t:sun"')
         self.assertRegex(html, r'<input type="checkbox"\s+data-guide="team" data-key="t:lee"')

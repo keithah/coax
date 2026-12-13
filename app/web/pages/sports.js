@@ -686,11 +686,12 @@ export function badgeHtml(g) {
   const badges = kinds.length
     ? kinds.map((k) => crumb(k.name, k.cls)).join("")
     : `<span class="badge${g.guide ? " badge-bad" : ""}">No source</span>`;
+  const label2 = kinds.length ? `Sources: ${kinds.map((k) => k.name).join(", ")}` : "No source";
   const on = g.on?.length ? `<span class="sp-on faint small">${esc(onText(g))}</span>` : "";
   const list = g.sources?.length
     ? `<ol class="sp-pop">${g.sources.map((s) => `<li><b>${esc(s.provider)}</b> ${esc(s.name)}${s.why ? ` <span class="faint">(${esc(s.why)})</span>` : ""}</li>`).join("")}</ol>`
     : `<div class="sp-pop">None of your sources carries this game.</div>`;
-  return `${on}<span class="sp-src"><button type="button" data-src aria-expanded="false">${badges}</button>${list}</span>`;
+  return `${on}<span class="sp-src"><button type="button" data-src aria-expanded="false" aria-label="${esc(label2)}">${badges}</button>${list}</span>`;
 }
 
 export function toggleSources(btn) {

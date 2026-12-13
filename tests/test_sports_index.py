@@ -1003,3 +1003,19 @@ class StationsOfTest(unittest.TestCase):
         self.assertIsNone(index._stations_of(match, self.config()))          # nothing on disk yet
         self.assertIsNone(index._stations_of(match, {"gracenote": {"regions": []}}))
         self.assertIsNone(index._stations_of(match, {}))
+
+    def test_a_corrupt_index_is_no_map(self):
+        # A truncated or wrong-shaped index file loses the tuner tier, never the match.
+        with open(os.path.join(self.dir, "gracenote-index-USA94112.json"), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        self.assertIsNone(index._stations_of(match, self.config()))
+
+    def test_a_shared_call_sign_keeps_the_first_affiliate(self):
+        # Two stations normalizing to one key (a main and its "-DT" twin) keep the first affiliate.
+        self.write_index({
+            "1": {"station_id": "1", "call_sign": "KTVU", "name": "KTVU", "type": "TV",
+                  "affiliate": "FOX", "langs": [], "logo": "", "lineups": [], "countries": [], "outside": False},
+            "2": {"station_id": "2", "call_sign": "KTVU-DT", "name": "KTVU-DT", "type": "TV",
+                  "affiliate": "CW", "langs": [], "logo": "", "lineups": [], "countries": [], "outside": False},
+        })
+        self.assertEqual(index._stations_of(match, self.config()), {"calls": {"KTVU": "FOX"}})

@@ -759,8 +759,14 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     sources = g["sources"]
     match = lazy("app.sports.match")
     uhd = match.UHD
-    # the networks carrying it, by the matcher's own US rule (one rule, displayed and matched alike)
-    on = list(dict.fromkeys(c["name"] for c in match.us_broadcasts(g.get("broadcasts"))))
+    # the networks carrying it, by the matcher's own US rule (one rule, displayed and matched alike);
+    # de-duplicated by canonical key, so "FOX" and "Fox" from two schedule sources read once
+    on, seen = [], set()
+    for c in match.us_broadcasts(g.get("broadcasts")):
+        k = match._canon(c["name"])
+        if k and k not in seen:
+            seen.add(k)
+            on.append(c["name"])
     best = next((s for s in sources if not uhd.search(s.get("name") or "")), sources[0] if sources else None)
     watch = None
     if best and best.get("provider") and best.get("stream_id") not in (None, ""):
@@ -4659,8 +4665,7 @@ class Handler(BaseHTTPRequestHandler):
         numbers = gracenote.lineup_numbers(cdvr, lineup["number_lineup"])
         if not numbers.get("stations"):
             raise ApiError(502, "the TV provider's channels could not be read")
-        regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
-                   for r in (cfg.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
+        regions = gracenote.regions_of(cfg)
         matcher = gracenote.cached_matcher(regions)
         if matcher is None:
             raise bad_request("the station list of your Auto-match region is not ready: set the region in Settings "

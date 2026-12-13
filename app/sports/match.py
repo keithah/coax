@@ -319,10 +319,15 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None):
         teams = _teams(game)
         start = datetime.datetime.fromtimestamp(int(game.get("start") or 0), datetime.timezone.utc)
         hits = []   # (rec, evidence, tier, why)
-        for cast in game.get("broadcasts") or []:
+        # Only the US broadcasts match (no country counts as US; every country's when none is US),
+        # the same rule the Sports rows show, so a row never lists a network its sources ignore.
+        # The same network from two schedule sources ("FOX" and "Fox") is tried once.
+        tried = set()
+        for cast in us_broadcasts(game.get("broadcasts")):
             key = _canon(cast.get("name") or "")
-            if not key:
+            if not key or key in tried:
                 continue
+            tried.add(key)
             # no country is US (ESPN); a country with no code here (TheSportsDB's "Japan") matches no channel
             want = _country(cast.get("country")) if cast.get("country") else "US"
             hits += [(rec, False, NETWORK, "broadcaster %s%s" % (cast.get("name"),
