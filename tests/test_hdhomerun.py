@@ -300,8 +300,9 @@ class BridgeHlsEndpointTests(ApiTestCase):
                 '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",LANGUAGE="en",URI="a0.m3u8"\n'
                 '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",URI="s0.m3u8"\n'
                 '#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n')
-        fake = type("R", (), {"ok": True, "text": text})()
-        with mock.patch("requests.get", return_value=fake):
+        fake = mock.Mock(spec=["iter_content", "close"])
+        fake.iter_content.return_value = [text.encode()]
+        with mock.patch.object(net, "get", return_value=fake):
             status, body, _ = self.request("GET", "/stream/u1.m3u8")
         self.assertEqual(status, 200)
         body = body.decode()
@@ -338,6 +339,29 @@ class BridgeHlsEndpointTests(ApiTestCase):
         status, body, _ = self.request("GET", "/stream/u1/variant.m3u8")
         self.assertEqual(status, 200)
         self.assertIn("#EXT-X-MEDIA-SEQUENCE:0", body.decode())
+
+
+class UpstreamMasterFetchTest(unittest.TestCase):
+    """The upstream master is read like every provider request: coax's user agent, the provider's route."""
+
+    def test_the_master_is_read_through_the_provider_helper(self):
+        from unittest import mock
+        from app import server
+        cfg = bridge_config("off", [bridge_channel(1)], [1])
+        master = (b'#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",URI="subs/en.m3u8"\n'
+                  b'#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n')
+        resp = mock.Mock(spec=["iter_content", "close"])
+        resp.iter_content.return_value = [master]
+        handler = mock.Mock()
+        handler.app = mock.Mock(spec=["store"])
+        handler.app.store.get.return_value = cfg
+        with mock.patch.object(net, "get", return_value=resp) as get, \
+                mock.patch("requests.get", side_effect=AssertionError("a bare request")):
+            lines = server.Handler._upstream_media_lines(handler, cfg["channels"][0])
+        self.assertEqual(lines, ['#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",'
+                                 'URI="http://192.168.1.60:8765/fc/hbomax/channel-x/subs/en.m3u8"'])
+        self.assertEqual(get.call_args.args[:2], (BRIDGE_URL, cfg["providers"][0]))
+        resp.close.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -1592,16 +1592,25 @@ class Handler(BaseHTTPRequestHandler):
             return hit[1]
         lines = []
         try:
-            import requests as _rq
-            r = _rq.get(url, timeout=5)
-            if r.ok:
-                for line in r.text.splitlines():
-                    line = line.strip()
-                    if line.startswith("#EXT-X-MEDIA:") and ("TYPE=SUBTITLES" in line or "TYPE=AUDIO" in line):
-                        m = re.search(r'URI="([^"]+)"', line)
-                        if m:
-                            abs_uri = urllib.parse.urljoin(url, m.group(1))
-                            lines.append(line[:m.start(1)] + abs_uri + line[m.end(1):])
+            # As every provider request: coax's user agent and the provider's route (never the home address
+            # for a provider behind the VPN), an overall deadline, and the answer closed.
+            from app.providers import net as _net
+            providers = {p["id"]: p for p in cfg.get("providers") or [] if p.get("enabled", True) is not False}
+            provider = next((providers[s["provider"]] for s in ch.get("streams") or []   # the main stream's, as
+                             if not s.get("disabled") and s.get("provider") in providers), None)   # _hls_main_url
+            deadline = time.monotonic() + 5
+            r = _net.get(url, provider, stream=True, label="master playlist", deadline=deadline)
+            try:
+                text = _net.read_body(r, deadline, "master playlist", limit=1 << 20).decode("utf-8", "replace")
+            finally:
+                r.close()
+            for line in text.splitlines():
+                line = line.strip()
+                if line.startswith("#EXT-X-MEDIA:") and ("TYPE=SUBTITLES" in line or "TYPE=AUDIO" in line):
+                    m = re.search(r'URI="([^"]+)"', line)
+                    if m:
+                        abs_uri = urllib.parse.urljoin(url, m.group(1))
+                        lines.append(line[:m.start(1)] + abs_uri + line[m.end(1):])
         except Exception:  # noqa: BLE001 - renditions are an enhancement, never fatal
             lines = []
         cache[url] = (time.time(), lines)
