@@ -1947,9 +1947,10 @@ after a warning that the picture may freeze and need a retune.
 | Sound off its picture with matching timestamps | Not detected. Use **Switch** and **Disable** on the Status page. |
 
 - **Order.** Backups are tried by [Smart Standby](#smart-standby) score, least troubled first, with the
-  order the channel's streams are saved in breaking ties. Disabled streams are skipped, and streams Smart
-  Standby has blocked are tried last. A stream that failed recently, on any channel, is also tried last, both
-  for a new tune and for failover. A failed feed is left
+  order the channel's streams are saved in breaking ties. A stream that failed recently, on any channel,
+  is tried last of its provider type, both for a new tune and for failover; among the rest, HDHomeRun
+  streams come first, then FastChannels, then IPTV, with score and saved order deciding inside each type.
+  Disabled streams are skipped, and streams Smart Standby has blocked are tried last. A failed feed is left
   alone for 1, 2, 4, 8, then 10 minutes, so a channel whose feeds are all down waits instead of hopping between
   dead feeds.
 - **Before switching,** coax checks that the backup answers with a real stream, not the placeholder. Once on

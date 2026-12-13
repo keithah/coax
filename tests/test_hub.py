@@ -369,7 +369,9 @@ class HubTests(unittest.TestCase):
         # the switch under test then starts from the IPTV warp route, as before.
         h._bad[("p9", "d")] = [time.monotonic() + 60, 1]
         s = h.open("uuid-1", "ip", "ua")                    # p1 by warp (the FC stream is marked bad)
-        self.assertEqual((s.provider_id, s.egress_socks), ("p1", "127.0.0.1:1082"))
+        self.assertEqual((s.provider_id, s.stream_id, s.egress_socks), ("p1", "b", "127.0.0.1:1082"))
+        # The FC backup of this warp session is still reached directly.
+        self.assertEqual(dict(h.backup_streams(1))["fake://p9/l1/d"], "")
         h.switch(1, 0, "p9", "d")
         self.assertEqual((s.provider_id, s.egress_socks, s.egress_name), ("p9", None, "direct"))
         s.close()
@@ -783,6 +785,40 @@ class RankedFailoverTest(unittest.TestCase):
         hub.health = Health()
         s = hub.open("uuid-1", "ip", "ua")
         self.assertEqual(hub.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/c", "fake://p1/l1/b"])
+        s.close()
+
+    def test_provider_preference_survives_the_health_sort(self):
+        # The health score decides within a provider type; across types the preference
+        # (HDHomeRun > FastChannels > IPTV) still decides the failover order.
+        fc = dict(provider("p9", 0), type="fastchannels")
+        cfg = config([provider("p1", 0), fc],
+                     [channel(1, [("p1", "a"), ("p1", "b"), ("p9", "d")])])
+        hub, _ = make(cfg)
+
+        class Health:
+            def is_blocked(self, ch, key):
+                return False
+
+            def rank(self, ch, key):
+                return {"a": (0, 0.0), "b": (0, -10.0), "d": (0, 10.0)}[key[1]]
+        hub.health = Health()
+        s = hub.open("uuid-1", "ip", "ua")          # tunes FastChannels by preference
+        self.assertEqual(s.provider_id, "p9")
+        hub.switch(1, 0, "p1", "a")                  # now playing IPTV a by hand
+        self.assertEqual(s.provider_id, "p1")
+        self.assertEqual(hub.backup_urls(1),
+                         ["fake://p1/l1/a", "fake://p9/l1/d", "fake://p1/l1/b"])
+        s.close()
+
+    def test_a_recently_failed_preferred_stream_is_tried_last_at_tune(self):
+        # Rank decides among streams that have not just failed; a FastChannels stream marked
+        # bad moments ago is tried after a healthy IPTV one (_note_bad: last everywhere).
+        fc = dict(provider("p9", 0), type="fastchannels")
+        cfg = config([provider("p1", 0), fc], [channel(1, [("p1", "b"), ("p9", "d")])])
+        hub, _ = make(cfg)
+        hub._mark_bad_locked(("p9", "d"))
+        s = hub.open("uuid-1", "ip", "ua")
+        self.assertEqual((s.provider_id, s.stream_id), ("p1", "b"))
         s.close()
 
 

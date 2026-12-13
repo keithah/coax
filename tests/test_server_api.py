@@ -185,8 +185,8 @@ class ApiTestCase(unittest.TestCase):
                     raise
                 time.sleep(0.05)
 
-    def request(self, method, path, body=None, headers=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+    def request(self, method, path, body=None, headers=None, timeout=10):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         data = json.dumps(body).encode() if body is not None else None
         conn.request(method, path, body=data, headers=dict({"Content-Type": "application/json"}, **(headers or {})))
         response = conn.getresponse()

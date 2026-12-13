@@ -277,6 +277,68 @@ class DrmKeyTest(unittest.TestCase):
         self.assertEqual(f(["b", "a"], "b", {"a", "b"}), ["b"])                 # all DRM: only the playing one
         self.assertEqual(f([], "b", {"b"}), ["b"])                               # never empty
 
+    def _handoff_ns(self, probe_result):
+        """handoff() extracted with its globals stubbed: cur is the playing backup."""
+        import hashlib
+        clock = [1000.0]
+        probes = []
+
+        def probe(u, socks=None):
+            probes.append(u)
+            return probe_result.get(u, False)
+
+        class FakeList(list):
+            def clear(self):
+                list.clear(self)
+
+        ns = base_namespace()
+        ns.update({
+            "hashlib": hashlib, "mono": lambda: clock[0], "PXE": [-1e9], "PR": [0.0],
+            "ROUTES": {}, "RT": [""], "BZ": [0], "BZN": {}, "fbad": {},
+            "cur": "backup", "media": None, "last": 1, "lag": None, "pend": False,
+            "rseen": None, "bad": FakeList(), "gap": None, "fst": 900.0, "lsw": 900.0,
+            "ost": 900.0, "plost": False, "stalled": False, "got": clock[0],
+            "lpr": -1e9, "seen": FakeList(), "dq": FakeList(), "rq": FakeList(),
+            "log": lambda *_a: None, "inc": lambda *_a: None, "save": lambda: None,
+            "drms": lambda: set(), "probe": probe, "s": type("S", (), {"proxies": {}})(),
+            "probes": probes,
+        })
+        extract("hlsloop", {"ref", "not_drm", "mark", "handoff"}, ns)
+        return ns, probes
+
+    def test_failback_handoff_does_not_mark_the_healthy_backup(self):
+        # Failback leaves a cleanly playing backup to return to the preferred feed: the
+        # backup is not a failure, so it keeps no cooldown, and the already-probed
+        # preferred feed is taken without probing it again inside handoff.
+        src = engine_source("hlsloop")
+        self.assertIn("failback=True, take=src", src)
+        ns, probes = self._handoff_ns({"preferred": True})
+        ns["handoff"]("preferred stream recovered", fl=["preferred", "backup"],
+                      failback=True, take="preferred")
+        self.assertEqual(ns["cur"], "preferred")
+        self.assertEqual(probes, [])                       # take: no second probe here
+        self.assertNotIn("backup", ns["fbad"])               # the backup was not marked
+        # The main-loop gate reads feeds() first and only fails back to a feed coax still lists.
+        self.assertIn("src not in fb_feeds", engine_source("hlsloop"))
+
+    def test_failure_handoff_still_marks_the_feed_left(self):
+        ns, probes = self._handoff_ns({"preferred": True})
+        ns["handoff"]("feed unreachable", fl=["backup", "preferred"])
+        self.assertEqual(ns["cur"], "preferred")
+        self.assertEqual(probes, ["preferred"])
+        self.assertIn("backup", ns["fbad"])                  # a real failure is still charged
+
+    def test_handoff_with_an_ineligible_take_stays_on_the_playing_stream(self):
+        # Failback named src, but handoff's own filtering (DRM) removed it: stay put and
+        # probe nothing, instead of switching the healthy backup to some third feed.
+        ns, probes = self._handoff_ns({"third": True})
+        ns["drms"] = lambda: {"preferred"}
+        ns["handoff"]("preferred stream recovered", fl=["preferred", "backup", "third"],
+                      failback=True, take="preferred")
+        self.assertEqual(ns["cur"], "backup")
+        self.assertEqual(probes, [])
+        self.assertNotIn("backup", ns["fbad"])
+
 
 class InternalApiTest(unittest.TestCase):
     CH = {7: {"uuid": "8c2b0d0e-1111-2222-3333-444455556666",

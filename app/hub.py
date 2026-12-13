@@ -232,7 +232,7 @@ def _clock(cfg, epoch):
 def _provider_rank(provider):
     """Feed preference by provider type: HDHomeRun tuners first, then FastChannels (the DRM
     bridge path — most reliable and the only one carrying subtitle renditions), then IPTV
-    (Xtream/M3U). Feedhealth blocks still outrank this (they sort first at call sites);
+    (Xtream/M3U). Call sites sort blocked streams and just-failed streams ahead of this;
     within a type the channel's stored stream order decides."""
     t = str((provider or {}).get("type") or "").lower()
     if t == "hdhomerun":
@@ -953,8 +953,9 @@ class Hub:
     def _hls_servable(session):
         """True when this session's engine can fill a segment store: an opted-in HLS channel
         whose tune landed on a TS-format stream runs tsloop, which never writes segments —
-        serving its variant would 503 for the session's whole life. HLS-format sessions (and
-        sessions whose format was never decided) serve; ts-format ones do not."""
+        serving its variant would wait and answer empty playlists for the session's whole
+        life. HLS-format sessions (and sessions whose format was never decided) serve;
+        ts-format ones do not."""
         return str(getattr(session, "fmt", "") or "").lower() != "ts"
 
     def hls_session(self, uuid, client_ip="", user_agent=""):
@@ -989,7 +990,8 @@ class Hub:
             # The tune's first free line plays a TS stream (the HLS main blocked or bad): its
             # engine writes no store. Hand the slot back and say unavailable (not "full": a
             # retry once the block clears can serve) rather than lending the variant a session
-            # that will 503 forever. The TS viewer's own session is untouched — only this tune.
+            # that would answer empty playlists forever. The TS viewer's own session is
+            # untouched — only this tune.
             log.warning("[%s] HLS serving needs an HLS engine; this tune landed on a TS stream",
                         session.name)
             session.close()
@@ -1943,11 +1945,13 @@ class Hub:
                 # moves it by hand. Before the first stream data (had_video: any packet but keepalive) no player
                 # has set anything up, so a stream that is dead at the tune fails over like any other.
                 cands = [sp for sp in cands if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing]
-            # Failover order is by score: the stream that has been least bad comes first. The playing stream
-            # stays first in the list so the engine knows where it is; the engine tries the rest in this order.
+            # Failover order: a stream that just failed is last, then by provider type (HDHomeRun >
+            # FastChannels > IPTV), then by score within the type. The playing stream stays first so
+            # the engine knows where it is; the engine tries the rest in this order.
             if self.health is not None:
                 cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
-                                           self._rank(channel_id, sp), self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+                                           self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
+                                           _provider_rank(sp[1]), self._rank(channel_id, sp)))
             own_ts = str(getattr(own, "fmt", "") or "").lower() == "ts"
             for stream, provider in cands:
                 if not provider.get("enabled", True):
@@ -2233,10 +2237,11 @@ class Hub:
 
     def _best_own(self, ch, providers, skip=()):
         """The channel's own stream a tune would pick, as (provider id, stream id), never one in skip; None if none.
-        Unblocked before blocked, then not recently failed, then saved order."""
+        Unblocked before blocked, then not recently failed, then provider type, then saved order."""
         ranked = sorted(self._candidates(ch, providers),     # own streams only: Switch takes no other
                         key=lambda sp: (self._blocked(ch.get("id"), sp),
-                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
+                                        _provider_rank(sp[1])))
         nxt = next(((st, p) for st, p in ranked if p.get("enabled", True)
                     and (str(p.get("id")), str(st.get("stream_id"))) not in skip), None)
         return (str(nxt[1].get("id")), str(nxt[0].get("stream_id"))) if nxt else None
