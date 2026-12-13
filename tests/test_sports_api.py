@@ -546,6 +546,11 @@ class SportsRecordApiTest(SportsGuideApiTest):
         self.store.update(lambda cfg: cfg["lineups"].append(
             {"id": "tv", "name": "TV", "guide": "xmltv", "channels": [], "dvr": {"key": "coaxtv"}}))
 
+    def test_the_counter_says_when_no_lineup_lists_game_channels(self):
+        self.assertNotIn("unlisted", self.get("/api/sports/day", date=self.date)["counter"])
+        self.store.update(lambda cfg: [l.update(guide="gracenote") for l in cfg["lineups"]])
+        self.assertIs(self.get("/api/sports/day", date=self.date)["counter"]["unlisted"], True)
+
     def test_record_is_refused_when_no_lineup_in_channels_dvr_lists_game_channels(self):
         key = self.games()["Arsenal at Bournemouth"]["key"]
         for change in ({"guide": "gracenote"}, {"dvr": {}}):

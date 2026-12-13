@@ -3586,7 +3586,13 @@ class Handler(BaseHTTPRequestHandler):
         # the stored numbers first, planned from the same games as the pool (stored ones the index dropped too)
         games = channels.with_stored(index.followed(*sguide.follows(cfg), sguide.picks(cfg)))
         plan = sguide.plan(games, cfg, now, held=channels.held())
-        return plan, sguide.counter(games, plan, now)
+        counter = sguide.counter(games, plan, now)
+        # Every lineup switched on sends Gracenote stations only (or Channels DVR HLS): none can list a game
+        # channel, and "Channel 6003" on the page would be a channel nobody has. The page says so.
+        lineups = [l for l in cfg.get("lineups") or [] if l.get("enabled", True) is not False]
+        if lineups and not any(lazy("app.guide.output").carries_games(l) for l in lineups):
+            counter["unlisted"] = True
+        return plan, counter
 
     @staticmethod
     def _sports_games(games, plan, follows, picked):

@@ -538,6 +538,11 @@ return { hash, team, q, league, back: bodyHtml(), asked, parsed: [parseHash("#/s
         self.assertIn("sp-days", got["back"])
         self.assertEqual(got["parsed"], [{"view": "browse", "focus": None}, {"view": "schedule", "focus": None}])
 
+    def test_the_counter_warns_when_no_lineup_lists_game_channels(self):
+        got = self.run_js("""return { plain: counterHtml({ used: 2, limit: 50 }), warn: counterHtml({ used: 2, limit: 50, unlisted: true }) };""")
+        self.assertNotIn("No lineup", got["plain"])
+        self.assertIn("No lineup lists game channels", got["warn"])
+
     def test_a_failed_fill_is_not_asked_again_by_a_redraw(self):
         # A redraw puts every open node back and the browser fires toggle for each: that passes retry false. Only
         # the user's own toggle, or the Retry button, asks again after a failure (a key the server answers 404).

@@ -468,7 +468,10 @@ function searchedHtml() {
 }
 
 export function counterHtml(c) {
-  return c ? `<b class="num">${fmtInt(c.used)}</b> of <span class="num">${fmtInt(c.limit)}</span> game channels in the next 24 h` : "";
+  if (!c) return "";
+  // unlisted: every lineup switched on sends Gracenote stations only, so no lineup lists the game channels
+  const unlisted = c.unlisted ? ' <span class="sp-note bad small">No lineup lists game channels: they need a lineup that sends its own guide, not Gracenote stations only</span>' : "";
+  return `<b class="num">${fmtInt(c.used)}</b> of <span class="num">${fmtInt(c.limit)}</span> game channels in the next 24 h${unlisted}`;
 }
 
 // Quiet text under the counter: the last refresh, and every source that failed ("off" is a source not switched on).
