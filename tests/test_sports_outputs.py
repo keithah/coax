@@ -163,12 +163,16 @@ class GameOutputs(unittest.TestCase):
                          [("coax-game-6000", "Home v Away", "http://logo/home.png")])
         soon, match = programs
         self.assertEqual({p.get("channel") for p in programs}, {"coax-game-6000"})
-        self.assertEqual((soon.findtext("title"), soon.findtext("sub-title")), ("Premier League", "Home v Away"))
+        # the Upcoming row says when the game starts (countdown and clock), not just the league
         local = datetime.datetime.fromtimestamp(start, events._zone(config())).strftime("%a %b %-d, %-I:%M %p")
+        self.assertTrue(soon.findtext("title").startswith("Starts in "))
+        self.assertIn(local, soon.findtext("title"))
+        self.assertEqual(soon.findtext("sub-title"), "Home v Away")
         self.assertEqual(soon.findtext("desc"), "Starts %s. The stream opens at the start; until then this channel "
                          "may show nothing. Home v Away, Premier League." % local)
         self.assertEqual(soon.get("stop"), match.get("start"))
-        self.assertEqual((match.findtext("title"), match.findtext("sub-title")), ("Premier League", "Home v Away"))
+        # the game itself is titled with the matchup; the league is its subtitle (Channels DVR shows the title)
+        self.assertEqual((match.findtext("title"), match.findtext("sub-title")), ("Home v Away", "Premier League"))
         self.assertEqual([c.text for c in match.findall("category")], ["Sports event", "Soccer"])
         self.assertEqual(match.find("icon").get("src"), "http://logo/home.png")
         stamp = lambda t: time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(t))  # noqa: E731
@@ -200,8 +204,10 @@ class GameOutputs(unittest.TestCase):
                  {"key": "c:2", "title": "UFC 300: Main Card", "start": start + 2 * H, "stop": None}]
         self.store(n6000=assignment("c:1", start=start, teams=(), parts=parts))
         _chans, programs = xmltv.game_entries(config(), "main")
-        self.assertEqual([(p.findtext("sub-title"), p.findtext("episode-num")) for p in programs[1:]],
-                         [("UFC 300: Prelims", "episode/c:1"), ("UFC 300: Main Card", "episode/c:2")])
+        # each part is titled with itself; the league is the subtitle
+        self.assertEqual([(p.findtext("title"), p.findtext("sub-title"), p.findtext("episode-num")) for p in programs[1:]],
+                         [("UFC 300: Prelims", "Premier League", "episode/c:1"),
+                          ("UFC 300: Main Card", "Premier League", "episode/c:2")])
         self.assertEqual(programs[1].get("stop"), programs[2].get("start"))
 
     def test_events_rewrite_replaces_the_game_channels(self):
