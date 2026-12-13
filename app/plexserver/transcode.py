@@ -802,7 +802,8 @@ class Transcoder:
         # end can outlive a restart of the same session id, and rmtree would delete the new session's output.
         with self._lock:
             current = self._sessions.get(session.id)
-        if current is None or current is session:
+            starting = session.id in self._starting     # made again, not yet in _sessions: the new session's folder
+        if current is session or (current is None and not starting):
             shutil.rmtree(session.root, ignore_errors=True)
 
     def _end_async(self, sessions, quiet=False):
