@@ -561,17 +561,18 @@ def pump():
             time.sleep(0.05)
             continue
         r, _, _ = select.select([p.stdout], [], [], 0.25)
-        if not r and mono() - wb > 10 and mono() - wk > 10 and p.poll() is None:
-            # The writer is blocked feeding this encoder (it hung, or its stdout filled behind a stalled DVR
-            # socket): put() has no timeout, so kill the encoder to unblock it with EPIPE and let remux restart
-            # in-process instead of waiting for the hub's frozen-feed restart. (Dec 2026 review)
+        if not r and mono() - wb > 10 and mono() - wk > 10:
+            # The writer is blocked feeding the CURRENT encoder (fq[0] is the old one draining; put() writes
+            # to ff, the newest): put() has no timeout, so kill ff to unblock it with EPIPE and let remux
+            # restart in-process instead of waiting for the hub's frozen-feed restart. (Dec 2026 review)
             wk = mono()
-            SK.add(p.pid)   # coax killed it: not a GPU decoding failure
-            log("output: the encoder is not taking input; restarting it")
-            try:
-                p.kill()
-            except Exception:
-                pass
+            if ff is not None and ff.poll() is None:
+                SK.add(ff.pid)   # coax killed it: not a GPU decoding failure
+                log("output: the encoder is not taking input; restarting it")
+                try:
+                    ff.kill()
+                except Exception:
+                    pass
         if not r and mono() - rb >= RBT and (not stk):
             stk = True
             skf = True

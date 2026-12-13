@@ -315,6 +315,9 @@ def check(games, old_config, new_config, now):
     from . import channels as store_mod
     try:
         held = store_mod.held()   # stored numbers under the keys the index uses now (_renamed), as plan() sees them
+        # plan() also weighs stored parts the index no longer lists (with_stored): simulate on the same games
+        # (RevEngine review), or the gate accepts follows the planner then refuses.
+        games = store_mod.with_stored(games, store_mod._renamed(store_mod._load()["channels"]))
     except Exception:  # noqa: BLE001 - an unreadable store: simulate with nothing held, as a fresh plan would
         held = {}
     old_keys = set(chosen(games, old_config, now))

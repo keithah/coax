@@ -236,6 +236,16 @@ class ResolveTests(Base):
         game = events.resolved_game("p1", "10", "NFL 03: 6:30pm 49ers vs Seahawks")
         self.assertEqual((game["game_id"], game["place"]), ("gracenote:EP0002", ""))
 
+    def test_a_flexed_start_within_two_hours_keys_by_espn_without_the_place(self):
+        # Gracenote lists the game 1.5 h before ESPN's kickoff (a flexed start): one game for the
+        # one-listing key (espn:, as a team channel keys it), but the venue only within AIRING_NEAR.
+        # (RevEngine review)
+        flexed = dict(AIRING, ProgramID="EP0006", Time=int((KICKOFF - datetime.timedelta(minutes=90)).timestamp()))
+        slot("NFL 03: 6:30pm 49ers vs Seahawks")
+        self.resolve_with([flexed])
+        game = events.resolved_game("p1", "10", "NFL 03: 6:30pm 49ers vs Seahawks")
+        self.assertEqual((game["game_id"], game["place"]), ("espn:401", ""))
+
     def test_live_airing_wins_over_a_replay_of_another_game(self):
         replay = dict(AIRING, ProgramID="EP0003", Tags=[], Time=int((NOW + datetime.timedelta(hours=1)).timestamp()))
         slot("NFL 03: 49ers vs Seahawks")

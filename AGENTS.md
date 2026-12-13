@@ -949,7 +949,7 @@ Stream ids, URLs and credentials never reach the browser.
   is one more version (`(<pid>)` after the label), its show of the same name is left out. Folder names `Movies`/`TV
   Shows` (`(coax)` when taken); per-group folders and libraries of the older layout (state entries with a `group`)
   are removed once their provider is read. `.strm` files of a provider not read in the sync (switched off, list
-  missing) are kept (`owner()` of the file's address).
+  missing) are kept (`owner()`: the COAX_STRM shape, `<base>/vod/<pid>/<m|e>/<id>.<ext>`, whatever base the file carries).
   Episodes: `episodes_for` cache first, then `BATCH_SERIES` batches within `EPISODE_BUDGET`, skipped while the
   Channels DVR `Library.running` has that provider (`busy`); left-overs set `continue_at`. Libraries: `GET/POST/
   DELETE /Library/VirtualFolders` with `X-Emby-Token` (and the `Authorization: MediaBrowser Token=` form), made

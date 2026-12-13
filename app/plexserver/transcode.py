@@ -798,7 +798,12 @@ class Transcoder:
         _kill(proc)
         if session.protocol != "dash" and proc is not None:
             self._hls_keep(session)   # where a revive goes on
-        shutil.rmtree(session.root, ignore_errors=True)
+        # Only remove the folder when no newer session has taken this id since (RevEngine review): the async
+        # end can outlive a restart of the same session id, and rmtree would delete the new session's output.
+        with self._lock:
+            current = self._sessions.get(session.id)
+        if current is None or current is session:
+            shutil.rmtree(session.root, ignore_errors=True)
 
     def _end_async(self, sessions, quiet=False):
         """End popped sessions off the caller's thread (Dec 2026 review): _end waits on ffmpeg (SIGTERM, then

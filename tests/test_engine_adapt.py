@@ -414,6 +414,24 @@ class FfmpegArgsTest(unittest.TestCase):
             self.assertIn("min_hard_comp=0.1", body, name)
             self.assertNotIn("async=1000", body, name)
 
+    def test_cross_engine_handoff_carries_the_output_clock(self):
+        # Both XJ branches restore the other engine's offset (and output end), so passthrough keeps one
+        # timeline across an HLS<->TS switch instead of resetting it. (RevEngine review)
+        hls = engine_source("hlsloop")
+        self.assertIn('off = float(j.get("off", 0.0) or 0.0)', hls)
+        self.assertIn('oend = (_dl[str(_prim)] + off)', hls)   # tsloop's qend (dl[prim] + off) becomes our oend
+        ts = engine_source("tsloop")
+        self.assertIn('off = float(j.get("off", 0.0) or 0.0)', ts)
+        self.assertIn('XQEND[0] = float(j["oend"])', ts)       # hlsloop's oend becomes our qend at the init below
+        self.assertIn("elif XQEND[0] is not None:", ts)
+
+    def test_hls_fetch_pauses_at_the_queue_cap(self):
+        # The backpressure pause: fetch stops past QMAX queued seconds and resumes below QMAX-5, leaving at
+        # once when the socket is gone (RevEngine review).
+        hls = engine_source("hlsloop")
+        self.assertIn("QMAX = 60.0", hls)
+        self.assertIn("while Qs[0] > QMAX - 5 and (not gone()):", hls)
+
     def test_hls_engine_taking_over_from_mpegts_joins_at_the_viewers_depth(self):
         """A switch from the MPEG-TS engine to HLS joins only as deep as the viewer is behind live (the TS engine's
         unsent reserve plus the time since its state was written), not the whole playlist: a cold start went about

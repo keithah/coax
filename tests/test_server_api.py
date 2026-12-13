@@ -546,6 +546,30 @@ class ProviderRoutes(ApiTestCase):
             "lines": [{"id": "l1", "username": "u", "password": "********"}]})
         self.assertTrue(result["ok"], result)
 
+    def test_a_second_test_while_one_runs_is_refused_and_released(self):
+        # One Test at a time per provider (RevEngine review): parked handler threads on the same slow
+        # download must not multiply; the slot frees afterwards, exception included.
+        self.add_provider()
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(provider):
+            entered.set()
+            release.wait(10)
+            return {"ok": True, "message": "connected"}
+        with unittest.mock.patch.object(servermod, "test_provider", slow):
+            out = []
+            t = threading.Thread(target=lambda: out.append(self.request("POST", "/api/providers/p1/test")), daemon=True)
+            t.start()
+            self.assertTrue(entered.wait(10))
+            status, result, _ = self.request("POST", "/api/providers/p1/test")
+            self.assertEqual((status, result["ok"]), (200, False))
+            self.assertIn("already running", result["message"])
+            release.set()
+            t.join(10)
+            self.assertEqual(out[0][1]["ok"], True)
+        status, result, _ = self.request("POST", "/api/providers/p1/test")   # released: runs again
+        self.assertEqual((status, result["ok"]), (200, True))
+
     def test_refresh_groups_and_catalog(self):
         self.refreshed_provider()
         status, groups, _ = self.request("GET", "/api/providers/p1/groups")
