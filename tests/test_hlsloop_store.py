@@ -41,6 +41,26 @@ class StoreTests(unittest.TestCase):
     def files(self):
         return sorted(os.listdir(self.dir)) if os.path.isdir(self.dir) else []
 
+    def test_a_segment_of_another_stream_is_marked_and_counted_when_it_leaves(self):
+        ns = self.ns
+        for n in range(3):
+            ns["store_seg"](100 + n, 6.0, b"A", "main")
+        ns["store_seg"](7, 6.0, b"B", "backup")                 # the failover
+        ns["store_seg"](8, 6.0, b"B", "backup")
+        self.assertEqual(ns["store_win"], [[0, 6.0], [1, 6.0], [2, 6.0], [3, 6.0, 1], [4, 6.0]])
+        self.assertEqual(ns["store_dseq"][0], 0)
+        for n in range(ns["STORE_MAX"]):                        # the marked segment slides out of the window
+            ns["store_seg"](9 + n, 6.0, b"B", "backup")
+        self.assertEqual(([e for e in ns["store_win"] if len(e) > 2], ns["store_dseq"][0]), ([], 1))
+        # a restart resumes the window and the count; its first segment may not continue the last one
+        win, dseq = [list(e) for e in ns["store_win"]], ns["store_dseq"][0]
+        fresh = load_store(self.dir)
+        fresh["SEGSTORE"] = self.dir
+        fresh["store_reconcile"](win[:-1] + [win[-1] + [1]], False, None, dseq)
+        self.assertEqual((len(fresh["store_win"][-1]), fresh["store_dseq"][0]), (3, 1))
+        fresh["store_seg"](50, 6.0, b"C", "backup")
+        self.assertEqual(len(fresh["store_win"][-1]), 3)
+
     def test_failed_write_does_not_advance_window_or_output_seq(self):
         ns = self.ns
         self.assertEqual(ns["store_seg"](104, 6.0, b"A"), 0)
