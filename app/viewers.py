@@ -1,4 +1,5 @@
-"""Who a viewer is, for the Status page: the host name its address resolves to and, for a public address, where it is.
+"""Who a viewer is, for the Status page: the host name its address resolves to and, for a public address, where it is and
+whose network it is on.
 
 Looked up in the background and cached for an hour, so the Status poll (every 3 s) never waits on DNS or ipinfo: the
 first poll that sees an address shows it bare, a later one shows what was found. A LAN address has no place, so only
@@ -60,7 +61,7 @@ def resolve(ip):
         if addr is not None and addr.is_global:
             found = egress.locate_ip(str(addr))
             if found:
-                info["location"] = {k: found.get(k) for k in ("city", "region", "country")}
+                info["location"] = {k: found.get(k) for k in ("city", "region", "country", "org")}
     except Exception as exc:  # noqa: BLE001 - a name and a place are niceties; Status never depends on them
         log.info("viewers: could not look up %s (%s)", ip, type(exc).__name__)
     finally:

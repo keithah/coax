@@ -1798,7 +1798,7 @@ and tends to stay that way. Disable it and coax will not use it again.
 
 With your Channels DVR set in Settings, the Status page also shows what Channels DVR itself is doing, not only
 the channels coax serves. *Now playing* has one card for each channel coax is streaming: the program's artwork
-and progress, then each device watching it with its own *Stop*, address. Anything else
+and progress, then each device watching it with its own *Stop*, address and internet provider. Anything else
 Channels DVR plays (recordings, videos, other sources' channels) has a card of its own beside them. A *DVR* card beside it lists what is recording now, what is
 coming up in the next 24 hours, how many tuners are in use and how much disk space is free.
 

@@ -228,7 +228,8 @@ function stopVodButton(x) {
 // California, US"), one line each, written out in full. Empty until the server's background lookup has answered.
 function viewerAbout(host, loc) {
   const place = loc ? [placeName(loc), loc.country].filter(Boolean).join(", ") : "";
-  const lines = [host ? `<span class="va-host">${esc(host)}</span>` : "",
+  const isp = (loc?.org || "").replace(/^AS\d+\s*/, "");   // "AS7922 Comcast ..." is the name after the number
+  const lines = [isp ? `<span class="va-isp">${esc(isp)}</span>` : "", host ? `<span class="va-host">${esc(host)}</span>` : "",
     place ? `<span class="va-place">${loc.country ? `${flag(loc.country)} ` : ""}${esc(place)}</span>` : ""].filter(Boolean);
   return lines.length ? `<span class="faint viewer-about">${lines.join("")}</span>` : "";
 }
