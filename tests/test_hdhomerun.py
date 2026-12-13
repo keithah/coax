@@ -107,5 +107,78 @@ class DirectUrlTests(unittest.TestCase):
         self.assertIn("provider hd", logs.output[0])
 
 
+BRIDGE_URL = "http://192.168.1.60:8765/fc/hbomax/channel-x/playlist.m3u8"
+
+
+def bridge_config(transcode, channels, lineup_channels):
+    return {"transcode": transcode, "server": {"base_url": "http://coax:7780"},
+            "providers": [{"id": "fc", "type": "fastchannels",
+                           "server": "http://192.168.1.60:5523"}],
+            "channels": channels,
+            "lineups": [{"id": "drm", "name": "DRM", "guide": "xmltv",
+                         "channels": lineup_channels}]}
+
+
+def bridge_channel(cid, url=BRIDGE_URL, fmt="hls"):
+    return {"id": cid, "uuid": "u%d" % cid, "name": "Ch%d" % cid,
+            "streams": [{"provider": "fc", "url": url, "format": fmt}]}
+
+
+class BridgeDirectHlsTests(unittest.TestCase):
+    def test_bridge_playlist_url_direct_with_transcoding_off(self):
+        cfg = bridge_config("off", [bridge_channel(1)], [1])
+        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), BRIDGE_URL)
+
+    def test_bridge_url_not_direct_with_transcoding_on(self):
+        cfg = bridge_config("1080p60", [bridge_channel(1)], [1])
+        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
+
+    def test_non_hls_or_relative_url_not_direct(self):
+        cfg = bridge_config("off", [bridge_channel(1, fmt="ts")], [1])
+        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
+        cfg = bridge_config("off", [bridge_channel(1, url="/fc/x/playlist.m3u8")], [1])
+        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
+
+    def test_backup_bridge_stream_does_not_make_channel_direct(self):
+        ch = bridge_channel(1)
+        ch["streams"] = [{"provider": "fc", "url": "http://panel/live/1.ts", "format": "ts"},
+                         {"provider": "fc", "url": BRIDGE_URL, "format": "hls"}]
+        cfg = bridge_config("off", [ch], [1])
+        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
+
+    def test_all_hls_lineup_is_direct(self):
+        cfg = bridge_config("off", [bridge_channel(1), bridge_channel(2)], [1, 2])
+        self.assertTrue(output.lineup_direct_hls(cfg, "drm"))
+
+    def test_mixed_lineup_is_not_direct(self):
+        other = {"id": 2, "uuid": "u2", "name": "Plain",
+                 "streams": [{"provider": "fc", "url": "http://panel/live/2.ts", "format": "ts"}]}
+        cfg = bridge_config("off", [bridge_channel(1), other], [1, 2])
+        self.assertFalse(output.lineup_direct_hls(cfg, "drm"))
+
+    def test_empty_off_and_unknown_lineups_are_not_direct(self):
+        cfg = bridge_config("off", [bridge_channel(1)], [])
+        self.assertFalse(output.lineup_direct_hls(cfg, "drm"))
+        cfg = bridge_config("off", [bridge_channel(1)], [1])
+        cfg["lineups"][0]["enabled"] = False
+        self.assertFalse(output.lineup_direct_hls(cfg, "drm"))
+        self.assertFalse(output.lineup_direct_hls(cfg, "nope"))
+
+    def test_source_payload_type_follows_directness(self):
+        from app import channels_dvr
+        cfg = bridge_config("off", [bridge_channel(1)], [1])
+        cfg["server"]["base_url"] = "http://coax:7780"
+        payload = channels_dvr.source_payload(cfg, "drm", {"guide": "xmltv", "name": "DRM",
+                                                           "limit": "6", "numbering": "",
+                                                           "start_number": "", "logos": "guide"})
+        self.assertEqual(payload["type"], "HLS")
+        cfg2 = bridge_config("1080p60", [bridge_channel(1)], [1])
+        cfg2["server"]["base_url"] = "http://coax:7780"
+        payload2 = channels_dvr.source_payload(cfg2, "drm", {"guide": "xmltv", "name": "DRM",
+                                                             "limit": "6", "numbering": "",
+                                                             "start_number": "", "logos": "guide"})
+        self.assertEqual(payload2["type"], "MPEG-TS")
+
+
 if __name__ == "__main__":
     unittest.main()

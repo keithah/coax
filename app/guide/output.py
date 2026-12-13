@@ -373,23 +373,58 @@ def m3u(config, lineup_id):
 
 
 def direct_url(config, ch):
-    """The tuner's own address when the channel's main stream is an HDHomeRun and transcoding is off, else "".
+    """The address Channels DVR plays directly when transcoding is off, else "".
 
-    Channels DVR then plays the tuner directly and the video never passes through coax; the price is no failover
-    to the channel's backups (they play only with transcoding on, where coax proxies the tuner)."""
+    Two cases, same tradeoff (the video never passes through coax, so no failover to backups and no
+    transcode shape-change; backups play only with transcoding on, where coax proxies):
+
+    - the main stream is an HDHomeRun: the tuner's own stream address;
+    - the main stream is an HLS playlist (a DRM bridge's play URL, format "hls" with an absolute
+      http(s) .m3u8 address): the playlist itself. Channels DVR then speaks HLS to the bridge
+      directly — multi-audio tracks and WebVTT subtitle renditions in the bridge's master playlist
+      reach the client untouched, which coax's MPEG-TS output cannot carry. Only sound when the
+      whole lineup registers as an HLS source (see lineup_direct_hls); a mixed lineup keeps
+      today's MPEG-TS registration and every channel plays through coax.
+    """
     if (config.get("transcode") or "off") != "off":
         return ""
     providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)
-    if main is None or providers[main["provider"]].get("type") != "hdhomerun":
+    if main is None:
         return ""
-    from app.providers import hdhomerun
+    if providers[main["provider"]].get("type") == "hdhomerun":
+        from app.providers import hdhomerun
+        try:
+            return hdhomerun.stream_url(providers[main["provider"]], main["stream_id"])
+        except Exception as exc:  # noqa: BLE001 - no address: coax's own stream URL instead
+            log.warning("no tuner address for channel %s on provider %s (%s); it plays through coax",
+                        ch.get("id"), main["provider"], exc)
+            return ""
+    url = main.get("url") or ""
+    if main.get("format") == "hls" and re.match(r"https?://\S+\.m3u8(?:\?\S*)?$", url):
+        return url
+    return ""
+
+
+def lineup_direct_hls(config, lineup_id):
+    """True when every channel m3u() lists for an enabled lineup direct-plays an HLS playlist URL.
+
+    Channels DVR registers a source in one format for all its channels, so an HLS source is only
+    sound when no listed channel would fall back to coax's MPEG-TS stream URL. An empty or
+    switched-off lineup is never direct (nothing to gain, and its registration stays the
+    historical MPEG-TS). Unknown lineup: False (registration fails elsewhere as before).
+    """
     try:
-        return hdhomerun.stream_url(providers[main["provider"]], main["stream_id"])
-    except Exception as exc:  # noqa: BLE001 - no address: coax's own stream URL instead
-        log.warning("no tuner address for channel %s on provider %s (%s); it plays through coax",
-                    ch.get("id"), main["provider"], exc)
-        return ""
+        listed = listed_channels(config, lineup_id)
+    except KeyError:
+        return False
+    if not listed:
+        return False
+    for ch in listed:
+        url = direct_url(config, ch)
+        if not url or ".m3u8" not in url:
+            return False
+    return True
 
 
 def xmltv_path(lineup_id):

@@ -150,8 +150,14 @@ def source_payload(cfg, lineup_id, opts):
     """JSON body for PUT /providers/m3u/sources/{key}."""
     m3u_url, xml_url = output_urls(cfg, lineup_id)
     guide = opts["guide"]
+    # A lineup whose every channel direct-plays an HLS playlist (a DRM bridge's play URL) registers
+    # as HLS: Channels DVR then fetches the bridge's master playlist itself, so the bridge's
+    # multi-audio tracks and WebVTT subtitle renditions reach clients untouched. Any other lineup
+    # keeps the historical MPEG-TS registration and plays through coax's engine.
+    from app.guide import output as _output
+    source_type = "HLS" if _output.lineup_direct_hls(cfg, lineup_id) else "MPEG-TS"
     return {
-        "name": opts["name"], "type": "MPEG-TS", "source": "URL", "url": m3u_url, "text": "",
+        "name": opts["name"], "type": source_type, "source": "URL", "url": m3u_url, "text": "",
         "refresh": "24", "limit": opts["limit"], "satip": "",
         "numbering": opts["numbering"], "start_number": opts["start_number"], "logos": opts["logos"],
         "xmltv_url": "" if guide == "gracenote" else xml_url, "xmltv_refresh": "",
