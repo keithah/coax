@@ -169,7 +169,10 @@ def unique_numbers(numbers, keep=bool, floor=0):
 
 def row_numbers(rows, keep=bool):
     """unique_numbers over numbered() rows, the game channels' pool numbers claimed first, so a lineup channel on
-    one of them moves and the game channel never does."""
+    one of them moves and the game channel never does. numbered() already de-collides against held game numbers
+    (_claim_pool, stable above the pool); this pass then guarantees every row a unique kept number, as HDHR
+    and Xtream clients require one on every channel."""
+    rows = _claim_pool(rows)
     order = sorted(range(len(rows)), key=lambda i: not is_game(rows[i][0]))    # stable: the rest keep their order
     out = [""] * len(rows)
     for i, n in zip(order, unique_numbers([rows[i][1] for i in order], keep)):
@@ -179,19 +182,24 @@ def row_numbers(rows, keep=bool):
 
 def _claim_pool(rows):
     """Game channels hold their pool numbers (6000-6299) outright: an ordinary channel numbered on one a live
-    game channel holds moves above the highest number here, on every numbering path (its own number, a start
-    number block walking into the pool, a tuner's or TV lineup's carried number). Two channels on one number
-    files the game's program on the wrong channel in Channels DVR. "" (no number) is left alone."""
+    game channel holds moves to the first free number above the pool, on every numbering path (its own number,
+    a start number block walking into the pool, a tuner's or TV lineup's carried number). Two channels on one
+    number files the game's program on the wrong channel in Channels DVR; "" (no number) is left alone. The
+    bump target is stable: it does not depend on the lineup's other numbers or on which games are live, unlike
+    row_numbers' above-the-highest rule (which HDHR/XC need, as every channel there must bear a number)."""
     held = {_num(str(ch["game_number"])) for ch, _n, _name in rows if is_game(ch)}
     if not held:
         return rows
+    try:
+        from app.sports import guide as sports
+        top = sports.LAST
+    except Exception:  # noqa: BLE001 - no sports code: the bump target only needs to clear the rows below
+        top = 0
 
     def key_of(n):
         whole, _dot, frac = n.partition(".")
         return (int(whole), frac) if whole.isdigit() else None
 
-    top = max((int(n.partition(".")[0]) for _ch, n, _name in rows
-               if n and n.partition(".")[0].isdigit()), default=0)
     taken = {k for k in (key_of(n) for _ch, n, _name in rows if n) if k is not None}
     out = []
     for ch, n, name in rows:

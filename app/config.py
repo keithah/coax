@@ -998,9 +998,10 @@ class ConfigStore:
 
             def usable(blob):
                 decoded = json.loads(blob.decode("utf-8-sig"))
-                ready = fill_defaults(migrate(decoded))
+                original = copy.deepcopy(decoded)   # fill_defaults mutates in place: the comparison below
+                ready = fill_defaults(migrate(decoded))   # needs the pre-fill shape to tell whether to write
                 validate(ready)
-                return decoded, ready
+                return original, ready
 
             try:
                 original, cfg = usable(raw)

@@ -314,6 +314,22 @@ def _seed_follows(store, added):
             resolved.add(team_key)
             if team_key not in seeded and ("team", team_key) not in have:
                 added.append(team_key)
+    if added:
+        # Through the same LIMIT gate the UI follows use (RevEngine review): seeded follows must not silently
+        # exceed what the planner can place (which would raise overflow notes for games nobody chose). Teams
+        # are added in sorted order until the gate refuses; refused ones are not remembered, so a later cycle
+        # (games ended, room freed) can still seed them.
+        accepted = []
+        for k in sorted(added):
+            trial = dict(cfg)
+            trial["sports"] = dict(cfg.get("sports") or {},
+                                   guide=list(entries) + [{"kind": "team", "key": x} for x in accepted + [k]])
+            games = sports_index.followed(*guide.follows(trial), guide.picks(trial))
+            if guide.check(games, cfg, trial, time.time()):
+                log.info("sports: seeding stopped at %s: the guide's game-channel limit", k)
+                break
+            accepted.append(k)
+        added = accepted
     count = 0
     if added:
         def mutate(c):
@@ -326,9 +342,10 @@ def _seed_follows(store, added):
         count = store.update(mutate) or 0
         if count:
             log.info("sports: followed %d team(s) from existing team channels (%s)", count, ", ".join(added))
-    # Remember every team this pass resolved (added now, already followed by hand, or seeded in an earlier
-    # boot): seeding is once per team, so an unfollow is never undone by a later save or restart.
-    remembered = seeded | resolved
+    # Remember every team this pass resolved that is in the guide now (seeded now or followed by hand):
+    # seeding is once per team, so an unfollow is never undone by a later save or restart. Teams the LIMIT
+    # gate refused are not remembered: a later cycle seeds them when room frees.
+    remembered = seeded | (resolved & ({k for kind, k in have if kind == "team"} | set(added)))
     if remembered != seeded:
         try:
             configmod.atomic_write(_seeded_path(), json.dumps({"teams": sorted(remembered)}).encode("utf-8"))

@@ -751,13 +751,11 @@ class FacadeTest(unittest.TestCase):
             self.cfg["plex"]["identity_url"] = saved
 
 
-class ChosenMediaTest(unittest.TestCase):
-    def test_one_media_per_title(self):
-        # Tiers are separate titles (Dec 2026 review decision): a movie doc carries exactly one Media, so
-        # there is no mediaIndex choice to make at decision time. _first_part still finds its Part.
-        item = {"type": "movie", "Media": [{"id": 1, "Part": [{"id": 11}]}]}
+class FirstPartTest(unittest.TestCase):
+    def test_first_part_finds_the_first_media_part(self):
+        item = {"type": "movie", "Media": [{"id": 1, "Part": [{"id": 11}]}, {"id": 2, "Part": [{"id": 22}]}]}
         self.assertEqual(plexserver._first_part(item)["id"], 11)
-        self.assertEqual(len(item["Media"]), 1)
+        self.assertIsNone(plexserver._first_part({"type": "movie", "Media": []}))
 
 
 class SectionsFacadeTest(unittest.TestCase):

@@ -118,7 +118,7 @@ class GameOutputs(unittest.TestCase):
         self.store(n6000=assignment())
         rows = hdhr.lineup_json(config(), "main", "http://coax:7780")
         self.assertEqual([(r["GuideNumber"], r["URL"]) for r in rows],
-                         [("5", "http://coax:7780/stream/u1.ts"), ("6001", "http://coax:7780/stream/u2.ts"),
+                         [("5", "http://coax:7780/stream/u1.ts"), ("6300", "http://coax:7780/stream/u2.ts"),
                           ("6000", "http://coax:7780/stream/game-6000.ts")])
 
     def test_tv_lineup_numbers_skip_the_game_pool(self):
@@ -143,7 +143,7 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual(len(streams), 3)
         self.assertEqual((game["num"], game["stream_id"], game["epg_channel_id"], game["name"]),
                          (6000, 2_000_006_000, "coax-game-6000", "Home v Away"))
-        self.assertEqual(streams[1]["num"], 6001)      # the lineup channel on 6000 moves, the game channel never
+        self.assertEqual(streams[1]["num"], 6300)      # the lineup channel on 6000 moves above the pool, the game channel never
         self.assertEqual(xcapi.find(cfg, "2000006000")["uuid"], "game-6000")
         self.assertIsNone(xcapi.find(cfg, "2000006001"))
         self.assertEqual(xcapi.find(cfg, "1")["uuid"], "u1")

@@ -1204,7 +1204,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(key, value)
         self.end_headers()
         if not head_only and self.command != "HEAD":
-            self.wfile.write(body)
+            # Chunked with a flush per chunk (RevEngine review): the request socket timeout bounds one send,
+            # not the whole transfer, so a large one-shot body (lineup M3U, XC guide, backup download) to a
+            # slow client keeps making progress instead of dying at REQUEST_TIMEOUT mid-body. Small bodies
+            # (every ordinary API answer) still go in one write.
+            if len(body) <= 256 * 1024:
+                self.wfile.write(body)
+            else:
+                for at in range(0, len(body), 256 * 1024):
+                    self.wfile.write(body[at:at + 256 * 1024])
+                    self.wfile.flush()
 
     def _send_json(self, status, payload):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")

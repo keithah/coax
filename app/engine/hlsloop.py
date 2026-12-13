@@ -1921,7 +1921,7 @@ while not gone():
             # instead of growing the queue without bound at stream bitrate. Playback speed resumes as the queue drains.
             if QMAX not in warned:
                 warned.add(QMAX)
-                log("input stream is arriving faster than real time (more than %.0fs queued); reading it at playback speed" % QMAX)
+                log("playback is behind what has been fetched (more than %.0fs queued); reading it at playback speed" % QMAX)
             while Qs[0] > QMAX - 5 and (not gone()):
                 time.sleep(0.2)
             if gone():

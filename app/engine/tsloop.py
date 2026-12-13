@@ -1637,7 +1637,7 @@ def conn(r):
         if Qs[0] > QMAX:
             if QMAX not in warned:
                 warned.add(QMAX)
-                log("input stream is arriving faster than real time (more than %.0fs queued); reading it at playback speed" % QMAX)
+                log("playback is behind what has been fetched (more than %.0fs queued); reading it at playback speed" % QMAX)
             while run and Qs[0] > QMAX - 5 and (not gone()):
                 rb = mono()
                 time.sleep(0.2)

@@ -84,6 +84,25 @@ class SportsConfigTest(unittest.TestCase):
             with open(path + ".bad") as f:
                 self.assertEqual(json.load(f)["server"]["port"], 0)   # the original, preserved
 
+    def test_filled_defaults_are_written_back_on_load(self):
+        # fill_defaults mutates in place: load() must compare against a pre-fill copy, or a config missing
+        # keys never gets them persisted (RevEngine review: the aliasing made the comparison always equal).
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            store = configmod.ConfigStore(path)
+            store.load()
+            with open(path) as f:
+                cfg = json.load(f)
+            del cfg["sports"]          # keys fill_defaults restores
+            del cfg["timezone"]
+            with open(path, "w") as f:
+                json.dump(cfg, f)
+            configmod.ConfigStore(path).load()
+            with open(path) as f:
+                after = json.load(f)
+            self.assertIn("sports", after)
+            self.assertIn("timezone", after)
+
     def test_saved_through_update(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = configmod.ConfigStore(os.path.join(tmp, "config.json"))
