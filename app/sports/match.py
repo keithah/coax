@@ -102,28 +102,32 @@ def _country(text):
 
 def us_broadcasts(casts):
     """A game's US broadcasts, for display (the Sports rows): those naming the US, plus those
-    naming no country (ESPN's carry no country and count as US). Every broadcast when none is US,
-    never a mixture. Matching does not use this: find() tries every cast against its own country,
-    so a UK user's Sky Sports still matches on a game that also airs in the US."""
+    naming no country (ESPN's carry no country and count as US). Every named broadcast when none
+    is US, as the README promises, even one whose country matching does not know ("Japan"): the
+    row says who carries the game, and matching keeps its own country rule (find())."""
     named = [c for c in casts or [] if c.get("name")]
     us = [c for c in named if not c.get("country") or _country(c["country"]) == "US"]
-    # The fallback lists only broadcasts whose country matching knows: an unknown country
-    # ("Japan") matches no stream, so the row would name a network its sources cannot use.
-    return dedupe_broadcasts(us or [c for c in named if _country(c.get("country"))])
+    return dedupe_broadcasts(us or named)
 
 
 def dedupe_broadcasts(casts):
     """The broadcasts once each, by canonical name and country (no country counts as US): the same
     network from two schedule sources ("FOX" and "Fox") is one entry, while a same-named network
-    in two countries stays two. Matching and the row's network list share this de-dupe."""
-    out, seen = [], set()
+    in two countries stays two. `kind` is merged rather than dropped: when any duplicate is a
+    streaming entry the kept one is too, so package matching still sees it. Copies, never the
+    caller's dicts."""
+    out, index = [], {}
     for c in casts or []:
         if not c.get("name"):
             continue
         k = (_canon(c["name"]), _country(c.get("country")) if c.get("country") else "US")
-        if k[0] and k not in seen:
-            seen.add(k)
-            out.append(c)
+        if not k[0]:
+            continue
+        if k not in index:
+            index[k] = len(out)
+            out.append(dict(c))
+        elif c.get("kind") == "streaming" and out[index[k]].get("kind") != "streaming":
+            out[index[k]]["kind"] = "streaming"
     return out
 
 

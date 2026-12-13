@@ -241,6 +241,20 @@ class FindTest(unittest.TestCase):
         unmapped = {2: {"streams": [stream("22.1", "KRCB-DT", "HDHomeRun")]}}
         self.assertEqual(find([game(casts=[cast("Fox")])], unmapped, stations=stations)["g1"], [])
 
+    def test_a_duplicate_tv_entry_keeps_a_streaming_package_match(self):
+        # Two sources report the same network in the same country, one TV and one streaming: the
+        # merged entry must still allow package matching (the streaming kind wins the merge).
+        cats = {3: {"streams": [stream(7, "Arsenal v. Bournemouth", "US| Peacock Events")]}}
+        casts = [{"country": "US", "name": "Peacock", "kind": "tv"},
+                 {"country": "US", "name": "Peacock", "kind": "streaming"}]
+        got = find([game(casts=casts)], cats)["g1"]
+        self.assertEqual([s["stream_id"] for s in got], [7])
+
+    def test_us_broadcasts_keeps_an_unknown_country_when_there_is_no_us(self):
+        # The row says who carries the game, as the README promises; matching keeps its own rule.
+        self.assertEqual([c["name"] for c in match.us_broadcasts(
+            [{"country": "Japan", "name": "Fuji TV", "kind": "tv"}])], ["Fuji TV"])
+
     def test_same_network_in_two_countries_matches_both(self):
         # No US cast: both countries' same-named networks match their own country's streams.
         cats = {3: {"streams": [stream(1, "GB: Sky Sports Main Event"), stream(2, "IE: Sky Sports Main Event")]}}
