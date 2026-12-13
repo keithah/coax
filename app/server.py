@@ -1123,7 +1123,7 @@ class Handler(BaseHTTPRequestHandler):
                              for c in cfg_now.get("channels") or [])
                     if not ok:   # a live game channel (uuid game-<n>) is stored outside cfg["channels"]
                         try:
-                            ok = lazy("app.sports.channels").by_uuid(cfg_now, uuid) is not None
+                            ok = lazy("app.sports.channels").find(cfg_now, uuid=uuid) is not None
                         except Exception:  # noqa: BLE001 - metadata only; never reserve a line for a HEAD
                             ok = False
                     if not ok:

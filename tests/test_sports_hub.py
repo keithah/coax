@@ -214,6 +214,11 @@ class GameChannelRoutesTest(Pool):
                                         {"provider": "p1", "stream_id": "a", "disabled": True})
         self.assertEqual(status, 404)
 
+    def test_head_of_a_live_game_channel_answers_200_without_a_tune(self):
+        self.store()
+        self.assertEqual(self.api.request("HEAD", "/stream/game-6000.ts")[0], 200)
+        self.assertEqual(self.api.request("HEAD", "/stream/game-6001.ts")[0], 503)
+
     def test_engine_routes_resolve_a_game_channel(self):
         # What hlsloop/tsloop ask by channel id: its backups, and its uuid (resume state, recording extension).
         self.store()
