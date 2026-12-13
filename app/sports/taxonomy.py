@@ -88,11 +88,14 @@ SOCCER_COUNTRY = {
 SOCCER_INTERNATIONAL = {"fifa", "uefa", "conmebol", "concacaf", "afc", "caf", "ofc", "aff", "global", "club",
                         "friendly", "nonfifa", "campeones"}
 
-# Competitions only JustWatch lists, which names no country (common._key of the name -> country).
+# Competitions whose name says no country, listed only by sources that give none (JustWatch) or give the venue's
+# (TheSportsDB's teamless events): common._key of the name -> country.
 NAMED_COUNTRY = {
     "k league 1": "South Korea", "k league 2": "South Korea", "laliga 2": "Spain", "primera federacion": "Spain",
     "2nd bundesliga": "Germany", "3 liga": "Germany", "women bundesliga": "Germany", "bbl pokal": "Germany",
     "serie a women": "Italy", "super lig": "Turkey", "lnb elite": "France",
+    # wrestling promotions, whose events TheSportsDB files by venue (production, Dec 12, 2026)
+    "wwe": US, "aew": US, "njpw": "Japan", "cmll": "Mexico", "caged steel": "United Kingdom",
 }
 
 # Cricket: ESPN's cricket league ids are numbers that carry no country, and the header names none. A league whose

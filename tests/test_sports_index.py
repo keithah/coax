@@ -565,7 +565,7 @@ class TeamlessTest(unittest.TestCase):
             ("espn:3", "Etihad Airways Abu Dhabi Grand Prix Race", both)])
         raw = {("espn", "", "20261205"): (FRIDAY, espn), ("thesportsdb", "", "20261205"): (FRIDAY, tsdb)}
         leagues = index._build(raw, FRIDAY)["leagues"]      # and so one Formula 1, not one per race's country
-        self.assertEqual([k for k in leagues if k.endswith("/formula-1")], ["motorsport/united-arab-emirates/formula-1"])
+        self.assertEqual([k for k in leagues if k.endswith("/formula-1")], ["motorsport/intl/formula-1"])   # not the venue
 
     def test_an_untimed_session_takes_the_timed_copys_start(self):
         f2 = sportsdb("sportsdb-eventsday-2026-12-05-motorsport.json")[2:]      # "Abu Dhabi Sprint Race", no time
@@ -618,6 +618,28 @@ class TeamlessTest(unittest.TestCase):
         raw[("espn", "", "20261112")] = (0, [dubai, dict(dubai, id="2", title="DP World Tour Championship Dubai")])
         got = {g["key"]: len(g["sources_of"]) for g in index._build(raw, 1794459600)["games"]}
         self.assertEqual((got["espn:401822709"], got["espn:2"], got["thesportsdb:2360241"]), (1, 1, 1))
+
+    def test_a_teamless_event_is_filed_by_its_series_not_its_venue(self):
+        # TheSportsDB's strCountry is the venue: "European Tour" golf sat under Mauritius on production (Dec 12, 2026)
+        tsdb = sportsdb("sportsdb-eventsday-golf.json")
+        darts = dict(tsdb[0], id="d1", sport="Darts", league="PDC Darts", league_id="4554", country="England",
+                     title="World Championship")
+        pga = dict(tsdb[0], id="p1", league="PGA Tour", league_id="4425", country="Bahamas", title="Hero World Challenge")
+        espn_pga = dict(session("espn", "e1", "Hero World Challenge", 1797638400, "PGA TOUR", "United States"),
+                        sport="Golf")
+        wwe = dict(darts, id="w1", sport="Combat", league="WWE", league_id="4444", country="Saudi Arabia",
+                   title="WWE Saturday Night's Main Event")
+        raw = {("thesportsdb", "", "20261115"): (0, tsdb + [darts, pga, wwe]), ("espn", "", "20261218"): (0, [espn_pga])}
+        leagues = {(lg["name"], lg["country"]) for lg in index._build(raw, 1794459600)["leagues"].values()}
+        self.assertEqual(leagues, {("European Tour", ""), ("Japan Golf Tour", "Japan"),
+                                   ("South African Sunshine Tour", "South Africa"), ("Asian Tour", ""),
+                                   ("PDC Darts", ""), ("PGA TOUR", "United States"),     # one league with ESPN's
+                                   ("WWE", "United States")})
+        # a game with two sides keeps its country
+        sides = sportsdb("sportsdb-eventsday-2026-12-12.json")
+        self.assertEqual({g["country"] for g in sides if g.get("teams")} - {""},
+                         {lg["country"] for lg in index._build({("thesportsdb", "", "20261212"): (0, sides)},
+                                                                 sides[0]["start"])["leagues"].values()} - {""})
 
     def test_an_untimed_game_stays_on_its_date_without_a_clock(self):
         f2 = sportsdb("sportsdb-eventsday-2026-12-05-motorsport.json")[2:]

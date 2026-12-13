@@ -523,6 +523,10 @@ def _build(raw, now, kept=None):
     filed = _espn_filed(source_games)
     source_games = [dict(g, country=filed[g["league_id"]]) if g["source"] == "thesportsdb" and g.get("country")
                     and g.get("league_id") in filed else g for g in source_games]
+    # and a teamless event (a golf round, a race, a card) is its series', never its venue's: below, the series' name
+    # or another source's league of that name may give a country, else it is International
+    source_games = [dict(g, country="") if g["source"] == "thesportsdb" and not g.get("teams") else g
+                    for g in source_games]
     # JustWatch names no country: a national league takes the one another source gives the same league name
     countries = {(g["sport"], common._key(g.get("league"))): g["country"] for g in source_games if g.get("country")}
     # and a league no source gives a country takes the one its name says (taxonomy): a cricket league by the table,
