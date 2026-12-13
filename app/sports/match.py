@@ -10,6 +10,10 @@ find(config, games) returns {game_key: [source]} where a source is
      provider groups of that name, where the game is found by both team names in the stream name.
   2. event rows and slots: events.parse on every stream name; both teams and the start time must agree.
   3. guide: programs naming both teams in a provider's guide index, for games starting within 24 h.
+  A game without two sides (a card, a race, a tournament) is found by its event's name instead (_event_words):
+  an event row or guide program whose event text has every word of it and whose time is within the game, from
+  CLOCK_NEAR before its start to its end (app.sports.guide.end; a fight card CARD_HOURS), never a show around a
+  card (NOT_CARD: weigh-ins, countdown). Its broadcasters count as for any game.
 
 Rank: Providers page order, then network channel, event row, guide. badge(sources) is the first source's kind.
 """
@@ -24,6 +28,7 @@ from app.guide import events
 from app.providers import is_enabled
 
 from . import common
+from .guide import end
 
 KINDS = {"xtream": "iptv", "m3u": "iptv", "fastchannels": "fastchannels", "hdhomerun": "hdhomerun"}
 NETWORK, EVENT, GUIDE = 0, 1, 2
@@ -58,6 +63,29 @@ COUNTRIES = {"us": "US", "usa": "US", "united states": "US", "uk": "GB", "gb": "
              "za": "ZA", "south africa": "ZA", "ar": "AR", "argentina": "AR"}
 
 LEADING = {"us", "usa", "uk", "gb", "au", "aus", "nz", "ie", "ca"}   # codes a group may start with ("UK Sports"); never "in"
+
+
+# Words left out when an event's name is compared ("Mens Giant Slalom at Val d'Isère", "Men's Giant Slalom Run 1 -
+# Val d'Isère"): connectors and the "s" of a possessive. Men's and Mens are one word.
+EVENT_SKIP = {"s", "at", "in", "and", "vs", "v", "presented", "by"}
+EVENT_SAME = {"mens": "men", "womens": "women"}
+HEAD = re.compile(r":| - | \| ")
+# Shows around a fight card that are not the card (the prelims and a multiview are); never proof of a teamless game
+# unless its own title says so. Two-team matching never reads these.
+NOT_CARD = re.compile(r"\b(?:weigh[\s-]?ins?|press\s+conference|countdown|embedded)\b", re.I)
+CARD_HOURS = 7      # a card from its first prelims: UFC 335's main card began 4 h after (Dec 12, 2026: 5 and 9 PM ET)
+
+
+def _event_words(text):
+    return frozenset(EVENT_SAME.get(w, w) for w in _words(text) if w not in EVENT_SKIP)
+
+
+def _event_key(title):
+    """The words a teamless game's event is named by: its title up to the first ':' or ' - ' ("UFC 335" of "UFC 335:
+    Oliveira vs. Lopes") when that is two words or more, else the whole title. None under two words ("Final")."""
+    head = _event_words(HEAD.split(title or "", 1)[0])
+    words = head if len(head) >= 2 else _event_words(title)
+    return words if len(words) >= 2 else None
 
 
 def _canon(text):
@@ -152,6 +180,7 @@ class _Streams:
     def __init__(self, config, catalogs, zone, now):
         off = _disabled(config)
         self.by_channel, self.by_group, self.rows, self.row_words, self.by_tvg = {}, {}, [], {}, {}
+        self.dated, self.dated_words = [], {}       # dated event rows, with or without sides, by event word
         for rank, prov in enumerate(config.get("providers") or []):
             if not is_enabled(prov):
                 continue
@@ -177,6 +206,8 @@ class _Streams:
                 if tvg:
                     self.by_tvg.setdefault((pid, tvg), []).append(rec)
                 parsed = events.parse(_women(name), zone, now) if common._SIDES.search(name) else None
+                if parsed and parsed.get("kind") == "event" and parsed.get("start") and parsed.get("event"):
+                    self._dated(rec, parsed)
                 if parsed and parsed.get("kind") in ("event", "undated") and len(parsed.get("sides") or []) == 2:
                     rec["sides"], rec["parsed"] = _both_women(name, parsed["sides"]), parsed
                     self._row(rec, rec["sides"], parsed)
@@ -193,6 +224,18 @@ class _Streams:
             for w in _words(side):
                 if w not in VAGUE:
                     self.row_words.setdefault(w, set()).add(i)
+
+    def _dated(self, rec, parsed):
+        i, words = len(self.dated), _event_words(parsed["event"])
+        self.dated.append((rec, words, parsed))
+        for w in words:
+            self.dated_words.setdefault(w, set()).add(i)
+
+    def titled(self, key, lo, hi):
+        """Dated event rows whose event text has every word of key and whose time is in [lo, hi]."""
+        found = set.intersection(*(self.dated_words.get(w, set()) for w in key))
+        return [(rec, parsed) for rec, words, parsed in (self.dated[i] for i in sorted(found))
+                if lo <= parsed["start"].timestamp() <= hi]
 
     def package(self, key):
         """Streams in groups named for a streaming package, with the two sides their names give."""
@@ -252,6 +295,17 @@ def find(config, games, guide=None, catalogs=None, now=None):
                     hits.append((rec, True, EVENT, "event %s" % parsed.get("event", rec["name"])))
         if guide and len(teams) == 2 and 0 <= game["start"] - now.timestamp() <= GUIDE_AHEAD:
             hits += _guide(guide, streams, game, teams)
+        key = _event_key(game.get("title")) if len(teams) != 2 and game.get("timed", True) else None
+        if key:
+            # to its expected end even once a source says it is over, a card to its main card
+            lo, hi = game["start"] - int(common.CLOCK_NEAR.total_seconds()), end(dict(game, final=False))
+            if game.get("sport") == "Combat":
+                hi = max(hi, game["start"] + CARD_HOURS * 3600)
+            shows = None if NOT_CARD.search(game.get("title") or "") else NOT_CARD
+            hits += [(rec, True, EVENT, "event %s" % parsed["event"]) for rec, parsed in streams.titled(key, lo, hi)
+                     if not (shows and shows.search(parsed["event"]))]
+            if guide and 0 <= game["start"] - now.timestamp() <= GUIDE_AHEAD:
+                hits += _guide_event(guide, streams, key, lo, hi, shows)
         best = {}
         for hit in hits:
             rec = hit[0]
@@ -278,6 +332,20 @@ def _guide(guide, streams, game, teams):
                                   game["start"] + near, 20):
             sides = _sides(prog.title)
             if abs(prog.start - game["start"]) > near or NOT_LIVE.search(prog.title) or not (sides and _same(sides, teams)):
+                continue
+            hits += [(rec, True, GUIDE, "guide %s" % prog.title)
+                     for rec in streams.by_tvg.get((pid, str(prog.channel).casefold()), [])]
+    return hits
+
+
+def _guide_event(guide, streams, key, lo, hi, shows=None):
+    """Programs whose title has every word of a teamless game's event and that start within it (never one of the
+    shows around it)."""
+    hits = []
+    for pid, reader in guide.items():
+        for prog in reader.search(" ".join(sorted(key)), streams.tvgs.get(pid, []), lo, hi, 20):
+            if not lo <= prog.start <= hi or NOT_LIVE.search(prog.title) or not key <= _event_words(prog.title) \
+                    or shows and shows.search(prog.title):
                 continue
             hits += [(rec, True, GUIDE, "guide %s" % prog.title)
                      for rec in streams.by_tvg.get((pid, str(prog.channel).casefold()), [])]

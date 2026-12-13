@@ -2335,7 +2335,9 @@ The page has two views and a list of sports on the left (a row of chips on a pho
 
 Each game has a badge for the best of your sources that can play it (FastChannels, HDHomeRun or IPTV), or a
 highlighted *No source* when none of them carries it. Tap or hover the badge to see every source, best first, and why
-coax thinks it carries the game.
+coax thinks it carries the game. An event without two teams (a fight card, a race, a golf tournament) is found by its
+name: a stream or guide listing named for it (*UFC 335*, *Grant Thornton Invitational*) with a time during the
+event.
 
 There are two controls, and they do different things:
 
