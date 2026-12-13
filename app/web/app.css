@@ -349,7 +349,6 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
     box-shadow: var(--shadow-3); color: var(--text); font-size: 13px; }
   .ch-table .cell-name .src-note[hidden] { display: none; }
 }
-}
 .bchips { flex-wrap: wrap; max-width: 250px; }
 .bchips .bchip .prov { max-width: 70px; overflow: hidden; text-overflow: ellipsis; flex: none; }
 .bchip .ellip { min-width: 0; }
