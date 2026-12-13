@@ -3491,7 +3491,7 @@ class Handler(BaseHTTPRequestHandler):
             if hit and hit[0] > now:
                 return hit[1], hit[2]
         import requests
-        body = b""
+        body, end = b"", time.monotonic() + 15    # the whole image: the 5 s only bounds one read
         try:
             with requests.get(url, timeout=5, stream=True, allow_redirects=False) as resp:
                 ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -3501,6 +3501,8 @@ class Handler(BaseHTTPRequestHandler):
                     body += chunk
                     if len(body) > ART_MAX:
                         raise ApiError(502, "the image is too large")
+                    if time.monotonic() > end:
+                        raise ApiError(502, "could not fetch the image")
         except requests.RequestException:
             raise ApiError(502, "could not fetch the image")
         with lock:
