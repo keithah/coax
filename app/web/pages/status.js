@@ -432,6 +432,13 @@ async function onFeedClick(e) {
     if (!openFeeds.delete(key)) openFeeds.add(key);
     return showFeeds(card);
   }
+  // The box of the one stream shown opens the list too; its own controls keep doing their job.
+  const box = e.target.closest(".feeds.collapsed .feed");
+  if (box && !e.target.closest("button:not(:disabled), label, input")) {
+    const card = box.closest(".session-card");
+    openFeeds.add(card.dataset.key);
+    return showFeeds(card);
+  }
   const u = e.target.closest("[data-unblock]");
   if (u) {
     if (u.disabled) return;

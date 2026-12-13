@@ -1430,3 +1430,6 @@ div.sp-pop { padding-left: 12px; }
   .sp-where { padding-left: 0; }
   .sp-pop { left: auto; right: 0; max-width: 80vw; }
 }
+/* A disabled button swallows its click: let it through, so the whole collapsed box opens the list. */
+.feeds.collapsed .feed { cursor: pointer; }
+.feeds.collapsed .feed [data-feed-switch]:disabled { pointer-events: none; }
