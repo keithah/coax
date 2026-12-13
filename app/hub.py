@@ -359,10 +359,14 @@ class Session:
     def _pump_stderr(self, proc):
         try:
             for raw in iter(proc.stderr.readline, b""):
-                line = _redact(raw.decode("utf-8", "replace").rstrip())
-                if line:
-                    self._watch(line)
-                    log.info("[%s] %s", self.name, self.hub._label(line))
+                decoded = raw.decode("utf-8", "replace").rstrip()
+                if decoded:
+                    # Control fields are parsed from the UNMASKED line (CodeRabbit review, PR #43): a learned
+                    # secret that happens to be a substring of a control phrase ("stream" in "switching to
+                    # stream") must not hide the failover from _watch. Masking applies only to logged/shown text.
+                    self._watch(decoded)
+                    line = _redact(decoded)
+                    log.info("[%s] %s", self.name, self.hub._label(decoded, line))
         except Exception:  # noqa: BLE001
             log.exception("[%s] reading the engine's log stopped", self.name)
         finally:
@@ -401,7 +405,8 @@ class Session:
                 # while a freshly started engine gets its first video out is startup, not a correction.
                 startup = kind == "keepalive" and time.monotonic() - self.spawned_at < STARTUP_GRACE
                 if kind != "transcode" and not startup:
-                    self.event(kind, self.hub._label(line, text), level)
+                    # `line` is unmasked here (control parsing above); the timeline text is shown and kept, so mask it.
+                    self.event(kind, _redact(self.hub._label(line, text)), level)
                 if kind == "failover":
                     self.input_fmt = {}
                     try:

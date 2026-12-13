@@ -180,7 +180,7 @@ def row_numbers(rows, keep=bool):
     return out
 
 
-def _claim_pool(rows):
+def _claim_pool(rows, reserved=()):
     """Game channels hold their pool numbers (6000-6299) outright: an ordinary channel numbered on one a live
     game channel holds moves to the first free number above the pool, on every numbering path (its own number,
     a start number block walking into the pool, a tuner's or TV lineup's carried number). Two channels on one
@@ -200,7 +200,9 @@ def _claim_pool(rows):
         whole, _dot, frac = n.partition(".")
         return (int(whole), frac) if whole.isdigit() else None
 
-    taken = {k for k in (key_of(n) for _ch, n, _name in rows if n) if k is not None}
+    # Reserved numbers (a TV lineup's station numbers, the pool) are never bump targets either, even when
+    # the channel holding one is not in these rows (source-only channels are numbered but not emitted).
+    taken = {k for k in (key_of(n) for _ch, n, _name in rows if n) if k is not None} | set(reserved)
     out = []
     for ch, n, name in rows:
         if n and not is_game(ch) and key_of(n) in held:
@@ -221,7 +223,8 @@ def numbered(config, lineup_id):
     entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
     lineup = find_lineup(config, lineup_id)
     if lineup.get("number_lineup"):
-        return _claim_pool(_real_numbers(config, lineup, entries) + games(config, lineup))
+        reserved = set()
+        return _claim_pool(_real_numbers(config, lineup, entries, reserved_out=reserved) + games(config, lineup), reserved)
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     return _claim_pool([(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
@@ -297,7 +300,7 @@ def grouped(config, lineup_id):
                                     if g))) for ch, _p, _n in entries]
 
 
-def _real_numbers(config, lineup, entries, carried=None):
+def _real_numbers(config, lineup, entries, carried=None, reserved_out=None):
     """Numbers from a real TV lineup (number_lineup, e.g. Xfinity), claimed in this order, each in coax order:
 
     1. a channel on an HDHomeRun tuner keeps the tuner's number (unless the lineup's tuner_numbers is off);
@@ -317,6 +320,9 @@ def _real_numbers(config, lineup, entries, carried=None):
     cdvr = ((config.get("channels_dvr") or {}).get("url") or "").strip()
     numbers = gracenote.lineup_numbers(cdvr, lineup["number_lineup"])
     if not numbers.get("stations"):
+        if reserved_out is not None:
+            from app.sports import guide as _sports
+            reserved_out.update((_n, "") for _n in range(_sports.FIRST, _sports.LAST + 1))
         own = unique_numbers([ch.get("number") or "" for ch, _p, _n in entries])
         return [(ch, n if ch.get("number") else "", name) for (ch, _p, name), n in zip(entries, own)]
     regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
@@ -330,6 +336,8 @@ def _real_numbers(config, lineup, entries, carried=None):
     reserved = {_num(n) for n in numbers["stations"].values()}   # the TV lineup's own numbers: never handed out
     from app.sports import guide as sports
     reserved |= {(n, "") for n in range(sports.FIRST, sports.LAST + 1)}   # nor the game channel pool's (D5)
+    if reserved_out is not None:
+        reserved_out.update(reserved)
     taken, got, wanted, near = set(), {}, {}, {}
 
     def claim(i, n):

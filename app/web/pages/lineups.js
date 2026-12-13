@@ -76,8 +76,10 @@ async function loadDvr(gen) {
 
 // Channel collections: the lineup's groups, each switchable into a Channels DVR Channel collection.
 async function loadCols(l) {
-  try { cols[l.id] = await api.lineupCollections(l.id); } catch (e) { cols[l.id] = { error: e.message }; }
-  paintCols(l);
+  const gen = pageGen;   // a response from an earlier mount must not overwrite the new mount's collections
+  try { const got = await api.lineupCollections(l.id); if (gen === pageGen) cols[l.id] = got; }
+  catch (e) { if (gen === pageGen) cols[l.id] = { error: e.message }; }
+  if (gen === pageGen) paintCols(l);
 }
 function paintCols(l) {
   const slot = $(`[data-id="${CSS.escape(l.id)}"] [data-cols]`, root);
@@ -219,6 +221,7 @@ async function watchCols(l) {
       await new Promise((done) => setTimeout(done, 2000));
       if (gen !== pageGen) return;   // page left (or remounted): stop polling and painting a dead root
       await loadCols(l);
+      if (gen !== pageGen) return;   // ...and never write the shared budget from a stale watcher
       watching.set(l.id, cols[l.id]?.syncing ? watching.get(l.id) - 1 : 0);
     }
   } finally { if (gen === pageGen) watching.delete(l.id); }

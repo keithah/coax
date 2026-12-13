@@ -661,6 +661,7 @@ def find_playable(cfg, channel_id):
             from app.sports import channels as games
             channel = games.find(cfg, id=channel_id)
         except Exception:  # noqa: BLE001 - no game channel is better than a 500 for an unknown channel
+            log.exception("sports lookup failed for channel %s; answering unknown channel", channel_id)
             channel = None
         if channel is None:
             raise exc

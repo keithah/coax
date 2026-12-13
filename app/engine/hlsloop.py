@@ -571,8 +571,8 @@ def pump():
                 log("output: the encoder is not taking input; restarting it")
                 try:
                     ff.kill()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log("output: could not kill the wedged encoder (%s)" % exc)
         if not r and mono() - rb >= RBT and (not stk):
             stk = True
             skf = True
@@ -618,8 +618,8 @@ def pump():
                     # orphan would keep its contexts until the hub kills the process group). Kill it here.
                     try:
                         p.kill()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        log("output: could not kill a drained encoder that would not exit (%s)" % exc)
                 shut.pop(p.pid, None)
                 SK.discard(p.pid)   # prune with the reap: a recycled pid must not inherit a stale mark
                 QF.discard(p.pid)
@@ -1926,6 +1926,7 @@ while not gone():
                 warned.add(QMAX)
                 log("playback is behind what has been fetched (more than %.0fs queued); reading it at playback speed" % QMAX)
             while Qs[0] > QMAX - 5 and (not gone()):
+                rb = mono()   # the pause is deliberate: keep the pump's stuck-fetch watchdog from firing on it
                 time.sleep(0.2)
             if gone():
                 continue

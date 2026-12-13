@@ -59,7 +59,11 @@ async function loadDraft() {
     // saveDraft no-opped, and the pending bar promised "kept" for changes that existed only in this tab.
     if (S !== st) return;
     if (!draft.warned) { draft.warned = true; toastError("Could not load unsaved suggestions; retrying", e); }
-    setTimeout(() => { if (S === st && !draft.loaded) loadDraft(); }, 5000);
+    setTimeout(async () => {
+      if (S !== st || draft.loaded) return;
+      await loadDraft();
+      if (S === st && draft.loaded) renderFrame();   // recovered suggestions become visible at once
+    }, 5000);
     return;
   }
   if (!S) return;

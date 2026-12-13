@@ -1286,7 +1286,13 @@ class PlexHandler(BaseHTTPRequestHandler):
         info = self.library.part(int(part.get("id")))
         if not info:
             raise Refused(404, "Not Found")
-        facts = self.service.facts.ensure(part.get("id"), wait=True) or {}
+        facts = self.service.facts.ensure(part.get("id"), wait=True)
+        if facts is None and not self.service.settings().get("convert_heavy"):
+            # Unknown source (the bounded probe wait ran out, or the read failed): plan({}) reads as light and
+            # would bypass the convert_heavy refusal on a possibly-4K/HDR/DV title. Unknown counts as heavy
+            # while heavy conversion is off (CodeRabbit review, PR #43).
+            raise Refused(403, HEAVY_OFF)
+        facts = facts or {}
         fields = transcodemod.client_fields(self.query, self.headers)
         protocol = "dash" if extension == "mpd" else "hls"
         the_plan = transcodemod.plan(facts, self._plan_query(protocol), fields)

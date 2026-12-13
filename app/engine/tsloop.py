@@ -502,8 +502,8 @@ def pump():
                 log("output: the encoder is not taking input; restarting it")
                 try:
                     ff.kill()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log("output: could not kill the wedged encoder (%s)" % exc)
         if skf and mono() - rb < 25:
             skf = False
         if not r and mono() - lw > 3 and (not ob % 188) and (mono() - wb < 10) and (mono() - rb < 25):
@@ -550,8 +550,8 @@ def pump():
                     # Still alive after its stdout closed: popped, so killall could never reach it. Kill here.
                     try:
                         p.kill()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        log("output: could not kill a drained encoder that would not exit (%s)" % exc)
                 shut.pop(p.pid, None)
                 SK.discard(p.pid)   # prune with the reap: a recycled pid must not inherit a stale mark
                 QF.discard(p.pid)

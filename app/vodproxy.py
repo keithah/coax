@@ -342,6 +342,8 @@ class Play:
         self.stray = stray             # made only by reads that look stray (see Plays.serve), not yet any other read
         self.resting = False           # its player opened another title: it holds no provider connection while idle
         self.ahead = AHEAD_MIN         # its read-ahead in bytes (Plays.ahead_for), worked out again every AHEAD_RECHECK
+        self.hold_floor = 0            # eviction threshold floor while a paused buffer built under a larger
+                                       # read-ahead drains (ahead_for sets it when the cap shrinks)
         self.ahead_at = None           # when it was last worked out (monotonic)
         self.ahead_logged = 0          # the read-ahead last written to the log
         self.unneeded = None           # since when no request has wanted bytes from the provider (monotonic)
@@ -375,7 +377,7 @@ class Play:
 
     def hold_limit(self):
         """The most this play keeps in memory for its players: its read-ahead plus two pieces, PLAY_HOLD at least."""
-        return max(PLAY_HOLD, self.ahead + 2 * PIECE_HOLD)
+        return max(PLAY_HOLD, self.ahead + 2 * PIECE_HOLD, self.hold_floor)
 
     def keeps_line_for(self):
         """Seconds it keeps its line once nothing wants bytes from the provider (see LINGER). 0 for a title left."""
@@ -490,6 +492,14 @@ class Plays:
             plays = len(self._plays)
         if plays > 1:
             ahead = min(ahead, max(AHEAD_MIN, AHEAD_MAX // plays))
+        # A smaller fetch window must not evict a buffered paused response built under the larger one
+        # (CodeRabbit review, PR #43): keep the previous eviction threshold as a floor until the buffer drains.
+        new_limit = max(PLAY_HOLD, ahead + 2 * PIECE_HOLD)
+        held_now = sum(len(w.buf) for w in play.wants)
+        if held_now > new_limit:
+            play.hold_floor = max(play.hold_floor, play.hold_limit())
+        elif held_now <= new_limit:
+            play.hold_floor = 0
         play.ahead = ahead
         play.ahead_at = now
         if play.ahead != play.ahead_logged:

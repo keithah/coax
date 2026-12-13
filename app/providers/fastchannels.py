@@ -29,6 +29,8 @@ import threading
 import time
 from urllib.parse import quote
 
+import requests
+
 from . import catalog, m3u
 from .net import ProviderError, get, read_body
 
@@ -211,22 +213,38 @@ def line_serves(provider, line, fc_id):
     return (str(fc_id) in bridged(provider)) == ((line or {}).get("id") == BRIDGE_LINE)
 
 
+def _playlist_body(fetch, label):
+    """A playlist body, fetched and read under one retry (CodeRabbit review, PR #43): streaming the read
+    after get() returned means a connection dropping mid-body is not covered by net.get's retry loop, so the
+    pair retries together once. A 404 from the request itself never retries (the feed fallback keys on it)."""
+    for attempt in range(2):
+        resp = fetch()
+        try:
+            return read_body(resp, time.monotonic() + PLAYLIST_DEADLINE, label, m3u.DOWNLOAD_CAP)
+        except requests.RequestException:
+            # A dropped connection mid-body: retry the pair once. ProviderError (deadline, size cap) is
+            # deterministic, so it propagates without a wasted second attempt.
+            if attempt:
+                raise
+            log.warning("%s: body read failed, retrying once", label)
+        finally:
+            resp.close()
+    raise ProviderError("%s not read" % label)   # unreachable: the loop returns or raises
+
+
 def bridge_entries(provider):
     """{(number, name): (play URL, XMLTV id)} of the bridge's playlist. The bridge lists FC's channels under FC's own
     number and name, so both together join them (as feed_ids does): a renumber between the two reads must not hand
     a channel another one's stream."""
     line = bridge_line(provider)
     root = line["server"].strip().rstrip("/")
-    resp = get(root + BRIDGE_PLAYLIST, provider, label="DRM bridge playlist", stream=True)
-    try:
-        # Streamed and capped (Dec 2026 review): resp.content would read a hostile bridge's endless body whole.
-        body = read_body(resp, time.monotonic() + PLAYLIST_DEADLINE, "DRM bridge playlist", m3u.DOWNLOAD_CAP)
-        if not body.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
-            # An error or proxy page, or a bridge still starting: not a list of no channels.
-            raise ProviderError("the DRM bridge answered with something other than a playlist")
-        entries = m3u.parse_bytes(body)["entries"]
-    finally:
-        resp.close()
+    # Streamed and capped (Dec 2026 review): resp.content would read a hostile bridge's endless body whole.
+    body = _playlist_body(lambda: get(root + BRIDGE_PLAYLIST, provider, label="DRM bridge playlist", stream=True),
+                          "DRM bridge playlist")
+    if not body.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
+        # An error or proxy page, or a bridge still starting: not a list of no channels.
+        raise ProviderError("the DRM bridge answered with something other than a playlist")
+    entries = m3u.parse_bytes(body)["entries"]
     return {(e["num"], e["tvg_name"] or e["name"]): (e["url"] if "://" in e["url"] else root + "/" + e["url"].lstrip("/"),
                                                      e["tvg_id"])
             for e in entries if e["num"] and e["url"]}
@@ -325,17 +343,15 @@ def feed_ids(provider):
     feed names the guide of a channel coax has not resolved yet. The native feed (GUIDE) answers 404 while FC's
     native output is off: then the plain /m3u, and the state says so for guide_url."""
     plain = False
+    fetch = lambda: _get(provider, GUIDE + "/m3u", "FastChannels feed", stream=True)
     try:
-        resp = _get(provider, GUIDE + "/m3u", "FastChannels feed", stream=True)
+        body = _playlist_body(fetch, "FastChannels feed")
     except ProviderError as exc:
         if not str(exc).endswith("HTTP 404"):
             raise
-        plain, resp = True, _get(provider, "/m3u", "FastChannels feed", stream=True)
-    try:
-        body = read_body(resp, time.monotonic() + PLAYLIST_DEADLINE, "FastChannels feed", m3u.DOWNLOAD_CAP)
-        entries = m3u.parse_bytes(body)["entries"]
-    finally:
-        resp.close()
+        plain = True
+        body = _playlist_body(lambda: _get(provider, "/m3u", "FastChannels feed", stream=True), "FastChannels feed")
+    entries = m3u.parse_bytes(body)["entries"]
     set_plain_guide(provider, plain)
     return {(e["num"], e["tvg_name"]): e["tvg_id"] for e in entries if e["num"] and e["tvg_id"]}
 

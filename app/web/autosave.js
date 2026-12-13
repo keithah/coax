@@ -34,7 +34,7 @@ export function keepOnServer(d, key, { send, alive, current, saved, conflict, re
         if (!adopted && alive() && current()) {
           d.again = false;
           setTimeout(() => { if (alive() && current()) retry(); }, 5000);
-        } else if (adopted && lostEdits && alive()) {
+        } else if (adopted && (lostEdits || d.again) && alive()) {   // d.again re-read: edits made during the recovery itself count too
           toastError(`Changes made just now were replaced by the newer copy from another window (the ${what} could not be merged)`);
         }
         return;

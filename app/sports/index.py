@@ -365,7 +365,10 @@ def _match_with_guide(match):
                     continue
                 try:
                     readers[str(p["id"])] = gindex.Reader("xmltv-%s" % p["id"])
-                except Exception:  # noqa: BLE001 - no index yet (or unreadable): no guide evidence from this provider
+                except FileNotFoundError:
+                    continue   # no index built for this provider yet: no guide evidence, expected
+                except Exception:  # noqa: BLE001 - an unreadable index loses its evidence, but say so
+                    log.warning("sports matching: guide index of provider %s not read", p["id"])
                     continue
             return match.find(config, games, guide=readers or None)
         finally:
