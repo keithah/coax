@@ -200,6 +200,11 @@ FastChannels networks have no guide data (Fubo's CBS row: 0 programs).
 2. **Event rows and slots by name.** FastChannels event rows ("Arsenal v. Bournemouth", "Serie A - Lazio vs.
    AS Roma") and IPTV event slots, matched with the existing slot-name parsing (`events.parse`) and `_same_game`.
 3. **Guide programs.** Any stream whose guide shows the two teams within the window, through the guide index.
+4. **Games without two sides** (a card, a race, a tournament; Dec 12, 2026): an event row or guide program whose
+   event text has every word of the game's event name (its title up to the first ":" or " - ", "UFC 335" of
+   "UFC 335: Oliveira vs. Lopes", when that is two words or more) and whose time falls within the game, from 30
+   minutes before its start to its end (a fight card 7 hours; a countdown or weigh-in show is never the card).
+   Untimed games and one-word names match nothing; two-team games keep rules 2 and 3 only.
 
 **Order:** provider priority (the Providers page order; the maintainer's is FastChannels, HDHomeRun, IPTV),
 then a channel of the game's network before an event slot, then the user's audio language (Spanish and English

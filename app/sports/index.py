@@ -139,6 +139,32 @@ def _espn_country(g):
     return dict(g, country=country, kind=taxonomy.league_kind(g.get("league"), True) if country else "international")
 
 
+def _pair(a, b):
+    """Two [away, home] lists of the same two sides, in either order (common._same_team level 1, same squad)."""
+    def one(x, y):
+        return squad(x["name"]) == squad(y["name"]) and common._same_team(_base(x["name"]), _base(y["name"]), 1)
+    return one(a[0], b[0]) and one(a[1], b[1]) or one(a[0], b[1]) and one(a[1], b[0])
+
+
+def _espn_filed(games):
+    """{TheSportsDB league id: country} for a national league whose games ESPN also lists (same sides, starts
+    within CLOCK_NEAR), when every such game is in one country of ESPN's. TheSportsDB's strCountry is the venue's:
+    its NHL games in Toronto and Ottawa made a second NHL under Canada (production, Dec 12, 2026)."""
+    espn = {}
+    for g in games:
+        if g["source"] == "espn" and len(g.get("teams") or []) == 2 and g.get("country"):
+            espn.setdefault((g["sport"], g["start"] // NEAR), []).append(g)
+    seen = {}
+    for g in games:
+        if g["source"] != "thesportsdb" or len(g.get("teams") or []) != 2 or not g.get("country") \
+                or not g.get("league_id"):
+            continue
+        for e in (e for n in (-1, 0, 1) for e in espn.get((g["sport"], g["start"] // NEAR + n), ())):
+            if abs(e["start"] - g["start"]) <= NEAR and _pair(e["teams"], g["teams"]):
+                seen.setdefault(g["league_id"], set()).add(e["country"])
+    return {k: v.pop() for k, v in seen.items() if len(v) == 1}
+
+
 def _bucket_keys(name):
     """Every key under which a team that common._same_team (levels 0 and 1) could match this name is filed: its
     words, and each run of 2 or 3 initials of words next to each other ("KC" in Kansas City). Two names that match
@@ -505,6 +531,14 @@ def _build(raw, now, kept=None, known=()):
     source_games = [g for g in source_games if g.get("sport") and last(g) >= now]
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
     source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
+    # TheSportsDB names where a game is played: its league takes the country ESPN files the same games in
+    filed = _espn_filed(source_games)
+    source_games = [dict(g, country=filed[g["league_id"]]) if g["source"] == "thesportsdb" and g.get("country")
+                    and g.get("league_id") in filed else g for g in source_games]
+    # and a teamless event (a golf round, a race, a card) is its series', never its venue's: below, the series' name
+    # or another source's league of that name may give a country, else it is International
+    source_games = [dict(g, country="") if g["source"] == "thesportsdb" and not g.get("teams") else g
+                    for g in source_games]
     # JustWatch names no country: a national league takes the one another source gives the same league name
     countries = {(g["sport"], common._key(g.get("league"))): g["country"] for g in source_games if g.get("country")}
     # and a league no source gives a country takes the one its name says (taxonomy): a cricket league by the table,

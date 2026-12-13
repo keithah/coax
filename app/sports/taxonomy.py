@@ -57,10 +57,6 @@ ESPN_COUNTRY = {
     "womens-college-water-polo": US,
 }
 
-# TheSportsDB's strCountry is where a game is played: a league of two countries takes its own (idLeague -> country),
-# so its games in Canada meet ESPN's copies, filed in the United States. 5338: the NLL.
-SPORTSDB_COUNTRY = {"5338": US}
-
 # An ESPN soccer slug starts with its country's code ("kor.1", "eng.fa", "usa.nwsl"): FIFA's trigram, or ESPN's own.
 # The table wins over the country ESPN's league detail names, so one country has one spelling ("USA" there).
 SOCCER_COUNTRY = {
@@ -92,11 +88,14 @@ SOCCER_COUNTRY = {
 SOCCER_INTERNATIONAL = {"fifa", "uefa", "conmebol", "concacaf", "afc", "caf", "ofc", "aff", "global", "club",
                         "friendly", "nonfifa", "campeones"}
 
-# Competitions only JustWatch lists, which names no country (common._key of the name -> country).
+# Competitions whose name says no country, listed only by sources that give none (JustWatch) or give the venue's
+# (TheSportsDB's teamless events): common._key of the name -> country.
 NAMED_COUNTRY = {
     "k league 1": "South Korea", "k league 2": "South Korea", "laliga 2": "Spain", "primera federacion": "Spain",
     "2nd bundesliga": "Germany", "3 liga": "Germany", "women bundesliga": "Germany", "bbl pokal": "Germany",
     "serie a women": "Italy", "super lig": "Turkey", "lnb elite": "France",
+    # wrestling promotions, whose events TheSportsDB files by venue (production, Dec 12, 2026)
+    "wwe": US, "aew": US, "njpw": "Japan", "cmll": "Mexico", "caged steel": "United Kingdom",
 }
 
 # Cricket: ESPN's cricket league ids are numbers that carry no country, and the header names none. A league whose

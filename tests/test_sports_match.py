@@ -184,3 +184,78 @@ class FindTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+UFC = int(datetime.datetime(2026, 12, 12, 22, 0, tzinfo=datetime.timezone.utc).timestamp())     # 5 PM ET
+
+
+def event(key, title, start, sport="Combat", stop=None, timed=True, final=False):
+    return {"key": key, "start": start, "stop": stop, "title": title, "sport": sport, "country": "", "league": "",
+            "teams": [], "broadcasts": [], "timed": timed, "final": final}
+
+
+class TeamlessTest(unittest.TestCase):
+    """Games without two sides (a card, a race, a tournament) found by their event's name. The stream names are
+    production's catalog of Dec 12, 2026."""
+
+    CATS = {3: {"streams": [
+        stream(1, "Paramount+ 19: UFC: UFC 335: English @ 12 Dec 05:00 PM ET", "USA | Paramount+ Sports Event"),
+        stream(2, "DAZN CA 52: UFC 335: Oliveira vs. Lopes @ 12 Dec 09:00 PM ET", "CA | Dazn Events"),
+        stream(3, "Sportsnet+ 13: UFC 335 - Oliveira vs. Lopes Prelims @ 12 Dec 07:00 PM ET", "CA | Sportsnet +"),
+        stream(4, "LIVE EVENT 27 - UFC 334: Multiview", "Live Pay-Per View"),
+        stream(5, "LIVE EVENT 01 - 5pm UFC 335 UFC 335 Oliveira v Lopes", "Live Pay-Per View"),
+        stream(6, "US: UFC", "USA | Pluto TV"),
+        stream(7, "Paramount+ 30: UFC: UFC 336: English @ 19 Dec 05:00 PM ET", "USA | Paramount+ Sports Event"),
+        stream(10, "TSN+ 08: PGA/LPGA TOUR: Grant Thornton Invitational - Round 2 @ 12 Dec 03:00 PM ET", "CA | TSN+"),
+        stream(11, "CBC Gem 01: FIS Alpine Skiing World Cup: Men's Giant Slalom Run 1 - Val d'Isère @ 12 Dec 04:00 AM ET",
+               "CA | CBC Gem Sports"),
+        stream(12, "CBC Gem 06: FIS Freestyle Ski World Cup: Women's Moguls - Ruka @ 12 Dec 05:15 AM ET",
+               "CA | CBC Gem Sports"),
+        stream(13, "Disney+ Events 56: 2026/27 World Darts Championship (First Round) @ 12 Dec 02:00 PM ET"),
+        stream(14, "ESPN+ 60: UFC 335 Countdown @ 12 Dec 04:45 PM ET", "USA | ESPN+"),
+        stream(15, "Sportsnet+ 18: UFC 335 - Oliveira vs. Lopes @ 12 Dec 08:50 PM ET", "CA | Sportsnet +")]}}
+
+    def ids(self, g, **kw):
+        return [(s["stream_id"], s["evidence"]) for s in find([g], self.CATS, **kw)[g["key"]]]
+
+    def test_a_card_is_found_by_its_name_and_time(self):
+        # production's UFC 335 as indexed at 6 PM ET: ESPN's start (5 PM ET), no stop, already "final"
+        got = find([event("ufc", "UFC 335: Oliveira vs. Lopes", UFC, final=True)], self.CATS)["ufc"]
+        # the prelims and the main card at 8:50 and 9 PM are the card's too; its countdown show, another card, a
+        # stream without a time and a channel are not
+        self.assertEqual([(s["stream_id"], s["evidence"]) for s in got], [(1, True), (2, True), (3, True), (15, True)])
+        self.assertTrue(got[0]["why"].startswith("event UFC 335"))
+
+    def test_a_tournament_is_found_on_any_of_its_days(self):
+        thu = UFC - 41 * 3600       # Dec 11 05:00Z to Dec 14 05:00Z, as ESPN lists it
+        self.assertEqual(self.ids(event("gt", "Grant Thornton Invitational", thu, "Golf", stop=thu + 3 * 86400)),
+                         [(10, True)])
+
+    def test_a_race_is_found_by_its_title(self):
+        start = UFC - 13 * 3600     # 09:00Z, TheSportsDB's time
+        self.assertEqual(self.ids(event("gs", "Mens Giant Slalom at Val d'Isère", start, "Winter Sports")), [(11, True)])
+
+    def test_what_never_matches(self):
+        self.assertEqual(self.ids(event("x", "UFC 335", UFC + 4 * 86400)), [])                      # another day
+        self.assertEqual(self.ids(event("x", "UFC 335: Oliveira vs. Lopes", UFC, timed=False)), [])  # no clock
+        self.assertEqual(self.ids(event("x", "Final", UFC)), [])                                    # one word
+        self.assertEqual(self.ids(event("x", "UFC 337", UFC)), [])                                  # another number
+        # a game with two sides is still matched by its sides only
+        two = dict(event("x", "UFC 335", UFC), teams=[{"name": "Oliveira"}, {"name": "Lopes"}])
+        self.assertEqual(self.ids(two), [])
+
+    def test_guide_programs_naming_the_event(self):
+        Program = namedtuple("Program", "channel start title")
+
+        class Reader:
+            def search(self, text, channels, start, stop, limit):
+                self.asked = text
+                return [Program("ch.one", UFC, "UFC 335: Oliveira vs. Lopes"), Program("ch.two", UFC - 900, "UFC 335 Countdown")]
+
+        reader = Reader()
+        cats = {3: {"streams": [stream(9, "Channel One", tvg="ch.one"), stream(8, "Channel Two", tvg="ch.two")]}}
+        g = event("ufc", "UFC 335: Oliveira vs. Lopes", UFC)
+        now = datetime.datetime.fromtimestamp(UFC - 3600, datetime.timezone.utc)
+        got = match.find(CONFIG, [g], catalogs=cats, now=now, guide={3: reader})["ufc"]
+        self.assertEqual([(s["stream_id"], s["evidence"]) for s in got], [(9, True)])
+        self.assertEqual(reader.asked, "335 ufc")     # every word, in any order
