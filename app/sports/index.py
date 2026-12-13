@@ -197,7 +197,8 @@ def _sportsdb_countries(games, remembered=None):
     espn, out = {**(remembered or {}), **_espn_filed(games)}, {}
     for lid, (g, n) in venues.items():
         top, count = n.most_common(1)[0]
-        out[lid] = espn.get(lid) or _name_country(g) or (top if count > MOST * sum(n.values()) else "")
+        out[lid] = espn.get(lid) or _name_country(g) or (
+            "" if taxonomy._INTERNATIONAL.search(g.get("league") or "") or count <= MOST * sum(n.values()) else top)
     return out, espn
 
 

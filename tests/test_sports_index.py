@@ -854,6 +854,14 @@ class CrossBorderLeagueTest(unittest.TestCase):
         self.assertEqual({g["league_key"] for g in built["games"]},
                          {"handball/intl/european-womens-handball-championship"})
 
+    def test_an_international_club_competition_beats_the_venue_majority(self):
+        # production, Dec 12, 2026: Basketball Champions League Americas, 2 of 3 games in Argentina
+        games = [dict(game("thesportsdb", str(i), "Basketball Champions League Americas", "5100", NOW + i * H,
+                           ("Flamengo", "f%d" % i), ("Quimsa", "q%d" % i), country=c), sport="Basketball")
+                 for i, c in enumerate(("Argentina", "Argentina", "Brazil"))]
+        built = index._build({("thesportsdb", "", "20261212"): (NOW, games)}, NOW)
+        self.assertEqual(set(built["leagues"]), {"basketball/intl/basketball-champions-league-americas"})
+
     def test_the_uk_elite_ice_hockey_league_is_the_united_kingdoms(self):
         # production, Dec 12, 2026: 5 games in Scotland, 2 in England, 1 in Northern Ireland
         games = [dict(game("thesportsdb", str(i), "UK Elite Ice Hockey League", "4381", NOW + i * H,
