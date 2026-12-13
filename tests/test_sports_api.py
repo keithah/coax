@@ -546,6 +546,13 @@ class SportsRecordApiTest(SportsGuideApiTest):
         self.store.update(lambda cfg: cfg["lineups"].append(
             {"id": "tv", "name": "TV", "guide": "xmltv", "channels": [], "dvr": {"key": "coaxtv"}}))
 
+    def test_a_request_that_cannot_be_kept_leaves_no_guide_entry(self):
+        from app.sports import record
+        key = self.games()["Arsenal at Bournemouth"]["key"]
+        with mock.patch.object(record, "hold", side_effect=OSError("read-only file system")):
+            self.assertEqual(self.post("/api/sports/record", {"key": key, "on": True})[0], 500)
+        self.assertEqual(self.store.get()["sports"]["guide"], [])
+
     def test_the_counter_says_when_no_lineup_lists_game_channels(self):
         self.assertNotIn("unlisted", self.get("/api/sports/day", date=self.date)["counter"])
         self.store.update(lambda cfg: [l.update(guide="gracenote") for l in cfg["lineups"]])

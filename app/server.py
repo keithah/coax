@@ -3950,6 +3950,11 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 request = record.hold(game, added)
             except OSError:
+                if added:   # take back the guide entry just added: with no request, nothing would ever remove it
+                    try:
+                        record.unpick(self.app.store, [key])
+                    except Exception:  # noqa: BLE001 - the answer below still says nothing was recorded
+                        log.exception("could not take back the guide entry of %s", key)
                 raise ApiError(500, "Could not keep the recording request on disk (see Logs); nothing was recorded")
             # Wake the DVR syncer even when the game was already followed (added=False, no config write above):
             # _record runs at the end of a sync pass, and without the wake a Record pressed minutes before
