@@ -1441,6 +1441,22 @@ class HlsServingTests(unittest.TestCase):
         self.assertEqual(sum(l["used"] for l in h.line_status()), 1)
         got[0].close()
 
+    def test_a_dead_engine_is_not_tuned_again_at_once(self):
+        cfg = hls_config([("fc", "x")], lines=(0,))
+        h, _ = make(cfg, "--exit-after", "0.2")
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertTrue(wait_for(lambda: session.closed, 10))
+        self.assertEqual(h.hls_session("uuid-1", "ip", "ua"), (None, False))    # the player's next ask: wait
+        n, until = h._hls_died["uuid-1"]
+        self.assertEqual(n, 1)
+        self.assertTrue(0 < until - time.monotonic() <= 1.0)
+        h._hls_died["uuid-1"] = (n, time.monotonic() - 0.01)                    # the wait is over: tuned again
+        again, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertIsNotNone(again)
+        self.assertTrue(wait_for(lambda: again.closed, 10))
+        self.assertEqual(h._hls_died["uuid-1"][0], 2)                           # died young again: twice as long
+        self.assertTrue(1.0 < h._hls_died["uuid-1"][1] - time.monotonic() <= 2.0)
+
     def test_reaper_sweeps_idle_without_any_hls_request(self):
         cfg = hls_config([("fc", "x")], lines=(0,))
         h, _ = make(cfg)

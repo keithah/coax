@@ -920,6 +920,12 @@ class Hub:
             return
         log.warning("[%s] HLS engine exited; closing its serving session so the next fetch re-tunes",
                     session.name)
+        # The player asks again within a second or two, and each ask would tune: an engine that dies at once
+        # (a dead address) hammered the provider. Wait like any other tune does, doubling to 15 s; never give up.
+        with self._lock:
+            died = self.__dict__.setdefault("_hls_died", {})
+            n = died.get(str(session.uuid), (0, 0.0))[0] + 1 if time.monotonic() - began < 60 else 1
+            died[str(session.uuid)] = (n, time.monotonic() + min(15.0, 2.0 ** (n - 1)))
         try:
             self._health("problem", session.channel_id, session.cur_key, "dead")
         except Exception:  # noqa: BLE001
@@ -989,6 +995,9 @@ class Hub:
         # first fetches each tuned (two provider connections for one viewer). The second waits, then finds the first's.
         with self._lock:
             gate = self.__dict__.setdefault("_hls_gates", {}).setdefault(str(uuid), threading.Lock())
+            wait = self.__dict__.setdefault("_hls_died", {}).get(str(uuid), (0, 0.0))[1] - time.monotonic()
+        if wait > 0:
+            return None, False      # its engine just died: the player's next ask after the wait tunes again
         with gate:
             with self._lock:
                 found = next((s for s in self._sessions if not s.closed and str(s.channel_id) == str(channel_cfg.get("id"))
