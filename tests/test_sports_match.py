@@ -206,6 +206,11 @@ class FindTest(unittest.TestCase):
         self.assertEqual([s["provider_kind"] for s in got], ["hdhomerun"] * 3)
         self.assertEqual(match.badge(got), "hdhomerun")
 
+    def test_numbered_tuner_name_is_bare_only_for_a_broadcast_network(self):
+        cats = {2: {"streams": [stream("703", "ESPN 3", "HDHomeRun"), stream("11.1", "FOX 11", "HDHomeRun")]}}
+        got = find([game(casts=[cast("ESPN"), cast("Fox")])], cats)["g1"]
+        self.assertEqual([s["stream_id"] for s in got], ["11.1"])
+
     def test_tuner_callsign_needs_the_index(self):
         # Without the station map a tuner channel is just a call sign: it never matches a network name.
         cats = {2: {"streams": [stream("2.1", "KTVU-HD", "HDHomeRun")]}}

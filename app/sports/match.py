@@ -24,7 +24,7 @@ import re
 import zoneinfo
 
 from app import names
-from app.guide import events
+from app.guide import events, gracenote
 from app.providers import is_enabled
 
 from . import common
@@ -265,7 +265,8 @@ class _Streams:
                     # A tuner naming the network itself ("FOX 11", "ION"): the channel number is
                     # part of the GuideName, so index the bare network name too.
                     words = _channel_key(name).split()
-                    if words and words[-1].isdigit():
+                    # broadcast networks only: "ESPN 3" is not ESPN
+                    if words and words[-1].isdigit() and " ".join(words[:-1]).upper() in gracenote.AFFILIATE:
                         self.by_channel.setdefault(" ".join(words[:-1]), []).append(rec)
                 group = common._key(s.get("group") or "")
                 self.by_group.setdefault(group, []).append(rec)
