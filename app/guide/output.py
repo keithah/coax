@@ -233,8 +233,10 @@ def numbered(config, lineup_id):
 
 def carries_games(lineup):
     """Whether a lineup lists the game channels: switched on and sending XMLTV (D3): a Gracenote-only lineup cannot
-    carry custom programs."""
-    return lineup.get("enabled", True) is not False and (lineup.get("guide") or "per-channel") != "gracenote"
+    carry custom programs. Nor a lineup opted in to direct HLS: Channels DVR takes one format per source, and a
+    game channel's streams are whatever the providers have, so its address there (game-<n>.m3u8) answered 404."""
+    return (lineup.get("enabled", True) is not False and (lineup.get("guide") or "per-channel") != "gracenote"
+            and lineup.get("direct_hls") is not True)
 
 
 def games(config, lineup):
