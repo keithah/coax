@@ -32,6 +32,8 @@ INVALID_TTL = 30.0
 CACHE_LIMIT = 4096
 TIMEOUT = 3.0
 CANARY_EVERY = 60.0
+CANARY_RETRY = 5.0      # an unanswered check is tried again this soon: a sidecar back after a second must not
+                        # refuse every uncached viewer for the rest of a minute
 
 Grant = collections.namedtuple("Grant", "valid movies tv")
 DENIED = Grant(False, False, False)
@@ -156,7 +158,7 @@ class Authorizer:
 
     def _check_canary(self):
         """Make sure the sidecar refuses a made-up token; else clear its allowed networks, else fail closed.
-        An unreachable sidecar is remembered for CANARY_EVERY (RevEngine review): without the backoff, every
+        An unreachable sidecar is remembered for CANARY_RETRY (RevEngine review): without the backoff, every
         request re-asked serially behind this lock for a full TIMEOUT. Only a failed ASK stamps it: the
         lets-anyone-in path below asked successfully, so the next request may ask again (and succeed once the
         networks are cleared)."""
@@ -164,7 +166,7 @@ class Authorizer:
             now = self.clock()
             if self._canary_at is not None and now - self._canary_at < CANARY_EVERY:
                 return
-            if self._canary_try is not None and now - self._canary_try < CANARY_EVERY:
+            if self._canary_try is not None and now - self._canary_try < CANARY_RETRY:
                 raise SidecarDown("the Plex sidecar did not answer")   # unreachable moments ago: fail fast
             try:
                 lets_in = self._ask("coax-canary-" + secrets.token_hex(16)).valid
