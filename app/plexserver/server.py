@@ -1060,6 +1060,9 @@ class PlexHandler(BaseHTTPRequestHandler):
     def h_decision(self):
         key = _key_of(self.query.get("path"))
         _item, part = self._playable(key)
+        # The wait is bounded (another title's probe can hold the one probe lock for a minute). Past it the
+        # decision is made without the file's facts: direct play is tried, as most apps can, and a conversion
+        # is refused as "not read yet" while heavy conversion is off. Waiting longer stalled unrelated titles.
         self.service.facts.ensure(part.get("id"), wait=True)
         doc = self.library.metadata(str(key))   # again, now with the facts in it
         items = _metadata(doc)
