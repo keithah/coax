@@ -279,7 +279,8 @@ export const api = {
   sportsSearch: (q, offseason, all) => get(routes.sportsSearch(q, offseason, all)),
   // {filter: {sports|regions|countries|leagues|teams: {mode: all|only|never, items}}, names: {key: {name, sport, country}}, sports, regions, countries: [{country, region}]}
   sportsFilter: () => get(routes.sportsFilter()),
-  sportsFilterSave: (dimension, mode, items) => post(routes.sportsFilter(), { dimension, mode, items }),
+  // one change on the server's current filter: {dimension, mode} or {dimension, item, on}; 200 {filter}
+  sportsFilterSave: (change) => post(routes.sportsFilter(), change),
   // {date, sport, days: [{date, games}] x14, leagues: [{key, name, country, kind, logo, in_guide, games}], sports: [{sport, pinned, games}], counter: {used, limit}}
   sportsDay: (date, sport, offseason) => get(routes.sportsDay(date, sport, offseason)),
   // {sport, countries: [{country, leagues: [{key, name, kind, in_guide, games, teams: [{key, name, logo, in_guide, games}]}]}]}

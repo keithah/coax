@@ -3427,19 +3427,27 @@ class Handler(BaseHTTPRequestHandler):
                 "countries": [{"country": c, "region": regions.region(c)} for c in index.countries()]}
 
     def h_sports_filter_save(self):
-        """Save one dimension of the page's filter: {dimension, mode: all|only|never, items: [...]}."""
+        """Change one dimension of the page's filter on the server's current state: {dimension, mode: all|only|never}
+        sets its mode and keeps its items; {dimension, item, on} adds or removes one item."""
         body = self._body_object()
-        dim, mode, items = body.get("dimension"), body.get("mode"), body.get("items")
+        dim, mode, item, on = body.get("dimension"), body.get("mode"), body.get("item"), body.get("on")
         configmod = lazy("app.config")
         if dim not in configmod.SPORTS_FILTER:
             raise bad_request("dimension must be one of %s" % ", ".join(configmod.SPORTS_FILTER))
-        if mode not in configmod.SPORTS_FILTER_MODES:
+        if mode is not None and mode not in configmod.SPORTS_FILTER_MODES:
             raise bad_request("mode must be all, only or never")
-        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
-            raise bad_request("items must be a list of strings")
+        if item is not None and (not isinstance(item, str) or not item.strip() or not isinstance(on, bool)):
+            raise bad_request("item must be a name or key, with on true or false")
+        if mode is None and item is None:
+            raise bad_request("mode or item is required")
 
         def mutate(cfg):
-            cfg["sports"]["filter"] = dict(cfg["sports"]["filter"], **{dim: {"mode": mode, "items": items}})
+            d = dict(cfg["sports"]["filter"][dim])
+            if mode is not None:
+                d["mode"] = mode
+            if item is not None:
+                d["items"] = [i for i in d["items"] if i != item.strip()] + ([item.strip()] if on else [])
+            cfg["sports"]["filter"] = dict(cfg["sports"]["filter"], **{dim: d})
         self.app.store.update(mutate)
         return {"filter": self.app.store.get()["sports"]["filter"]}
 

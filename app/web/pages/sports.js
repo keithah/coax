@@ -286,9 +286,10 @@ export async function pickSearch(dim, text) {
   if (box && st.filter) box.innerHTML = picksHtml(st.filter, dim);
 }
 
-export async function saveDim(dim, mode, items = st.filter.filter[dim].items) {
+// One change, applied by the server to its current filter, so quick clicks or another device lose nothing.
+async function saveFilter(change) {
   try {
-    const r = await api.sportsFilterSave(dim, mode, items);
+    const r = await api.sportsFilterSave(change);
     st.filter.filter = r.filter;
   } catch (e) { toastError("Could not save the filter", e); }
   drawFilter();
@@ -296,11 +297,12 @@ export async function saveDim(dim, mode, items = st.filter.filter[dim].items) {
   return true;
 }
 
+export const saveDim = (dim, mode) => saveFilter({ dimension: dim, mode });
+
 export function pick(dim, item, on) {
-  const f = st.filter, items = f.filter[dim].items.filter((x) => x !== item);
   const found = (st.pickFound[dim] || []).find((x) => x.key === item);
-  if (found) f.names = { ...f.names, [item]: found };
-  return saveDim(dim, f.filter[dim].mode, on ? [...items, item] : items);
+  if (found) st.filter.names = { ...st.filter.names, [item]: found };
+  return saveFilter({ dimension: dim, item, on });
 }
 
 export const unpick = (dim, item) => pick(dim, item, false);
