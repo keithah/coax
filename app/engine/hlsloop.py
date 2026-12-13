@@ -924,18 +924,16 @@ def store_publish(n):
     so (EXT-X-DISCONTINUITY)."""
     if not SEGSTORE:
         return None
-    hit = None
-    while store_held and hit is None:
-        held = store_held.pop(0)
-        if held[0] == n:
-            hit = held
-        else:
-            try:
-                os.remove(os.path.join(SEGSTORE, held[1]))
-            except OSError:
-                pass
-    if hit is None:
-        return None
+    at = next((i for i, held in enumerate(store_held) if held[0] == n), None)
+    if at is None:
+        return None     # never held (its write failed): the segments held after it stay for their own turn
+    for held in store_held[:at]:
+        try:
+            os.remove(os.path.join(SEGSTORE, held[1]))
+        except OSError:
+            pass
+    hit = store_held[at]
+    del store_held[:at + 1]
     _n, name, dur, src = hit
     outseq = store_next[0]
     try:

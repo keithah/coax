@@ -75,8 +75,10 @@ class StoreTests(unittest.TestCase):
         self.assertEqual((ns["store_win"], self.files()), ([[0, 6.0], [1, 6.0]], ["0.ts", "1.ts", "q4.ts"]))
         with open(os.path.join(self.dir, "1.ts"), "rb") as f:
             self.assertEqual(f.read(), b"S106")
-        self.assertIsNone(ns["store_publish"](999))             # nothing held under that seq: nothing served
-        self.assertEqual((ns["store_win"], self.files()), ([[0, 6.0], [1, 6.0]], ["0.ts", "1.ts"]))
+        # 108 was never held (its write failed) but is still queued: 107, held before the writer got there, stays
+        self.assertIsNone(ns["store_publish"](108))
+        self.assertEqual((ns["store_win"], self.files()), ([[0, 6.0], [1, 6.0]], ["0.ts", "1.ts", "q4.ts"]))
+        self.assertEqual(ns["store_publish"](107), 2)
 
     def test_the_window_runs_three_target_durations_ahead_and_never_under_six_seconds(self):
         ns = self.ns
