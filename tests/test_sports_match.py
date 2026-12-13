@@ -241,6 +241,14 @@ class FindTest(unittest.TestCase):
         unmapped = {2: {"streams": [stream("22.1", "KRCB-DT", "HDHomeRun")]}}
         self.assertEqual(find([game(casts=[cast("Fox")])], unmapped, stations=stations)["g1"], [])
 
+    def test_same_network_in_two_countries_matches_both(self):
+        # No US cast: both countries' same-named networks match their own country's streams.
+        cats = {3: {"streams": [stream(1, "GB: Sky Sports Main Event"), stream(2, "IE: Sky Sports Main Event")]}}
+        casts = [cast("Sky Sports Main Event", country="United Kingdom"),
+                 cast("Sky Sports Main Event", country="Ireland")]
+        got = find([game(casts=casts)], cats)["g1"]
+        self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2])
+
     def test_replays_never_count(self):
         cats = {3: {"streams": [stream(1, "Arsenal v. Bournemouth (Replay)", "Peacock"),
                                 stream(2, "EPL 01: Arsenal vs Bournemouth Highlights @ 10:00 AM ET"),

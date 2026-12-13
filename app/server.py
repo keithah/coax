@@ -760,11 +760,12 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     match = lazy("app.sports.match")
     uhd = match.UHD
     # the networks carrying it, by the matcher's own US rule (one rule, displayed and matched alike);
-    # de-duplicated by canonical key, so "FOX" and "Fox" from two schedule sources read once
+    # de-duplicated by canonical name+country, so "FOX"/"Fox" from two sources read once while a
+    # same-named network in two countries still shows for each
     on, seen = [], set()
     for c in match.us_broadcasts(g.get("broadcasts")):
-        k = match._canon(c["name"])
-        if k and k not in seen:
+        k = (match._canon(c["name"]), match._country(c.get("country")) if c.get("country") else "US")
+        if k[0] and k not in seen:
             seen.add(k)
             on.append(c["name"])
     best = next((s for s in sources if not uhd.search(s.get("name") or "")), sources[0] if sources else None)

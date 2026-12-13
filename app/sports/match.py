@@ -325,11 +325,13 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None):
         tried = set()
         for cast in us_broadcasts(game.get("broadcasts")):
             key = _canon(cast.get("name") or "")
-            if not key or key in tried:
+            if not key:
                 continue
-            tried.add(key)
             # no country is US (ESPN); a country with no code here (TheSportsDB's "Japan") matches no channel
             want = _country(cast.get("country")) if cast.get("country") else "US"
+            if (key, want) in tried:
+                continue
+            tried.add((key, want))
             hits += [(rec, False, NETWORK, "broadcaster %s%s" % (cast.get("name"),
                     " (%s)" % rec["call_sign"] if rec.get("call_sign") else ""))
                     for rec in streams.by_channel.get(key, [])
