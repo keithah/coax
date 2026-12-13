@@ -298,6 +298,17 @@ class HistoryTests(Base):
         self.assertEqual((h["total"], h["stats"]["sessions"], h["stats"]["devices"]), (1, 1, 1))
         self.assertEqual(h["devices"], [{"name": "Bedroom", "brand": "firetv"}])
 
+    def test_programs_ending_on_channels_nobody_watches_do_not_cause_reads(self):
+        # A big source has a program ending somewhere every few seconds: only the watched channels' ends matter.
+        rows = self.fake.data["/devices/ANY/guide/now"]
+        rows += [{"Channel": {"Number": str(1000 + i)}, "Airings": [{"Time": NOW - 60, "Duration": 60 + 2 * i,
+                                                                      "Title": "Filler %d" % i}]} for i in range(300)]
+        for t in range(0, 600, int(dvrmon.POLL)):
+            self.fake.now = NOW + t
+            self.mon.poll()
+        reads = self.fake.calls.count(("GET", "/devices/ANY/guide/now"))
+        self.assertLessEqual(reads, 600 // int(dvrmon.TTL["now"]) + 2, reads)
+
     def test_clearing_the_dvr_closes_open_sessions(self):
         self.mon.poll()
         self.fake.now = NOW + 20

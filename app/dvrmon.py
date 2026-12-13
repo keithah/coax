@@ -561,8 +561,12 @@ class Monitor:
             return hit[1] if hit else None
         self._failing.discard(name)
         expires = now + TTL[name]
-        if name == "now":   # read again as soon as a current program ends
+        if name == "now":   # read again as soon as a current program ends, on a channel someone watches: the end
+            # of any program on any channel of any source (hundreds, staggered) meant a read at every poll
+            with self._lock:
+                watching = {str(s.get("channel")) for s in self._sessions.values()}
             ends = [a["Time"] + a["Duration"] for row in value if isinstance(row, dict)
+                    and str((row.get("Channel") or {}).get("Number")) in watching
                     for a in row.get("Airings") or [] if isinstance(a, dict)
                     and isinstance(a.get("Time"), (int, float)) and isinstance(a.get("Duration"), (int, float))
                     and a["Time"] + a["Duration"] > now]
