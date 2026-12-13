@@ -293,11 +293,14 @@ class Session:
         # stream out of its backup list (blocked, say): without it a failback kept the last backup's route.
         env["COAX_HOME_PROXY"] = self.home_socks or ""
         # Opted-in direct-HLS lineup: the loop also stores fetched segments (COAX_SEGSTORE) so
-        # the server can answer /stream/<uuid>.m3u8 from them. Store writes are best-effort and
-        # never disturb the reserve/lead pacing; without the env the loop behaves exactly as before.
+        # the server can answer /stream/<uuid>.m3u8 from them. The store is per session instance
+        # (mirroring COAX_SESSION's ~N): two sessions of one channel can tune different feeds, so
+        # a shared directory (and its fixed .tmp names) would let them overwrite each other's
+        # segments. Store writes are best-effort and never disturb the reserve/lead pacing;
+        # without the env the loop behaves exactly as before.
         if self.hub.channel_hls_direct(self.channel_id):
             env["COAX_HLS_SERVE"] = "1"
-            env["COAX_SEGSTORE"] = self.hub.segstore_dir(self.uuid)
+            env["COAX_SEGSTORE"] = self.hub.segstore_dir(self.uuid, self.instance)
         else:
             env.pop("COAX_HLS_SERVE", None)
             env.pop("COAX_SEGSTORE", None)
@@ -771,21 +774,46 @@ class Hub:
         except Exception:  # noqa: BLE001 - a failed check keeps the historical TS path
             return False
 
-    def segstore_dir(self, uuid):
-        """Directory holding one channel's stored HLS segments (hlsloop COAX_SEGSTORE)."""
+    def segstore_dir(self, uuid, instance=0):
+        """Directory holding one channel session's stored HLS segments (hlsloop COAX_SEGSTORE):
+        <data>/hlsseg/<uuid> for instance 0, <uuid>~<instance> beyond it, mirroring COAX_SESSION."""
         from app import config as configmod
-        return os.path.join(configmod.DATA_DIR, "hlsseg", str(uuid))
+        name = str(uuid) + ("~%d" % int(instance) if int(instance or 0) else "")
+        return os.path.join(configmod.DATA_DIR, "hlsseg", name)
+
+    def loop_state_path(self, channel_id, instance=0):
+        """The exact state file the loop of one session instance writes (/tmp/hlsloop-<md5>.json
+        plus the COAX_SESSION ~N suffix), so serving reads its own session's window only."""
+        name = "hlsloop-" + hashlib.md5(("ch" + str(channel_id)).encode()).hexdigest()
+        if int(instance or 0):
+            name += "~%d" % int(instance)
+        return os.path.join("/tmp", name + ".json")
+
+    def loop_state(self, channel_id, instance=0):
+        """That session instance's latest published state dict (its segment window lives there),
+        or {} when its loop has published nothing yet."""
+        try:
+            with open(self.loop_state_path(channel_id, instance), encoding="utf-8") as f:
+                state = json.load(f)
+            return state if isinstance(state, dict) else {}
+        except Exception:  # noqa: BLE001
+            return {}
 
     # -- HLS serving sessions (opted-in direct-HLS lineups) -----------------------------------
     # One engine session per channel serves playlist/segment HTTP fetches: the first fetch tunes
     # it (reserve/failover/feedhealth supervision all run as for a TS tune), later fetches reuse
-    # it, and it is closed after HLS_IDLE seconds without a fetch (the line slot goes back; the
-    # loop's state file makes the next tune a warm resume). Marked by `hls_last_seen` on the
-    # Session; regular TS sessions never carry the attribute and are never swept here.
+    # it, and it is closed after 30s without a fetch (the line slot goes back; the loop's state
+    # file makes the next tune a warm resume). Marked by `hls_last_seen` on the Session; regular
+    # TS sessions never carry the attribute and are never swept here. Which instance serves is
+    # whichever the tune lands on — per-instance stores/state keep every instance servable.
+    HLS_IDLE = 30.0
 
     def _ensure_started(self, session):
         """Spawn the engine now if it has not started (HLS serving has no iter_bytes reader to
-        trigger the lazy spawn; the loop must run so its segment store fills)."""
+        trigger the lazy spawn; the loop must run so its segment store fills), and watch it: in
+        store mode the engine writes no TS to stdout, so nothing drains the pipe in the iter_bytes
+        sense — a watcher thread waits on the process and closes the session on unexpected exit,
+        which frees the slot and lets the next fetch re-tune. No bytes are consumed for output."""
         with session._lock:
             if session.closed or session.proc is not None:
                 return
@@ -793,12 +821,71 @@ class Hub:
                 session.proc = session._spawn()
             except Exception as exc:  # noqa: BLE001
                 log.error("[%s] cannot start the engine: %s", session.name, exc)
+                return
+            proc = session.proc
+        threading.Thread(target=self._watch_hls_engine, args=(session, proc), daemon=True,
+                         name="coax-hlswatch-%s" % session.channel_id).start()
+
+    def _watch_hls_engine(self, session, proc):
+        """Wait on one HLS engine process: if it exits while its session is still the serving one,
+        close the session (slot freed, next fetch re-tunes). A session already closed, or one whose
+        engine was superseded (a hand switch started a new proc), is left alone."""
+        try:
+            proc.wait()
+        except Exception:  # noqa: BLE001
+            return
+        with session._lock:
+            if session.closed or session.proc is not proc:
+                return
+        log.warning("[%s] HLS engine exited; closing its serving session so the next fetch re-tunes",
+                    session.name)
+        try:
+            self._health("problem", session.channel_id, session.cur_key, "dead")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            session.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _start_hls_reaper(self):
+        """Start the idle reaper once (lazily, on the first HLS session): tick every ~10s and
+        close serving sessions idle past HLS_IDLE, whether or not any HLS request arrives —
+        a viewer that walks away must not hold the line slot forever. Daemon: it dies with the
+        process; shutdown() sets _hls_reaper_stop so it ends with the Hub."""
+        with self._lock:
+            if getattr(self, "_hls_reaper", None) is not None:
+                return
+            self._hls_reaper_stop = threading.Event()
+            thread = threading.Thread(target=self._hls_reaper_loop, args=(self._hls_reaper_stop,),
+                                      daemon=True, name="coax-hls-reaper")
+            self._hls_reaper = thread
+            thread.start()
+
+    def _hls_reaper_loop(self, stop):
+        while not stop.wait(10.0):
+            try:
+                self._sweep_hls_idle()
+            except Exception:  # noqa: BLE001 - the reaper never dies on one bad sweep
+                log.exception("hub: HLS idle sweep failed")
+
+    @staticmethod
+    def _hls_servable(session):
+        """True when this session's engine can fill a segment store: an opted-in HLS channel
+        whose tune landed on a TS-format stream runs tsloop, which never writes segments —
+        serving its variant would 503 for the session's whole life. HLS-format sessions (and
+        sessions whose format was never decided) serve; ts-format ones do not."""
+        return str(getattr(session, "fmt", "") or "").lower() != "ts"
 
     def hls_session(self, uuid, client_ip="", user_agent=""):
         """The live HLS-serve session for a channel, tuning one when none runs.
 
         Returns (session, full): session None means the channel cannot play (unknown/disabled/
-        no line); full True means every line was busy for this attempt (stream limit)."""
+        no line, or the only session tune could take runs a TS engine that writes no store);
+        full True means every line was busy for this attempt (stream limit). Any instance can
+        serve — state/store lookups bind to the returned session's instance — so a TS viewer
+        already holding instance 0 no longer blocks HLS playback on a free second slot."""
+        self._start_hls_reaper()
         self._sweep_hls_idle()
         cfg = self._config()
         channel_cfg = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
@@ -814,19 +901,22 @@ class Hub:
                     break
             else:
                 found = None
-        if found is not None:
+        if found is not None and self._hls_servable(found):
             self._ensure_started(found)
             return found, False
         session, full = self.tune(uuid, client_ip, user_agent)
+        if session is not None and not self._hls_servable(session):
+            # The tune's first free line plays a TS stream (the HLS main blocked or bad): its
+            # engine writes no store. Hand the slot back and say unavailable (not "full": a
+            # retry once the block clears can serve) rather than lending the variant a session
+            # that will 503 forever. The TS viewer's own session is untouched — only this tune.
+            log.warning("[%s] HLS serving needs an HLS engine; this tune landed on a TS stream",
+                        session.name)
+            session.close()
+            return None, False
         if session is not None:
             self._ensure_started(session)
             session.hls_last_seen = time.time()
-            # The engine stores segments (instance 0 keeps the plain state/store names); a
-            # non-zero instance would split the store, so HLS serving always rides instance 0.
-            if getattr(session, "instance", 0):
-                session.hls_last_seen = None
-                session.close()
-                return None, True
         return session, full
 
     def hls_touch(self, uuid):
@@ -844,35 +934,12 @@ class Hub:
         with self._lock:
             idle = [s for s in self._sessions
                     if not s.closed and getattr(s, "hls_last_seen", None) is not None
-                    and now - s.hls_last_seen > 30]
+                    and now - s.hls_last_seen > self.HLS_IDLE]
         for s in idle:
             try:
                 s.close()
             except Exception:  # noqa: BLE001
                 pass
-
-    def loop_state(self, channel_id):
-        """The engine loop's latest published state dict for a channel (its segment window lives
-        there), or {} when no loop has published yet. The loop writes /tmp/hlsloop-<md5>.json
-        (plus an optional ~N session suffix); the newest by mtime wins."""
-        import glob as _glob
-        import hashlib as _hashlib
-        base = "/tmp/hlsloop-" + _hashlib.md5(("ch" + str(channel_id)).encode()).hexdigest()
-        best = None
-        for path in _glob.glob(base + "*.json"):
-            try:
-                if best is None or os.path.getmtime(path) > os.path.getmtime(best):
-                    best = path
-            except OSError:
-                continue
-        if not best:
-            return {}
-        try:
-            with open(best) as f:
-                state = json.load(f)
-            return state if isinstance(state, dict) else {}
-        except Exception:  # noqa: BLE001
-            return {}
 
     @staticmethod
     def _providers(cfg):
@@ -2210,6 +2277,9 @@ class Hub:
         return out
 
     def shutdown(self):
+        stop = getattr(self, "_hls_reaper_stop", None)
+        if stop is not None:
+            stop.set()   # the idle reaper ends with the Hub (its thread is a daemon regardless)
         with self._lock:
             sessions = list(self._sessions)
         for s in sessions:
