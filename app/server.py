@@ -3588,8 +3588,12 @@ class Handler(BaseHTTPRequestHandler):
         favs = self._sports_favorites(cfg)
         for t in found["teams"]:
             t["in_guide"], t["pinned"] = t["key"] in follows[1], t["key"] in favs[1]
-        return {**found, "in_guide": found["league"]["key"] in follows[0], "pinned": found["league"]["key"] in favs[0],
-                "games": self._sports_games(found["games"], plan, follows, lazy("app.sports.guide").sessions(cfg))}
+        picked = lazy("app.sports.guide").sessions(cfg)
+        # a motorsport league's picked sessions, as the Browse tree gives them (None when not in the guide)
+        sessions = {"sessions": picked.get(found["league"]["key"])} if found["league"].get("sport") == "Motorsport" else {}
+        return {**found, **sessions, "in_guide": found["league"]["key"] in follows[0],
+                "pinned": found["league"]["key"] in favs[0],
+                "games": self._sports_games(found["games"], plan, follows, picked)}
 
     def h_sports_team(self):
         found = lazy("app.sports.index").team(self.query.get("key") or "")

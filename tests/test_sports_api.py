@@ -507,6 +507,8 @@ class SportsSessionsApiTest(SportsBase):
                                                "counter": {"used": 2, "limit": 50}}))
         row = self.league()
         self.assertEqual((row["sessions"], self.browse()["sessions"]), (["qualifying", "race"], ["qualifying", "race"]))
+        # the league alone answers them too: the page reads its session boxes from there
+        self.assertEqual(self.get("/api/sports/league", key=self.F1)["sessions"], ["qualifying", "race"])
         self.assertEqual(row["games"][0]["league"]["sessions"], ["qualifying", "race"])      # the game panel's switch
         self.assertEqual({g["session"]: (g["guide"] or {}).get("channel") for g in row["games"]},
                          {"practice": None, "qualifying": 6001, "race": 6002})     # practice gave 6000 back
