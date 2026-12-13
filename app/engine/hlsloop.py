@@ -1503,9 +1503,11 @@ def watch():
         except Exception as x:
             fails += 1
             if fails == 3:
-                log("viewer buffer: Channels DVR not reachable (%s)" % str(x)[:80])
+                log("viewer buffer: Channels DVR not reachable (%s); checking again less often" % str(x)[:80])
             if not base and mono() - t0 > 120:
                 time.sleep(28)
+            elif fails >= 3:
+                time.sleep(min(5 * (fails - 2), 30))   # a hung DVR is not polled every 2 s
         time.sleep(2)
 
 def stat():

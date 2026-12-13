@@ -13,6 +13,7 @@ class ViewerTests(unittest.TestCase):
     def setUp(self):
         viewers._known.clear()
         viewers._busy.clear()
+        viewers._dvr.update(at=0.0, busy=False, watchers={}, maps={}, maps_at=0.0, failed_at=0.0, down=False)
 
     def test_describe_never_waits_and_answers_once_resolved(self):
         started = []
@@ -74,8 +75,34 @@ class ViewerTests(unittest.TestCase):
         viewers._dvr.update(at=viewers.time.time() - 3 * viewers.DVR_TTL, busy=True, watchers=want)   # a slow read
         self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=started.append), want)
         viewers._dvr.update(at=viewers.time.time(), busy=False)
-        self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=lambda path: 1 / 0), {})   # DVR down: no one named
+        self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=lambda path: 1 / 0), want)   # DVR down: the last reading stands
         self.assertEqual(viewers.dvr_watchers({"channels_dvr": {"url": ""}}, ["main"], start=started.append), {})
+
+    def test_a_failed_read_backs_off_and_logs_once(self):
+        """A hung DVR (Dec 12, 2026: read timeouts every poll) is asked at most once a DVR_FAIL, logged once
+        per outage, and never blanks the last reading."""
+        cfg = {"channels_dvr": {"url": "http://dvr"}}
+        started = []
+        viewers._dvr.update(watchers={"x": []}, at=0.0, busy=False)
+        with self.assertLogs("coax.viewers", "INFO") as logs:
+            viewers.dvr_read(cfg, ["M3U-coaxmain"], call=lambda path: 1 / 0)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("trying again later", logs.output[0])
+        # no new read starts until the cool-down passes, however old the reading is
+        viewers._dvr["at"] = 0.0
+        self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=started.append), {"x": []})
+        self.assertEqual(started, [])
+        # a second failure while still down logs nothing more
+        viewers._dvr["failed_at"] = viewers.time.time()     # (the poll above refilled `down`; fail again)
+        with self.assertNoLogs("coax.viewers", "INFO"):
+            viewers.dvr_read(cfg, ["M3U-coaxmain"], call=lambda path: 1 / 0)
+        # after the cool-down a read runs again, and a success clears the outage
+        viewers._dvr["failed_at"] = viewers.time.time() - viewers.DVR_FAIL - 1
+        viewers._dvr["at"] = 0.0                     # and the last reading is stale again
+        viewers.dvr_watchers(cfg, ["main"], start=lambda *a: started.append(a))
+        self.assertEqual(len(started), 1)
+        self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=lambda path: {"streams": []}), {})
+        self.assertFalse(viewers._dvr["down"])
 
     def test_a_public_address_gets_its_place(self):
         place = {"ip": "8.8.8.8", "city": "Mountain View", "region": "California", "country": "US", "org": "AS15169"}

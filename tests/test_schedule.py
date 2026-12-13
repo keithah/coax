@@ -455,3 +455,20 @@ class SportsdbGateTest(unittest.TestCase):
 
     def test_default_fetch_uses_the_gate(self):
         self.assertIs(schedule._sportsdb_fetch(None), schedule._sportsdb_get)
+
+    def test_retry_after_sets_the_cool_down(self):
+        import urllib.error
+
+        def busy(url, timeout):
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", {"Retry-After": "300"}, None)
+        with mock.patch.object(events, "_espn_json", side_effect=busy):
+            with self.assertRaises(urllib.error.HTTPError):
+                self._get("busy")
+        with self.assertRaises(schedule.SportsdbBusy):
+            self._get("c")
+        self.t += schedule.SPORTSDB_COOL          # the default cool-down is not enough...
+        with self.assertRaises(schedule.SportsdbBusy):
+            self._get("c")                          # ...the server's 300 s is
+        self.t += 300 - schedule.SPORTSDB_COOL
+        with mock.patch.object(events, "_espn_json", return_value={"ok": True}):
+            self.assertEqual(self._get("c"), {"ok": True})

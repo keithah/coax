@@ -445,6 +445,10 @@ def _refresh(config, now, fns, sleep, on_publish=None):
         if name in stopped:     # refused a moment ago: not asked, and still due at the next refresh
             failed[(source, scope, day)] = stopped[name]
             return None
+        if told.busy(name):     # still cooling down from an earlier 429: not asked, and left alone this refresh
+            stopped[name] = told.why.get(name) or "HTTP 429"
+            failed[(source, scope, day)] = stopped[name]
+            return None
         told.why.pop(name, None)
         answered.setdefault(name, 0)
         try:

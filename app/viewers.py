@@ -79,9 +79,10 @@ def resolve(ip):
 
 DVR_TTL = 10.0                # the activity is read at most this often, and only while Status is open
 DVR_MAP_TTL = 300.0           # the DVR's channel numbers for coax's sources
+DVR_FAIL = 60.0               # after a failed read the next one waits this long (a hung DVR is not polled every TTL)
 # "Watching ch7.1 from Den (Remux Running: 5s): ..." and, for an M3U source, "Watching ch4001 ESPN 2 from Den: buf=0%"
 WATCHING = re.compile(r"^Watching ch\S+.*? from .")
-_dvr = {"at": 0.0, "busy": False, "watchers": {}, "maps": {}, "maps_at": 0.0}
+_dvr = {"at": 0.0, "busy": False, "watchers": {}, "maps": {}, "maps_at": 0.0, "failed_at": 0.0, "down": False}
 
 
 def dvr_watchers(cfg, lineup_ids, start=None):
@@ -94,7 +95,8 @@ def dvr_watchers(cfg, lineup_ids, start=None):
         return {}
     with _lock:
         age = time.time() - _dvr["at"]
-        go = age >= DVR_TTL and not _dvr["busy"]
+        cooling = _dvr.get("down") and time.time() - _dvr.get("failed_at", 0.0) < DVR_FAIL
+        go = age >= DVR_TTL and not _dvr["busy"] and not cooling
         if go:
             _dvr["busy"] = True
             if age >= 3 * DVR_TTL:        # Status reopened: yesterday's viewers are no one. A slow read keeps its last.
@@ -122,7 +124,15 @@ def dvr_read(cfg, devices, call=None):
                 _dvr["maps_at"] = time.time()
             found = watchers_from(streams, call("/dvr/clients/info") or [], _dvr["maps"])
     except Exception as exc:  # noqa: BLE001 - Status shows the DVR's own connection when this fails
-        log.info("viewers: could not read who is watching from Channels DVR (%s)", type(exc).__name__)
+        if not _dvr.get("down"):
+            log.info("viewers: could not read who is watching from Channels DVR (%s); trying again later",
+                     type(exc).__name__)
+        with _lock:
+            _dvr["down"], _dvr["failed_at"] = True, time.time()
+            found = _dvr["watchers"]      # a hung DVR names nobody new; the last reading stands
+    else:
+        with _lock:
+            _dvr["down"] = False
     finally:
         with _lock:
             _dvr.update(watchers=found, at=time.time(), busy=False)
