@@ -3404,6 +3404,7 @@ coax starts and then every 24 hours. It only ever touches the files listed here,
 | Lineup guides (`xmltv-<lineup>.xml`) | `cache/` | the lineup was deleted, and the file is older than 24 hours |
 | Channel health history (`history/<channel>.jsonl`) | `cache/history/` | the channel was deleted (after 24 hours), or the file was not written for 30 days |
 | Gracenote region index (`gracenote-index-*.json`) | `cache/` | not updated for 30 days; it is rebuilt the next time it is needed |
+| Stored segments of a channel in a lineup that hands Channels DVR HLS (`hlsseg/<channel>/`) | `hlsseg/` | the channel was not played for 24 hours. A playing channel adds a segment every few seconds, so a live stream is never affected. |
 
 It never deletes `config.json`, `config.json.bak`, backups (those follow the backup *keep* setting),
 or anything that belongs to a provider, lineup or channel you still have. Everything it removes is a cache coax

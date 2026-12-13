@@ -9,6 +9,7 @@ and then every CLEANUP_INTERVAL, remove:
 - <data>/cache: half-written temp files older than a day, engine recording-job files older than a day,
   caches and guide indexes for providers, XMLTV sources and lineups that no longer exist, health history for deleted
   channels, and Gracenote region indexes not used for STALE_DAYS.
+- <data>/hlsseg: a direct-HLS lineup's stored segments of a channel not played for a day.
 
 Config backups are handled by app.snapshots and are not touched here. Never raises.
 """
@@ -117,6 +118,18 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
             stale = False
         if stale:
             removed += _remove(path)
+
+    # Direct-HLS segment stores, one folder per channel session (hub.segstore_dir). A playing channel writes a
+    # segment every few seconds; a store is kept after its session only for a warm resume minutes later.
+    stores = os.path.join(data_dir, "hlsseg")
+    try:
+        for name in os.listdir(stores):
+            path = os.path.join(stores, name)
+            if os.path.isdir(path) and _age(path, now) > DAY:
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 0 if os.path.exists(path) else 1
+    except OSError:
+        pass
 
     history = os.path.join(cache, "history")
     try:
