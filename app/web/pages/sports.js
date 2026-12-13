@@ -678,9 +678,10 @@ const KIND_BADGE = { hdhomerun: " badge-ok", fastchannels: " badge-ok" };
 export function badgeHtml(g) {
   const byName = new Map();
   for (const s of g.sources || []) {
-    if (!byName.has(s.provider)) byName.set(s.provider, s.provider_kind === "iptv" ? " badge-info" : (KIND_BADGE[s.provider_kind] || ""));
+    const key = `${s.provider} ${s.provider_kind}`;   // two providers may share a name; kinds must not merge
+    if (!byName.has(key)) byName.set(key, { name: s.provider, cls: s.provider_kind === "iptv" ? " badge-info" : (KIND_BADGE[s.provider_kind] || "") });
   }
-  const kinds = [...byName].map(([name, cls]) => ({ name, cls }));
+  const kinds = [...byName.values()];
   const crumb = (text, cls) => `<span class="badge${cls}">${esc(text)}</span>`;
   const badges = kinds.length
     ? kinds.map((k) => crumb(k.name, k.cls)).join("")
