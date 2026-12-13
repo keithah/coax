@@ -2394,11 +2394,12 @@ event.
 
 A game carried only on a streaming service or pay-per-view (a WWE premium live event on Netflix, a PPV fight) lands
 like any other game: on the row, with its networks named, and its sources ranked. A 4K/UHD feed is never picked
-automatically, so a game carried only in 4K reads *No source* here even though the feed exists. coax finds it in your providers'
-Netflix or PPV groups when a stream there names both sides, and in any group when a stream is named for the event
-with its time. *Watch* plays it live through a provider line, and *Add to guide* (or *Record*) puts it on its own
-game channel like the rest. It needs the event in a schedule coax reads (ESPN, JustWatch Sports or TheSportsDB)
-and a stream for it in a provider you have switched on; with neither, it has no row to land on.
+automatically, so a game carried only in 4K reads *No source* here even though the feed exists. A game between two
+sides is found in your providers' Netflix or PPV groups when a stream there names both. An event without two sides is
+found only by a stream or guide listing named for it. *Watch* plays it live through a provider line, and *Add to
+guide* (or *Record*) puts it on its own game channel like the rest. A schedule coax reads (ESPN, JustWatch Sports or
+TheSportsDB) puts the game on the page; playing it needs a stream for it in a provider you have switched on, and
+without one the row reads *No source*.
 
 There are two controls, and they do different things:
 

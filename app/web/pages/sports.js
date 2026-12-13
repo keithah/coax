@@ -105,12 +105,21 @@ function onClick(e) {
   else if (d.retryfill) { const [kind, key] = d.retryfill.split(":"); (kind === "league" ? fillLeague : fillTeam)(key); }
 }
 
+// A redraw replaces the control the keyboard is on: put focus back on its twin, found by its data attributes.
+function keepFocus(el, redraw) {
+  const a = document.activeElement;
+  const twin = a && el.contains(a) ? [...a.attributes].filter((x) => x.name.startsWith("data-")).map((x) => `[${x.name}="${CSS.escape(x.value)}"]`).join("") : "";
+  redraw();
+  if (twin) el.querySelector(twin)?.focus({ preventScroll: true });
+}
+
 function draw() {
   hideRefused();
   if (!root) return;
   // the day strip and the phone's sport chips scroll sideways: keep where they were across a redraw
   const kept = [".sp-days", ".sp-sports"].map((s) => $(s, root)?.scrollLeft || 0);
-  $("#spBody", root).innerHTML = bodyHtml();
+  const body = $("#spBody", root);
+  keepFocus(body, () => { body.innerHTML = bodyHtml(); });
   [".sp-days", ".sp-sports"].forEach((s, i) => { const el = $(s, root); if (el) el.scrollLeft = kept[i]; });
 }
 
@@ -205,6 +214,7 @@ export async function pin(sport, on) {
 export async function setOffseason(on) {
   st.offseason = on;
   await reload();
+  if (st.filterOpen) drawFilter();   // Browse and Filters each carry the switch
   return true;
 }
 
@@ -230,7 +240,7 @@ export function drawFilter(countOnly = false) {
   if (!el) return;
   if (!countOnly) {
     el.hidden = !st.filterOpen;
-    el.innerHTML = st.filterOpen ? filterHtml(st.filter) : "";
+    keepFocus(el, () => { el.innerHTML = st.filterOpen ? filterHtml(st.filter) : ""; });
   }
   const btn = $("[data-filter-toggle]", root);
   btn.setAttribute("aria-expanded", String(st.filterOpen));

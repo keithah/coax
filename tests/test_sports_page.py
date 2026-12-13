@@ -645,6 +645,18 @@ return bodyHtml();""")
         self.assertIn("Off-season", got)
         self.assertIn("no games in the next 14 days are hidden", got)
 
+    def test_a_redraw_keeps_the_keyboard_on_its_switch_and_both_off_season_switches_agree(self):
+        got = self.run_js("""
+globalThis.CSS = { escape: (s) => s };
+let asked_for = null, focused = false;
+const control = { attributes: [{ name: "data-offseason", value: "" }, { name: "title", value: "x" }] };
+document.activeElement = control;
+keepFocus({ contains: (a) => a === control, querySelector: (q) => { asked_for = q; return { focus: () => { focused = true; } }; } }, () => {});
+return { asked_for, focused, source: setOffseason.toString() };""")
+        self.assertEqual(got["asked_for"], '[data-offseason=""]')
+        self.assertTrue(got["focused"])
+        self.assertIn("drawFilter()", got["source"])
+
     def test_filter_menu(self):
         dims = {d: {"mode": "all", "items": []} for d in ("sports", "regions", "countries", "leagues", "teams")}
         filt = {"filter": {**dims, "regions": {"mode": "never", "items": ["Europe"]}}, "names": {},
