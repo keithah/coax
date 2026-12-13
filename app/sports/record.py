@@ -173,4 +173,3 @@ def unpick(store, keys):
         cfg["sports"]["guide"] = [e for e in entries if not (
             e["kind"] == "game" and (e["key"] in keys or moved.get(e["key"]) in keys))]
     store.update(mutate)
-
