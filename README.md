@@ -2334,7 +2334,8 @@ are listed. Press Esc or clear the box to go back.
 - **Sports, Regions, Countries, Leagues and cups, Teams and clubs.** Each is *Show all* (the default), *Only show*
   the ones you check, or *Never show* them. Something is listed only when every one of them lets it through, so
   *Never show* Europe hides every European league and club, and *Only show* two teams leaves just their games, in
-  any competition. Leagues and teams are found with a search box in the menu, by name, sport and country.
+  any competition. International competitions, such as the Champions League, belong to the *International* region:
+  they stay listed, without the clubs of a hidden country. Leagues and teams are found with a search box in the menu, by name, sport and country.
 
 The filter applies to Schedule, Browse, the list of sports and their counts, and the search. A pinned sport, league
 or club that the filter hides stays hidden. The filter is saved in coax, so every device sees the same page, and it

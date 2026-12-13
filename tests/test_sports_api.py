@@ -367,6 +367,23 @@ class SportsGuideApiTest(SportsBase):
         save("countries", "only", ["Spain"])
         self.assertEqual(self.get("/api/sports/day", date=self.date)["leagues"], [])
 
+    def test_a_club_of_a_hidden_country_stays_hidden_in_an_international_cup(self):
+        today = index._days(self.now, ZONE)[0]
+        games = [game("1", "English Premier League", "soccer/eng.1", self.now + 2 * H, "Arsenal", "Bournemouth"),
+                 game("9", "UEFA Champions League", "soccer/uefa.champions", self.now + 3 * H, "Real Madrid", "Arsenal",
+                      kind="international", country="")]
+        # an hour on, so today is read again
+        index.refresh({}, now=self.now + H, sleep=lambda s: None, sources={"espn": lambda day: games if day == today else []})
+        self.post("/api/sports/pin", {"kind": "team", "key": self.ARSENAL, "pinned": True})
+        self.post("/api/sports/filter", {"dimension": "regions", "mode": "never"})
+        self.post("/api/sports/filter", {"dimension": "regions", "item": "Europe", "on": True})
+        day = self.get("/api/sports/day", date=self.date)
+        self.assertEqual([lg["name"] for lg in day["leagues"]], ["UEFA Champions League"])   # listed as International
+        self.assertEqual(day["clubs"], [])
+        browse = self.get("/api/sports/browse", sport=SOCCER)["countries"]
+        self.assertEqual([c["country"] for c in browse], ["International"])
+        self.assertNotIn(self.ARSENAL, [t["key"] for lg in browse[0]["leagues"] for t in lg["teams"]])
+
     def test_pin(self):
         status, out = self.post("/api/sports/pin", {"sport": "Hockey", "pinned": True})
         self.assertEqual((status, out), (200, {"pinned": ["Hockey"]}))

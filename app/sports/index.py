@@ -919,17 +919,17 @@ def exists(kind, key):
 
 
 def browse(sport, offseason=False):
-    """[{"country", "leagues": [{key, name, kind, games, teams: [{key, name, logo, games}]}]}] of one sport:
+    """[{"country", "leagues": [{key, name, kind, games, teams: [{key, name, logo, country, games}]}]}] of one sport:
     "International" first, then countries, leagues and teams by name. A team's games are all of its games, in any
     competition; leagues without games are left out, or listed with games 0 when offseason."""
     def q(con):
         teams = {}
-        for lk, tk, name, logo, n in con.execute(
-                "SELECT DISTINCT g.league_key, t.key, t.name, t.logo, "
+        for lk, tk, name, logo, country, n in con.execute(
+                "SELECT DISTINCT g.league_key, t.key, t.name, t.logo, t.country, "
                 "(SELECT COUNT(*) FROM game_team x WHERE x.team_key = t.key) FROM game g "
                 "JOIN league l ON l.key = g.league_key JOIN game_team gt ON gt.game_key = g.key "
                 "JOIN team t ON t.key = gt.team_key WHERE l.sport = ?", (sport,)):
-            teams.setdefault(lk, []).append({"key": tk, "name": name, "logo": logo, "games": n})
+            teams.setdefault(lk, []).append({"key": tk, "name": name, "logo": logo, "country": country, "games": n})
         countries = {}
         for key, name, country, kind, n in con.execute(
                 "SELECT l.key, l.name, l.country, l.kind, COUNT(g.key) FROM league l %s JOIN game g "

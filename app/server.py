@@ -3355,6 +3355,8 @@ class Handler(BaseHTTPRequestHandler):
         record = lazy("app.sports.record")
         held = record.requests(now)
         leagues, clubs = {}, {}
+        # a pinned club by its own country: one of a hidden country stays hidden, also when it plays abroad
+        fav_teams = {k for k, t in index.teams_of(fav_teams).items() if f.team(sport, t["country"], k)}
         for g in games:
             lg = info.get(g["league_key"]) or {"key": g["league_key"], "name": g["league"]["name"], "country": "",
                                                 "kind": "league", "logo": ""}
@@ -3400,7 +3402,8 @@ class Handler(BaseHTTPRequestHandler):
             kept = []
             for lg in c["leagues"]:
                 if f.league(sport, country, lg["key"]):
-                    lg["teams"] = [t for t in lg["teams"] if f.ok("teams", t["key"])]
+                    # a club by its own country too: a club of a hidden country is hidden in an international cup
+                    lg["teams"] = [t for t in lg["teams"] if f.team(sport, t["country"], t["key"])]
                     if lg["teams"] or not f.only_teams():
                         kept.append(lg)
             if kept:
