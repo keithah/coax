@@ -57,10 +57,13 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(a["game_key"], "g1")
         self.assertEqual((a["from"], a["end"], a["by"]), (NOW - 22 * H, NOW + 5 * H, "league"))
         self.assertEqual(a["name"], "B v A")      # [away, home]: home first
-        # every 4K stream after every other one, then provider order; each stream once
-        self.assertEqual(a["streams"], [{"provider": "p1", "stream_id": "12"}, {"provider": "p2", "stream_id": "21"},
-                                        {"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "22"}])
+        # no 4K or UHD stream; provider order, each stream once
+        self.assertEqual(a["streams"], [{"provider": "p1", "stream_id": "12"}, {"provider": "p2", "stream_id": "21"}])
         self.assertEqual(channels.held(), {"g1": 6000})
+
+    def test_a_game_with_only_4k_streams_keeps_them(self):
+        channels.plan(cfg(("league", "l/epl")), NOW, games=[game("g1", NOW + 2 * H, sources=[("p1", "11", "US: FOX 4K")])])
+        self.assertEqual(self.stored()["channels"]["6000"]["streams"], [{"provider": "p1", "stream_id": "11"}])
 
     def test_channel_dict_has_every_key_the_readers_use(self):
         channels.plan(cfg(("league", "l/epl")), NOW, games=[game("g1", NOW + 2 * H, sources=[("p1", "12", "FOX")])])

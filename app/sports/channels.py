@@ -102,10 +102,11 @@ def with_stored(games, stored=None):
 
 
 def _streams(parts, config):
-    """The parts' sources once each as {provider, stream_id}: provider priority, every 4K/UHD/2160 stream after
-    every other one (match.find ranks 4K last only within a provider). A stream disabled on a config channel is
-    left out (Dec 2026 review): match excludes disabled refs when it runs, but its answer is snapshotted here,
-    so a stream disabled mid-hour stayed playable in the game channel until the next match."""
+    """The parts' sources once each as {provider, stream_id}, in provider priority. No 4K/UHD/2160 stream unless the
+    game has nothing else: they are often refused to the device with an error picture that plays as good video (Fubo's
+    "Unable to stream in 4K"), so no failover leaves it, and the tune's provider priority put one first. A stream
+    disabled on a config channel is left out (Dec 2026 review): match excludes disabled refs when it runs, but its
+    answer is snapshotted here, so a stream disabled mid-hour stayed playable until the next match."""
     order = {str(p.get("id")): i for i, p in enumerate(config.get("providers") or [])}
     off = {(str(s.get("provider")), str(s.get("stream_id")))
            for ch in config.get("channels") or [] for s in ch.get("streams") or [] if s.get("disabled")}
@@ -117,12 +118,11 @@ def _streams(parts, config):
                 continue
             seen.add(k)
             found.append(s)
-    # Named sources rank 4K last, then provider order. Stored refs carry no name and arrive in the plan's
-    # order already: sorting them by provider would put a later provider's UHD stream ahead of an earlier
-    # provider's HD one on a rebuild, so an all-stored list keeps its order (CodeRabbit review).
+    found = [s for s in found if not UHD.search(s.get("name") or "")] or found
+    # Stored refs carry no name and arrive in the plan's order already, so an all-stored list keeps it (CodeRabbit
+    # review).
     if any(s.get("name") for s in found):
-        found.sort(key=lambda s: (bool(UHD.search(s.get("name") or "")),
-                                  order.get(str(s.get("provider")), len(order))))
+        found.sort(key=lambda s: order.get(str(s.get("provider")), len(order)))
     return [{"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))} for s in found]
 
 

@@ -2556,7 +2556,8 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
 they are in no playlist, guide file, HDHomeRun or Xtream Codes list and no channel collection, whatever is on
 them. Their games reach your players from the [Sports](#sports) page instead: add a league or a team to the guide
 there, and each game gets its own game channel, played from whichever of your sources carries it, these streams
-included. What tagging a group gives you is the [Guide](#guide) page: coax reads each slot's name on the group's
+included. A game channel does not use a stream named 4K, UHD or 2160 unless it has no other: services often refuse 4K to the device and send
+an error picture instead, which plays like any video, so nothing would fail over. What tagging a group gives you is the [Guide](#guide) page: coax reads each slot's name on the group's
 clock, looks the game up, and the Guide page lists and searches what every slot has on. The Channels page tags
 these channels *Source only*. They keep their places in a lineup's numbering, so tagging or untagging a group
 moves no other channel.
