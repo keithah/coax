@@ -108,6 +108,16 @@ class CleanupTest(unittest.TestCase):
                             tmp_dir=os.path.join(d, "tmp"))
                 self.assertEqual(os.path.exists(os.path.join(c, "plexguide-plex", "abc.json.gz")), enabled)
 
+    def test_segment_stores_of_channels_not_played_for_a_day(self):
+        with tempfile.TemporaryDirectory() as d:
+            stores = os.path.join(d, "data", "hlsseg")
+            for name, age in (("old-uuid", 2 * cleanup.DAY), ("old-uuid~1", 2 * cleanup.DAY), ("live-uuid", 60)):
+                touch(os.path.join(stores, name, "104.ts"), age)
+                t = time.time() - age
+                os.utime(os.path.join(stores, name), (t, t))
+            n = cleanup.run({}, os.path.join(d, "data"), tmp_dir=os.path.join(d, "tmp"))
+            self.assertEqual((n, os.listdir(stores)), (2, ["live-uuid"]))
+
     def test_not_in_backups(self):
         from types import SimpleNamespace
         from app import snapshots

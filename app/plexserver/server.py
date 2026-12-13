@@ -63,6 +63,8 @@ from app.plexserver import transcode as transcodemod
 CONVERT_OFF = ("This app cannot play the file as it is, and converting is switched off in coax Settings, Plex.")
 HEAVY_OFF = ("This title is 4K, HDR or Dolby Vision and this app cannot play it as it is. Converting such video "
              "is off in coax Settings, Plex.")
+UNKNOWN_OFF = ("coax could not read this title's video format yet, so it cannot tell whether it is 4K, HDR or Dolby "
+               "Vision, and converting such video is off in coax Settings, Plex. Try again in a minute.")
 log = logging.getLogger("coax.plex")
 
 DEFAULT_PORT = 32499
@@ -1079,9 +1081,13 @@ class PlexHandler(BaseHTTPRequestHandler):
             # for it may be seconds old, when the viewer backed out and went back in).
             plays.opened_title(self.client_address[0], self._timeline_files(str(key)))
         if not direct:
-            facts = self.service.facts.get(part.get("id")) or {}
-            the_plan = transcodemod.plan(facts, self._plan_query(self._protocol()), fields)
-            refused = CONVERT_OFF if not self._converting() else HEAVY_OFF if self._heavy_refused(the_plan) else None
+            facts = self.service.facts.get(part.get("id"))
+            # unknown facts: the start of the conversion refuses them while heavy conversion is off, so the
+            # decision must not answer "Conversion OK" first
+            unknown = facts is None and not self.service.settings().get("convert_heavy")
+            the_plan = transcodemod.plan(facts or {}, self._plan_query(self._protocol()), fields)
+            refused = (CONVERT_OFF if not self._converting() else UNKNOWN_OFF if unknown
+                       else HEAVY_OFF if self._heavy_refused(the_plan) else None)
             if refused:
                 return self._answer(container(
                     size=0, generalDecisionCode=2000, generalDecisionText=refused, directPlayDecisionCode=3000,
@@ -1290,8 +1296,8 @@ class PlexHandler(BaseHTTPRequestHandler):
         if facts is None and not self.service.settings().get("convert_heavy"):
             # Unknown source (the bounded probe wait ran out, or the read failed): plan({}) reads as light and
             # would bypass the convert_heavy refusal on a possibly-4K/HDR/DV title. Unknown counts as heavy
-            # while heavy conversion is off (CodeRabbit review, PR #43).
-            raise Refused(403, HEAVY_OFF)
+            # while heavy conversion is off (CodeRabbit review, PR #43), and says so: it is not known to be 4K.
+            raise Refused(403, UNKNOWN_OFF)
         facts = facts or {}
         fields = transcodemod.client_fields(self.query, self.headers)
         protocol = "dash" if extension == "mpd" else "hls"

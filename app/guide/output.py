@@ -233,8 +233,10 @@ def numbered(config, lineup_id):
 
 def carries_games(lineup):
     """Whether a lineup lists the game channels: switched on and sending XMLTV (D3): a Gracenote-only lineup cannot
-    carry custom programs."""
-    return lineup.get("enabled", True) is not False and (lineup.get("guide") or "per-channel") != "gracenote"
+    carry custom programs. Nor a lineup opted in to direct HLS: Channels DVR takes one format per source, and a
+    game channel's streams are whatever the providers have, so its address there (game-<n>.m3u8) answered 404."""
+    return (lineup.get("enabled", True) is not False and (lineup.get("guide") or "per-channel") != "gracenote"
+            and lineup.get("direct_hls") is not True)
 
 
 def games(config, lineup):
@@ -519,23 +521,29 @@ def variant_playlist(state):
 
     `state` is the engine loop's published state dict (its "segs" window of [seq, duration]
     pairs plus "init"/"tgt"). Segment URIs are relative to the channel's variant URL
-    (/stream/<uuid>/variant.m3u8), so they resolve beside it.
+    (/stream/<uuid>/variant.m3u8), so they resolve beside it. A window entry with a third item is a segment
+    that does not continue the one before it (another stream after a failover or a Switch, or the engine
+    restarted): it gets EXT-X-DISCONTINUITY, and "dseq" counts those that already left the window.
     """
     segs = state.get("segs") or []
     if not segs:
         return None
     first = int(segs[0][0])
-    target = state.get("tgt") or max((float(d) for _n, d in segs), default=6)
+    target = state.get("tgt") or max((float(e[1]) for e in segs), default=6)
     # EXT-X-MAP needs version 6+ (without EXT-X-I-FRAMES-ONLY); plain TS segments stay at 3.
     version = 6 if state.get("init") else 3
     lines = ["#EXTM3U", f"#EXT-X-VERSION:{version}",
              f"#EXT-X-TARGETDURATION:{max(1, int(target))}",
              f"#EXT-X-MEDIA-SEQUENCE:{first}"]
+    if state.get("dseq") or any(len(e) > 2 for e in segs):
+        lines.append(f"#EXT-X-DISCONTINUITY-SEQUENCE:{int(state.get('dseq') or 0)}")
     if state.get("init"):
         lines.append('#EXT-X-MAP:URI="init.mp4"')
-    for n, d in segs:
-        lines.append(f"#EXTINF:{float(d):.3f},")
-        lines.append(f"seg/{int(n)}.ts")
+    for e in segs:
+        if len(e) > 2:
+            lines.append("#EXT-X-DISCONTINUITY")
+        lines.append(f"#EXTINF:{float(e[1]):.3f},")
+        lines.append(f"seg/{int(e[0])}.ts")
     return "\n".join(lines) + "\n"
 
 

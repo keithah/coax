@@ -540,6 +540,11 @@ def _refresh(config, now, fns, sleep, on_publish=None):
             return fetched.get((source, scope, day), 0)
 
         @staticmethod
+        def failed(source, scope, day):
+            """Whether the last read of this failed (kept across refreshes in meta "failed")."""
+            return (source, scope, day) in failed
+
+        @staticmethod
         def stopped(name):
             return name in stopped
 

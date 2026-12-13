@@ -535,6 +535,16 @@ return { hash, team, q, league, back: bodyHtml(), asked, parsed: [parseHash("#/s
         self.assertIn("sp-days", got["back"])
         self.assertEqual(got["parsed"], [{"view": "browse", "focus": None}, {"view": "schedule", "focus": None}])
 
+    def test_a_failed_fill_is_not_asked_again_by_a_redraw(self):
+        # A redraw puts every open node back and the browser fires toggle for each: that passes retry false. Only
+        # the user's own toggle, or the Retry button, asks again after a failure (a key the server answers 404).
+        got = self.run_js("""await pickDay(undefined); await showView("browse");
+const count = () => asked.filter((a) => a.includes("key=t%3Agone") || a.includes("key=l%3Agone")).length;
+await fillTeam("t:gone"); await fillLeague("l:gone"); const first = count();
+await fillTeam("t:gone", false); await fillLeague("l:gone", false); const redraw = count();
+await fillTeam("t:gone"); await fillLeague("l:gone"); return { first, redraw, retry: count() };""")
+        self.assertEqual(got, {"first": 2, "redraw": 2, "retry": 4})
+
     def test_browse_tree_and_open_at_a_league(self):
         got = self.run_js("""await pickDay(undefined); await showView("browse"); const closed = bodyHtml();
 st.open.add("c:England"); st.open.add("l:l:efl"); await fillLeague("l:efl"); const opened = bodyHtml();

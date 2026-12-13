@@ -846,6 +846,8 @@ store_win = []          # [[outseq, duration], ...] newest last, mirrors the fil
 store_init = [False]    # an init segment is currently stored
 store_bad = [False]     # a store failure was already logged
 store_next = [0]        # next coax-owned output seq (persisted as "outseq" beside the window)
+store_src = [None]      # the stream the newest stored segment came from (None: this process stored none yet)
+store_dseq = [0]        # discontinuities that left the window (EXT-X-DISCONTINUITY-SEQUENCE, persisted as "dseq")
 tgt = 10                # playlist target duration (the fetch loop refreshes it per read)
 STORE_MAX = 30          # stored segments kept (the reserve window the server advertises)
 
@@ -865,10 +867,11 @@ def store_put(name, data):
             log("segment store write failed (%s); HLS serving for this stream is off" % e)
         return False
 
-def store_window_add(win, outseq, dur, keep=STORE_MAX):
-    """Append [outseq, dur] to a stored window, evicting the oldest past `keep`. Returns the
-    evicted outseqs (their files go). Pure: the bookkeeping the tests drive without an engine."""
-    win.append([outseq, dur])
+def store_window_add(win, outseq, dur, keep=STORE_MAX, disc=False):
+    """Append [outseq, dur] to a stored window ([outseq, dur, 1] for a segment that does not continue the
+    one before it), evicting the oldest past `keep`. Returns the evicted outseqs (their files go). Pure: the
+    bookkeeping the tests drive without an engine."""
+    win.append([outseq, dur, 1] if disc else [outseq, dur])
     gone = []
     while len(win) > keep:
         gone.append(win.pop(0)[0])
@@ -892,20 +895,29 @@ def store_gc(directory, keep_names):
             pass
     return gone
 
-def store_seg(n, dur, data):
+def store_seg(n, dur, data, src=None):
     """Store one fetched segment under the next coax-owned output seq and advance the window.
 
     Output seqs are contiguous and ours, not the upstream's: a skipped upstream segment
     (105 fails, 106 stores) must not change 106's rendered MEDIA-SEQUENCE when the window
     slides past 104 later. `n` (upstream) stays fetch bookkeeping only (last/seen). Only a
-    successful write joins the window — a failed write keeps the last coherent window."""
+    successful write joins the window — a failed write keeps the last coherent window.
+
+    `src` is the stream the segment came from. A segment after one of another stream (a failover, a hand
+    switch) or after a restart of this process is marked: its timestamps, and maybe its format, do not
+    continue the one before it, and the playlist must say so (EXT-X-DISCONTINUITY)."""
     if not SEGSTORE:
         return None
     outseq = store_next[0]
     if not store_put("%d.ts" % outseq, data):
         return None
     store_next[0] = outseq + 1
-    for old in store_window_add(store_win, outseq, dur):
+    disc = bool(store_win) and src != store_src[0]
+    store_src[0] = src
+    marks = sum(1 for e in store_win if len(e) > 2) + disc
+    gone = store_window_add(store_win, outseq, dur, disc=disc)
+    store_dseq[0] += marks - sum(1 for e in store_win if len(e) > 2)
+    for old in gone:
         try:
             os.remove(os.path.join(SEGSTORE, "%d.ts" % old))
         except OSError:
@@ -933,6 +945,7 @@ def store_reinit(data):
 
 def _store_reset_win():
     """Clear the stored window/listings after a new init is safely stored (init.mp4 stays)."""
+    store_dseq[0] += sum(1 for e in store_win if len(e) > 2)
     store_win.clear()
     store_init[0] = True
     store_gc(SEGSTORE, {"init.mp4"})
@@ -944,7 +957,7 @@ def store_clear():
     store_init[0] = False
     store_gc(SEGSTORE, set())
 
-def store_reconcile(resumed_win, resumed_init, resumed_next):
+def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0):
     """Reconcile this process's store with its resumed state at startup: adopt the resumed
     window (files named by output seq, init flag as saved) and delete every other file, so
     segments left by earlier processes cannot grow the store past STORE_MAX unbounded.
@@ -952,16 +965,20 @@ def store_reconcile(resumed_win, resumed_init, resumed_next):
     if not SEGSTORE:
         return
     try:
-        win = [[int(n), float(d)] for n, d in (resumed_win or [])]
-    except (TypeError, ValueError):
+        win = [[int(e[0]), float(e[1])] + ([1] if len(e) > 2 else []) for e in (resumed_win or [])]
+    except (TypeError, ValueError, IndexError):
         win = []
+    try:
+        store_dseq[0] = int(resumed_dseq or 0)
+    except (TypeError, ValueError):
+        store_dseq[0] = 0
     try:
         nxt = int(resumed_next)
     except (TypeError, ValueError):
         nxt = 0
     if win:
-        nxt = max(nxt, max(n for n, _d in win) + 1)
-    keep = {"%d.ts" % n for n, _d in win}
+        nxt = max(nxt, max(e[0] for e in win) + 1)
+    keep = {"%d.ts" % e[0] for e in win}
     if resumed_init:
         keep.add("init.mp4")
     gone = store_gc(SEGSTORE, keep)
@@ -999,7 +1016,7 @@ def newer(o, x):
     except Exception:
         return None
 XJ = newer(st, st.replace("/tmp/hlsloop-", "/tmp/tsloop-", 1)) if os.environ.get("COAX_NEWSTREAM") else None
-resumed_store = None   # (segs, init, outseq) from the state file this process resumes, if it does
+resumed_store = None   # (segs, init, outseq, dseq) from the state file this process resumes, if it does
 try:
     j = XJ or json.load(open(st))
     if XJ:
@@ -1034,7 +1051,7 @@ try:
         pk = max(1, int(j.get("pk", 1)))
         rstk = bool(j.get("stk")) and RST
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
-        resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"))
+        resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"))
         log("resuming after an engine restart")
     if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3:
         AOUT[0] = tuple(j["aout"])   # the same DVR connection keeps its audio format (engine restart, hand switch)
@@ -1044,9 +1061,9 @@ hasseq = True
 if SEGSTORE:
     # Adopt the resumed window (if any) and delete every other file a previous process left:
     # eviction alone only ever removes what this process tracked.
-    _r = resumed_store or ([], False, 0)
+    _r = resumed_store or ([], False, 0, 0)
     try:
-        store_reconcile(_r[0], _r[1], _r[2])
+        store_reconcile(_r[0], _r[1], _r[2], _r[3])
     except Exception as e:  # noqa: BLE001 - reconciliation must never stop the loop starting
         log("segment store reconcile failed (%s); continuing with an empty store" % e)
         store_win.clear()
@@ -1057,7 +1074,7 @@ def save():
     try:
         with sl:
             with open(st + ".tmp", "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "outseq": store_next[0], "tgt": tgt, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "tgt": tgt, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1130,6 +1147,7 @@ def mark(u):
 
 BZ = [0]   # HTTP status of the last probe when the provider answered busy (429/503/509), else 0
 BZN = {}   # busy answers in a row per backup
+PR = [0.0]  # seconds probe() slept between its live-empty retries last time (handoff's budget excludes them)
 
 def via(socks):
     # requests proxies for one route: a SOCKS address, or {} for direct (the same as a stream tuned direct)
@@ -1137,6 +1155,7 @@ def via(socks):
 
 def probe(u, socks=None):
     BZ[0] = 0
+    PR[0] = 0.0
     try:
         # Through the route this backup will actually use, not the one the current stream is on: a stream that is
         # unreachable from its own exit must not look healthy, and one only reachable from its exit must not look
@@ -1144,17 +1163,27 @@ def probe(u, socks=None):
         # still goes through `s`, so it carries the provider's user agent and the 407 hook like every other fetch;
         # only the proxies are this backup's own, and the master playlist hop below uses the same ones.
         px = {} if socks is None else {"proxies": via(socks) or {"http": None, "https": None, "all": None}}
-        r = s.get(u, timeout=(2, 3), stream=True, **px)
-        t = grab(r, 6, 2000000).decode("utf-8", "replace")
-        if "#EXTM3U" not in t:
-            return False
-        if "#EXT-X-STREAM-INF" in t:
-            v = [l.strip() for l in t.splitlines() if l.strip() and (not l.startswith("#"))]
-            if not v:
-                return False
-            r = s.get(up.urljoin(r.url, v[0]), timeout=(2, 3), stream=True, **px)
+        # A bridge-backed feed answers a live-but-empty playlist while its tune starts
+        # (~2-3s to first segments): one probe would mark a perfectly good preferred
+        # feed bad and double its cooldown. Retry live-empty answers briefly.
+        for attempt in range(3):
+            r = s.get(u, timeout=(2, 3), stream=True, **px)
             t = grab(r, 6, 2000000).decode("utf-8", "replace")
-        return "#EXTINF" in t and "#EXT-X-ENDLIST" not in t
+            if "#EXTM3U" not in t:
+                return False
+            if "#EXT-X-STREAM-INF" in t:
+                v = [l.strip() for l in t.splitlines() if l.strip() and (not l.startswith("#"))]
+                if not v:
+                    return False
+                r = s.get(up.urljoin(r.url, v[0]), timeout=(2, 3), stream=True, **px)
+                t = grab(r, 6, 2000000).decode("utf-8", "replace")
+            if "#EXTINF" in t:
+                return "#EXT-X-ENDLIST" not in t
+            if "#EXT-X-ENDLIST" in t or attempt == 2:
+                return False
+            PR[0] += 2
+            time.sleep(2)
+        return False
     except Exception as e:
         c = getattr(getattr(e, "response", None), "status_code", 0)
         BZ[0] = c if c in BUSY else 0
@@ -1166,7 +1195,7 @@ def rwait(ra, sent):
     # within 10 s of coming up instead of 30.
     return min(int(ra), 30 if sent else 10)
 
-def handoff(why, depth=None, fl=None):
+def handoff(why, depth=None, fl=None, failback=False):
     global stalled, got, cur, media, last, lag, pend, rseen, bad, gap, fst, lsw, lpr, ost, plost
     fl = not_drm(fl or feeds(), cur, drms())   # every path: a probe cannot tell a DRM playlist from a live one
     if len(fl) < 2:
@@ -1184,17 +1213,23 @@ def handoff(why, depth=None, fl=None):
     lpr = mono()
     i0 = fl.index(cur) if cur in fl else 0
     nxt = None
-    pt = mono()
-    if not stalled:
+    if not stalled and not failback:
         # During provider proxy errors the whole line hiccups; the hub then does not hold it against this stream.
+        # A failback is not a failure: the stream being left is healthy and stays unmarked, ready again at once
+        # if the preferred feed dies (CodeRabbit review, PR #48).
         log("stream %d of %d failed%s; not using it again for %.0fs [ref %s]" % (i0 + 1, len(fl), " during provider proxy errors" if mono() - PXE[0] < 30 else "", mark(cur), ref(cur)))
     cand = [u for u in fl if u != cur]  # coax lists the channel's streams best first (by score)
     cand = [u for u in cand if fbad.get(u, [0])[0] <= mono()] or sorted(cand, key=lambda u: fbad.get(u, [0])[0])
     busy = False
+    spent = 0.0   # probe wall time, excluding probe()'s own live-empty retry sleeps: a bridge feed's cold-start
+                  # retries (~4s of our sleeping) must not eat the budget and starve the next candidate (#48 review)
     for u in cand:
-        if mono() - pt > 6:
+        if spent > 6:
             break
-        if probe(u, ROUTES.get(u)):
+        t0 = mono()
+        answered = probe(u, ROUTES.get(u))
+        spent += max(0.0, mono() - t0 - PR[0])
+        if answered:
             nxt = u
             BZN.pop(u, None)
             break
@@ -1213,8 +1248,9 @@ def handoff(why, depth=None, fl=None):
         if not stalled:
             ost = got
             log(why + "; no backup stream is answering right now, so staying on this feed")
-        stalled = True
-        got = mono()
+        if not failback:
+            stalled = True   # a failed failback confirmation leaves the healthy backup playing, unstalled,
+            got = mono()     # and must not touch got (video really did arrive from the backup just now)
         return
     log(why + "; switching to stream %d of %d [ref %s]" % (fl.index(nxt) + 1, len(fl), ref(nxt)))
     inc("sw")
@@ -2015,7 +2051,7 @@ while not gone():
                 o = rpart[1] - rpart[1] % 188
                 rpart = None
             enq(["seg", d, q["d"] or tgt, n, p0, o])
-            store_seg(n, q["d"] or tgt, d)   # full segment: HLS clients never resume mid-segment
+            store_seg(n, q["d"] or tgt, d, cur)   # full segment: HLS clients never resume mid-segment
             fmtnote(cur, d, q["d"] or tgt)
             dq.append((mono(), q["d"] or tgt))
             ns += 1
@@ -2032,6 +2068,21 @@ while not gone():
         SW = max(300.0, 30 * tgt)
         if cur in fbad and last is not None and (not stalled) and (now - fst > 120) and (now - got < 2 * tgt):
             fbad.pop(cur, None)
+        # Failback: the hub tuned us on src (its best-ranked feed — HDHomeRun, then
+        # FastChannels, then IPTV); once an earlier failure's cooldown on src has expired
+        # and we're happily playing a backup, try src again instead of staying demoted
+        # forever (feeds() puts the playing stream first, so nothing else re-selects it).
+        # Probe first; a failed probe re-marks src with backoff, so this cannot flap.
+        if cur != src and last is not None and not stalled and fbad.get(src, [0])[0] <= now \
+                and now - got < 2 * tgt and Qs[0] > 30 and now - globals().get("_fb_try", 0) > 60:
+            # Qs[0] > 30: the probe runs in this fetch loop, and a bridge feed's cold-start retries can hold it
+            # for ~15s; only spend that while the reserve is deep enough to cover it (#48 review).
+            globals()["_fb_try"] = now
+            if probe(src, ROUTES.get(src)):
+                log("preferred stream %s is answering again; failing back" % ref(src))
+                handoff("preferred stream recovered", fl=[src] + [u for u in feeds() if u != src], failback=True)
+            else:
+                mark(src)
         with ql:
             qs = Qs[0]
         rq.append((now, qs + max(wlead, 0.0)))

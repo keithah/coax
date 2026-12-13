@@ -301,6 +301,22 @@ class AuthTest(unittest.TestCase):
         with self.assertRaises(authmod.Unavailable):
             authmod.Authorizer(lambda: "").authorize("good")
 
+    def test_a_sidecar_back_after_a_moment_is_asked_again_within_seconds(self):
+        real = self.auth._ask
+
+        def down(_token):
+            raise authmod.Unavailable("the Plex sidecar did not answer")
+        self.auth._ask = down
+        with self.assertRaises(authmod.SidecarDown):
+            self.auth.authorize("good")
+        self.auth._ask = real                       # the sidecar is back a second later
+        self.now[0] += 1
+        with self.assertRaises(authmod.SidecarDown):   # failing fast: not asked, nobody queues behind a timeout
+            self.auth.authorize("good")
+        self.assertEqual(len(self.sidecar.hits), 0)
+        self.now[0] += authmod.CANARY_RETRY         # and not for the rest of the minute
+        self.assertEqual(self.auth.authorize("good"), authmod.Grant(True, True, True))
+
     def test_a_sidecar_letting_any_token_in_is_closed_or_refused(self):
         self.sidecar.open = True
         try:

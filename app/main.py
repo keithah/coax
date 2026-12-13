@@ -129,7 +129,8 @@ def start_sports(store, health=None, first=60, every=3600):
                 log.exception("sports pass failed")
             # A config save re-plans promptly; only the hourly timer refreshes the index. Saves arrive in
             # bursts (feed-health reorders, autosaves): coalesce briefly before planning.
-            while wake.wait(every):
+            due = time.monotonic() + every   # a save must not restart the hour: hourly saves stopped every refresh
+            while wake.wait(max(0.0, due - time.monotonic())):
                 wake.clear()
                 time.sleep(0.25)
                 wake.clear()

@@ -188,6 +188,13 @@ class BridgeHlsStandbyTests(unittest.TestCase):
         self.assertIn("#EXT-X-VERSION:3", plain)
         self.assertNotIn("EXT-X-MAP", plain)
 
+    def test_variant_playlist_marks_a_failover(self):
+        body = output.variant_playlist({"segs": [[7, 6.0], [8, 6.0, 1], [9, 6.0]], "init": False, "tgt": 7, "dseq": 2})
+        self.assertEqual(body.splitlines()[3:], [
+            "#EXT-X-MEDIA-SEQUENCE:7", "#EXT-X-DISCONTINUITY-SEQUENCE:2", "#EXTINF:6.000,", "seg/7.ts",
+            "#EXT-X-DISCONTINUITY", "#EXTINF:6.000,", "seg/8.ts", "#EXTINF:6.000,", "seg/9.ts"])
+        self.assertNotIn("DISCONTINUITY", output.variant_playlist({"segs": [[7, 6.0]], "init": False, "tgt": 7}))
+
     def test_variant_playlist_none_when_empty(self):
         self.assertIsNone(output.variant_playlist({}))
         self.assertIsNone(output.variant_playlist({"segs": []}))
@@ -293,6 +300,14 @@ class BridgeHlsEndpointTests(ApiTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, b"SEG104")
 
+    def test_a_head_request_never_tunes(self):
+        self.hub.hls_session = lambda *a, **k: self.fail("a HEAD tuned a line")
+        self.hub.hls_touch = lambda *a, **k: self.fail("a HEAD kept a session alive")
+        for path in ("/stream/u1.m3u8", "/stream/u1/variant.m3u8", "/stream/u1/seg/104.ts"):
+            status, body, _ = self.request("HEAD", path)
+            self.assertEqual((status, body), (200, b""), path)
+        self.assertEqual(self.request("HEAD", "/stream/nope.m3u8")[0], 503)
+
     def test_master_forwards_audio_renditions_with_association(self):
         import urllib.parse as _up
         from unittest import mock
@@ -300,8 +315,9 @@ class BridgeHlsEndpointTests(ApiTestCase):
                 '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",LANGUAGE="en",URI="a0.m3u8"\n'
                 '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",URI="s0.m3u8"\n'
                 '#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n')
-        fake = type("R", (), {"ok": True, "text": text})()
-        with mock.patch("requests.get", return_value=fake):
+        fake = mock.Mock(spec=["iter_content", "close"])
+        fake.iter_content.return_value = [text.encode()]
+        with mock.patch.object(net, "get", return_value=fake):
             status, body, _ = self.request("GET", "/stream/u1.m3u8")
         self.assertEqual(status, 200)
         body = body.decode()
@@ -330,11 +346,37 @@ class BridgeHlsEndpointTests(ApiTestCase):
                                     {"direct_hls": "yes"})
         self.assertEqual(status, 400)
 
-    def test_variant_503_until_segments_stored(self):
+    def test_variant_empty_200_until_segments_stored(self):
+        # Cold start must never 503: Channels DVR aborts its transcoder session on a
+        # first-fetch 503 ("transcoder error" in the client) but retries an empty
+        # valid playlist. The handler waits briefly, then serves empty.
         self.state["segs"] = []
-        status, _, resp = self.request("GET", "/stream/u1/variant.m3u8")
-        self.assertEqual(status, 503)
-        self.assertEqual(resp.getheader("Retry-After"), "2")
+        status, body, _ = self.request("GET", "/stream/u1/variant.m3u8")
+        self.assertEqual(status, 200)
+        self.assertIn("#EXT-X-MEDIA-SEQUENCE:0", body.decode())
+
+
+class UpstreamMasterFetchTest(unittest.TestCase):
+    """The upstream master is read like every provider request: coax's user agent, the provider's route."""
+
+    def test_the_master_is_read_through_the_provider_helper(self):
+        from unittest import mock
+        from app import server
+        cfg = bridge_config("off", [bridge_channel(1)], [1])
+        master = (b'#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",URI="subs/en.m3u8"\n'
+                  b'#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n')
+        resp = mock.Mock(spec=["iter_content", "close"])
+        resp.iter_content.return_value = [master]
+        handler = mock.Mock()
+        handler.app = mock.Mock(spec=["store"])
+        handler.app.store.get.return_value = cfg
+        with mock.patch.object(net, "get", return_value=resp) as get, \
+                mock.patch("requests.get", side_effect=AssertionError("a bare request")):
+            lines = server.Handler._upstream_media_lines(handler, cfg["channels"][0])
+        self.assertEqual(lines, ['#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",'
+                                 'URI="http://192.168.1.60:8765/fc/hbomax/channel-x/subs/en.m3u8"'])
+        self.assertEqual(get.call_args.args[:2], (BRIDGE_URL, cfg["providers"][0]))
+        resp.close.assert_called_once()
 
 
 if __name__ == "__main__":

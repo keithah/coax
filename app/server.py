@@ -1116,19 +1116,22 @@ class Handler(BaseHTTPRequestHandler):
                                                       self.client_address[0] not in LOCAL_ADDRESSES):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS
-                if method == "HEAD" and name == "h_stream":
+                # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
+                hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
+                            "h_stream_variant": "application/vnd.apple.mpegurl", "h_stream_seg": "video/mp2t"}
+                if method == "HEAD" and (name == "h_stream" or name in hls_head):
                     uuid = match.group(1)
                     cfg_now = self.app.store.get()
                     ok = any(str(c.get("uuid")) == uuid and c.get("enabled", True)
                              for c in cfg_now.get("channels") or [])
                     if not ok:   # a live game channel (uuid game-<n>) is stored outside cfg["channels"]
                         try:
-                            ok = lazy("app.sports.channels").by_uuid(cfg_now, uuid) is not None
+                            ok = lazy("app.sports.channels").find(cfg_now, uuid=uuid) is not None
                         except Exception:  # noqa: BLE001 - metadata only; never reserve a line for a HEAD
                             ok = False
                     if not ok:
                         raise ApiError(503, "channel unavailable")
-                    return self._send_bytes(200, b"", "video/mp2t", head_only=True)
+                    return self._send_bytes(200, b"", hls_head.get(name, "video/mp2t"), head_only=True)
                 result = getattr(self, name)(*match.groups())
                 if result is not None:
                     self._send_json(200, result)
@@ -1592,16 +1595,25 @@ class Handler(BaseHTTPRequestHandler):
             return hit[1]
         lines = []
         try:
-            import requests as _rq
-            r = _rq.get(url, timeout=5)
-            if r.ok:
-                for line in r.text.splitlines():
-                    line = line.strip()
-                    if line.startswith("#EXT-X-MEDIA:") and ("TYPE=SUBTITLES" in line or "TYPE=AUDIO" in line):
-                        m = re.search(r'URI="([^"]+)"', line)
-                        if m:
-                            abs_uri = urllib.parse.urljoin(url, m.group(1))
-                            lines.append(line[:m.start(1)] + abs_uri + line[m.end(1):])
+            # As every provider request: coax's user agent and the provider's route (never the home address
+            # for a provider behind the VPN), an overall deadline, and the answer closed.
+            from app.providers import net as _net
+            providers = {p["id"]: p for p in cfg.get("providers") or [] if p.get("enabled", True) is not False}
+            provider = next((providers[s["provider"]] for s in ch.get("streams") or []   # the main stream's, as
+                             if not s.get("disabled") and s.get("provider") in providers), None)   # _hls_main_url
+            deadline = time.monotonic() + 5
+            r = _net.get(url, provider, stream=True, label="master playlist", deadline=deadline)
+            try:
+                text = _net.read_body(r, deadline, "master playlist", limit=1 << 20).decode("utf-8", "replace")
+            finally:
+                r.close()
+            for line in text.splitlines():
+                line = line.strip()
+                if line.startswith("#EXT-X-MEDIA:") and ("TYPE=SUBTITLES" in line or "TYPE=AUDIO" in line):
+                    m = re.search(r'URI="([^"]+)"', line)
+                    if m:
+                        abs_uri = urllib.parse.urljoin(url, m.group(1))
+                        lines.append(line[:m.start(1)] + abs_uri + line[m.end(1):])
         except Exception:  # noqa: BLE001 - renditions are an enhancement, never fatal
             lines = []
         cache[url] = (time.time(), lines)
@@ -1625,16 +1637,25 @@ class Handler(BaseHTTPRequestHandler):
     def h_stream_variant(self, uuid):
         from app.guide import output as _output
         ch, session = self._hls_channel(uuid)
-        state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
-        body = _output.variant_playlist(state)
+        # Cold start: the loop tunes on the master fetch just before this one and may not
+        # have stored a segment yet. Channels DVR treats a 503 on the FIRST variant fetch
+        # as fatal (transcoder session aborted — "transcoder error" in the client), while
+        # an empty-but-valid playlist simply retried to life. Wait briefly for the first
+        # segments, then serve empty (never 503) so first play cannot die on startup race.
+        body = None
+        state = {}
+        for _ in range(16):
+            state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
+            body = _output.variant_playlist(state)
+            if body is not None:
+                break
+            time.sleep(0.5)
         if body is None:
-            # Loop is up but has stored nothing yet (starting): ask the client to retry soon,
-            # mirroring the bridge's own startup answers.
-            self.send_response(503)
-            self.send_header("Retry-After", "2")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            return
+            # The loop's target duration when its state already says one (a short-segment feed must not
+            # announce 6, then 2 in the next playlist — #48 review); 6 while nothing is known.
+            target = max(1, int(state.get("tgt") or 6))
+            body = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:%d\n"
+                    "#EXT-X-MEDIA-SEQUENCE:0\n" % target)
         self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
 
     def _hls_store_file(self, uuid, name, ctype):
@@ -3579,8 +3600,12 @@ class Handler(BaseHTTPRequestHandler):
         favs = self._sports_favorites(cfg)
         for t in found["teams"]:
             t["in_guide"], t["pinned"] = t["key"] in follows[1], t["key"] in favs[1]
-        return {**found, "in_guide": found["league"]["key"] in follows[0], "pinned": found["league"]["key"] in favs[0],
-                "games": self._sports_games(found["games"], plan, follows, lazy("app.sports.guide").sessions(cfg))}
+        picked = lazy("app.sports.guide").sessions(cfg)
+        # a motorsport league's picked sessions, as the Browse tree gives them (None when not in the guide)
+        sessions = {"sessions": picked.get(found["league"]["key"])} if found["league"].get("sport") == "Motorsport" else {}
+        return {**found, **sessions, "in_guide": found["league"]["key"] in follows[0],
+                "pinned": found["league"]["key"] in favs[0],
+                "games": self._sports_games(found["games"], plan, follows, picked)}
 
     def h_sports_team(self):
         found = lazy("app.sports.index").team(self.query.get("key") or "")
@@ -3888,6 +3913,14 @@ class Handler(BaseHTTPRequestHandler):
             if (game["start"] if game.get("timed", True) else game["start"] + sguide.AHEAD) <= now:
                 raise bad_request("the game has started: Record is for a game that has not")
             cfg = self.app.store.get()
+            # The recording is made on the game's channel in a lineup Channels DVR has. With none that lists game
+            # channels (a lineup sending only Gracenote stations cannot), the request stayed held until the game
+            # was over and nothing was recorded, with no word of it.
+            output = lazy("app.guide.output")
+            if not any(l.get("dvr") and output.carries_games(l) for l in cfg.get("lineups") or []):
+                raise ApiError(409, "No lineup in Channels DVR lists game channels, so nothing would be recorded. "
+                                    "Game channels need a lineup added to Channels DVR that sends its own guide "
+                                    "(not Gracenote stations only).")
             # always the game's own entry, even beside a league or team follow: taking that follow out later must not
             # take away the channel the recording is on
             added = not any((e["kind"], e["key"]) == ("game", key) for e in cfg["sports"]["guide"])

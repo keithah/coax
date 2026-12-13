@@ -102,18 +102,28 @@ def drop(key):
         return gone
 
 
-def scheduled(key, job_id, end=None):
-    """Mark the request scheduled with the Channels DVR job coax made ("" for one the DVR already had). False when
-    the request was cancelled meanwhile (the caller then deletes the job it made)."""
+def scheduled(key, job_id, end=None, at=None):
+    """Mark the request scheduled with the Channels DVR job coax made ("" for one the DVR already had), for the
+    program starting at `at`. False when the request was cancelled meanwhile (the caller then deletes the job it
+    made)."""
     with _lock:
         data = _current()
         if key not in data:
             return False
-        data[key].update(state="scheduled", job_id=job_id, error="")
+        data[key].update(state="scheduled", job_id=job_id, error="", at=at)
         if end:
             data[key]["end"] = max(data[key].get("end", 0), int(end))
         _save(data, must=True)
         return True
+
+
+def rehold(key):
+    """Back to held, its job forgotten: the game moved and the caller deleted the job made for the old time."""
+    with _lock:
+        data = _current()
+        if key in data:
+            data[key].update(state="held", job_id="", at=None)
+            _save(data, must=True)
 
 
 def failed(key, error):

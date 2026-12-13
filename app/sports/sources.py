@@ -147,7 +147,7 @@ def _enumerate(fetch):
             leagues.append(_league(sport, dict(result, slug=result.get("slug") or slug)))
     if failed:
         log.warning("ESPN league list: %d requests not answered", failed)
-    if not leagues and failed:
+    if not leagues:     # also an answer with no items at all: an empty list never replaces a good one
         raise ValueError("no league answered")
     return leagues, bool(failed)
 

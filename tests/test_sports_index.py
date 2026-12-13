@@ -496,6 +496,21 @@ class SportsIndexTest(unittest.TestCase):
         index.refresh({}, now=NOW + 9 * H, sources=fakes, sleep=lambda s: None)     # and they are read again
         self.assertEqual(len([a for a in asked if a[0] != "US"]), index.JW_LATER)
 
+    def test_a_country_that_never_answers_does_not_keep_the_others_unread(self):
+        countries = ["DE", "FR", "US", "ZZ"]
+        asked, fakes = self.cold(countries)
+        answers = fakes["justwatch"]
+
+        def justwatch(country, day):
+            if country == "ZZ":
+                raise OSError("HTTP 503")
+            return answers(country, day)
+        fakes["justwatch"] = justwatch
+        for hour in range(3):       # 14 x 2 deferred reads of DE and FR: all read by the second refresh
+            index.refresh({}, now=NOW + hour * H, sources=fakes, sleep=lambda s: None)
+        days = ["202612%02d" % d for d in range(11, 25)]
+        self.assertEqual({a for a in asked if a[0] in ("DE", "FR")}, {(c, d) for c in ("DE", "FR") for d in days})
+
     def test_a_first_build_is_ready_once_espn_is_in(self):
         seen = []
         asked, fakes = self.cold(["US"])

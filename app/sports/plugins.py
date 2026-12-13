@@ -83,9 +83,11 @@ class JustWatch:
         for i, day in enumerate(eastern):
             yield read(countries[0], day, i)
         from .index import FAR_AGE
-        later = sorted((ctx.fetched("justwatch", c, day), i, c, day) for i, day in enumerate(eastern)
-                       for c in countries[1:])
-        for at, i, c, day in [x for x in later if not x[0] or ctx.now - x[0] >= FAR_AGE][:JW_LATER]:
+        # A read that failed last time goes last: never read, it sorted first at every refresh, and two failures
+        # in a row end the source's refresh, so one country that never answers kept every other one unread.
+        later = sorted((ctx.failed("justwatch", c, day), ctx.fetched("justwatch", c, day), i, c, day)
+                       for i, day in enumerate(eastern) for c in countries[1:])
+        for _bad, at, i, c, day in [x for x in later if not x[1] or ctx.now - x[1] >= FAR_AGE][:JW_LATER]:
             if ctx.stopped(self.NAME):
                 break
             yield read(c, day, i, FAR_AGE)

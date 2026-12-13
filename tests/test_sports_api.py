@@ -507,6 +507,8 @@ class SportsSessionsApiTest(SportsBase):
                                                "counter": {"used": 2, "limit": 50}}))
         row = self.league()
         self.assertEqual((row["sessions"], self.browse()["sessions"]), (["qualifying", "race"], ["qualifying", "race"]))
+        # the league alone answers them too: the page reads its session boxes from there
+        self.assertEqual(self.get("/api/sports/league", key=self.F1)["sessions"], ["qualifying", "race"])
         self.assertEqual(row["games"][0]["league"]["sessions"], ["qualifying", "race"])      # the game panel's switch
         self.assertEqual({g["session"]: (g["guide"] or {}).get("channel") for g in row["games"]},
                          {"practice": None, "qualifying": 6001, "race": 6002})     # practice gave 6000 back
@@ -538,6 +540,23 @@ class SportsSessionsApiTest(SportsBase):
 
 
 class SportsRecordApiTest(SportsGuideApiTest):
+    def setUp(self):
+        super().setUp()
+        # a lineup Channels DVR has that sends its own guide: the one a recording can be made in
+        self.store.update(lambda cfg: cfg["lineups"].append(
+            {"id": "tv", "name": "TV", "guide": "xmltv", "channels": [], "dvr": {"key": "coaxtv"}}))
+
+    def test_record_is_refused_when_no_lineup_in_channels_dvr_lists_game_channels(self):
+        key = self.games()["Arsenal at Bournemouth"]["key"]
+        for change in ({"guide": "gracenote"}, {"dvr": {}}):
+            self.store.update(lambda cfg, change=change: cfg["lineups"][-1].update(
+                {"guide": "xmltv", "dvr": {"key": "coaxtv"}}, **change))
+            status, out = self.post("/api/sports/record", {"key": key, "on": True})
+            self.assertEqual(status, 409, change)
+            self.assertIn("nothing would be recorded", out["error"])
+        self.assertEqual(self.store.get()["sports"]["guide"], [])
+        self.assertIsNone(self.games()["Arsenal at Bournemouth"]["record"])
+
     def games(self):
         return {g["title"]: g for lg in self.get("/api/sports/day", date=self.date)["leagues"] for g in lg["games"]}
 

@@ -319,10 +319,24 @@ class HubTests(unittest.TestCase):
         s = h.open("uuid-1", "ip", "ua")
         self.assertEqual(s.provider_id, "p9")
         self.assertIsNone(s.egress_socks)
+        # Provider preference (HDHomeRun > FastChannels > IPTV) outranks stored order:
+        # channel 2 lists IPTV first but still tunes FastChannels, direct (never the warp route).
+        t = h.open("uuid-2", "ip", "ua")
+        self.assertEqual((t.provider_id, t.egress_socks), ("p9", None))
+        s.close()
+        t.close()
+        # With channel 2's FastChannels stream disabled, IPTV plays by its warp route.
+        import copy as _copy
+        cfg2 = _copy.deepcopy(cfg)
+        for ch in cfg2["channels"]:
+            if ch.get("id") == 2:
+                for st in ch["streams"]:
+                    if st.get("provider") == "p9":
+                        st["disabled"] = True
+        h, _ = make(cfg2)
         t = h.open("uuid-2", "ip", "ua")
         self.assertEqual((t.provider_id, t.egress_socks), ("p1", "127.0.0.1:1082"))
-        s.close()
-        self.assertEqual(dict(h.backup_streams(2))["fake://p9/l1/d"], "")
+        self.assertEqual(dict(h.backup_streams(2))["fake://p1/l1/c"], "127.0.0.1:1082")
         t.fmt = "ts"                     # tsloop reaches backups by its own (VPN) route: FC is no backup for it
         self.assertEqual(h.backup_urls(2), ["fake://p1/l1/c"])
         t.close()
@@ -351,7 +365,10 @@ class HubTests(unittest.TestCase):
             "enabled": True, "default_endpoint": "warp", "assignments": {"p9": "warp"},
             "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"}]}
         h, _ = make(cfg)
-        s = h.open("uuid-1", "ip", "ua")                    # p1 by warp
+        # Provider preference (PR #48) tunes FastChannels first now, so block its stream for the tune:
+        # the switch under test then starts from the IPTV warp route, as before.
+        h._bad[("p9", "d")] = [time.monotonic() + 60, 1]
+        s = h.open("uuid-1", "ip", "ua")                    # p1 by warp (the FC stream is marked bad)
         self.assertEqual((s.provider_id, s.egress_socks), ("p1", "127.0.0.1:1082"))
         h.switch(1, 0, "p9", "d")
         self.assertEqual((s.provider_id, s.egress_socks, s.egress_name), ("p9", None, "direct"))
@@ -1295,6 +1312,31 @@ class HlsServingTests(unittest.TestCase):
         session.close()
         ts_viewer.close()
 
+    def test_only_the_hls_serving_session_runs_in_store_mode(self):
+        # The same channel tuned as MPEG-TS (another lineup, HDHomeRun, Xtream) must get a remuxer:
+        # store mode writes no MPEG-TS at all.
+        cfg = hls_config([("fc", "x")], lines=(0, 0))
+        h, _ = make(cfg)
+        real, envs = hubmod.subprocess.Popen, []
+
+        def spy(cmd, **kw):
+            envs.append(kw["env"])
+            return real(cmd, **kw)
+        hubmod.subprocess.Popen = spy
+        try:
+            ts_viewer = h.open("uuid-1", "ip", "ua")
+            ts_viewer.proc = ts_viewer._spawn()
+            session, _ = h.hls_session("uuid-1", "ip", "ua")
+            self.assertTrue(wait_for(lambda: len(envs) == 2, 5))
+        finally:
+            hubmod.subprocess.Popen = real
+        self.assertNotIn("COAX_HLS_SERVE", envs[0])
+        self.assertNotIn("COAX_SEGSTORE", envs[0])
+        self.assertEqual(envs[1].get("COAX_HLS_SERVE"), "1")
+        self.assertTrue(envs[1]["COAX_SEGSTORE"].endswith("uuid-1~1"))
+        session.close()
+        ts_viewer.close()
+
     def test_ts_engine_tune_is_not_lent_to_hls_serving(self):
         # The HLS main is blocked, so tune takes the TS backup: its engine (tsloop) writes no
         # store, so HLS serving must refuse it instead of 503-ing on its variant forever. The
@@ -1328,6 +1370,25 @@ class HlsServingTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: session.closed, 10))
         self.assertEqual(h.status(), [])
         self.assertEqual(sum(l["used"] for l in h.line_status()), 0)
+
+    def test_a_hand_switch_restarts_the_engine_of_a_serving_session(self):
+        # No copy loop reads an HLS-serving session, so nothing restarted the engine Switch killed: the watcher
+        # closed the session, charged the stream switched to with a death, and the next fetch undid the switch.
+        cfg = hls_config([("fc", "x"), ("fc", "y")], lines=(0,))
+        h, _ = make(cfg)
+        problems = []
+        h._health = lambda *a: problems.append(a)
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertTrue(wait_for(lambda: session.proc is not None, 5))
+        first = session.proc
+        self.assertTrue(h.switch(1, session.instance, "fc", "y"))
+        self.assertTrue(wait_for(lambda: session.proc not in (None, first), 5))
+        self.assertFalse(session.closed)
+        self.assertEqual((session.cur_key, session.spawns), (("fc", "y"), 2))
+        self.assertEqual([p for p in problems if p[0] == "problem"], [])
+        again, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertIs(again, session)
+        session.close()
 
     def test_reaper_sweeps_idle_without_any_hls_request(self):
         cfg = hls_config([("fc", "x")], lines=(0,))

@@ -288,6 +288,7 @@ class Monitor:
         self._error = ""
         self._busy_jobs = None    # job ids recording now, by the last good read; None before one
         self._unwritten = []      # finished sessions a failed history write left, retried each pass
+        self._split = []          # history rows of programs that ended on a channel left on, written at the next flush
         self._touched = float("-inf")
         self._saved = float("-inf")
         self._pruned = clock()
@@ -364,7 +365,8 @@ class Monitor:
                 if s["missed"] >= CLOSE_AFTER:
                     closed.append(self._sessions.pop(key))
             self._view, self._at = view, now
-            save = closed or now - self._saved >= OPEN_SAVE
+            split, self._split = self._split, []
+            save = closed or split or now - self._saved >= OPEN_SAVE
             if save:
                 self._saved = now
                 opened = {k: self._record(s) for k, s in self._sessions.items()}
@@ -372,7 +374,7 @@ class Monitor:
             if not save:
                 with self._lock:
                     opened = {k: self._record(s) for k, s in self._sessions.items()}
-            self._flush([self._record(s) for s in closed], opened)
+            self._flush(split + [self._record(s) for s in closed], opened)
         if now - self._pruned >= 86400:
             self._pruned = now
             self.prune()
@@ -561,8 +563,12 @@ class Monitor:
             return hit[1] if hit else None
         self._failing.discard(name)
         expires = now + TTL[name]
-        if name == "now":   # read again as soon as a current program ends
+        if name == "now":   # read again as soon as a current program ends, on a channel someone watches: the end
+            # of any program on any channel of any source (hundreds, staggered) meant a read at every poll
+            with self._lock:
+                watching = {str(s.get("channel")) for s in self._sessions.values()}
             ends = [a["Time"] + a["Duration"] for row in value if isinstance(row, dict)
+                    and str((row.get("Channel") or {}).get("Number")) in watching
                     for a in row.get("Airings") or [] if isinstance(a, dict)
                     and isinstance(a.get("Time"), (int, float)) and isinstance(a.get("Duration"), (int, float))
                     and a["Time"] + a["Duration"] > now]
@@ -622,6 +628,11 @@ class Monitor:
                                        "reported": a["position"], "moved_at": now, "dev": None}
         elif not s["paused"]:
             s["watched_s"] += min(now - s["last_seen"], CLOSE_AFTER * POLL)
+        if s.get("program") and a.get("program") and a["program"][0] != s["program"][0]:
+            # A channel left on: the program that ended is its own history row, under its own title, and the
+            # next one starts counting here. One row for the whole sitting carried the last program's title.
+            self._split.append(dict(self._record(s), ended=now))
+            s.update(started=now, watched_s=0.0)
         s.update(a, last_seen=now, missed=0)
         if a["position"] != s["reported"]:
             s["reported"], s["moved_at"] = a["position"], now
