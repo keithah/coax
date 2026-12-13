@@ -714,7 +714,12 @@ Read-only. `main.start_sports` refreshes the index in its own thread 60 s after 
 request). A refresh reads only what is due (today and tomorrow hourly, later days about every 6 h), keeps each
 source's answers, and builds `cache/sports.db` again in a temporary file renamed over the old one. A source that fails
 or answers with nothing keeps its previous rows; TheSportsDB is `off` without `thesportsdb_key`. The file can always
-be rebuilt and is in no backup.
+be rebuilt and is in no backup. TheSportsDB's country is a game's venue, so each TheSportsDB league id takes one country for all its
+games (`_sportsdb_countries`): the one ESPN files the same games in (kept across builds in meta `filed`, so a build
+without ESPN's copy keeps it), else its name's, else that of more than 60% of its games (`MOST`), else
+International. A league or team key that stops being one (a move to another country, a merge) leads to its key now:
+each build compares its leagues and teams with the last build's by source id, and the alias table (source `key`)
+keeps every old key, chains followed to the end, loops dropped (`index.canonical`).
 
 **Routes** (`server.py`): `GET /api/sports` (`{status: {state: ready|building, refreshed_at, sources}, sports: tree}`;
 no file yet answers `building` and an empty tree), `/api/sports/league?key=`, `/api/sports/team?key=` (404 for an

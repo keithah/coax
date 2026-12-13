@@ -2350,7 +2350,9 @@ The page has two views and a list of sports on the left (a row of chips on a pho
   open it with its arrow, and the page keeps it as you left it. Each game shows its start time in your time zone
   (*LIVE* while it is on) and its teams.
 - **Browse** lists a sport's competitions by country, then league or cup, with the number of games each has in the
-  next 14 days. International competitions come first, after your pinned leagues and clubs. An opened league lists
+  next 14 days. A league is listed under one country, even when some of its games are played abroad (the AHL's
+  games in Canada), and a competition of clubs from several countries is International. International competitions
+  come first, after your pinned leagues and clubs. An opened league lists
   its games, then its clubs. Events without teams, such as a WWE show, a UFC card or a golf tournament, are listed
   too. An opened club lists all of its games.
 
