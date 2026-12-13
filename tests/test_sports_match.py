@@ -249,6 +249,13 @@ class FindTest(unittest.TestCase):
         got = find([game(casts=casts)], cats)["g1"]
         self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2])
 
+    def test_a_us_cast_does_not_hide_other_countries(self):
+        # Matching stays general: a US cast alongside a GB cast still matches the GB stream.
+        cats = {3: {"streams": [stream(1, "US: Peacock"), stream(2, "GB: Sky Sports Main Event")]}}
+        casts = [cast("Peacock", "streaming"), cast("Sky Sports Main Event", country="United Kingdom")]
+        got = find([game(casts=casts)], cats)["g1"]
+        self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2])
+
     def test_replays_never_count(self):
         cats = {3: {"streams": [stream(1, "Arsenal v. Bournemouth (Replay)", "Peacock"),
                                 stream(2, "EPL 01: Arsenal vs Bournemouth Highlights @ 10:00 AM ET"),

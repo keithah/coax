@@ -759,15 +759,8 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     sources = g["sources"]
     match = lazy("app.sports.match")
     uhd = match.UHD
-    # the networks carrying it, by the matcher's own US rule (one rule, displayed and matched alike);
-    # de-duplicated by canonical name+country, so "FOX"/"Fox" from two sources read once while a
-    # same-named network in two countries still shows for each
-    on, seen = [], set()
-    for c in match.us_broadcasts(g.get("broadcasts")):
-        k = (match._canon(c["name"]), match._country(c.get("country")) if c.get("country") else "US")
-        if k[0] and k not in seen:
-            seen.add(k)
-            on.append(c["name"])
+    # the networks carrying it, by the matcher's US-for-display rule, de-duplicated there
+    on = [c["name"] for c in match.us_broadcasts(g.get("broadcasts"))]
     best = next((s for s in sources if not uhd.search(s.get("name") or "")), sources[0] if sources else None)
     watch = None
     if best and best.get("provider") and best.get("stream_id") not in (None, ""):
@@ -782,7 +775,8 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
             "league": {**g["league"], "in_guide": g["league"].get("key") in follows[0], **league},
             "teams": [{**t, "in_guide": t.get("key") in follows[1]} for t in g["teams"]], "badge": g["badge"], "on": on,
             "sources": [{"provider": s.get("provider_name") or s.get("provider") or "",
-                         "provider_kind": s.get("provider_kind") or "", "name": s.get("name") or "",
+                         "provider_id": str(s.get("provider") or ""), "provider_kind": s.get("provider_kind") or "",
+                         "name": s.get("name") or "",
                          "why": s.get("why") or (s.get("evidence") if isinstance(s.get("evidence"), str) else "")}
                         for s in sources],
             "watch": watch}

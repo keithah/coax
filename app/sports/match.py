@@ -101,12 +101,30 @@ def _country(text):
 
 
 def us_broadcasts(casts):
-    """A game's US broadcasts: those naming the US, plus those naming no country (ESPN's carry no
-    country and count as US). Every broadcast when none is US, never a mixture: the networks a row
-    shows must be the ones matching could have used, so display and matching share this one rule."""
+    """A game's US broadcasts, for display (the Sports rows): those naming the US, plus those
+    naming no country (ESPN's carry no country and count as US). Every broadcast when none is US,
+    never a mixture. Matching does not use this: find() tries every cast against its own country,
+    so a UK user's Sky Sports still matches on a game that also airs in the US."""
     named = [c for c in casts or [] if c.get("name")]
     us = [c for c in named if not c.get("country") or _country(c["country"]) == "US"]
-    return us or named
+    # The fallback lists only broadcasts whose country matching knows: an unknown country
+    # ("Japan") matches no stream, so the row would name a network its sources cannot use.
+    return dedupe_broadcasts(us or [c for c in named if _country(c.get("country"))])
+
+
+def dedupe_broadcasts(casts):
+    """The broadcasts once each, by canonical name and country (no country counts as US): the same
+    network from two schedule sources ("FOX" and "Fox") is one entry, while a same-named network
+    in two countries stays two. Matching and the row's network list share this de-dupe."""
+    out, seen = [], set()
+    for c in casts or []:
+        if not c.get("name"):
+            continue
+        k = (_canon(c["name"]), _country(c.get("country")) if c.get("country") else "US")
+        if k[0] and k not in seen:
+            seen.add(k)
+            out.append(c)
+    return out
 
 
 def _group_country(group):
@@ -319,19 +337,15 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None):
         teams = _teams(game)
         start = datetime.datetime.fromtimestamp(int(game.get("start") or 0), datetime.timezone.utc)
         hits = []   # (rec, evidence, tier, why)
-        # Only the US broadcasts match (no country counts as US; every country's when none is US),
-        # the same rule the Sports rows show, so a row never lists a network its sources ignore.
-        # The same network from two schedule sources ("FOX" and "Fox") is tried once.
-        tried = set()
-        for cast in us_broadcasts(game.get("broadcasts")):
+        # Every broadcast is tried against streams of its own country, de-duplicated so the same
+        # network from two schedule sources ("FOX" and "Fox", same country) is tried once. The
+        # US-only list is a display rule (app.server.sports_game); matching stays general.
+        for cast in dedupe_broadcasts(game.get("broadcasts")):
             key = _canon(cast.get("name") or "")
             if not key:
                 continue
             # no country is US (ESPN); a country with no code here (TheSportsDB's "Japan") matches no channel
             want = _country(cast.get("country")) if cast.get("country") else "US"
-            if (key, want) in tried:
-                continue
-            tried.add((key, want))
             hits += [(rec, False, NETWORK, "broadcaster %s%s" % (cast.get("name"),
                     " (%s)" % rec["call_sign"] if rec.get("call_sign") else ""))
                     for rec in streams.by_channel.get(key, [])

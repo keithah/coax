@@ -121,7 +121,8 @@ class SportsApiCase(SportsBase):
         # the Guide page's row of the stream and its feed, for the watch page
         self.assertEqual(g["watch"], {"row": "s:p1/777", "provider": "p1", "stream_id": "777"})
         self.assertEqual(g["badge"], "fastchannels")
-        self.assertEqual(g["sources"], [{"provider": "FastChannels", "provider_kind": "fastchannels",
+        self.assertEqual(g["sources"], [{"provider": "FastChannels", "provider_id": "p1",
+                                         "provider_kind": "fastchannels",
                                          "name": "Arsenal v. Bournemouth", "why": "broadcaster Peacock"}])
 
     def test_team_has_every_competition(self):

@@ -149,7 +149,9 @@ Date.now = () => %d;
             {"provider": "TV", "provider_kind": "iptv", "name": "US: FOX", "why": "broadcaster Fox"},
             {"provider": "TV", "provider_kind": "iptv", "name": "US: FOX HD", "why": "broadcaster Fox"}]}))
         self.assertRegex(twin, r'class="badge badge-ok">TV</span><span class="badge badge-info">TV</span>')
-        self.assertIn('aria-label="Sources: TV, TV"', twin)
+        self.assertIn('aria-label="Sources: TV (HDHomeRun), TV (IPTV)"', twin)
+        bare = self.run_js("return gameHtml(%s);" % json.dumps(GAME_NONE))
+        self.assertIn('aria-label="No source (in guide)"', bare)
 
     def test_rows_open_the_panel_and_a_live_row_plays(self):
         html = self.run_js("return gamesHtml(%s, true);" % json.dumps([GAME_LIVE, GAME_FC, GAME_NONE]))

@@ -367,8 +367,8 @@ def _stations_of(match, config):
         for st in matcher.stations:
             # The network a station carries is its affiliate code's network: gracenote.AFFILIATE
             # maps a network name to its stations' affiliate code ("FOX" -> "FOX", "TELEMUNDO" ->
-            # "TELE"), so invert it once. In the user's own lineup index a call sign is one
-            # station, so the map is unambiguous there.
+            # "TELE"), so invert it once. Two stations can normalize to one key (a main and its
+            # "-DT" twin); the first in the index wins, which is the affinity the lineup carries.
             call = match._call_sign(st.get("call_sign") or "", "1.1")
             affiliate = (st.get("affiliate") or "").upper()
             network = next((name for name, code in gracenote.AFFILIATE.items()
