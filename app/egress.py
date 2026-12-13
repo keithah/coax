@@ -1312,7 +1312,7 @@ def locate_host(provider, host):
     out = {"host": host, "ips": addresses[:4], "checked_at": time.time()}
     try:
         from app.providers import net
-        route = net.proxies_for(provider.get("id"))
+        route = net.proxies_for(provider.get("id"), kind=provider.get("type"))
     except Exception:  # noqa: BLE001 - no route known: the look-up goes direct, as before
         route = None
     found = locate_ip(addresses[0], proxies=route) if addresses else None

@@ -2792,10 +2792,13 @@ class FastChannelsDirectTest(unittest.TestCase):
         from app.providers import net
         self.addCleanup(setattr, net, "EGRESS", net.EGRESS)
         self.addCleanup(setattr, net, "LIVE_EGRESS", net.LIVE_EGRESS)
-        net.EGRESS = FakeStore({"egress": self.settings()})
-        net.LIVE_EGRESS = lambda pid: "127.0.0.1:1081"   # even a (stale) live route never applies
-        self.assertIsNotNone(net.proxies_for("p9"))
+        net.EGRESS = FakeStore({"egress": self.settings(),
+                                "providers": [{"id": "p9", "type": "fastchannels"},
+                                              {"id": "p1", "type": "xtream"}]})
+        net.LIVE_EGRESS = None        # nothing on air: the config alone decides
         self.assertIsNone(net.proxies_for("p9", kind="fastchannels"))
+        self.assertIsNone(net.proxies_for("p9"))          # kind-less: the type comes from the config
+        self.assertIsNotNone(net.proxies_for("p1"))       # an IPTV provider still takes its endpoint
 
     def test_a_round_never_measures_a_fastchannels_provider(self):
         httpd, url = _server()

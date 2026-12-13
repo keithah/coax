@@ -46,7 +46,9 @@ def proxies_for(provider_id=None, settings=None, kind=None):
     at once, because its session, redirects and cached segments belong to the address the tune used. Otherwise the
     config decides, which is what makes a newly saved choice apply to the next tune.
 
-    `kind` is the provider's type: a direct-only type (FastChannels) always goes direct.
+    `kind` is the provider's type: a direct-only type (FastChannels) always goes direct. When a caller
+    does not pass it, it is read from the config with the egress settings, so a kind-less call for a
+    FastChannels provider still cannot come back with warp (or any endpoint).
     """
     from app import egress as egressmod
 
@@ -65,12 +67,18 @@ def proxies_for(provider_id=None, settings=None, kind=None):
         if EGRESS is None:
             return None
         try:
-            settings = (EGRESS.get() or {}).get("egress")
+            cfg = EGRESS.get() or {}
+            settings = cfg.get("egress")
+            if kind is None and provider_id:
+                kind = next((p.get("type") for p in cfg.get("providers") or []
+                             if str(p.get("id")) == str(provider_id)), None)
+                if egressmod.direct_only(kind):
+                    return None
         except Exception:  # noqa: BLE001 - a config read must never break a download
             return None
     if not provider_id:
         return None
-    _, socks = egressmod.endpoint_for(settings, provider_id)
+    _, socks = egressmod.endpoint_for(settings, provider_id, kind=kind)
     return egressmod.proxies_of(socks)
 
 

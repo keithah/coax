@@ -791,6 +791,8 @@ class Hub:
         self.health = None              # app.feedhealth.FeedHealth, set by main
         self._evicting = {}             # provider id -> {owner: monotonic deadline}: tunes freeing a line there
         self._watches = 0               # browser watches opened so far (their engines run as channel "w<n>")
+        self._direct_only = frozenset()   # provider ids that never leave by an endpoint (FastChannels, HDHomeRun);
+                                          # refreshed by _config, read by _live_egress_locked under _lock
 
     def _config(self):
         try:
@@ -802,6 +804,12 @@ class Hub:
             _learn_secrets(cfg)
         except Exception:  # noqa: BLE001
             log.exception("hub: could not read line logins for log masking")
+        try:
+            from app import egress as egressmod
+            self._direct_only = frozenset(str(p.get("id")) for p in cfg.get("providers") or []
+                                          if p.get("id") is not None and egressmod.direct_only(p))
+        except Exception:  # noqa: BLE001 - the set only ever narrows routing to direct; a stale one is harmless
+            pass
         return cfg
 
     def channel_hls_direct(self, channel_id):
@@ -1067,9 +1075,11 @@ class Hub:
                 routes[pid] = on_air if isinstance(on_air, str) else None
         if route and holds:
             from app import egress as egressmod
+            kinds = {str(p.get("id")): p.get("type") for p in self._config().get("providers") or []}
             for pid in providers:
                 if routes[pid] is None:
-                    routes[pid] = egressmod.endpoint_for(egress or {}, pid)[1] or ""
+                    routes[pid] = egressmod.endpoint_for(egress or {}, pid,
+                                                         kind=kinds.get(str(pid)))[1] or ""
             count += sum(1 for h in holds if str(routes.get(h.provider_id) or "").strip().lower() == route)
         return count
 
@@ -1084,6 +1094,10 @@ class Hub:
         provider_id = str(provider_id or "")
         if not provider_id:
             return NO_LIVE
+        if provider_id in getattr(self, "_direct_only", frozenset()):
+            return ""   # FastChannels (and HDHomeRun) never leave by an endpoint: not warp, not a VPN.
+                        # Decided here, where every live-route consumer passes, so no caller can re-point
+                        # one of these at an exit by reusing a session's route.
         for session in self._sessions:
             if session.closed or not session.on_air or session is exclude:
                 continue
@@ -1504,6 +1518,14 @@ class Hub:
         try:
             from app import egress as egressmod
             from app.providers.net import NO_LIVE
+            if egressmod.direct_only(provider):
+                # FastChannels and HDHomeRun always go direct: no endpoint, warp included, whatever the
+                # settings or a live session of this provider say (the live route is forced direct in
+                # _live_egress_locked too; this keeps the tune's own decision free of any reuse).
+                session.egress_name, session.egress_socks = egressmod.DIRECT, None
+                session.home_socks = None
+                egressmod.yield_to(provider.get("id"), None)
+                return
             # A provider already playing on this coax keeps that route: reaching it from a second
             # address at the same moment is exactly what the one-route-per-provider rule exists to
             # prevent, and a fresh tune has no reason to land on a different exit than the stream
@@ -1654,7 +1676,9 @@ class Hub:
                     else:
                         try:
                             from app import egress as egressmod
-                            hold.egress_socks = egressmod.endpoint_for(self._config().get("egress") or {}, provider_id)[1] or ""
+                            hold.egress_socks = egressmod.endpoint_for(
+                                self._config().get("egress") or {}, provider_id,
+                                kind=provider.get("type"))[1] or ""
                         except Exception:  # noqa: BLE001 - a route guess must never refuse the play its line
                             hold.egress_socks = ""
                     self._hold_locked(hold, (hold.provider_id, hold.line_id))
@@ -2067,19 +2091,26 @@ class Hub:
                 try:
                     from app import egress as egressmod
                     from app.providers.net import NO_LIVE
-                    # If that provider is already playing here, the switch joins its route rather than deciding a
-                    # fresh one: otherwise one panel is reached from two addresses at the same moment, which is the
-                    # split this setting exists to prevent and which the initial-tune path already avoids.
-                    _route = self._live_egress_locked(provider_id)
-                    if _route != NO_LIVE:
-                        s.egress_name = "direct" if not _route else "live"
-                        s.egress_socks = _route or None
+                    if egressmod.direct_only(provider):
+                        # FastChannels and HDHomeRun always go direct, warp included (as at the tune).
+                        s.egress_name, s.egress_socks = egressmod.DIRECT, None
+                        s.home_socks = None
+                        egressmod.yield_to(provider_id, None)
                     else:
-                        name, socks = egressmod.endpoint_for(cfg.get("egress"), provider_id,
-                                                             kind=provider.get("type"))
-                        s.egress_name, s.egress_socks = name, socks
-                    s.home_socks = s.egress_socks
-                    egressmod.yield_to(provider_id, s.egress_socks)
+                        # If that provider is already playing here, the switch joins its route rather than
+                        # deciding a fresh one: otherwise one panel is reached from two addresses at the
+                        # same moment, which is the split this setting exists to prevent and which the
+                        # initial-tune path already avoids.
+                        _route = self._live_egress_locked(provider_id)
+                        if _route != NO_LIVE:
+                            s.egress_name = "direct" if not _route else "live"
+                            s.egress_socks = _route or None
+                        else:
+                            name, socks = egressmod.endpoint_for(cfg.get("egress"), provider_id,
+                                                                 kind=provider.get("type"))
+                            s.egress_name, s.egress_socks = name, socks
+                        s.home_socks = s.egress_socks
+                        egressmod.yield_to(provider_id, s.egress_socks)
                 except Exception:  # noqa: BLE001 - a route lookup must never fail a switch
                     log.exception("[%s] egress lookup failed on switch; keeping the current path", s.name)
             if same:

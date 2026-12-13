@@ -327,6 +327,36 @@ class HubTests(unittest.TestCase):
         self.assertEqual(h.backup_urls(2), ["fake://p1/l1/c"])
         t.close()
 
+    def test_live_egress_of_a_fastchannels_provider_is_never_an_endpoint(self):
+        # Even a session somehow carrying warp socks cannot lend them to the provider's other requests:
+        # live_egress answers direct for a direct-only provider, whatever is playing (Dec 2026: warp is
+        # for IPTV providers only, never anything FastChannels).
+        from app import egress as egressmod
+        fc = dict(provider("p9", 0), type="fastchannels")
+        cfg = config([provider("p1", 2), fc], [channel(1, [("p9", "a")])])
+        cfg["egress"] = egressmod.default_settings() | {
+            "enabled": True, "default_endpoint": "warp", "assignments": {"p9": "warp"},
+            "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"}]}
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        s.egress_socks = "127.0.0.1:1082"      # a route no FC session should ever carry
+        self.assertEqual(h.live_egress("p9"), "")
+        s.close()
+
+    def test_a_hand_switch_onto_a_fastchannels_stream_goes_direct(self):
+        from app import egress as egressmod
+        fc = dict(provider("p9", 0), type="fastchannels")
+        cfg = config([provider("p1", 2), fc], [channel(1, [("p1", "b"), ("p9", "d")])])
+        cfg["egress"] = egressmod.default_settings() | {
+            "enabled": True, "default_endpoint": "warp", "assignments": {"p9": "warp"},
+            "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"}]}
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")                    # p1 by warp
+        self.assertEqual((s.provider_id, s.egress_socks), ("p1", "127.0.0.1:1082"))
+        h.switch(1, 0, "p9", "d")
+        self.assertEqual((s.provider_id, s.egress_socks, s.egress_name), ("p9", None, "direct"))
+        s.close()
+
     def test_a_fastchannels_backup_with_no_play_address_is_left_out(self):
         # FC answered no play address (or is down): stream_url raises, and the failover list goes on without it.
         from app.providers.net import ProviderError
