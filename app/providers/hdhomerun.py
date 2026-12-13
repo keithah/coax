@@ -5,9 +5,12 @@ The user types the tuner's address (http://192.168.1.50); coax never discovers i
 M3U hands Channels DVR that address so the video never passes through coax (guide/output.py).
 """
 
+import logging
 import urllib.parse
 
 from .net import ProviderError, get
+
+log = logging.getLogger("coax.providers.hdhomerun")
 
 GROUP = "HDHomeRun"
 
@@ -59,7 +62,8 @@ def _tuners(provider):
             data = resp.json()
         finally:
             resp.close()
-    except Exception:  # noqa: BLE001 - the count is a cap, not the catalog; unknown stays uncapped
+    except Exception as e:  # noqa: BLE001 - the count is a cap, not the catalog; unknown stays uncapped
+        log.warning("HDHomeRun discover.json not read, tuner count unknown: %s", e)
         return 0
     try:
         return max(0, int((data or {}).get("TunerCount") or 0))

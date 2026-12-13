@@ -42,7 +42,8 @@ class CatalogTests(unittest.TestCase):
     def test_discover_count_survives_a_discover_failure(self):
         # A tuner that answers the lineup but not discover: the count is unknown (0), never an error.
         self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
-        self.assertEqual(hdhomerun.fetch_catalog(self.provider)["tuners"], 0)
+        with self.assertLogs("coax.providers.hdhomerun", "WARNING"):
+            self.assertEqual(hdhomerun.fetch_catalog(self.provider)["tuners"], 0)
 
     def test_not_a_tuner(self):
         self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, b'{"channels": []}'))
