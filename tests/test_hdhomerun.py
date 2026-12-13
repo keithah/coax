@@ -293,6 +293,14 @@ class BridgeHlsEndpointTests(ApiTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, b"SEG104")
 
+    def test_a_head_request_never_tunes(self):
+        self.hub.hls_session = lambda *a, **k: self.fail("a HEAD tuned a line")
+        self.hub.hls_touch = lambda *a, **k: self.fail("a HEAD kept a session alive")
+        for path in ("/stream/u1.m3u8", "/stream/u1/variant.m3u8", "/stream/u1/seg/104.ts"):
+            status, body, _ = self.request("HEAD", path)
+            self.assertEqual((status, body), (200, b""), path)
+        self.assertEqual(self.request("HEAD", "/stream/nope.m3u8")[0], 503)
+
     def test_master_forwards_audio_renditions_with_association(self):
         import urllib.parse as _up
         from unittest import mock

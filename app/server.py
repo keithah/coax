@@ -1116,7 +1116,10 @@ class Handler(BaseHTTPRequestHandler):
                                                       self.client_address[0] not in LOCAL_ADDRESSES):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS
-                if method == "HEAD" and name == "h_stream":
+                # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
+                hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
+                            "h_stream_variant": "application/vnd.apple.mpegurl", "h_stream_seg": "video/mp2t"}
+                if method == "HEAD" and (name == "h_stream" or name in hls_head):
                     uuid = match.group(1)
                     cfg_now = self.app.store.get()
                     ok = any(str(c.get("uuid")) == uuid and c.get("enabled", True)
@@ -1128,7 +1131,7 @@ class Handler(BaseHTTPRequestHandler):
                             ok = False
                     if not ok:
                         raise ApiError(503, "channel unavailable")
-                    return self._send_bytes(200, b"", "video/mp2t", head_only=True)
+                    return self._send_bytes(200, b"", hls_head.get(name, "video/mp2t"), head_only=True)
                 result = getattr(self, name)(*match.groups())
                 if result is not None:
                     self._send_json(200, result)
