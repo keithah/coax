@@ -843,7 +843,7 @@ class CrossBorderLeagueTest(unittest.TestCase):
         self.assertEqual(built["leagues"]["unamerican-football/intl/club-friendlies"]["kind"], "international")
 
 
-class RememberedCountryTest(unittest.TestCase):
+class KeyMoveTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.old, guide.CACHE_DIR = guide.CACHE_DIR, self.dir
@@ -868,3 +868,24 @@ class RememberedCountryTest(unittest.TestCase):
         self.assertEqual({g["league_key"] for g in index.games(NOW, NOW + 3 * D)}, {"hockey/united-states/pwhl"})
         refresh(NOW + 8 * H)     # the game ESPN and TheSportsDB shared is over
         self.assertEqual({g["league_key"] for g in index.games(NOW, NOW + 3 * D)}, {"hockey/united-states/pwhl"})
+
+    def test_every_key_change_leads_on_to_the_key_now_through_a_chain_and_never_a_loop(self):
+        # one TheSportsDB league whose games move country from build to build, as a venue majority can
+        def league(where, start):
+            return [game("thesportsdb", "%s%d" % (where, i), "Nordic Cup", "77", start + i * 60, ("Alpha", "a"),
+                         ("Beta", "b"), country=where) for i in range(2)]
+        keys = {c: ("unamerican-football/%s/nordic-cup" % c.lower(), "unamerican-football/%s/alpha" % c.lower())
+                for c in ("Finland", "Brazil", "Sweden")}
+        self.fakes.espn = {}
+        for step, (where, then) in enumerate((("Finland", None), ("Brazil", "Finland"), ("Sweden", "Brazil"),
+                                              ("Finland", "Sweden"))):
+            now = NOW + step * 6 * H
+            self.fakes.sdb = dict.fromkeys(("20261211", "20261212"), league(where, now + H))
+            index.refresh({"thesportsdb_key": "k"}, now=now, sources=self.fakes.sources(), sleep=lambda s: None)
+            league_key, team_key = keys[where]
+            self.assertTrue(index.exists("league", league_key) and index.exists("team", team_key))
+            others = [c for c in keys if c != where and (step > 1 or c == then)]
+            self.assertEqual(index.canonical("league", [keys[c][0] for c in keys]),
+                             {keys[c][0]: league_key for c in others}, where)
+            self.assertEqual(index.canonical("team", [keys[c][1] for c in keys]),
+                             {keys[c][1]: team_key for c in others}, where)
