@@ -3424,7 +3424,11 @@ class Handler(BaseHTTPRequestHandler):
         index, regions = lazy("app.sports.index"), lazy("app.sports.regions")
         cfg = self.app.store.get()
         f = cfg["sports"]["filter"]
-        names = {**index.leagues_of(f["leagues"]["items"]), **index.teams_of(f["teams"]["items"])}
+        moved = [index.canonical(kind, f[kind + "s"]["items"]) for kind in ("league", "team")]
+        names = {**index.leagues_of(set(f["leagues"]["items"]) | set(moved[0].values())),
+                 **index.teams_of(set(f["teams"]["items"]) | set(moved[1].values()))}
+        # an item saved under a key that became another's is named as that one is now
+        names.update({old: names[new] for old, new in {**moved[0], **moved[1]}.items() if new in names})
         return {"filter": f, "names": names, "sports": list(lazy("app.sports.taxonomy").SPORTS),
                 "regions": list(regions.REGIONS),
                 "countries": [{"country": c, "region": regions.region(c)} for c in index.countries()]}

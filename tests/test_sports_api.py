@@ -342,6 +342,11 @@ class SportsGuideApiTest(SportsBase):
         # Only show Arsenal: just its games, in any league; the guide is never filtered
         save("teams", "only", [self.ARSENAL])
         self.assertEqual(self.get("/api/sports/filter")["names"][self.ARSENAL]["name"], "Arsenal")
+        self.store.update(lambda cfg: cfg["sports"]["filter"]["teams"]["items"].append("old/arsenal"))
+        with mock.patch.object(index, "canonical", side_effect=lambda kind, keys: {
+                "old/arsenal": self.ARSENAL} if kind == "team" and "old/arsenal" in keys else {}):
+            self.assertEqual(self.get("/api/sports/filter")["names"]["old/arsenal"]["name"], "Arsenal")
+        self.post("/api/sports/filter", {"dimension": "teams", "item": "old/arsenal", "on": False})
         day = self.get("/api/sports/day", date=self.date)
         self.assertEqual(sorted(lg["name"] for lg in day["leagues"]), ["English FA Cup", "English Premier League"])
         browse = self.get("/api/sports/browse", sport=SOCCER)["countries"][0]["leagues"]
