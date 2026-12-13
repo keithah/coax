@@ -76,7 +76,8 @@ export const routes = {
   sportsLeague: (key) => `/api/sports/league${qs({ key })}`,
   sportsTeam: (key) => `/api/sports/team${qs({ key })}`,
   // offseason: leagues and sports with no games in the 14 days listed too
-  sportsSearch: (q, offseason) => `/api/sports/search${qs({ q, offseason: offseason ? 1 : null })}`,
+  sportsSearch: (q, offseason, all) => `/api/sports/search${qs({ q, offseason: offseason ? 1 : null, all: all ? 1 : null })}`,
+  sportsFilter: () => "/api/sports/filter",
   sportsDay: (date, sport, offseason) => `/api/sports/day${qs({ date, sport, offseason: offseason ? 1 : null })}`,
   sportsBrowse: (sport, offseason) => `/api/sports/browse${qs({ sport, offseason: offseason ? 1 : null })}`,
   sportsPin: () => "/api/sports/pin",
@@ -274,7 +275,11 @@ export const api = {
   sportsLeague: (key) => get(routes.sportsLeague(key)),
   sportsTeam: (key) => get(routes.sportsTeam(key)),
   // {leagues: [{key, name, sport, country, games}], teams: [{key, name, sport, country, league_names}]}, 50 of each at most
-  sportsSearch: (q, offseason) => get(routes.sportsSearch(q, offseason)),
+  // all: past the page's filter (the filter's own pickers)
+  sportsSearch: (q, offseason, all) => get(routes.sportsSearch(q, offseason, all)),
+  // {filter: {sports|regions|countries|leagues|teams: {mode: all|only|never, items}}, names: {key: {name, sport, country}}, sports, regions, countries: [{country, region}]}
+  sportsFilter: () => get(routes.sportsFilter()),
+  sportsFilterSave: (dimension, mode, items) => post(routes.sportsFilter(), { dimension, mode, items }),
   // {date, sport, days: [{date, games}] x14, leagues: [{key, name, country, kind, logo, in_guide, games}], sports: [{sport, pinned, games}], counter: {used, limit}}
   sportsDay: (date, sport, offseason) => get(routes.sportsDay(date, sport, offseason)),
   // {sport, countries: [{country, leagues: [{key, name, kind, in_guide, games, teams: [{key, name, logo, in_guide, games}]}]}]}

@@ -626,6 +626,44 @@ return { off, before, on, r, asked };""")
         self.assertIn(">Off-season<", alone)                         # alone from the address, whatever the toggle
         self.assertIn("No games in the next 14 days.", alone)
 
+    def test_filter_menu(self):
+        dims = {d: {"mode": "all", "items": []} for d in ("sports", "regions", "countries", "leagues", "teams")}
+        filt = {"filter": {**dims, "regions": {"mode": "never", "items": ["Europe"]}}, "names": {},
+                "sports": ["Hockey", "Unamerican Football"], "regions": ["Europe", "Asia", "International"],
+                "countries": [{"country": "England", "region": "Europe"}, {"country": "Japan", "region": "Asia"}]}
+        got = self.run_js("""ROUTES["GET /api/sports/filter"] = %s;
+ROUTES["GET /api/sports/search?q=leed&offseason=1&all=1"] = { leagues: [], teams: [{ key: "t:lee", name: "Leeds", sport: "Unamerican Football", country: "England" }] };
+const real = globalThis.fetch;
+globalThis.fetch = async (url, opts = {}) => url === "/api/sports/filter" && opts.method === "POST"
+  ? (asked.push(`POST ${url} ${opts.body}`), answer(200, { filter: { ...ROUTES["GET /api/sports/filter"].filter, [JSON.parse(opts.body).dimension]: { mode: JSON.parse(opts.body).mode, items: JSON.parse(opts.body).items } } }))
+  : real(url, opts);
+await pickDay(undefined); await toggleFilter(); const first = filterHtml(st.filter);
+await onChange({ target: { dataset: { dim: "teams", mode: "only" } } }); const teams = filterHtml(st.filter);
+await pickSearch("teams", "leed"); const found = picksHtml(st.filter, "teams");
+await onChange({ target: { dataset: { pick: "teams", item: "t:lee" }, checked: true } }); const picked = filterHtml(st.filter);
+st.pickQ.countries = "jap"; const countries = picksHtml({ ...st.filter, filter: { ...st.filter.filter, countries: { mode: "only", items: [] } } }, "countries");
+await unpick("teams", "t:lee");
+return { first, teams, found, picked, countries, asked };""" % json.dumps(filt))
+        first = got["first"]
+        self.assertIn("Off-season", first)                           # the switch lives in the menu
+        self.assertIn("A pinned sport, league or club the filter hides stays hidden.", first)
+        self.assertIn('data-dim="regions" data-mode="never" checked', first)
+        self.assertIn('data-pick="regions" data-item="Europe" checked', first)
+        self.assertIn('aria-label="Remove Europe"', first)
+        self.assertNotIn('data-picks="teams"', first)                # Show all: no picker
+        self.assertEqual([x for x in got["asked"] if "filter" in x][:2], [
+            "GET /api/sports/filter", 'POST /api/sports/filter {"dimension":"teams","mode":"only","items":[]}'])
+        self.assertIn('data-pickq="teams"', got["teams"])
+        self.assertIn("Type to search.", got["teams"])
+        self.assertIn("GET /api/sports/search?q=leed&offseason=1&all=1", got["asked"])   # past the filter
+        self.assertIn("Leeds <span class=\"faint small\">Unamerican Football · England</span>", got["found"])
+        self.assertIn('POST /api/sports/filter {"dimension":"teams","mode":"only","items":["t:lee"]}', got["asked"])
+        self.assertIn('aria-label="Remove Leeds"', got["picked"])    # the picked team by its name
+        self.assertIn("Japan", got["countries"])
+        self.assertNotIn("England", got["countries"])
+        self.assertEqual(got["asked"].count('POST /api/sports/filter {"dimension":"teams","mode":"only","items":[]}'), 2)   # unpicked
+        self.assertIn("GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football", got["asked"])   # the view again
+
     def test_status_line_is_quiet_text_by_the_counter(self):
         # the day's answer carries the status: no other request on load
         status = {"state": "ready", "refreshed_at": NOW - 600, "sources": {"espn": "ok", "justwatch": "off", "thesportsdb": "HTTP 503"}}

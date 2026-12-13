@@ -18,7 +18,7 @@ let root, asks = 0, dayAsks = 0;
 
 function reset() {
   Object.assign(st, { view: "schedule", sport: null, day: null, browse: null, focus: null,
-    q: "", found: null, offseason: false, counter: null, status: null, open: new Set(), teams: {}, leagues: {}, error: null });
+    q: "", found: null, offseason: false, filter: null, filterOpen: false, pickQ: {}, pickFound: {}, counter: null, status: null, open: new Set(), teams: {}, leagues: {}, error: null });
 }
 reset();
 
@@ -27,7 +27,8 @@ export async function mount(el) {
   dayAsks++;      // a day asked by an earlier mount never lands here
   reset();
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Schedules</div><h1>Sports</h1></div></div>
-  <div class="sp-filters"><label class="search sp-search"><span class="sr-only">Search teams and leagues</span>${icon("search")}<input class="input" id="spQ" type="search" placeholder="Search teams, leagues, countries" autocomplete="off"></label>${switchHtml("", false, "Off-season", 'data-offseason title="Also list leagues and sports with no games in the next 14 days"').replace('class="switch"', 'class="switch sp-off"')}</div>
+  <div class="sp-filters"><label class="search sp-search"><span class="sr-only">Search teams and leagues</span>${icon("search")}<input class="input" id="spQ" type="search" placeholder="Search teams, leagues, countries" autocomplete="off"></label><button type="button" class="btn sp-fbtn" data-filter-toggle aria-expanded="false" aria-controls="spFilter">${icon("filter")}Filters<span class="sp-fcount"></span></button></div>
+  <div id="spFilter" class="card sp-fpanel" hidden></div>
   <div id="spBody"></div>`;
   const box = $("#spQ", root);
   box.addEventListener("input", () => search(box.value.trim()));
@@ -47,6 +48,7 @@ export async function mount(el) {
     } else st.open.delete(id);
   }, true);
   root.addEventListener("change", onChange);
+  root.addEventListener("input", (e) => { if (e.target.dataset?.pickq) pickSearch(e.target.dataset.pickq, e.target.value); });
   await loadDay();
   const at = parseHash();
   if (at.focus || at.view === "browse") await follow();
@@ -79,6 +81,8 @@ export function unmount() { hideRefused(); panel?.close(); root = null; }
 function onClick(e) {
   if (e.target.closest("a")) return;      // the play icon opens the watch page itself
   const t = e.target.closest("button");
+  if (t?.dataset.filterToggle !== undefined) return toggleFilter();
+  if (t?.dataset.unpick) return unpick(t.dataset.unpick, t.dataset.item);
   if (!t) {   // anywhere else on a game row opens its panel
     const row = e.target.closest("[data-game]");
     if (row) openGame(row.dataset.game);
@@ -198,6 +202,109 @@ export async function setOffseason(on) {
   return true;
 }
 
+// ---------- the filter ----------
+
+// Per dimension: Show all, Only show the checked ones, or Never show them. Saved in coax, so every device sees the
+// same page; the guide never reads it. Leagues and teams are long lists: their pickers search the server past the filter.
+const DIMS = [["sports", "Sports"], ["regions", "Regions"], ["countries", "Countries"], ["leagues", "Leagues and cups"], ["teams", "Teams and clubs"]];
+const MODES = [["all", "Show all"], ["only", "Only show"], ["never", "Never show"]];
+const PICK_MOST = 50;
+
+export async function toggleFilter() {
+  st.filterOpen = !st.filterOpen;
+  if (st.filterOpen && !st.filter) {
+    try { st.filter = await api.sportsFilter(); } catch (e) { toastError("Could not load the filter", e); st.filterOpen = false; }
+  }
+  drawFilter();
+}
+
+export function drawFilter() {
+  const el = root && $("#spFilter", root);
+  if (!el) return;
+  el.hidden = !st.filterOpen;
+  el.innerHTML = st.filterOpen ? filterHtml(st.filter) : "";
+  const btn = $("[data-filter-toggle]", root);
+  btn.setAttribute("aria-expanded", String(st.filterOpen));
+  const n = activeDims(st.filter);
+  $(".sp-fcount", btn).textContent = n ? ` · ${n}` : "";
+}
+
+const activeDims = (f) => DIMS.filter(([d]) => f?.filter?.[d]?.mode !== "all" && f?.filter?.[d]?.items?.length).length;
+
+export function filterHtml(f) {
+  if (!f) return '<p class="faint small sp-pad">Loading...</p>';
+  const off = switchHtml("", st.offseason, "Off-season", 'data-offseason title="Also list leagues and sports with no games in the next 14 days"').replace('class="switch"', 'class="switch sp-off"');
+  return `<div class="sp-frow">${off}<span class="faint small">Also lists leagues and sports with no games in the next 14 days.</span></div>
+  <p class="faint small sp-fhint">A pinned sport, league or club the filter hides stays hidden. The filter never changes your guide.</p>
+  <div class="sp-dims">${DIMS.map(([d, label]) => dimHtml(f, d, label)).join("")}</div>`;
+}
+
+function dimHtml(f, dim, label) {
+  const { mode, items } = f.filter[dim];
+  const modes = MODES.map(([m, text]) => `<label class="sp-mode"><input type="radio" name="spm-${dim}" data-dim="${dim}" data-mode="${m}"${m === mode ? " checked" : ""}><span>${text}</span></label>`).join("");
+  const chips = items.map((i) => `<button type="button" class="sp-chip" data-unpick="${dim}" data-item="${esc(i)}" aria-label="Remove ${esc(itemName(f, dim, i))}">${esc(itemName(f, dim, i))}${icon("x")}</button>`).join("");
+  const long = dim === "leagues" || dim === "teams" || dim === "countries";
+  const picker = mode === "all" ? "" : `${chips ? `<div class="sp-chips">${chips}</div>` : ""}${long ? `<input class="input sp-pickq" type="search" data-pickq="${dim}" value="${esc(st.pickQ[dim] || "")}" placeholder="Search ${label.toLowerCase()}" autocomplete="off">` : ""}<div class="sp-picks" data-picks="${dim}">${picksHtml(f, dim)}</div>`;
+  return `<fieldset class="sp-dim" data-dim="${dim}"><legend>${label}</legend><div class="sp-modes" role="radiogroup" aria-label="${label}">${modes}</div>${picker}</fieldset>`;
+}
+
+const itemName = (f, dim, i) => (dim === "leagues" || dim === "teams") ? (f.names?.[i]?.name || i) : i;
+
+// The choices of a dimension: sports, regions and countries from the server's lists (countries searched here),
+// leagues and teams from a search on the server (name, sport and country, so two of one name are told apart).
+export function picksHtml(f, dim) {
+  const items = new Set(f.filter[dim].items), q = fold(st.pickQ[dim] || "");
+  let opts;
+  if (dim === "leagues" || dim === "teams") {
+    if (!q) return '<p class="faint small">Type to search.</p>';
+    const found = st.pickFound[dim];
+    if (!found) return '<p class="faint small">Searching...</p>';
+    opts = found.map((x) => [x.key, x.name, [x.sport, x.country || "International"].join(" · ")]);
+  } else {
+    const all = dim === "sports" ? f.sports.map((x) => [x, x]) : dim === "regions" ? f.regions.map((x) => [x, x])
+      : f.countries.map((x) => [x.country, x.country, x.region]);
+    opts = all.filter(([, name]) => !q || (" " + fold(name)).includes(" " + q));
+  }
+  if (!opts.length) return '<p class="faint small">Nothing matches.</p>';
+  return opts.slice(0, PICK_MOST).map(([key, name, where]) => `<label class="sp-pick"><span class="check"><input type="checkbox" data-pick="${dim}" data-item="${esc(key)}"${items.has(key) ? " checked" : ""}></span><span>${esc(name)}${where ? ` <span class="faint small">${esc(where)}</span>` : ""}</span></label>`).join("");
+}
+
+let pickAsks = 0;
+export async function pickSearch(dim, text) {
+  st.pickQ[dim] = text;
+  if (dim === "leagues" || dim === "teams") {
+    const n = ++pickAsks;
+    st.pickFound[dim] = null;
+    if (text.trim()) {
+      let ans = null;
+      try { ans = await api.sportsSearch(text.trim(), true, true); } catch { ans = { leagues: [], teams: [] }; }
+      if (n !== pickAsks) return;
+      st.pickFound[dim] = ans[dim] || [];
+    }
+  }
+  const box = root && root.querySelector(`[data-picks="${dim}"]`);     // only the list: the box keeps its focus
+  if (box && st.filter) box.innerHTML = picksHtml(st.filter, dim);
+}
+
+export async function saveDim(dim, mode, items = st.filter.filter[dim].items) {
+  try {
+    const r = await api.sportsFilterSave(dim, mode, items);
+    st.filter.filter = r.filter;
+  } catch (e) { toastError("Could not save the filter", e); }
+  drawFilter();
+  await reload();
+  return true;
+}
+
+export function pick(dim, item, on) {
+  const f = st.filter, items = f.filter[dim].items.filter((x) => x !== item);
+  const found = (st.pickFound[dim] || []).find((x) => x.key === item);
+  if (found) f.names = { ...f.names, [item]: found };
+  return saveDim(dim, f.filter[dim].mode, on ? [...items, item] : items);
+}
+
+export const unpick = (dim, item) => pick(dim, item, false);
+
 // Pin a league or club (page only): it shows first on the day and in Browse.
 export async function favorite(kind, key, on) {
   try { await api.sportsFavorite(kind, key, on); await reload(); } catch (e) { toastError(`Could not pin the ${kind === "team" ? "club" : "league"}`, e); }
@@ -220,7 +327,10 @@ export async function setGuide(kind, key, on, input, sessions) {
 
 // A change of a guide switch or of a session box, saved: null for any other change, else whether it was saved.
 export function onChange(e) {
-  if (e.target.dataset?.offseason !== undefined) return setOffseason(e.target.checked);
+  const fd = e.target.dataset || {};
+  if (fd.offseason !== undefined) return setOffseason(e.target.checked);
+  if (fd.mode && fd.dim) return saveDim(fd.dim, fd.mode);
+  if (fd.pick) return pick(fd.pick, fd.item, e.target.checked);
   const i = e.target.closest("input[data-guide], input[data-session]");
   if (!i) return null;
   if (i.dataset.guide) return setGuide(i.dataset.guide, i.dataset.key, i.checked, i);
