@@ -201,6 +201,17 @@ class FindTest(unittest.TestCase):
         got = find([game(casts=[cast("Fox")])], cats, stations=stations)["g1"]
         self.assertEqual([s["stream_id"] for s in got], ["2.1"])
 
+    def test_tuner_callsign_spellings(self):
+        # GuideNames vary: "KTVU FOX", "WCBS-TV (CBS)", a Canadian "CBC" station, and a plain
+        # "FOX 11" is the network by name, not a call sign at all.
+        stations = {"calls": {"KTVU": "FOX", "WCBS": "CBS"}}
+        cats = {2: {"streams": [stream("2.1", "KTVU FOX", "HDHomeRun"), stream("2.1c", "WCBS-TV (CBS)", "HDHomeRun"),
+                                stream("11.1", "FOX 11", "HDHomeRun")]}}
+        got = find([game(casts=[cast("Fox"), cast("CBS")])], cats, stations=stations)["g1"]
+        self.assertEqual([(s["stream_id"], s["why"]) for s in got],
+                         [("2.1", "broadcaster Fox (KTVU)"), ("2.1c", "broadcaster CBS (WCBS)"),
+                          ("11.1", "broadcaster Fox")])
+
     def test_replays_never_count(self):
         cats = {3: {"streams": [stream(1, "Arsenal v. Bournemouth (Replay)", "Peacock"),
                                 stream(2, "EPL 01: Arsenal vs Bournemouth Highlights @ 10:00 AM ET"),

@@ -36,9 +36,9 @@ GUIDE_AHEAD = 24 * 3600
 
 # Broadcast and stream name words to one spelling ("USA Net", "Golf Chnl", "NBC Sports Phil").
 WORDS = {"net": "network", "ntwk": "network", "chnl": "channel", "chan": "channel", "phil": "philadelphia",
-         "plus": "+"}
+           "plus": "+"}
 # Whole names to one spelling, after WORDS.
-ALIASES = {"fox sports 1": "fs1", "fox sports 2": "fs2", "espn 2": "espn2", "espnu": "espnu",
+ALIASES = {"fox sports 1": "fs1", "fox sports 2": "fs2", "espn 2": "espn2", "espnu": "espnu", "the cw": "cw",
            "cbs sports network": "cbssn", "cbs sports": "cbssn", "nfl net": "nfl network",
            "paramount": "paramount+", "big ten network": "btn", "nbc sports ba": "nbc sports bay area",
            "nbc sports bo": "nbc sports boston", "paramount+ essential": "paramount+"}
@@ -120,17 +120,22 @@ def _channel_key(name):
 # bridges them: {"calls": {call sign: affiliate network}} from the Gracenote lineup index
 # (app.sports.index builds it; tests pass one straight in). Main channel only: a subchannel
 # (2.2, a diginet under the same call) is not the affiliate.
-_CALL = re.compile(r"^([KW][A-Z]{2,3})(?:[-\s]?(?:DT|TV|CD|LD|HD))?(?:\s*\d+\.\d+)?$", re.IGNORECASE)
+_CALL = re.compile(r"^([KWC][A-Z]{2,3})(?:[-\s]?(?:DT|TV|CD|LD|HD))?(?=$|[\s(:|])", re.IGNORECASE)
 _SUB = re.compile(r"\.(\d+)$")
 
 
 def _call_sign(name, stream_id):
-    """The broadcast call sign a tuner stream's name gives, "" for the subchannels and everything else."""
+    """The broadcast call sign a tuner stream's name gives ("KTVU FOX", "WCBS-TV (CBS)"), "" for the
+    subchannels and everything else. The leading word only: a plain "FOX 11" is a network name, not a call."""
     sub = _SUB.search(str(stream_id or ""))
     if sub and int(sub.group(1)) > 1:
         return ""
     m = _CALL.match((name or "").strip())
-    return m.group(1).upper() if m else ""
+    if not m:
+        return ""
+    # The stations map decides whether a call is real; a leading K/W/C word of call shape is
+    # a candidate (a plain network name like "FOX 11" has no call shape and stays out).
+    return m.group(1).upper()
 
 
 def _sides(name):
@@ -226,6 +231,11 @@ class _Streams:
                     if network:
                         rec["call_sign"] = call
                         self.by_channel.setdefault(_canon(network), []).append(rec)
+                    # A tuner naming the network itself ("FOX 11", "ION"): the channel number is
+                    # part of the GuideName, so index the bare network name too.
+                    words = _channel_key(name).split()
+                    if words and words[-1].isdigit():
+                        self.by_channel.setdefault(" ".join(words[:-1]), []).append(rec)
                 group = common._key(s.get("group") or "")
                 self.by_group.setdefault(group, []).append(rec)
                 raw = str(s.get("tvg_id") or "").strip()
