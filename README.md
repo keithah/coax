@@ -113,7 +113,8 @@ Channel names, providers and logos below are made up for the demo.
 - **Smart Standby**: switches to a backup only on real trouble, tries the least troubled backup first, blocks
   streams that keep failing for a while (never deletes them), and moves the stream that proves stable ahead of
   the troubled one (to the top when the troubled one was the main stream). Changes appear under the bell with
-  Undo. See [Smart Standby](#smart-standby).
+  Undo. A 4K/UHD feed is never chosen automatically, by failover or for a sports game; one you put on a channel
+  by hand still plays there. See [Smart Standby](#smart-standby).
 - **Never gives up on a stream.** While Channels DVR is connected, coax keeps recovering: a frozen engine is
   restarted, a stream with no video is retuned (alternating to another free line of the provider when there is one),
   and null packets hold the connection open in between, so a recording keeps going. Streams that failed recently
@@ -2392,7 +2393,8 @@ name: a stream or guide listing named for it (*UFC 335*, *Grant Thornton Invitat
 event.
 
 A game carried only on a streaming service or pay-per-view (a WWE premium live event on Netflix, a PPV fight) lands
-like any other game: on the row, with its networks named, and its sources ranked. coax finds it in your providers'
+like any other game: on the row, with its networks named, and its sources ranked. A 4K/UHD feed is never picked
+automatically, so a game carried only in 4K reads *No source* here even though the feed exists. coax finds it in your providers'
 Netflix or PPV groups when a stream there names both sides, and in any group when a stream is named for the event
 with its time. *Watch* plays it live through a provider line, and *Add to guide* (or *Record*) puts it on its own
 game channel like the rest. It needs the event in a schedule coax reads (ESPN, JustWatch Sports or TheSportsDB)
