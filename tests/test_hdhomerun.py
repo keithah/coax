@@ -62,6 +62,15 @@ class CatalogTests(unittest.TestCase):
             catalog.refresh(self.provider)
             self.assertEqual(catalog.load("p3")["tuners"], 4)
 
+    def test_a_new_tuner_address_does_not_keep_the_old_count(self):
+        with tempfile.TemporaryDirectory() as data, mock.patch.object(catalog, "DATA_DIR", data):
+            self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
+            self.fake.set("/discover.json", (200, {"Content-Type": "application/json"}, b'{"TunerCount": 4}'))
+            catalog.refresh(self.provider)
+            self.fake.set("/discover.json", (500, {}, b""))
+            catalog.refresh(dict(self.provider, server=self.fake.url.replace("127.0.0.1", "localhost")))
+            self.assertNotIn("tuners", catalog.load("p3"))
+
     def test_not_a_tuner(self):
         self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, b'{"channels": []}'))
         self.assertFalse(hdhomerun.test_connection(self.provider)["ok"])
