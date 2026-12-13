@@ -42,9 +42,13 @@ export async function mount(el) {
     const n = e.target, id = n.dataset?.id;
     if (!id) return;
     if (n.open) {
+      // A redraw puts every open node back, and the browser fires toggle for each again: only a node the user
+      // opened asks again after a failed load. Asking on every redraw was a request loop with no pause for as
+      // long as the server failed (each failure redraws).
+      const user = !st.open.has(id);
       st.open.add(id);
-      if (n.dataset.fill) fillTeam(n.dataset.fill);
-      if (n.dataset.fillLeague) fillLeague(n.dataset.fillLeague);
+      if (n.dataset.fill) fillTeam(n.dataset.fill, user);
+      if (n.dataset.fillLeague) fillLeague(n.dataset.fillLeague, user);
     } else st.open.delete(id);
   }, true);
   root.addEventListener("change", onChange);
@@ -400,7 +404,7 @@ async function reload() {
   const open = Object.keys(st.teams), openLeagues = Object.keys(st.leagues);
   st.teams = {};
   st.leagues = {};
-  await Promise.all([...open.map(fillTeam), ...openLeagues.map(fillLeague)]);
+  await Promise.all([...open.map((k) => fillTeam(k)), ...openLeagues.map((k) => fillLeague(k))]);
   draw();
 }
 
@@ -711,15 +715,15 @@ const pinHtml = (s) => `<button type="button" class="sp-pin" data-pin="${esc(s.s
 
 // A team opened in Browse: its games, fetched once and kept until the next switch. A failed load is shown
 // with a Retry and never cached as an empty success, so reopening asks again (CodeRabbit review).
-export async function fillTeam(key) {
-  if (st.teams[key] && !st.teams[key].error) return;
+export async function fillTeam(key, retry = true) {
+  if (st.teams[key] && !(st.teams[key].error && retry)) return;
   try { st.teams[key] = await api.sportsTeam(key); } catch (e) { st.teams[key] = { games: [], error: e.message }; }
   draw();
 }
 
 // A league opened in Browse: its games, fetched once and kept until the next switch.
-export async function fillLeague(key) {
-  if (st.leagues[key] && !st.leagues[key].error) return;
+export async function fillLeague(key, retry = true) {
+  if (st.leagues[key] && !(st.leagues[key].error && retry)) return;
   try { st.leagues[key] = await api.sportsLeague(key); } catch (e) { st.leagues[key] = { games: [], error: e.message }; }
   draw();
 }
