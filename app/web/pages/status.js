@@ -482,8 +482,8 @@ async function pollDvr(force = false) {
   dvrBusy = true; dvrAt = Date.now();
   let d = null;
   try { d = await api.dvrMonitor(); }
-  catch (e) { if (e.status !== 503) { dvrBusy = false; return; } }   // 503: no monitor; anything else keeps what is shown
-  dvrBusy = false;   // this mount's own read is done (an older mount's read never flips the flag of its successor)
+  catch (e) { if (e.status !== 503) { if (mine === dvrMount) dvrBusy = false; return; } }   // 503: no monitor; anything else keeps what is shown
+  if (mine === dvrMount) dvrBusy = false;   // this mount's own read is done (an older mount's read never flips the flag of its successor)
   if (mine !== dvrMount || !root.isConnected) return;   // from an earlier mount: the new page reads afresh
   const on = !!d?.enabled;
   $("#dvrSec", root).hidden = !on; $("#dvrCard", root).hidden = !on;
