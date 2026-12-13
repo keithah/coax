@@ -373,7 +373,7 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual(self.get("/api/sports/day", date=self.date)["leagues"], [])
 
     def test_a_club_of_a_hidden_country_stays_hidden_in_an_international_cup(self):
-        today = index._days(self.now, ZONE)[0]
+        today = index._days(self.now + H, ZONE)[0]     # the refresh below runs an hour on: its first Eastern day
         games = [game("1", "English Premier League", "soccer/eng.1", self.now + 2 * H, "Arsenal", "Bournemouth"),
                  game("9", "UEFA Champions League", "soccer/uefa.champions", self.now + 3 * H, "Real Madrid", "Arsenal",
                       kind="international", country="")]
