@@ -229,6 +229,27 @@ def _clock(cfg, epoch):
         return time.strftime("%H:%M", time.localtime(epoch))
 
 
+def _is_uhd(provider_id, stream):
+    """True when this stream is a 4K/UHD feed, by the name it carries (the ref's own, else the catalog's).
+    Fail-soft: a name that cannot be read is not 4K, so nothing is ever skipped for want of a lookup.
+    The one definition is app.sports.match.UHD, shared with the sports matcher."""
+    name = str((stream or {}).get("name") or "")
+    if not name:
+        try:
+            from app.providers import catalog
+            found = catalog.find_stream(provider_id, (stream or {}).get("stream_id"))
+            name = str((found or {}).get("name") or "")
+        except Exception:  # noqa: BLE001
+            return False
+    if not name:
+        return False
+    try:
+        from app.sports.match import UHD
+        return bool(UHD.search(name))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _provider_rank(provider):
     """Feed preference by provider type: HDHomeRun tuners first, then FastChannels (the DRM
     bridge path — most reliable and the only one carrying subtitle renditions), then IPTV
@@ -1915,13 +1936,17 @@ class Hub:
         # One snapshot for the format map and the plan.
         snap = list(self._candidates(channel_cfg, providers))
         ts = {}   # outside the lock: the format may need a catalog lookup
+        uhd = set()
         for stream, provider in snap:
             try:
                 from app.providers import stream_format
                 fmt = stream_format(provider, stream) or provider.get("format") or ""
             except Exception:  # noqa: BLE001
                 fmt = provider.get("format") or ""
-            ts[(str(provider.get("id")), str(stream.get("stream_id")))] = str(fmt).lower() == "ts"
+            key = (str(provider.get("id")), str(stream.get("stream_id")))
+            ts[key] = str(fmt).lower() == "ts"
+            if _is_uhd(provider.get("id"), stream):
+                uhd.add(key)
         plan = []
         with self._lock:
             mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id)]
@@ -1938,6 +1963,14 @@ class Hub:
             if any(not self._blocked(channel_id, sp) for sp in cands):
                 cands = [sp for sp in cands if not self._blocked(channel_id, sp)]
             playing = (str(own.cur_key[0]), str(own.cur_key[1]))
+            # Automatic failover never chooses a 4K/UHD feed, whatever tier would reach it (the engine's
+            # own switches and _engine_stuck's cross-engine switch both work from this plan). A 4K feed
+            # the user put on the channel by hand still tunes and Switches; while one is playing it stays
+            # in the plan (the engine must know where it is) and failover from it goes to a non-4K stream.
+            if uhd:
+                cands = [sp for sp in cands
+                         if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing
+                         or (str(sp[1].get("id")), str(sp[0].get("stream_id"))) not in uhd]
             if own.had_video and not own.encoder and str(cfg.get("transcode") or "off") == "off":
                 # Passthrough: no automatic failover once video has reached the DVR. A backup can carry other
                 # codecs or another frame rate, and a player that set its decoders up for the first stream
