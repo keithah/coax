@@ -1371,6 +1371,25 @@ class HlsServingTests(unittest.TestCase):
         self.assertEqual(h.status(), [])
         self.assertEqual(sum(l["used"] for l in h.line_status()), 0)
 
+    def test_a_hand_switch_restarts_the_engine_of_a_serving_session(self):
+        # No copy loop reads an HLS-serving session, so nothing restarted the engine Switch killed: the watcher
+        # closed the session, charged the stream switched to with a death, and the next fetch undid the switch.
+        cfg = hls_config([("fc", "x"), ("fc", "y")], lines=(0,))
+        h, _ = make(cfg)
+        problems = []
+        h._health = lambda *a: problems.append(a)
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertTrue(wait_for(lambda: session.proc is not None, 5))
+        first = session.proc
+        self.assertTrue(h.switch(1, session.instance, "fc", "y"))
+        self.assertTrue(wait_for(lambda: session.proc not in (None, first), 5))
+        self.assertFalse(session.closed)
+        self.assertEqual((session.cur_key, session.spawns), (("fc", "y"), 2))
+        self.assertEqual([p for p in problems if p[0] == "problem"], [])
+        again, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertIs(again, session)
+        session.close()
+
     def test_reaper_sweeps_idle_without_any_hls_request(self):
         cfg = hls_config([("fc", "x")], lines=(0,))
         h, _ = make(cfg)

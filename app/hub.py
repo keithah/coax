@@ -908,6 +908,15 @@ class Hub:
         with session._lock:
             if session.closed or session.proc is not proc:
                 return
+            # Killed for a Switch, a Disable or a stuck engine (switch() set `fresh`): there is no copy loop
+            # here to start the next engine, so this watcher does. Closing instead undid the switch at the next
+            # fetch and charged the stream switched to with a death.
+            moved = session.fresh
+            if moved:
+                session.proc = None
+        if moved:
+            self._ensure_started(session)
+            return
         log.warning("[%s] HLS engine exited; closing its serving session so the next fetch re-tunes",
                     session.name)
         try:
