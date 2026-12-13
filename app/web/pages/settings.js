@@ -169,7 +169,7 @@ function zapListHtml() {
     const got = (zapStatus?.lineups || []).find((x) => x.key === zapKey(l));
     const text = !saved ? "Save to start the download."
       : got?.read_at ? `${got.stations} of ${plural(zapStatus.wanted, "station")}, read ${new Date(got.read_at * 1000).toLocaleString()}` : "Not downloaded yet.";
-    return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div style="min-width:0;overflow-wrap:anywhere"><strong>${esc(l.name)}</strong> <span class="faint small">${esc(l.postal)}</span><div class="small faint">${text}${got?.error ? ` Last try failed: ${esc(got.error)}.` : ""}</div></div><button class="btn btn-sm" data-zapdel="${i}">Remove</button></div>`;
+    return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div style="min-width:0;overflow-wrap:anywhere"><strong>${esc(l.name)}</strong> <span class="faint small">${esc(l.postal)}</span><div class="small faint">${text}${got?.error ? ` Last try failed: ${esc(got.error)}.` : ""}</div></div><button class="btn btn-sm" data-zapdel="${i}" aria-label="Remove ${esc(l.name)}">Remove</button></div>`;
   }).join("");
   return rows || `<p class="faint small">No lineups yet.</p>`;
 }
@@ -178,7 +178,7 @@ function zapFoundHtml() {
   if (zapFound.error) return `<p class="small">${esc(zapFound.error)}</p>`;
   if (!zapFound.length) return `<p class="small">No lineups for that postal code.</p>`;
   const have = new Set((draft.zap2it || []).map(zapKey));
-  return zapFound.map((l, i) => `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div class="small" style="min-width:0;overflow-wrap:anywhere">${esc(l.name)} <span class="faint">${esc(l.type)}</span></div><button class="btn btn-sm" data-zapadd="${i}" ${have.has(zapKey(l)) ? "disabled" : ""}>${have.has(zapKey(l)) ? "Added" : "Add"}</button></div>`).join("");
+  return zapFound.map((l, i) => `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div class="small" style="min-width:0;overflow-wrap:anywhere">${esc(l.name)} <span class="faint">${esc(l.type)}</span></div><button class="btn btn-sm" data-zapadd="${i}" aria-label="Add ${esc(l.name)}" ${have.has(zapKey(l)) ? "disabled" : ""}>${have.has(zapKey(l)) ? "Added" : "Add"}</button></div>`).join("");
 }
 function drawZap() {
   const set = (id, html) => { const el = $(id, root); if (el) el.innerHTML = html; };
@@ -1100,6 +1100,9 @@ function wire() {
       $("[data-hdhrwarn]", root).outerHTML = hdhrWarn(t.value);
     }
     markDirty();
+  });
+  form.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches("[data-zappostal]")) { e.preventDefault(); $("[data-zapfind]", root).click(); }
   });
   form.addEventListener("click", (e) => {
     const zf = e.target.closest("[data-zapfind]");

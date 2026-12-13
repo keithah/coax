@@ -77,7 +77,7 @@ def default_config():
         # station (the channel's guide.plex_key, app.guide.plexmatch). Opt in.
         "plex_guide": {"enabled": False},
         # Gracenote's free listings (app.guide.zap2it) for station channels without programs; a lineup is what
-        # Settings > Guide found for a postal code. None: off.
+        # Settings > Guide found for a postal code. An empty list: off.
         "zap2it": {"lineups": []},
         "transcode": "off",
         "transcode_dolby": False,   # always send Dolby Digital 5.1 at 640k while transcoding

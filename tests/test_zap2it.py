@@ -1,6 +1,7 @@
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -10,6 +11,7 @@ from unittest import mock
 from app import cleanup
 from app import config as configmod
 from app import guide
+from app import server
 from app.guide import xmltv, zap2it
 
 LINEUP = {"country": "USA", "postal": "94103", "headend": "DITV", "lineup": "USA-DITV-DEFAULT", "device": "-",
@@ -94,7 +96,7 @@ class Zap2itTest(unittest.TestCase):
             found = zap2it.providers("USA", "94103")
         self.assertEqual([p["name"] for p in found], ["Cable - Town"])
         self.assertEqual(asked[0]["backoff"], ())
-        with self.assertRaises(zap2it.Zap2itError):
+        with self.assertRaises(ValueError):
             zap2it.providers("USA", "1")
 
     def test_fetch_waits_on_429_only(self):
@@ -120,6 +122,64 @@ class Zap2itTest(unittest.TestCase):
             zap2it._save(dict(LINEUP, lineup="gone"), {})
             cleanup.run(config(), self.dir, tmp_dir=os.path.join(self.dir, "tmp"), now=time.time() + 2 * cleanup.DAY)
             self.assertEqual(os.listdir(cache), [os.path.basename(zap2it.path_of(LINEUP))])
+
+    def test_only_a_station_the_lineup_carries_brings_a_new_download(self):
+        with self.grid()[1]:
+            zap2it.fill(config())
+        kept = zap2it.load(LINEUP)
+        self.assertTrue(zap2it._due(kept, {"19", "20"}, NOW))      # 20 is in the lineup, not stored
+        self.assertFalse(zap2it._due(kept, {"19", "99"}, NOW))     # 99 is not in it
+        self.assertFalse(zap2it._due(kept, set(), NOW))
+
+    def test_a_fill_asked_while_one_runs_goes_next(self):
+        started, release, seen, done = threading.Event(), threading.Event(), [], []
+
+        def fill(cfg):
+            seen.append(cfg["n"])
+            started.set()
+            release.wait(5)
+            return True
+        with mock.patch.object(zap2it, "fill", fill):
+            self.assertTrue(zap2it.fill_later(config(n=1), lambda: done.append(1)))
+            started.wait(5)
+            thread = zap2it._thread
+            self.assertFalse(zap2it.fill_later(config(n=2), lambda: done.append(2)))
+            release.set()
+            thread.join(5)
+        self.assertEqual((seen, done, zap2it._thread), ([1, 2], [1, 2], None))
+        self.assertFalse(zap2it.fill_later({}, None))
+
+    def test_a_channel_is_written_whole_or_not_at_all(self):
+        with self.grid()[1]:
+            zap2it.fill(config())
+        writer = xmltv._LineupWriter(self.dir, "1")
+        self.addCleanup(writer.discard)
+        with mock.patch.object(zap2it, "programme_xml", side_effect=KeyError("x")):
+            xmltv._add_zap2it(config(), {"1": writer})
+        self.assertEqual((writer.channel_count, writer.programme_count, writer.covered), (0, 0, set()))
+
+    def test_disabled_and_stationless_channels_and_ended_programs_are_skipped(self):
+        with self.grid()[1]:
+            zap2it.fill(config())
+        for ch in ({"id": 1, "enabled": False, "guide": {"station_id": "19"}}, {"id": 1, "enabled": True, "guide": {}}):
+            writer = xmltv._LineupWriter(self.dir, "1")
+            self.addCleanup(writer.discard)
+            xmltv._add_zap2it(config(channels=[ch]), {"1": writer})
+            self.assertEqual(writer.programme_count, 0)
+        self.assertEqual(zap2it.listings(config(), now=NOW + 30 * 86400), {})
+
+    def test_programme_children_are_in_xmltv_order(self):
+        p = zap2it.programme_xml(event(flag=["New", "Premiere"]))
+        self.assertEqual([c.tag for c in p], ["title", "category", "icon", "episode-num", "episode-num",
+                                              "episode-num", "audio", "premiere", "new", "subtitles", "rating"])
+
+    def test_search_errors(self):
+        handler = mock.Mock(query={"country": "USA", "postal": "94103"})
+        for error, status in ((ValueError("x"), 400), (zap2it.Zap2itError("x"), 502)):
+            with mock.patch.object(zap2it, "providers", side_effect=error):
+                with self.assertRaises(server.ApiError) as raised:
+                    server.Handler.h_guide_zap2it_providers(handler)
+            self.assertEqual(raised.exception.status, status)
 
     def test_programme(self):
         p = zap2it.programme_xml(event())
@@ -154,6 +214,10 @@ class Zap2itTest(unittest.TestCase):
         cfg["zap2it"]["lineups"] = [dict(LINEUP, country="GBR")]
         with self.assertRaisesRegex(Exception, "zap2it"):
             configmod.validate(cfg)
+        for bad in (dict(LINEUP, country="CAN", postal="m5v 2t6"), dict(LINEUP, headend="")):
+            cfg["zap2it"]["lineups"] = [bad]
+            with self.assertRaisesRegex(Exception, "zap2it"):
+                configmod.validate(cfg)
         self.assertEqual(zap2it.clean_postal("CAN", "m5v 2t6"), "M5V2T6")
         self.assertEqual(zap2it.clean_postal("USA", "94103/../x"), "")
 

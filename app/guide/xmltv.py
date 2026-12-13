@@ -593,7 +593,7 @@ def _add_channel(writer, coax_id, ch):
 
 def _add_zap2it(config, writers):
     """The zap2it listings (Settings > Guide) for a channel with a station that got no programs from any other guide
-    in a lineup. A bonus: a failure changes no lineup."""
+    in a lineup. A bonus: a channel is written whole or not at all, and a failure changes no lineup."""
     from app.guide import zap2it
     if not zap2it.lineups(config):
         return
@@ -615,13 +615,17 @@ def _add_zap2it(config, writers):
                     continue
                 if not events or coax_id in writer.covered:
                     continue
-                elements = [e for e in map(zap2it.programme_xml, events) if e is not None]
-                if not elements:
+                try:    # all of the channel is built before any of it is written
+                    lines = [_serialize(e, coax_id, "channel") for e in map(zap2it.programme_xml, events)
+                             if e is not None]
+                except Exception as e:  # noqa: BLE001
+                    log.warning("zap2it listings of %s not added: %s", ch.get("name"), type(e).__name__)
+                    continue
+                if not lines:
                     continue
                 _add_channel(writer, coax_id, ch)
-                for element in elements:
-                    writer.programmes.write(_serialize(element, coax_id, "channel"))
-                    writer.programme_count += 1
+                writer.programmes.write("".join(lines))
+                writer.programme_count += len(lines)
                 writer.covered.add(coax_id)
     except Exception as e:  # noqa: BLE001
         log.warning("zap2it guide not added: %s", type(e).__name__)

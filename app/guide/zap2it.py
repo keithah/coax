@@ -4,7 +4,8 @@ The user adds lineups by country and postal code (USA and CAN, the site's only t
 no programs from any other guide takes the programs of that station in the first lineup that carries it.
 
 Refreshes read only what is stored in <cache>/zap2it-<lineup>.json; fill() downloads in a thread of its own, 14 days
-in 6-hour requests, one at a time and paced, at most twice a day. A failed run keeps the last good file.
+in 6-hour requests, one at a time and paced, twice a day, and at once when a channel gets a station the lineup
+carries. A failed run keeps the last good listings and is tried again after an hour.
 
 The request and the XMLTV mapping come from pyzap2xml 4e50ce3 by nwgh (CC0; itself from jef/zap2xml, MIT). The lineup
 finder and the categories come from daniel-widrick/zap2it-GuideScraping (MIT). See THIRD_PARTY_NOTICES.md.
@@ -82,7 +83,7 @@ def providers(country, postal):
     """The lineups (cable, satellite, antenna) of a place."""
     postal = clean_postal(country, postal)
     if not postal:
-        raise Zap2itError("give a country (USA or CAN) and its postal code")
+        raise ValueError("give a country (USA or CAN) and its postal code")
     # Someone is waiting at the button: no backoff, a short timeout.
     data = fetch("/gapzap_webapi/api/Providers/getPostalCodeProviders/%s/%s/gapzap/en-us" % (country, postal),
                  backoff=(), timeout=15)
@@ -146,12 +147,17 @@ def wanted_stations(config):
 def _due(kept, wanted, now):
     if kept.get("error"):
         return now - (kept.get("tried") or 0) >= RETRY
-    return now - (kept.get("at") or 0) >= STALE or bool(wanted - set(kept.get("stations") or []))
+    # a new station counts only when this lineup carries it: else every channel edit would download every lineup
+    new = wanted - set(kept.get("stations") or [])
+    if kept.get("carries") is not None:
+        new &= set(kept["carries"])
+    return now - (kept.get("at") or 0) >= STALE or bool(new)
 
 
-def download(lineup, wanted, zone, now):
+def download(lineup, wanted, zone, now, carries):
     """The wanted stations' programs for DAYS from now: ({station: [event]}, the error that cut it short or "", the time
-    it got to). Raises Zap2itError when not even the first day came."""
+    it got to). Every station the lineup lists is added to the set carries. Raises Zap2itError when not even the first
+    day came."""
     found, seen = {}, set()
     start = int(now) - int(now) % 3600
     for n in range(DAYS * 24 * 3600 // CHUNK):
@@ -169,6 +175,7 @@ def download(lineup, wanted, zone, now):
             return found, str(e), start + n * CHUNK
         for channel in (data or {}).get("channels") or []:
             station = str(channel.get("channelId") or "")
+            carries.add(station)
             if station not in wanted:
                 continue
             for event in channel.get("events") or []:
@@ -212,8 +219,9 @@ def fill(config):
         kept = load(lineup)
         if not _due(kept, wanted, now):
             continue
+        carries = set()
         try:
-            found, error, got_to = download(lineup, wanted, tz.effective(config)[0], now)
+            found, error, got_to = download(lineup, wanted, tz.effective(config)[0], now, carries)
         except Zap2itError as e:
             log.warning("zap2it %s: %s; kept the last listings", lineup.get("name"), e)
             _save(lineup, dict(kept, tried=now, error=str(e)))
@@ -222,32 +230,42 @@ def fill(config):
             _later(found, kept, wanted, got_to)
         log.info("zap2it %s: %d of %d stations%s", lineup.get("name"), len(found), len(wanted),
                  "; cut short: " + error if error else "")
-        _save(lineup, {"at": now, "tried": now, "error": error, "stations": sorted(wanted), "found": found})
+        _save(lineup, {"at": now, "tried": now, "error": error, "stations": sorted(wanted), "carries": sorted(carries),
+                       "found": found})
         stored = True
     return stored
 
 
 _lock = threading.Lock()
 _thread = None
+_next = None        # (config, done) asked for while a fill ran: it goes next
 
 
 def fill_later(config, done):
-    """fill() in a thread of its own, one at a time; done() when it stored something."""
-    global _thread
+    """fill() in a thread of its own, one at a time; done() when it stored something. Asked while one runs, the newest
+    config is filled after it."""
+    global _thread, _next
     if not lineups(config):
         return False
 
-    def run():
-        try:
-            if fill(config):
-                done()
-        except Exception:  # noqa: BLE001 - a bonus: never takes anything down
-            log.exception("zap2it fill failed")
+    def run(job):
+        global _thread, _next
+        while job:
+            try:
+                if fill(job[0]):
+                    job[1]()
+            except Exception:  # noqa: BLE001 - a bonus: never takes anything down
+                log.exception("zap2it fill failed")
+            with _lock:
+                job, _next = _next, None
+                if not job:
+                    _thread = None
 
     with _lock:
-        if _thread is not None and _thread.is_alive():
+        if _thread is not None:
+            _next = (config, done)
             return False
-        thread = threading.Thread(target=run, name="zap2it-fill", daemon=True)
+        thread = threading.Thread(target=run, args=((config, done),), name="zap2it-fill", daemon=True)
         try:
             thread.start()
         except RuntimeError as e:
@@ -319,19 +337,8 @@ def programme_xml(event):
         add("desc", program["shortDesc"])
     for name in event.get("filter") or []:
         add("category", str(name).replace("filter-", ""))
-    if event.get("rating"):
-        system = "VCHIP" if str(event["rating"]).startswith("TV") else "MPAA"
-        ET.SubElement(add("rating", attrs={"system": system}), "value").text = _clean(event["rating"])
-    flags, tags = event.get("flag") or [], event.get("tags") or []
-    for flag, tag in (("New", "new"), ("Live", "live"), ("Premiere", "premiere"), ("Finale", "last-chance")):
-        if flag in flags:
-            add(tag)
-    if "New" not in flags and "Live" not in flags:
-        add("previously-shown")
-    if "Stereo" in tags:
-        ET.SubElement(add("audio"), "stereo").text = "stereo"
-    if "CC" in tags:
-        add("subtitles", attrs={"type": "teletext"})
+    if event.get("thumbnail"):
+        add("icon", attrs={"src": _image(str(event["thumbnail"]))})
     try:
         season, episode = int(program.get("season")), int(program.get("episode"))
     except (TypeError, ValueError):
@@ -341,8 +348,20 @@ def programme_xml(event):
         add("episode-num", "%d . %d . " % (season - 1, episode - 1), {"system": "xmltv_ns"})
     if program.get("id"):
         add("episode-num", program["id"], {"system": "dd_progid"})
-    if event.get("thumbnail"):
-        add("icon", attrs={"src": _image(str(event["thumbnail"]))})
+    flags, tags = event.get("flag") or [], event.get("tags") or []
+    if "Stereo" in tags:
+        ET.SubElement(add("audio"), "stereo").text = "stereo"
+    if "New" not in flags and "Live" not in flags:
+        add("previously-shown")
+    # <live> is not in the XMLTV DTD; players read it, and coax's Plex guide writes it too
+    for flag, tag in (("Premiere", "premiere"), ("Finale", "last-chance"), ("New", "new"), ("Live", "live")):
+        if flag in flags:
+            add(tag)
+    if "CC" in tags:
+        add("subtitles", attrs={"type": "teletext"})
+    if event.get("rating"):
+        system = "VCHIP" if str(event["rating"]).startswith("TV") else "MPAA"
+        ET.SubElement(add("rating", attrs={"system": system}), "value").text = _clean(event["rating"])
     return out
 
 
