@@ -820,3 +820,93 @@ class CrossBorderLeagueTest(unittest.TestCase):
                          [("hockey/united-states/national-hockey-league", 2)] * 2)
         self.assertEqual({k.rsplit("/", 1)[0] for k in built["teams"]}, {"hockey/united-states"})
         self.assertEqual(set(built["leagues"]), {"hockey/united-states/national-hockey-league"})
+
+    def test_a_sportsdb_league_is_filed_in_one_country_not_by_venue(self):
+        # production, Dec 12, 2026: TheSportsDB put the AHL under Canada for its games in Canada and under the
+        # United States for the others, with its clubs twice; Club Friendlies went 2 to Finland and 2 to Brazil
+        def ahl(gid, away, home, country, day):
+            return dict(game("thesportsdb", gid, "American AHL", "4738", NOW + day * D, away, home,
+                             country=country), sport="Hockey")
+        marlies, rocket = ("Toronto Marlies", "t1"), ("Laval Rocket", "t2")
+        bears, amerks = ("Hershey Bears", "t3"), ("Rochester Americans", "t4")
+        games = [ahl("1", bears, marlies, "Canada", 1), ahl("2", marlies, amerks, "United States", 2),
+                 ahl("3", rocket, bears, "United States", 3), ahl("4", amerks, rocket, "Canada", 4),
+                 ahl("5", marlies, bears, "United States", 5), ahl("6", rocket, amerks, "United States", 6)]
+        friendlies = [game("thesportsdb", "f%d" % i, "Club Friendlies", "4569", NOW + i * H, ("A%d" % i, "a%d" % i),
+                           ("B%d" % i, "b%d" % i), country=c) for i, c in enumerate(("Finland", "Brazil") * 2)]
+        built = index._build({("thesportsdb", "", "20261212"): (NOW, games + friendlies)}, NOW)
+        self.assertEqual(set(built["leagues"]), {"hockey/united-states/american-ahl",
+                                                 "unamerican-football/intl/club-friendlies"})
+        self.assertEqual(sorted(k for k in built["teams"] if k.startswith("hockey/")), [
+            "hockey/united-states/hershey-bears", "hockey/united-states/laval-rocket",
+            "hockey/united-states/rochester-americans", "hockey/united-states/toronto-marlies"])
+        self.assertEqual(built["leagues"]["unamerican-football/intl/club-friendlies"]["kind"], "international")
+
+    def test_a_sportsdb_leagues_country_counts_the_games_that_are_over_too(self):
+        # the European Women's Handball Championship (production, Dec 12, 2026): 3 games in Romania, 3 in Poland,
+        # and once Romania's were over, only Poland's left in the window
+        def euro(gid, start, country):
+            return dict(game("thesportsdb", gid, "European Womens Handball Championship", "4893", start,
+                             ("Norway", "n%s" % gid), ("Denmark", "d%s" % gid), country=country), sport="Handball")
+        games = [euro("r%d" % i, NOW - 10 * H + i * H, "Romania") for i in range(3)] + [
+            euro("p%d" % i, NOW + H + i * H, "Poland") for i in range(3)]
+        built = index._build({("thesportsdb", "", "20261211"): (NOW, games)}, NOW)
+        self.assertEqual({g["league_key"] for g in built["games"]},
+                         {"handball/intl/european-womens-handball-championship"})
+
+    def test_the_uk_elite_ice_hockey_league_is_the_united_kingdoms(self):
+        # production, Dec 12, 2026: 5 games in Scotland, 2 in England, 1 in Northern Ireland
+        games = [dict(game("thesportsdb", str(i), "UK Elite Ice Hockey League", "4381", NOW + i * H,
+                           ("Fife Flyers", "f%d" % i), ("Belfast Giants", "b%d" % i), country=c), sport="Hockey")
+                 for i, c in enumerate(["Scotland"] * 5 + ["England"] * 2 + ["Northern Ireland"])]
+        built = index._build({("thesportsdb", "", "20261211"): (NOW, games)}, NOW)
+        self.assertEqual(set(built["leagues"]), {"hockey/united-kingdom/uk-elite-ice-hockey-league"})
+
+
+class KeyMoveTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.old, guide.CACHE_DIR = guide.CACHE_DIR, self.dir
+        self.fakes = Fakes()
+
+    def tearDown(self):
+        guide.CACHE_DIR = self.old
+        shutil.rmtree(self.dir)
+
+    def test_a_build_without_espns_copy_keeps_the_country_espn_gave(self):
+        # the PWHL: ESPN files it in the United States, TheSportsDB's venues are mostly in Canada
+        def pwhl(source, gid, lid, start, country):
+            return dict(game(source, gid, "PWHL", lid, start, ("Boston Fleet", "b"), ("Toronto Sceptres", "t"),
+                             country=country), sport="Hockey")
+        self.fakes.espn = {"20261211": [pwhl("espn", "1", "hockey/pwhl", NOW + 2 * H, "")]}
+        self.fakes.sdb = {"20261211": [pwhl("thesportsdb", "s1", "5928", NOW + 2 * H, "Canada")],
+                          "20261212": [pwhl("thesportsdb", "s2", "5928", NOW + D, "Canada")],
+                          "20261213": [pwhl("thesportsdb", "s3", "5928", NOW + 2 * D, "United States")]}
+        refresh = lambda now: index.refresh({"thesportsdb_key": "k"}, now=now, sources=self.fakes.sources(),
+                                            sleep=lambda s: None)
+        refresh(NOW)
+        self.assertEqual({g["league_key"] for g in index.games(NOW, NOW + 3 * D)}, {"hockey/united-states/pwhl"})
+        refresh(NOW + 8 * H)     # the game ESPN and TheSportsDB shared is over
+        self.assertEqual({g["league_key"] for g in index.games(NOW, NOW + 3 * D)}, {"hockey/united-states/pwhl"})
+
+    def test_every_key_change_leads_on_to_the_key_now_through_a_chain_and_never_a_loop(self):
+        # one TheSportsDB league whose games move country from build to build, as a venue majority can
+        def league(where, start):
+            return [game("thesportsdb", "%s%d" % (where, i), "Nordic Cup", "77", start + i * 60, ("Alpha", "a"),
+                         ("Beta", "b"), country=where) for i in range(2)]
+        keys = {c: ("unamerican-football/%s/nordic-cup" % c.lower(), "unamerican-football/%s/alpha" % c.lower())
+                for c in ("Finland", "Brazil", "Sweden")}
+        self.fakes.espn = {}
+        for step, (where, then) in enumerate((("Finland", None), ("Brazil", "Finland"), ("Sweden", "Brazil"),
+                                              ("Finland", "Sweden"))):
+            now = NOW + step * 2 * D    # 2 days apart: the last build's games are no longer kept, nor counted
+            day = time.strftime("%Y%m%d", time.gmtime(now))
+            self.fakes.sdb = {day: league(where, now + H)}
+            index.refresh({"thesportsdb_key": "k"}, now=now, sources=self.fakes.sources(), sleep=lambda s: None)
+            league_key, team_key = keys[where]
+            self.assertTrue(index.exists("league", league_key) and index.exists("team", team_key))
+            others = [c for c in keys if c != where and (step > 1 or c == then)]
+            self.assertEqual(index.canonical("league", [keys[c][0] for c in keys]),
+                             {keys[c][0]: league_key for c in others}, where)
+            self.assertEqual(index.canonical("team", [keys[c][1] for c in keys]),
+                             {keys[c][1]: team_key for c in others}, where)

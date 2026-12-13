@@ -45,17 +45,22 @@ and takes its start. One that joins nothing stays listed on its date, "timed" Fa
 everywhere (UNTIMED_KEEP); app.sports.guide never gives it a game channel.
 
 A league key can stop being a league: when leagues of two sources become one row the better source's key wins
-(the merge needs a shared game, so it can appear days after a follow was saved), and a league whose country was
-found from its name leaves '<sport>/intl/...'. A team key can stop being a team too: a club seen only in an
-international competition is '<sport>/intl/<name>' until a game of its own country comes into the window, which
-files it under that country (national games are matched first). The alias table keeps each such key (source
-"key", kind "league" or "team") with the key it is filed under now, from build to build even after the games
-that proved it are gone (while it is no league or team itself); canonical() reads it and
-app.sports.guide.follows resolves every stored follow through it, so config is never rewritten.
+(the merge needs a shared game, so it can appear days after a follow was saved), a league whose country was
+found from its name leaves '<sport>/intl/...', and a league can move from one country to another (TheSportsDB's
+venue majority, ESPN's slug table). A team key can stop being a team too: a club seen only in an international
+competition is '<sport>/intl/<name>' until a game of its own country comes into the window, which files it under
+that country (national games are matched first), and a club moves with its league. Each build compares its
+leagues and teams with the last build's: a key that is none now leads to the one key its source ids are filed
+under now. The alias table keeps each such key (source "key", kind "league" or "team") with the key it is filed
+under now, to the end of a chain (A became B, then C: A leads to C) and never in a loop, from build to build even
+after the games that proved it are gone and in what it leads to's off-season (while it is no league or team
+itself); canonical() reads it, and every stored follow, pin and filter item is resolved through it, so config
+is never rewritten.
 
 Stream URLs and credentials never enter the index.
 """
 
+import collections
 import datetime
 import json
 import logging
@@ -163,6 +168,37 @@ def _espn_filed(games):
             if abs(e["start"] - g["start"]) <= NEAR and _pair(e["teams"], g["teams"]):
                 seen.setdefault(g["league_id"], set()).add(e["country"])
     return {k: v.pop() for k, v in seen.items() if len(v) == 1}
+
+
+MOST = 0.6      # a TheSportsDB league is filed in the country of more than this share of its games, else International
+
+
+def _name_country(g):
+    """The country a league's name gives (as named() in _build reads it), else ""."""
+    key = common._key(g.get("league"))
+    return (taxonomy.cricket_country(key) if g["sport"] == "Cricket" else "") or taxonomy.NAMED_COUNTRY.get(key) \
+        or taxonomy.leading_country(key)
+
+
+def _sportsdb_countries(games, remembered=None):
+    """({TheSportsDB league id: country, "" for International} of every league with a two-team game TheSportsDB
+    gives a country, so all its games are filed in one country; {league id: country} of the ESPN decisions to
+    remember for the next build). TheSportsDB's strCountry is the venue's: the AHL was under
+    Canada (5 games) and the United States (14), with its clubs twice (production, Dec 12, 2026). The country is the
+    one ESPN files the same games in (_espn_filed, or remembered: what it filed in an earlier build, so a build
+    without ESPN's answers, ESPN down or the league between ESPN's windows, keeps it), else the one its name gives, else the one of more than MOST of
+    its games, else none: a competition of clubs from several countries (Club Friendlies 2 in Finland and 2 in
+    Brazil, the European Rugby Champions Cup 4 England, 3 France, 1 each South Africa, Ireland, Wales)."""
+    venues = {}
+    for g in games:
+        if g["source"] == "thesportsdb" and len(g.get("teams") or []) == 2 and g.get("country") \
+                and g.get("league_id"):
+            venues.setdefault(g["league_id"], (g, collections.Counter()))[1][g["country"]] += 1
+    espn, out = {**(remembered or {}), **_espn_filed(games)}, {}
+    for lid, (g, n) in venues.items():
+        top, count = n.most_common(1)[0]
+        out[lid] = espn.get(lid) or _name_country(g) or (top if count > MOST * sum(n.values()) else "")
+    return out, espn
 
 
 def _bucket_keys(name):
@@ -334,6 +370,15 @@ def _kept_keys(con):
     return {(s, sid, kind): key for s, sid, kind, key in con.execute("SELECT * FROM alias WHERE source = 'key'")}
 
 
+def _kept_rows(con):
+    """The leagues and teams of the last build: {(kind, key): [(source, id as in the alias table)]}."""
+    rows = {("league", key): [(r["source"], r["id"]) for r in json.loads(refs) if r.get("id")]
+            for key, refs in con.execute("SELECT key, sources FROM league")}
+    rows.update({("team", key): [(r["source"], "%s|%s" % (sport, r["id"])) for r in json.loads(refs) if r.get("id")]
+                 for key, sport, refs in con.execute("SELECT key, sport, sources FROM team")})
+    return rows
+
+
 def refresh(config, now=None, sources=None, sleep=time.sleep):
     """Read what is due from every source, then build the index again. sources: {"espn": day -> games,
     "justwatch": (country, day) -> games, "justwatch_countries": () -> [country], "sportsdb": (key, day) -> games,
@@ -348,12 +393,12 @@ def refresh(config, now=None, sources=None, sleep=time.sleep):
 
 
 def _refresh(config, now, fns, sleep):
-    raw, fetched, meta, matched, kept = {}, {}, {}, {}, {}
+    raw, fetched, meta, matched, kept, rows = {}, {}, {}, {}, {}, {}
     if os.path.exists(path()):
         try:
             with sqlite3.connect(path()) as con:
                 raw, fetched, meta, matched = _load(con)
-                kept = _kept_keys(con)
+                kept, rows = _kept_keys(con), _kept_rows(con)
         except sqlite3.Error as exc:
             log.warning("sports index not readable, built again (%s)", exc)
     from .sources import ZONE
@@ -424,7 +469,12 @@ def _refresh(config, now, fns, sleep):
         except Exception:  # noqa: BLE001 - the leagues with games are listed all the same
             log.exception("ESPN league list not read for the index")
             known = None
-        built = _build(raw, now, kept, known or ())
+        try:
+            filed = json.loads(meta.get("filed") or "{}")
+        except ValueError:
+            filed = {}
+        built = _build(raw, now, kept, known or (), filed, rows)
+        meta["filed"] = json.dumps(built["filed"], sort_keys=True)
         if last and "match" in fns:
             try:
                 found = fns["match"](config, built["games"]) or {}
@@ -515,10 +565,12 @@ def _league_key(sport, country, name):
     return "%s/%s/%s" % (_slug(sport), _slug(country) or "intl", _slug(name) or "other")
 
 
-def _build(raw, now, kept=None, known=()):
+def _build(raw, now, kept=None, known=(), filed=None, before=None):
     """known: ESPN's league list (sources.espn_leagues), each league filed as a league with no games when no game
     files it, under the key its first game will have, so a league in its off-season (the WNBA in December) can be
-    found, pinned and followed now."""
+    found, pinned and followed now. filed: the last build's "filed" ({TheSportsDB league id: the country ESPN files
+    it in}, _sportsdb_countries). before: the last build's leagues and teams (_kept_rows), so a key that stopped
+    being one leads to the key its sources' league or team has now."""
     source_games, tv = _merged_raw(raw)
     # ESPN's golf endDate is the last day's 00:00 Eastern (Nov 15 05:00Z for a final round at 03:00Z): to its end
     source_games = [dict(g, stop=g["stop"] + 86400) if g["source"] == "espn" and g.get("sport") == "Golf"
@@ -528,12 +580,16 @@ def _build(raw, now, kept=None, known=()):
         if g.get("timed") is False:
             return g["start"] + UNTIMED_KEEP
         return g.get("stop") or max(g["start"] + KEEP_BEFORE, end(dict(g, league={"name": g.get("league")})))
+    # a league's country is counted over every game kept (since yesterday), the ones over too: a league with one or
+    # two games left would otherwise take the venue of those
+    everything = [_espn_country(g) if g["source"] == "espn" else g for g in source_games if g.get("sport")]
     source_games = [g for g in source_games if g.get("sport") and last(g) >= now]
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
     source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
-    # TheSportsDB names where a game is played: its league takes the country ESPN files the same games in
-    filed = _espn_filed(source_games)
-    source_games = [dict(g, country=filed[g["league_id"]]) if g["source"] == "thesportsdb" and g.get("country")
+    # TheSportsDB names where a game is played: its league takes one country (_sportsdb_countries)
+    filed, espn_filed = _sportsdb_countries(everything, filed)
+    source_games = [dict(g, country=filed[g["league_id"]], kind=g.get("kind") if filed[g["league_id"]]
+                         else "international") if g["source"] == "thesportsdb" and g.get("country")
                     and g.get("league_id") in filed else g for g in source_games]
     # and a teamless event (a golf round, a race, a card) is its series', never its venue's: below, the series' name
     # or another source's league of that name may give a country, else it is International
@@ -709,14 +765,29 @@ def _build(raw, now, kept=None, known=()):
                       "broadcasts": casts,
                       "sources_of": [{"source": m["source"], "id": str(m["id"])} for m, _, _ in members]})
     games.sort(key=lambda x: (x["start"], x["key"]))
+    # a league or team of the last build that is none now, whatever moved it (a country found or changed, a
+    # merge), leads to the one key its source ids are filed under now
+    for (kind, old), refs in (before or {}).items():
+        now_at = {aliases.get((s, sid, kind)) for s, sid in refs} - {None}
+        if old not in (leagues if kind == "league" else teams) and len(now_at) == 1:
+            aliases.setdefault(("key", old, kind), now_at.pop())
     # a key that led to a league or team in the last build still does once the games that proved it are gone, as
-    # long as it is no league or team itself and what it led to is one now (or leads on to one)
+    # long as it is no league or team itself, even in an off-season of what it leads to
     for k, new in (kept or {}).items():
-        live = leagues if k[2] == "league" else teams
-        new = aliases.get(("key", new, k[2]), new)
-        if k not in aliases and k[1] not in live and new in live:
+        aliases.setdefault(k, new)
+    # and to the end of a chain (A became B, B became C: A leads to C), so canonical() is one lookup; a loop is
+    # dropped
+    keyed = {k: v for k, v in aliases.items() if k[0] == "key"}
+    for k, new in keyed.items():
+        live, seen = leagues if k[2] == "league" else teams, {k[1]}
+        while new not in live and ("key", new, k[2]) in keyed and new not in seen:
+            seen.add(new)
+            new = keyed[("key", new, k[2])]
+        if k[1] in live or new in seen:
+            del aliases[k]
+        else:
             aliases[k] = new
-    return {"leagues": leagues, "teams": teams, "aliases": aliases, "games": games}
+    return {"leagues": leagues, "teams": teams, "aliases": aliases, "games": games, "filed": espn_filed}
 
 
 def _write(raw, fetched, meta, matched, built):
