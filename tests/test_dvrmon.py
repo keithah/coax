@@ -298,6 +298,29 @@ class HistoryTests(Base):
         self.assertEqual((h["total"], h["stats"]["sessions"], h["stats"]["devices"]), (1, 1, 1))
         self.assertEqual(h["devices"], [{"name": "Bedroom", "brand": "firetv"}])
 
+    def test_a_channel_left_on_gets_a_history_row_per_program(self):
+        key = "7-ch63-dM3U-coaxmain-55fc9e342c5c"
+        row = next(r for r in self.fake.data["/devices/ANY/guide/now"] if r["Channel"]["Number"] == "63")
+        first = row["Airings"][0]
+        end = first["Time"] + first["Duration"]
+        row["Airings"].append(dict(first, Time=end, Duration=1800, Title="Cat Courtroom"))
+        self.mon.poll()
+        self.fake.now = end + 5
+        self.mon.poll()
+        rows = [r for r in self.lines() if r["key"] == key]
+        self.assertEqual([(r["title"], r["started"], r["ended"]) for r in rows],
+                         [("Raccoon Network Late Show", NOW, end + 5)])
+        self.assertEqual(self.playing()[key]["title"], "Cat Courtroom")
+        self.fake.now = end + 300
+        self.mon.poll()
+        self.fake.data["/dvr"]["activity"].pop(key)
+        self.fake.now = end + 600
+        for _ in range(dvrmon.CLOSE_AFTER):
+            self.mon.poll()
+        rows = [r for r in self.lines() if r["key"] == key]
+        self.assertEqual([(r["title"], r["started"]) for r in rows],
+                         [("Raccoon Network Late Show", NOW), ("Cat Courtroom", end + 5)])
+
     def test_programs_ending_on_channels_nobody_watches_do_not_cause_reads(self):
         # A big source has a program ending somewhere every few seconds: only the watched channels' ends matter.
         rows = self.fake.data["/devices/ANY/guide/now"]
