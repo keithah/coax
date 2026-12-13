@@ -636,6 +636,15 @@ return { off, before, on, r, asked };""")
         self.assertIn(">Off-season<", alone)                         # alone from the address, whatever the toggle
         self.assertIn("No games in the next 14 days.", alone)
 
+    def test_browse_shows_the_off_season_switch_itself(self):
+        # Following a league with no games in the next 14 days must not need the Filters menu: Browse
+        # carries the Off-season switch, and says what it does while it is off.
+        got = self.run_js("""await pickDay(undefined); await showView("browse");
+return bodyHtml();""")
+        self.assertIn('data-offseason', got)
+        self.assertIn("Off-season", got)
+        self.assertIn("no games in the next 14 days are hidden", got)
+
     def test_filter_menu(self):
         dims = {d: {"mode": "all", "items": []} for d in ("sports", "regions", "countries", "leagues", "teams")}
         filt = {"filter": {**dims, "regions": {"mode": "never", "items": ["Europe"]}}, "names": {},

@@ -2352,9 +2352,11 @@ are listed. Press Esc or clear the box to go back.
 
 **Filters**, beside the search, opens a menu:
 
-- **Off-season**, off by default. Turned on, the page also lists sports and leagues with no games in the next 14
-  days, marked *Off-season*: the WNBA in December, for example. coax knows these leagues from ESPN's league list, so
-  they can be pinned and added to the guide before their season starts. A league added that way waits for its games.
+- **Off-season**, off by default; the *Browse* tab carries the same switch above its tree. Turned on, the page
+  also lists sports and leagues with no games in the next 14 days, marked *Off-season*: the WNBA in December, for
+  example. coax knows these leagues from ESPN's league list, so they can be pinned and added to the guide before
+  their season starts; a league added that way waits for its games, and its clubs appear under it once it has
+  games again.
 - **Sports, Regions, Countries, Leagues and cups, Teams and clubs.** Each is *Show all* (the default), *Only show*
   the ones you check, or *Never show* them. Something is listed only when every one of them lets it through, so
   *Never show* Europe hides every European league and club, and *Only show* two teams leaves just their games, in
@@ -2388,6 +2390,13 @@ highlighted *No source* when none of them carries it. Tap or hover the badge to 
 coax thinks it carries the game. An event without two teams (a fight card, a race, a golf tournament) is found by its
 name: a stream or guide listing named for it (*UFC 335*, *Grant Thornton Invitational*) with a time during the
 event.
+
+A game carried only on a streaming service or pay-per-view (a WWE premium live event on Netflix, a PPV fight) lands
+like any other game: on the row, with its networks named, and its sources ranked. coax finds it in your providers'
+Netflix or PPV groups when a stream there names both sides, and in any group when a stream is named for the event
+with its time. *Watch* plays it live through a provider line, and *Add to guide* (or *Record*) puts it on its own
+game channel like the rest. It needs the event in a schedule coax reads (ESPN, JustWatch Sports or TheSportsDB)
+and a stream for it in a provider you have switched on; with neither, it has no row to land on.
 
 There are two controls, and they do different things:
 

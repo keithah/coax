@@ -705,7 +705,11 @@ export function browseHtml(b) {
   const countries = (favs ? node("favorites", '<span class="sp-name">Favorites</span>', favs) : "")
     + cs.map((c) => node(`c:${c.country}`, `<span class="sp-name">${esc(c.country)}</span>${count(sum(c.leagues || []))}`,
       (c.leagues || []).map((l) => league(l)).join(""))).join("");
-  return `<div class="sp-tree"><details class="sp-node sp-top" open><summary>${icon("chevron")}<b class="sp-name">${esc(b.sport || "")}</b>${count(sum(cs.flatMap((c) => c.leagues || [])))}${pinHtml(sp)}</summary>
+  // The Off-season switch lives here too (Filters has it as well): a league with no games in the next
+  // 14 days can be found, pinned and added to the guide from Browse, ready for its season.
+  const off = switchHtml("", st.offseason, "Off-season", 'data-offseason title="Also list leagues and sports with no games in the next 14 days"').replace('class="switch"', 'class="switch sp-off"');
+  const offRow = `<div class="sp-frow">${off}<span class="faint small">${st.offseason ? "Leagues with no games in the next 14 days are listed, marked Off-season. You can pin and add them to your guide now." : "Leagues with no games in the next 14 days are hidden. Turn this on to list, pin and add them to your guide ahead of their season."}</span></div>`;
+  return `${offRow}<div class="sp-tree"><details class="sp-node sp-top" open><summary>${icon("chevron")}<b class="sp-name">${esc(b.sport || "")}</b>${count(sum(cs.flatMap((c) => c.leagues || [])))}${pinHtml(sp)}</summary>
     <div class="sp-kids">${countries || `<p class="faint small sp-pad">${st.q ? `No ${esc(b.sport || "")} league or club matches.` : `No ${esc(b.sport || "")} games in the next 14 days.`}</p>`}</div></details></div>`;
 }
 
