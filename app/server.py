@@ -3724,6 +3724,25 @@ class Handler(BaseHTTPRequestHandler):
         the answer is already on the wire."""
         self._stream_socket()
         url, filename = self._dvradm("backup_download_request", self.query.get("name"))
+        # RFC 5987: the fallback filename is header-safe (non-latin-1/control
+        # chars become _, \ and " escaped), the real name rides pct-encoded in
+        # filename* — a non-latin-1 name must not blow up send_header.
+        raw_name = str(filename)
+        safe_name = "".join(ch if 32 <= ord(ch) < 256 and ord(ch) != 127 else "_"
+                            for ch in raw_name)
+        disposition = ("attachment; filename=\"%s\"; filename*=UTF-8''%s"
+                       % (safe_name.replace("\\", "\\\\").replace("\"", "\\\""),
+                          urllib.parse.quote(raw_name, safe="!#$&+-.^_`|~")))
+        if self.command == "HEAD":
+            # _dispatch maps HEAD onto this GET route: validating the name (above, its 400
+            # passes through) is all a HEAD may do — the upstream fetch and the body are
+            # the GET's alone, never streamed just to answer a HEAD.
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", disposition)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         import requests
         try:
             resp = requests.get(url, stream=True, timeout=(10, 120), allow_redirects=False)
@@ -3737,16 +3756,7 @@ class Handler(BaseHTTPRequestHandler):
             ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip() or "application/zip"
             self.send_response(200)
             self.send_header("Content-Type", ctype)
-            # RFC 5987: the fallback filename is header-safe (non-latin-1/control
-            # chars become _, \ and " escaped), the real name rides pct-encoded in
-            # filename* — a non-latin-1 name must not blow up send_header.
-            raw_name = str(filename)
-            safe_name = "".join(ch if 32 <= ord(ch) < 256 and ord(ch) != 127 else "_"
-                                for ch in raw_name)
-            self.send_header("Content-Disposition",
-                             "attachment; filename=\"%s\"; filename*=UTF-8''%s"
-                             % (safe_name.replace("\\", "\\\\").replace("\"", "\\\""),
-                                urllib.parse.quote(raw_name, safe="!#$&+-.^_`|~")))
+            self.send_header("Content-Disposition", disposition)
             self.send_header("Cache-Control", "no-store")
             length = resp.headers.get("Content-Length")
             if length:

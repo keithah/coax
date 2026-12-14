@@ -1534,6 +1534,41 @@ class DvrAdminBackupRoutes(ApiTestCase):
         self.assertEqual(status, 400, out)
         getfn.assert_not_called()
 
+    def head(self, path):
+        # request() json-parses the body, which a HEAD answer never carries.
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("HEAD", path)
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+        return response.status, body, response
+
+    def test_download_head_sends_headers_only_and_never_fetches_upstream(self):
+        # HEAD maps to the GET route in _dispatch; without a guard it streamed the whole
+        # backup upstream to answer. It validates the name, then sends headers only.
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)) as mk, \
+                mock.patch("requests.get") as getfn:
+            status, out, response = self.head(
+                "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 200)
+        self.assertEqual(out, b"")
+        getfn.assert_not_called()
+        self.assertEqual(self.args_after_cfg(mk), (self.NAME,))
+        disposition = response.getheader("Content-Disposition") or ""
+        self.assertIn("attachment", disposition)
+        self.assertIn(self.NAME, disposition)
+        self.assertEqual(response.getheader("Content-Type"), "application/zip")
+        self.assertEqual(response.getheader("Cache-Control"), "no-store")
+
+    def test_download_head_invalid_name_400_no_upstream_call(self):
+        with self.patched("backup_download_request",
+                          side_effect=DvrError("invalid backup name", 400)), \
+                mock.patch("requests.get") as getfn:
+            status, out, _ = self.head("/api/dvr/backups/download?name=..%2Fevil")
+        self.assertEqual(status, 400, out)
+        getfn.assert_not_called()
+
     # -- restore upload ------------------------------------------------------
 
     def test_upload_round_trips_payload_filename_and_rewound_spool(self):
