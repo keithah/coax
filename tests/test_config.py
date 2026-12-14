@@ -29,6 +29,44 @@ class ProviderTranscodeInputTest(unittest.TestCase):
             configmod.validate(self.cfg(transcode_input="yes"))
 
 
+class LiveDestConfigTest(unittest.TestCase):
+    """Per-lineup live dest blocks (plex/jellyfin/emby/kodi): presence = opt-in; live_enabled gates."""
+
+    def cfg(self):
+        return configmod.fill_defaults(configmod.default_config())
+
+    def test_lineup_dest_block_must_be_object(self):
+        for key in ("plex", "jellyfin", "emby", "kodi"):
+            cfg = self.cfg()
+            cfg["lineups"][0][key] = "x"
+            with self.assertRaises(configmod.ConfigError, msg=key) as cm:
+                configmod.validate(cfg)
+            self.assertIn("lineup %s: %s must be an object" % (cfg["lineups"][0]["id"], key), str(cm.exception))
+            cfg = self.cfg()
+            cfg["lineups"][0][key] = {}
+            try:
+                configmod.validate(cfg)
+            except configmod.ConfigError as exc:
+                self.fail("%s={} refused: %s" % (key, exc))
+
+    def test_absent_blocks_stay_absent(self):
+        cfg = configmod.fill_defaults(configmod.default_config())
+        configmod.validate(cfg)
+        for key in ("plex", "jellyfin", "emby", "kodi"):
+            self.assertNotIn(key, cfg["lineups"][0])
+
+    def test_live_enabled_defaults_and_validation(self):
+        cfg = configmod.fill_defaults({})
+        for dest in ("plex", "jellyfin", "emby"):
+            self.assertIs(cfg[dest]["live_enabled"], False, dest)
+        for dest in ("plex", "jellyfin", "emby"):
+            bad = self.cfg()
+            bad[dest]["live_enabled"] = "yes"
+            with self.assertRaises(configmod.ConfigError, msg=dest) as cm:
+                configmod.validate(bad)
+            self.assertIn("%s.live_enabled must be true or false" % dest, str(cm.exception))
+
+
 class SportsConfigTest(unittest.TestCase):
     def test_default(self):
         self.assertEqual(configmod.fill_defaults({})["sports"], {"pinned": [], "guide": [], "favorites": [], "filter": configmod.sports_filter(None)})

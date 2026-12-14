@@ -38,6 +38,51 @@ RENDERER_VERSION = 1
 HORIZON_SECONDS = 3 * 86400
 
 # ---------------------------------------------------------------------------
+# Live dest registry: which backends a lineup is opted into, and whether each
+# dest is switched on globally. Presence of the per-lineup block is the opt-in
+# (mirrors lineup["dvr"]); pull surfaces (HDHR, Xtream, /output/*) stay implicit.
+# ---------------------------------------------------------------------------
+
+LIVE_DESTS = ("channels-dvr", "plex", "jellyfin", "emby", "kodi")
+DEST_BLOCKS = {"channels-dvr": "dvr", "plex": "plex", "jellyfin": "jellyfin", "emby": "emby", "kodi": "kodi"}
+
+
+def _dest_gate_on(cfg, dest):
+    """The global switch for one dest (not per-lineup). Unknown dest -> False."""
+    if dest == "channels-dvr":
+        return (cfg.get("channels_dvr") or {}).get("enabled", True) is not False
+    if dest in ("plex", "jellyfin", "emby"):
+        block = cfg.get(dest) or {}
+        return block.get("enabled") is True and block.get("live_enabled", False) is True
+    if dest == "kodi":
+        return True     # no server credential in v1: the addon is pointed at coax per instance
+    return False
+
+
+def lineup_dest_on(cfg, lineup, dest):
+    """True when `lineup` (a lineup dict or id) is opted into `dest` and the dest is on.
+
+    An unknown lineup id or dest is False, never an exception (callers poll this)."""
+    if dest not in DEST_BLOCKS:
+        return False
+    try:
+        resolved = output.find_lineup(cfg, lineup) if isinstance(lineup, str) else lineup
+    except Exception:   # noqa: BLE001 - find_lineup variants differ; an unresolvable lineup is off
+        return False
+    if not isinstance(resolved, dict):
+        return False
+    if DEST_BLOCKS[dest] not in resolved:
+        return False
+    return _dest_gate_on(cfg, dest)
+
+
+def dest_lineups(cfg, dest):
+    """The lineup dicts opted into `dest` (and globally on), in config order."""
+    if dest not in DEST_BLOCKS:
+        return []
+    return [lu for lu in (cfg.get("lineups") or []) if lineup_dest_on(cfg, lu, dest)]
+
+# ---------------------------------------------------------------------------
 # Module state for ensure() / prepare_lineups() single-flight caching
 # ---------------------------------------------------------------------------
 

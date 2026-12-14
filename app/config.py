@@ -96,6 +96,7 @@ def default_config():
         # mounted read-only (its certificate and machine id); identity_url is that container's address, which
         # checks each Plex client's token. No address is guessed: the user types it in Settings.
         "plex": {"enabled": False, "port": 32499, "identity_dir": "/plex-identity", "identity_url": "",
+                 "live_enabled": False,    # serve live channels (HDHR tuners + coax XMLTV), independent of the VOD server above
                  "convert": True,          # convert for apps that cannot play a file as is (off: never)
                  "convert_heavy": False,    # full conversion of 4K, HDR and Dolby Vision video (heavy): off
                  "convert_old_formats": False},   # opt in: every app gets a title converted unless it is H.264, HEVC,
@@ -104,9 +105,10 @@ def default_config():
         # `jellyfin_folder` the same folder as Jellyfin sees it (its libraries point there). url and api_key reach
         # Jellyfin's API, which coax uses to make its Movies and TV Shows libraries.
         "jellyfin": {"enabled": False, "url": "", "api_key": "", "token": "", "user": "", "folder": "/jellyfin",
-                     "jellyfin_folder": "/media/coax"},
+                     "jellyfin_folder": "/media/coax", "live_enabled": False},
         # Emby, the same way as Jellyfin (`emby_folder` is the folder as Emby sees it), with an API key only.
-        "emby": {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax"},
+        "emby": {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax",
+                 "live_enabled": False},
         "thesportsdb_key": "",   # TheSportsDB API key for event groups; masked like the Jellyfin API key
         # The Sports page: sports pinned first (taxonomy labels) and what goes in the guide as game channels, each
         # {"kind": "league", "team" or "game", "key": the sports index key}. A whole sport is never followed. A motorsport
@@ -565,6 +567,7 @@ def validate(cfg):
     plex = cfg.get("plex")
     _require(isinstance(plex, dict), "plex must be an object")
     _require(isinstance(plex.get("enabled"), bool), "plex.enabled must be true or false")
+    _require(isinstance(plex.get("live_enabled", False), bool), "plex.live_enabled must be true or false")
     _require(isinstance(plex.get("convert_heavy", False), bool), "plex.convert_heavy must be true or false")
     _require(isinstance(plex.get("convert", True), bool), "plex.convert must be true or false")
     _require(isinstance(plex.get("convert_old_formats", False), bool), "plex.convert_old_formats must be true or false")
@@ -578,6 +581,7 @@ def validate(cfg):
     jellyfin = cfg.get("jellyfin")
     _require(isinstance(jellyfin, dict), "jellyfin must be an object")
     _require(isinstance(jellyfin.get("enabled"), bool), "jellyfin.enabled must be true or false")
+    _require(isinstance(jellyfin.get("live_enabled", False), bool), "jellyfin.live_enabled must be true or false")
     _url(jellyfin.get("url", ""), "jellyfin.url", required=jellyfin["enabled"])
     _str(cfg.get("thesportsdb_key", ""), "thesportsdb_key")
     tunnel = cfg.get("tunnel")
@@ -597,6 +601,7 @@ def validate(cfg):
     emby = cfg.get("emby")
     _require(isinstance(emby, dict), "emby must be an object")
     _require(isinstance(emby.get("enabled"), bool), "emby.enabled must be true or false")
+    _require(isinstance(emby.get("live_enabled", False), bool), "emby.live_enabled must be true or false")
     _url(emby.get("url", ""), "emby.url", required=emby["enabled"])
     _str(emby.get("api_key"), "emby.api_key")
     if emby["enabled"]:
@@ -784,6 +789,9 @@ def validate(cfg):
         _require(len(set(members)) == len(members), "lineup %s: a channel is listed twice" % lid)
         # Optional Channels DVR source settings written by app.channels_dvr (kept as is).
         _require(isinstance(lineup.get("dvr", {}), dict), "lineup %s: dvr must be an object" % lid)
+        # Optional live dest blocks (app.guide.livetv DEST_BLOCKS): presence is the opt-in; kept as is.
+        for _dest_key in ("plex", "jellyfin", "emby", "kodi"):
+            _require(isinstance(lineup.get(_dest_key, {}), dict), "lineup %s: %s must be an object" % (lid, _dest_key))
         groups = lineup.get("collections", [])
         _require(isinstance(groups, list) and all(isinstance(g, str) and g.strip() for g in groups),
                  "lineup %s: collections must be a list of group names" % lid)

@@ -957,3 +957,58 @@ class PrepareLineupsTest(LivetvCase):
         with mock.patch.object(livetv, "generate", wraps=livetv.generate) as mock_gen:
             livetv.prepare_lineups(cfg, browser, now=NOW)
             mock_gen.assert_not_called()
+
+
+class DestRegistryTest(unittest.TestCase):
+    """LIVE_DESTS registry + lineup_dest_on/dest_lineups gating (Task 5)."""
+
+    def cfg(self, jellyfin=None, channels_dvr=None, plex=None, emby=None):
+        return {
+            "channels_dvr": {"url": "http://dvr:8089", "enabled": True} if channels_dvr is None else channels_dvr,
+            "jellyfin": {"enabled": True, "live_enabled": False} if jellyfin is None else jellyfin,
+            "emby": {"enabled": True, "live_enabled": True} if emby is None else emby,
+            "plex": {"enabled": True, "live_enabled": True} if plex is None else plex,
+            "lineups": [
+                {"id": "main", "jellyfin": {}, "kodi": {}, "dvr": {}},
+                {"id": "kids", "jellyfin": {}},
+                {"id": "plain"},
+            ],
+        }
+
+    def test_lineup_dest_on_gates(self):
+        cfg = self.cfg()
+        main, kids, plain = cfg["lineups"]
+        # jellyfin block present but live_enabled off -> False
+        self.assertFalse(livetv.lineup_dest_on(cfg, main, "jellyfin"))
+        # flip live on -> True
+        cfg["jellyfin"]["live_enabled"] = True
+        self.assertTrue(livetv.lineup_dest_on(cfg, main, "jellyfin"))
+        self.assertTrue(livetv.lineup_dest_on(cfg, kids, "jellyfin"))
+        # channels-dvr: block + enabled default True -> True; disabled -> False
+        self.assertTrue(livetv.lineup_dest_on(cfg, main, "channels-dvr"))
+        cfg["channels_dvr"] = {"url": "http://dvr:8089", "enabled": False}
+        self.assertFalse(livetv.lineup_dest_on(cfg, main, "channels-dvr"))
+        # kodi: block alone -> True (no server credential gate in v1)
+        self.assertTrue(livetv.lineup_dest_on(cfg, main, "kodi"))
+        # no block -> False for every dest
+        for dest in ("channels-dvr", "plex", "jellyfin", "emby", "kodi"):
+            self.assertFalse(livetv.lineup_dest_on(cfg, plain, dest), dest)
+        # unknown dest -> False
+        self.assertFalse(livetv.lineup_dest_on(cfg, main, "plex-off"))
+        # plex/emby gates: enabled+live on blockless lineup -> False (no block)
+        self.assertFalse(livetv.lineup_dest_on(cfg, main, "plex"))
+        self.assertFalse(livetv.lineup_dest_on(cfg, main, "emby"))
+        # unknown lineup id -> False (resolved via find_lineup, not an exception)
+        self.assertFalse(livetv.lineup_dest_on(cfg, "nope", "kodi"))
+        # lineup by id resolves the same as by dict
+        cfg2 = self.cfg()
+        cfg2["jellyfin"]["live_enabled"] = True
+        self.assertTrue(livetv.lineup_dest_on(cfg2, "main", "jellyfin"))
+
+    def test_dest_lineups_filters_and_orders(self):
+        cfg = self.cfg()
+        self.assertEqual([l["id"] for l in livetv.dest_lineups(cfg, "jellyfin")], [])
+        cfg["jellyfin"]["live_enabled"] = True
+        self.assertEqual([l["id"] for l in livetv.dest_lineups(cfg, "jellyfin")], ["main", "kids"])
+        self.assertEqual([l["id"] for l in livetv.dest_lineups(cfg, "kodi")], ["main"])
+        self.assertEqual(livetv.dest_lineups(cfg, "bogus"), [])
