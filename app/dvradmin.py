@@ -637,6 +637,8 @@ def backup_restore(cfg, name, confirm=False, call=None, poll=RESTORE_POLL,
 _MULTIPART_CHUNK = 256 * 1024
 _PART_HEADERS_MAX = 8 * 1024
 _TEXT_FIELD_MAX = 64 * 1024               # text parts are collected in RAM; file parts spool
+_PARTS_MAX = 8                            # restore-upload carries confirm + file; headroom only
+_TEXT_TOTAL_MAX = 64 * 1024               # aggregate RAM held by text fields across all parts
 
 
 def _split_header_params(value):
@@ -750,6 +752,8 @@ def parse_multipart(stream, content_length, boundary):
     keep = len(boundary) + 4                      # unresolved tail held back: len(needle)
     fields = {}
     parts = {}
+    part_count = 0
+    text_total = 0                                # bytes of text fields finished so far (RAM held)
     current = None                                # {"name", "filename", "spool", "buf"}
     state = "preamble"                            # preamble -> headers -> body (-> headers …)
     done = False
@@ -763,12 +767,15 @@ def parse_multipart(stream, content_length, boundary):
             current["spool"].write(data)
         elif len(current["buf"]) + len(data) > _TEXT_FIELD_MAX:
             raise channels_dvr.DvrError("multipart text field is too large", 400)
+        elif text_total + len(current["buf"]) + len(data) > _TEXT_TOTAL_MAX:
+            raise channels_dvr.DvrError("multipart text fields are too large in total", 400)
         else:
             current["buf"] += data
 
     def finish():
-        nonlocal current
+        nonlocal current, text_total
         if current["filename"] is None:
+            text_total += len(current["buf"])
             try:
                 fields[current["name"]] = bytes(current["buf"]).decode("utf-8")
             except UnicodeDecodeError:
@@ -836,6 +843,9 @@ def parse_multipart(stream, content_length, boundary):
                     block = bytes(buf[:idx])
                     del buf[:idx + 4]
                     name, filename = _part_disposition(block)
+                    part_count += 1
+                    if part_count > _PARTS_MAX:
+                        raise channels_dvr.DvrError("multipart body has too many parts", 400)
                     current = {"name": name, "filename": filename,
                                "spool": tempfile.TemporaryFile() if filename is not None else None,
                                "buf": bytearray()}

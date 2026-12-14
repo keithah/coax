@@ -2027,6 +2027,35 @@ class DvrAdminMultipartTests(unittest.TestCase):
         self.assertEqual(spool.read(), payload)
         spool.close()
 
+    def test_too_many_parts_is_400(self):
+        # The restore-upload carries confirm + file; a flood of tiny distinct
+        # parts must not allocate unbounded buffers/spools before any check.
+        many = [([f'Content-Disposition: form-data; name="f{i}"'.encode()], b"")
+                for i in range(dvradmin._PARTS_MAX + 2)]
+        body = self.build(many)
+        self.assert400(lambda: dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND"))
+
+    def test_aggregate_text_over_the_cap_is_400(self):
+        # Each field fits the per-field cap; together they exceed the aggregate
+        # RAM budget for held text fields.
+        half = dvradmin._TEXT_TOTAL_MAX // 2 + 1
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="a"'], b"x" * half),
+            ([b'Content-Disposition: form-data; name="b"'], b"y" * half),
+        ])
+        self.assert400(lambda: dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND"))
+
+    def test_normal_confirm_and_file_upload_still_parses(self):
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="confirm"'], b"true"),
+            ([b'Content-Disposition: form-data; name="file"; filename="x.zip"'], b"PK\x03\x04data"),
+        ])
+        fields, parts = dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND")
+        self.assertEqual(fields, {"confirm": "true"})
+        _filename, spool = parts["file"]
+        self.assertEqual(spool.read(), b"PK\x03\x04data")
+        spool.close()
+
     def test_part_without_a_name_is_400(self):
         body = self.build([
             ([b'Content-Disposition: form-data; filename="x.zip"'], b"data"),
