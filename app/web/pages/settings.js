@@ -214,16 +214,19 @@ function dvrAdminHead(title, desc, what) {
   return `<div class="card-head"><div><h2>${esc(title)}</h2><p class="faint small">${desc}</p></div><button type="button" class="btn btn-sm" data-dvradmin-refresh="${esc(what)}">${icon("refresh")}Refresh</button></div>`;
 }
 function dvrAdminBackupsHtml(data, error) {
-  const head = dvrAdminHead("Channels DVR backups", "The backups Channels DVR keeps of its library and settings, as the DVR lists them. Creating, downloading, deleting and restoring a backup are not switched on here yet: each one ships only after it has been clicked through once against the real DVR.", "backups");
+  const head = dvrAdminHead("Channels DVR backups", "The backups Channels DVR keeps of its library and settings, as the DVR lists them. Creating, deleting and restoring a backup are not switched on here yet: each one ships only after it has been clicked through once against the real DVR.", "backups");
   let body = "";
   if (error) body = dvrAdminErrorHtml("Backups", error);
   else if (!data) body = `<p class="faint small" style="margin:0">Reading backups…</p>`;
   else {
     const last = dvrAdminText(data.last_backup);
-    const rows = dvrAdminItems(data, "backups", "items").map((b) => `<tr><td>${esc(dvrAdminField(b, "name", "Name") || "—")}</td><td>${esc(dvrAdminField(b, "time", "Time") || "—")}</td></tr>`).join("");
+    const rows = dvrAdminItems(data, "backups", "items").map((b) => {
+      const name = dvrAdminField(b, "name", "Name");
+      const download = name ? `<a href="${esc(api.dvrBackupDownloadURL(name))}" download>Download</a>` : "—";
+      return `<tr><td>${esc(name || "—")}</td><td>${esc(dvrAdminField(b, "time", "Time") || "—")}</td><td>${download}</td></tr>`;
+    }).join("");
     body = `<p class="small" style="margin:0">Last backup: <strong>${last ? esc(last) : "not reported"}</strong></p>`
-      + (rows ? `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Time</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="faint small" style="margin:0">No backups listed.</p>`)
-      + `<p class="faint small" style="margin:0">Downloads are not available yet — they arrive with the backup download route.</p>`;
+      + (rows ? `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Time</th><th>Download</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="faint small" style="margin:0">No backups listed.</p>`);
   }
   return `${head}<div class="card-body stack" style="gap:10px">${body}</div>`;
 }

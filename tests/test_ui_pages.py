@@ -1164,7 +1164,8 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         js = source("settings.js")
         for write_helper in ("dvrMaintenance", "dvrRenameClient", "dvrRemoveClient", "dvrSetClientSetting",
                              "dvrCopyClientSettings", "dvrResetClientSettings", "dvrSetSidebar",
-                             "dvrSetChannelCollections"):
+                             "dvrSetChannelCollections", "dvrBackupCreate", "dvrBackupDelete",
+                             "dvrBackupRestore", "dvrBackupUpload"):
             self.assertNotIn(write_helper, js)
         self.assertIn('type="button" class="btn btn-sm" data-dvradmin-refresh="${esc(what)}"', js)
         self.assertIn('t.closest("[data-dvradmin]")', js)   # admin inputs never enter the draft or mark it dirty
@@ -1208,7 +1209,11 @@ const CLIENTS = { total: 3, clients: [
   { id: "cid-old", hostname: "Old iPad", device: "iPad8,6", platform: "iPadOS", connected: false, seen_at: 1600000000 }] };
 const write = (name) => async () => { calls.push("POST " + name); throw new Error("write helper called"); };
 const api = {
-  dvrBackups: async () => { calls.push("GET dvrBackups"); return { backups: [{ name: "backup-2026-12-12.zip", time: "2026-12-12T03:00:00Z" }], last_backup: "2026-12-12T03:00:00Z", path: "/mnt/channels-dvr" }; },
+  dvrBackups: async () => { calls.push("GET dvrBackups");
+    return { backups: [{ name: "backup-2026-12-12.zip", time: "2026-12-12T03:00:00Z" },
+      { name: "backup 2026-12-12 & co.zip", time: "2026-12-13T03:00:00Z" }],
+      last_backup: "2026-12-12T03:00:00Z", path: "/mnt/channels-dvr" }; },
+  dvrBackupDownloadURL: (name) => `/api/dvr/backups/download?name=${encodeURIComponent(name)}`,
   dvrFrames: async () => { calls.push("GET dvrFrames"); return { detected: [{ id: "f1" }, { id: "f2" }], count: 2 }; },
   dvrMissing: async () => { calls.push("GET dvrMissing"); return [{ id: "m1", path: "/media/gone movie.mp4" }]; },
   dvrClients: async () => { calls.push("GET dvrClients"); return CLIENTS; },
@@ -1221,6 +1226,8 @@ const api = {
   dvrRemoveClient: write("dvrRemoveClient"), dvrSetClientSetting: write("dvrSetClientSetting"),
   dvrCopyClientSettings: write("dvrCopyClientSettings"), dvrResetClientSettings: write("dvrResetClientSettings"),
   dvrSetSidebar: write("dvrSetSidebar"), dvrSetChannelCollections: write("dvrSetChannelCollections"),
+  dvrBackupCreate: write("dvrBackupCreate"), dvrBackupDelete: write("dvrBackupDelete"),
+  dvrBackupRestore: write("dvrBackupRestore"), dvrBackupUpload: write("dvrBackupUpload"),
 };
 """
         script = stubs + catalog_js + fns + """
@@ -1244,12 +1251,14 @@ const api = {
         self.assertTrue(all(c.startswith("GET ") for c in got["calls"]), got["calls"])
         self.assertIn("GET dvrClientSettings cid-live", got["calls"])
         self.assertIn("GET dvrClientSettings global", got["calls"])
-        # Backups: last-backup line and Name|Time table; no download link invented (no Task 4 route yet).
+        # Backups: last-backup line and Name|Time|Download table. The download is a plain GET anchor
+        # through api.dvrBackupDownloadURL (encoded name, download attr) — still no write helper called.
         self.assertIn("Last backup:", got["backups"])
         self.assertIn("backup-2026-12-12.zip", got["backups"])
         self.assertIn("2026-12-12T03:00:00Z", got["backups"])
-        self.assertIn("Downloads are not available yet", got["backups"])
-        self.assertNotIn("<a ", got["backups"])
+        self.assertIn('href="/api/dvr/backups/download?name=backup-2026-12-12.zip" download>Download</a>', got["backups"])
+        self.assertIn('href="/api/dvr/backups/download?name=backup%202026-12-12%20%26%20co.zip" download>Download</a>', got["backups"])
+        self.assertNotIn("Downloads are not available yet", got["backups"])
         self.assertNotIn("Back Up Now", got["backups"])
         for section, what in ((got["backups"], "backups"), (got["maintenance"], "maintenance"),
                               (got["clients"], "clients"), (got["trashOk"], "trash")):
