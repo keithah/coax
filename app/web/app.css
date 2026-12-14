@@ -699,7 +699,7 @@ tr.has-pending td:first-child { box-shadow: inset 3px 0 0 var(--copper); }
   .mobile-bar .build-ver { flex: none; padding: 0; }
   .main { padding: 22px 20px 56px; }
   .mobile-bar + .main { padding-top: 16px; }
-  .grid-2, .form-grid { grid-template-columns: 1fr; }
+  .grid-2, .form-grid { grid-template-columns: minmax(0, 1fr); }
   .line-row, .line-row.m3u, .line-row.xs-row { grid-template-columns: 1fr 1fr; }
   .line-row.region-row { grid-template-columns: 1fr 120px 36px; }
   .provider-stats { grid-template-columns: repeat(2, 1fr); }
