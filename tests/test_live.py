@@ -13,11 +13,13 @@ from app import livetv
 class FakeConnector:
     """Records provision/remove calls; optionally raises JellyfinError("boom")."""
 
-    def __init__(self, fail=False, fail_remove=False):
+    def __init__(self, fail=False, fail_remove=False, cfg=None, dest="jellyfin"):
         self.calls = []
         self.fail = fail
         self.fail_remove = fail_remove
         self.block_present = False
+        self.cfg = cfg
+        self.dest = dest
 
     def provision(self, lineup_id):
         self.calls.append(("provision", lineup_id))
@@ -32,6 +34,10 @@ class FakeConnector:
         self.calls.append(("remove", lineup_id))
         if self.fail_remove:
             raise jfmod.JellyfinError("boom-remove", 502)
+        if self.cfg is not None:      # like the real connector: clear the lineup's block on success
+            for lu in self.cfg.get("lineups") or []:
+                if lu.get("id") == lineup_id:
+                    lu.pop(self.dest, None)
         return {"removed_tuner": True, "removed_guide": True, "cleared": True}
 
     def provisions(self):
@@ -45,7 +51,8 @@ class Store:
     def __init__(self, cfg):
         self.cfg = cfg
         self.listeners = []
-        self.path = os.path.join(tempfile.mkdtemp(), "config.json")
+        self.data_dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.data_dir, "config.json")
 
     def get(self):
         return self.cfg
@@ -179,6 +186,103 @@ class LiveSyncerTest(unittest.TestCase):
         self.syncer.register()
         self.assertIn(self.syncer.on_change, self.store.listeners)
         self.syncer.request()      # must not raise; due is set in the past-ish debounce window
+
+
+class LiveRoutesTest(unittest.TestCase):
+    """HTTP routes for Jellyfin live (plan Task 4), over a real server like test_server_api's harness."""
+
+    def setUp(self):
+        import http.client
+        import json as _json
+        import threading as _threading
+
+        from app import livetv as livetvmod
+        from app import server as servermod
+
+        self._http_client = http.client
+        self._json = _json
+        self.cfg = make_cfg()
+        # overlapping channels between main and kids for the overlap warning: kids also carries channel 1
+        self.cfg["lineups"][1]["channels"] = [2, 1]
+        self.store = Store(self.cfg)
+        self.fake = FakeConnector(cfg=self.cfg)
+        self.syncer = livetvmod.LiveSyncer(self.store, "jellyfin", self.fake, start=False,
+                                           xmltv_refresh=lambda cfg: None,
+                                           snapshot_func=lambda cfg, lid: {"rows": lid})
+        from app.server import RingLogHandler
+        self.app = servermod.App(self.store, None, RingLogHandler(50))
+        self.app.jellyfin = self.fake
+        self.app.jellyfin_live = self.syncer
+        self.httpd = servermod.make_server(self.app, "127.0.0.1", 0)
+        self.port = self.httpd.server_address[1]
+        self.thread = _threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        shutil.rmtree(self.store.data_dir, ignore_errors=True)
+
+    def request(self, method, path, body=None):
+        conn = self._http_client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        data = self._json.dumps(body).encode() if body is not None else None
+        conn.request(method, path, body=data, headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        raw = resp.read()
+        conn.close()
+        return resp.status, (self._json.loads(raw) if raw else None)
+
+    def test_status_shape_and_overlap(self):
+        status, body = self.request("GET", "/api/lineups/main/jellyfin")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["dest"], "jellyfin")
+        self.assertEqual(body["overlap"], [1])          # channel 1 is also in kids (jellyfin-opted)
+        self.assertTrue(body["live_enabled"])
+        self.assertTrue(body["dest_url_set"])
+        self.assertTrue(body["base_url_set"])
+
+    def test_add_writes_block_and_echoes_overlap(self):
+        status, body = self.request("POST", "/api/lineups/main/jellyfin", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["overlap"], [1])
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+
+    def test_add_gate_off_400(self):
+        self.cfg["jellyfin"]["live_enabled"] = False
+        status, _body = self.request("POST", "/api/lineups/main/jellyfin", {})
+        # syncer.add still provisions via the connector, whose own guard (real connector) would 400;
+        # the FakeConnector has no guard, so the route-level gate is what must answer here.
+        self.assertEqual(status, 400)
+
+    def test_sync_failure_502(self):
+        self.fake.fail = True
+        status, body = self.request("POST", "/api/lineups/main/jellyfin/sync", {})
+        self.assertEqual(status, 502)
+        self.assertIn("boom", str(body))
+
+    def test_remove_clears_and_forgets(self):
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1", "guide_id": "g1"}
+        status, body = self.request("POST", "/api/lineups/main/jellyfin/remove", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.fake.removes(), [("remove", "main")])
+        self.assertNotIn("main", self.syncer.baseline)
+        status, _body = self.request("POST", "/api/lineups/main/jellyfin/remove", {})
+        self.assertEqual(status, 400)          # nothing recorded any more (fake has no state id either)
+
+    def test_global_live_sync(self):
+        status, body = self.request("POST", "/api/jellyfin/live/sync", {})
+        self.assertEqual((status, body), (200, {"requested": True}))
+
+    def test_unknown_lineup_404(self):
+        status, _body = self.request("GET", "/api/lineups/nope/jellyfin")
+        self.assertEqual(status, 404)
+
+    def test_delete_lineup_with_raising_connector_still_deletes(self):
+        self.fake.fail_remove = True
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1", "guide_id": "g1"}
+        status, body = self.request("DELETE", "/api/lineups/main")
+        self.assertEqual((status, body), (200, {"deleted": "main"}))
+        self.assertEqual([l["id"] for l in self.cfg["lineups"]], ["kids"])
 
 
 if __name__ == "__main__":

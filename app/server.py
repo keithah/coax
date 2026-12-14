@@ -983,6 +983,16 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_status"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_add"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr/sync", "h_lineup_dvr_sync"),
+        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin", "h_lineup_jellyfin_status"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin", "h_lineup_jellyfin_add"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin/sync", "h_lineup_jellyfin_sync"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin/remove", "h_lineup_jellyfin_remove"),
+        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/emby", "h_lineup_emby_status"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/emby", "h_lineup_emby_add"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/emby/sync", "h_lineup_emby_sync"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/emby/remove", "h_lineup_emby_remove"),
+        ("POST", r"/api/jellyfin/live/sync", "h_jellyfin_live_sync"),
+        ("POST", r"/api/emby/live/sync", "h_emby_live_sync"),
         ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collections"),
         ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/match", "h_lineup_match"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/match", "h_lineup_match_start"),
@@ -4979,9 +4989,19 @@ class Handler(BaseHTTPRequestHandler):
         return self.app.store.update(mutate)
 
     def h_lineup_delete(self, lineup_id):
-        def mutate(cfg):
-            find_lineup(cfg, lineup_id)
-            cfg["lineups"] = [l for l in cfg["lineups"] if l["id"] != lineup_id]
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)     # 404 before anything is touched
+        for dest in ("jellyfin", "emby"):
+            if dest in lineup:
+                try:
+                    connector = getattr(self.app, dest)
+                    if connector is not None:
+                        connector.remove(lineup_id)   # best-effort: its tuner/guide goes with the lineup
+                except Exception:  # noqa: BLE001 - a failed removal never blocks the delete (the syncer's pass is the backstop)
+                    log.warning("could not remove %s live objects for deleted lineup %s", dest, lineup_id, exc_info=True)
+        def mutate(c):
+            find_lineup(c, lineup_id)
+            c["lineups"] = [l for l in c["lineups"] if l["id"] != lineup_id]
         self.app.store.update(mutate)
         return {"deleted": lineup_id}
 
@@ -5147,6 +5167,129 @@ class Handler(BaseHTTPRequestHandler):
         if result and not result.get("ok"):
             raise ApiError(502, result.get("error") or "Channels DVR sync failed")
         return result
+
+    # ------------------------------------------------------------ Jellyfin/Emby live TV per lineup (app/livetv.py)
+
+    def _live(self, dest):
+        """(connector, syncer) for a live dest. The syncer is made on first use when main did not create one."""
+        connector = getattr(self.app, dest, None)
+        if connector is None:
+            raise ApiError(503, "%s live TV is not running" % ondemand.LABELS[dest])
+        syncer = getattr(self.app, dest + "_live", None)
+        if syncer is None:
+            syncer = lazy("app.livetv").LiveSyncer(self.app.store, dest, connector, start=False)
+            setattr(self.app, dest + "_live", syncer)
+        return connector, syncer
+
+    def _live_call(self, func, *args):
+        from app.jellyfin import JellyfinError
+        try:
+            return func(*args)
+        except JellyfinError as exc:
+            if exc.status == 404:
+                raise ApiError(404, str(exc))
+            if exc.status == 400 or exc.status in (401, 403):
+                raise ApiError(400, str(exc))    # 401/403 keep the connector's (classified) message at 400
+            raise ApiError(502, str(exc))
+
+    def _live_overlap(self, cfg, dest, lineup_id):
+        """Channel ids this lineup shares with another lineup opted into the same dest (guide matching goes
+        ambiguous there; the UI warns, never blocks)."""
+        livetv = lazy("app.guide.livetv")
+        mine = next((l for l in cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
+        if mine is None:
+            return []
+        others = set()
+        for other in livetv.dest_lineups(cfg, dest):
+            if other.get("id") != lineup_id:
+                others.update(str(c) for c in other.get("channels") or [])
+        return sorted((c for c in mine.get("channels") or [] if str(c) in others), key=str)
+
+    def _live_status(self, dest, lineup_id):
+        connector, syncer = self._live(dest)
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)
+        settings = cfg.get(dest) or {}
+        out = {"dest": dest, dest: copy.deepcopy(lineup.get(dest)),
+               "last_sync": syncer.last_result(lineup_id),
+               "live_enabled": lazy("app.livetv").live_on(cfg, dest),
+               "dest_url_set": bool((settings.get("url") or "").strip()),
+               "base_url_set": bool((cfg["server"].get("base_url") or "").strip()),
+               "overlap": self._live_overlap(cfg, dest, lineup_id),
+               "in_server": False, "tuner_id": "", "guide_id": "", "programmes_at": None,
+               "shadowed": False, "error": ""}
+        if out["dest_url_set"] and hasattr(connector, "live_status"):
+            out.update(self._live_call(connector.live_status, lineup_id))
+        return out
+
+    def _live_add(self, dest, lineup_id):
+        self._body_object()
+        _connector, syncer = self._live(dest)
+        cfg = self.app.store.get()
+        find_lineup(cfg, lineup_id)
+        if not lazy("app.livetv").live_on(cfg, dest):
+            raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
+        result = self._live_call(syncer.add, lineup_id) or {}
+        return dict(result, overlap=self._live_overlap(self.app.store.get(), dest, lineup_id))
+
+    def _live_sync(self, dest, lineup_id):
+        _connector, syncer = self._live(dest)
+        cfg = self.app.store.get()
+        find_lineup(cfg, lineup_id)
+        if not lazy("app.livetv").live_on(cfg, dest):
+            raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
+        result = syncer.sync_now(lineup_id)
+        if result and not result.get("ok"):
+            raise ApiError(502, result.get("error") or "%s live sync failed" % ondemand.LABELS[dest])
+        return result
+
+    def _live_remove(self, dest, lineup_id):
+        connector, syncer = self._live(dest)
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)
+        state_entry = ((getattr(connector, "state", {}) or {}).get("livetv") or {}).get(lineup_id) or {}
+        if dest not in lineup and not (state_entry.get("tuner_id") or state_entry.get("guide_id")):
+            raise bad_request("this lineup is not in %s live TV" % ondemand.LABELS[dest])
+        result = self._live_call(connector.remove, lineup_id)
+        syncer.forget(lineup_id)
+        return result
+
+    def _live_sync_all(self, dest):
+        _connector, syncer = self._live(dest)
+        if not lazy("app.livetv").live_on(self.app.store.get(), dest):
+            raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
+        syncer.request()
+        return {"requested": True}
+
+    def h_lineup_jellyfin_status(self, lineup_id):
+        return self._live_status("jellyfin", lineup_id)
+
+    def h_lineup_jellyfin_add(self, lineup_id):
+        return self._live_add("jellyfin", lineup_id)
+
+    def h_lineup_jellyfin_sync(self, lineup_id):
+        return self._live_sync("jellyfin", lineup_id)
+
+    def h_lineup_jellyfin_remove(self, lineup_id):
+        return self._live_remove("jellyfin", lineup_id)
+
+    def h_lineup_emby_status(self, lineup_id):
+        return self._live_status("emby", lineup_id)
+
+    def h_lineup_emby_add(self, lineup_id):
+        return self._live_add("emby", lineup_id)
+
+    def h_lineup_emby_sync(self, lineup_id):
+        return self._live_sync("emby", lineup_id)
+
+    def h_lineup_emby_remove(self, lineup_id):
+        return self._live_remove("emby", lineup_id)
+
+    def h_jellyfin_live_sync(self):
+        return self._live_sync_all("jellyfin")
+
+    def h_emby_live_sync(self):
+        return self._live_sync_all("emby")
 
     # ------------------------------------------------------------ config backups
     def h_backups(self):
@@ -5328,13 +5471,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def _media_status(self, dest):
         """The status line: switched on, reachable with the key (GET /System/Info), coax's libraries, files, the
-        last sync and its error."""
+        last sync and its error, plus the live TV summary (no HTTP)."""
+        live_none = {"enabled": False, "lineups": [], "served": [], "last_sync": None, "error": "",
+                     "syncing": False, "shadowed": False}
         if getattr(self.app, dest) is None:
             enabled = bool((self.app.store.get().get(dest) or {}).get("enabled"))
             return {"enabled": enabled, "reachable": False, "libraries": [], "files": 0, "last_sync": None,
                     "error": "%s on demand did not start (see the log)" % ondemand.LABELS[dest] if enabled else "",
-                    "running": None}
-        return getattr(self.app, dest).status()
+                    "running": None, "live": live_none}
+        out = getattr(self.app, dest).status()
+        syncer = getattr(self.app, dest + "_live", None)
+        try:
+            out["live"] = syncer.summary() if syncer is not None else live_none
+        except Exception:  # noqa: BLE001 - the live summary must never break the VOD status line
+            log.exception("could not read the %s live summary", dest)
+            out["live"] = live_none
+        return out
 
     def _media_sync(self, dest):
         """Sync now: write the files and update the libraries in the background (the status line follows it)."""
