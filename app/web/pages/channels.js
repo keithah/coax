@@ -159,6 +159,7 @@ async function reload() {
 // read leaves the Coax order list.
 let viewSeq = 0;
 async function loadView() {
+  if (!S) return;   // a save that lands after leaving the page must not read state that is gone
   const st = S, seq = ++viewSeq;
   let v = null;
   try { v = await api.lineupView(); } catch (e) {
@@ -594,6 +595,7 @@ function renderRows() {
   const others = othersTab();
   if (!entries.length) {
     pruneForTab(rows);
+    for (const box of $$("[data-check-all]", root)) setPageBox(box, 0, 0);
     paintRows(body, "");
     empty.innerHTML = S.view && S.tab === "others"
       ? emptyState({ art: "signal", title: "No other tuners", text: S.view.checked ? "Channels DVR has no channels from other sources." : "Channels DVR was not read.", actions: `<button class="btn" data-act="clear-filters">Clear filters</button>` })
@@ -788,7 +790,7 @@ function onCatalogKey(e) {
   }
   if (e.key !== "Tab") return;
   const f = $$("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])", panel)
-    .filter((x) => !x.disabled && x.offsetParent !== null);
+    .filter((x) => !x.disabled && x.offsetParent !== null && x.tabIndex >= 0);
   if (!f.length) return;
   if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
   else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
@@ -1719,7 +1721,8 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, o
     drag = null;
     list.classList.remove("reordering");
     $$(".dragging", list).forEach((x) => x.classList.remove("dragging"));
-    if (moved) opNow({ type: "move", key, at });
+    // The neighbor now after it, by identity: an index from this draft means nothing on a changed list.
+    if (moved) opNow({ type: "move", key, beforeKey: at < streams.length ? refKey(streams[at + 1]) : null });
   };
   list.addEventListener("pointerup", endDrag);
   list.addEventListener("pointercancel", endDrag);
@@ -1731,7 +1734,7 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, o
     if (j < 0 || j >= streams.length) return;
     [streams[i], streams[j]] = [streams[j], streams[i]];
     draw();
-    opNow({ type: "move", key: refKey(streams[j]), at: j });
+    opNow({ type: "move", key: refKey(streams[j]), beforeKey: j + 1 < streams.length ? refKey(streams[j + 1]) : null });
     focusRef(refKey(streams[j]), "data-bdrag");
   });
   el.addEventListener("click", (e) => {
@@ -1754,10 +1757,10 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, o
     if (top) {
       const s = streams[Number(top.dataset.bfirst)];
       if (!s || s.disabled || s.missing) return;   // a stream that cannot play is never promoted to first
-      const key = refKey(s);
+      const key = refKey(s), wasFirst = streams[0] ? refKey(streams[0]) : null;
       const [x] = streams.splice(Number(top.dataset.bfirst), 1); streams.unshift(x);
       draw();
-      opNow({ type: "move", key, at: 0 });
+      opNow({ type: "move", key, beforeKey: wasFirst });
       focusRef(key, "data-bdrag");
     }
   });
@@ -1891,16 +1894,38 @@ async function sidePanel(c) {
       if (!m.closed) draw();
       return;
     }
-    if (op.type === "remove") refs.splice(idx, 1);
-    else if (op.type === "disable") refs[idx].disabled = !!op.disabled;
-    else if (op.type === "move") { const [x] = refs.splice(idx, 1); refs.splice(Math.min(op.at, refs.length), 0, x); }
+    if (op.type === "remove") {
+      if (refs.length < 2) {
+        toast("Keep one stream", "A channel needs at least one stream; add one before removing this one.", "warn");
+        rebuild(cur);
+        if (!m.closed) draw();
+        return;
+      }
+      refs.splice(idx, 1);
+    } else if (op.type === "disable") refs[idx].disabled = !!op.disabled;
+    else if (op.type === "move") {
+      // Insert before the neighbor the draft named; if it is gone from the stored list, refresh
+      // rather than guess a position from an index into a list that has moved.
+      const [x] = refs.splice(idx, 1);
+      if (op.beforeKey == null) refs.push(x);
+      else {
+        const at = refs.findIndex((s) => refKey(s) === op.beforeKey);
+        if (at < 0) {
+          toast("Streams changed elsewhere", "The stream this one was moving beside is gone; showing the latest.", "warn");
+          rebuild(cur);
+          if (!m.closed) draw();
+          return;
+        }
+        refs.splice(at, 0, x);
+      }
+    }
     if (allDisabled(refs)) {
       toast(...KEEP_ONE, "warn");
       rebuild(cur);
       if (!m.closed) draw();
       return;
     }
-    const r = await api.updateChannel(c.id, { streams: streamRefs(refs) });
+    const r = await api.updateChannel(c.id, { streams: streamRefs(refs), was_streams: streamRefs(cur.streams || []) });
     saved = (r && r.id ? r.streams : refs).map((s) => ({ ...s }));
     Object.assign(chById(c.id) || c, r && r.id ? r : { streams: saved.map((s) => ({ ...s })) });
     if (S !== st) return;
@@ -1916,7 +1941,8 @@ async function sidePanel(c) {
   const onOp = (op) => {
     queue = queue.then(() => applyOp(op)).catch(async (err) => {
       toastError("Could not save streams", err);
-      try { rebuild(await api.getChannel(c.id)); } catch {}
+      try { rebuild(await api.getChannel(c.id)); }
+      catch { streams.splice(0, streams.length, ...saved.map((s) => ({ ...s }))); }   // last confirmed list
       if (!m.closed) draw();
     });
   };

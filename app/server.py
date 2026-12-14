@@ -485,9 +485,10 @@ class App:
         return cfg
 
     def drop_dvr_devices(self):
-        """The DVR sync pushed: the lineup view's cached /devices answer is pre-push now."""
-        with self.dvr_devices_lock:
-            self.dvr_devices = None
+        """The DVR sync pushed: the lineup view's cached /devices answer is pre-push now. A plain
+        assignment (the GIL makes it atomic): never queue the sync thread behind a slow DVR read
+        holding dvr_devices_lock."""
+        self.dvr_devices = None
 
     def lineup_m3u(self, cfg, lineup_id, part=None):
         """A lineup's M3U as Channels DVR gets it (provider numbers applied when the lineup sorts by them).
@@ -3098,6 +3099,14 @@ class Handler(BaseHTTPRequestHandler):
 
         def mutate(cfg):
             channel = find_channel(cfg, channel_id)
+            if "was_streams" in body:
+                # Compare-and-swap for a caller that read the streams it is replacing (the side panel):
+                # if they moved since the read, refuse rather than overwrite another surface's edit.
+                was = stream_refs(body["was_streams"])
+                have = [(r["provider"], r["stream_id"], bool(r.get("disabled"))) for r in channel["streams"]]
+                want = [(r["provider"], r["stream_id"], bool(r.get("disabled"))) for r in was]
+                if have != want:
+                    raise ApiError(409, "the channel's streams changed since they were read")
             for key in ("number", "name", "group", "logo", "enabled", "streams"):
                 if key in body:
                     channel[key] = body[key]
@@ -3354,14 +3363,19 @@ class Handler(BaseHTTPRequestHandler):
                     if key(r) not in have or not r.get("disabled"):
                         have[key(r)] = r    # a stored duplicate: the enabled copy wins, so the channel keeps playing
                 wanted = [key(r) for r in streams]
-                if len(set(wanted)) != len(wanted) or not set(have) <= set(wanted):
+                if len(set(wanted)) != len(wanted):
                     raise bad_request("streams of channel %s must list every current stream once" % cid)
-                for pid, sid in set(wanted) - set(have):
-                    if not catalogs.get(pid) or sid not in catalogs[pid]["by_id"]:
-                        raise bad_request("stream %s is not in the catalog of provider %s" % (sid, pid))
+                if not set(have) <= set(wanted):
+                    stale.append(cid)     # a current stream is missing from the order: changed since the preview
+                    continue
+                if any(not catalogs.get(pid) or sid not in catalogs[pid]["by_id"]
+                       for pid, sid in set(wanted) - set(have)):
+                    stale.append(cid)     # a new stream vanished from its catalog since the preview
+                    continue
                 saved = [have[key(r)] if key(r) in have else {"provider": r["provider"], "stream_id": r["stream_id"]}
                          for r in streams]
-                if streams and all(r.get("disabled") for r in saved):
+                if streams and all(r.get("disabled") for r in saved) \
+                        and any(not r.get("disabled") for r in channel["streams"]):
                     stale.append(cid)     # collapsing duplicates must not switch the channel off for playback
                     continue
                 # A stored ref keeps its dict ("disabled" survives); a new one is stored clean, never disabled.

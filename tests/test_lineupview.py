@@ -506,14 +506,13 @@ class Orders(Served):
             self.assertEqual((code, body), (200, {"updated": [cid], "stale": []}))
             self.assertEqual(self.stored(cid), [on])
 
-    def test_disabled_duplicate_with_no_enabled_copy_is_stale(self):
-        # Every copy disabled: the order would leave nothing playable, so the channel is left alone.
+    def test_all_disabled_duplicate_collapse_applies_when_nothing_was_playable(self):
+        # Every copy disabled and the channel had nothing playable: collapsing loses nothing.
         off = refs("1", disabled=True)[0]
         self.store.update(lambda cfg: cfg["channels"].extend([channel(3, "Dup Off", streams=[off, off])]))
-        before = self.store.get()
         code, body = self.post({"id": 3, "was": [off, off], "streams": refs("1")})
-        self.assertEqual((code, body), (200, {"updated": [], "stale": [3]}))
-        self.assertEqual(self.store.get(), before)
+        self.assertEqual((code, body), (200, {"updated": [3], "stale": []}))
+        self.assertEqual(self.stored(3), [off])
 
     def test_a_stream_disabled_after_the_preview_is_stale(self):
         # The keys in "was" still match, but a stream was disabled since the preview: the reviewed
@@ -546,9 +545,15 @@ class Orders(Served):
         self.assertEqual(code, 400, body)
         self.assertEqual(self.store.get(), before)
 
-    def test_dropping_a_stream_is_refused(self):
-        self.assert_refused({"id": 2, "was": self.was2(), "streams": refs("1")})
+    def test_dropping_a_stream_is_stale_not_a_batch_failure(self):
+        # A current stream missing from the order means the channel changed since the preview:
+        # it is refused alone, the rest of the batch applies. A duplicated key stays a 400.
         self.assert_refused({"id": 2, "was": self.was2(), "streams": refs("1", "2", "1")})
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")},
+                               {"id": 2, "was": self.was2(), "streams": refs("1")})
+        self.assertEqual((code, body), (200, {"updated": [1], "stale": [2]}))
+        self.assertEqual(self.stored(1), refs("3", "1"))
+        self.assertEqual(self.stored(2), self.was2())
 
     def test_a_catalog_refresh_between_read_and_save_is_revalidated(self):
         # The catalog the handler read has stream 3; by the save it has refreshed without it.
@@ -583,8 +588,16 @@ class Orders(Served):
             code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
         self.assertTrue(refreshed)          # the in-update check saw the refresh and forced the re-read
         self.assertGreaterEqual(calls["get"], 2)
-        self.assertEqual(code, 400)
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))   # refused alone, not saved blind
         self.assertEqual(self.stored(1), refs("1"))
+
+    def test_reordering_an_all_disabled_channel_applies(self):
+        # The channel was already all-disabled before the edit: reordering it loses nothing playable.
+        off1, off2 = refs("1", disabled=True)[0], refs("2", disabled=True)[0]
+        self.store.update(lambda cfg: cfg["channels"].extend([channel(3, "All Off", streams=[off1, off2])]))
+        code, body = self.post({"id": 3, "was": [off1, off2], "streams": [off2, off1]})
+        self.assertEqual((code, body), (200, {"updated": [3], "stale": []}))
+        self.assertEqual(self.stored(3), [off2, off1])
 
     def test_many_refs_reorder_and_duplicate(self):
         ids = [str(i) for i in range(1, 301)]
@@ -598,18 +611,41 @@ class Orders(Served):
         self.assertEqual(code, 400)
         self.assertEqual(self.stored(5), refs(*reversed(ids)))
 
-    def test_unknown_new_stream_is_refused(self):
-        self.assert_refused({"id": 2, "was": self.was2(), "streams": refs("1", "2", "99")})
-        self.assert_refused({"id": 2, "was": self.was2(),
-                             "streams": refs("1", "2") + [{"provider": "nope", "stream_id": "1"}]})
+    def test_unknown_new_stream_is_stale_not_a_batch_failure(self):
+        # A new stream that is not in its provider's catalog (vanished, or no such provider) refuses
+        # only its channel; the rest of the Apply still saves.
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")},
+                               {"id": 2, "was": self.was2(),
+                                "streams": refs("1", "2", "99") + [{"provider": "nope", "stream_id": "1"}]})
+        self.assertEqual((code, body), (200, {"updated": [1], "stale": [2]}))
+        self.assertEqual(self.stored(1), refs("3", "1"))
         self.assert_refused({"id": "2", "was": [], "streams": []})
 
     def test_unreadable_catalog_does_not_stop_a_reorder(self):
         with mock.patch.object(servermod.CatalogCache, "get", side_effect=servermod.ApiError(500, "broken")):
             code, body = self.post({"id": 2, "was": self.was2(), "streams": refs("2", "1")})
             self.assertEqual((code, body["updated"]), (200, [2]))
-            self.assert_refused({"id": 2, "was": [refs("2", disabled=True)[0], refs("1")[0]],
-                                 "streams": refs("2", "1", "3")})
+            # Adding a stream against an unreadable catalog refuses only that channel (stale).
+            code, body = self.post({"id": 2, "was": [refs("2", disabled=True)[0], refs("1")[0]],
+                                    "streams": refs("2", "1", "3")})
+            self.assertEqual((code, body), (200, {"updated": [], "stale": [2]}))
+
+    def test_channel_update_was_streams_compare_and_swap(self):
+        # The side panel reads the streams, edits by identity, and sends back what it read: if the
+        # stored list moved meanwhile (another surface wrote), the write is refused with 409.
+        req = urllib.request.Request(self.base + "/api/channels/1", method="PUT",
+                                     data=json.dumps({"streams": refs("2", "1"), "was_streams": refs("1", "2")}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req, timeout=30)
+        self.assertEqual(cm.exception.code, 409)
+        self.assertEqual(self.stored(1), refs("1"))
+        req = urllib.request.Request(self.base + "/api/channels/1", method="PUT",
+                                     data=json.dumps({"streams": refs("2", "1"), "was_streams": refs("1")}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            self.assertEqual(resp.status, 200)
+        self.assertEqual(self.stored(1), refs("2", "1"))
 
     def test_hub_is_not_told_to_switch(self):
         code, _ = self.post({"id": 2, "was": self.was2(), "streams": refs("2", "1", "3")})

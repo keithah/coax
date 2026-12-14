@@ -787,17 +787,20 @@ class Syncer:
                     self._freed.update(_owners((gone.get("numbers") or {}).items()))
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
         renumbered = []
+        pushed = []
         for lineup_id in lineups:
             # Taken off before the pass, and only the pass adds to it: each new game channel is checked once.
             came = self._guide_check.pop(lineup_id, None) if tick else None
             result = self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}
             if result.get("renumbered"):
                 renumbered.append(lineup_id)
+            if result.get("refreshed") or result.get("source_updated"):
+                pushed.append(lineup_id)   # this pass's own results, not the stored history in self.results
             if came and not result.get("guide_started"):
                 self._check_games(cfg, lineup_id, came)
         self._force_guide(cfg, renumbered)
         self._record(cfg)
-        if any((r or {}).get("refreshed") or (r or {}).get("source_updated") for r in self.results.values()):
+        if pushed:
             try:
                 self.on_pushed()
             except Exception:  # noqa: BLE001 - the hook only drops a cache; the sync itself is done

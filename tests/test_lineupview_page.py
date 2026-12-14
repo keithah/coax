@@ -590,9 +590,9 @@ const catQ = { focused: false, focus() { this.focused = true; } };
 const toggleBtn = { focused: false, focus() { this.focused = true; } };
 const panel = { contains: () => true };
 const $ = (sel) => (sel === "#catQ" ? catQ : sel.includes("toggle-catalog") ? toggleBtn : panel);
-const foc = () => ({ disabled: false, offsetParent: {}, focused: false, focus() { this.focused = true; } });
-const f1 = foc(), f2 = foc(), f3 = foc();
-const $$ = () => [f1, f2, f3];
+const foc = (tabIndex = 0) => ({ disabled: false, offsetParent: {}, tabIndex, focused: false, focus() { this.focused = true; } });
+const f1 = foc(), f2 = foc(), f3 = foc(), fNeg = foc(-1);
+const $$ = () => [f1, f2, f3, fNeg];
 document.activeElement = f3;
 """ + grab("setCatalog") + grab("onCatalogKey")
         got = self.run_js(setup, """
@@ -606,10 +606,13 @@ out.push(prevented, f1.focused);                       // Tab on last wraps to f
 document.activeElement = f2; prevented = false;
 onCatalogKey({ key: "Tab", shiftKey: false, target: panel, preventDefault: () => { prevented = true; } });
 out.push(prevented);                                   // Tab in the middle is free
+document.activeElement = fNeg; prevented = false;
+onCatalogKey({ key: "Tab", shiftKey: false, target: panel, preventDefault: () => { prevented = true; } });
+out.push(prevented);                                   // a tabindex=-1 control is no trap stop
 onCatalogKey({ key: "Escape", target: panel, preventDefault() {}, stopPropagation() {} });
 out.push(S.cat.open, toggleBtn.focused);               // Escape closes and returns focus
 return out;""")
-        self.assertEqual(got, [True, "frame,load", True, False, True, True, False, False, True])
+        self.assertEqual(got, [True, "frame,load", True, False, True, True, False, False, False, True])
 
     def test_order_list_empty_text_is_the_callers(self):
         setup = """
@@ -617,11 +620,10 @@ const bList = { html: "", set innerHTML(v) { this.html = v; }, get innerHTML() {
 const $ = () => bList;
 const icon = () => ""; const esc = String; const providerName = () => "Prov"; const fcPill = () => "";
 const refKey = (s) => s.provider + ":" + s.stream_id;
-const streamTag = (providers, s) => (providers.find((p) => p.id === s.provider)?.type === "fastchannels" && s.group) || s.stream_id;
 const confirmDialog = async () => true;
 let S = { providers: [] };
 const el = { addEventListener() {} };
-""" + grab("orderList")
+""" + grab("const streamTag") + grab("orderList")
         got = self.run_js(setup, """
 const a = (orderList(el, [], {}), bList.innerHTML);
 const b = (orderList(el, [], { emptyText: "No streams. Add one from the right." }), bList.innerHTML);
@@ -637,11 +639,10 @@ const $ = (sel) => (sel === "#bList" ? bList : { focus() { focused.push(sel); } 
 const $$ = () => [];
 const icon = () => ""; const esc = String; const providerName = () => "Beta IPTV"; const fcPill = () => "";
 const refKey = (s) => s.provider + ":" + s.stream_id;
-const streamTag = (providers, s) => (providers.find((p) => p.id === s.provider)?.type === "fastchannels" && s.group) || s.stream_id;
 const confirmDialog = async () => true;
 let S = { providers: [] };
 const el = { addEventListener(n, f) { handlers[n] = f; } };
-""" + grab("orderList")
+""" + grab("const streamTag") + grab("orderList")
         got = self.run_js(setup, """
 const streams = [
   { provider: "p2", stream_id: "1", name: "A" },

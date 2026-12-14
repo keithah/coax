@@ -94,7 +94,8 @@ On the selection: **Use <provider> first**, On, Off, Lineups, Delete, Auto-match
 **Use <provider> first**, per channel:
 
 1. It has an enabled stream from that provider: that stream moves to the top.
-2. Else the provider's catalog has a stream with the channel's Gracenote station: it is added at the top.
+2. Else it has no stream from that provider at all (a disabled or vanished one counts as having one) and the
+   provider's catalog has a stream with the channel's Gracenote station: it is added at the top.
 3. Else it is left alone and listed as "no match", with a button that runs Auto-match on those channels. Names are
    never used to match here.
 

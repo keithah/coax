@@ -417,6 +417,17 @@ class SyncerTests(DvrTestCase):
         self.wait_idle()
         self.assertEqual(self.fake.calls(), [])
 
+    def test_on_pushed_fires_for_a_pushing_pass_only(self):
+        # The lineup view drops its /devices cache when the sync pushes; a pass that pushed nothing
+        # (the tick, an unrelated change) must not fire it again.
+        pushed = []
+        self.syncer.on_pushed = lambda: pushed.append(1)
+        self.store.update(lambda cfg: cfg["channels"][0].update(name="CNN HD"))
+        self.wait_idle()
+        self.assertEqual(pushed, [1])
+        self.syncer._sync_all(tick=True)     # nothing changed since
+        self.assertEqual(pushed, [1])
+
     def test_channel_change_refreshes_source_only(self):
         def rename(cfg):
             cfg["channels"][0]["name"] = "CNN HD"

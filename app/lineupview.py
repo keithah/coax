@@ -141,9 +141,10 @@ def _not_sent(cfg, sent):
 
 
 def _in_event_group(provider, stream):
-    """Whether the stream's group is tagged as an event group on the provider and selected (server.in_event_group)."""
-    group = stream.get("group")
-    return bool((provider.get("event_groups") or {}).get(group)) and group in (provider.get("groups") or [])
+    """Whether the stream's group is tagged as an event group on the provider and selected. The one rule
+    lives in server.in_event_group; imported lazily so this module stays importable without the server."""
+    from app.server import in_event_group
+    return in_event_group(provider, stream)
 
 
 def _matches(cfg, catalogs):
