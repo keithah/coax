@@ -421,6 +421,12 @@ def m3u(config, lineup_id, part=None, livetv=False):
     part "ts"/"hls" (a split lineup, lineup_split): only that part's channels, numbers still computed over
     the whole lineup. part None: every channel, HLS-served ones at their master URL — the text the
     Xtream/HDHomeRun outputs and an unsplit lineup use.
+
+    `tvg-chno` rides beside `channel-number` whenever the number is non-empty (absence =
+    "auto-assign me"), in the shared and livetv playlists alike: it predates the `livetv`
+    parameter and is not a livetv-only extra. With `livetv=False` (the default) the livetv
+    work changed no bytes — every URL branch is the pre-livetv one; `livetv=True` differs
+    only in that every URL is the coax `.ts` address.
     """
     lineup = find_lineup(config, lineup_id)
     if lineup is None:

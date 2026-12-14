@@ -21,12 +21,13 @@ global→client, reset (confirm the sidebar survives), sidebar ≤15 round-trip 
 remove-client verified LAST, on a sacrificial stale client only.
 
 Backup writes likewise shipped core+routes, download-streaming handler included (it streams
-from the URL backup_download_request builds); no UI yet. MANUAL GATE:
-a restore bounces the real Channels DVR server, so no backup button (create, download, delete,
-restore, restore-from-file) ships until the maintainer clicks each one through once against .10 —
-Back Up Now, download the new backup through coax (the zip opens), delete a scratch backup, restore
-the test backup and watch the bounce + re-enable (or the still-down copy path), then a
-restore-from-file round-trip of the downloaded zip.
+from the URL backup_download_request builds). Download is verified: the maintainer clicked it
+through against the real DVR (.10) on 2026-12-14 (the zip opens), so its Settings link is live.
+MANUAL GATE (still gated): a restore bounces the real Channels DVR server, so no other backup
+button (create, delete, restore, restore-from-file) ships until the maintainer clicks each one
+through once against .10 — Back Up Now, delete a scratch backup, restore the test backup and
+watch the bounce + re-enable (or the still-down copy path), then a restore-from-file round-trip
+of the downloaded zip. Those four remain core+routes only, no UI yet.
 """
 
 import logging

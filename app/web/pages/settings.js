@@ -214,7 +214,7 @@ function dvrAdminHead(title, desc, what) {
   return `<div class="card-head"><div><h2>${esc(title)}</h2><p class="faint small">${desc}</p></div><button type="button" class="btn btn-sm" data-dvradmin-refresh="${esc(what)}">${icon("refresh")}Refresh</button></div>`;
 }
 function dvrAdminBackupsHtml(data, error) {
-  const head = dvrAdminHead("Channels DVR backups", "The backups Channels DVR keeps of its library and settings, as the DVR lists them. Creating, deleting and restoring a backup are not switched on here yet: each one ships only after it has been clicked through once against the real DVR.", "backups");
+  const head = dvrAdminHead("Channels DVR backups", "The backups Channels DVR keeps of its library and settings, as the DVR lists them. Downloading a backup is switched on here: the maintainer verified it against the real DVR on 2026-12-14. Creating, deleting and restoring a backup are not switched on here yet: each one ships only after it has been clicked through once against the real DVR.", "backups");
   let body = "";
   if (error) body = dvrAdminErrorHtml("Backups", error);
   else if (!data) body = `<p class="faint small" style="margin:0">Reading backups…</p>`;

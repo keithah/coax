@@ -133,9 +133,12 @@ curl -s $H $SIDECAR/library/sections           # baseline sections incl. any rec
 curl -s -X POST $H "$SIDECAR/media/grabbers/tv.plex.grabbers.hdhomerun/devices?uri=$HDHR"
 #    RECORD: exact response keys (DeviceID? device key? device:// URI?) and status.
 # 2. create the DVR with coax XMLTV as guide (spec step 4)
-ENC_XML=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1],safe=""))' "$XMLTV")
-ENC_NAME=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1],safe=""))' "coax $LINEUP")
-curl -s -X POST $H "$SIDECAR/livetv/dvrs?language=eng&device=<device from step 1>&lineup=lineup://tv.plex.providers.epg.xmltv/$ENC_XML#$ENC_NAME"
+#    Encode the WHOLE lineup= value (scheme, XMLTV URL, "#", name) as one query value:
+#    a raw "#" would start the URL fragment, which is never sent to the server, so the
+#    name would silently never arrive.
+LINEUP_URI="lineup://tv.plex.providers.epg.xmltv/$XMLTV#coax $LINEUP"
+ENC_LINEUP=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1],safe=""))' "$LINEUP_URI")
+curl -s -X POST $H "$SIDECAR/livetv/dvrs?language=eng&device=<device from step 1>&lineup=$ENC_LINEUP"
 #    RECORD: if `device=<DeviceID>` is rejected, retry with the device key/URI from step 1;
 #    notes must state the ONE form that worked (Task 3 hardcodes it).
 # 3. reload + poll for mappings (spec step 5; apps take 30–120 s)
@@ -237,9 +240,9 @@ Numbering follows the brief: S1 spike, then build tasks 2–6.
 2. **Reconcile:** `GET /media/grabbers/devices` + `GET /livetv/dvrs`. Match recorded `device_id` (`device://tv.plex.grabbers.hdhomerun/<id>`) else match lineup URI == `<base>/hdhr/<lineup_id>` (shape `hdhr.py:64`). Match recorded `dvr_id` (or DVR bound to that device). Capture returned IDs **before** any retry (duplicate-device hazard).
 3. **Import-before-replace + provenance guard:** if a DVR exists that is not recorded in *this* lineup's block:
    - recorded in *another* lineup's block → server-wide single-guide conflict: follow S1 D6 verdict (block with error naming the owning lineup, or replace after confirm) — pinned by test.
-   - foreign/`epg.onconnect` → require `opts.replace_existing is True` (route sets it only after UI confirm, Task 6); else `PlexLiveError`, **zero DELETEs**. With confirm: `GET /livetv/dvrs/<id>/prefs` → `imported_prefs`; recordings-library key per S1 D4 → `recordings_library`; uncapturable pieces (passes/schedules unless D5) → `imported_prefs["_dropped"]`. **If the import GETs fail, abort before any DELETE.** Only then `DELETE /livetv/dvrs/<old>` (method per S1.3) and device deletion only if its URI is coax's HDHR URL or spike-proved safe.
+   - foreign/`epg.onconnect` → require `opts.replace_existing is True` (route sets it only after UI confirm, Task 6); else `PlexLiveError`, **zero DELETEs**. With confirm: `GET /livetv/dvrs/<id>/prefs` → `imported_prefs`; recordings-library key per S1 D4 → `recordings_library`; uncapturable pieces (passes/schedules unless D5) → `imported_prefs["_dropped"]`. **Persist the captured `imported_prefs` (incl. `_dropped`) and the recordings-library key to `lineup["plex"]` state via `store.update` BEFORE any DELETE** — an import held only in memory dies with the crash that follows the delete, and the old DVR is already gone. **If the import GETs fail (or the persist fails), abort before any DELETE.** Only then `DELETE /livetv/dvrs/<old>` (method per S1.3) and device deletion only if its URI is coax's HDHR URL or spike-proved safe.
 4. **Device:** `POST /media/grabbers/tv.plex.grabbers.hdhomerun/devices?uri=<base>/hdhr/<id>` if missing; save `{device_id, device_uri, lineup_uri, added_at}` via `store.update` **immediately** (precedent `channels_dvr.py:441–448`) so a crash mid-provision reconciles next pass.
-5. **DVR:** `POST /livetv/dvrs?language=eng&device=<form from S1.2>&lineup=lineup://tv.plex.providers.epg.xmltv/<enc(base/livetv/<id>.xml)>#<enc(name)>`; save `dvr_id` immediately.
+5. **DVR:** `POST /livetv/dvrs?language=eng&device=<form from S1.2>&lineup=<ENC(whole lineup URI incl. "#"+name)>` — URL-encode the entire `lineup://tv.plex.providers.epg.xmltv/<base/livetv/<id>.xml>#<name>` value as one query value (a raw `#` starts the URL fragment and never reaches the server, per S1.2); save `dvr_id` immediately.
 6. **Activate:** `POST /livetv/dvrs/<id>/reloadGuide`; poll channelmap (query per S1.2, interval/deadline as module constants, `sleep`/clock injectable like `connect.Connector` l.169) until mappings appear or deadline → return `provisioning: True` (syncer owes a retry; **not** an error). Then **exactly one** complete-set PUT: `channelsEnabled` = every GuideNumber from `hdhr.lineup_json(cfg, lineup_id, base)`, `channelMappingByKey[gn]=channelKey` for each — if the poll lacks any `gn`, stay provisioning, **never partial-PUT** (grep-auditable: one PUT call site in the module).
 7. **Prefs:** `PUT /livetv/dvrs/<id>/prefs` with only S1-captured key names: imported values first (user's padding/defaults survive), then coax defaults for the rest; recordings-library key per D4. No captured keys → skip step entirely.
 

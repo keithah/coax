@@ -135,18 +135,15 @@ export class ApiError extends Error {
   }
 }
 
-async function request(method, url, body, { timeout = 30000 } = {}) {
+// One fetch pipeline for request() and postFormData(): same timeout abort, same
+// network-failure wording, same JSON-or-text parsing, same 401 sign-in redirect and
+// same error shape. Callers differ only in the init they build (and their default timeout).
+async function send(url, init, timeout) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
   let res;
   try {
-    res = await fetch(url, {
-      method,
-      headers: body !== undefined ? { "Content-Type": "application/json" } : {},
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: ctrl.signal,
-      cache: "no-store",
-    });
+    res = await fetch(url, { ...init, signal: ctrl.signal, cache: "no-store" });
   } catch (e) {
     clearTimeout(timer);
     const msg = e.name === "AbortError" ? "The server took too long to answer." : "Could not reach the coax server.";
@@ -169,40 +166,24 @@ async function request(method, url, body, { timeout = 30000 } = {}) {
   return data;
 }
 
+async function request(method, url, body, { timeout = 30000 } = {}) {
+  return send(url, {
+    method,
+    headers: body !== undefined ? { "Content-Type": "application/json" } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  }, timeout);
+}
+
 const get = (u, o) => request("GET", u, undefined, o);
 const post = (u, b, o) => request("POST", u, b === undefined ? {} : b, o);
 const put = (u, b, o) => request("PUT", u, b, o);
 const del = (u, o) => request("DELETE", u, undefined, o);
 
-// Multipart POST (the backup restore upload): mirrors post()'s error handling, but the
-// FormData body goes as-is — no JSON Content-Type — so the browser sets the multipart
-// content type and boundary itself.
+// Multipart POST (the backup restore upload): same pipeline as post() (shared send()),
+// but the FormData body goes as-is — no JSON Content-Type — so the browser sets the
+// multipart content type and boundary itself.
 async function postFormData(url, formData, { timeout = 600000 } = {}) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeout);
-  let res;
-  try {
-    res = await fetch(url, { method: "POST", body: formData, signal: ctrl.signal, cache: "no-store" });
-  } catch (e) {
-    clearTimeout(timer);
-    const msg = e.name === "AbortError" ? "The server took too long to answer." : "Could not reach the coax server.";
-    throw new ApiError(msg, 0, null);
-  }
-  clearTimeout(timer);
-  const text = await res.text();
-  let data = null;
-  if (text) {
-    try { data = JSON.parse(text); } catch { data = text; }
-  }
-  if (res.status === 401 && !url.startsWith("/api/auth/")) {
-    // Signed out (or the session ended): the sign-in page brings the browser back here afterwards.
-    location.href = "/login.html?next=" + encodeURIComponent(location.pathname + location.hash);
-  }
-  if (!res.ok) {
-    const msg = (data && typeof data === "object" && (data.error || data.message)) || (typeof data === "string" && data.slice(0, 200)) || `${res.status} ${res.statusText}`;
-    throw new ApiError(msg, res.status, data);
-  }
-  return data;
+  return send(url, { method: "POST", body: formData }, timeout);
 }
 
 // Accept [..] or {key: [..]} or {items: [..]}.

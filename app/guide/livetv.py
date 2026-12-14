@@ -392,8 +392,9 @@ def _generate_written(lineup_id, cfg, browser, now=None):
 def generate(lineup_id, cfg, browser, now=None):
     """Write the programmes XMLTV file for `lineup_id` and return its path.
 
-    Returns the path on success, the existing prog_path when the disk guard fires (or None
-    when no file exists yet), and None on any other failure. Never raises to caller.
+    Returns the path on success. On any failure — the disk guard included — returns the
+    existing prog_path when one is already on disk, else None; an invalid lineup id returns
+    None (there is no path to fall back to). Never raises to caller.
     """
     _written_local.written = False
     # Resolve prog_path first; ValueError (bad id) is swallowed -> None.

@@ -326,8 +326,13 @@ PMS 1.43.x APIs. Token: sidecar admin token coax already holds (`PlexOnlineToken
 
 Provisioning sequence per opted-in lineup (from research, to re-verify in the spike):
 
-1. Reconcile: `GET /media/grabbers/devices` + `GET /livetv/dvrs`; delete devices/DVRs
-   for lineups no longer opted in (watchdog pattern — drift repair every pass).
+1. Reconcile (discovery/repair only): `GET /media/grabbers/devices` + `GET /livetv/dvrs`;
+   match recorded IDs and repair drift for opted-in lineups. A missing opt-in block is
+   never by itself grounds to delete a device or DVR: ownership is exactly what a missing
+   block leaves unproven, and an unrecorded DVR may be the user's own Plex DVR (the
+   import-first case in step 3), so reconcile never deletes on that evidence. Deletion
+   happens only on explicit removal (ownership checked against recorded IDs) or a
+   confirmed replacement (step 3, import captured first).
 2. `POST /media/grabbers/tv.plex.grabbers.hdhomerun/devices?uri=<base>/hdhr/<lineup>`
    → device key + `device://tv.plex.grabbers.hdhomerun/<DeviceID>`.
 3. **Replace existing Plex DVR — import first, then replace (maintainer requirement):**

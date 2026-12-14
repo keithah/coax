@@ -3104,14 +3104,16 @@ hardware. Whether and how it converts is set in Emby's dashboard, not in coax.
 Coax can put your lineups into Jellyfin as live TV, managed from coax the same way as Channels DVR: one click
 on a lineup's card (*Add to Jellyfin live TV*), then coax keeps that tuner and its guide in step automatically
 whenever you change the lineup. This is separate from on demand titles above: live TV has its own switch and
-shares nothing with the `.strm` libraries except the server URL and its API key.
+shares nothing with the `.strm` libraries except the server URL and its Jellyfin credential (API key or
+Quick Connect sign-in).
 
 **Setting it up**
 
 1. **Switch live TV on.** In coax *Settings*, under **Jellyfin**, switch on *Serve live channels to Jellyfin* and
-   save. It uses the same URL and API key as on demand — but it needs an **API key**: a Quick Connect user
-   sign-in may not be allowed to manage live TV. Make one in Jellyfin's *Dashboard*, *API Keys*, if you don't
-   have one yet.
+   save. It uses the same URL and the same Jellyfin credential as on demand: saving accepts an **API key** or a
+   **Quick Connect** sign-in — but a Quick Connect token may lack the *ManageLiveTV* permission, in which case
+   Jellyfin refuses provisioning when coax tries to set up a lineup's tuner and guide. If that happens, make
+   an API key in Jellyfin's *Dashboard*, *API Keys*, paste it into *API key*, and save again.
 2. **Add your lineups.** On the **Lineups** page, press *Add to Jellyfin live TV* on each lineup you want there.
    Coax makes one M3U tuner per lineup (named *coax \<lineup\>*, unlimited simultaneous streams, viewers share
    one pull) and one XMLTV guide scoped to that tuner. Your channel numbers are the tuner's numbers, and the

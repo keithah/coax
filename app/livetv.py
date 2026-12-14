@@ -537,7 +537,9 @@ class LiveSyncer:
         # M2: opted ids are reported regardless of the gate (presence = opt-in); the gate only
         # controls `enabled` below, so the Settings card can say "Live TV off" for opted lineups.
         opted = [l for l in (cfg.get("lineups") or []) if block_key in l]
-        served = [l["id"] for l in opted]     # an empty block {} is still served (presence = opt-in); opted already filtered on it
+        served = [l["id"] for l in opted]     # an empty block {} is still served (presence = opt-in); opted already filtered on it.
+        # `served` is a legacy alias of `lineups` below (identical ids), kept for compatibility:
+        # the Settings badge in web/pages/settings.js reads both keys.
         error = ""
         last_sync = None
         for res in self.results.values():
