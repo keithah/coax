@@ -471,6 +471,19 @@ class RetryAfterTest(unittest.TestCase):
             self.assertIn("rwait(ra, SV[0]) if ra.isdigit()", engine_source(name))
 
 
+class ColdEmptyTest(unittest.TestCase):
+    """A live-but-empty playlist (DRM bridge cold start) polls fast before the first video, briefly."""
+
+    def test_fast_poll_only_while_unsent_and_fresh(self):
+        cold_empty = extract("hlsloop", {"cold_empty"}, {})["cold_empty"]
+        now = 1000.0
+        self.assertTrue(cold_empty(True, False, now - 1, now))
+        self.assertFalse(cold_empty(False, False, now - 1, now))   # a real error/HTTP status
+        self.assertFalse(cold_empty(True, True, now - 1, now))    # video already flowed: normal backoff
+        self.assertFalse(cold_empty(True, False, now - 20, now))  # past the cold-start window
+        self.assertFalse(cold_empty(True, False, None, now))      # no error streak start
+
+
 if __name__ == "__main__":
     unittest.main()
 
