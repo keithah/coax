@@ -378,6 +378,44 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .side-acts .switch { margin-right: 6px; }
 .cell-name .name-btn { display: block; border: 0; background: none; padding: 0; font: inherit; font-weight: 560; color: inherit; cursor: pointer; text-align: left; min-width: 0; }
 .cell-name .name-btn:hover { color: var(--accent); }
+/* Use provider first and the provider grid: the preview dialog's rows, the grid's provider cells, and the
+   List/Grid toggle (hidden at phone width, where the list always shows). */
+.use-first-sel { width: auto; }
+.lv-mode { flex: none; }
+.ch-table.is-grid th.grid-col,
+.ch-table.is-grid td.grid-cell { width: 160px; max-width: 160px; }
+.ch-table.is-grid td.grid-cell { overflow: hidden; }
+.grid-pick, .grid-add, .grid-head { font: inherit; cursor: pointer; }
+.grid-pick {
+  display: block; width: 100%; min-width: 0; padding: 4px 6px; margin: -4px -6px;
+  border: 1px solid transparent; border-radius: 8px; background: none;
+  color: inherit; text-align: left;
+}
+.grid-pick:hover { background: var(--surface-3); border-color: var(--border); }
+.ch-table.is-grid td.grid-cell.first .grid-pick {
+  background: var(--accent-soft); color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.grid-add {
+  display: inline-grid; place-items: center; width: 26px; height: 26px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1);
+  color: var(--accent); font-weight: 700;
+}
+.grid-add:hover { border-color: var(--accent); background: var(--accent-soft); }
+.grid-head {
+  border: 0; background: none; padding: 0; color: inherit;
+  font-size: inherit; font-weight: inherit; letter-spacing: inherit; text-transform: inherit;
+}
+.grid-head:hover { color: var(--accent); text-decoration: underline; }
+.grid-dash { display: inline-block; text-align: center; width: 100%; }
+.uf-list { display: flex; flex-direction: column; gap: 8px; }
+.uf-row { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.uf-row .uf-main { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.uf-row select { flex: 1 1 180px; min-width: 0; width: auto; }
+.uf-skipped { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+@media (max-width: 900px) {
+  .lv-mode { display: none; }
+}
 @media (max-width: 600px) {
   /* A phone shows each row as a card: checkbox, number, name with its badge and on switch, then the streams and the
      guide under the name. No sideways scrolling. */

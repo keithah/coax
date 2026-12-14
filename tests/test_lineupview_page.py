@@ -559,6 +559,30 @@ return [
         # One Sync per differing lineup: the signature names the lineup, or the restore lands on the first Sync.
         self.assertEqual(got[9:], ['[data-act="dvr-sync"][data-lineup="main"]', '[data-act="dvr-sync"][data-lineup="kids"]'])
 
+    def test_frame_focus_signature_names_grid_controls(self):
+        setup = """
+const el = (attrs = {}, o = {}) => ({ id: o.id || "", tagName: o.tagName || "BUTTON",
+  value: o.value || "", defaultValue: o.defaultValue || "", selectionStart: o.start ?? null, selectionEnd: o.end ?? null,
+  hasAttribute: (n) => n in attrs, getAttribute: (n) => attrs[n] ?? null,
+  closest: (s) => (o.closest || {})[s] || null });
+const inToolbar = { ".toolbar": {} };
+const row5 = { "tr[data-id]": { dataset: { id: "5" } } };
+""" + grab("frameFocusSig") + grab("sigFor")
+        got = self.run_js(setup, """
+return [
+  frameFocusSig(el({ "data-mode": "list" }, { closest: inToolbar })).sel,
+  frameFocusSig(el({ "data-mode": "grid" }, { closest: inToolbar })).sel,
+  frameFocusSig(el({ "data-grid-first": "", "data-provider": "p2", "data-stream": "22" }, { closest: row5 })).sel,
+  frameFocusSig(el({ "data-grid-add": "", "data-provider": "p2", "data-stream": "22" }, { closest: row5 })).sel,
+  frameFocusSig(el({ "data-act": "grid-head", "data-provider": "p2" })).sel,
+  frameFocusSig(el({}, { id: "useFirstSel", tagName: "SELECT" })).sel,
+];""")
+        # A bare data-grid-* attribute collides across provider columns, so the signature names provider and stream.
+        self.assertEqual(got, ['.toolbar [data-mode="list"]', '.toolbar [data-mode="grid"]',
+                               'tr[data-id="5"] [data-grid-first=""][data-provider="p2"][data-stream="22"]',
+                               'tr[data-id="5"] [data-grid-add=""][data-provider="p2"][data-stream="22"]',
+                               '[data-act="grid-head"][data-provider="p2"]', '#useFirstSel'])
+
     def test_frame_focus_restore_refocuses_the_captured_control(self):
         setup = """
 const el = (attrs = {}, o = {}) => ({ id: o.id || "", tagName: o.tagName || "BUTTON",

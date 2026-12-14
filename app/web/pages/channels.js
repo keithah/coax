@@ -6,12 +6,18 @@ import { newDraft, keepOnServer } from "../autosave.js";
 import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, refocus, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, confidenceHtml, fmtInt, fmtAgo } from "../ui.js";
 import { loadProviders, loadLineups, loadConfig, invalidate, normalizeGroups, normalizePage, providerName, pct, HIGH, LOW } from "../state.js";
-import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst } from "./lineupview.js";
+import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst, gridRowHtml } from "./lineupview.js";
 
 const PER_PAGE = 100;
 
 let S; // page state
 let root;
+
+// The List/Grid choice, kept across visits; anything but "grid" reads as list. Narrow screens render the list
+// whatever this says (see gridOn).
+function storedViewMode() {
+  try { return localStorage.getItem("coax.channels.view") === "grid" ? "grid" : "list"; } catch { return "list"; }
+}
 
 function freshState() {
   return {
@@ -26,6 +32,7 @@ function freshState() {
     group: "",
     sort: "dvr",
     tab: "dvr",
+    mode: storedViewMode(),
     view: undefined,   // the lineup view (/api/lineupview): undefined until read, null when it could not be read
     q: "",
     cat: { open: false, provider: "", group: "", q: "", offset: 0, total: 0, items: [], selected: new Map(), loading: false, groups: [], anchor: null },
@@ -36,6 +43,8 @@ function freshState() {
 export async function mount(el) {
   root = el;
   S = freshState();
+  S.narrow = matchMedia("(max-width: 900px)");
+  S.narrow.addEventListener("change", onNarrow);
   rowDrag = false;
   pruneTab = null;
   draft = newDraft({ job: null });
@@ -45,7 +54,9 @@ export async function mount(el) {
   watchAutoMatch();
   loadCatalogGroups().then(() => loadCatalog());
 }
-export function unmount() { clearTimeout(amTimer); S = null; }
+export function unmount() { clearTimeout(amTimer); S?.narrow?.removeEventListener("change", onNarrow); S = null; }
+// Crossing 900 px flips between the grid and the list (a stored grid choice still lists on a phone).
+function onNarrow() { renderFrame(); }
 
 // ---------- Unsaved suggestions ----------
 // S.pending is kept on the server as you work, checks included, so a reload, another device or a restart never
@@ -321,7 +332,7 @@ function frameFocusSig(a) {
   if (!a || !a.hasAttribute) return null;
   if (a.id) return sigFor(`#${CSS.escape(a.id)}`, a);
   const tr = a.closest?.("tr[data-id]");
-  const ctl = ["data-tab", "data-filter", "data-act", "data-sel", "data-num", "data-enabled", "data-drag", "data-bcheck", "data-gcheck", "data-cat-provider", "data-cat-group", "data-cat-all", "data-check-all", "data-k", "data-ch-q"].find((n) => a.hasAttribute(n));
+  const ctl = ["data-tab", "data-filter", "data-act", "data-sel", "data-num", "data-enabled", "data-drag", "data-bcheck", "data-gcheck", "data-cat-provider", "data-cat-group", "data-cat-all", "data-check-all", "data-k", "data-mode", "data-grid-first", "data-grid-add", "data-ch-q"].find((n) => a.hasAttribute(n));
   if (!ctl) {
     const href = a.getAttribute?.("href");
     return href ? sigFor(`a[href="${CSS.escape(href)}"]`, a) : null;
@@ -410,21 +421,26 @@ function renderFrameInner() {
         <select class="input input-sm" id="lineupFilter" style="width:auto;min-width:130px">${`<option value="">All lineups</option>${lineupOpts}`}</select>
         <label class="sr-only" for="sortSel">Order</label>
         <select class="input input-sm" id="sortSel" style="width:auto" title="Display order">${sortOpts()}</select>
+        <div class="seg lv-mode" role="group" aria-label="List or grid">
+          <button type="button" data-mode="list" aria-pressed="${S.mode !== "grid"}">List</button>
+          <button type="button" data-mode="grid" aria-pressed="${S.mode === "grid"}">Grid</button>
+        </div>
         <label class="sr-only" for="groupFilter">Group</label>
         <select class="input input-sm" id="groupFilter" style="width:auto;min-width:130px;max-width:220px">${groupOpts()}</select>
       </div>
       ${S.pending.size ? pendingBar() : ""}
       ${selectionBarVisible() ? selectionBar() : ""}
       <div class="table-wrap ch-wrap">
-        <table class="table ch-table">
+        <table class="table ch-table${gridOn() ? " is-grid" : ""}">
           <thead><tr>
             <th class="w-check">${checkHtml(false, 'data-check-all aria-label="Select all visible"')}</th>
             <th style="width:28px"><span class="sr-only">Order</span></th>
             <th class="w-num">No.</th>
             <th>Channel</th>
-            <th style="width:64px">On</th>
+            ${gridOn() ? onProviders().map((p) => `<th class="grid-col"><button type="button" class="grid-head" data-act="grid-head" data-provider="${esc(p.id)}" data-pop="Use ${esc(p.name || p.id)} first" data-pop-sub="On the selected channels">${esc(p.name || p.id)}</button></th>`).join("")
+              : `<th style="width:64px">On</th>
             <th style="min-width:170px">Guide</th>
-            <th style="min-width:190px">Streams</th>
+            <th style="min-width:190px">Streams</th>`}
             <th class="w-act"><span class="sr-only">Actions</span></th>
           </tr></thead>
           <tbody id="chBody">${S.loading ? skeletonRows(10, 8) : ""}</tbody>
@@ -556,7 +572,7 @@ function renderRows() {
   }
   empty.innerHTML = "";
   if (others) pruneOthersTab(); else pruneForTab(rows);
-  paintRows(body, entries.map(entryHtml).join(""));
+  paintRows(body, entries.map((e) => (gridOn() ? gridEntryHtml(e) : entryHtml(e))).join(""));
   setPageBox($("[data-check-all]", root), rows.filter((c) => S.selected.has(c.id)).length, rows.length);
 }
 // Rows are redrawn only when they changed, and the control in focus comes back on the same row with its unsaved text
@@ -567,8 +583,10 @@ function paintRows(body, html) {
   if (body.lastHtml === html) return false;
   const a = document.activeElement;
   const tr = a && body.contains(a) ? a.closest("tr[data-key]") : null;
-  const ctl = tr && ["data-num", "data-sel", "data-enabled", "data-drag", "data-open", "data-act", "data-bcheck", "data-gcheck"].find((n) => a.hasAttribute(n));
-  const keep = ctl && { key: tr.dataset.key, id: tr.dataset.id, sel: `[${ctl}="${CSS.escape(a.getAttribute(ctl))}"]`, value: a.value, typed: ctl === "data-num" && a.value !== a.defaultValue, start: a.selectionStart, end: a.selectionEnd };
+  const ctl = tr && ["data-num", "data-sel", "data-enabled", "data-drag", "data-open", "data-act", "data-bcheck", "data-gcheck", "data-grid-first", "data-grid-add"].find((n) => a.hasAttribute(n));
+  // A grid cell also names its provider and stream, or restoring would land on the row's first filled cell.
+  const extra = ctl && a.hasAttribute("data-provider") ? `[data-provider="${CSS.escape(a.getAttribute("data-provider"))}"][data-stream="${CSS.escape(a.getAttribute("data-stream") ?? "")}"]` : "";
+  const keep = ctl && { key: tr.dataset.key, id: tr.dataset.id, sel: `[${ctl}="${CSS.escape(a.getAttribute(ctl))}"]${extra}`, value: a.value, typed: ctl === "data-num" && a.value !== a.defaultValue, start: a.selectionStart, end: a.selectionEnd };
   body.innerHTML = html;
   body.lastHtml = html;
   if (!keep) return true;
@@ -616,25 +634,50 @@ function entryHtml(e) {
       <div class="meta"><span class="lchip">${esc(lineupName(r.lineup))}</span><a href="#/sports">Game channel, from the Sports page</a></div></div></div></td><td></td></tr>`;
 }
 const lineupName = (id) => S.view?.lineups.find((l) => l.id === id)?.name || S.lineups.find((l) => l.id === id)?.name || id;
+function numberCellHtml(c, e = {}) {
+  // Where a lineup sets numbers itself (a start number, a TV provider's numbers), its row shows what it sends.
+  const note = e.row ? S.view?.lineups.find((l) => l.id === e.row.lineup)?.number_note : "";
+  return note
+    ? `<input class="input num-input" readonly value="${esc(e.row.number)}" aria-label="Channel number in Channels DVR for ${esc(c.name)}"><div class="small faint num-note" data-pop="${esc(note === "start number" ? "Numbered by the lineup's start number" : `Numbered by ${note}`)}" data-pop-sub="Change it on the Lineups page" data-pop-always>${esc(note === "start number" ? "Start number" : note)}</div>`
+    : `<input class="input num-input" data-num value="${esc(c.number ?? "")}" aria-label="Channel number for ${esc(c.name)}" inputmode="decimal">${!e.row && c.tv_number ? `<div class="small mono" style="margin-top:3px;white-space:nowrap;font-weight:600;text-align:right" title="${esc(`Channel ${c.tv_number} in Channels DVR: its lineup takes the numbers of ${c.tv_lineup}. The number in the box is coax's own, used by lineups without a TV provider's numbers.`)}"><span class="faint" style="font-weight:400">DVR</span> ${esc(c.tv_number)}</div>` : ""}`;
+}
+function nameCellHtml(c, e, p) {
+  const lineup = e.row ? `<span class="lchip">${esc(lineupName(e.row.lineup))}</span>` : "";
+  const why = e.reason && e.reason !== "event" ? `<span class="faint">${esc(REASONS[e.reason] || "")}</span>` : "";
+  return `<div class="cell-name">${logo(c.logo, c.name)}<div style="min-width:0"><div class="row name-row" style="gap:4px"><button type="button" class="name name-btn" data-act="panel" aria-label="Streams and settings of ${esc(c.name)}">${esc(c.name)}</button>${sourceOnly(c)}<button class="btn btn-ghost btn-sm btn-icon edit-ch" data-act="edit" aria-label="Edit name, number, group and logo of ${esc(c.name)}" data-pop="Edit channel" data-pop-sub="Name, number, group and logo" data-pop-always>${icon("edit")}</button></div><div class="meta">${rowBadge(e.channel ? e : { channel: c }, S.pending)}${lineup || lineupCell(c)}${why}</div>${sourceNote(c)}</div></div>`;
+}
 function rowHtml(c, e = {}) {
   const sel = S.selected.has(c.id);
   const p = S.pending.get(c.id);
-  // Where a lineup sets numbers itself (a start number, a TV provider's numbers), its row shows what it sends.
-  const note = e.row ? S.view?.lineups.find((l) => l.id === e.row.lineup)?.number_note : "";
-  const numberCell = note
-    ? `<input class="input num-input" readonly value="${esc(e.row.number)}" aria-label="Channel number in Channels DVR for ${esc(c.name)}"><div class="small faint num-note" data-pop="${esc(note === "start number" ? "Numbered by the lineup's start number" : `Numbered by ${note}`)}" data-pop-sub="Change it on the Lineups page" data-pop-always>${esc(note === "start number" ? "Start number" : note)}</div>`
-    : `<input class="input num-input" data-num value="${esc(c.number ?? "")}" aria-label="Channel number for ${esc(c.name)}" inputmode="decimal">${!e.row && c.tv_number ? `<div class="small mono" style="margin-top:3px;white-space:nowrap;font-weight:600;text-align:right" title="${esc(`Channel ${c.tv_number} in Channels DVR: its lineup takes the numbers of ${c.tv_lineup}. The number in the box is coax's own, used by lineups without a TV provider's numbers.`)}"><span class="faint" style="font-weight:400">DVR</span> ${esc(c.tv_number)}</div>` : ""}`;
-  const lineup = e.row ? `<span class="lchip">${esc(lineupName(e.row.lineup))}</span>` : "";
-  const why = e.reason && e.reason !== "event" ? `<span class="faint">${esc(REASONS[e.reason] || "")}</span>` : "";
   return `<tr data-id="${c.id}" data-key="${esc(e.key || `ch:${c.id}`)}" class="${sel ? "selected" : ""} ${c.enabled === false ? "disabled" : ""} ${p ? "has-pending" : ""}">
     <td class="keep">${checkHtml(sel, `data-sel aria-label="Select ${esc(c.name)}"`)}</td>
     <td class="keep">${!dragging() ? "" : `<button class="drag-handle" draggable="true" data-drag aria-label="Reorder ${esc(c.name)}, Alt plus arrow keys" title="Drag to reorder (Alt+↑/↓)">${icon("grip")}</button>`}</td>
-    <td>${numberCell}</td>
-    <td><div class="cell-name">${logo(c.logo, c.name)}<div style="min-width:0"><div class="row name-row" style="gap:4px"><button type="button" class="name name-btn" data-act="panel" aria-label="Streams and settings of ${esc(c.name)}">${esc(c.name)}</button>${sourceOnly(c)}<button class="btn btn-ghost btn-sm btn-icon edit-ch" data-act="edit" aria-label="Edit name, number, group and logo of ${esc(c.name)}" data-pop="Edit channel" data-pop-sub="Name, number, group and logo" data-pop-always>${icon("edit")}</button></div><div class="meta">${rowBadge(e.channel ? e : { channel: c }, S.pending)}${lineup || lineupCell(c)}${why}</div>${sourceNote(c)}</div></div></td>
+    <td>${numberCellHtml(c, e)}</td>
+    <td>${nameCellHtml(c, e, p)}</td>
     <td class="keep">${switchHtml("", c.enabled !== false, "", `data-enabled aria-label="Enabled"`)}</td>
     <td>${guideCell(c, p)}</td>
     <td>${streamsCell(c, p)}</td>
     <td class="w-act keep"></td>
+  </tr>`;
+}
+// A grid row: the list row's checkbox, drag handle, number and name cells, then one cell per provider, and no
+// On, Guide or Streams cells (the list and the side panel keep those). A game channel shows its list number
+// and name, then a dash per provider.
+function gridEntryHtml(e) {
+  const tail = `${gridRowHtml(e, onProviders(), S.view?.matches || {})}<td class="w-act keep"></td>`;
+  if (!e.channel) {
+    const r = e.row;
+    return `<tr data-game="${esc(e.key)}" class="game-row"><td></td><td></td><td class="mono num-cell">${esc(r.number)}</td>
+      <td><div class="cell-name"><div style="min-width:0"><div class="row name-row" style="gap:6px"><div class="name">${esc(r.name)}</div>${rowBadge(e, S.pending)}</div>
+      <div class="meta"><span class="lchip">${esc(lineupName(r.lineup))}</span><a href="#/sports">Game channel, from the Sports page</a></div></div></div></td>${tail}</tr>`;
+  }
+  const c = e.channel, sel = S.selected.has(c.id), p = S.pending.get(c.id);
+  return `<tr data-id="${c.id}" data-key="${esc(e.key || `ch:${c.id}`)}" class="${sel ? "selected" : ""} ${c.enabled === false ? "disabled" : ""} ${p ? "has-pending" : ""}">
+    <td class="keep">${checkHtml(sel, `data-sel aria-label="Select ${esc(c.name)}"`)}</td>
+    <td class="keep">${!dragging() ? "" : `<button class="drag-handle" draggable="true" data-drag aria-label="Reorder ${esc(c.name)}, Alt plus arrow keys" title="Drag to reorder (Alt+↑/↓)">${icon("grip")}</button>`}</td>
+    <td>${numberCellHtml(c, e)}</td>
+    <td>${nameCellHtml(c, e, p)}</td>
+    ${tail}
   </tr>`;
 }
 
@@ -688,6 +731,9 @@ function streamsCell(c, p) {
 }
 // Drag and Alt+arrows reorder channels only in Coax order, where the list is coax's own order.
 const dragging = () => S.sort === "manual" && !(S.view && S.tab === "others");
+// The provider grid, desktop only: the stored List/Grid choice, but at or below 900 px the list always shows,
+// and Other tuners (no coax channels) never grids.
+const gridOn = () => S.mode === "grid" && !(S.narrow && S.narrow.matches) && S.tab !== "others";
 function lineupCell(c) {
   const ids = lineupsOf(c).filter((id) => !S.offLineups?.has(id));
   const chips = ids.map((id) => {
@@ -755,6 +801,21 @@ async function onClick(e) {
   }
   const tab = t.closest("[data-tab]");
   if (tab) { S.tab = tab.dataset.tab; renderView(); return; }
+  const md = t.closest("[data-mode]");
+  if (md) {
+    S.mode = md.dataset.mode;
+    try { localStorage.setItem("coax.channels.view", S.mode); } catch {}
+    renderFrame();
+    return;
+  }
+  // A grid cell (its own buttons, not data-act): make that provider's stream first on this channel, at once.
+  const gf = t.closest("[data-grid-first], [data-grid-add]");
+  if (gf) {
+    const tr = gf.closest("tr[data-id]");
+    const c = tr ? chById(Number(tr.dataset.id)) : null;
+    if (c) busy(gf, () => saveFirst(c, gf.dataset.provider));
+    return;
+  }
   const f = t.closest("[data-filter]");
   if (f && !f.disabled) {
     S.filter = S.filter === f.dataset.filter && f.classList.contains("counter") ? "all" : f.dataset.filter;
@@ -800,6 +861,14 @@ async function onClick(e) {
     case "sel-lineup": lineupModal([...S.selected]); break;
     case "sel-delete": deleteSelected(); break;
     case "sel-clear": S.selected.clear(); renderFrame(); break;
+    case "grid-head": {
+      if (!S.selected.size) {
+        toast("Select channels first", `Tick rows to use ${providerName(S.providers, a.dataset.provider)} first on them.`, "warn");
+        break;
+      }
+      useFirstPreview(a.dataset.provider, visibleChannels().filter((x) => S.selected.has(x.id)));
+      break;
+    }
     case "cat-add": busy(a, addFromCatalog); break;
     case "cat-prev": S.cat.offset = Math.max(0, S.cat.offset - PER_PAGE); loadCatalog(); break;
     case "cat-next": S.cat.offset += PER_PAGE; loadCatalog(); break;
@@ -1052,6 +1121,31 @@ function useFirstPreview(providerId, channels) {
     }
     await reload();
   });
+}
+
+// One grid cell click: a filled cell makes its stream first, a + adds the station match first. The plan decides
+// (the cell's own stream is display context only), saved at once like dragging, then the page reloads.
+async function saveFirst(c, providerId) {
+  const plan = planUseFirst(providerId, [c], S.view?.matches || {});
+  const ch = plan.changes[0];
+  const pname = providerName(S.providers, providerId);
+  if (!ch) {
+    toast("Already first", `${c.name} already plays ${pname} first.`, "info", 2500);
+    return;
+  }
+  let r;
+  try {
+    r = await api.streamOrders([{id: ch.id, was: ch.was, streams: ch.streams}]);
+  } catch (err) {
+    toastError("Could not save the new first stream", err);
+    return;
+  }
+  if (r?.stale?.length) {
+    toast("Channel changed", `${c.name} changed since this page was read. Showing the latest.`, "warn");
+  } else {
+    toast("Saved", `${pname} plays first on ${c.name}.`, "ok", 2500);
+  }
+  await reload();
 }
 
 function autoNumberModal() {
