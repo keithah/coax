@@ -1120,6 +1120,38 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertRegex(js, r'warnAt\("guide", "Check XMLTV sources"')
         self.assertNotRegex(js, r'warnAt\("general", "Check XMLTV sources"')
 
+    def test_client_settings_catalog_matches_the_dvr_bundle(self):
+        # The expanded count is pinned, not the literal one: in the Dec 14
+        # re-capture of clientSettings-VomK4BQP.js the catalog array holds 88
+        # literal "{key:" entries and the bundle's own helpers (16 O(...) nav
+        # toggles, 10 G(...), 4 R(...) hero groups of 4, 4 U(...)) expand it to
+        # 134 settings, 118 of them non-deprecated. The earlier "89" was a
+        # miscount of that same bundle.
+        src = source("clientSettingsCatalog.js")
+        settings = re.search(r"^export const SETTINGS = \[.*?^\];$", src, re.S | re.M).group(0)
+        sidebar = re.search(r"^export const SIDEBAR = \[.*?^\];$", src, re.S | re.M).group(0)
+        parts = (settings.replace("export const", "const", 1) + sidebar.replace("export const", "const", 1)
+                 + re.search(r"^export const NAVIGATION_ITEMS_KEY.*?\n", src, re.M).group(0).replace("export const", "const", 1)
+                 + re.search(r"^export const CHANNEL_COLLECTIONS_KEY.*?\n", src, re.M).group(0).replace("export const", "const", 1))
+        got = run(parts + "console.log(JSON.stringify({keys: SETTINGS.map((s) => s.key),"
+                    " sidebar: SIDEBAR.map((s) => s.value),"
+                    " navKey: NAVIGATION_ITEMS_KEY, collectionsKey: CHANNEL_COLLECTIONS_KEY,"
+                    " nonDeprecated: SETTINGS.filter((s) => !s.deprecated).length}));")
+        keys = got["keys"]
+        self.assertEqual(len(keys), 134)
+        self.assertEqual(len(set(keys)), len(keys))          # unique keys
+        self.assertEqual(got["nonDeprecated"], 118)
+        # Present in the module as the dedicated-control keys, and -- as in
+        # the bundle -- not catalog entries: a reset deletes catalog keys
+        # (serverside.sourcelist included) and skips exactly these two.
+        self.assertEqual(got["navKey"], "serverside.navigationitems")
+        self.assertEqual(got["collectionsKey"], "serverside.channelcollections")
+        self.assertNotIn("serverside.navigationitems", keys)
+        self.assertNotIn("serverside.channelcollections", keys)
+        self.assertEqual(got["sidebar"], ["channels:" + name for name in (
+            "Home", "On Now", "Guide", "On Later", "Up Next", "TV Shows", "Movies", "Videos",
+            "Collections", "Playlists", "Recordings", "News", "Sports", "Kids", "Schedule", "Search")])
+
 
 if __name__ == "__main__":
     unittest.main()
