@@ -992,6 +992,31 @@ class JellyfinLiveTests(unittest.TestCase):
         self.fake.providers.append({"Id": "other", "Type": "xmltv", "EnableAllTuners": True})
         self.assertTrue(self.sync.live_status("main")["shadowed"])
 
+    def test_live_status_persists_shadowed_only_when_it_changes(self):
+        # live_status runs on every Settings poll; rewriting the state file each time
+        # for an unchanged flag is pure churn. Persist only on an actual change.
+        self.sync.provision("main")
+        self.assertFalse(self.sync.live_status("main")["shadowed"])   # settles the persisted flag
+        saves = []
+        orig_save = self.sync._save
+
+        def counting_save():
+            saves.append(1)
+            orig_save()
+
+        self.sync._save = counting_save
+        try:
+            self.assertFalse(self.sync.live_status("main")["shadowed"])
+            self.assertFalse(self.sync.live_status("main")["shadowed"])
+            self.assertEqual(saves, [])
+            self.fake.providers.append({"Id": "other", "Type": "xmltv", "EnableAllTuners": True})
+            self.assertTrue(self.sync.live_status("main")["shadowed"])
+            self.assertEqual(len(saves), 1)
+            self.assertTrue(self.sync.live_status("main")["shadowed"])
+            self.assertEqual(len(saves), 1)                            # unchanged again: no rewrite
+        finally:
+            self.sync._save = orig_save
+
     def test_guards(self):
         self.cfg["jellyfin"]["live_enabled"] = False
         with self.assertRaises(jf.JellyfinError) as cm:

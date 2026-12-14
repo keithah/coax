@@ -612,8 +612,10 @@ class Jellyfin:
         if lineup_id in (self.state.get("livetv") or {}):     # persist, so the syncer's summary() can read it without HTTP
             with self._lock:
                 if lineup_id in (self.state.get("livetv") or {}):
-                    self.state["livetv"][lineup_id]["shadowed"] = out["shadowed"]
-                    self._save()
+                    entry = self.state["livetv"][lineup_id]
+                    if entry.get("shadowed") != out["shadowed"]:   # only on a change: this runs per poll
+                        entry["shadowed"] = out["shadowed"]
+                        self._save()
         return out
 
     def _library_options(self, path):
