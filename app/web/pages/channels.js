@@ -497,11 +497,14 @@ function paintRows(body, html) {
   const a = document.activeElement;
   const tr = a && body.contains(a) ? a.closest("tr[data-key]") : null;
   const ctl = tr && ["data-num", "data-sel", "data-enabled", "data-drag", "data-open", "data-act", "data-bcheck", "data-gcheck"].find((n) => a.hasAttribute(n));
-  const keep = ctl && { key: tr.dataset.key, sel: `[${ctl}="${CSS.escape(a.getAttribute(ctl))}"]`, value: a.value, typed: ctl === "data-num" && a.value !== a.defaultValue, start: a.selectionStart, end: a.selectionEnd };
+  const keep = ctl && { key: tr.dataset.key, id: tr.dataset.id, sel: `[${ctl}="${CSS.escape(a.getAttribute(ctl))}"]`, value: a.value, typed: ctl === "data-num" && a.value !== a.defaultValue, start: a.selectionStart, end: a.selectionEnd };
   body.innerHTML = html;
   body.lastHtml = html;
   if (!keep) return true;
-  const el = body.querySelector(`tr[data-key="${CSS.escape(keep.key)}"] ${keep.sel}`);
+  // The row may have been re-keyed since the last paint (the pre-view `ch:<id>` rows become `<lineup>:coax-<id>`
+  // when the view arrives): fall back to the channel id, first row in DOM order when a channel has two.
+  let el = body.querySelector(`tr[data-key="${CSS.escape(keep.key)}"] ${keep.sel}`);
+  if (!el && keep.id != null && keep.id !== "") el = body.querySelector(`tr[data-id="${CSS.escape(keep.id)}"] ${keep.sel}`);
   if (!el) return true;
   if (keep.typed) el.value = keep.value;
   el.focus({ preventScroll: true });

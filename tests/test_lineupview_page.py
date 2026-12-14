@@ -172,6 +172,11 @@ console.log(JSON.stringify(out));
         game = view_row("main", 6000, "6000", "Ferrets at Badgers", game=True)
         self.assertEqual(badge({"channel": None, "row": game}), "")
 
+    def test_phone_ch_wrap_rule_comes_after_the_desktop_one(self):
+        css = read("app.css")
+        self.assertLess(css.index(".ch-wrap { max-height: calc(100vh - 300px); }"),
+                        css.rindex(".ch-wrap { max-height: none; overflow: visible; }"))
+
 
 def grab(name):
     """One top-level function or const of channels.js, as written."""
@@ -200,44 +205,67 @@ console.log(JSON.stringify(out));
     # A body whose rows are rebuilt on every innerHTML write (new elements, focus lost), like a browser's.
     FAKE_DOM = """
 const log = { writes: 0, focused: null, selection: null };
-const control = (key, attr, value) => ({ key, attr, value, defaultValue: value, selectionStart: null, selectionEnd: null,
+const control = (key, id, attr, value) => ({ key, id, attr, value, defaultValue: value, selectionStart: null, selectionEnd: null,
   hasAttribute: (n) => n === attr, getAttribute: (n) => (n === attr ? "" : null),
-  closest: (sel) => (sel === "tr[data-key]" ? { dataset: { key } } : null),
+  closest: (sel) => (sel === "tr[data-key]" ? { dataset: { key, id } } : null),
   focus() { log.focused = this; }, setSelectionRange(a, b) { log.selection = [a, b]; } });
 const body = {
   els: [],
   set innerHTML(html) { log.writes++; this.html = html;
-    this.els = [...html.matchAll(/data-key="([^"]*)"[^>]*>.*?value="([^"]*)"/g)].map(([, k, v]) => control(k, "data-num", v)); },
+    this.els = [...html.matchAll(/data-id="([^"]*)" data-key="([^"]*)"[^>]*>.*?value="([^"]*)"/g)].map(([, i, k, v]) => control(k, i, "data-num", v)); },
   get innerHTML() { return this.html; },
   contains: (el) => body.els.includes(el),
-  querySelector(sel) { const k = sel.match(/data-key="([^"]*)"/)[1]; return this.els.find((e) => e.key === k) || null; },
+  querySelector(sel) {
+    const byKey = sel.match(/data-key="([^"]*)"/), byId = sel.match(/data-id="([^"]*)"/);
+    return byKey ? this.els.find((e) => e.key === byKey[1]) || null
+                 : byId ? this.els.find((e) => e.id === byId[1]) || null : null;
+  },
 };
 const document = { activeElement: null };
 let S = {};
 let rowDrag = false;
-const row = (key, number) => `<tr data-key="${key}"><td><input data-num value="${number}"></td></tr>`;
+const row = (key, id, number) => `<tr data-id="${id}" data-key="${key}"><td><input data-num value="${number}"></td></tr>`;
 """
 
     def test_a_view_read_keeps_the_number_being_typed_and_its_focus(self):
         got = self.run_js(self.FAKE_DOM + grab("paintRows"), """
-paintRows(body, row("main:coax-1", "1") + row("main:coax-2", "2"));
+paintRows(body, row("main:coax-1", "1", "1") + row("main:coax-2", "2", "2"));
 const typing = body.els[1];
 typing.value = "25"; typing.selectionStart = 2; typing.selectionEnd = 2;
 document.activeElement = typing;
 // The view read lands: another row changed, this one did not.
-paintRows(body, row("main:coax-1", "7") + row("main:coax-2", "2"));
+paintRows(body, row("main:coax-1", "1", "7") + row("main:coax-2", "2", "2"));
 const now = body.els[1];
 const after = [log.writes, now !== typing, log.focused === now, now.value, log.selection];
 // The same rows again: nothing is rewritten.
 document.activeElement = now;
-paintRows(body, row("main:coax-1", "7") + row("main:coax-2", "2"));
+paintRows(body, row("main:coax-1", "1", "7") + row("main:coax-2", "2", "2"));
 after.push(log.writes);
 // A row drag in progress holds the redraw and marks it owed.
 rowDrag = true;
-paintRows(body, row("main:coax-2", "2") + row("main:coax-1", "7"));
+paintRows(body, row("main:coax-2", "2", "2") + row("main:coax-1", "1", "7"));
 after.push(log.writes, S.repaint === true);
 return after;""")
         self.assertEqual(got, [2, True, True, "25", [2, 2], 2, 2, True])
+
+    def test_first_view_arrival_keeps_the_typed_number_by_channel_id(self):
+        got = self.run_js(self.FAKE_DOM + grab("paintRows"), """
+paintRows(body, row("ch:1", "1", "1") + row("ch:2", "2", "2"));
+const typing = body.els[1];
+typing.value = "38"; typing.selectionStart = 2; typing.selectionEnd = 2;
+document.activeElement = typing;
+// The view arrives: rows are re-keyed <lineup>:coax-<id>, this channel's number is still the server's "2".
+paintRows(body, row("main:coax-1", "1", "1") + row("main:coax-2", "2", "2"));
+const now = body.els[1];
+const after = [now !== typing, log.focused === now, now.value, log.selection];
+// Twins: the focused second row of one channel lands on the first twin in DOM order.
+// (Set the twins up first, then re-key them on arrival so the id fallback, not the key lookup, is what lands it.)
+paintRows(body, row("kids:coax-1", "1", "101") + row("main:coax-1", "1", "9"));
+document.activeElement = body.els[1]; body.els[1].value = "38"; body.els[1].selectionStart = 2; body.els[1].selectionEnd = 2;
+paintRows(body, row("main2:coax-1", "1", "101") + row("kids2:coax-1", "1", "9"));
+after.push(body.els[0].id, log.focused === body.els[0], body.els[0].value);
+return after;""")
+        self.assertEqual(got, [True, True, "38", [2, 2], "1", True, "38"])
 
     def test_counters_count_the_tab_and_review_goes_to_the_tab_that_holds_it(self):
         setup = "\n".join([grab("scope"), grab("showReview"), grab("counters"), grab("pendingCheckedCount"), """
