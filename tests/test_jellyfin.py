@@ -969,6 +969,20 @@ class JellyfinLiveTests(unittest.TestCase):
         self.assertTrue(self.sync.live_status("main")["shadowed"])
         self.assertEqual(saved_shadowed(), True)
 
+    def test_live_status_recreated_own_guide_with_new_id_does_not_shadow(self):
+        # M5 residual: recorded guide_id is stale and our own guide was recreated server-side
+        # under a new Id (same Path). The Path match alone proves it is coax's guide, so it
+        # must not false-positive as a shadower just because its Id differs from the record.
+        self.sync.provision("main")
+        recreated = self.fake.providers[0]
+        self.assertEqual(recreated["Path"], self.sync.state["livetv"]["main"]["xmltv_url"])
+        recreated["Id"] = "recreated-guide-id"
+        self.assertNotEqual(recreated["Id"], self.sync.state["livetv"]["main"]["guide_id"])
+        self.assertFalse(self.sync.live_status("main")["shadowed"])
+        # A different provider still shadows (the skip is the Path match, not a blanket pass).
+        recreated["Path"] = "http://user/other.xml"
+        self.assertTrue(self.sync.live_status("main")["shadowed"])
+
     def test_live_status_and_shadowed(self):
         self.assertFalse(self.sync.live_status("main")["in_server"])
         self.sync.provision("main")

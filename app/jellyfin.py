@@ -600,11 +600,12 @@ class Jellyfin:
         for p in conf["ListingProviders"]:
             if guide_id and p.get("Id") == guide_id:
                 continue
-            # M5: coax's own guide with an unknown/unrecorded Id (recorded Path/Url matches, or the
-            # provider carries no Id) is not a competitor: its EnabledTuners naming our tuner is by
-            # construction, so flagging it would be a self-shadow.
-            if xml_url and (p.get("Path") == xml_url or p.get("Url") == xml_url) \
-                    and (not guide_id or not p.get("Id")):
+            # M5: coax's own guide is not a competitor: its EnabledTuners naming our tuner is by
+            # construction, so flagging it would be a self-shadow. The recorded Path/Url match
+            # alone proves ownership -- also when the recorded guide_id is stale and the guide
+            # was recreated server-side under a new Id (M5 residual: Id mismatch must not
+            # resurrect the self-shadow), or when the provider carries no Id.
+            if xml_url and (p.get("Path") == xml_url or p.get("Url") == xml_url):
                 continue
             if p.get("EnableAllTuners") or (tuner_id and tuner_id in (p.get("EnabledTuners") or [])):
                 out["shadowed"] = True
