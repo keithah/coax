@@ -218,6 +218,8 @@ class Matches(Case):
                       channel(3, "No Station")],
                      providers=[{"id": "p1", "groups": ["News"]}, {"id": "p2", "groups": ["News"]},
                                 {"id": "p3", "groups": ["News"], "enabled": False}])
+        # p2's streams carry station_id, the FastChannels catalog shape (xtream, m3u and hdhomerun catalogs
+        # carry tvg_id instead, which is not a Gracenote station id here).
         catalogs = {"p1": {"streams": [stream("1", "Own", "111")]},
                     "p2": {"streams": [stream("9", "Raccoon News"), stream("8", "Unpicked", "111", "Other"),
                                        stream("7", "RN West", "111"), stream("6", "RN East", "111"),
