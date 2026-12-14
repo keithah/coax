@@ -123,7 +123,7 @@ class SportsApiCase(SportsBase):
         self.assertEqual(g["badge"], "fastchannels")
         self.assertEqual(g["sources"], [{"provider": "FastChannels", "provider_id": "p1",
                                          "provider_kind": "fastchannels",
-                                         "name": "Arsenal v. Bournemouth", "why": "broadcaster Peacock"}])
+                                         "name": "Arsenal v. Bournemouth", "group": "", "why": "broadcaster Peacock"}])
 
     def test_team_has_every_competition(self):
         self.seed()

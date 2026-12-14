@@ -776,7 +776,7 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
             "teams": [{**t, "in_guide": t.get("key") in follows[1]} for t in g["teams"]], "badge": g["badge"], "on": on,
             "sources": [{"provider": s.get("provider_name") or s.get("provider") or "",
                          "provider_id": str(s.get("provider") or ""), "provider_kind": s.get("provider_kind") or "",
-                         "name": s.get("name") or "",
+                         "name": s.get("name") or "", "group": s.get("group") or "",
                          "why": s.get("why") or (s.get("evidence") if isinstance(s.get("evidence"), str) else "")}
                         for s in sources],
             "watch": watch}

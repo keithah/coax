@@ -683,9 +683,9 @@ const onText = (g, all) => {
   return all || on.length <= 3 ? on.join(", ") : `${on.slice(0, 3).join(", ")} +${on.length - 3}`;
 };
 
-// The networks, then a badge per provider that has it (best first), or "No source": red only for
-// a game the user put in the guide, quiet for the rest. Each badge is named for its provider and
-// takes that provider's kind colour, so TPS beside FastChannels is never dressed in FastChannels'
+// The networks, then a badge per channel that has it (best first), or "No source": red only for
+// a game the user put in the guide, quiet for the rest. Each badge names where it is (a FastChannels
+// source such as Peacock, else the provider) and the channel, and takes that provider's kind colour, so TPS beside FastChannels is never dressed in FastChannels'
 // colour. Hover, focus or a tap shows every source, best first.
 // One colour rule for a source's kind, row and panel alike: IPTV is info-blue, every other kind
 // (FastChannels, HDHomeRun, anything new) is ok-green.
@@ -693,21 +693,18 @@ function kindBadge(kind) {
   return kind === "iptv" ? " badge-info" : " badge-ok";
 }
 export function badgeHtml(g) {
-  const byName = new Map();
+  const places = new Map();
   for (const s of g.sources || []) {
-    const key = s.provider_id || `${s.provider} ${s.provider_kind}`;   // ids are unique; names are not
-    if (!byName.has(key)) byName.set(key, { name: s.provider, kind: s.provider_kind,
-                                            cls: kindBadge(s.provider_kind) });
+    const where = (s.provider_kind === "fastchannels" && s.group) || s.provider || "Source";
+    const text = [where, s.name].filter(Boolean).join(" · ");
+    places.set(`${s.provider_id} ${text}`, { text, cls: kindBadge(s.provider_kind) });
   }
-  const kinds = [...byName.values()];
+  const list_ = [...places.values()];
   const crumb = (text, cls) => `<span class="badge${cls}">${esc(text)}</span>`;
-  const badges = kinds.length
-    ? kinds.map((k) => crumb(k.name, k.cls)).join("")
+  const badges = list_.length
+    ? list_.map((k) => crumb(k.text, k.cls)).join("")
     : `<span class="badge${g.guide ? " badge-bad" : ""}">No source</span>`;
-  const dup = kinds.length !== new Set(kinds.map((k) => k.name)).size;
-  const KIND_WORD = { hdhomerun: "HDHomeRun", fastchannels: "FastChannels", iptv: "IPTV" };
-  const say = (k) => dup && KIND_WORD[k.kind] ? `${k.name} (${KIND_WORD[k.kind]})` : k.name;
-  const label2 = kinds.length ? `Sources: ${kinds.map(say).join(", ")}` : (g.guide ? "No source (in guide)" : "No source");
+  const label2 = list_.length ? `Sources: ${list_.map((k) => k.text).join(", ")}` : (g.guide ? "No source (in guide)" : "No source");
   const on = g.on?.length ? `<span class="sp-on faint small">${esc(onText(g))}</span>` : "";
   const list = g.sources?.length
     ? `<ol class="sp-pop">${g.sources.map((s) => `<li><b>${esc(s.provider)}</b> ${esc(s.name)}${s.why ? ` <span class="faint">(${esc(s.why)})</span>` : ""}</li>`).join("")}</ol>`

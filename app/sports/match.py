@@ -2,7 +2,7 @@
 
 find(config, games) returns {game_key: [source]} where a source is
 {"provider" (provider id), "provider_name", "provider_kind" ("iptv"|"fastchannels"|"hdhomerun"), "stream_id", "name",
-"why"}. Never a URL or a login. Candidates come from every group of every provider switched on, three ways:
+"group", "why"}. Never a URL or a login. Candidates come from every group of every provider switched on, three ways:
 
   1. broadcaster: a broadcast's network name ("Fox", "USA Net") against channel names with their country prefix and
      quality tags off ("US: FOX 4K"). A prefixed name ("AU:", "UK|") or a group naming a country must be on the
@@ -255,7 +255,8 @@ class _Streams:
                     continue   # a 4K/UHD feed is never picked for a game, by any tier (a 4K stream a user
                                # adds to a channel by hand still plays on that channel; automatic choice skips it)
                 rec = {"rank": rank, "order": order, "provider": pid, "provider_name": prov.get("name") or str(pid),
-                       "provider_kind": kind, "stream_id": sid, "name": name}
+                       "provider_kind": kind, "stream_id": sid, "name": name,
+                       "group": str(s.get("group") or "")}
                 m = PREFIX.match(name)
                 country = COUNTRIES.get(m.group(1).lower()) if m else None
                 rec["country"] = country or _group_country(s.get("group"))
@@ -394,7 +395,7 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None):
                 best[k] = hit
         ranked = sorted(best.values(), key=lambda h: (h[0]["rank"], not h[1], bool(UHD.search(h[0]["name"])),
                                                          h[2], h[0]["order"]))
-        out[game["key"]] = [{f: rec[f] for f in ("provider", "provider_name", "provider_kind", "stream_id", "name")}
+        out[game["key"]] = [{f: rec[f] for f in ("provider", "provider_name", "provider_kind", "stream_id", "name", "group")}
                             | {"why": why, "evidence": evidence} for rec, evidence, _tier, why in ranked]
     return out
 
