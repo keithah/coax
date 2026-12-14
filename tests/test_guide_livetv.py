@@ -1180,3 +1180,69 @@ class DestRegistryTest(unittest.TestCase):
         self.assertEqual([l["id"] for l in livetv.dest_lineups(cfg, "jellyfin")], ["main", "kids"])
         self.assertEqual([l["id"] for l in livetv.dest_lineups(cfg, "kodi")], ["main"])
         self.assertEqual(livetv.dest_lineups(cfg, "bogus"), [])
+
+    def test_live_gate_is_live_enabled_only(self):
+        """C1: for plex/jellyfin/emby the live gate is `live_enabled` alone.
+
+        Spec Global gates (2026-12-14-multi-backend-live-design.md): live must not
+        force-enable VOD and VOD must not force-enable live, so `enabled` (the VOD
+        switch) must not gate an opted-in lineup's live sync. This pins the corrected
+        semantics; the previous `enabled is True and live_enabled is True` seeding is
+        intentionally not preserved because it contradicted that spec and left
+        live-only configs (enabled=False, live_enabled=True) with no sync.
+        """
+        for dest in ("jellyfin", "emby", "plex"):
+            block_key = livetv.DEST_BLOCKS[dest]
+
+            def make(enabled, live_enabled, *, with_block=True):
+                lineup = {"id": "main", "channels": [1]}
+                if with_block:
+                    lineup[block_key] = {}
+                plain = {"id": "plain", "channels": [1]}
+                return {
+                    dest: {"enabled": enabled, "live_enabled": live_enabled},
+                    "lineups": [lineup, plain],
+                }, lineup, plain
+
+            with self.subTest(dest=dest, case="live-only (enabled=False, live_enabled=True)"):
+                cfg, lineup, _plain = make(False, True)
+                self.assertTrue(livetv.lineup_dest_on(cfg, lineup, dest))
+                self.assertEqual([l["id"] for l in livetv.dest_lineups(cfg, dest)], ["main"])
+
+            with self.subTest(dest=dest, case="vod-only (enabled=True, live_enabled=False)"):
+                cfg, lineup, _plain = make(True, False)
+                self.assertFalse(livetv.lineup_dest_on(cfg, lineup, dest))
+                self.assertEqual(livetv.dest_lineups(cfg, dest), [])
+
+            with self.subTest(dest=dest, case="both off"):
+                cfg, lineup, _plain = make(False, False)
+                self.assertFalse(livetv.lineup_dest_on(cfg, lineup, dest))
+                self.assertEqual(livetv.dest_lineups(cfg, dest), [])
+
+            with self.subTest(dest=dest, case="no block -> False either way"):
+                for enabled, live_enabled in ((False, True), (True, True), (True, False)):
+                    cfg, lineup, plain = make(enabled, live_enabled, with_block=False)
+                    self.assertFalse(livetv.lineup_dest_on(cfg, lineup, dest), (enabled, live_enabled))
+                    self.assertFalse(livetv.lineup_dest_on(cfg, plain, dest), (enabled, live_enabled))
+                    self.assertEqual(livetv.dest_lineups(cfg, dest), [])
+
+    def test_channels_dvr_gate_unchanged(self):
+        """channels-dvr semantics are unchanged by C1: `channels_dvr.enabled` (default on)."""
+        lineup = {"id": "main", "dvr": {}, "channels": [1]}
+        plain = {"id": "plain", "channels": [1]}
+
+        def make(dvr_block):
+            return {"channels_dvr": dvr_block, "lineups": [lineup, plain]}
+
+        # enabled missing -> default True, block present -> on
+        cfg = make({"url": "http://dvr:8089"})
+        self.assertTrue(livetv.lineup_dest_on(cfg, lineup, "channels-dvr"))
+        self.assertEqual([l["id"] for l in livetv.dest_lineups(cfg, "channels-dvr")], ["main"])
+        # enabled True -> on; enabled False -> off
+        self.assertTrue(livetv.lineup_dest_on(make({"enabled": True}), lineup, "channels-dvr"))
+        cfg = make({"enabled": False})
+        self.assertFalse(livetv.lineup_dest_on(cfg, lineup, "channels-dvr"))
+        self.assertEqual(livetv.dest_lineups(cfg, "channels-dvr"), [])
+        # no dvr block -> off even when enabled
+        cfg = make({"enabled": True})
+        self.assertFalse(livetv.lineup_dest_on(cfg, plain, "channels-dvr"))
