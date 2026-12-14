@@ -348,7 +348,7 @@ function renderFrameInner() {
   ${S.config && !(S.config.server?.base_url || "").trim() ? `<div class="callout" style="margin-bottom:14px">${icon("alert")}<div><b>Set the Base URL first.</b> Channels DVR needs it to reach coax. <a href="#/settings/general">Open Settings</a></div></div>` : ""}
   ${countersHtml(k)}
   <div class="setup">
-    ${S.cat.open ? `<section class="card catalog cat-panel" aria-label="Add channels">${catalogHtml()}</section>` : ""}
+    ${S.cat.open ? `<section class="card catalog cat-panel" role="dialog" aria-modal="true" aria-label="Add channels">${catalogHtml()}</section>` : ""}
     <section class="card channels-card" aria-label="Channels">
       <div id="lvHead">${viewHeadHtml()}</div>
       ${othersTab() ? "" : `<div class="toolbar">
@@ -641,10 +641,38 @@ function lineupCell(c) {
 }
 
 // ---------- Frame wiring ----------
+function setCatalog(open) {
+  S.cat.open = open;
+  renderFrame();
+  if (open) {
+    $("#catQ", root)?.focus({ preventScroll: true });
+    loadCatalog();
+  } else {
+    $(`[data-act="toggle-catalog"]`, root)?.focus({ preventScroll: true });
+  }
+}
+function onCatalogKey(e) {
+  if (!S?.cat.open) return;
+  const panel = $(".cat-panel", root);
+  if (!panel || !panel.contains(e.target)) return;   // only while focus is in the panel
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    setCatalog(false);
+    return;
+  }
+  if (e.key !== "Tab") return;
+  const f = $$("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])", panel)
+    .filter((x) => !x.disabled && x.offsetParent !== null);
+  if (!f.length) return;
+  if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+  else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+}
 function wireFrame() {
   root.onclick = onClick;
   root.onmousedown = (e) => keepShiftClickFromSelectingText(e, "#chBody tr[data-id], #catList [data-k]");
   root.onchange = onChange;
+  root.onkeydown = onCatalogKey;
   const q = $("[data-ch-q]", root);
   if (q) q.oninput = debounce(() => { S.q = q.value; renderRows(); }, 120);
   const lf = $("#lineupFilter", root);
@@ -683,9 +711,7 @@ async function onClick(e) {
   const c = tr ? chById(Number(tr.dataset.id)) : null;
   switch (a.dataset.act) {
     case "toggle-catalog":
-      S.cat.open = !S.cat.open;
-      renderFrame();
-      if (S.cat.open) loadCatalog();
+      setCatalog(!S.cat.open);
       break;
     case "clear-filters": clearFilters(); renderFrame(); break;
     case "dvr-sync": busy(a, async () => {
@@ -774,7 +800,7 @@ function selectRange(t, shift) {
   if (range.length > 1 || hadBar !== S.selected.size > 0) {
     const focused = document.activeElement === t;
     renderFrame();
-    if (focused) $(`#chBody tr[data-key="${CSS.escape(selAnchor)}"] [data-sel]`, root)?.focus({ preventScroll: true });
+    if (focused) refocus($(`#chBody tr[data-key="${CSS.escape(selAnchor)}"]`, root), "data-sel", "");
     return;
   }
   // A channel in two lineups is two rows: both follow.
@@ -1341,7 +1367,7 @@ function candList(list, current) {
 const refKey = (s) => `${s.provider}:${s.stream_id}`;
 // The order list of a channel's streams (#bList in el): drag, Alt+arrows, Disable, remove and, with `first`, Play first.
 // `streams` is changed in place. `onDraw` runs after every redraw, `onDone` after every finished change.
-function orderList(el, streams, { first = false, onDraw = null, onDone = null } = {}) {
+function orderList(el, streams, { first = false, onDraw = null, onDone = null, emptyText = "No streams yet." } = {}) {
   const draw = () => {
     $("#bList", el).innerHTML = streams.length ? streams.map((s, i) => `<div class="backup-item ${i === 0 ? "primary" : ""} ${s.missing ? "missing" : ""} ${s.disabled ? "off" : ""}" data-i="${i}">
       <button class="drag-handle" data-bdrag aria-label="Move ${esc(s.name || s.stream_id)}, Alt plus arrow keys">${icon("grip")}</button>
@@ -1351,11 +1377,15 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null } 
       ${i === 0 ? `<span class="badge badge-accent">Primary</span>` : ""}
       ${s.disabled ? `<span class="badge badge-bad">Disabled</span>` : ""}
       ${first && i > 0 ? `<button type="button" class="btn btn-sm btn-ghost" data-bfirst="${i}">Play first</button>` : ""}
-      <label class="f-off" title="A disabled stream is never played or used as a backup"><input type="checkbox" data-boff="${i}" ${s.disabled ? "checked" : ""}> Disable</label>
-      <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rm="${i}" aria-label="Remove">${icon("x")}</button></div>`).join("") : `<div class="faint small">No streams yet.</div>`;
+      <label class="f-off" title="A disabled stream is never played or used as a backup"><input type="checkbox" data-boff="${i}" aria-label="Disable ${esc(s.name || s.stream_id)} (${esc(providerName(S.providers, s.provider))})" ${s.disabled ? "checked" : ""}> Disable</label>
+      <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rm="${i}" aria-label="Remove ${esc(s.name || s.stream_id)} (${esc(providerName(S.providers, s.provider))})">${icon("x")}</button></div>`).join("") : `<div class="faint small">${esc(emptyText)}</div>`;
     onDraw?.();
   };
   const done = () => { draw(); onDone?.(); };
+  const focusRef = (key, ctl) => {
+    const i = streams.findIndex((s) => refKey(s) === key);
+    if (i >= 0) $(`.backup-item[data-i="${i}"] [${ctl}]`, el)?.focus({ preventScroll: true });
+  };
   draw();
   // Reorder with pointer events instead of HTML drag-and-drop: the list reorders live as you move,
   // gaps between items and dropping outside an item still count, and it works the same in every browser.
@@ -1407,21 +1437,37 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null } 
     if (j < 0 || j >= streams.length) return;
     [streams[i], streams[j]] = [streams[j], streams[i]];
     done();
-    $(`.backup-item[data-i="${j}"] [data-bdrag]`, el)?.focus();
+    focusRef(refKey(streams[j]), "data-bdrag");
   });
   el.addEventListener("click", (e) => {
     const rm = e.target.closest("[data-rm]");
     if (rm) {
-      // The last stream leaves the channel nothing to play: ask first.
-      const go = () => { streams.splice(Number(rm.dataset.rm), 1); done(); };
+      const i = Number(rm.dataset.rm);
+      const go = () => {
+        streams.splice(i, 1);
+        done();
+        const at = Math.min(i, streams.length - 1);
+        if (at >= 0) $(`.backup-item[data-i="${at}"] [data-rm]`, el)?.focus({ preventScroll: true });
+      };
       if (streams.length > 1) go();
       else confirmDialog({ title: "Remove the last stream?", message: "The channel then has nothing to play until you add one.", confirm: "Remove", danger: true }).then((ok) => ok && go());
       return;
     }
     const top = e.target.closest("[data-bfirst]");
-    if (top) { const [x] = streams.splice(Number(top.dataset.bfirst), 1); streams.unshift(x); done(); }
+    if (top) {
+      const key = refKey(streams[Number(top.dataset.bfirst)]);
+      const [x] = streams.splice(Number(top.dataset.bfirst), 1); streams.unshift(x); done();
+      focusRef(key, "data-bdrag");
+    }
   });
-  el.addEventListener("change", (e) => { const t = e.target.closest("[data-boff]"); if (t) { streams[Number(t.dataset.boff)].disabled = t.checked; done(); } });
+  el.addEventListener("change", (e) => {
+    const t = e.target.closest("[data-boff]");
+    if (!t) return;
+    const key = refKey(streams[Number(t.dataset.boff)]);
+    streams[Number(t.dataset.boff)].disabled = t.checked;
+    done();
+    focusRef(key, "data-boff");
+  });
   return draw;
 }
 const streamRefs = (streams) => streams.map((s) => ({ provider: s.provider, stream_id: String(s.stream_id), ...(s.disabled ? { disabled: true } : {}) }));
@@ -1449,6 +1495,7 @@ function streamsModal(c) {
   const el = m.el;
   const resultHtml = (s, extra = "") => `<button type="button" class="result" data-add='${esc(JSON.stringify({ provider: s.provider, stream_id: String(s.stream_id), name: s.name, group: s.group }))}'>${logo(s.logo, s.name, "logo-sm")}<span class="r-main"><span class="r-title ellip">${esc(s.name)}</span><br><span class="r-sub">${esc(providerName(S.providers, s.provider))}${s.group ? ` · ${esc(s.group)}` : ""}${s.reason ? ` · ${esc(s.reason)}` : ""}</span></span>${extra ? `<span class="badge">${esc(extra)}</span>` : ""}${icon("plus", 'style="width:16px;height:16px;color:var(--accent)"')}</button>`;
   const draw = orderList(el, streams, {
+    emptyText: "No streams. Add one from the right.",
     onDraw: () => {
       const sg = $("#bSugg", el);
       if (!sg) return;

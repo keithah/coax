@@ -63,9 +63,10 @@ class LineupViewPageTests(unittest.TestCase):
 globalThis.document = { addEventListener() {} };
 %s
 %s
+%s
 const out = (() => { %s })();
 console.log(JSON.stringify(out));
-""" % (plain(read("ui.js")), plain(read("pages", "lineupview.js")), body)
+""" % (plain(read("ui.js")), plain(read("selection.js")), plain(read("pages", "lineupview.js")), body)
         out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
         if out.returncode:
             raise AssertionError(out.stderr)
@@ -101,13 +102,19 @@ console.log(JSON.stringify(out));
         ch = channel(7, "Raccoon Network HD", stream("p2", "71", disabled=True), stream("p1", "72"),
                      stream("p2", "73", missing=True))
         html = self.run_js("return pillsHtml(%s, %s);" % (json.dumps(ch), json.dumps(PROVIDERS)))
-        pills = re.findall(r'<span class="ppill([^"]*)"[^>]*>(.*?)</span>(?=<span class="ppill|$)', html)
+        text = re.sub(r"<[^>]+>", "", html)
+        self.assertIn("Beta IPTV (disabled)", text)
+        self.assertIn("Alpha TV (plays first)", text)
+        self.assertIn("Beta IPTV (vanished)", text)
+        self.assertIn('<span class="sr-only">(plays first)</span>', html)
+        pills = []
+        for part in html.split('<span class="ppill')[1:]:
+            m = re.match(r'([^"]*)"', part)
+            pills.append((m.group(1), re.sub(r"<[^>]+>", "", part.split("</span>")[0])))
         self.assertEqual(len(pills), 3)
         self.assertEqual([p[0].split() for p in pills], [["off"], ["first"], ["gone"]])   # a disabled stream never plays first
         self.assertIn("Beta IPTV", pills[0][1])
         self.assertIn("Alpha TV", pills[1][1])
-        self.assertIn("disabled", html)
-        self.assertIn("vanished", html)
         self.assertEqual(self.run_js("return pillsHtml(%s, []);" % json.dumps(channel(8, "None"))), "")
 
     def test_a_vanished_stream_is_not_marked_first(self):
@@ -192,11 +199,13 @@ class ChannelsPageTests(unittest.TestCase):
     def run_js(self, setup, body):
         script = """
 globalThis.CSS = { escape: (s) => String(s) };
+const document = { activeElement: null, addEventListener() {} };
+%s
 %s
 %s
 const out = (() => { %s })();
 console.log(JSON.stringify(out));
-""" % (plain(read("pages", "lineupview.js")), setup, body)
+""" % (plain(read("selection.js")), plain(read("pages", "lineupview.js")), setup, body)
         out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
         if out.returncode:
             raise AssertionError(out.stderr)
@@ -221,7 +230,6 @@ const body = {
                  : byId ? this.els.find((e) => e.id === byId[1]) || null : null;
   },
 };
-const document = { activeElement: null };
 let S = {};
 let rowDrag = false;
 const row = (key, id, number) => `<tr data-id="${id}" data-key="${key}"><td><input data-num value="${number}"></td></tr>`;
@@ -315,6 +323,85 @@ return seen;""")
         got = self.run_js(grab("othersTab") + "\nlet S = { view: {}, tab: 'dvr' };", "const a = othersTab(); S.tab = 'others'; const b = othersTab(); S.view = null; return [a, b, othersTab()];")
         self.assertEqual(got, [False, True, False])
         self.assertIn('${othersTab() ? "" : `<div class="toolbar">', read("pages", "channels.js"))
+
+    def test_catalog_panel_focuses_search_and_traps_tab(self):
+        setup = """
+const calls = [];
+let S = { cat: { open: true } };
+const root = {};
+const renderFrame = () => calls.push("frame");
+const loadCatalog = () => calls.push("load");
+const catQ = { focused: false, focus() { this.focused = true; } };
+const toggleBtn = { focused: false, focus() { this.focused = true; } };
+const panel = { contains: () => true };
+const $ = (sel) => (sel === "#catQ" ? catQ : sel.includes("toggle-catalog") ? toggleBtn : panel);
+const foc = () => ({ disabled: false, offsetParent: {}, focused: false, focus() { this.focused = true; } });
+const f1 = foc(), f2 = foc(), f3 = foc();
+const $$ = () => [f1, f2, f3];
+document.activeElement = f3;
+""" + grab("setCatalog") + grab("onCatalogKey")
+        got = self.run_js(setup, """
+const out = [];
+setCatalog(true); out.push(catQ.focused, calls.join(",")); calls.length = 0; catQ.focused = false;
+setCatalog(false); out.push(toggleBtn.focused, S.cat.open); toggleBtn.focused = false;
+S.cat.open = true;
+let prevented = false;
+onCatalogKey({ key: "Tab", shiftKey: false, target: panel, preventDefault: () => { prevented = true; } });
+out.push(prevented, f1.focused);                       // Tab on last wraps to first
+document.activeElement = f2; prevented = false;
+onCatalogKey({ key: "Tab", shiftKey: false, target: panel, preventDefault: () => { prevented = true; } });
+out.push(prevented);                                   // Tab in the middle is free
+onCatalogKey({ key: "Escape", target: panel, preventDefault() {}, stopPropagation() {} });
+out.push(S.cat.open, toggleBtn.focused);               // Escape closes and returns focus
+return out;""")
+        self.assertEqual(got, [True, "frame,load", True, False, True, True, False, False, True])
+
+    def test_order_list_empty_text_is_the_callers(self):
+        setup = """
+const bList = { html: "", set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; }, addEventListener() {} };
+const $ = () => bList;
+const icon = () => ""; const esc = String; const providerName = () => "Prov"; const fcPill = () => "";
+const refKey = (s) => s.provider + ":" + s.stream_id;
+const confirmDialog = async () => true;
+let S = { providers: [] };
+const el = { addEventListener() {} };
+""" + grab("orderList")
+        got = self.run_js(setup, """
+const a = (orderList(el, [], {}), bList.innerHTML);
+const b = (orderList(el, [], { emptyText: "No streams. Add one from the right." }), bList.innerHTML);
+return [a.includes("No streams yet."), b.includes("No streams. Add one from the right.")];""")
+        self.assertEqual(got, [True, True])
+
+    def test_order_list_names_and_refocuses_after_a_change(self):
+        setup = """
+const focused = [];
+const handlers = {};
+const bList = { html: "", set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; }, addEventListener() {} };
+const $ = (sel) => (sel === "#bList" ? bList : { focus() { focused.push(sel); } });
+const $$ = () => [];
+const icon = () => ""; const esc = String; const providerName = () => "Beta IPTV"; const fcPill = () => "";
+const refKey = (s) => s.provider + ":" + s.stream_id;
+const confirmDialog = async () => true;
+let S = { providers: [] };
+const el = { addEventListener(n, f) { handlers[n] = f; } };
+""" + grab("orderList")
+        got = self.run_js(setup, """
+const streams = [
+  { provider: "p2", stream_id: "1", name: "A" },
+  { provider: "p2", stream_id: "2", name: "B" },
+  { provider: "p2", stream_id: "3", name: "C" },
+];
+orderList(el, streams, { first: true });
+const html = bList.innerHTML;
+handlers.change({ target: { closest: (s) => (s === "[data-boff]" ? { dataset: { boff: "1" }, checked: true } : null) } });
+handlers.click({ target: { closest: (s) => (s === "[data-bfirst]" ? { dataset: { bfirst: "2" } } : null) } });
+handlers.click({ target: { closest: (s) => (s === "[data-rm]" ? { dataset: { rm: "1" } } : null) } });
+return [html.includes('aria-label="Remove B (Beta IPTV)"'), html.includes('aria-label="Disable B (Beta IPTV)"'), focused];""")
+        self.assertEqual(got, [True, True, [
+            '.backup-item[data-i="1"] [data-boff]',
+            '.backup-item[data-i="0"] [data-bdrag]',
+            '.backup-item[data-i="1"] [data-rm]',
+        ]])
 
 
 if __name__ == "__main__":

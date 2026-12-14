@@ -1,6 +1,8 @@
 // The Channels page as the lineup Channels DVR has: which rows each tab lists, and the parts of a row that need no
-// page state. Pure functions of the /api/lineupview payload and the /api/channels list (no DOM), tested in Node.
+// page state. Pure functions of the /api/lineupview payload and the /api/channels list (no DOM, no imports beyond
+// ui.js and selection.js's rangeKeys), tested in Node.
 import { esc } from "../ui.js";
+import { rangeKeys } from "../selection.js";
 
 export const TABS = [["dvr", "In Channels DVR"], ["events", "Event sources"], ["off", "Off / not sent"], ["others", "Other tuners"]];
 export const REASONS = {
@@ -42,10 +44,8 @@ export function tabWith(view, channels, lineupId, has) {
 // so a channel's second row in another lineup never stretches the range), each channel once. Without Shift, or with
 // the anchor off screen, the clicked row's channel only.
 export function rangeIds(entries, anchorKey, key, shift) {
-  const keys = entries.map((e) => e.key);
-  const to = keys.indexOf(key), from = shift && anchorKey != null ? keys.indexOf(anchorKey) : -1;
-  const picked = from < 0 || to < 0 ? entries.filter((e) => e.key === key) : entries.slice(Math.min(from, to), Math.max(from, to) + 1);
-  return [...new Set(picked.map((e) => e.channel?.id).filter((id) => id != null))];
+  const keys = rangeKeys(entries.map((e) => e.key), anchorKey, key, shift);
+  return [...new Set(entries.filter((e) => keys.includes(e.key)).map((e) => e.channel?.id).filter((id) => id != null))];
 }
 
 // The numbers Auto-number would give `ids` (start, then step by step, in order; only enabled ones when asked) that
@@ -71,7 +71,8 @@ export function pillsHtml(channel, providers) {
   return streams.map((s, i) => {
     const cls = ["ppill", i === first ? "first" : "", s.disabled ? "off" : "", s.missing ? "gone" : ""].filter(Boolean).join(" ");
     const sub = [i === first ? "Plays first" : `Stream ${i + 1}`, name(s.provider), s.disabled && "disabled", s.missing && "vanished from the provider"].filter(Boolean).join(" · ");
-    return `<span class="${cls}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(sub)}" data-pop-always>${esc(name(s.provider))}</span>`;
+    const note = [i === first ? "plays first" : "", s.disabled ? "disabled" : "", s.missing ? "vanished" : ""].filter(Boolean).join(", ");
+    return `<span class="${cls}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(sub)}" data-pop-always>${esc(name(s.provider))}${note ? ` <span class="sr-only">(${esc(note)})</span>` : ""}</span>`;
   }).join("");
 }
 
