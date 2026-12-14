@@ -279,7 +279,12 @@ function liveBlock(l, dest) {
   const d = live[dest][l.id];
   if (!d) return `<span class="skel" style="width:60%;height:32px"></span>`;
   if (d.error && !d.dest) return `<p class="faint small" style="color:var(--bad)">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} ${n} live TV status could not load: ${esc(String(d.error).split("\n")[0].slice(0, 160))}</p>`;
-  if (d.live_enabled === false) return `<p class="faint small">${n} live TV is switched off in <a href="#/settings/outputs">Settings</a>: coax does not sync this lineup's live tuner${d[dest] ? `, but the tuner coax made stays in ${n}` : ""}.</p>`;
+  if (d.live_enabled === false) {
+    const text = `<p class="faint small">${n} live TV is switched off in <a href="#/settings/outputs">Settings</a>: coax does not sync this lineup's live tuner${d[dest] ? `, but the tuner coax made stays in ${n}` : ""}.</p>`;
+    // I2: paused is not torn down — a present block (even {}) still offers Remove.
+    if (d[dest] == null) return text;
+    return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">${text}<button class="btn btn-ghost btn-sm btn-danger" data-act="${dest}-remove">${icon("trash")}Remove</button></div>`;
+  }
   if (d.dest_url_set === false || d.base_url_set === false) {
     const missing = d.dest_url_set === false ? `${n} URL` : "coax base URL";
     return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap"><p class="faint small">Set the ${missing} in <a href="#/settings/${d.dest_url_set === false ? "outputs" : "general"}">Settings</a> to add this lineup with one click.</p>

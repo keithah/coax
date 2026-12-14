@@ -590,14 +590,21 @@ watchCols({id: 'main'}).then(() => console.log(JSON.stringify(reads)));""" % sel
                 "error": "", "programmes_at": None, "shadowed": False, "last_sync": None}
         live = {"jellyfin": {
             "off": dict(base, live_enabled=False, jellyfin={"tuner_id": "t1"}),
+            "offnone": dict(base, live_enabled=False),
+            "offempty": dict(base, live_enabled=False, jellyfin={}),
             "plain": dict(base),
             "prov": dict(base, in_server=True, jellyfin={"tuner_id": "t1", "added_at": "2026-12-09T00:00:00Z"}),
             "shadow": dict(base, in_server=True, shadowed=True,
                            jellyfin={"tuner_id": "t1", "added_at": "2026-12-09T00:00:00Z"}),
         }}
         got = run(stubs + "const live = %s;" % json.dumps(live) + self.lineups_fn("liveBlock")
-                  + "console.log(JSON.stringify(['off', 'plain', 'prov', 'shadow'].map((k) => liveBlock({id: k}, 'jellyfin'))))")
+                  + "console.log(JSON.stringify(['off', 'plain', 'prov', 'shadow', 'offnone', 'offempty'].map((k) => liveBlock({id: k}, 'jellyfin'))))")
         self.assertIn("switched off in", got[0].replace("<a", "<a"))   # live_off text
+        # I2: gate off still offers Remove (tear down while paused) when a block is present, incl. empty.
+        self.assertIn('data-act="jellyfin-remove"', got[0])
+        self.assertIn('data-act="jellyfin-remove"', got[5])
+        self.assertNotIn('data-act="jellyfin-remove"', got[4])   # no block: nothing to tear down
+        self.assertNotIn("Sync now", got[0])                      # paused: Remove only, no sync/add
         self.assertIn("Add to Jellyfin live TV", got[1])
         self.assertNotIn("Sync now", got[1])                            # no block yet: no sync/remove buttons
         self.assertIn("Provisioning", got[2])
