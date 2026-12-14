@@ -582,6 +582,45 @@ watchCols({id: 'main'}).then(() => console.log(JSON.stringify(reads)));""" % sel
         self.assertIn('data-pop="Channels DVR answered 404 &lt;html>"', got[0])
         self.assertNotIn("has not gone through", got[1])
 
+    def test_live_block_states(self):
+        stubs = ("const esc = (s) => String(s).replace(/</g, '&lt;'); const icon = () => '';"
+                 "const fmtAgo = () => 'just now';"
+                 "const LIVE_DESTS_UI = { jellyfin: { name: 'Jellyfin', badge: 'In Jellyfin live' } };")
+        base = {"dest_url_set": True, "base_url_set": True, "live_enabled": True, "in_server": False,
+                "error": "", "programmes_at": None, "shadowed": False, "last_sync": None}
+        live = {"jellyfin": {
+            "off": dict(base, live_enabled=False, jellyfin={"tuner_id": "t1"}),
+            "plain": dict(base),
+            "prov": dict(base, in_server=True, jellyfin={"tuner_id": "t1", "added_at": "2026-12-09T00:00:00Z"}),
+            "shadow": dict(base, in_server=True, shadowed=True,
+                           jellyfin={"tuner_id": "t1", "added_at": "2026-12-09T00:00:00Z"}),
+        }}
+        got = run(stubs + "const live = %s;" % json.dumps(live) + self.lineups_fn("liveBlock")
+                  + "console.log(JSON.stringify(['off', 'plain', 'prov', 'shadow'].map((k) => liveBlock({id: k}, 'jellyfin'))))")
+        self.assertIn("switched off in", got[0].replace("<a", "<a"))   # live_off text
+        self.assertIn("Add to Jellyfin live TV", got[1])
+        self.assertNotIn("Sync now", got[1])                            # no block yet: no sync/remove buttons
+        self.assertIn("Provisioning", got[2])
+        self.assertIn("may shadow coax's guide", got[3])
+        self.assertIn("Sync now", got[3])
+        self.assertIn("Remove", got[3])
+        self.assertNotIn("may shadow", got[1])
+
+    def test_live_settings_and_api_wiring(self):
+        s = source("settings.js")
+        self.assertIn('data-jf="live_enabled"', s)
+        self.assertIn('data-em="live_enabled"', s)
+        self.assertIn("live_enabled: !!jf.live_enabled", s)
+        self.assertIn("live_enabled: !!em.live_enabled", s)
+        self.assertIn("data-jflivesync", s)
+        self.assertIn("data-emlivesync", s)
+        self.assertIn("syncLiveServer", s)
+        a = source("../api.js")
+        for needle in ("/jellyfin/sync", "/jellyfin/remove", "/emby/sync", "/emby/remove",
+                       "/api/jellyfin/live/sync", "/api/emby/live/sync",
+                       "removeLineupJellyfin", "removeLineupEmby", "jellyfinLiveSync", "embyLiveSync"):
+            self.assertIn(needle, a)
+
     def test_clash_title_is_escaped_once(self):
         fn = self.lineups_fn("askClash")
         self.assertIn("title: `“${clash.name}”", fn)

@@ -77,8 +77,8 @@ export async function mount(el) {
     // api_key stays out of the form: the field is for a new key only (empty keeps the saved one).
     thesportsdb_clear: false,    // the "Remove saved key" box: send an empty key, which removes it
     thesportsdb_key: "",    // like api_key: for a new key only (empty keeps the saved one)
-    jellyfin: { enabled: cfg.jellyfin?.enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
-    emby: { enabled: cfg.emby?.enabled === true, url: cfg.emby?.url || "", api_key: "", folder: cfg.emby?.folder ?? "/emby", emby_folder: cfg.emby?.emby_folder ?? "/media/coax" },
+    jellyfin: { enabled: cfg.jellyfin?.enabled === true, live_enabled: cfg.jellyfin?.live_enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
+    emby: { enabled: cfg.emby?.enabled === true, live_enabled: cfg.emby?.live_enabled === true, url: cfg.emby?.url || "", api_key: "", folder: cfg.emby?.folder ?? "/emby", emby_folder: cfg.emby?.emby_folder ?? "/media/coax" },
     // Where provider traffic leaves by. Endpoints are sidecars the user runs (Gluetun or WARP); coax only uses
     // their SOCKS port, so nothing here starts a container.
     egress: {
@@ -376,9 +376,11 @@ function render() {
       </div></section>
     <section class="card" data-tab="outputs" id="gPlex">${plexGuideHtml(plexGuide, !!d.plex_guide)}</section>
 
-    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
+    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jflivesync>${icon("refresh")}Sync live now</button><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-jf="enabled" ${d.jellyfin.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Jellyfin</span></label>
+        <label class="switch"><input type="checkbox" data-jf="live_enabled" ${d.jellyfin.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve live channels to Jellyfin</span></label>
+          <p class="faint small" style="margin:-4px 0 4px">Uses the same URL and API key. Add lineups on the Lineups page; switching this off pauses live sync, the tuners stay in Jellyfin.</p>
         <div class="form-grid">
           <div class="field"><label for="sJfUrl">Jellyfin URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfUrl" data-jf="url" value="${esc(d.jellyfin.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Jellyfin server.</span></div>
           <div class="field"><label for="sJfKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sJfKey" data-jf="api_key" value="" placeholder="${esc(keyHint("jellyfin"))}"><span class="hint">From Jellyfin's Dashboard, API Keys. ${jfKeySaved() ? "Leave empty to keep the saved key." : ""}</span></div>
@@ -390,9 +392,11 @@ function render() {
         <div class="small" id="jfStatus"><span class="faint">Checking Jellyfin…</span></div>
       </div></section>
 
-    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
+    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emlivesync>${icon("refresh")}Sync live now</button><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-em="enabled" ${d.emby.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Emby</span></label>
+        <label class="switch"><input type="checkbox" data-em="live_enabled" ${d.emby.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve live channels to Emby</span></label>
+          <p class="faint small" style="margin:-4px 0 4px">Uses the same URL and API key. Add lineups on the Lineups page; switching this off pauses live sync, the tuners stay in Emby.</p>
         <div class="form-grid">
           <div class="field"><label for="sEmUrl">Emby URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmUrl" data-em="url" value="${esc(d.emby.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Emby server.</span></div>
           <div class="field"><label for="sEmKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sEmKey" data-em="api_key" value="" placeholder="${esc(keyHint("emby"))}"><span class="hint">From Emby's Dashboard, API Keys. ${keySaved("emby") ? "Leave empty to keep the saved key." : ""}</span></div>
@@ -723,7 +727,18 @@ async function loadServerStatus(dest) {
   const when = last && !isNaN(last) ? `<span class="faint">Last sync ${esc(last.toLocaleString())}</span>` : "";
   // Switched off and saved: offer to take coax out of the server (only its own libraries and files).
   const remove = !s.enabled && cfg[dest]?.url ? `<div style="margin-top:8px"><button class="btn btn-sm btn-danger" ${SERVER[dest].remove}>${icon("trash")}Remove coax's libraries and files from ${n}</button></div>` : "";
-  el.innerHTML = `<div class="row row-wrap" style="gap:6px">${parts.join("")}${when}</div>${s.error ? `<div style="color:var(--bad);margin-top:6px">${esc(s.error)}</div>` : ""}${remove}`;
+  // Live TV summary (additive key from _media_status): counts, syncing pulse, its own error/shadow lines.
+  const lv = s.live;
+  const liveParts = [];
+  if (lv) {
+    if (lv.enabled) liveParts.push(`<span class="badge">${lv.served.length} of ${lv.lineups.length} live ${lv.lineups.length === 1 ? "lineup" : "lineups"}</span>`);
+    else if (lv.lineups.length) liveParts.push(`<span class="badge">Live TV off</span>`);
+    if (lv.syncing) liveParts.push(`<span class="badge badge-info"><span class="dot pulse"></span>Syncing live</span>`);
+  }
+  const liveError = lv?.error ? `<div style="color:var(--bad);margin-top:6px">${esc(lv.error)}</div>` : "";
+  const liveShadow = lv?.shadowed ? `<div class="faint small" style="color:var(--warn);margin-top:6px">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} Another guide provider in ${esc(n)} covers all tuners and may shadow coax's guide. coax left it alone — scope or remove it in ${esc(n)}'s dashboard if programs are missing.</div>` : "";
+  const liveRow = liveParts.length ? `<div class="row row-wrap" style="gap:6px;margin-top:6px">${liveParts.join("")}</div>` : "";
+  el.innerHTML = `<div class="row row-wrap" style="gap:6px">${parts.join("")}${when}</div>${liveRow}${s.error ? `<div style="color:var(--bad);margin-top:6px">${esc(s.error)}</div>` : ""}${liveError}${liveShadow}${remove}`;
 }
 async function removeServer(dest) {
   const n = SERVER[dest].name;
@@ -742,6 +757,13 @@ async function syncServer(dest) {
   if (dirty) return toast("Save the settings first", `Sync uses the saved ${n} settings.`, "warn");
   try { await serverApi(dest, "Sync")(); toast(`${n} sync started`, `New titles show in ${n} after its next library scan.`, "ok"); }
   catch (e) { toastError(`Could not start the ${n} sync`, e?.status === 404 ? { message: `${n} is not available in this build.` } : e); }
+  setTimeout(() => loadServerStatus(dest), 1500);
+}
+async function syncLiveServer(dest) {
+  const n = SERVER[dest].name;
+  if (dirty) return toast("Save the settings first", `Live sync uses the saved ${n} settings.`, "warn");
+  try { await serverApi(dest, "LiveSync")(); toast(`${n} live sync started`, ``, "ok"); }
+  catch (e) { toastError(`Could not start the ${n} live sync`, e?.status === 404 ? { message: `${n} live TV is not available in this build.` } : e); }
   setTimeout(() => loadServerStatus(dest), 1500);
 }
 function xsHtml() {
@@ -1133,8 +1155,12 @@ function wire() {
     if (pd) { disconnectPlex(pd); return; }
     const js = e.target.closest("[data-jfsync]");
     if (js) { busy(js, () => syncServer("jellyfin")); return; }
+    const jls = e.target.closest("[data-jflivesync]");
+    if (jls) { busy(jls, () => syncLiveServer("jellyfin")); return; }
     const es = e.target.closest("[data-emsync]");
     if (es) { busy(es, () => syncServer("emby")); return; }
+    const els = e.target.closest("[data-emlivesync]");
+    if (els) { busy(els, () => syncLiveServer("emby")); return; }
     const ec = e.target.closest("[data-emcheck]");
     if (ec) { busy(ec, () => checkFolder("emby")); return; }
     const er = e.target.closest("[data-emremove]");
@@ -1223,7 +1249,9 @@ async function save() {
   if (jf.enabled && !jf.url) return warnAt("outputs","Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
   if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("outputs","Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
   if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return warnAt("outputs","Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
-  const jellyfin = { enabled: !!jf.enabled, url: jf.url, folder: String(jf.folder).trim(), jellyfin_folder: String(jf.jellyfin_folder).trim() };
+  if (jf.live_enabled && !jf.url) return warnAt("outputs","Jellyfin live TV needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
+  if (jf.live_enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("outputs","Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
+  const jellyfin = { enabled: !!jf.enabled, live_enabled: !!jf.live_enabled, url: jf.url, folder: String(jf.folder).trim(), jellyfin_folder: String(jf.jellyfin_folder).trim() };
   // A new key replaces the saved one. Without one, a masked key is left out (the server keeps the stored one) and a
   // key the server sent in full goes back unchanged.
   const oldKey = String(cfg.jellyfin?.api_key || "");
@@ -1236,7 +1264,9 @@ async function save() {
   if (em.enabled && !em.url) return warnAt("outputs","Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
   if (em.enabled && !em.api_key && !keySaved("emby")) return warnAt("outputs","Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
   if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return warnAt("outputs","Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
-  const emby = { enabled: !!em.enabled, url: em.url, folder: String(em.folder).trim(), emby_folder: String(em.emby_folder).trim() };
+  if (em.live_enabled && !em.url) return warnAt("outputs","Emby live TV needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
+  if (em.live_enabled && !em.api_key && !keySaved("emby")) return warnAt("outputs","Emby live TV needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
+  const emby = { enabled: !!em.enabled, live_enabled: !!em.live_enabled, url: em.url, folder: String(em.folder).trim(), emby_folder: String(em.emby_folder).trim() };
   const oldEmbyKey = String(cfg.emby?.api_key || "");
   if (em.api_key) emby.api_key = em.api_key;
   else if (oldEmbyKey && !oldEmbyKey.includes("*")) emby.api_key = oldEmbyKey;

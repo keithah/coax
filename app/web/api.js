@@ -101,6 +101,14 @@ export const routes = {
   lineup: (id) => `/api/lineups/${enc(id)}`,
   lineupDvr: (id) => `/api/lineups/${enc(id)}/dvr`,
   lineupDvrSync: (id) => `/api/lineups/${enc(id)}/dvr/sync`,
+  lineupJellyfin: (id) => `/api/lineups/${enc(id)}/jellyfin`,
+  lineupJellyfinSync: (id) => `/api/lineups/${enc(id)}/jellyfin/sync`,
+  lineupJellyfinRemove: (id) => `/api/lineups/${enc(id)}/jellyfin/remove`,
+  lineupEmby: (id) => `/api/lineups/${enc(id)}/emby`,
+  lineupEmbySync: (id) => `/api/lineups/${enc(id)}/emby/sync`,
+  lineupEmbyRemove: (id) => `/api/lineups/${enc(id)}/emby/remove`,
+  jellyfinLiveSync: () => "/api/jellyfin/live/sync",
+  embyLiveSync: () => "/api/emby/live/sync",
   lineupCollections: (id) => `/api/lineups/${enc(id)}/collections`,
   lineupMatch: (id) => `/api/lineups/${enc(id)}/match`,
   collectionMode: () => "/api/collections/mode",
@@ -326,6 +334,17 @@ export const api = {
   // body {guide, limit, numbering, start_number, logos, name}
   addLineupToDvr: (id, opts) => post(routes.lineupDvr(id), opts, { timeout: 90000 }),
   syncLineupDvr: (id) => post(routes.lineupDvrSync(id), {}, { timeout: 90000 }),
+  // Live TV in Jellyfin/Emby: the same per-lineup shape as Channels DVR, plus an explicit Remove.
+  lineupJellyfin: (id) => get(routes.lineupJellyfin(id), { timeout: 15000 }),
+  addLineupToJellyfin: (id) => post(routes.lineupJellyfin(id), {}, { timeout: 90000 }),
+  syncLineupJellyfin: (id) => post(routes.lineupJellyfinSync(id), {}, { timeout: 90000 }),
+  removeLineupJellyfin: (id) => post(routes.lineupJellyfinRemove(id), {}, { timeout: 30000 }),
+  lineupEmby: (id) => get(routes.lineupEmby(id), { timeout: 15000 }),
+  addLineupToEmby: (id) => post(routes.lineupEmby(id), {}, { timeout: 90000 }),
+  syncLineupEmby: (id) => post(routes.lineupEmbySync(id), {}, { timeout: 90000 }),
+  removeLineupEmby: (id) => post(routes.lineupEmbyRemove(id), {}, { timeout: 30000 }),
+  jellyfinLiveSync: () => post(routes.jellyfinLiveSync(), {}),
+  embyLiveSync: () => post(routes.embyLiveSync(), {}),
   // Channel collections: the lineup's groups, and switching one on or off. A first switch-on of a name the DVR
   // already has answers 409 with err.body.clash = {name, items}; send it again with clash "shared" or "mine".
   lineupCollections: (id) => get(routes.lineupCollections(id), { timeout: 15000 }),
