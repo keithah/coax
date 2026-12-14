@@ -403,6 +403,54 @@ return [html.includes('aria-label="Remove B (Beta IPTV)"'), html.includes('aria-
             '.backup-item[data-i="1"] [data-rm]',
         ]])
 
+    def test_frame_focus_signature_names_each_control(self):
+        setup = """
+const el = (attrs = {}, o = {}) => ({ id: o.id || "", tagName: o.tagName || "BUTTON",
+  value: o.value || "", defaultValue: o.defaultValue || "", selectionStart: o.start ?? null, selectionEnd: o.end ?? null,
+  hasAttribute: (n) => n in attrs, getAttribute: (n) => attrs[n] ?? null,
+  closest: (s) => (o.closest || {})[s] || null });
+const inToolbar = { ".toolbar": {} }, inCounters = { ".counters": {} }, inPanel = { ".cat-panel": {} }, inHead = { ".page-head": {} };
+const row5 = { "tr[data-id]": { dataset: { id: "5" } } };
+""" + grab("frameFocusSig") + grab("sigFor")
+        got = self.run_js(setup, """
+return [
+  frameFocusSig(el({ "data-tab": "events" })).sel,
+  frameFocusSig(el({ "data-filter": "review" }, { closest: inToolbar })).sel,
+  frameFocusSig(el({ "data-filter": "review" }, { closest: inCounters })).sel,
+  frameFocusSig(el({}, { id: "sortSel", tagName: "SELECT" })).sel,
+  frameFocusSig(el({ "data-sel": "" }, { tagName: "INPUT", closest: row5 })).sel,
+  frameFocusSig(el({ "data-act": "panel" }, { closest: row5 })).sel,
+  frameFocusSig(el({ "data-act": "toggle-catalog" }, { closest: inPanel })).sel,
+  frameFocusSig(el({ "data-act": "toggle-catalog" }, { closest: inHead })).sel,
+  frameFocusSig(el({ "data-ch-q": "" }, { tagName: "INPUT", value: "cat", defaultValue: "", start: 3, end: 3, closest: inToolbar })),
+];""")
+        self.assertEqual(got[:8], ['[data-tab="events"]', '.toolbar [data-filter="review"]', '.counters [data-filter="review"]',
+                                   '#sortSel', 'tr[data-id="5"] [data-sel=""]', 'tr[data-id="5"] [data-act="panel"]',
+                                   '.cat-panel [data-act="toggle-catalog"]', '.page-head [data-act="toggle-catalog"]'])
+        self.assertEqual(got[8], {"sel": '.toolbar [data-ch-q=""]', "value": "cat", "typed": True, "start": 3, "end": 3})
+
+    def test_frame_focus_restore_refocuses_the_captured_control(self):
+        setup = """
+const el = (attrs = {}, o = {}) => ({ id: o.id || "", tagName: o.tagName || "BUTTON",
+  value: o.value || "", defaultValue: o.defaultValue || "", selectionStart: o.start ?? null, selectionEnd: o.end ?? null,
+  hasAttribute: (n) => n in attrs, getAttribute: (n) => attrs[n] ?? null,
+  closest: (s) => (o.closest || {})[s] || null });
+const active = el({ "data-ch-q": "" }, { tagName: "INPUT", value: "cat", defaultValue: "", start: 3, end: 3, closest: { ".toolbar": {} } });
+const target = { value: "", focused: false, sel: null, focus() { this.focused = true; }, setSelectionRange(a, b) { this.sel = [a, b]; } };
+const seen = [];
+const root = { contains: (x) => x === active, querySelector: (s) => { seen.push(s); return target; } };
+document.activeElement = active;
+""" + grab("frameFocusSig") + grab("sigFor") + grab("captureFrameFocus") + grab("restoreFrameFocus")
+        got = self.run_js(setup, """
+const sig = captureFrameFocus();
+restoreFrameFocus(sig);
+const first = [sig.sel, target.focused, target.value, target.sel, seen];
+target.focused = false;
+restoreFrameFocus(null);
+return [...first, target.focused];""")
+        self.assertEqual(got, ['.toolbar [data-ch-q=""]', True, "cat", [3, 3], ['.toolbar [data-ch-q=""]'], False])
+        self.assertNotIn("cs.outerHTML !== html", read("pages", "channels.js"))
+
 
 if __name__ == "__main__":
     unittest.main()

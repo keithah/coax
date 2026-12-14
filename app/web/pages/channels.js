@@ -161,13 +161,22 @@ async function loadView() {
 }
 function renderView() {
   normalizeFilters();
+  const keep = captureFrameFocus();
   const head = $("#lvHead", root), so = $("#sortSel", root), cs = $(".counters", root);
   const set = (el, html) => { if (el && el.lastHtml !== html) { el.innerHTML = html; el.lastHtml = html; } };
   set(head, viewHeadHtml());
   set(so, sortOpts());
-  if (cs) { const html = countersHtml(counters()); if (cs.outerHTML !== html) cs.outerHTML = html; }
+  if (cs) {
+    const html = countersHtml(counters());
+    if (cs.lastHtml !== html) {
+      cs.outerHTML = html;
+      const nc = $(".counters", root);
+      if (nc) nc.lastHtml = html;
+    }
+  }
   syncSelectionBar();
   renderRows();
+  restoreFrameFocus(keep);
 }
 
 // ---------- Derived ----------
@@ -306,17 +315,50 @@ function pendingCheckedCount() {
 }
 
 // ---------- Frame ----------
+function frameFocusSig(a) {
+  if (!a || !a.hasAttribute) return null;
+  if (a.id) return sigFor(`#${CSS.escape(a.id)}`, a);
+  const tr = a.closest?.("tr[data-id]");
+  const ctl = ["data-tab", "data-filter", "data-act", "data-sel", "data-num", "data-enabled", "data-drag", "data-bcheck", "data-gcheck", "data-cat-provider", "data-cat-group", "data-cat-all", "data-check-all", "data-k", "data-ch-q"].find((n) => a.hasAttribute(n));
+  if (!ctl) {
+    const href = a.getAttribute?.("href");
+    return href ? sigFor(`a[href="${CSS.escape(href)}"]`, a) : null;
+  }
+  const scope = tr ? `tr[data-id="${CSS.escape(tr.dataset.id)}"] `
+    : a.closest?.(".cat-panel") ? ".cat-panel "
+    : a.closest?.(".counters") ? ".counters "
+    : a.closest?.(".page-head") ? ".page-head "
+    : a.closest?.(".toolbar") ? ".toolbar " : "";
+  return sigFor(`${scope}[${ctl}="${CSS.escape(a.getAttribute(ctl) ?? "")}"]`, a);
+}
+function sigFor(sel, a) {
+  const typed = a.tagName === "INPUT" && a.value !== a.defaultValue;
+  return { sel, value: a.value, typed, start: a.selectionStart, end: a.selectionEnd };
+}
+function captureFrameFocus() {
+  const a = document.activeElement;
+  return a && root?.contains?.(a) ? frameFocusSig(a) : null;
+}
+function restoreFrameFocus(sig) {
+  if (!sig?.sel) return;
+  const el = root?.querySelector(sig.sel);
+  if (!el) return;
+  if (sig.typed) el.value = sig.value;
+  el.focus({ preventScroll: true });
+  if (sig.typed && sig.start != null) { try { el.setSelectionRange(sig.start, sig.end); } catch {} }
+}
 function renderFrame() {
   if (!S) return;
   normalizeFilters();
   saveDraft();
-  // Rebuilding the page resets scroll; keep the table and window where they were (e.g. after a save).
+  const keep = captureFrameFocus();
   const tw = $(".table-wrap", root);
-  const keep = { table: tw ? tw.scrollTop : 0, win: window.scrollY };
+  const keepScroll = { table: tw ? tw.scrollTop : 0, win: window.scrollY };
   renderFrameInner();
   const tw2 = $(".table-wrap", root);
-  if (tw2) tw2.scrollTop = keep.table;
-  window.scrollTo(0, keep.win);
+  if (tw2) tw2.scrollTop = keepScroll.table;
+  window.scrollTo(0, keepScroll.win);
+  restoreFrameFocus(keep);
 }
 // A filter whose rows are all gone falls back to All, and a group that no longer exists is cleared, so the page
 // never sits on an empty, unhighlighted filter.
@@ -814,7 +856,14 @@ function refreshPendingBar() {
   const bar = $(".pending-bar", root);
   if (bar) bar.outerHTML = pendingBar();
   const cs = $(".counters", root);
-  if (cs) cs.outerHTML = countersHtml(counters());
+  if (cs) {
+    const html = countersHtml(counters());
+    if (cs.lastHtml !== html) {
+      cs.outerHTML = html;
+      const nc = $(".counters", root);
+      if (nc) nc.lastHtml = html;
+    }
+  }
   saveDraft();
 }
 
