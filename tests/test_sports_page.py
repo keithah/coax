@@ -134,22 +134,21 @@ Date.now = () => %d;
         row = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_FC, "on": ["ESPN", "B", "C", "D"]}))
         self.assertIn('<span class="sp-on faint small">ESPN, B, C +1</span>', row)   # the networks, then who has it
         # a badge per provider, each in its own kind's colour
-        self.assertRegex(row, r'class="badge badge-ok">FastChannels</span><span class="badge badge-info">My IPTV</span>')
+        self.assertRegex(row, r'class="badge badge-ok">FC · Peacock 1</span><span class="badge badge-info">My IPTV · EPL 03[^<]*</span>')
         self.assertIn("Add to guide", html)
         self.assertNotIn("http", html)
         fc = self.run_js("return gameHtml(%s, true);" % json.dumps(GAME_FC))
         self.assertIn("Channel 6003 from Sun 16:00", fc)
         self.assertIn("Mon 16:00", fc)                              # a team's games carry their day
         self.assertIn("Premier League", fc)                         # and their competition
-        self.assertRegex(fc, r'class="badge badge-ok">FastChannels</span><span class="badge badge-info">My IPTV</span>')
-        self.assertRegex(fc, r"<ol class=\"sp-pop\"><li><b>FastChannels</b> Peacock 1 .*broadcaster Peacock.*<li><b>My IPTV</b> EPL 03")
-        # same-named providers of different kinds keep separate badges; same kind shares one
-        twin = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_FC, "sources": [
-            {"provider": "TV", "provider_kind": "hdhomerun", "name": "KTVU-HD", "why": "broadcaster Fox (KTVU)"},
-            {"provider": "TV", "provider_kind": "iptv", "name": "US: FOX", "why": "broadcaster Fox"},
-            {"provider": "TV", "provider_kind": "iptv", "name": "US: FOX HD", "why": "broadcaster Fox"}]}))
-        self.assertRegex(twin, r'class="badge badge-ok">TV</span><span class="badge badge-info">TV</span>')
-        self.assertIn('aria-label="Sources: TV (HDHomeRun), TV (IPTV)"', twin)
+        self.assertRegex(fc, r'class="badge badge-ok">FC · Peacock 1</span><span class="badge badge-info">My IPTV · EPL 03[^<]*</span>')
+        self.assertRegex(fc, r"<ol class=\"sp-pop\"><li><b>FC</b> Peacock 1 .*broadcaster Peacock.*<li><b>My IPTV</b> EPL 03")
+        # a FastChannels source names its service; the same channel listed twice is one badge
+        peacock = {"provider": "FastChannels", "provider_id": "p4", "provider_kind": "fastchannels",
+                   "group": "Peacock", "name": "Premier League TV"}
+        named = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_FC, "sources": [peacock, peacock]}))
+        self.assertEqual(named.count('>Peacock · Premier League TV</span>'), 1)
+        self.assertIn('aria-label="Sources: Peacock · Premier League TV"', named)
         bare = self.run_js("return gameHtml(%s);" % json.dumps(GAME_NONE))
         self.assertIn('aria-label="No source (in guide)"', bare)
 
@@ -171,7 +170,7 @@ Date.now = () => %d;
         self.assertIn('<a class="btn btn-primary" href="%s" target="_blank" rel="noopener">' % WATCH, html)
         self.assertNotIn("Record", html)
         # each source's provider name (the panel names providers, as the row badges do)
-        self.assertRegex(html, r"FastChannels</span><span>Peacock 1<span class=\"faint small\"> · broadcaster Peacock.*My IPTV</span><span>EPL 03")
+        self.assertRegex(html, r"FC</span><span>Peacock 1<span class=\"faint small\"> · broadcaster Peacock.*My IPTV</span><span>EPL 03")
         # the panel's network line lists every network, uncapped (the row caps at three)
         net = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE_TEAMS, "on": ["ESPN", "FOX", "CBS", "NBC", "USA"]}))
         self.assertIn("On ESPN, FOX, CBS, NBC, USA", net)

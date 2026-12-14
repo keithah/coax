@@ -39,7 +39,7 @@ class FindTest(unittest.TestCase):
         self.assertEqual([s["stream_id"] for s in got], [7])
         self.assertEqual(got[0]["why"], "package Peacock")
         self.assertFalse(got[0]["evidence"])
-        self.assertEqual(set(got[0]), {"provider", "provider_name", "provider_kind", "stream_id", "name", "why",
+        self.assertEqual(set(got[0]), {"provider", "provider_name", "provider_kind", "stream_id", "name", "group", "why",
                                        "evidence"})
 
     def test_fox_4k_for_fox(self):

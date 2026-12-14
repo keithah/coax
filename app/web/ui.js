@@ -5,6 +5,8 @@ export const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel
 
 const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 export const flag = (cc) => /^[A-Za-z]{2}$/.test(cc || "") ? String.fromCodePoint(...[...cc.toUpperCase()].map((c) => 0x1F1A5 + c.charCodeAt(0))) : "";
+// The default FastChannels provider name, shortened where rows are narrow; a name the user chose stays.
+export const shortProvider = (name) => (name === "FastChannels" ? "FC" : name);
 export const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ESC[c]);
 
 export function debounce(fn, ms = 200) {

@@ -778,6 +778,8 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
             "sources": [{"provider": s.get("provider_name") or s.get("provider") or "",
                          "provider_id": str(s.get("provider") or ""), "provider_kind": s.get("provider_kind") or "",
                          "name": s.get("name") or "",
+                         # FastChannels only: its group is the service. An M3U group title can carry a login.
+                         "group": (s.get("group") or "") if s.get("provider_kind") == "fastchannels" else "",
                          "why": s.get("why") or (s.get("evidence") if isinstance(s.get("evidence"), str) else "")}
                         for s in sources],
             "watch": watch}

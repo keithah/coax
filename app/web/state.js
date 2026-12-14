@@ -1,5 +1,6 @@
 // Shared cached data with cheap invalidation. Pages call load*() and get fresh-enough copies.
 import { api } from "./api.js";
+import { shortProvider } from "./ui.js";
 
 const cache = new Map();
 
@@ -39,7 +40,7 @@ export function normalizeGroups(data, provider) {
 }
 
 export function providerName(providers, id) {
-  return providers.find((p) => p.id === id)?.name || id || "Unknown";
+  return shortProvider(providers.find((p) => p.id === id)?.name) || id || "Unknown";
 }
 
 // Catalog page result: {total, offset, limit, items}.

@@ -2397,9 +2397,9 @@ names it (`#/sports/browse?league=...` or `?team=...`), so the browser's Back bu
 the address can be bookmarked. A league opened that way is shown even in its off-season.
 
 Each game row leads with the networks carrying it (the US ones; every country's when none is US), then a
-badge per provider that has it — FastChannels, HDHomeRun, your IPTV providers — or a highlighted *No source*
-when none of them carries it. Tap or hover the badges to see every source, best first, and why
-coax thinks it carries the game. An event without two teams (a fight card, a race, a golf tournament) is found by its
+badge per channel that has it, on one line (the FastChannels service, such as Peacock, or your provider's
+name, then the channel), or a highlighted *No source* when nothing carries it. Scroll the line sideways when it
+does not fit. Tap or hover the badges to see every source, best first, and why coax thinks it carries the game. An event without two teams (a fight card, a race, a golf tournament) is found by its
 name: a stream or guide listing named for it (*UFC 335*, *Grant Thornton Invitational*) with a time during the
 event. A tuner channel whose name is a call sign (*KTVU*) counts for its
 network (FOX): coax reads the call sign to network map from your Gracenote lineup index.
