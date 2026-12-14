@@ -1589,7 +1589,7 @@ class DvrAdminRestoreTests(DvrTestCase):
             dvradmin._RESTORE_LOCK.release()
 
     def test_restore_upload_invalid_filename_is_400_with_no_call(self):
-        for filename in ("", None, 123, "a\x00b", b"up.zip"):
+        for filename in ("", None, 123, "a\x00b", b"up.zip", "a\r\nb.zip", "a\tb", "a\x01b", "a\x7fb"):
             with self.subTest(filename=filename):
                 seen, call = self.injected_restore()
                 with mock.patch.object(dvradmin.requests, "post") as post:

@@ -846,7 +846,7 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
     url = channels_dvr.require_on(cfg)
     if confirm is not True:
         raise channels_dvr.DvrError("restoring a Channels DVR backup needs confirm", 400)
-    if not isinstance(filename, str) or not filename or "\x00" in filename:
+    if not isinstance(filename, str) or not filename or any(ord(c) < 32 or ord(c) == 127 for c in filename):
         raise channels_dvr.DvrError("invalid Channels DVR backup filename %r" % (filename,), 400)
     call = call or channels_dvr._call
     with _restore_lock():
