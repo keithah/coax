@@ -104,7 +104,11 @@ def stream_desc(cfg, lineup_id, ch, base_url, catalog_lookup=None, direct_hls=No
             stream = dict(_catalog_stream(catalog_lookup, ref.get("provider"), ref.get("stream_id")) or {})
             if isinstance(ref.get("drm"), dict) and "drm" not in stream:
                 stream["drm"] = ref["drm"]
-            for key in ("drm_manifest_url", "manifest_url", "license_url", "license_type", "license_headers"):
+            # Every top-level key _complete_drm reads off a stream: drm_manifest_url,
+            # manifest_url, license_url, license_type, drm_type, license_headers (M2 added
+            # drm_type; the rest were already merged). The drm{} sub-keys ride the dict above.
+            for key in ("drm_manifest_url", "manifest_url", "license_url", "license_type",
+                        "drm_type", "license_headers"):
                 if key in ref and key not in stream:
                     stream[key] = ref[key]
         complete = _complete_drm(stream)

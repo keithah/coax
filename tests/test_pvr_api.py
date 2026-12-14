@@ -800,6 +800,20 @@ class PvrStreamDescTests(unittest.TestCase):
         ch = self.ch([{"provider": "offp", "stream_id": "9"}, {"provider": "fc1", "stream_id": "9"}])
         self.assertEqual(self.desc(ch, catalog=catalog)["url"], COMPLETE_DRM["manifest_url"])
 
+    def test_ref_only_drm_type_completes(self):
+        # M2: _complete_drm accepts a top-level drm_type on the catalog stream, so a ref
+        # carrying drm_type alone (catalog has manifest+license, no type anywhere) completes.
+        catalog = {("fc1", "9"): {"stream_id": "9", "drm_manifest_url": COMPLETE_DRM["manifest_url"],
+                                   "license_url": COMPLETE_DRM["license_url"]}}
+        ch = self.ch([{"provider": "fc1", "stream_id": "9", "drm_type": "widevine"}])
+        d = self.desc(ch, catalog=catalog)
+        self.assertEqual(d["kind"], "hls")
+        self.assertEqual(d["drm"]["type"], "widevine")
+        self.assertEqual(d["drm"]["key_system"], "com.widevine.alpha")
+        # Without the ref's drm_type the same catalog stream stays incomplete -> TS fallback.
+        ch = self.ch([{"provider": "fc1", "stream_id": "9"}])
+        self.assertEqual(self.desc(ch, catalog=catalog)["kind"], "ts")
+
     def test_ref_carried_drm_data_counts(self):
         ch = self.ch([{"provider": "fc1", "stream_id": "9", "drm": dict(COMPLETE_DRM)}])
         self.assertEqual(self.desc(ch, catalog={})["url"], COMPLETE_DRM["manifest_url"])
