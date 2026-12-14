@@ -82,6 +82,50 @@ class LiveDestConfigTest(unittest.TestCase):
                 configmod.validate(bad)
             self.assertIn("%s.live_enabled must be true or false" % dest, str(cm.exception))
 
+    def test_live_enabled_requires_the_same_connection_fields_as_enabled(self):
+        # Live TV is gated on live_enabled alone, so live-only needs the same server
+        # connection fields enabled requires — otherwise the syncer runs against nothing.
+        # Jellyfin: url, then an API key or a Quick Connect token.
+        cfg = self.cfg()
+        cfg["jellyfin"].update(enabled=False, live_enabled=True, url="", api_key="", token="")
+        with self.assertRaises(configmod.ConfigError) as cm:
+            configmod.validate(cfg)
+        self.assertIn("jellyfin.url is required", str(cm.exception))
+        cfg["jellyfin"]["url"] = "http://jf:8096"
+        with self.assertRaises(configmod.ConfigError) as cm:
+            configmod.validate(cfg)
+        self.assertIn("Connect to Jellyfin", str(cm.exception))
+        cfg["jellyfin"]["token"] = "quick-connect"
+        configmod.validate(cfg)                       # a token satisfies it, as for enabled
+        # Emby: url, then an API key.
+        cfg = self.cfg()
+        cfg["emby"].update(enabled=False, live_enabled=True, url="", api_key="")
+        with self.assertRaises(configmod.ConfigError) as cm:
+            configmod.validate(cfg)
+        self.assertIn("emby.url is required", str(cm.exception))
+        cfg["emby"]["url"] = "http://em:8096"
+        with self.assertRaises(configmod.ConfigError) as cm:
+            configmod.validate(cfg)
+        self.assertIn("enter an Emby API key", str(cm.exception))
+        cfg["emby"]["api_key"] = "k"
+        configmod.validate(cfg)
+        # Plex: the identity URL (the url-ish field only — identity_dir's path rule stays enabled's).
+        cfg = self.cfg()
+        cfg["plex"].update(enabled=False, live_enabled=True, identity_url="", identity_dir="")
+        with self.assertRaises(configmod.ConfigError) as cm:
+            configmod.validate(cfg)
+        self.assertIn("plex.identity_url is required", str(cm.exception))
+        cfg["plex"]["identity_url"] = "http://identity:33400"
+        configmod.validate(cfg)
+        # Live off and missing fields: unchanged, still fine (existing configs unaffected).
+        cfg = self.cfg()
+        for dest in ("jellyfin", "emby", "plex"):
+            cfg[dest].update(enabled=False, live_enabled=False)
+        cfg["jellyfin"].update(url="", api_key="", token="")
+        cfg["emby"].update(url="", api_key="")
+        cfg["plex"].update(identity_url="")
+        configmod.validate(cfg)
+
 
 class SportsConfigTest(unittest.TestCase):
     def test_default(self):

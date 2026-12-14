@@ -593,14 +593,18 @@ def validate(cfg):
     if plex_available():   # without Plex nothing listens on plex.port, and Settings does not show it
         _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
     _str(plex.get("identity_dir"), "plex.identity_dir")
-    _url(plex.get("identity_url", ""), "plex.identity_url", required=plex["enabled"])
+    # Live TV runs on live_enabled alone, so it needs the identity URL too (identity_dir's
+    # full-path rule below stays tied to enabled: only the url-ish field is mirrored).
+    _url(plex.get("identity_url", ""), "plex.identity_url",
+         required=plex["enabled"] or plex.get("live_enabled", False) is True)
     if plex["enabled"]:
         _require(plex["identity_dir"].startswith("/"), "plex.identity_dir must be a full path, like /plex-identity")
     jellyfin = cfg.get("jellyfin")
     _require(isinstance(jellyfin, dict), "jellyfin must be an object")
     _require(isinstance(jellyfin.get("enabled"), bool), "jellyfin.enabled must be true or false")
     _require(isinstance(jellyfin.get("live_enabled", False), bool), "jellyfin.live_enabled must be true or false")
-    _url(jellyfin.get("url", ""), "jellyfin.url", required=jellyfin["enabled"])
+    _url(jellyfin.get("url", ""), "jellyfin.url",
+         required=jellyfin["enabled"] or jellyfin.get("live_enabled", False) is True)
     _str(cfg.get("thesportsdb_key", ""), "thesportsdb_key")
     tunnel = cfg.get("tunnel")
     _require(isinstance(tunnel, dict), "tunnel must be an object")
@@ -612,7 +616,7 @@ def validate(cfg):
     _str(jellyfin.get("api_key"), "jellyfin.api_key")
     _str(jellyfin.get("token"), "jellyfin.token")
     _str(jellyfin.get("user"), "jellyfin.user")
-    if jellyfin["enabled"]:
+    if jellyfin["enabled"] or jellyfin.get("live_enabled", False) is True:
         _require(jellyfin["api_key"].strip() != "" or jellyfin["token"].strip() != "",
                  "Connect to Jellyfin (Quick Connect) or enter an API key (Jellyfin Dashboard, API Keys)")
     _media_folders(jellyfin, "jellyfin")
@@ -620,9 +624,10 @@ def validate(cfg):
     _require(isinstance(emby, dict), "emby must be an object")
     _require(isinstance(emby.get("enabled"), bool), "emby.enabled must be true or false")
     _require(isinstance(emby.get("live_enabled", False), bool), "emby.live_enabled must be true or false")
-    _url(emby.get("url", ""), "emby.url", required=emby["enabled"])
+    _url(emby.get("url", ""), "emby.url",
+         required=emby["enabled"] or emby.get("live_enabled", False) is True)
     _str(emby.get("api_key"), "emby.api_key")
-    if emby["enabled"]:
+    if emby["enabled"] or emby.get("live_enabled", False) is True:
         _require(emby["api_key"].strip() != "", "enter an Emby API key (Emby Dashboard, API Keys)")
     _media_folders(emby, "emby")
     _egress(cfg)
