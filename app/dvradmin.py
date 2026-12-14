@@ -18,11 +18,28 @@ ship until the maintainer clicks each one once against the real DVR (.10) — re
 bare-PUT it empty (confirm it shows empty, not inherited), DELETE it back to inherit, copy
 global→client, reset (confirm the sidebar survives), sidebar ≤15 round-trip — with
 remove-client verified LAST, on a sacrificial stale client only.
+
+Backup writes are core only too — no routes, UI or download-streaming handler yet (the handler is
+the next sub-task; backup_download_request only builds the URL it will stream from). MANUAL GATE:
+a restore bounces the real Channels DVR server, so no backup button (create, download, delete,
+restore, restore-from-file) ships until the maintainer clicks each one through once against .10 —
+Back Up Now, download the new backup through coax (the zip opens), delete a scratch backup, restore
+the test backup and watch the bounce + re-enable (or the still-down copy path), then a
+restore-from-file round-trip of the downloaded zip.
 """
 
+import logging
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
 from urllib.parse import quote, urlencode
 
+import requests
+
 from app import channels_dvr
+
+log = logging.getLogger("coax.dvr")
 
 CLIENTS_PATH = "/dvr/clients/info"
 
@@ -411,3 +428,436 @@ def set_channelcollections(cfg, cid, slugs, call=None):
     cid = _cid(cid)
     slugs = _str_list(slugs, "channel collection slugs")
     return set_client_setting(cfg, cid, CHANNEL_COLLECTIONS_KEY, ",".join(slugs), call=call)
+
+
+# Backup writes. Shaping notes pinned by test: create is a body-less POST /backups with a 120 s
+# timeout; delete is DELETE /backups?Name=<name> (capital Name, urlencode) behind confirm;
+# download builds dvr_url + "/backups/download?name=<name>" (lowercase name) for the streaming
+# handler (next sub-task) and makes no call itself. Restore is the dangerous one: PUT
+# /backups/restore stops the DVR server and leaves it disabled, its answer may be lost in the
+# bounce (an unanswered DvrError is the expected outcome, never a failure), and the server is
+# brought back by polling GET /dvr after one re-enable POST /dvr {"path": <path captured before
+# the PUT>} on the first failed poll — the bundle's own setup flow, with the path from our own
+# GET /dvr, never from the browser. One restore (named or upload) at a time, module-wide.
+RESTORE_POLL = 3.0              # seconds between GET /dvr polls while a restore bounces the server
+RESTORE_TIMEOUT = 300           # give up polling (still-down) after this many seconds
+# 2 GiB — confirm order of magnitude at manual gate (backups are whole-database zips; the
+# server handler rejects Content-Length over this with 413 before parsing).
+BACKUP_UPLOAD_MAX = 2 * 1024 * 1024 * 1024
+
+_RESTORE_LOCK = threading.Lock()
+
+
+def _backup_name(name):
+    """A backup name for a query value: a non-empty string with no ``/``, no ``..`` and no
+    NUL (a plain DVR backup filename like ``backup-2026-12-11.zip``; spaces are fine, they
+    are urlencoded). Anything else is a DvrError 400 before any DVR call."""
+    if not isinstance(name, str) or not name or "/" in name or ".." in name \
+            or "\x00" in name or name == ".":
+        raise channels_dvr.DvrError("invalid Channels DVR backup name %r" % (name,), 400)
+    return name
+
+
+def backup_create(cfg, call=None):
+    """Create a backup now: POST /backups, no body, timeout=120 (a whole-database zip takes
+    a while). Returns the DVR's raw answer."""
+    channels_dvr.require_on(cfg)
+    call = call or channels_dvr._call
+    return call(cfg, "POST", "/backups", timeout=120)
+
+
+def backup_delete(cfg, name, confirm=False, call=None):
+    """Delete one backup: DELETE /backups?Name=<name> (capital ``Name``, urlencode — the
+    captured shape, unlike the download's lowercase ``name``). Requires ``confirm is True``
+    exactly — anything else is a DvrError 400 with no DVR call. Returns the raw answer."""
+    channels_dvr.require_on(cfg)
+    name = _backup_name(name)
+    if confirm is not True:
+        raise channels_dvr.DvrError("deleting a Channels DVR backup needs confirm", 400)
+    call = call or channels_dvr._call
+    return call(cfg, "DELETE", "/backups?" + urlencode({"Name": name}))
+
+
+def backup_download_request(cfg, name):
+    """The URL the streaming download handler will fetch a backup from, and the filename to
+    offer it under: (dvr_url + "/backups/download?" + urlencode({"name": name}), name) —
+    lowercase ``name`` per the captured shape. Validates and builds only: no DVR call here;
+    the server handler streams the bytes (next sub-task)."""
+    url = channels_dvr.require_on(cfg)
+    name = _backup_name(name)
+    return url + "/backups/download?" + urlencode({"name": name}), name
+
+
+@contextmanager
+def _restore_lock():
+    """One restore at a time across the module (named restore and upload share it): a
+    non-blocking acquire, so a second concurrent restore is a DvrError 409 with no DVR
+    call. Released on every exit path."""
+    if not _RESTORE_LOCK.acquire(blocking=False):
+        raise channels_dvr.DvrError("a Channels DVR backup restore is already in progress", 409)
+    try:
+        yield
+    finally:
+        _RESTORE_LOCK.release()
+
+
+def _before_path(cfg, call):
+    """The DVR's storage path from GET /dvr, captured before any restore PUT. A missing or
+    empty path is a DvrError 502 — never PUT blind, because the re-enable POST needs it."""
+    before = call(cfg, "GET", "/dvr")
+    path = before.get("path") if isinstance(before, dict) else None
+    if not isinstance(path, str) or not path:
+        raise channels_dvr.DvrError(
+            "Channels DVR did not report its storage path; refusing to restore blind", 502)
+    return path
+
+
+def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
+             sleep=time.sleep, clock=time.monotonic):
+    """Poll GET /dvr until it answers or ``timeout`` seconds pass (``poll`` seconds apart;
+    ``sleep``/``clock`` injectable for tests). On the FIRST failed poll, POST the re-enable
+    exactly once: POST /dvr {"path": before_path} — the setup-flow variant, with the path
+    captured pre-restore, never user input. The POST's own failure is logged and ignored:
+    the poll result decides. Returns {"ok": True, "state": "up", "path": …} on the first
+    answering poll (which may be the first, if the server never went away), else
+    {"ok": False, "state": "still-down", "path": …} — still-down never raises."""
+    deadline = clock() + timeout
+    reenabled = False
+    while True:
+        try:
+            call(cfg, "GET", "/dvr")
+            return {"ok": True, "state": "up", "path": before_path}
+        except channels_dvr.DvrError as exc:
+            if not reenabled:
+                reenabled = True
+                try:
+                    call(cfg, "POST", "/dvr", {"path": before_path})
+                except channels_dvr.DvrError as post_exc:
+                    log.warning("Channels DVR restore: re-enable POST /dvr failed; "
+                                "polling decides: %s", post_exc)
+            remaining = deadline - clock()
+            if remaining <= 0:
+                return {"ok": False, "state": "still-down", "path": before_path}
+            sleep(min(poll, remaining))
+
+
+def backup_restore(cfg, name, confirm=False, call=None, poll=RESTORE_POLL,
+                   timeout=RESTORE_TIMEOUT, sleep=time.sleep, clock=time.monotonic):
+    """Restore one backup by name — this bounces the Channels DVR server. Requires
+    ``confirm is True`` exactly (400, no call, otherwise) and the module restore lock
+    (409 if a restore is already running). Sequence, all under the lock:
+    1. GET /dvr and capture path (missing → DvrError 502, before any PUT);
+    2. PUT /backups/restore {"Name": name} — an ``unanswered`` DvrError is the expected
+       bounce (the request was carried out and the answer lost), so proceed; any other
+       DvrError propagates (restore refused, server presumed still up, no polling);
+    3. _wait_up: poll, one re-enable POST on the first failed poll, up or still-down.
+    Returns _wait_up's {"ok", "state", "path"} dict."""
+    channels_dvr.require_on(cfg)
+    name = _backup_name(name)
+    if confirm is not True:
+        raise channels_dvr.DvrError("restoring a Channels DVR backup needs confirm", 400)
+    call = call or channels_dvr._call
+    with _restore_lock():
+        before_path = _before_path(cfg, call)
+        try:
+            call(cfg, "PUT", "/backups/restore", {"Name": name})
+        except channels_dvr.DvrError as exc:
+            if not getattr(exc, "unanswered", False):
+                raise
+        return _wait_up(cfg, before_path, call, poll=poll, timeout=timeout,
+                        sleep=sleep, clock=clock)
+
+
+# Multipart parsing for restore-upload. Minimal stdlib-only parser (cgi is gone in 3.13):
+# the stream is read in 256 KiB chunks and at most len(boundary)+4 bytes are ever held back
+# unresolved (a delimiter split across chunks), splitting only on \r\n--<boundary> followed
+# by \r\n (next part) or -- (final) — boundary-like bytes mid-line or followed by other
+# characters are payload. Part headers are capped at 8 KiB; file parts spool to a
+# TemporaryFile (the payload is never fully in RAM), text fields are collected as strings.
+_MULTIPART_CHUNK = 256 * 1024
+_PART_HEADERS_MAX = 8 * 1024
+
+
+def _split_header_params(value):
+    """Split a header value on ';' outside quoted strings (quotes and backslashes kept
+    verbatim for _unquote_param)."""
+    parts = []
+    current = []
+    in_quotes = False
+    escaped = False
+    for ch in value:
+        if escaped:
+            current.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and in_quotes:
+            current.append(ch)
+            escaped = True
+            continue
+        if ch == '"':
+            in_quotes = not in_quotes
+            current.append(ch)
+            continue
+        if ch == ";" and not in_quotes:
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(ch)
+    parts.append("".join(current))
+    return parts
+
+
+def _unquote_param(value):
+    """One header parameter value: surrounding quotes removed and backslash escapes
+    resolved; an unquoted value passes through stripped."""
+    value = value.strip()
+    if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+        out = []
+        escaped = False
+        for ch in value[1:-1]:
+            if escaped:
+                out.append(ch)
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            else:
+                out.append(ch)
+        if escaped:
+            out.append("\\")
+        return "".join(out)
+    return value
+
+
+def _part_disposition(header_block):
+    """(name, filename) from one part's headers, filename None for a text field and a
+    string (possibly "") for a file part. Malformed headers — a line without a colon, no
+    form-data Content-Disposition, or no name — are a DvrError 400."""
+    try:
+        text = header_block.decode("utf-8")
+    except UnicodeDecodeError:
+        text = header_block.decode("latin-1")
+    headers = {}
+    for line in text.split("\r\n"):
+        if not line:
+            continue
+        if ":" not in line:
+            raise channels_dvr.DvrError("malformed multipart part header", 400)
+        key, value = line.split(":", 1)
+        headers[key.strip().lower()] = value.strip()
+    disposition = headers.get("content-disposition")
+    if disposition is None:
+        raise channels_dvr.DvrError("multipart part has no Content-Disposition", 400)
+    segments = _split_header_params(disposition)
+    if not segments or segments[0].strip().lower() != "form-data":
+        raise channels_dvr.DvrError("multipart part is not form-data", 400)
+    params = {}
+    for segment in segments[1:]:
+        if "=" not in segment:
+            continue
+        key, value = segment.split("=", 1)
+        params[key.strip().lower()] = _unquote_param(value)
+    name = params.get("name")
+    if not name:
+        raise channels_dvr.DvrError("multipart part has no name", 400)
+    return name, params.get("filename")
+
+
+def parse_multipart(stream, content_length, boundary):
+    """Parse a multipart/form-data body from ``stream`` (read in 256 KiB chunks, never
+    more than ``content_length`` bytes in total) under ``boundary`` (str or bytes).
+    Returns (fields, parts): fields is {name: str} for text parts, parts is
+    {name: (filename, TemporaryFile)} for file parts, each spool rewound to 0 and owned
+    by the caller (close them). Truncated or malformed input is a DvrError 400 (any
+    spools created along the way are closed)."""
+    if isinstance(boundary, str):
+        boundary = boundary.encode("utf-8")
+    elif isinstance(boundary, (bytes, bytearray)):
+        boundary = bytes(boundary)
+    else:
+        raise channels_dvr.DvrError("multipart boundary is missing", 400)
+    boundary = boundary.strip()
+    if len(boundary) >= 2 and boundary.startswith(b'"') and boundary.endswith(b'"'):
+        boundary = boundary[1:-1].strip()
+    if not boundary:
+        raise channels_dvr.DvrError("multipart boundary is missing", 400)
+    if isinstance(content_length, bool) or not isinstance(content_length, int) \
+            or content_length < 0:
+        raise channels_dvr.DvrError("multipart uploads need a valid Content-Length", 400)
+
+    needle = b"\r\n--" + boundary                 # a part delimiter inside the body
+    initial = b"--" + boundary                     # the first delimiter has no leading CRLF
+    keep = len(boundary) + 4                      # unresolved tail held back: len(needle)
+    fields = {}
+    parts = {}
+    current = None                                # {"name", "filename", "spool", "buf"}
+    state = "preamble"                            # preamble -> headers -> body (-> headers …)
+    done = False
+    buf = bytearray()
+    remaining = content_length
+
+    def emit(data):
+        if not data or current is None:
+            return
+        if current["spool"] is not None:
+            current["spool"].write(data)
+        else:
+            current["buf"] += data
+
+    def finish():
+        nonlocal current
+        if current["filename"] is None:
+            try:
+                fields[current["name"]] = bytes(current["buf"]).decode("utf-8")
+            except UnicodeDecodeError:
+                raise channels_dvr.DvrError("multipart text field is not UTF-8", 400)
+        else:
+            current["spool"].seek(0)
+            previous = parts.get(current["name"])
+            if previous is not None:
+                previous[1].close()               # duplicate name: the later part wins
+            parts[current["name"]] = (current["filename"], current["spool"])
+        current = None
+
+    def close_spools():
+        spools = [spool for _name, spool in parts.values()]
+        if current is not None and current["spool"] is not None:
+            spools.append(current["spool"])
+        for spool in spools:
+            try:
+                spool.close()
+            except Exception:                     # noqa: BLE001 - cleanup must not mask the error
+                pass
+
+    try:
+        while not done and remaining > 0:
+            wanted = min(_MULTIPART_CHUNK, remaining)
+            chunk = stream.read(wanted)
+            if not chunk:
+                break
+            if isinstance(chunk, str):
+                chunk = chunk.encode("utf-8")
+            if len(chunk) > wanted:               # a stream that ignores the size: stay in bounds
+                chunk = chunk[:wanted]
+            remaining -= len(chunk)
+            buf += chunk
+            while not done:
+                if state == "preamble":
+                    idx = buf.find(initial)
+                    if idx < 0:
+                        if len(buf) > keep:
+                            del buf[:len(buf) - keep]
+                        break
+                    after = idx + len(initial)
+                    if len(buf) < after + 2:
+                        if idx:
+                            del buf[:idx]
+                        break
+                    follow = bytes(buf[after:after + 2])
+                    if follow == b"\r\n":
+                        del buf[:after + 2]
+                        state = "headers"
+                        continue
+                    if follow == b"--":
+                        done = True
+                        break
+                    del buf[:after]               # lookalike in the preamble: discard through it
+                    continue
+                if state == "headers":
+                    idx = buf.find(b"\r\n\r\n")
+                    if idx < 0:
+                        if len(buf) > _PART_HEADERS_MAX:
+                            raise channels_dvr.DvrError("multipart part headers are too large", 400)
+                        break
+                    if idx > _PART_HEADERS_MAX:
+                        raise channels_dvr.DvrError("multipart part headers are too large", 400)
+                    block = bytes(buf[:idx])
+                    del buf[:idx + 4]
+                    name, filename = _part_disposition(block)
+                    current = {"name": name, "filename": filename,
+                               "spool": tempfile.TemporaryFile() if filename is not None else None,
+                               "buf": bytearray()}
+                    state = "body"
+                    continue
+                # state == "body"
+                idx = buf.find(needle)
+                if idx < 0:
+                    if len(buf) > keep:
+                        emit(bytes(buf[:len(buf) - keep]))
+                        del buf[:len(buf) - keep]
+                    break
+                after = idx + len(needle)
+                if len(buf) < after + 2:
+                    if idx:
+                        emit(bytes(buf[:idx]))
+                        del buf[:idx]
+                    break
+                follow = bytes(buf[after:after + 2])
+                if follow == b"\r\n":
+                    emit(bytes(buf[:idx]))
+                    finish()
+                    del buf[:after + 2]
+                    state = "headers"
+                    continue
+                if follow == b"--":
+                    emit(bytes(buf[:idx]))
+                    finish()
+                    done = True
+                    break
+                emit(bytes(buf[:after]))          # lookalike (\r\n--<boundary>X…): it is payload
+                del buf[:after]
+                continue
+        if not done:
+            raise channels_dvr.DvrError("truncated multipart body", 400)
+    except Exception:
+        close_spools()
+        raise
+    return fields, parts
+
+
+def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
+                          poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
+                          sleep=time.sleep, clock=time.monotonic):
+    """Restore from an uploaded backup zip: POST /backups/restore/upload as multipart
+    (``files={"file": (filename, fileobj, "application/zip")}``, timeout (10, 300) — not
+    _call, which is JSON), then the same _wait_up tail as a named restore. Requires
+    ``confirm is True`` exactly (400, no call and no upload, otherwise — the handler also
+    checks the multipart confirm field, and this rechecks) and the module restore lock
+    (409 under contention). The storage path is captured via GET /dvr first (missing →
+    DvrError 502 before any upload). A non-2xx answer is a DvrError 502 with the DVR's
+    text truncated (the URL in the message is the DVR base only — no filename or secrets);
+    a transport failure is a 502 marked ``unanswered`` like _call's. Only a 2xx enters the
+    bounce tail. Ownership: ``fileobj`` stays the caller's (the handler's spool) — this
+    never closes it, though it seeks it to 0 when it can. Returns _wait_up's dict."""
+    url = channels_dvr.require_on(cfg)
+    if confirm is not True:
+        raise channels_dvr.DvrError("restoring a Channels DVR backup needs confirm", 400)
+    if not isinstance(filename, str) or not filename or "\x00" in filename:
+        raise channels_dvr.DvrError("invalid Channels DVR backup filename %r" % (filename,), 400)
+    call = call or channels_dvr._call
+    with _restore_lock():
+        before_path = _before_path(cfg, call)
+        try:
+            fileobj.seek(0)
+        except Exception:                         # noqa: BLE001 - a non-seekable file uploads as-is
+            pass
+        try:
+            resp = requests.post(url + "/backups/restore/upload",
+                                 files={"file": (filename, fileobj, "application/zip")},
+                                 timeout=(10, 300))
+        except requests.RequestException as exc:
+            err = channels_dvr.DvrError(
+                "could not reach Channels DVR at %s for the backup upload: %s"
+                % (url, str(exc)[:300]), 502)
+            err.unanswered = True                 # the upload may have been carried out all the same
+            raise err
+        status = getattr(resp, "status_code", None)
+        if status is None or not 200 <= status < 300:
+            text = getattr(resp, "text", "") or ""
+            if isinstance(text, bytes):
+                text = text.decode("utf-8", "replace")
+            detail = str(text).strip()[:300]
+            raise channels_dvr.DvrError(
+                "Channels DVR answered %s for POST /backups/restore/upload: %s"
+                % (status, detail or "upload refused"), 502)
+        return _wait_up(cfg, before_path, call, poll=poll, timeout=timeout,
+                        sleep=sleep, clock=clock)
