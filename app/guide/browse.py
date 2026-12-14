@@ -365,6 +365,38 @@ class Browser:
         return [{"id": c["id"], "number": c["number"], "name": c["name"], "reason": why}
                 for c, why in [*likely.values(), *rest]]
 
+    def programmes(self, lineup_id, start, stop):
+        """{coax channel id: [Program, ...]} of programs overlapping [start, stop) for each coax channel in the
+        lineup that has a programme source and at least one programme in the window. Channels with zero programmes
+        are absent (omit-empty). Raises KeyError for an unknown lineup (propagated from listed_channels)."""
+        cfg = self._get_config()
+        listed = {ch["id"] for ch in output.listed_channels(cfg, lineup_id)}
+        ch_names = {ch.get("id"): ch.get("name") or "" for ch in cfg.get("channels") or []}
+        rows = [row for row in self._all_rows()
+                if row.kind == "coax" and row.channel_id in listed and row.source and row.channel]
+        # Group coax channel_ids by their (source, channel) index key — one Reader.programs call per group.
+        groups = {}
+        for row in rows:
+            groups.setdefault((row.source, row.channel), []).append(row)
+        now = int(self._now())
+        out = {}
+        for (source, channel), group_rows in groups.items():
+            result = _read(source, lambda r, ch=channel: r.programs([ch], start, stop), now=now)
+            if result is None:
+                continue
+            programs_for_channel = result.get(channel, [])
+            for row in group_rows:
+                if source == "dvr":
+                    ch_name = ch_names.get(row.channel_id, "")
+                    keys = match.name_keys([row.name, ch_name])
+                    progs = [p for p in programs_for_channel
+                             if not match.is_filler_keys(p.title, keys, p.subtitle)]
+                else:
+                    progs = list(programs_for_channel)
+                if progs:
+                    out[row.channel_id] = progs
+        return out
+
     def prepare(self):
         """Build the rows again when an index was replaced since: for a timer, so the next request finds them ready. Does
         nothing before the first request has built them: the page may never be opened. Nothing else is looked at, not

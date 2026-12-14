@@ -2164,6 +2164,104 @@ class AiringsTest(GuideCase):
                 reader._db.execute("SELECT 1")
 
 
+class ProgrammesCoreTest(GuideCase):
+    """Browser.programmes(lineup_id, start, stop) — windowed core."""
+
+    def test_programmes_intersects_rows_with_listed_channels(self):
+        """Channel 1 in 'main', channel 2 only in 'other'; programmes('main') keys == {1} only."""
+        self.config["channels"] = [
+            channel(1, "Raccoon News", guide={"mode": "xmltv", "xmltv_id": "ch1", "xmltv_provider": "p1"}),
+            channel(2, "Cat Court",    guide={"mode": "xmltv", "xmltv_id": "ch2", "xmltv_provider": "p1"}),
+        ]
+        self.config["lineups"][0]["channels"] = [1]   # main
+        self.config["lineups"][1]["channels"] = [2]   # other
+        self.write("xmltv-p1", {
+            "ch1": [(NOW - 600, NOW + 3600, "Raccoon Hour")],
+            "ch2": [(NOW - 600, NOW + 3600, "Cat Hour")],
+        })
+        result = self.browser.programmes("main", NOW - 600, NOW + 3600)
+        self.assertEqual(set(result.keys()), {1})
+
+    def test_programmes_batches_reader_per_source(self):
+        """Two channels sharing the same (source, channel) entry cause exactly one Reader.programs call."""
+        self.config["channels"] = [
+            channel(1, "Raccoon News", guide={"mode": "xmltv", "xmltv_id": "shared", "xmltv_provider": "p1"}),
+            channel(2, "Cat Court",    guide={"mode": "xmltv", "xmltv_id": "shared", "xmltv_provider": "p1"}),
+        ]
+        self.config["lineups"][0]["channels"] = [1, 2]
+        self.write("xmltv-p1", {"shared": [(NOW - 600, NOW + 3600, "Raccoon Hour")]})
+        start, stop = NOW - 600, NOW + 3600
+        with mock.patch.object(index.Reader, "programs", autospec=True,
+                               side_effect=index.Reader.programs) as asked:
+            result = self.browser.programmes("main", start, stop)
+        self.assertEqual(asked.call_count, 1)
+        _reader, _channels, s, e = asked.call_args[0]
+        self.assertEqual((s, e), (start, stop))
+        self.assertIn(1, result)
+        self.assertIn(2, result)
+
+    def test_programmes_filters_dvr_filler(self):
+        """DVR filler is dropped per channel; a non-DVR channel with the same title is returned unfiltered."""
+        dvr_key = MAIN + "/coax-1"
+        self.config["channels"] = [
+            channel(1, "Raccoon News"),
+            channel(2, "Cat Court", guide={"mode": "xmltv", "xmltv_id": "cc", "xmltv_provider": "p1"}),
+        ]
+        self.config["lineups"][0]["channels"] = [1, 2]
+        # DVR index: two filler programs + one real episode for coax channel 1
+        self.write("dvr", {
+            dvr_key: [
+                (NOW - 600, NOW + 600,  "No event scheduled", ""),
+                (NOW + 600, NOW + 1800, "Raccoon News", ""),
+                (NOW + 1800, NOW + 3600, "Top Story", "The Big Raccoon"),
+            ],
+        }, {dvr_key: dvr("1", "Raccoon News", station="123")})
+        # XMLTV index for coax channel 2 (title matches channel name — not filtered, not DVR)
+        self.write("xmltv-p1", {"cc": [(NOW - 600, NOW + 3600, "Cat Court", "")]})
+        start, stop = NOW - 600, NOW + 3600
+        # Capture raw Reader.programs results to verify filler is in the index file
+        raw_results = {}
+        real_programs = index.Reader.programs
+
+        def capture(reader_self, channels, s, e):
+            result = real_programs(reader_self, channels, s, e)
+            for ch, progs in result.items():
+                raw_results[ch] = progs
+            return result
+
+        with mock.patch.object(index.Reader, "programs", autospec=True, side_effect=capture):
+            result = self.browser.programmes("main", start, stop)
+        # Raw DVR index still has all three programs (file is not modified)
+        self.assertEqual(len(raw_results.get(dvr_key, [])), 3)
+        # Channel 1 (DVR): only the real episode survives filler filtering
+        self.assertIn(1, result)
+        self.assertEqual(len(result[1]), 1)
+        self.assertEqual(result[1][0].title, "Top Story")
+        # Channel 2 (XMLTV): returned unfiltered even though title == channel name
+        self.assertIn(2, result)
+        self.assertEqual(len(result[2]), 1)
+        self.assertEqual(result[2][0].title, "Cat Court")
+
+    def test_programmes_missing_index_gives_no_entry(self):
+        """When a channel's source index is damaged, the channel is absent from the dict (no exception)."""
+        self.config["channels"] = [
+            channel(1, "Raccoon News", guide={"mode": "xmltv", "xmltv_id": "ch1", "xmltv_provider": "p1"}),
+        ]
+        self.config["lineups"][0]["channels"] = [1]
+        self.write("xmltv-p1", {"ch1": [(NOW - 600, NOW + 3600, "Raccoon Hour")]})
+        rows = self.browser._all_rows()   # build while the index is good
+        self.damage("xmltv-p1")
+        with mock.patch.object(self.browser, "_all_rows", return_value=rows), \
+                self.assertLogs("coax.guide.index", "WARNING"):
+            result = self.browser.programmes("main", NOW - 600, NOW + 3600)
+        self.assertNotIn(1, result)
+
+    def test_programmes_unknown_lineup_raises(self):
+        """Unknown lineup_id propagates KeyError from listed_channels."""
+        with self.assertRaises(KeyError):
+            self.browser.programmes("nonexistent", NOW, NOW + 3600)
+
+
 class WatchFeedsTest(GuideCase):
     # What each row can play (Browser.watch_info's feeds, Browser.watch_target)
 
