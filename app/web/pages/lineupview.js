@@ -97,3 +97,111 @@ export function rowBadge(entry, pending) {
   if (review) return badge("badge-copper", "To review", "Auto-match suggestions wait for Save or Discard");
   return "";
 }
+
+// What "use this provider first" would do to `channels` (deduped by String(id), so a channel in two lineups is
+// planned once): move the provider's first playable stream to the top, else add its first station match at the
+// top, else skip the channel. A channel whose first playable stream already is that stream is in neither list.
+// Disabled and vanished streams are never candidates; a disabled ref keeps its flag and place. `was` and
+// `streams` hold ref objects only ({provider, stream_id, disabled?}); the rest is preview wording.
+export function planUseFirst(providerId, channels, matches) {
+  const pid = String(providerId ?? "");
+  const changes = [], skipped = [], seen = new Set();
+  const refOf = (s) => ({
+    provider: String(s.provider),
+    stream_id: String(s.stream_id),
+    ...(s.disabled ? {disabled: true} : {})
+  });
+  const labelOf = (s) => s ? {
+    provider: String(s.provider),
+    stream_id: String(s.stream_id),
+    name: s.name || String(s.stream_id)
+  } : null;
+
+  for (const c of channels || []) {
+    if (!c || c.id == null || seen.has(String(c.id))) continue;
+    seen.add(String(c.id));
+
+    const streams = c.streams || [];
+    const was = streams.map(refOf);
+    const live = streams.filter((s) =>
+      String(s.provider) === pid && !s.disabled && !s.missing);
+    const first = streams.find((s) => !s.disabled && !s.missing) || null;
+
+    if (live.length) {
+      const pick = live[0];
+      if (first &&
+          String(first.provider) === pid &&
+          String(first.stream_id) === String(pick.stream_id)) continue;
+
+      const rest = streams.filter((s) => s !== pick).map(refOf);
+      changes.push({
+        id: c.id,
+        name: c.name || "",
+        was,
+        streams: [refOf(pick), ...rest],
+        from: labelOf(first),
+        to: labelOf(pick),
+        choices: live.map(labelOf)
+      });
+      continue;
+    }
+
+    const found = ((matches || {})[String(c.id)] || {})[pid] || [];
+    const usable = found.filter((m) =>
+      m && m.stream_id != null && m.stream_id !== "");
+    if (usable.length) {
+      const choices = usable.map((m) => ({
+        provider: pid,
+        stream_id: String(m.stream_id),
+        name: m.name || String(m.stream_id)
+      }));
+      changes.push({
+        id: c.id,
+        name: c.name || "",
+        was,
+        streams: [
+          {provider: pid, stream_id: choices[0].stream_id},
+          ...was.map((r) => ({...r}))
+        ],
+        from: labelOf(first),
+        to: choices[0],
+        choices
+      });
+      continue;
+    }
+
+    skipped.push({id: c.id, name: c.name || ""});
+  }
+  return {changes, skipped};
+}
+
+// One grid cell per provider (already the switched-on ones, in order): the provider's first playable stream on
+// the channel (a click makes it first; the cell is marked when it already plays first), a + for its first station
+// match when the channel has no stream from that provider, else a dash.
+export function gridRowHtml(entry, providers, matches) {
+  const c = entry?.channel || null;
+  const dash = `<td class="grid-cell empty"><span class="faint grid-dash">-</span></td>`;
+  const firstOf = (list) => list.find((s) => !s.disabled && !s.missing) || null;
+
+  return (providers || []).map((p) => {
+    if (!c) return dash;
+    const pid = String(p.id), pname = p.name || pid;
+    const mine = (c.streams || []).filter((s) => String(s.provider) === pid);
+    const liveList = mine.filter((s) => !s.disabled && !s.missing);
+    const live = liveList[0] || null;
+
+    if (live) {
+      const isFirst = firstOf(c.streams || []) === live;
+      const sub = pname + (liveList.length > 1 ? ` · ${liveList.length} streams` : "");
+      const label = live.name || live.stream_id;
+      return `<td class="grid-cell${isFirst ? " first" : ""}"><button type="button" class="grid-pick" data-grid-first data-provider="${esc(pid)}" data-stream="${esc(live.stream_id)}" data-pop="${esc(label)}" data-pop-sub="${esc(sub)}" aria-label="Use ${esc(pname)} first for ${esc(c.name || "")}"><span class="ellip">${esc(label)}</span></button></td>`;
+    }
+
+    const match = (((matches || {})[String(c.id)] || {})[pid] || [])[0];
+    if (!mine.length && match && match.stream_id != null && match.stream_id !== "") {
+      const sid = String(match.stream_id), label = match.name || sid;
+      return `<td class="grid-cell empty"><button type="button" class="grid-add" data-grid-add data-provider="${esc(pid)}" data-stream="${esc(sid)}" data-pop="${esc(label)}" data-pop-sub="${esc(pname)}" aria-label="Add ${esc(label)} from ${esc(pname)} first for ${esc(c.name || "")}">+</button></td>`;
+    }
+    return dash;
+  }).join("");
+}

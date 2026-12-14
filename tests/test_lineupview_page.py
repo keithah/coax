@@ -179,6 +179,84 @@ console.log(JSON.stringify(out));
         game = view_row("main", 6000, "6000", "Ferrets at Badgers", game=True)
         self.assertEqual(badge({"channel": None, "row": game}), "")
 
+    def test_existing_stream_moves_first(self):
+        ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"), stream("p1", "12"))
+        got = self.run_js("return planUseFirst('p1', %s, {});" % json.dumps([ch]))
+        self.assertEqual(got["skipped"], [])
+        self.assertEqual(len(got["changes"]), 1)
+        c = got["changes"][0]
+        self.assertEqual(c["was"], [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"},
+                                    {"provider": "p1", "stream_id": "12"}])
+        self.assertEqual(c["streams"], [{"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "21"},
+                                        {"provider": "p1", "stream_id": "12"}])
+        self.assertEqual(c["from"], {"provider": "p2", "stream_id": "21", "name": "Stream 21"})
+        self.assertEqual(c["to"], {"provider": "p1", "stream_id": "11", "name": "Stream 11"})
+        self.assertEqual([x["stream_id"] for x in c["choices"]], ["11", "12"])
+
+    def test_station_match_is_added_first(self):
+        ch = channel(2, "Cat Courtroom", stream("p1", "11"))
+        matches = {"2": {"p2": [{"stream_id": "22", "name": "Cat Courtroom West"},
+                                {"stream_id": "23", "name": "Cat Courtroom East"}]}}
+        got = self.run_js("return planUseFirst('p2', %s, %s);" % (json.dumps([ch]), json.dumps(matches)))
+        self.assertEqual(got["skipped"], [])
+        c = got["changes"][0]
+        self.assertEqual(c["was"], [{"provider": "p1", "stream_id": "11"}])
+        self.assertEqual(c["streams"], [{"provider": "p2", "stream_id": "22"}, {"provider": "p1", "stream_id": "11"}])
+        self.assertEqual(sorted(c["streams"][0].keys()), ["provider", "stream_id"])   # a new ref is exactly the ref
+        self.assertEqual(c["to"], {"provider": "p2", "stream_id": "22", "name": "Cat Courtroom West"})
+        self.assertEqual([x["stream_id"] for x in c["choices"]], ["22", "23"])
+        self.assertEqual(c["from"], {"provider": "p1", "stream_id": "11", "name": "Stream 11"})
+
+    def test_no_match_is_skipped(self):
+        ch = channel(3, "Otter Cooking", stream("p1", "13"))
+        got = self.run_js("return planUseFirst('p2', %s, {});" % json.dumps([ch]))
+        self.assertEqual(got, {"changes": [], "skipped": [{"id": 3, "name": "Otter Cooking"}]})
+
+    def test_already_first_is_left_out(self):
+        plain_first = channel(1, "Raccoon Network HD", stream("p1", "11"), stream("p2", "21"))
+        disabled_before = channel(2, "Cat Courtroom", stream("p2", "22", disabled=True), stream("p1", "12"))
+        for ch in (plain_first, disabled_before):
+            got = self.run_js("return planUseFirst('p1', %s, {});" % json.dumps([ch]))
+            self.assertEqual(got, {"changes": [], "skipped": []})
+
+    def test_disabled_stream_is_not_moved(self):
+        ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11", disabled=True), stream("p1", "12"))
+        got = self.run_js("return planUseFirst('p1', %s, {});" % json.dumps([ch]))
+        c = got["changes"][0]
+        self.assertEqual(c["to"]["stream_id"], "12")
+        self.assertEqual(c["streams"], [{"provider": "p1", "stream_id": "12"}, {"provider": "p2", "stream_id": "21"},
+                                        {"provider": "p1", "stream_id": "11", "disabled": True}])
+        self.assertEqual(c["was"][1], {"provider": "p1", "stream_id": "11", "disabled": True})
+        self.assertEqual([x["stream_id"] for x in c["choices"]], ["12"])
+        only_disabled = channel(2, "Cat Courtroom", stream("p2", "22"), stream("p1", "13", disabled=True))
+        got = self.run_js("return planUseFirst('p1', %s, {});" % json.dumps([only_disabled]))
+        self.assertEqual(got, {"changes": [], "skipped": [{"id": 2, "name": "Cat Courtroom"}]})
+
+    def test_grid_cell_states(self):
+        providers = PROVIDERS + [{"id": "p3", "name": "Gamma TV"}]
+        ch = channel(1, "Raccoon Network HD", stream("p1", "11", name="Cats & Dogs <HD>"))
+        entry = {"key": "ch:1", "channel": ch, "row": None, "reason": ""}
+        matches = {"1": {"p2": [{"stream_id": "22", "name": "Cat West"}]}}
+        html = self.run_js("return gridRowHtml(%s, %s, %s);" % (json.dumps(entry), json.dumps(providers), json.dumps(matches)))
+        self.assertEqual(html.count('<td class="grid-cell'), 3)
+        self.assertLess(html.index('data-provider="p1"'), html.index('data-provider="p2"'))
+        self.assertIn("data-grid-first", html)
+        self.assertIn('data-stream="11"', html)
+        self.assertIn("Cats &amp; Dogs &lt;HD&gt;", html)
+        self.assertNotIn("<HD>", html)
+        self.assertIn("data-grid-add", html)
+        self.assertIn('data-stream="22"', html)
+        self.assertIn(">+</button>", html)
+        self.assertIn('class="grid-cell empty"', html)
+        self.assertIn(">-</span>", html)
+        disabled_ch = channel(1, "Raccoon Network HD", stream("p2", "21", disabled=True))
+        html = self.run_js("return gridRowHtml(%s, %s, {});" % (
+            json.dumps({"key": "ch:1", "channel": disabled_ch, "row": None, "reason": ""}), json.dumps(providers)))
+        self.assertEqual(html.count('<td class="grid-cell'), 3)
+        self.assertNotIn("data-grid-first", html)   # a disabled-only provider reads as empty, never as a match
+        self.assertNotIn("data-grid-add", html)
+        self.assertIn(">-</span>", html)
+
     def test_phone_ch_wrap_rule_comes_after_the_desktop_one(self):
         css = read("app.css")
         self.assertLess(css.index(".ch-wrap { max-height: calc(100vh - 300px); }"),
