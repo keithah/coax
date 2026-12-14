@@ -6,9 +6,11 @@ app.guide.output, so they cannot drift from the M3U), windowed EPG from the guid
 through the caller's lookup (the server's CatalogCache, fed from the on-disk catalogs).
 """
 
+import datetime
 import hashlib
 import importlib
 import logging
+import time
 
 log = logging.getLogger("coax.pvr")
 
@@ -195,30 +197,144 @@ def _programmes_for(programmes, ch, output):
     return []
 
 
-def epg(cfg, lineup_id, programmes, only_uid=None, output=None):
-    """EPG records for a lineup's listed channels from Browser.programmes' {id: [Program]}.
+def _xmltv_time(text):
+    """XMLTV stamp to Unix seconds (offset applied via guide.index.parse_time), else None."""
+    try:
+        ts = importlib.import_module("app.guide.index").parse_time(text)
+        if ts is not None:
+            return ts
+    except Exception:  # noqa: BLE001 - fall through to the local formats below
+        pass
+    s = (text or "").strip()
+    for fmt in ("%Y%m%d%H%M%S %z", "%Y%m%d%H%M%S%z", "%Y%m%d%H%M%S"):
+        try:
+            moment = datetime.datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=datetime.timezone.utc)
+        return int(moment.timestamp())
+    return None
+
+
+def _elem_episode(elem):
+    """(season, episode) for a game <programme> element, by the index rules (xmltv_ns
+    zero-based first, then onscreen); game elements carry system="coax" only, so (0, 0)."""
+    try:
+        nums = elem.findall("episode-num") or []
+        if nums:
+            return season_episode(importlib.import_module("app.guide.index").episode_number(nums))
+    except Exception:  # noqa: BLE001 - a season guess is never worth losing the programme
+        pass
+    return (0, 0)
+
+
+def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entries, now):
+    """EPG records for the game channels among `game_uids`, from xmltv.game_entries elements.
+
+    Game channels are not Browser.programmes rows (browse keys only config channels), and the
+    livetv renderer takes games from game_entries verbatim, so PVR EPG must merge the same
+    elements here or game channels never have guide data. Only uids numbered() lists (and the
+    only_uid filter, when set) appear; programmes are kept when they overlap [start, end).
+    The server handler does not pass the window (it is not this module's to change), so an
+    omitted bound defaults like the handler's: now-3h to three days on.
+    """
+    wanted = [u for u in game_uids if only_uid is None or u == only_uid]
+    if not wanted:
+        return []
+    anchor = int(now) if now is not None else int(time.time())
+    win_start = anchor - 3 * 3600 if start is None else int(start)
+    win_end = win_start + 3 * 86400 if end is None else int(end)
+    fn = game_entries
+    if fn is None:
+        try:
+            fn = getattr(importlib.import_module("app.guide.xmltv"), "game_entries", None)
+        except Exception:  # noqa: BLE001 - no guide module (stub envs): no game EPG, as before
+            log.exception("pvr: game entries lookup failed for lineup %s", lineup_id)
+            return []
+    if fn is None:
+        return []
+    try:
+        _chans, progs = fn(cfg, lineup_id, now=anchor)
+    except TypeError:
+        try:
+            _chans, progs = fn(cfg, lineup_id)
+        except Exception:  # noqa: BLE001 - game EPG is a bonus: ordinary EPG still answers
+            log.exception("pvr: game entries lookup failed for lineup %s", lineup_id)
+            return []
+    except Exception:  # noqa: BLE001
+        log.exception("pvr: game entries lookup failed for lineup %s", lineup_id)
+        return []
+    by_uid = {}
+    for elem in progs or []:
+        channel = elem.get("channel") or ""
+        digits = ""
+        for char in reversed(channel):      # "coax-game-6000" -> 6000
+            if char.isdigit():
+                digits = char + digits
+            else:
+                break
+        if not digits:
+            continue
+        uid = GAME_UID_BASE + int(digits)
+        if uid not in wanted:
+            continue
+        start_ts = _xmltv_time(elem.get("start"))
+        stop_ts = _xmltv_time(elem.get("stop"))
+        if start_ts is None or stop_ts is None or stop_ts <= start_ts:
+            continue
+        if not (stop_ts > win_start and start_ts < win_end):
+            continue
+        season, episode = _elem_episode(elem)
+        by_uid.setdefault(uid, []).append({
+            "epg_uid": epg_uid(uid, start_ts),
+            "channel_uid": uid,
+            "start": start_ts,
+            "end": stop_ts,
+            "title": elem.findtext("title") or "",
+            "subtitle": elem.findtext("sub-title") or "",
+            "plot": elem.findtext("desc") or "",
+            "season": season,
+            "episode": episode,
+            "year": 0,
+        })
+    out = []
+    for uid in wanted:      # numbered() row order, as for ordinary channels
+        out.extend(by_uid.get(uid, []))
+    return out
+
+
+def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=None,
+        game_entries=None, now=None):
+    """EPG records for a lineup's listed channels from Browser.programmes' {id: [Program]},
+    plus the game channels' programmes from xmltv.game_entries (they are not browser rows).
 
     Only uids output.numbered() lists can appear: programmes for any other coax id are
     dropped, and a requested uid with no listed channel is simply absent (the handler
     answers 200 []). year is always 0 (the guide index has no year field) and genre/rating
     are omitted for the same reason. Unknown lineup: numbered raises KeyError.
+    `start`/`end` bound the game programmes (see _game_epg_records); ordinary programmes
+    arrive already windowed by the caller's browser.programmes call.
     """
     output = _output(output)
     out = []
+    game_uids = []
     for ch, _number, _name in output.numbered(cfg, lineup_id):
         uid = channel_uid(ch, output)
+        if is_game(ch, output):
+            game_uids.append(uid)
         if only_uid is not None and uid != only_uid:
             continue
         for prog in _programmes_for(programmes, ch, output):
-            start = int(_field(prog, "start", 0) or 0)
+            start_ts = int(_field(prog, "start", 0) or 0)
             stop = int(_field(prog, "stop", 0) or 0)
-            if stop <= start:
+            if stop <= start_ts:
                 continue
             season, episode = season_episode(_field(prog, "episode", ""))
             out.append({
-                "epg_uid": epg_uid(uid, start),
+                "epg_uid": epg_uid(uid, start_ts),
                 "channel_uid": uid,
-                "start": start,
+                "start": start_ts,
                 "end": stop,
                 "title": str(_field(prog, "title", "") or ""),
                 "subtitle": str(_field(prog, "subtitle", "") or ""),
@@ -227,6 +343,8 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None):
                 "episode": episode,
                 "year": 0,
             })
+    out.extend(_game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end,
+                                   game_entries, now))
     return out
 
 

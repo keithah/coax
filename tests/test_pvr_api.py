@@ -408,10 +408,43 @@ class PvrEpgTests(PvrChannelsCase):
         self.assertEqual((status, data), (200, []))
 
     def test_game_channel_uid_filter_is_200_empty(self):
+        # I1 update: this used to pin uid 1000006000 as empty, but game channels now get EPG
+        # from xmltv.game_entries (see test_game_epg_from_game_entries). A game-range uid with
+        # no game channel in the lineup (6001 here; only 6000 is stored) is still 200 [].
         self.store_game(6000)
         self.stub_browser({1: [_prog(self.T0, self.T0 + 60, "One")]})
-        status, data, _res = self.epg("?channel=%d&start=%d&end=%d" % (1_000_006_000, self.T0, self.T0 + 3600))
+        status, data, _res = self.epg("?channel=%d&start=%d&end=%d" % (1_000_006_001, self.T0, self.T0 + 3600))
         self.assertEqual((status, data), (200, []))
+
+    def test_game_epg_from_game_entries(self):
+        # I1: game channels are not Browser.programmes rows, so their EPG comes from
+        # xmltv.game_entries elements merged into the PVR EPG under the game uid.
+        import time as _time
+        import xml.etree.ElementTree as ET
+        self.store_game(6000)
+        self.stub_browser({1: [_prog(self.T0, self.T0 + 60, "One")]})
+        now = int(_time.time())
+        elem = ET.Element("programme", {
+            "start": _time.strftime("%Y%m%d%H%M%S +0000", _time.gmtime(now - 600)),
+            "stop": _time.strftime("%Y%m%d%H%M%S +0000", _time.gmtime(now + 3600)),
+            "channel": "coax-game-6000"})
+        ET.SubElement(elem, "title").text = "Home v Away"
+        ET.SubElement(elem, "sub-title").text = "Premier League"
+        ET.SubElement(elem, "desc").text = "Home v Away, Premier League."
+        self.stubs["app.guide.xmltv"].game_entries = lambda cfg, lid, now=None: ([], [elem])
+        status, data, _res = self.epg("?channel=%d" % (1_000_006_000,))
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data), 1)
+        game = data[0]
+        self.assertEqual(game["channel_uid"], 1_000_006_000)
+        self.assertEqual((game["title"], game["subtitle"], game["plot"]),
+                         ("Home v Away", "Premier League", "Home v Away, Premier League."))
+        self.assertEqual((game["season"], game["episode"], game["year"]), (0, 0, 0))
+        self.assertEqual((game["start"], game["end"]), (now - 600, now + 3600))
+        # channel= omitted includes the game alongside ordinary channels.
+        status, data, _res = self.epg("?start=%d&end=%d" % (now - 7200, now + 86400))
+        self.assertEqual(status, 200)
+        self.assertIn(1_000_006_000, [p["channel_uid"] for p in data])
 
     def test_unknown_lineup_404(self):
         status, data, _res = self.request(
@@ -442,6 +475,86 @@ class PvrEpgTests(PvrChannelsCase):
         status, _data, _res = self.epg("?start=%d" % self.T0)
         self.assertEqual(status, 200)
         self.assertEqual(calls, [("main", self.T0, self.T0 + 3 * 86400)])
+
+
+class PvrPureGameEpgTests(unittest.TestCase):
+    """I1 pure: pvr.epg merges xmltv.game_entries programmes for game uids in-window."""
+
+    T0 = 1_700_000_000
+
+    def _game_elem(self, number, start, stop, title):
+        import time as _time
+        import xml.etree.ElementTree as ET
+        elem = ET.Element("programme", {
+            "start": _time.strftime("%Y%m%d%H%M%S +0000", _time.gmtime(start)),
+            "stop": _time.strftime("%Y%m%d%H%M%S +0000", _time.gmtime(stop)),
+            "channel": "coax-game-%d" % number})
+        ET.SubElement(elem, "title").text = title
+        ET.SubElement(elem, "sub-title").text = "League"
+        ET.SubElement(elem, "desc").text = "About the game"
+        num = ET.SubElement(elem, "episode-num", {"system": "coax"})
+        num.text = "episode/espn:1"
+        return elem
+
+    def _fake_output(self):
+        normal = {"id": 1, "uuid": "u1", "name": "One", "streams": []}
+        game = {"id": "900000000", "game_number": 6000, "uuid": "game-6000", "name": "Game",
+                "streams": []}
+        return types.SimpleNamespace(
+            numbered=lambda cfg, lid: [(normal, "1", "One"), (game, "6000", "Game")],
+            is_game=lambda ch: "game_number" in ch,
+            tvg_id=lambda ch: "coax-game-%d" % ch["game_number"] if "game_number" in ch
+            else "coax-%s" % ch["id"],
+        )
+
+    def test_game_records_merged_in_window_only(self):
+        from app import pvr
+        T0 = self.T0
+        elems = [self._game_elem(6000, T0, T0 + 3600, "Home v Away"),
+                 self._game_elem(6000, T0 + 90000, T0 + 93600, "Later Game"),   # outside window
+                 self._game_elem(6001, T0, T0 + 3600, "Not In Lineup")]        # no such row
+        programmes = {1: [_prog(T0, T0 + 3600, "News", "Morning", "The news", "1.4")]}
+        out = pvr.epg({}, "main", programmes, output=self._fake_output(),
+                      start=T0, end=T0 + 86400,
+                      game_entries=lambda cfg, lid, now=None: ([], elems))
+        self.assertEqual([p["channel_uid"] for p in out], [1, 1_000_006_000])
+        game = out[1]
+        self.assertEqual((game["title"], game["subtitle"], game["plot"]),
+                         ("Home v Away", "League", "About the game"))
+        self.assertEqual((game["start"], game["end"]), (T0, T0 + 3600))
+        self.assertEqual(game["epg_uid"], pvr.epg_uid(1_000_006_000, T0))
+        self.assertEqual((game["season"], game["episode"], game["year"]), (0, 0, 0))
+
+    def test_game_uid_filter_returns_only_that_game(self):
+        from app import pvr
+        T0 = self.T0
+        elems = [self._game_elem(6000, T0, T0 + 3600, "Home v Away")]
+        out = pvr.epg({}, "main", {1: [_prog(T0, T0 + 60, "One")]},
+                      only_uid=1_000_006_000, output=self._fake_output(),
+                      start=T0, end=T0 + 86400,
+                      game_entries=lambda cfg, lid, now=None: ([], elems))
+        self.assertEqual([p["channel_uid"] for p in out], [1_000_006_000])
+        out = pvr.epg({}, "main", {}, only_uid=424242, output=self._fake_output(),
+                      start=T0, end=T0 + 86400,
+                      game_entries=lambda cfg, lid, now=None: ([], elems))
+        self.assertEqual(out, [])
+
+    def test_no_game_rows_never_calls_game_entries(self):
+        from app import pvr
+        normal = {"id": 1, "uuid": "u1", "name": "One", "streams": []}
+        fake = types.SimpleNamespace(
+            numbered=lambda cfg, lid: [(normal, "1", "One")],
+            is_game=lambda ch: "game_number" in ch,
+            tvg_id=lambda ch: "coax-%s" % ch["id"],
+        )
+
+        def boom(cfg, lid, now=None):
+            raise AssertionError("game_entries must not be called without game rows")
+
+        out = pvr.epg({}, "main", {1: [_prog(self.T0, self.T0 + 60, "One")]},
+                      output=fake, start=self.T0, end=self.T0 + 3600,
+                      game_entries=boom)
+        self.assertEqual([p["channel_uid"] for p in out], [1])
 
 
 # ---------------------------------------------------------------------------
