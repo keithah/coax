@@ -1652,6 +1652,9 @@ function candList(list, current) {
 
 // ---------- Streams / backups editor ----------
 const refKey = (s) => `${s.provider}:${s.stream_id}`;
+// A FastChannels stream is told apart by its service (DirecTV Stream), as in the search results; its id says
+// nothing. Others, and one the catalog no longer has, keep the id.
+const streamTag = (providers, s) => (providers.find((p) => p.id === s.provider)?.type === "fastchannels" && s.group) || s.stream_id;
 // The order list of a channel's streams (#bList in el): drag, Alt+arrows, Disable, remove and, with `first`, Play first.
 // `streams` is changed in place. `onDraw` runs after every redraw, `onDone` after every finished change. When `onOp`
 // is given it runs instead of `onDone`, with the one edit ({type: move|disable|remove, key, at?, disabled?}), so the
@@ -1661,7 +1664,7 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, o
     $("#bList", el).innerHTML = streams.length ? streams.map((s, i) => `<div class="backup-item ${i === 0 ? "primary" : ""} ${s.missing ? "missing" : ""} ${s.disabled ? "off" : ""}" data-i="${i}">
       <button class="drag-handle" data-bdrag aria-label="Move ${esc(s.name || s.stream_id)}, Alt plus arrow keys">${icon("grip")}</button>
       <span class="order">${i + 1}</span>
-      <span class="b-main" style="flex:1;min-width:0"><span class="ellip" style="display:block;font-weight:560" data-pop="${esc(s.name || s.stream_id)}">${esc(s.name || s.stream_id)}</span><span class="faint small">${esc(providerName(S.providers, s.provider))} · <span class="num">${esc(s.stream_id)}</span>${s.missing ? ' · <span style="color:var(--bad)">vanished</span>' : ""}</span></span>
+      <span class="b-main" style="flex:1;min-width:0"><span class="ellip" style="display:block;font-weight:560" data-pop="${esc(s.name || s.stream_id)}">${esc(s.name || s.stream_id)}</span><span class="faint small">${esc(providerName(S.providers, s.provider))} · <span class="num">${esc(streamTag(S.providers, s))}</span>${s.missing ? ' · <span style="color:var(--bad)">vanished</span>' : ""}</span></span>
       ${fcPill(s)}
       ${i === 0 ? `<span class="badge badge-accent">Primary</span>` : ""}
       ${s.disabled ? `<span class="badge badge-bad">Disabled</span>` : ""}
