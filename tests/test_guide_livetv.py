@@ -1,0 +1,554 @@
+"""Tests for app.guide.livetv — programmes XMLTV renderer."""
+
+import os
+import shutil
+import tempfile
+import time
+import unittest
+import xml.etree.ElementTree as ET
+from collections import namedtuple
+from unittest import mock
+
+from app import guide
+from app.guide import index, livetv, match, output, xmltv
+
+NOW = 1796587200
+
+Usage = namedtuple("Usage", "total used free files")
+
+
+def _channel(cid, name, logo="", *, number="", group="", uuid=None):
+    """A minimal config channel (no desc field — default_channel verified)."""
+    return {
+        "id": cid,
+        "uuid": uuid or "u%s" % cid,
+        "name": name,
+        "number": number,
+        "group": group,
+        "logo": logo,
+        "enabled": True,
+        "streams": [{"provider": "p1", "stream_id": str(cid)}],
+        "guide": {"mode": "none", "station_id": "", "xmltv_id": "", "xmltv_provider": ""},
+    }
+
+
+def _lineup(lineup_id, channel_ids):
+    return {"id": lineup_id, "guide": "per-channel", "channels": list(channel_ids), "enabled": True}
+
+
+def _cfg(channels, lineups):
+    return {
+        "providers": [{"id": "p1", "name": "P1", "type": "m3u"}],
+        "channels": channels,
+        "lineups": lineups,
+        "xmltv_sources": [],
+    }
+
+
+class StubBrowser:
+    """Duck-type stub for Browser.programmes."""
+
+    def __init__(self, mapping):
+        # mapping: {channel_id: [Program, ...]} or callable
+        self._mapping = mapping
+        self.calls = []
+
+    def programmes(self, lineup_id, start, stop):
+        self.calls.append((start, stop))
+        m = self._mapping
+        if callable(m):
+            return m(lineup_id, start, stop)
+        return dict(m)   # copy so caller can't mutate
+
+
+def _prog(channel_id, start, stop, title, subtitle="", desc="", image="", program_id="", episode=""):
+    return index.Program(channel=channel_id, start=start, stop=stop, title=title,
+                         subtitle=subtitle, desc=desc, image=image, program_id=program_id,
+                         episode=episode)
+
+
+class LivetvCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache = os.path.join(tmp.name, "cache")
+        os.makedirs(self.cache, exist_ok=True)
+        self._patch_cache = mock.patch.object(guide, "CACHE_DIR", self.cache)
+        self._patch_cache.start()
+        self.addCleanup(self._patch_cache.stop)
+
+    def _read_xml(self, path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def _parse_xml(self, path):
+        return ET.parse(path).getroot()
+
+
+# ---------------------------------------------------------------------------
+# Step 1: Shell-only + source-all-channels test
+# ---------------------------------------------------------------------------
+
+class ShellOnlyTest(LivetvCase):
+    def test_shell_only_for_sourceless_channel(self):
+        """Listed channels get shell <channel> elements; programmes only for channels with data."""
+        ch1 = _channel(1, "News One", "http://logo/news.png")
+        ch2 = _channel(2, "Sports Two", "")
+        cfg = _cfg([ch1, ch2], [_lineup("main", [1, 2])])
+
+        prog = _prog(1, NOW, NOW + 3600, "Morning Show")
+        browser = StubBrowser({1: [prog]})
+
+        path = livetv.generate("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+
+        root = self._parse_xml(path)
+
+        # Both channels get <channel> elements
+        channels = root.findall("channel")
+        ids = {ch.get("id") for ch in channels}
+        self.assertIn("coax-1", ids)
+        self.assertIn("coax-2", ids)
+
+        # Channel 1: display-name and icon
+        ch1_elem = next(c for c in channels if c.get("id") == "coax-1")
+        self.assertEqual(ch1_elem.findtext("display-name"), "News One")
+        icon = ch1_elem.find("icon")
+        self.assertIsNotNone(icon)
+        self.assertEqual(icon.get("src"), "http://logo/news.png")
+
+        # Channel 2: display-name, no icon (empty logo)
+        ch2_elem = next(c for c in channels if c.get("id") == "coax-2")
+        self.assertEqual(ch2_elem.findtext("display-name"), "Sports Two")
+        self.assertIsNone(ch2_elem.find("icon"))
+
+        # Channel shell has no <desc> element
+        self.assertIsNone(ch1_elem.find("desc"))
+        self.assertIsNone(ch2_elem.find("desc"))
+
+        # Programme for channel 1 is present
+        progs = root.findall("programme")
+        ch1_progs = [p for p in progs if p.get("channel") == "coax-1"]
+        self.assertEqual(len(ch1_progs), 1)
+        self.assertEqual(ch1_progs[0].findtext("title"), "Morning Show")
+
+        # Zero programmes for channel 2
+        ch2_progs = [p for p in progs if p.get("channel") == "coax-2"]
+        self.assertEqual(len(ch2_progs), 0)
+
+        # No filler text anywhere
+        text = self._read_xml(path)
+        for placeholder in ("no event scheduled", "no game today"):
+            self.assertNotIn(placeholder, text.lower())
+
+
+# ---------------------------------------------------------------------------
+# Step 2: Programme shape + timestamps test
+# ---------------------------------------------------------------------------
+
+class ProgrammeShapeTest(LivetvCase):
+    def _make_prog(self, program_id="EP000123", episode="2.5"):
+        T = NOW
+        return _prog(
+            channel_id=1,
+            start=T,
+            stop=T + 3600,
+            title="Great Show",
+            subtitle="Episode Title",
+            desc="A great episode.",
+            image="http://img/ep.jpg",
+            program_id=program_id,
+            episode=episode,
+        )
+
+    def _generate_and_parse(self, program_id="EP000123", episode="2.5"):
+        ch1 = _channel(1, "News One")
+        cfg = _cfg([ch1], [_lineup("main", [1])])
+        prog = self._make_prog(program_id=program_id, episode=episode)
+        browser = StubBrowser({1: [prog]})
+        path = livetv.generate("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+        return self._parse_xml(path)
+
+    def test_programme_shape_and_stamps(self):
+        """Full programme with EP id and season.episode."""
+        T = NOW
+        root = self._generate_and_parse(program_id="EP000123", episode="2.5")
+
+        progs = root.findall("programme")
+        self.assertEqual(len(progs), 1)
+        p = progs[0]
+
+        # Timestamp format
+        expected_start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(T))
+        expected_stop = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(T + 3600))
+        import re
+        self.assertRegex(p.get("start"), r"^\d{14} \+0000$")
+        self.assertRegex(p.get("stop"), r"^\d{14} \+0000$")
+        self.assertEqual(p.get("start"), expected_start)
+        self.assertEqual(p.get("stop"), expected_stop)
+
+        # Child order: title, sub-title, desc, icon, episode-num (xmltv_ns), episode-num (onscreen), episode-num (dd_progid)
+        children = list(p)
+        tags = [c.tag for c in children]
+        self.assertEqual(tags[:3], ["title", "sub-title", "desc"])
+        # icon present (image not empty)
+        icon_idx = tags.index("icon") if "icon" in tags else -1
+        self.assertGreaterEqual(icon_idx, 3)
+        # episode-num elements
+        ep_nums = [c for c in children if c.tag == "episode-num"]
+        systems = [(e.get("system"), e.text) for e in ep_nums]
+
+        # episode="2.5" → season=2, ep=5 → xmltv_ns="1.4.", onscreen="S02E05"
+        self.assertIn(("xmltv_ns", "1.4."), systems)
+        self.assertIn(("onscreen", "S02E05"), systems)
+        # dd_progid from EP id
+        self.assertIn(("dd_progid", "EP000123"), systems)
+
+        # Content checks
+        self.assertEqual(p.findtext("title"), "Great Show")
+        self.assertEqual(p.findtext("sub-title"), "Episode Title")
+        self.assertEqual(p.findtext("desc"), "A great episode.")
+        icon = p.find("icon")
+        self.assertIsNotNone(icon)
+        self.assertEqual(icon.get("src"), "http://img/ep.jpg")
+
+    def test_sh_id_no_dd_progid(self):
+        """SH program_id → no dd_progid element."""
+        root = self._generate_and_parse(program_id="SH000123", episode="2.5")
+        progs = root.findall("programme")
+        ep_nums = [c for c in progs[0] if c.tag == "episode-num"]
+        systems = [e.get("system") for e in ep_nums]
+        self.assertNotIn("dd_progid", systems)
+
+    def test_episode_no_season(self):
+        """episode='.5' → xmltv_ns='.4.' onscreen='E05', no dd_progid for SH."""
+        root = self._generate_and_parse(program_id="SH000123", episode=".5")
+        progs = root.findall("programme")
+        ep_nums = [c for c in progs[0] if c.tag == "episode-num"]
+        systems_texts = [(e.get("system"), e.text) for e in ep_nums]
+        self.assertIn(("xmltv_ns", ".4."), systems_texts)
+        self.assertIn(("onscreen", "E05"), systems_texts)
+
+    def test_no_episode_no_ep_nums(self):
+        """episode='' → no episode-num elements."""
+        root = self._generate_and_parse(program_id="EP000999", episode="")
+        progs = root.findall("programme")
+        ep_nums = [c for c in progs[0] if c.tag == "episode-num"]
+        self.assertEqual(ep_nums, [])
+
+    def test_no_icon_when_image_empty(self):
+        """When image is empty no <icon> child in programme."""
+        ch1 = _channel(1, "News One")
+        cfg = _cfg([ch1], [_lineup("main", [1])])
+        prog = _prog(1, NOW, NOW + 3600, "Show", image="")
+        browser = StubBrowser({1: [prog]})
+        path = livetv.generate("main", cfg, browser, now=NOW)
+        root = self._parse_xml(path)
+        p = root.find("programme")
+        self.assertIsNone(p.find("icon"))
+
+
+# ---------------------------------------------------------------------------
+# Step 3: Scrubbing test
+# ---------------------------------------------------------------------------
+
+class ScrubTest(LivetvCase):
+    def test_control_characters_scrubbed_file_still_parses(self):
+        """Control chars forbidden in XML 1.0 are stripped; file remains parseable."""
+        ch1 = _channel(1, "Bad\x01Name\ufffe", "http://bad\x01logo.png/\ufffe")
+        cfg = _cfg([ch1], [_lineup("main", [1])])
+        prog = _prog(1, NOW, NOW + 3600, "Bad\x01Name\ufffe", desc="Desc\x0bhere")
+        browser = StubBrowser({1: [prog]})
+        path = livetv.generate("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+
+        # File must parse successfully
+        root = ET.parse(path).getroot()
+
+        # No forbidden chars anywhere
+        text = self._read_xml(path)
+        self.assertNotIn("\x01", text)
+        self.assertNotIn("\x0b", text)
+        self.assertNotIn("\ufffe", text)
+
+        # The good characters remain
+        self.assertIn("BadName", text)
+
+
+# ---------------------------------------------------------------------------
+# Step 4: Horizon test
+# ---------------------------------------------------------------------------
+
+class HorizonTest(LivetvCase):
+    def test_window_is_minus_3h_plus_3d(self):
+        """Browser.programmes is called with start=NOW-3h, stop=NOW+HORIZON_SECONDS."""
+        ch1 = _channel(1, "News One")
+        cfg = _cfg([ch1], [_lineup("main", [1])])
+        browser = StubBrowser({})
+        livetv.generate("main", cfg, browser, now=NOW)
+        self.assertEqual(len(browser.calls), 1)
+        start, stop = browser.calls[0]
+        self.assertEqual(start, NOW - 10800)
+        self.assertEqual(stop, NOW + livetv.HORIZON_SECONDS)
+
+
+# ---------------------------------------------------------------------------
+# Step 5: Fallback-copy test
+# ---------------------------------------------------------------------------
+
+class FallbackCopyTest(LivetvCase):
+    def _write_today_file(self, lineup_id, elements_xml):
+        """Write a minimal XMLTV file to the today's cache path."""
+        path = output.xmltv_path(lineup_id)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">\n')
+            f.write(elements_xml)
+            f.write('</tv>\n')
+        return path
+
+    def test_fallback_copies_sourceless_from_todays_file(self):
+        """Channels with no data from browser get fallback from today's file; ones with data don't duplicate."""
+        T = NOW
+        ch1 = _channel(1, "News One")
+        ch2 = _channel(2, "Sports Two")
+        cfg = _cfg([ch1, ch2], [_lineup("main", [1, 2])])
+
+        # Today's file: programme for coax-2 (in-window) and coax-1
+        in_window_start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(T - 1800))
+        in_window_stop = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(T + 1800))
+        today_xml = (
+            f'  <programme start="{in_window_start}" stop="{in_window_stop}" channel="coax-2">'
+            f'<title>Copied Show</title></programme>\n'
+            f'  <programme start="{in_window_start}" stop="{in_window_stop}" channel="coax-1">'
+            f'<title>Today One</title></programme>\n'
+        )
+        self._write_today_file("main", today_xml)
+
+        # Browser gives data only for channel 1
+        prog1 = _prog(1, T, T + 3600, "Live Show")
+        browser = StubBrowser({1: [prog1]})
+
+        path = livetv.generate("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+        root = self._parse_xml(path)
+
+        progs = root.findall("programme")
+        ch1_progs = [p for p in progs if p.get("channel") == "coax-1"]
+        ch2_progs = [p for p in progs if p.get("channel") == "coax-2"]
+
+        # Channel 1: only from browser, not duplicated from today's file
+        self.assertEqual(len(ch1_progs), 1)
+        self.assertEqual(ch1_progs[0].findtext("title"), "Live Show")
+
+        # Channel 2: copied from today's file verbatim (same attrs/text)
+        self.assertEqual(len(ch2_progs), 1)
+        self.assertEqual(ch2_progs[0].findtext("title"), "Copied Show")
+
+    def test_fallback_drops_filler_programmes(self):
+        """Fallback programmes that are filler (channel name as title) are dropped."""
+        T = NOW
+        ch2 = _channel(2, "Sports Two")
+        cfg = _cfg([ch2], [_lineup("main", [2])])
+
+        in_window_start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(T - 1800))
+        in_window_stop = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(T + 1800))
+        # Title "Sports Two" is the channel name → filler
+        today_xml = (
+            f'  <programme start="{in_window_start}" stop="{in_window_stop}" channel="coax-2">'
+            f'<title>Sports Two</title></programme>\n'
+        )
+        self._write_today_file("main", today_xml)
+
+        browser = StubBrowser({})
+        path = livetv.generate("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+        root = self._parse_xml(path)
+
+        # Filler programme dropped from fallback
+        progs = root.findall("programme")
+        ch2_progs = [p for p in progs if p.get("channel") == "coax-2"]
+        self.assertEqual(len(ch2_progs), 0)
+
+    def test_fallback_missing_today_file_continues(self):
+        """Missing today's file: generation continues, channel gets shell only."""
+        ch2 = _channel(2, "Sports Two")
+        cfg = _cfg([ch2], [_lineup("main", [2])])
+        browser = StubBrowser({})
+
+        # No today file written — ensure it doesn't exist
+        today_path = output.xmltv_path("main")
+        if os.path.exists(today_path):
+            os.unlink(today_path)
+
+        path = livetv.generate("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+        root = self._parse_xml(path)
+
+        # Channel 2 gets a shell channel entry
+        channels = root.findall("channel")
+        ids = {ch.get("id") for ch in channels}
+        self.assertIn("coax-2", ids)
+
+        # No programmes
+        progs = root.findall("programme")
+        ch2_progs = [p for p in progs if p.get("channel") == "coax-2"]
+        self.assertEqual(len(ch2_progs), 0)
+
+
+# ---------------------------------------------------------------------------
+# Step 6: Game entries verbatim test
+# ---------------------------------------------------------------------------
+
+class GameEntriesTest(LivetvCase):
+    def test_game_entries_verbatim(self):
+        """xmltv.game_entries elems appear byte-for-byte; no duplicate shell from listed_channels."""
+        ch1 = _channel(1, "News One")
+        cfg = _cfg([ch1], [_lineup("main", [1])])
+        browser = StubBrowser({})
+
+        # Build a fake channel and programme element
+        game_ch = ET.Element("channel", {"id": "coax-game-6000"})
+        ET.SubElement(game_ch, "display-name").text = "NBA Game"
+        game_ch.tail = "\n"
+        game_prog = ET.Element("programme", {"start": "20250101120000 +0000",
+                                              "stop": "20250101150000 +0000",
+                                              "channel": "coax-game-6000"})
+        ET.SubElement(game_prog, "title").text = "NBA Playoff"
+        game_prog.tail = "\n"
+
+        with mock.patch.object(xmltv, "game_entries",
+                               return_value=([game_ch], [game_prog])) as mock_ge:
+            path = livetv.generate("main", cfg, browser, now=NOW)
+            mock_ge.assert_called_once_with(cfg, "main", now=NOW)
+
+        self.assertIsNotNone(path)
+        root = self._parse_xml(path)
+
+        # Game channel appears
+        channels = root.findall("channel")
+        ids = {ch.get("id") for ch in channels}
+        self.assertIn("coax-game-6000", ids)
+        # No duplicate; listed_channels only has coax-1, not coax-game-6000
+        self.assertNotIn("coax-game-6000", {c.get("id") for c in channels
+                                             if c.get("id") != "coax-game-6000"})
+        # Count: exactly 1 game channel
+        game_ch_count = sum(1 for c in channels if c.get("id") == "coax-game-6000")
+        self.assertEqual(game_ch_count, 1)
+
+        # Game programme appears
+        progs = root.findall("programme")
+        game_progs = [p for p in progs if p.get("channel") == "coax-game-6000"]
+        self.assertEqual(len(game_progs), 1)
+        self.assertEqual(game_progs[0].findtext("title"), "NBA Playoff")
+
+    def test_gracenote_lineup_no_games(self):
+        """With gracenote lineup, game_entries returning ([], []) → no game channels."""
+        ch1 = _channel(1, "News One")
+        cfg = _cfg([ch1], [{"id": "main", "guide": "gracenote", "channels": [1], "enabled": True}])
+        browser = StubBrowser({})
+
+        with mock.patch.object(xmltv, "game_entries", return_value=([], [])):
+            path = livetv.generate("main", cfg, browser, now=NOW)
+
+        self.assertIsNotNone(path)
+        root = self._parse_xml(path)
+        channels = root.findall("channel")
+        game_chs = [c for c in channels if (c.get("id") or "").startswith("coax-game-")]
+        self.assertEqual(game_chs, [])
+
+
+# ---------------------------------------------------------------------------
+# Step 7: Disk-guard test
+# ---------------------------------------------------------------------------
+
+class DiskGuardTest(LivetvCase):
+    def test_disk_guard_serves_existing_cache(self):
+        """When disk is nearly full, generate returns existing prog_path unchanged."""
+        ch1 = _channel(1, "News One")
+        cfg = _cfg([ch1], [_lineup("main", [1])])
+        browser = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "Show")]})
+
+        # Pre-write the prog_path with known content
+        path = livetv.prog_path("main")
+        marker = "MARKER_CONTENT_DO_NOT_OVERWRITE"
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(marker)
+
+        low_free = index.RESERVE - 1
+        with mock.patch.object(shutil, "disk_usage",
+                               return_value=Usage(total=10**12, used=0, free=low_free, files=0)):
+            result = livetv.generate("main", cfg, browser, now=NOW)
+
+        self.assertEqual(result, path)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), marker)
+
+    def test_disk_guard_no_existing_file_returns_none(self):
+        """When disk is nearly full and no existing file, generate returns None."""
+        ch1 = _channel(1, "News One")
+        cfg = _cfg([ch1], [_lineup("main", [1])])
+        browser = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "Show")]})
+
+        path = livetv.prog_path("main")
+        self.assertFalse(os.path.exists(path))
+
+        low_free = index.RESERVE - 1
+        with mock.patch.object(shutil, "disk_usage",
+                               return_value=Usage(total=10**12, used=0, free=low_free, files=0)):
+            result = livetv.generate("main", cfg, browser, now=NOW)
+
+        self.assertIsNone(result)
+        self.assertFalse(os.path.exists(path))
+
+    def test_disk_guard_total_zero_no_guard(self):
+        """When total=0 (network volume), disk guard is skipped and generate proceeds."""
+        ch1 = _channel(1, "News One")
+        cfg = _cfg([ch1], [_lineup("main", [1])])
+        browser = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "Show")]})
+
+        with mock.patch.object(shutil, "disk_usage",
+                               return_value=Usage(total=0, used=0, free=0, files=0)):
+            result = livetv.generate("main", cfg, browser, now=NOW)
+
+        self.assertIsNotNone(result)
+        self.assertTrue(os.path.exists(result))
+
+    def test_generate_never_raises_bad_id(self):
+        """ValueError from bad lineup_id is swallowed; returns None."""
+        cfg = _cfg([], [])
+        browser = StubBrowser({})
+        result = livetv.generate("bad id!", cfg, browser, now=NOW)
+        self.assertIsNone(result)
+
+    def test_generate_never_raises_on_exception(self):
+        """An exception during generation is caught; returns existing path or None."""
+        ch1 = _channel(1, "News One")
+        cfg = _cfg([ch1], [_lineup("main", [1])])
+
+        def bad_programmes(lineup_id, start, stop):
+            raise RuntimeError("simulated failure")
+
+        browser = StubBrowser(bad_programmes)
+        result = livetv.generate("main", cfg, browser, now=NOW)
+        self.assertIsNone(result)
+
+
+# ---------------------------------------------------------------------------
+# Constants test
+# ---------------------------------------------------------------------------
+
+class ConstantsTest(unittest.TestCase):
+    def test_renderer_version(self):
+        self.assertEqual(livetv.RENDERER_VERSION, 1)
+
+    def test_horizon_seconds(self):
+        self.assertEqual(livetv.HORIZON_SECONDS, 3 * 86400)
+
+    def test_prog_path_format(self):
+        path = livetv.prog_path("main")
+        self.assertIn("xmltv-prog-main.xml", path)
+
+    def test_prog_path_bad_id_raises(self):
+        with self.assertRaises(ValueError):
+            livetv.prog_path("bad id!")
