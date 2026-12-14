@@ -26,6 +26,12 @@ class FakeEmby:
     def __init__(self, json_only=False):
         self.libraries = []
         self.add({"Name": "Movies", "Locations": ["/media/movies"], "CollectionType": "movies"})
+        self.tuners = []
+        self.providers = []
+        self.programmes = False
+        self.types_offered = True        # False: /LiveTv/TunerHosts/Types answers 404 (undiscoverable)
+        self.manage_refused = False      # True: livetv POSTs answer 403 ManageLiveTv while /System/Info stays 200
+        self.mappings = []               # ChannelMappingOptions audit answer
         self.calls = []
         self.lock = threading.Lock()
         fake = self
@@ -81,6 +87,49 @@ class FakeEmby:
                         return self._send(204)
                     if route == ("POST", "/Library/Refresh"):
                         return self._send(204)
+                    if route == ("GET", "/System/Configuration/livetv"):
+                        return self._send(200, {"TunerHosts": fake.tuners, "ListingProviders": fake.providers})
+                    if route == ("GET", "/LiveTv/TunerHosts/Types"):
+                        if not fake.types_offered:
+                            return self._send(404)
+                        return self._send(200, [{"Type": "m3u-it-works", "Name": "M3U"}])   # deliberately not "m3u"
+                    if route == ("POST", "/LiveTv/TunerHosts"):
+                        if fake.manage_refused:
+                            return self._send(403, {"error": "SecurityException: ManageLiveTv"})
+                        if body.get("Id"):
+                            fake.tuners = [body if t.get("Id") == body["Id"] else t for t in fake.tuners]
+                            return self._send(200, body)
+                        new = dict(body, Id="tuner-%d" % (len(fake.tuners) + 1))
+                        fake.tuners.append(new)
+                        return self._send(204)
+                    if route == ("POST", "/LiveTv/ListingProviders"):
+                        if fake.manage_refused:
+                            return self._send(403, {"error": "SecurityException: ManageLiveTv"})
+                        if body.get("Id"):
+                            fake.providers = [body if p.get("Id") == body["Id"] else p for p in fake.providers]
+                            return self._send(200, body)
+                        new = dict(body, Id="guide-%d" % (len(fake.providers) + 1))
+                        fake.providers.append(new)
+                        return self._send(204)
+                    if self.command == "DELETE" and url.path.startswith("/LiveTv/TunerHosts/"):
+                        tid = url.path.rsplit("/", 1)[1]
+                        if tid not in [t.get("Id") for t in fake.tuners]:
+                            return self._send(404)
+                        fake.tuners = [t for t in fake.tuners if t.get("Id") != tid]
+                        return self._send(204)
+                    if self.command == "DELETE" and url.path.startswith("/LiveTv/ListingProviders/"):
+                        gid = url.path.rsplit("/", 1)[1]
+                        if gid not in [p.get("Id") for p in fake.providers]:
+                            return self._send(404)
+                        fake.providers = [p for p in fake.providers if p.get("Id") != gid]
+                        return self._send(204)
+                    if route == ("GET", "/LiveTv/Channels"):
+                        return self._send(200, [{"Id": "c1", "Name": "One"}] if fake.programmes else [])
+                    if route == ("GET", "/LiveTv/GuideInfo"):
+                        return self._send(200, {"StartDate": "2026-12-14T00:00:00Z",
+                                                 "EndDate": "2026-12-17T00:00:00Z"} if fake.programmes else {})
+                    if route == ("GET", "/LiveTv/ChannelMappingOptions"):
+                        return self._send(200, {"TunerChannels": fake.mappings})
                     if route == ("GET", "/Environment/DirectoryContents"):
                         return self._send(200, [{"Name": n, "Path": query["path"] + "/" + n}
                                                 for n in sorted(os.listdir(fake.listing))])
@@ -368,6 +417,84 @@ class EmbyApiTests(ApiTestCase):
         self.assertEqual(body["emby"]["api_key"], configmod.MASK)
         status, body, _ = self.request("GET", "/api/ondemand")
         self.assertEqual((status, body["emby"]), (200, {"enabled": True}))
+
+
+class EmbyLiveTests(unittest.TestCase):
+    """Emby live connector: Type discovery, ValidateListings, ManageLiveTV classification, audit (plan Task 2)."""
+
+    def setUp(self):
+        from app import jellyfin as jfmod
+        self.jfmod = jfmod
+        self.tmp = tempfile.mkdtemp()
+        self.fake = FakeEmby()
+        self.cfg = {
+            "server": {"base_url": "http://coax:7780"},
+            "emby": {"enabled": True, "live_enabled": True, "url": self.fake.url, "api_key": KEY,
+                     "folder": "/emby", "emby_folder": "/media/coax"},
+            "lineups": [{"id": "main", "name": "Main", "channels": [1]}],
+            "channels": [],
+        }
+        self.store = Store(self.cfg)
+        self.sync = embymod.Emby(self.store, self.tmp)
+        jfmod.GUIDE_POLL_DELAY = 0
+
+    def tearDown(self):
+        self.fake.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.jfmod.GUIDE_POLL_DELAY = 1.0
+
+    def test_discovered_tuner_type_and_validate_listing(self):
+        self.sync.provision("main")
+        self.assertEqual(self.fake.tuners[0]["Type"], "m3u-it-works")   # discovered, not assumed
+        posts = [c for c in self.fake.calls if c[:2] == ("POST", "/LiveTv/ListingProviders")]
+        self.assertEqual(posts[0][2].get("ValidateListings"), "true")
+        self.assertEqual(self.fake.providers[0]["Type"], "xmltv")       # guide Types undiscoverable -> fallback
+
+    def test_undiscoverable_types_fall_back_to_m3u(self):
+        self.fake.types_offered = False
+        self.sync.provision("main")
+        self.assertEqual(self.fake.tuners[0]["Type"], "m3u")
+
+    def test_manage_refused_is_not_a_bad_key_message(self):
+        self.fake.manage_refused = True
+        with self.assertRaises(embymod.JellyfinError) as cm:
+            self.sync.provision("main")
+        self.assertIn("ManageLiveTV", str(cm.exception))
+        self.assertNotIn("refused the API key", str(cm.exception))
+        self.assertEqual(cm.exception.status, 403)
+
+    def test_bad_key_keeps_refused_message(self):
+        self.cfg["emby"]["api_key"] = "wrong-key"
+        with self.assertRaises(embymod.JellyfinError) as cm:
+            self.sync.provision("main")
+        self.assertIn("refused the API key", str(cm.exception))
+
+    def test_mapping_audit_recorded_never_written(self):
+        self.fake.mappings = [{"Id": "1", "Name": "One", "ProviderChannelId": "coax-1"},
+                              {"Id": "2", "Name": "Two", "ProviderChannelId": ""}]
+        self.sync.provision("main")
+        audit = self.sync.state["livetv"]["main"]["mapping"]
+        self.assertEqual(audit["unmapped"], ["Two"])
+        writes = [c for c in self.fake.calls if c[0] in ("POST", "PUT", "DELETE") and "ChannelMapping" in c[1]
+                  and "Options" not in c[1]]
+        self.assertEqual(writes, [])
+
+    def test_no_calls_outside_whitelist(self):
+        self.sync.provision("main")
+        allowed = ("/System/Configuration/livetv", "/System/Info")
+        for _m, path, _q, _b in self.fake.calls:
+            self.assertTrue(path.startswith(("/LiveTv/TunerHosts", "/LiveTv/ListingProviders",
+                                             "/LiveTv/Channels", "/LiveTv/GuideInfo",
+                                             "/LiveTv/ChannelMappingOptions")) or path in allowed, path)
+
+    def test_duplicate_avoidance_and_remove_parity(self):
+        self.sync.provision("main")
+        self.sync.provision("main")
+        self.assertEqual(len(self.fake.tuners), 1)
+        result = self.sync.remove("main")
+        self.assertTrue(result["cleared"])
+        self.assertEqual(self.fake.tuners, [])
+        self.assertNotIn("emby", self.cfg["lineups"][0])
 
 
 if __name__ == "__main__":
