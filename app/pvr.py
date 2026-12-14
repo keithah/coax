@@ -205,5 +205,72 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None):
     return out
 
 
+KEY_SYSTEMS = {"widevine": "com.widevine.alpha", "fairplay": "com.apple.fps.1.0"}
+
+
+def _complete_drm(stream):
+    """(manifest_url, wire drm block) when a catalog stream carries complete DRM data, else None.
+
+    Complete means a manifest URL, a license URL and an explicit license type with a known
+    key system - the type is never derived or guessed (per-channel derivation is unverified
+    until the deferred FC capture lands, so production catalogs qualify nowhere today).
+    Optional wire fields are emitted only when the catalog carries them.
+    """
+    if not isinstance(stream, dict):
+        return None
+    drm = stream.get("drm") if isinstance(stream.get("drm"), dict) else {}
+    manifest = (drm.get("manifest_url") or drm.get("manifest") or stream.get("drm_manifest_url")
+                or stream.get("manifest_url") or "")
+    license_url = drm.get("license_url") or stream.get("license_url") or ""
+    kind = str(drm.get("license_type") or drm.get("type") or stream.get("license_type")
+               or stream.get("drm_type") or "").strip().lower()
+    if not manifest or not license_url or kind not in KEY_SYSTEMS:
+        return None
+    wire = {"type": kind, "key_system": KEY_SYSTEMS[kind], "license_url": str(license_url)}
+    headers = drm.get("license_headers") or stream.get("license_headers")
+    if isinstance(headers, dict) and headers:
+        wire["license_headers"] = {str(k): str(v) for k, v in headers.items()}
+    if isinstance(drm.get("use_http_get"), bool):
+        wire["use_http_get"] = drm["use_http_get"]
+    if isinstance(drm.get("priority"), int) and not isinstance(drm.get("priority"), bool):
+        wire["priority"] = drm["priority"]
+    if isinstance(drm.get("force_single_session"), bool):
+        wire["force_single_session"] = drm["force_single_session"]
+    for key in ("server_certificate", "init_data"):
+        if drm.get(key):
+            wire[key] = str(drm[key])
+    return str(manifest), wire
+
+
 def capabilities(cfg, catalogs=None):
-    return {}
+    """{"recorder": "none", "recordings": false, "timers": false, "drm": bool} for /pvr/v1.
+
+    The recorder block is inert in v1 (nothing reads it), so the answer is always "none".
+    drm is data-driven under D-A1 Option 1: true only when an enabled FastChannels
+    provider's catalog carries a stream with complete DRM data (see _complete_drm).
+    Deferred: Option 2 coax-proxied short manifest/license URLs, if ever needed.
+    """
+    drm = False
+    if D_A1_APPROVED and catalogs is not None:
+        for provider in (cfg or {}).get("providers") or []:
+            if not isinstance(provider, dict) or provider.get("type") != "fastchannels" \
+                    or provider.get("enabled", True) is False:
+                continue
+            try:
+                entry = catalogs.get(provider.get("id"))
+            except Exception:  # noqa: BLE001 - one unreadable catalog never flips the capability
+                log.warning("pvr: catalog of %s unreadable for capabilities", provider.get("id"),
+                            exc_info=True)
+                continue
+            streams = []
+            if isinstance(entry, dict):
+                if isinstance(entry.get("by_id"), dict):
+                    streams = list(entry["by_id"].values())
+                elif isinstance(entry.get("catalog"), dict):
+                    streams = entry["catalog"].get("streams") or []
+                elif isinstance(entry.get("streams"), list):
+                    streams = entry["streams"]
+            if any(_complete_drm(stream) is not None for stream in streams):
+                drm = True
+                break
+    return {"recorder": "none", "recordings": False, "timers": False, "drm": drm}

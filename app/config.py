@@ -127,6 +127,9 @@ def default_config():
         # Where coax's provider traffic leaves the house: a SOCKS5 sidecar (Gluetun or WARP) or direct.
         # Off by default, so an upgrade changes nothing until it is switched on in Settings.
         "egress": __import__("app.egress", fromlist=["default_settings"]).default_settings(),
+        # The (future) recorder engine's settings: inert in v1 - nothing reads this block, it only
+        # reserves the shape /pvr/v1/capabilities reports on. No secrets, so no mask/unmask entry.
+        "recorder": default_recorder(),
         # Remote access through the built-in Cloudflare Tunnel (Settings > Access). mode: off, free (a random
         # trycloudflare.com address) or account (hostname on the user's own domain). api_token is what the user
         # pasted; the rest is what Connect stored. api_token and tunnel_token are masked like passwords.
@@ -141,6 +144,11 @@ HOSTNAME_RE = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[
 
 def default_tunnel():
     return dict({"mode": "off", "api_token": "", "hostname": ""}, **{k: "" for k in TUNNEL_CONNECT})
+
+
+def default_recorder():
+    """The inert recorder block (see default_config): defaults only, unknown keys survive."""
+    return {"enabled": False, "root": "", "max_gb": 0, "keep_days": 0, "pad": {"pre": 60, "post": 120}}
 
 
 def default_provider():
@@ -374,6 +382,12 @@ def fill_defaults(cfg):
     if not isinstance(cfg.get("tunnel"), dict):
         cfg["tunnel"] = {}
     _fill(cfg["tunnel"], default_tunnel())
+    if not isinstance(cfg.get("recorder"), dict):
+        cfg["recorder"] = {}
+    _fill(cfg["recorder"], default_recorder())
+    if not isinstance(cfg["recorder"].get("pad"), dict):
+        cfg["recorder"]["pad"] = {}
+    _fill(cfg["recorder"]["pad"], default_recorder()["pad"])
     if not isinstance(cfg.get("plex"), dict):
         cfg["plex"] = {}
     _fill(cfg["plex"], default_config()["plex"])
@@ -608,6 +622,10 @@ def validate(cfg):
         _require(emby["api_key"].strip() != "", "enter an Emby API key (Emby Dashboard, API Keys)")
     _media_folders(emby, "emby")
     _egress(cfg)
+    recorder = cfg.get("recorder")
+    if recorder is None:   # a config that never mentioned the (inert) recorder gets its defaults
+        cfg["recorder"] = recorder = default_recorder()
+    _require(isinstance(recorder, dict), "recorder must be an object")
 
     providers = cfg.get("providers")
     _require(isinstance(providers, list), "providers must be a list")

@@ -1611,7 +1611,7 @@ class Handler(BaseHTTPRequestHandler):
                                    output=lazy("app.guide.output"))
 
     def h_pvr_capabilities(self):
-        return lazy("app.pvr").capabilities(self.app.store.get())
+        return lazy("app.pvr").capabilities(self.app.store.get(), catalogs=self.app.catalogs)
 
     def _stream_socket(self):
         """Time out a stalled write and notice a peer that vanished without closing (TCP keepalive)."""

@@ -428,5 +428,143 @@ class PvrEpgTests(PvrChannelsCase):
         self.assertEqual(calls, [("main", self.T0, self.T0 + 3 * 86400)])
 
 
+# ---------------------------------------------------------------------------
+# Task 3: inert recorder config block + capabilities
+
+RECORDER_DEFAULT = {"enabled": False, "root": "", "max_gb": 0, "keep_days": 0,
+                    "pad": {"pre": 60, "post": 120}}
+COMPLETE_DRM = {"manifest_url": "https://prov.example/master.m3u8",
+                "license_url": "https://prov.example/license",
+                "license_type": "widevine", "license_headers": {"X-Key": "v"}}
+
+
+class RecorderConfigTests(unittest.TestCase):
+    def filled(self, cfg=None):
+        return configmod.fill_defaults(cfg if cfg is not None else {})
+
+    def test_default_block(self):
+        self.assertEqual(self.filled()["recorder"], RECORDER_DEFAULT)
+        self.assertEqual(configmod.default_config()["recorder"], RECORDER_DEFAULT)
+
+    def test_partial_block_filled_unknown_keys_survive(self):
+        cfg = self.filled({"recorder": {"root": "/rec", "future_key": 1, "pad": {"pre": 5}}})
+        self.assertEqual(cfg["recorder"]["root"], "/rec")
+        self.assertEqual(cfg["recorder"]["future_key"], 1)
+        self.assertEqual(cfg["recorder"]["pad"], {"pre": 5, "post": 120})
+        self.assertIs(cfg["recorder"]["enabled"], False)
+
+    def test_non_object_block_replaced_by_fill_and_refused_by_validate(self):
+        self.assertEqual(self.filled({"recorder": "x"})["recorder"], RECORDER_DEFAULT)
+        cfg = self.filled()
+        cfg["recorder"] = "x"
+        with self.assertRaises(configmod.ConfigError) as cm:
+            configmod.validate(cfg)
+        self.assertIn("recorder must be an object", str(cm.exception))
+
+    def test_validate_tolerates_a_missing_block(self):
+        cfg = self.filled()
+        del cfg["recorder"]
+        configmod.validate(cfg)   # egress-style tolerance: a file that never mentioned it
+        self.assertEqual(cfg["recorder"], RECORDER_DEFAULT)
+
+    def test_no_secret_masking_round_trip(self):
+        cfg = self.filled()
+        cfg["recorder"].update({"enabled": True, "root": "/rec"})
+        masked = configmod.mask(cfg)
+        self.assertEqual(masked["recorder"], cfg["recorder"])   # nothing to mask, nothing masked
+        self.assertEqual(configmod.unmask(masked, cfg)["recorder"], cfg["recorder"])
+
+
+class PvrCapabilitiesTests(PvrChannelsCase):
+    def capabilities(self):
+        status, data, _res = self.request("GET", "/pvr/v1/capabilities")
+        self.assertEqual(status, 200)
+        return data
+
+    def test_shape_exact_without_drm_data(self):
+        self.assertEqual(self.capabilities(),
+                         {"recorder": "none", "recordings": False, "timers": False, "drm": False})
+
+    def test_recorder_block_stays_inert(self):
+        self.mutate(lambda cfg: cfg["recorder"].update(enabled=True, root="/rec", max_gb=100))
+        self.assertEqual(self.capabilities(),
+                         {"recorder": "none", "recordings": False, "timers": False, "drm": False})
+
+    def test_recorder_block_round_trips_through_the_store(self):
+        self.mutate(lambda cfg: cfg["recorder"].update(root="/rec", future_key="keep"))
+        stored = self.store.get()["recorder"]
+        self.assertEqual((stored["root"], stored["future_key"]), ("/rec", "keep"))
+        _status, masked, _res = self.request("GET", "/api/config")
+        self.assertEqual(masked["recorder"], stored)
+
+    def add_fc_provider_with_catalog(self, streams):
+        def seed(cfg):
+            provider = configmod.default_provider()
+            line = configmod.default_line()
+            line["id"] = "l1"
+            provider.update({"id": "fc1", "name": "FC", "type": "fastchannels",
+                             "server": "https://fc.example", "lines": [line]})
+            if not any(p.get("id") == "fc1" for p in cfg["providers"]):
+                cfg["providers"].append(provider)
+        self.mutate(seed)
+        cache = os.path.join(self.store.data_dir, "cache")
+        os.makedirs(cache, exist_ok=True)
+        with open(os.path.join(cache, "catalog-fc1.json"), "w", encoding="utf-8") as f:
+            json.dump({"streams": streams}, f)
+        self.app.catalogs.invalidate("fc1")
+
+    def test_drm_true_only_with_complete_catalog_data(self):
+        # Bridge-clear today: a bridged stream with no DRM data never flips the capability.
+        self.add_fc_provider_with_catalog([{"stream_id": "9", "url": "https://bridge.example/x.m3u8",
+                                            "fc_tvg": "1"}])
+        self.assertIs(self.capabilities()["drm"], False)
+        # Manifest + license + explicit widevine type, as a fixture: Option 1 data-driven true.
+        self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
+        self.assertIs(self.capabilities()["drm"], True)
+
+
+class PvrPureCapabilitiesTests(unittest.TestCase):
+    def caps(self, providers, catalogs):
+        from app import pvr
+        return pvr.capabilities({"providers": providers, "lineups": []}, catalogs=catalogs)
+
+    def fake_catalogs(self, streams_by_provider):
+        class Fake:
+            def get(self, pid):
+                streams = streams_by_provider.get(pid)
+                if streams is None:
+                    return None
+                return {"by_id": {str(s["stream_id"]): s for s in streams}}
+        return Fake()
+
+    def test_complete_only_counts_for_enabled_fastchannels(self):
+        complete = [{"stream_id": "9", "drm": dict(COMPLETE_DRM)}]
+        fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
+        self.assertTrue(self.caps(fc_on, self.fake_catalogs({"fc1": complete}))["drm"])
+        self.assertFalse(self.caps([dict(fc_on[0], enabled=False)],
+                                   self.fake_catalogs({"fc1": complete}))["drm"])
+        self.assertFalse(self.caps([{"id": "p1", "type": "xtream", "enabled": True}],
+                                   self.fake_catalogs({"p1": complete}))["drm"])
+
+    def test_incomplete_data_never_counts_no_type_invented(self):
+        fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
+        variants = [
+            {"manifest_url": COMPLETE_DRM["manifest_url"]},
+            {"license_url": COMPLETE_DRM["license_url"], "license_type": "widevine"},
+            {"manifest_url": COMPLETE_DRM["manifest_url"], "license_url": COMPLETE_DRM["license_url"]},
+            {**COMPLETE_DRM, "license_type": "mystery"},
+            {**COMPLETE_DRM, "license_type": ""},
+        ]
+        for drm in variants:
+            streams = [{"stream_id": "9", "drm": drm}]
+            self.assertFalse(self.caps(fc_on, self.fake_catalogs({"fc1": streams}))["drm"], drm)
+
+    def test_top_level_drm_keys_count(self):
+        fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
+        streams = [{"stream_id": "9", "drm_manifest_url": COMPLETE_DRM["manifest_url"],
+                    "license_url": COMPLETE_DRM["license_url"], "license_type": "fairplay"}]
+        self.assertTrue(self.caps(fc_on, self.fake_catalogs({"fc1": streams}))["drm"])
+
+
 if __name__ == "__main__":
     unittest.main()
