@@ -27,10 +27,15 @@ app/
   server.py          HTTP: /stream, /output (M3U, XMLTV), /internal (engines), /api (UI), static web UI
   hub.py             one DVR connection = one Session = one engine process = one line slot; recovery
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
-  channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync
+  channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync;
+                     devices() reads GET /devices for the lineup view
   dvr_collections.py lineup groups as Channels DVR Channel collections, synced at the end of each Syncer pass
   dvrmon.py          Channels DVR monitoring: what every client plays, recordings, coming up, tuners, disk, and the
                      DVR page's year of history (dvr-history.jsonl); see "Channels DVR monitoring" below
+  lineupview.py      the Channels page view: what each switched-on lineup sends to Channels DVR (from
+                     output.numbered, game channels included) beside what Channels DVR reports
+                     (/devices), with not-sent reasons and, where a catalog gives station ids
+                     (FastChannels today), station matches; read-only
   backups.py         backup stream suggestions (name, call sign, tvg-id matching across selected groups). A shared
                      tvg-id is sure only when `names_agree` (a shared word, or a rename keeping the first two
                      letters with a SequenceMatcher ratio of 0.5 or more); `filler_only` names ("NFL Channel"/"NFL Network") are weak (`SCORE_FILLER_ONLY`);
@@ -97,7 +102,9 @@ app/
                      is the provider priority (Auto-match order, Smart Standby's top-priority main)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
                      popover.js, app.css, pages/{channels,guide,sports,ondemand,status,lineups,providers,settings,logs}.js,
-                     pages/watch.js (the browser player), pages/watchpage.js (the Watch tab)
+                     pages/lineupview.js (the Channels page lineup-view helpers, including planUseFirst and
+                     gridRowHtml; channels.js imports it, it is not a page), pages/watch.js (the browser player),
+                     pages/watchpage.js (the Watch tab)
 tests/               unittest suite (fake engine in tests/fixtures/hub/fake_engine.py)
 reference/           the original matcher and backup scripts from channels-dvr-iptv-tools (ported, not used)
 scripts/make_logo.py brand asset generator
@@ -426,6 +433,8 @@ calls `on_change`), debounces 3 s, and refreshes every added lineup's source whe
 guide when enabled channels or guide ids changed). The M3U it compares is `App.lineup_m3u`, the same text the
 DVR downloads, so a provider renumbering a lineup sorted by provider number is pushed too. Disabled channels
 are not in the M3U and do not count as members. Sources must never need a manual Refresh in Channels DVR.
+`devices()` is read only for the Channels page lineup view (`GET /api/lineupview`); the page's Sync button
+reuses the existing per-lineup sync and changes nothing in Channels DVR by itself.
 Channels DVR files guide programs under the channel number: after a renumber a Gracenote channel shows nothing
 (its programs land on whoever took its old number) and neither a source reload nor the lineup's guide download
 fixes it; only `PUT /dvr/guide?force=true` does (measured on production, Dec 8, 2026). So the snapshot keeps
@@ -542,7 +551,8 @@ drops its `<channel>` and programs, and `channels_dvr._snapshot` leaves it out o
 `fingerprint` entries. Its place is still counted (`_entries` position, `_real_numbers` over `listing`), so a lineup
 with a start number or a TV lineup gives every other channel the number it had. A tune of its uuid still plays
 (`hub.channel_of` reads config) and so does an Xtream play of its id (`xcapi.find`). The Channels page tags it
-*Source only*. Removed with it: `events.collapse`, `events.prefer`, `events.visible`, `config.events.prefer` (an old
+*Source only*. It lists on the Channels page's *Event sources* tab.
+Removed with it: `events.collapse`, `events.prefer`, `events.visible`, `config.events.prefer` (an old
 config's `events` entry is left alone and read by nothing; a Settings PUT drops the key) and its Settings control,
 the snapshot's visibility and collapse, the Guide tab's *Event slots* row, and the slot and team part of the
 events-only XMLTV rebuild. Lending (a slot or team channel tuned by hand taking the streams of the other channels
@@ -695,8 +705,9 @@ provider, group and name.
 
 - A coax channel in Channels DVR is one row (`channels_dvr.device_id` tells coax's own sources). Hidden there: no row, and its
   streams do not come back as rows.
-- A channel that is only in lineups switched off (`config.lineups_off`, also for Status; the Channels page has the same
-  rule) is the same: no row, no backup target, and its streams stay `added`.
+- A channel that is only in lineups switched off (`config.lineups_off`, also for Status) is the same on the
+  Guide page: no row, no backup target, and its streams stay `added`. On the Channels page it lists on
+  *Off / not sent* (`lineups_off`) once the lineup view is read, and is hidden by the no-view fallback.
 - A stream on an enabled channel (`state` `added`) is a row only with its provider as the source. On disabled channels only
   it is `off`, with Turn on.
 - Programs, the first that has any: DVR channel: its own, then a matched station. Coax channel: its DVR guide, then a
@@ -1051,7 +1062,9 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   a click on a row (not a control: `isRowClick`) or its checkbox toggles it, Shift-click a range from the last
   row clicked by key (`rangeKeys`), Space/Enter on a focused row. `keyToggle` (Space/Enter, Shift kept), `refocus`, `setPageBox`
   (partial state), `SELECT_ALL_LABEL`; a click that ends a drag (to copy text) is not a row click. Never copy it into
-  a page.
+  a page. Exception: on the Channels table a plain row click opens the side panel; its checkbox toggles and
+  Shift-click ranges by row key through `lineupview.rangeIds`, so a channel's row in another lineup never
+  stretches the range.
 - On demand page (`pages/ondemand.js`): the Catalog (wider) holds the Groups list (Add all switches with confirms
   that give title counts) on its left; Catalog and Content
   panes paged by the server (100 a page), selection Maps per pane keyed `provider|key` (Shift ranges skip locked
@@ -1079,10 +1092,48 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   applied. A finished job is applied once (`job_id` in the suggestions file); the last finished job is kept in
   `/data/automatch.json` across restarts. There is no autosave that applies anything (checks are a
   holding pattern, not approval); `autosave_minutes` in old configs is ignored.
+- Channels page lineup view (`pages/lineupview.js`: `tabRows`, `tabCounts`, `tabChannels`, `tabWith`,
+  `rangeIds`, `numberClashes`, `pillsHtml`, `rowBadge`; pure, no DOM): tabs *In Channels DVR* (default),
+  *Event sources*, *Off / not sent*, *Other tuners*; a channel in two lineups is two rows (`data-key`
+  `lineup:coax-id`, `data-id` stays the channel id) counted once by `tabChannels` and bulk actions.
+  `S.view` (`undefined` until read, `null` when the read failed), `S.tab`, and default sort `dvr` live in
+  `channels.js`; `loadView()` reads `GET /api/lineupview` apart from `reload()` and runs after reloads and
+  after add, delete, enable, number, stream, lineup and edit saves. `GET /api/lineupview`
+  (`h_lineup_view`): builds with `lineupview.build` from `output.numbered` (game channels included),
+  `not_sent` in event, off, providers_off, no_lineup, lineups_off order, `matches` only from switched-on
+  providers' picked groups for providers the channel has no stream from (only a catalog that gives station
+  ids can match: FastChannels today; the xtream, m3u and hdhomerun catalogs carry `tvg_id`, not a Gracenote
+  station id); reads `channels_dvr.devices` only when the DVR output is on and keeps the answer 30 s in
+  `App.dvr_devices`. A failed read leaves the Coax order list (sort falls back to manual, the DVR number
+  option goes). Rows redraw through `paintRows`, which keeps a typed number, focus and caret and holds the
+  redraw during a row drag. Row click opens `sidePanel` (streams saved at once, never a switch; Guide, edit,
+  lineups and Add backup reuse the existing dialogs); **+ Add channels** is the catalog as a `cat-panel` over
+  the list. `POST /api/channels/stream-orders` (`h_channels_stream_orders`, `api.streamOrders`): saves
+  reviewed orders in one update, refuses a channel whose current refs differ from `was` as stale (the rest
+  apply), requires every current stream exactly once, keeps the stored ref so `disabled` survives, refuses a
+  new stream not in its provider catalog with 400 and nothing saved (a catalog it cannot read refuses its new
+  streams the same way), and never tells the hub to switch. The Use provider first preview and the grid cells
+  call it now (`api.streamOrders`); see below.
+- Use provider first (`planUseFirst` in pages/lineupview.js) and the provider grid (`gridRowHtml`):
+  selection bar select over switched-on providers, options *Use provider first* and *Use <provider> first*,
+  beside Auto-match; preview dialog with one checkbox per change (old first stream, new first), a picker when
+  choices remain, skipped names with Run Auto-match on these, and Apply through
+  `POST /api/channels/stream-orders` (`api.streamOrders`), stale ids reported and the list reloaded; nothing
+  is sent before Apply. Step 1 moves the provider's first playable stream on the channel to the top. Step 2,
+  a station match from the provider's picked groups, works only where the provider's catalog gives station ids
+  (FastChannels today; xtream, m3u and hdhomerun catalogs carry `tvg_id`, not a Gracenote station id), so for
+  other providers only streams the channel already has move and channels with neither are listed as skipped /
+  no match. Names never match here. A disabled stream is never chosen to play first or re-enabled, and keeps
+  its flag. Grid toggle hidden at 900 px and below (the list shows there whatever was last chosen); a filled
+  cell click makes that stream first at once (an already-first cell reports it and saves nothing), **+** adds
+  the station match first where one exists (so only for a provider whose catalog gives station ids), and the
+  column header runs the same preview on the selection.
 - Filters: *To review* = channels with unsaved suggestions (guide or backups), the counter counts the same;
   *Unmatched guide* = no saved guide and not left as is; *No backups* = no playable backup (disabled and
-  vanished streams do not count). Counters use the lineup and group scope. Filters whose rows are gone fall
-  back to All; the selection is pruned to visible rows; drag handles show only in Coax order.
+  vanished streams do not count). Counters and scope use the current tab plus lineup and group (Other
+  tuners holds no coax channel and ignores filters and search); a *To review* click jumps to the tab that
+  holds the suggestions when the current tab has none. Filters whose rows are gone fall back to All; the
+  selection is pruned to visible rows; drag handles show only in Coax order and not on Other tuners.
 - Status cards are keyed per session (`uuid~instance`) and updated in place (rebuilding flashes). The tune
   card lists `feeds` (Playing now / Disabled badges, Switch button, Disable checkbox, hover popover for
   cut-off text; a blocked stream shows a purple dashed `Blocked · 23h 12m` pill with the reason on hover that
