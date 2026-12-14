@@ -331,7 +331,12 @@ function frameFocusSig(a) {
     : a.closest?.(".counters") ? ".counters "
     : a.closest?.(".page-head") ? ".page-head "
     : a.closest?.(".toolbar") ? ".toolbar " : "";
-  return sigFor(`${scope}[${ctl}="${CSS.escape(a.getAttribute(ctl) ?? "")}"]`, a);
+  // One Sync per lineup, one grid cell per provider and stream: controls distinguished only by a second
+  // attribute name that attribute too, or restoring focus would land on the first of their kind.
+  const extra = ["data-lineup", "data-provider", "data-stream"]
+    .filter((n) => n !== ctl && a.hasAttribute(n))
+    .map((n) => `[${n}="${CSS.escape(a.getAttribute(n) ?? "")}"]`).join("");
+  return sigFor(`${scope}[${ctl}="${CSS.escape(a.getAttribute(ctl) ?? "")}"]${extra}`, a);
 }
 function sigFor(sel, a) {
   const typed = a.tagName === "INPUT" && a.value !== a.defaultValue;
@@ -539,7 +544,7 @@ function renderRows() {
   }
   const others = othersTab();
   if (!entries.length) {
-    if (!others) pruneForTab(rows);   // Other tuners lists no coax channel: the selection waits for another tab
+    if (others) pruneOthersTab(); else pruneForTab(rows);   // Other tuners lists no coax channel: the selection waits for another tab
     paintRows(body, "");
     empty.innerHTML = S.view && S.tab === "others"
       ? emptyState({ art: "signal", title: "No other tuners", text: S.view.checked ? "Channels DVR has no channels from other sources." : "Channels DVR was not read.", actions: `<button class="btn" data-act="clear-filters">Clear filters</button>` })
@@ -547,7 +552,7 @@ function renderRows() {
     return;
   }
   empty.innerHTML = "";
-  if (!others) pruneForTab(rows);
+  if (others) pruneOthersTab(); else pruneForTab(rows);
   paintRows(body, entries.map(entryHtml).join(""));
   setPageBox($("[data-check-all]", root), rows.filter((c) => S.selected.has(c.id)).length, rows.length);
 }
@@ -581,6 +586,11 @@ function pruneForTab(rows) {
   const switched = pruneTab !== S.tab;
   pruneTab = S.tab;
   pruneSelection(switched ? S.channels : rows);
+}
+// Other tuners lists no coax channel, so it never prunes; remembering its tab means coming back counts as a
+// tab switch (the selection is kept, pruned only to channels that still exist), not a same-tab filter change.
+function pruneOthersTab() {
+  pruneTab = S.tab;
 }
 // Bulk actions act on the selection, so a row a filter or search hides is never kept selected.
 function pruneSelection(rows) {

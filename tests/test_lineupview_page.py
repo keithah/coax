@@ -313,6 +313,26 @@ return seen;""")
         self.assertEqual(got, [[1, 2], [1, 2], [1, 2], [1], []])
         self.assertIn("!!S.selected.size && !othersTab()", read("pages", "channels.js"))
 
+    def test_selection_survives_an_other_tuners_detour(self):
+        setup = "\n".join([grab(n) for n in ("othersTab", "pruneForTab", "pruneOthersTab", "pruneSelection", "syncSelectionBar",
+                                              "selectionBarVisible", "selectionBar")]) + """
+let pruneTab = null;
+const bar = { firstChild: { textContent: "" }, remove() { this.removed = true; } };
+const $ = (sel) => (sel.includes("selection-bar") ? bar : null);
+const root = {};
+const icon = () => "";
+const S = { tab: "events", view: {}, selected: new Set([1, 2]), channels: [{ id: 1 }, { id: 2 }, { id: 3 }] };
+"""
+        got = self.run_js(setup, """
+const seen = [];
+pruneForTab([{ id: 1 }, { id: 2 }]); seen.push([...S.selected]);          // selection made on Events
+S.tab = "others"; pruneOthersTab(); seen.push([...S.selected]);           // detour: renderRows' others path
+S.tab = "events"; pruneForTab([{ id: 2 }]); seen.push([...S.selected]);    // back: a tab switch, kept whole
+pruneForTab([{ id: 2 }]); seen.push([...S.selected]);                     // same tab again: pruned to visible
+return seen;""")
+        self.assertEqual(got, [[1, 2], [1, 2], [1, 2], [2]])
+        self.assertGreaterEqual(read("pages", "channels.js").count("pruneOthersTab()"), 3)
+
     def test_clear_filters_also_goes_back_to_the_dvr_tab(self):
         got = self.run_js("let S = { filter: 'review', q: 'cat', lineup: 'main', group: 'News', tab: 'off', selected: new Set([7]) };\n"
                           + grab("clearFilters"), "clearFilters(); return [S.filter, S.q, S.lineup, S.group, S.tab, [...S.selected]];")
@@ -427,11 +447,15 @@ return [
   frameFocusSig(el({ "data-act": "toggle-catalog" }, { closest: inPanel })).sel,
   frameFocusSig(el({ "data-act": "toggle-catalog" }, { closest: inHead })).sel,
   frameFocusSig(el({ "data-ch-q": "" }, { tagName: "INPUT", value: "cat", defaultValue: "", start: 3, end: 3, closest: inToolbar })),
+  frameFocusSig(el({ "data-act": "dvr-sync", "data-lineup": "main" })).sel,
+  frameFocusSig(el({ "data-act": "dvr-sync", "data-lineup": "kids" })).sel,
 ];""")
         self.assertEqual(got[:8], ['[data-tab="events"]', '.toolbar [data-filter="review"]', '.counters [data-filter="review"]',
                                    '#sortSel', 'tr[data-id="5"] [data-sel=""]', 'tr[data-id="5"] [data-act="panel"]',
                                    '.cat-panel [data-act="toggle-catalog"]', '.page-head [data-act="toggle-catalog"]'])
         self.assertEqual(got[8], {"sel": '.toolbar [data-ch-q=""]', "value": "cat", "typed": True, "start": 3, "end": 3})
+        # One Sync per differing lineup: the signature names the lineup, or the restore lands on the first Sync.
+        self.assertEqual(got[9:], ['[data-act="dvr-sync"][data-lineup="main"]', '[data-act="dvr-sync"][data-lineup="kids"]'])
 
     def test_frame_focus_restore_refocuses_the_captured_control(self):
         setup = """
