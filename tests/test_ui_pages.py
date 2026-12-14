@@ -1156,6 +1156,140 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
             "Home", "On Now", "Guide", "On Later", "Up Next", "TV Shows", "Movies", "Videos",
             "Collections", "Playlists", "Recordings", "News", "Sports", "Kids", "Schedule", "Search")])
 
+    def test_settings_dvr_admin_read_sections(self):
+        # Task 5a: the Outputs DVR admin sections are read-only. This runs the page's own builders and
+        # loaders (extracted like the other settings tests) against a fake api that records every call:
+        # sections render from the payloads, a failed read is a per-section callout that breaks nothing
+        # else, and every recorded call is a GET read helper — no write helper is ever reached.
+        js = source("settings.js")
+        for write_helper in ("dvrMaintenance", "dvrRenameClient", "dvrRemoveClient", "dvrSetClientSetting",
+                             "dvrCopyClientSettings", "dvrResetClientSettings", "dvrSetSidebar",
+                             "dvrSetChannelCollections"):
+            self.assertNotIn(write_helper, js)
+        self.assertIn('type="button" class="btn btn-sm" data-dvradmin-refresh="${esc(what)}"', js)
+        self.assertIn('t.closest("[data-dvradmin]")', js)   # admin inputs never enter the draft or mark it dirty
+        save_block = re.search(r"^async function save\(.*?^}\n", js, re.S | re.M).group(0)
+        self.assertNotIn("dvrAdmin", save_block)            # admin state never reaches Settings save()
+
+        catalog = source("clientSettingsCatalog.js")
+        catalog_js = (re.search(r"^export const SETTINGS = \[.*?^\];$", catalog, re.S | re.M).group(0).replace("export const", "const", 1)
+                      + re.search(r"^export const SIDEBAR = \[.*?^\];$", catalog, re.S | re.M).group(0).replace("export const", "const", 1)
+                      + re.search(r"^export const NAVIGATION_ITEMS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1)
+                      + re.search(r"^export const CHANNEL_COLLECTIONS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1))
+        names = ["plural", "loadDvrAdmin", "dvrAdminErrorHtml", "dvrAdminField", "dvrAdminText", "dvrAdminItems",
+                 "dvrAdminHead", "dvrAdminBackupsHtml", "dvrAdminFramesLine", "dvrAdminMaintenanceHtml",
+                 "dvrAdminTrashHtml", "dvrAdminClientId", "dvrAdminClientName", "dvrAdminClientSeen",
+                 "dvrAdminClientMatches", "dvrAdminClientRowHtml", "dvrAdminClientsListHtml", "dvrAdminValueText",
+                 "dvrAdminSettingRow", "dvrAdminListText", "dvrAdminKeyLine", "dvrAdminSettingsHtml",
+                 "dvrAdminClientEditorHtml", "dvrAdminClientsHtml", "dvrAdminEditorCurrent",
+                 "drawDvrAdminBackups", "drawDvrAdminMaintenance", "drawDvrAdminClients",
+                 "drawDvrAdminClientList", "drawDvrAdminTrash"]
+        fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in names)
+        fns += "".join(re.search(r"^async function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
+                       for n in ("loadDvrAdminBackups", "loadDvrAdminMaintenance", "loadDvrAdminClients",
+                                 "loadDvrAdminTrash", "openDvrAdminClient"))
+        stubs = """
+const esc = (s) => String(s ?? "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const icon = () => ""; const fmtAgo = (v) => "ago(" + v + ")";
+let root = {}; const els = {};
+const $ = (sel) => (els[sel] ??= { innerHTML: "" });
+let dvrAdminStarted = false;
+let dvrAdminBackups = null, dvrAdminBackupsError = "";
+let dvrAdminFrames = null, dvrAdminFramesError = "";
+let dvrAdminMissing = null, dvrAdminMissingError = "";
+let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "";
+let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
+let dvrAdminTrash = null, dvrAdminTrashError = "";
+let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
+const calls = []; let failTrash = false;
+const CLIENTS = { total: 3, clients: [
+  { id: "cid-live", hostname: "Living Room", alias: "Den TV", device: "AppleTV14,1", platform: "tvOS 27", connected: true, seen_at: 1797114000 },
+  { id: "cid-stale", hostname: "Stale Box", device: "FireTV", platform: "Android", connected: false, seen_at: 1700000000 },
+  { id: "cid-old", hostname: "Old iPad", device: "iPad8,6", platform: "iPadOS", connected: false, seen_at: 1600000000 }] };
+const write = (name) => async () => { calls.push("POST " + name); throw new Error("write helper called"); };
+const api = {
+  dvrBackups: async () => { calls.push("GET dvrBackups"); return { backups: [{ name: "backup-2026-12-12.zip", time: "2026-12-12T03:00:00Z" }], last_backup: "2026-12-12T03:00:00Z", path: "/mnt/channels-dvr" }; },
+  dvrFrames: async () => { calls.push("GET dvrFrames"); return { detected: [{ id: "f1" }, { id: "f2" }], count: 2 }; },
+  dvrMissing: async () => { calls.push("GET dvrMissing"); return [{ id: "m1", path: "/media/gone movie.mp4" }]; },
+  dvrClients: async () => { calls.push("GET dvrClients"); return CLIENTS; },
+  dvrClientSettings: async (cid) => { calls.push("GET dvrClientSettings " + cid);
+    return cid === "global" ? { "general.channelsort": "name", "general.kidsonlymodeenabled": "true" }
+      : { "general.channelsort": "number", "serverside.navigationitems": "channels:Home,channels:Guide", "serverside.channelcollections": "coax-main,kids" }; },
+  dvrTrash: async () => { calls.push("GET dvrTrash"); if (failTrash) throw new Error("trash broke");
+    return [{ Name: "deleted-movie.mp4", deleted: "2026-12-10T00:00:00Z" }]; },
+  dvrMaintenance: write("dvrMaintenance"), dvrRenameClient: write("dvrRenameClient"),
+  dvrRemoveClient: write("dvrRemoveClient"), dvrSetClientSetting: write("dvrSetClientSetting"),
+  dvrCopyClientSettings: write("dvrCopyClientSettings"), dvrResetClientSettings: write("dvrResetClientSettings"),
+  dvrSetSidebar: write("dvrSetSidebar"), dvrSetChannelCollections: write("dvrSetChannelCollections"),
+};
+"""
+        script = stubs + catalog_js + fns + """
+(async () => {
+  await loadDvrAdminBackups(); await loadDvrAdminMaintenance(); await loadDvrAdminClients(); await loadDvrAdminTrash();
+  const out = { backups: els["#dvrAdminBackups"].innerHTML, maintenance: els["#dvrAdminMaintenance"].innerHTML,
+    clients: els["#dvrAdminClients"].innerHTML, trashOk: els["#dvrAdminTrash"].innerHTML,
+    search: dvrAdminClientsListHtml(CLIENTS, "stale", "", () => "") };
+  await openDvrAdminClient("cid-live");
+  out.editor = els["#dvrAdminClientList"].innerHTML;
+  await openDvrAdminClient("cid-live");
+  out.closed = els["#dvrAdminClientList"].innerHTML;
+  failTrash = true; await loadDvrAdminTrash();
+  out.trashErr = els["#dvrAdminTrash"].innerHTML;
+  out.backupsAfter = els["#dvrAdminBackups"].innerHTML;
+  out.calls = calls;
+  console.log(JSON.stringify(out));
+})();"""
+        got = run(script)
+        self.assertTrue(got["calls"])
+        self.assertTrue(all(c.startswith("GET ") for c in got["calls"]), got["calls"])
+        self.assertIn("GET dvrClientSettings cid-live", got["calls"])
+        self.assertIn("GET dvrClientSettings global", got["calls"])
+        # Backups: last-backup line and Name|Time table; no download link invented (no Task 4 route yet).
+        self.assertIn("Last backup:", got["backups"])
+        self.assertIn("backup-2026-12-12.zip", got["backups"])
+        self.assertIn("2026-12-12T03:00:00Z", got["backups"])
+        self.assertIn("Downloads are not available yet", got["backups"])
+        self.assertNotIn("<a ", got["backups"])
+        self.assertNotIn("Back Up Now", got["backups"])
+        for section, what in ((got["backups"], "backups"), (got["maintenance"], "maintenance"),
+                              (got["clients"], "clients"), (got["trashOk"], "trash")):
+            self.assertIn('type="button" class="btn btn-sm" data-dvradmin-refresh="%s"' % what, section)
+        # Maintenance: frames line + read-only missing list, no checkboxes or action buttons.
+        self.assertIn("Frames: 2 frames detected", got["maintenance"])
+        self.assertIn("Missing content (1)", got["maintenance"])
+        self.assertIn("/media/gone movie.mp4", got["maintenance"])
+        self.assertNotIn("checkbox", got["maintenance"])
+        self.assertEqual(got["maintenance"].count("<button"), 1)   # its Refresh only
+        # Trash: name, deleted date and count.
+        self.assertIn("1 item in Trash", got["trashOk"])
+        self.assertIn("deleted-movie.mp4", got["trashOk"])
+        self.assertIn("2026-12-10T00:00:00Z", got["trashOk"])
+        # Clients: connected first, the rest in a collapsed details; search expands across all.
+        self.assertIn("3 clients in the registry", got["clients"])
+        self.assertIn("Not connected (2) — show", got["clients"])
+        self.assertIn("<details", got["clients"])
+        self.assertNotIn("<details open", got["clients"])
+        self.assertLess(got["clients"].index("Den TV"), got["clients"].index("<details"))
+        self.assertLess(got["clients"].index("<details"), got["clients"].index("Stale Box"))
+        self.assertIn("Stale Box", got["search"])
+        self.assertNotIn("<details", got["search"])
+        # The inline read editor: registry fields, grouped settings (client vs global/default), sidebar
+        # and collections as text — and nothing that looks submittable.
+        ed = got["editor"]
+        for needle in ("Living Room", "Den TV", "AppleTV14,1", "tvOS 27", "Connected:", "Last seen", "ago(",
+                       "general.channelsort", "This client: <strong>number</strong>", "global: name",
+                       "inherits", "global: true", "Sidebar:", "Home, Guide", "set for this client",
+                       "Channel collections:", "coax-main, kids"):
+            self.assertIn(needle, ed)
+        self.assertNotIn("<input", ed)
+        self.assertNotIn("<button", ed)
+        self.assertNotIn("data-dvrclienteditor", got["closed"])   # clicking the row again folds it away
+        # A failed Trash read is its own callout; the other sections still render.
+        self.assertIn("callout", got["trashErr"])
+        self.assertIn("Trash could not be read.", got["trashErr"])
+        self.assertIn("trash broke", got["trashErr"])
+        self.assertIn("backup-2026-12-12.zip", got["backupsAfter"])
+
 
 if __name__ == "__main__":
     unittest.main()
