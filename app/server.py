@@ -482,12 +482,13 @@ class App:
             ch["_pnum"] = self.provider_num(ch)
         return cfg
 
-    def lineup_m3u(self, cfg, lineup_id):
+    def lineup_m3u(self, cfg, lineup_id, part=None):
         """A lineup's M3U as Channels DVR gets it (provider numbers applied when the lineup sorts by them).
-        The DVR sync compares this text, so a provider renumbering is pushed like any other change."""
+        The DVR sync compares this text, so a provider renumbering is pushed like any other change.
+        part "ts"/"hls": that part of a split lineup (numbers over the whole lineup either way)."""
         if find_lineup(cfg, lineup_id).get("sort") == "provider":
             cfg = self.with_provider_numbers(cfg)
-        return lazy("app.guide.output").m3u(cfg, lineup_id)
+        return lazy("app.guide.output").m3u(cfg, lineup_id, part)
 
     def on_refresh(self, provider, report):
         """Hook after every successful refresh (manual or scheduled): auto_add new streams. Returns count."""
@@ -1460,12 +1461,25 @@ class Handler(BaseHTTPRequestHandler):
     def h_healthz(self):
         self._send_bytes(200, b"ok", "text/plain; charset=utf-8", {"Cache-Control": "no-store"})
 
-    def h_output_m3u(self, lineup_id):
+    def h_output_m3u(self, raw_id):
+        # "<lineup>" is the whole/MPEG-TS part; "<lineup>-hls" the HLS part of a split lineup. A lineup
+        # id ending in -hls keeps its own playlist unless a split part claims the suffix: the split
+        # part exists only when the lineup without the suffix splits (checked in output.lineup_split).
         cfg = self.app.store.get()
+        part = None
+        lineup_id = raw_id
+        try:
+            from app.guide import output as _output
+            if raw_id.endswith("-hls") and _output.lineup_split(cfg, raw_id[:-4]):
+                lineup_id, part = raw_id[:-4], "hls"
+            elif _output.lineup_split(cfg, raw_id):
+                part = "ts"   # a split lineup's own address is its MPEG-TS part (the address its DVR source already holds)
+        except Exception:  # noqa: BLE001 - a failed check serves the literal lineup below
+            pass
         find_lineup(cfg, lineup_id)
         if not (cfg["server"].get("base_url") or "").strip():
             raise ApiError(409, "Set the Base URL in coax Settings first")
-        text = self.app.lineup_m3u(cfg, lineup_id)
+        text = self.app.lineup_m3u(cfg, lineup_id, part)
         self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
 
     def h_output_xmltv(self, lineup_id):
