@@ -617,6 +617,7 @@ const bList = { html: "", set innerHTML(v) { this.html = v; }, get innerHTML() {
 const $ = () => bList;
 const icon = () => ""; const esc = String; const providerName = () => "Prov"; const fcPill = () => "";
 const refKey = (s) => s.provider + ":" + s.stream_id;
+const streamTag = (providers, s) => (providers.find((p) => p.id === s.provider)?.type === "fastchannels" && s.group) || s.stream_id;
 const confirmDialog = async () => true;
 let S = { providers: [] };
 const el = { addEventListener() {} };
@@ -636,6 +637,7 @@ const $ = (sel) => (sel === "#bList" ? bList : { focus() { focused.push(sel); } 
 const $$ = () => [];
 const icon = () => ""; const esc = String; const providerName = () => "Beta IPTV"; const fcPill = () => "";
 const refKey = (s) => s.provider + ":" + s.stream_id;
+const streamTag = (providers, s) => (providers.find((p) => p.id === s.provider)?.type === "fastchannels" && s.group) || s.stream_id;
 const confirmDialog = async () => true;
 let S = { providers: [] };
 const el = { addEventListener(n, f) { handlers[n] = f; } };
