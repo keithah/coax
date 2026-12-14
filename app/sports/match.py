@@ -30,7 +30,8 @@ from app.providers import is_enabled
 from . import common
 from .guide import end
 
-KINDS = {"xtream": "iptv", "m3u": "iptv", "fastchannels": "fastchannels", "hdhomerun": "hdhomerun"}
+KINDS = {"xtream": "iptv", "m3u": "iptv", "fastchannels": "fastchannels", "hdhomerun": "hdhomerun",
+         "dvrhdhr": "hdhomerun"}   # DVR-proxied tuner plays and matches like the direct tuner
 NETWORK, EVENT, GUIDE = 0, 1, 2
 GUIDE_AHEAD = 24 * 3600
 

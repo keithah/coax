@@ -89,6 +89,16 @@ class ServerTests(ApiTestCase):
         self.assertEqual((stored["format"], stored["groups"], len(stored["lines"])), ("ts", ["HDHomeRun"], 1))
         self.assertEqual(self.store.get()["egress"]["assignments"][data["id"]], "direct")
 
+    def test_dvrhdhr_create_sets_one_ts_line_and_direct_route(self):
+        status, data, _ = self.request("POST", "/api/providers",
+                                      {"name": "DVR tuners", "type": "dvrhdhr", "server": "http://dvr:8089"})
+        self.assertEqual(status, 200, data)
+        stored = self.store.get()["providers"][0]
+        self.assertEqual((stored["type"], stored["format"], stored["max_streams"], stored["xmltv_url"],
+                         stored["groups"], len(stored["lines"])),
+                        ("dvrhdhr", "ts", 0, "", ["HDHomeRun"], 1))
+        self.assertEqual(self.store.get()["egress"]["assignments"][data["id"]], "direct")
+
     def test_xtream_switched_to_hdhomerun_loses_its_hidden_settings(self):
         status, data, _ = self.request("POST", "/api/providers", {
             "name": "X", "type": "xtream", "server": "http://panel.example", "max_streams": 1, "groups": ["US Sports"],

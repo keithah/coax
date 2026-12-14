@@ -80,6 +80,8 @@ class FakeDvr:
     def answer(self, method, path, body):
         if self.fail:
             return self.fail, {"error": "DVR is unhappy"}
+        if method == "GET" and path == "/devices":
+            return 200, getattr(self, "devices", [])
         prefix = "/providers/m3u/sources/"
         if path.startswith(prefix):
             rest = path[len(prefix):]
@@ -190,6 +192,44 @@ class DvrTestCase(unittest.TestCase):
         dvr.LOOKUP_DELAY = self._delay
         self.fake.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class HdhrSweepTests(DvrTestCase):
+    DEVICES = [{"DeviceID": "107AD491", "FriendlyName": "HDHomeRun QUATRO", "FirmwareName": "hdhomerun5_atsc",
+                "IPAddress": "192.168.1.184", "TunerCount": 4,
+                "Channels": [{"GuideNumber": "2.1", "GuideName": "KTVU-HD", "Enabled": 1},
+                             {"GuideNumber": "2.2", "GuideName": "FOXWX", "Hidden": 1, "Enabled": 0}]}]
+
+    def test_creates_managed_provider_from_dvr_devices(self):
+        self.fake.devices = self.DEVICES
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+        p = next(p for p in self.store.get()["providers"] if p["id"] == dvr.HDHR_PROVIDER_ID)
+        self.assertEqual((p["type"], p["server"], p["format"], p["groups"], len(p["lines"])),
+                         ("dvrhdhr", self.fake.url, "ts", ["HDHomeRun"], 1))
+        n = len(self.store.get()["providers"])
+        dvr.sync_hdhr_provider(self.store, self.store.get())   # idempotent
+        self.assertEqual(len(self.store.get()["providers"]), n)
+
+    def test_no_tuners_no_provider(self):
+        self.fake.devices = []
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+        self.assertFalse(any(p["id"] == dvr.HDHR_PROVIDER_ID for p in self.store.get()["providers"]))
+
+    def test_dvr_error_never_raises(self):
+        self.fake.fail = 500
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+
+    def test_follows_the_dvr_url(self):
+        self.fake.devices = self.DEVICES
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+        # the DVR URL changed in Settings: the stored provider still points at the old address, the
+        # live DVR (fake) answers /devices at the current one
+        def stale(c):
+            next(p for p in c["providers"] if p["id"] == dvr.HDHR_PROVIDER_ID)["server"] = "http://old-dvr:8089"
+        self.store.update(stale)
+        dvr.sync_hdhr_provider(self.store, self.store.get())
+        p = next(p for p in self.store.get()["providers"] if p["id"] == dvr.HDHR_PROVIDER_ID)
+        self.assertEqual(p["server"], self.fake.url)
 
 
 class AddTests(DvrTestCase):

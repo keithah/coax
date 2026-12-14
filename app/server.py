@@ -2110,7 +2110,7 @@ class Handler(BaseHTTPRequestHandler):
         for line in provider.get("lines") or []:
             if isinstance(line, dict) and isinstance(line.get("server"), str):
                 line["server"] = fix_url(line["server"])
-        if provider.get("type") in ("m3u", "fastchannels", "hdhomerun") and not provider.get("lines"):
+        if provider.get("type") in ("m3u", "fastchannels", "hdhomerun", "dvrhdhr") and not provider.get("lines"):
             provider["lines"] = [dict(configmod.default_line(), name="Default", max_streams=0)]
         if provider.get("type") == "fastchannels":
             # One line with no limit (plus the optional DRM bridge line below), HLS, no provider-wide cap: the dialog hides these, so values left from another
@@ -2138,16 +2138,17 @@ class Handler(BaseHTTPRequestHandler):
                 bridge = dict(configmod.default_line(), id=fastchannels.BRIDGE_LINE, name="DRM bridge",
                               server=address, max_streams=tunes) if address else None
             provider["lines"] = keep + ([bridge] if bridge else [])
-        if provider.get("type") == "hdhomerun":
+        if provider.get("type") in ("hdhomerun", "dvrhdhr"):
             # MPEG-TS only, one line; its tuner count is the line's limit (0: a busy tuner answers 503 and coax fails over).
-            # The dialog hides these, so values left from another type (an Xtream provider switched over) must not
-            # cap it, point the guide elsewhere or leave its one group unselected (Auto-match would never see it).
+            # dvrhdhr is the same tuner reached through Channels DVR's stream endpoint. The dialog hides these, so
+            # values left from another type (an Xtream provider switched over) must not cap it, point the guide
+            # elsewhere or leave its one group unselected (Auto-match would never see it).
             # Later edits keep the user's selection, "Select none" included.
             provider["format"], provider["max_streams"], provider["xmltv_url"] = "ts", 0, ""
-            if (existing or {}).get("type") != "hdhomerun":
+            if (existing or {}).get("type") not in ("hdhomerun", "dvrhdhr"):
                 provider["groups"] = ["HDHomeRun"]
             keep = [l for l in provider.get("lines") or [] if isinstance(l, dict)][:1]
-            provider["lines"] = keep if (existing or {}).get("type") == "hdhomerun" and keep \
+            provider["lines"] = keep if (existing or {}).get("type") in ("hdhomerun", "dvrhdhr") and keep \
                 else [dict(configmod.default_line(), name="Tuners", max_streams=0)]
         lines = provider.get("lines")
         if not isinstance(lines, list):

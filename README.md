@@ -2115,6 +2115,8 @@ coax can read an HDHomeRun antenna tuner on your network directly, so your local
 
 **Its guide.** The tuner gives channel names and numbers only, no guide ids. Auto-match finds the Gracenote station by call sign (WABC-DT, for example), which works well for local stations.
 
+**Channels DVR as the tuner source.** If Channels DVR already owns the HDHomeRun, coax can read it through DVR instead of the tuner directly: with Channels DVR enabled, coax sweeps DVR `/devices` for its HDHR tuners and keeps one managed provider (*Channels DVR tuners*) pointing at the DVR. Its usable channels (hidden/disabled subchannels skipped) are sports sources and backups like any tuner, played through DVR's own `/devices/.../stream.mpg`, so the tuner stays DVR's and a coax restart never disturbs someone watching in DVR. The provider is created once and follows the DVR URL; delete it to stop (it is not recreated while the fixed id is gone or taken by another provider).
+
 ## HLS or MPEG-TS
 
 Xtream-style providers usually offer each channel two ways:
