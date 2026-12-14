@@ -2117,6 +2117,8 @@ coax can read an HDHomeRun antenna tuner on your network directly, so your local
 
 **Its guide.** The tuner gives channel names and numbers only, no guide ids. Auto-match finds the Gracenote station by call sign (WABC-DT, for example), which works well for local stations.
 
+**Channels DVR as the tuner source.** If Channels DVR already owns the HDHomeRun, coax can read it through DVR instead of the tuner directly: with Channels DVR enabled, coax sweeps DVR `/devices` for its HDHR tuners and keeps one managed provider (*Channels DVR tuners*) pointing at the DVR. Its usable channels (hidden/disabled subchannels skipped) are sports sources and backups like any tuner, played through DVR's own `/devices/.../stream.mpg`, so the tuner stays DVR's and a coax restart never disturbs someone watching in DVR. The provider is created once and follows the DVR URL; delete it to stop (it is not recreated while the fixed id is gone or taken by another provider).
+
 ## HLS or MPEG-TS
 
 Xtream-style providers usually offer each channel two ways:
@@ -2129,6 +2131,13 @@ Xtream-style providers usually offer each channel two ways:
 **Use HLS if your provider offers it.** Set it with *Stream format* on the provider (HLS is the default).
 Either way coax sends **MPEG-TS** to Channels DVR, so the DVR source's stream format stays MPEG-TS; only what
 coax reads from the provider differs.
+
+One exception: a lineup can carry *Serve HLS channels as their own HLS source* (with transcoding off). Its
+channels whose main stream is an HLS playlist — FastChannels and its DRM bridge above all — then go to Channels
+DVR as a second, HLS source named after the lineup, served from coax's own master playlists over the engine's
+segment store, so their extra audio tracks and subtitles reach clients (coax's MPEG-TS output cannot carry
+them). The rest of the lineup stays in its MPEG-TS source, numbers unchanged across both. A lineup whose every
+channel qualifies is a single HLS source. Switch the option off and the lineup is one MPEG-TS source again.
 
 | | HLS (recommended) | MPEG-TS |
 | --- | --- | --- |

@@ -484,12 +484,13 @@ class App:
             ch["_pnum"] = self.provider_num(ch)
         return cfg
 
-    def lineup_m3u(self, cfg, lineup_id):
+    def lineup_m3u(self, cfg, lineup_id, part=None):
         """A lineup's M3U as Channels DVR gets it (provider numbers applied when the lineup sorts by them).
-        The DVR sync compares this text, so a provider renumbering is pushed like any other change."""
+        The DVR sync compares this text, so a provider renumbering is pushed like any other change.
+        part "ts"/"hls": that part of a split lineup (numbers over the whole lineup either way)."""
         if find_lineup(cfg, lineup_id).get("sort") == "provider":
             cfg = self.with_provider_numbers(cfg)
-        return lazy("app.guide.output").m3u(cfg, lineup_id)
+        return lazy("app.guide.output").m3u(cfg, lineup_id, part)
 
     def on_refresh(self, provider, report):
         """Hook after every successful refresh (manual or scheduled): auto_add new streams. Returns count."""
@@ -1464,12 +1465,25 @@ class Handler(BaseHTTPRequestHandler):
     def h_healthz(self):
         self._send_bytes(200, b"ok", "text/plain; charset=utf-8", {"Cache-Control": "no-store"})
 
-    def h_output_m3u(self, lineup_id):
+    def h_output_m3u(self, raw_id):
+        # "<lineup>" is the whole/MPEG-TS part; "<lineup>-hls" the HLS part of a split lineup. A lineup
+        # id ending in -hls keeps its own playlist unless a split part claims the suffix: the split
+        # part exists only when the lineup without the suffix splits (checked in output.lineup_split).
         cfg = self.app.store.get()
+        part = None
+        lineup_id = raw_id
+        try:
+            from app.guide import output as _output
+            if raw_id.endswith("-hls") and _output.lineup_split(cfg, raw_id[:-4]):
+                lineup_id, part = raw_id[:-4], "hls"
+            elif _output.lineup_split(cfg, raw_id):
+                part = "ts"   # a split lineup's own address is its MPEG-TS part (the address its DVR source already holds)
+        except Exception:  # noqa: BLE001 - a failed check serves the literal lineup below
+            pass
         find_lineup(cfg, lineup_id)
         if not (cfg["server"].get("base_url") or "").strip():
             raise ApiError(409, "Set the Base URL in coax Settings first")
-        text = self.app.lineup_m3u(cfg, lineup_id)
+        text = self.app.lineup_m3u(cfg, lineup_id, part)
         self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
 
     def h_output_xmltv(self, lineup_id):
@@ -2112,7 +2126,7 @@ class Handler(BaseHTTPRequestHandler):
         for line in provider.get("lines") or []:
             if isinstance(line, dict) and isinstance(line.get("server"), str):
                 line["server"] = fix_url(line["server"])
-        if provider.get("type") in ("m3u", "fastchannels", "hdhomerun") and not provider.get("lines"):
+        if provider.get("type") in ("m3u", "fastchannels", "hdhomerun", "dvrhdhr") and not provider.get("lines"):
             provider["lines"] = [dict(configmod.default_line(), name="Default", max_streams=0)]
         if provider.get("type") == "fastchannels":
             # One line with no limit (plus the optional DRM bridge line below), HLS, no provider-wide cap: the dialog hides these, so values left from another
@@ -2140,16 +2154,17 @@ class Handler(BaseHTTPRequestHandler):
                 bridge = dict(configmod.default_line(), id=fastchannels.BRIDGE_LINE, name="DRM bridge",
                               server=address, max_streams=tunes) if address else None
             provider["lines"] = keep + ([bridge] if bridge else [])
-        if provider.get("type") == "hdhomerun":
+        if provider.get("type") in ("hdhomerun", "dvrhdhr"):
             # MPEG-TS only, one line; its tuner count is the line's limit (0: a busy tuner answers 503 and coax fails over).
-            # The dialog hides these, so values left from another type (an Xtream provider switched over) must not
-            # cap it, point the guide elsewhere or leave its one group unselected (Auto-match would never see it).
+            # dvrhdhr is the same tuner reached through Channels DVR's stream endpoint. The dialog hides these, so
+            # values left from another type (an Xtream provider switched over) must not cap it, point the guide
+            # elsewhere or leave its one group unselected (Auto-match would never see it).
             # Later edits keep the user's selection, "Select none" included.
             provider["format"], provider["max_streams"], provider["xmltv_url"] = "ts", 0, ""
-            if (existing or {}).get("type") != "hdhomerun":
+            if (existing or {}).get("type") not in ("hdhomerun", "dvrhdhr"):
                 provider["groups"] = ["HDHomeRun"]
             keep = [l for l in provider.get("lines") or [] if isinstance(l, dict)][:1]
-            provider["lines"] = keep if (existing or {}).get("type") == "hdhomerun" and keep \
+            provider["lines"] = keep if (existing or {}).get("type") in ("hdhomerun", "dvrhdhr") and keep \
                 else [dict(configmod.default_line(), name="Tuners", max_streams=0)]
         lines = provider.get("lines")
         if not isinstance(lines, list):

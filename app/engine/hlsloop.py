@@ -1239,6 +1239,14 @@ def rwait(ra, sent):
     # within 10 s of coming up instead of 30.
     return min(int(ra), 30 if sent else 10)
 
+def cold_empty(empty, sent, first_err, now, window=15.0):
+    # A bridge-backed feed answers a live-but-empty playlist while its tune starts (~2-3 s to first segments).
+    # Before the first video, keep the steady 1 s poll instead of the 1,2,3... error backoff; only for a short
+    # window, so an event not yet on the air is not polled at this cadence forever. Empty playlist is a local
+    # parse condition (a 200 with no segments): it carries no Retry-After or HTTP status, so it never overrides
+    # those schedules.
+    return bool(empty and not sent and first_err is not None and now - first_err < window)
+
 def handoff(why, depth=None, fl=None, failback=False, take=None):
     global stalled, got, cur, media, last, lag, pend, rseen, bad, gap, fst, lsw, lpr, ost, plost
     fl = not_drm(fl or feeds(), cur, drms())   # every path: a probe cannot tell a DRM playlist from a live one
@@ -2188,6 +2196,8 @@ while not gone():
         c = getattr(rs, "status_code", 0)
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
         dl = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
+        if cold_empty(isinstance(e, ValueError) and "empty playlist" in str(e).lower(), SV[0], e0, mono()):
+            dl = 1
         if not stalled:
             dl = max(0.5, min(dl, max(cushlim(), DEADT) - (mono() - got)))
         log("playlist error (%s); retry %d in %ds" % (e, err, dl))

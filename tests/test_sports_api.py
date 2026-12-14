@@ -1,6 +1,5 @@
 """The Sports page's routes over HTTP, with the real server and index on a scratch data folder."""
 
-import calendar
 import datetime
 import http.client
 import json
@@ -30,6 +29,13 @@ def game(gid, league, league_id, start, away, home, kind="league", country="Engl
             "broadcasts": []}
 
 
+def _from_noon():
+    """A running clock that starts at 12:00 UTC today, so the games hours ahead stay on one UTC and Eastern date."""
+    real = time.time
+    offset = datetime.datetime.now(datetime.timezone.utc).replace(hour=12, minute=0, second=0).timestamp() - real()
+    return lambda: real() + offset
+
+
 class SportsBase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -37,18 +43,11 @@ class SportsBase(unittest.TestCase):
         self.cache = os.path.join(tmp.name, "cache")
         os.mkdir(self.cache)
         for patch in (mock.patch.object(guide, "CACHE_DIR", self.cache),
-                      mock.patch.object(configmod, "DATA_DIR", tmp.name)):
+                      mock.patch.object(configmod, "DATA_DIR", tmp.name),
+                      mock.patch("time.time", _from_noon())):
             patch.start()
             self.addCleanup(patch.stop)
-        # Fixed at midday UTC so the +2h/+5h fixture games stay on the requested UTC day
-        # at any real time of day (the 19:00-22:00 UTC window otherwise splits them).
-        t = time.gmtime()
-        self.now = calendar.timegm((t.tm_year, t.tm_mon, t.tm_mday, 12, 0, 0))
-        # The sports handlers read time.time() themselves (channels.plan, guide.check), so
-        # freeze it at the same instant or they see the fixture games against the real clock.
-        freeze = mock.patch("time.time", return_value=self.now)
-        freeze.start()
-        self.addCleanup(freeze.stop)
+        self.now = int(time.time())
         self.store = configmod.ConfigStore(os.path.join(tmp.name, "config.json"))
         self.store.load()
         app = servermod.App(self.store, None, servermod.RingLogHandler(50))

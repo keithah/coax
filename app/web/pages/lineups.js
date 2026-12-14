@@ -371,6 +371,8 @@ function editModal(l) {
         <span class="hint">The channels numbered from the TV lineup are also a group of their own under Channel collections, named after it.</span></div>
       <label class="switch" style="margin-top:12px"><input type="checkbox" id="lTuner" ${l?.tuner_numbers === false ? "" : "checked"}><span class="track"></span><span>HDHomeRun channels keep the tuner's numbers</span></label>
       </div>
+      <label class="switch" style="margin-top:12px"><input type="checkbox" id="lSplit" ${l?.direct_hls ? "checked" : ""}><span class="track"></span><span>Serve HLS channels as their own HLS source in Channels DVR</span></label>
+      <span class="hint">Channels whose main stream is an HLS playlist (FastChannels and its DRM bridge) go to a second source named after this lineup, so their extra audio tracks and subtitles reach clients. The rest stay in this lineup's MPEG-TS source. Needs transcoding off. Off: one MPEG-TS source for everything.</span>
       ${l ? "" : `<label class="switch"><input type="checkbox" id="lAll"><span class="track"></span><span>Start with every channel</span></label>`}
       <p class="faint small">Add channels to lineups from the Channels page (the Lineups column or a bulk selection).</p></div>`,
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>${l ? "Save" : "Create lineup"}</button>`,
@@ -399,7 +401,8 @@ function editModal(l) {
       const number_lineup = $("#lReal", m.el).value;
       const blockRaw = $("#lBlock", m.el).value.trim();
       if (blockRaw && !/^\d+$/.test(blockRaw)) { toast("The number to start other channels from must be a whole number", "", "warn"); return; }
-      const more = { block_start: blockRaw ? Number(blockRaw) : null, tuner_numbers: $("#lTuner", m.el).checked };
+      const more = { block_start: blockRaw ? Number(blockRaw) : null, tuner_numbers: $("#lTuner", m.el).checked,
+                     direct_hls: $("#lSplit", m.el).checked };
       const tvName = $("#lReal", m.el).selectedOptions[0]?.dataset.name;   // unknown while the list could not load: keep the saved one
       if (tvName) more.number_lineup_name = tvName;
       if (l) await api.updateLineup(l.id, { name, guide, sort, start_number, number_lineup, ...more });

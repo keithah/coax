@@ -67,6 +67,23 @@ class RealNumbersTest(unittest.TestCase):
         self.assertEqual(gracenote.number_for(numbers, {"station_id": "10179"}), "38")
         self.assertEqual(gracenote.number_for(numbers, {"station_id": "123"}), "")
 
+    def test_pacific_sd_hd_pair_is_marked_hd_from_video_quality(self):
+        # TMS Pacific feeds do not pair by callsign suffix (HISTP SD / HSTRYHP HD), so the HDTV
+        # marker on the lineup row is what tells 1478 is the HD number; the callsign heuristic
+        # leaves both unmarked and _hd_first would otherwise take the lower SD number 62.
+        rows = [
+            {"stationId": "21762", "callSign": "HISTP", "channel": "62",
+             "videoQuality": {"videoType": "SDTV", "truResolution": ""}},
+            {"stationId": "88545", "callSign": "HSTRYHP", "channel": "1478",
+             "videoQuality": {"videoType": "HDTV", "truResolution": "HD 1080i"}},
+        ]
+        with mock.patch.object(gracenote, "_get_json", return_value=rows):
+            data = gracenote.fetch_numbers("http://dvr", "USA-CA04487-X")
+        self.assertEqual(data["hd"], ["1478"])
+        numbers = gracenote.lineup_numbers("", "USA-CA04487-X")
+        self.assertIn("1478", numbers["hd"])
+        self.assertEqual(gracenote._hd_first(numbers, ["62", "1478"]), "1478")
+
     def test_channel_without_any_number_stays_blank(self):
         with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
             gracenote.fetch_numbers("http://dvr", "USA-CA04487-X")

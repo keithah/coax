@@ -98,7 +98,9 @@ app/
                      games, search)
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
                      vod.py (movie and series lists, episodes, title cleanup, M3U VOD split), hdhomerun.py (a
-                     tuner's /lineup.json, DRM channels left out, one group). The order of config `providers`
+                     tuner's /lineup.json, DRM channels left out, one group), dvrhdhr.py (the same tuner read
+                     through Channels DVR /devices, played via DVR stream.mpg; auto-provisioned id dvr-hdhr by
+                     channels_dvr.sync_hdhr_provider). The order of config `providers`
                      is the provider priority (Auto-match order, Smart Standby's top-priority main)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
                      popover.js, app.css, pages/{channels,guide,sports,ondemand,status,lineups,providers,settings,logs}.js,

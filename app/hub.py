@@ -266,7 +266,7 @@ def _provider_rank(provider):
     (Xtream/M3U). Call sites sort blocked streams and just-failed streams ahead of this;
     within a type the channel's stored stream order decides."""
     t = str((provider or {}).get("type") or "").lower()
-    if t == "hdhomerun":
+    if t in ("hdhomerun", "dvrhdhr"):
         return 0
     if t == "fastchannels":
         return 1
@@ -876,12 +876,16 @@ class Hub:
         return cfg
 
     def channel_hls_direct(self, channel_id):
-        """True when this channel sits in an opted-in all-HLS lineup (guide.output.lineup_direct_hls):
-        its engine stores fetched segments so coax can serve master/variant playlists over them."""
+        """True when this channel is HLS-served in some lineup containing it (an opted-in lineup, legacy
+        all-HLS or split: guide.output._channel_hls_served): its engine stores fetched segments so coax
+        can serve master/variant playlists over them."""
         try:
             cfg = self._config()
             from app.guide import output as _output
-            return any(_output.lineup_direct_hls(cfg, lu.get("id"))
+            ch = channel_of(cfg, id=channel_id)
+            if ch is None:
+                return False
+            return any(_output._channel_hls_served(cfg, lu, ch)
                        for lu in cfg.get("lineups") or []
                        if str(channel_id) in {str(c) for c in (lu.get("channels") or [])})
         except Exception:  # noqa: BLE001 - a failed check keeps the historical TS path
