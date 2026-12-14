@@ -49,6 +49,22 @@ class LiveDestConfigTest(unittest.TestCase):
             except configmod.ConfigError as exc:
                 self.fail("%s={} refused: %s" % (key, exc))
 
+    def test_dest_blocks_derived_from_config_registry(self):
+        """M6-config: one source of truth for dest name -> per-lineup block. config owns the registry
+        (LIVE_DEST_BLOCKS); app/guide/livetv DEST_BLOCKS/LIVE_DESTS are derived from it, so a future
+        dest cannot be added in one place and missed in the other."""
+        from app.guide.livetv import DEST_BLOCKS, LIVE_DESTS
+        self.assertEqual(DEST_BLOCKS, configmod.LIVE_DEST_BLOCKS)
+        self.assertEqual(LIVE_DESTS, tuple(configmod.LIVE_DEST_BLOCKS))
+        # The registry is exactly what validate() checks, dvr included.
+        for key in configmod.LIVE_DEST_BLOCKS.values():
+            cfg = self.cfg()
+            cfg["lineups"][0][key] = "x"
+            with self.assertRaises(configmod.ConfigError, msg=key) as cm:
+                configmod.validate(cfg)
+            self.assertIn("lineup %s: %s must be an object" % (cfg["lineups"][0]["id"], key),
+                          str(cm.exception))
+
     def test_absent_blocks_stay_absent(self):
         cfg = configmod.fill_defaults(configmod.default_config())
         configmod.validate(cfg)

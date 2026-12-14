@@ -38,6 +38,10 @@ LINEUP_GUIDES = ("gracenote", "xmltv", "both", "per-channel")
 # app.guide.airings.BACKENDS: a new Gracenote guide is added to both.
 GRACENOTE_GUIDES = ("", "channels_dvr", "plex")
 LINEUP_SORTS = ("manual", "provider", "alpha")  # channel order in the lineup's M3U
+# Live TV destinations: dest name -> the per-lineup block key that opts a lineup into it. The one
+# registry: app.guide.livetv derives DEST_BLOCKS/LIVE_DESTS from this (config imports nothing from
+# guide, so the mapping lives here to stay cycle-free).
+LIVE_DEST_BLOCKS = {"channels-dvr": "dvr", "plex": "plex", "jellyfin": "jellyfin", "emby": "emby", "kodi": "kodi"}
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -805,10 +809,9 @@ def validate(cfg):
         for cid in members:
             _require(cid in channel_ids, "lineup %s: unknown channel %s" % (lid, cid))
         _require(len(set(members)) == len(members), "lineup %s: a channel is listed twice" % lid)
-        # Optional Channels DVR source settings written by app.channels_dvr (kept as is).
-        _require(isinstance(lineup.get("dvr", {}), dict), "lineup %s: dvr must be an object" % lid)
-        # Optional live dest blocks (app.guide.livetv DEST_BLOCKS): presence is the opt-in; kept as is.
-        for _dest_key in ("plex", "jellyfin", "emby", "kodi"):
+        # Optional dest source settings written by app.channels_dvr / app.livetv (kept as is): the
+        # presence of a block is the opt-in. The keys are LIVE_DEST_BLOCKS's values, dvr included.
+        for _dest_key in LIVE_DEST_BLOCKS.values():
             _require(isinstance(lineup.get(_dest_key, {}), dict), "lineup %s: %s must be an object" % (lid, _dest_key))
         groups = lineup.get("collections", [])
         _require(isinstance(groups, list) and all(isinstance(g, str) and g.strip() for g in groups),

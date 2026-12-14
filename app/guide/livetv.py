@@ -29,6 +29,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
+from app import config as configmod
 from app import guide
 from app.guide import index, match, output, xmltv
 
@@ -43,8 +44,10 @@ HORIZON_SECONDS = 3 * 86400
 # (mirrors lineup["dvr"]); pull surfaces (HDHR, Xtream, /output/*) stay implicit.
 # ---------------------------------------------------------------------------
 
-LIVE_DESTS = ("channels-dvr", "plex", "jellyfin", "emby", "kodi")
-DEST_BLOCKS = {"channels-dvr": "dvr", "plex": "plex", "jellyfin": "jellyfin", "emby": "emby", "kodi": "kodi"}
+# Derived from config's LIVE_DEST_BLOCKS (the one registry; config validation reads the same mapping
+# without importing this guide module): never duplicate the tuple here.
+LIVE_DESTS = tuple(configmod.LIVE_DEST_BLOCKS)
+DEST_BLOCKS = dict(configmod.LIVE_DEST_BLOCKS)
 
 
 def _dest_gate_on(cfg, dest):
