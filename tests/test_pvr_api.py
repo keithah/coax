@@ -277,6 +277,31 @@ class PvrLineupsTests(PvrChannelsCase):
         self.assertIn("Base URL", data["error"])
         self.assertEqual(self.request("GET", "/pvr/v1/lineups")[0], 200)
 
+    def test_provider_sort_order_matches_m3u(self):
+        # M5: a provider-sorted lineup numbers channels by the provider's own num (_pnum,
+        # injected by the handler like lineup_m3u), so PVR channel order must match the M3U's.
+        cache = os.path.join(self.store.data_dir, "cache")
+        os.makedirs(cache, exist_ok=True)
+        with open(os.path.join(cache, "catalog-p1.json"), "w", encoding="utf-8") as f:
+            json.dump({"streams": [{"stream_id": "1", "name": "Example HD", "num": "20"},
+                                   {"stream_id": "2", "name": "Second", "num": "10"}]}, f)
+        self.app.catalogs.invalidate("p1")
+        # The harness stub output.m3u ignores sort/_pnum; graft the real renderer (the same
+        # pattern PvrCase uses for numbered) so the HTTP M3U side is the production shape.
+        stub_output = self.stubs["app.guide.output"]
+        stub_output.m3u = real_output.m3u
+        stub_output.direct_url = real_output.direct_url
+        self.mutate(lambda cfg: cfg["lineups"][0].update(sort="provider"))
+        status, data = self.channels()
+        self.assertEqual(status, 200)
+        pvr_order = [c["uid"] for c in data]          # provider num 10 (uid 2) before 20 (uid 1)
+        self.assertEqual(pvr_order, [2, 1])
+        status, m3u, _res = self.request("GET", "/output/m3u/main.m3u")
+        self.assertEqual(status, 200)
+        m3u_ids = [line.split('channel-id="coax-')[1].split('"')[0]
+                   for line in m3u.decode("utf-8").splitlines() if 'channel-id="coax-' in line]
+        self.assertEqual([str(u) for u in pvr_order], m3u_ids)
+
     def test_uid_stable_across_renumber(self):
         _s, before = self.channels()
         uid_before = {c["name"]: c["uid"] for c in before}
