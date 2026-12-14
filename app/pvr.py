@@ -230,7 +230,12 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None):
     return out
 
 
-KEY_SYSTEMS = {"widevine": "com.widevine.alpha", "fairplay": "com.apple.fps.1.0"}
+# Emittable DRM types, matching the Kodi addon's translator (widevine/playready/clearkey
+# only). FairPlay is deliberately absent: the addon treats it as unknown and falls back to a
+# plain (unplayable) DRM URL, so a fairplay-typed catalog stream must fall back here to the
+# bridge-clear TS instead of emitting an hls+drm descriptor the addon cannot play.
+KEY_SYSTEMS = {"widevine": "com.widevine.alpha", "playready": "com.microsoft.playready",
+               "clearkey": "org.w3.clearkey"}
 
 
 def _complete_drm(stream):
