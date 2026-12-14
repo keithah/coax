@@ -365,6 +365,12 @@ function restoreFrameFocus(sig) {
   el.focus({ preventScroll: true });
   if (sig.typed && sig.start != null) { try { el.setSelectionRange(sig.start, sig.end); } catch {} }
 }
+// The signature to restore after a grid-cell save and reload: a "+" cell is now the filled cell it became
+// (same provider and stream extras), a filled cell's signature is unchanged.
+function postSaveFocusSig(sig) {
+  if (!sig?.sel) return sig;
+  return sig.sel.includes("[data-grid-add=") ? {...sig, sel: sig.sel.replace("[data-grid-add=", "[data-grid-first=")} : sig;
+}
 function renderFrame() {
   if (!S) return;
   normalizeFilters();
@@ -813,7 +819,11 @@ async function onClick(e) {
   if (gf) {
     const tr = gf.closest("tr[data-id]");
     const c = tr ? chById(Number(tr.dataset.id)) : null;
-    if (c) busy(gf, () => saveFirst(c, gf.dataset.provider));
+    if (c) {
+      // Capture focus before busy() disables the cell (which drops focus to <body>), and the cell it becomes.
+      const sig = frameFocusSig(gf);
+      busy(gf, () => saveFirst(c, gf.dataset.provider, sig, postSaveFocusSig(sig)));
+    }
     return;
   }
   const f = t.closest("[data-filter]");
@@ -1125,12 +1135,21 @@ function useFirstPreview(providerId, channels) {
 
 // One grid cell click: a filled cell makes its stream first, a + adds the station match first. The plan decides
 // (the cell's own stream is display context only), saved at once like dragging, then the page reloads.
-async function saveFirst(c, providerId) {
+async function saveFirst(c, providerId, focusSig, postSaveSig) {
   const plan = planUseFirst(providerId, [c], S.view?.matches || {});
   const ch = plan.changes[0];
   const pname = providerName(S.providers, providerId);
+  // busy() holds the clicked cell disabled until this returns, and a disabled button takes no focus:
+  // putting focus back waits a tick, when busy has re-enabled the cell. After a reload the new cell is
+  // enabled already, so postSaveSig is restored at once below.
+  const restoreClicked = () => setTimeout(() => restoreFrameFocus(focusSig), 0);
   if (!ch) {
-    toast("Already first", `${c.name} already plays ${pname} first.`, "info", 2500);
+    if (plan.skipped.length) {
+      toast("No match", `${c.name} has no ${pname} stream to put first.`, "info", 2500);
+    } else {
+      toast("Already first", `${c.name} already plays ${pname} first.`, "info", 2500);
+    }
+    restoreClicked();
     return;
   }
   let r;
@@ -1138,6 +1157,7 @@ async function saveFirst(c, providerId) {
     r = await api.streamOrders([{id: ch.id, was: ch.was, streams: ch.streams}]);
   } catch (err) {
     toastError("Could not save the new first stream", err);
+    restoreClicked();
     return;
   }
   if (r?.stale?.length) {
@@ -1146,6 +1166,7 @@ async function saveFirst(c, providerId) {
     toast("Saved", `${pname} plays first on ${c.name}.`, "ok", 2500);
   }
   await reload();
+  restoreFrameFocus(postSaveSig);
 }
 
 function autoNumberModal() {

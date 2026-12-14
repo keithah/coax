@@ -289,6 +289,22 @@ console.log(JSON.stringify(out));
             raise AssertionError(out.stderr)
         return json.loads(out.stdout)
 
+    def run_js_async(self, setup, body):
+        """Like run_js, but the body is awaited (for an async grabbed function and a tick after it)."""
+        script = """
+globalThis.CSS = { escape: (s) => String(s) };
+const document = { activeElement: null, addEventListener() {} };
+%s
+%s
+%s
+(async () => { %s })().then((out) => console.log(JSON.stringify(out)),
+  (e) => { console.error(e && e.stack || e); process.exitCode = 1; });
+""" % (plain(read("selection.js")), plain(read("pages", "lineupview.js")), setup, body)
+        out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
     # A body whose rows are rebuilt on every innerHTML write (new elements, focus lost), like a browser's.
     FAKE_DOM = """
 const log = { writes: 0, focused: null, selection: null };
@@ -604,6 +620,91 @@ restoreFrameFocus(null);
 return [...first, target.focused];""")
         self.assertEqual(got, ['.toolbar [data-ch-q=""]', True, "cat", [3, 3], ['.toolbar [data-ch-q=""]'], False])
         self.assertNotIn("cs.outerHTML !== html", read("pages", "channels.js"))
+
+    def test_post_save_focus_sig_turns_a_plus_cell_into_its_filled_cell(self):
+        add = {"sel": 'tr[data-id="5"] [data-grid-add=""][data-provider="p2"][data-stream="22"]',
+               "value": "", "typed": False, "start": None, "end": None}
+        first = {"sel": 'tr[data-id="5"] [data-grid-first=""][data-provider="p2"][data-stream="22"]',
+                 "value": "", "typed": False, "start": None, "end": None}
+        got = self.run_js(grab("postSaveFocusSig"), """
+return [postSaveFocusSig(%s), postSaveFocusSig(%s), postSaveFocusSig(null)];"""
+                         % (json.dumps(add), json.dumps(first)))
+        # A "+" becomes the filled cell it was just saved as, keeping its provider and stream extras;
+        # a filled cell's signature is already the post-save one, and there is no signature to derive from none.
+        self.assertEqual(got, [first, first, None])
+
+    def save_first_run(self, ch, provider, matches, sig_sel, fail=False):
+        """saveFirst on one channel/provider against stubbed api, toast, reload and focus restore (real planUseFirst)."""
+        setup = """
+const calls = [];
+const api = { streamOrders: async (items) => { calls.push(["streamOrders", items]); %s return {}; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (what, err) => calls.push(["toastError", what, err && err.message]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const reload = async () => { calls.push(["reload"]); return true; };
+const restoreFrameFocus = (sig) => calls.push(["restore", sig && sig.sel]);
+let S = { view: { matches: %s }, providers: [] };
+const channel = %s;
+const sig = { sel: %s, value: "", typed: false, start: null, end: null };
+""" % ("throw new Error(\"boom\");" if fail else "", json.dumps(matches), json.dumps(ch), json.dumps(sig_sel))
+        setup += grab("postSaveFocusSig") + grab("saveFirst")
+        return self.run_js_async(setup, """
+await saveFirst(channel, %s, sig, postSaveFocusSig(sig));
+await new Promise((r) => setTimeout(r, 10));
+return calls;""" % json.dumps(provider))
+
+    def test_grid_save_restores_focus_to_the_same_filled_cell_after_reload(self):
+        sel = 'tr[data-id="1"] [data-grid-first=""][data-provider="p1"][data-stream="11"]'
+        got = self.save_first_run(channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11")), "p1", {}, sel)
+        self.assertEqual(got, [
+            ["streamOrders", [{"id": 1,
+                                "was": [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"}],
+                                "streams": [{"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "21"}]}]],
+            ["toast", "Saved", "Alpha TV plays first on Raccoon Network HD.", "ok", 2500],
+            ["reload"],
+            ["restore", sel],
+        ])
+
+    def test_plus_save_restores_focus_to_the_new_filled_cell_after_reload(self):
+        add = 'tr[data-id="2"] [data-grid-add=""][data-provider="p2"][data-stream="22"]'
+        first = 'tr[data-id="2"] [data-grid-first=""][data-provider="p2"][data-stream="22"]'
+        got = self.save_first_run(channel(2, "Cat Courtroom", stream("p1", "11")), "p2",
+                                  {"2": {"p2": [{"stream_id": "22", "name": "Cat West"}]}}, add)
+        self.assertEqual(got, [
+            ["streamOrders", [{"id": 2,
+                                "was": [{"provider": "p1", "stream_id": "11"}],
+                                "streams": [{"provider": "p2", "stream_id": "22"}, {"provider": "p1", "stream_id": "11"}]}]],
+            ["toast", "Saved", "Beta IPTV plays first on Cat Courtroom.", "ok", 2500],
+            ["reload"],
+            ["restore", first],
+        ])
+
+    def test_grid_save_without_a_match_says_so_and_sends_nothing(self):
+        add = 'tr[data-id="2"] [data-grid-add=""][data-provider="p2"][data-stream="22"]'
+        got = self.save_first_run(channel(2, "Cat Courtroom", stream("p1", "11")), "p2", {}, add)
+        self.assertEqual(got, [
+            ["toast", "No match", "Cat Courtroom has no Beta IPTV stream to put first.", "info", 2500],
+            ["restore", add],
+        ])
+
+    def test_grid_save_already_first_keeps_its_toast_and_sends_nothing(self):
+        sel = 'tr[data-id="1"] [data-grid-first=""][data-provider="p1"][data-stream="11"]'
+        got = self.save_first_run(channel(1, "Raccoon Network HD", stream("p1", "11"), stream("p2", "21")), "p1", {}, sel)
+        self.assertEqual(got, [
+            ["toast", "Already first", "Raccoon Network HD already plays Alpha TV first.", "info", 2500],
+            ["restore", sel],
+        ])
+
+    def test_grid_save_failure_restores_the_clicked_cell_and_reloads_nothing(self):
+        sel = 'tr[data-id="1"] [data-grid-first=""][data-provider="p1"][data-stream="11"]'
+        got = self.save_first_run(channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11")), "p1", {}, sel, fail=True)
+        self.assertEqual(got, [
+            ["streamOrders", [{"id": 1,
+                                "was": [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"}],
+                                "streams": [{"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "21"}]}]],
+            ["toastError", "Could not save the new first stream", "boom"],
+            ["restore", sel],
+        ])
 
 
 if __name__ == "__main__":
