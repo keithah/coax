@@ -1462,6 +1462,46 @@ class DvrAdminBackupRoutes(ApiTestCase):
         self.assertEqual(response.getheader("Content-Length"), str(len(b"".join(chunks))))
         resp.close.assert_called_once()
 
+    def test_download_non_latin1_name_sends_rfc5987_disposition(self):
+        # A name http.server cannot latin-1 encode must not blow up send_header:
+        # the fallback filename is ascii-safe and the real name rides in filename*.
+        name = "\U0001F3AC backup.zip"
+        resp = self.fake_download([b"zipbytes"])
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", name)), \
+                mock.patch("requests.get", return_value=resp):
+            status, out, response = self.request(
+                "GET", "/api/dvr/backups/download?name=x")
+        self.assertEqual(status, 200)
+        self.assertEqual(out, b"zipbytes")
+        disposition = response.getheader("Content-Disposition") or ""
+        disposition.encode("latin-1")                       # header-safe: no exception
+        self.assertIn('filename="_ backup.zip"', disposition)
+        self.assertIn("filename*=UTF-8''%F0%9F%8E%AC%20backup.zip", disposition)
+
+    def test_download_mid_stream_upstream_error_truncates_without_raising(self):
+        # The headers are already sent when the upstream stream breaks, so the
+        # answer is a truncated 200 — but the handler must swallow the error
+        # (logged, no traceback) and close the upstream response.
+        import requests as _requests
+
+        def broken():
+            yield b"first-chunk"
+            raise _requests.exceptions.ChunkedEncodingError("boom mid-stream")
+
+        resp = self.fake_download([], headers={"Content-Type": "application/zip"})
+        resp.iter_content = mock.Mock(return_value=broken())
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.get", return_value=resp), \
+                self.assertLogs("coax.server", level="WARNING") as logs:
+            status, out, _response = self.request(
+                "GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 200)
+        self.assertEqual(out, b"first-chunk")
+        self.assertTrue(any("boom mid-stream" in line for line in logs.output), logs.output)
+        resp.close.assert_called_once()
+
     def test_download_without_dvr_content_length_sends_none(self):
         resp = self.fake_download([b"zipbytes"], headers={"Content-Type": "application/zip"})
         with self.patched("backup_download_request",

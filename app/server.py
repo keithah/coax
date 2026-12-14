@@ -3737,8 +3737,16 @@ class Handler(BaseHTTPRequestHandler):
             ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip() or "application/zip"
             self.send_response(200)
             self.send_header("Content-Type", ctype)
-            self.send_header("Content-Disposition", "attachment; filename=\"%s\""
-                             % str(filename).replace("\\", "\\\\").replace("\"", "\\\""))
+            # RFC 5987: the fallback filename is header-safe (non-latin-1/control
+            # chars become _, \ and " escaped), the real name rides pct-encoded in
+            # filename* — a non-latin-1 name must not blow up send_header.
+            raw_name = str(filename)
+            safe_name = "".join(ch if 32 <= ord(ch) < 256 and ord(ch) != 127 else "_"
+                                for ch in raw_name)
+            self.send_header("Content-Disposition",
+                             "attachment; filename=\"%s\"; filename*=UTF-8''%s"
+                             % (safe_name.replace("\\", "\\\\").replace("\"", "\\\""),
+                                urllib.parse.quote(raw_name, safe="!#$&+-.^_`|~")))
             self.send_header("Cache-Control", "no-store")
             length = resp.headers.get("Content-Length")
             if length:
@@ -3751,6 +3759,11 @@ class Handler(BaseHTTPRequestHandler):
                         self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
                 log.debug("backup download: the client went away mid-stream")
+            except requests.RequestException as exc:
+                # The 200 headers are already on the wire, so the answer is a
+                # truncated 200 whatever we do — swallow and log instead of
+                # appending a second (500) response after the partial zip.
+                log.warning("backup download: the upstream stream broke mid-download: %s", exc)
         finally:
             resp.close()
 
