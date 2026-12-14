@@ -603,6 +603,10 @@ watchCols({id: 'main'}).then(() => console.log(JSON.stringify(reads)));""" % sel
         # I2: gate off still offers Remove (tear down while paused) when a block is present, incl. empty.
         self.assertIn('data-act="jellyfin-remove"', got[0])
         self.assertIn('data-act="jellyfin-remove"', got[5])
+        # I2 cosmetic: the "tuner stays" claim needs recorded ids -- an empty {} block made no
+        # tuner, so gate-off copy for it must not claim one stays.
+        self.assertIn("the tuner coax made stays in Jellyfin", got[0])
+        self.assertNotIn("the tuner coax made stays", got[5])
         self.assertNotIn('data-act="jellyfin-remove"', got[4])   # no block: nothing to tear down
         self.assertNotIn("Sync now", got[0])                      # paused: Remove only, no sync/add
         self.assertIn("Add to Jellyfin live TV", got[1])
