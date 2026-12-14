@@ -4,8 +4,9 @@
 import { api, ApiError } from "../api.js";
 import { newDraft, keepOnServer } from "../autosave.js";
 import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, refocus, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
-import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, confidenceHtml, fmtInt } from "../ui.js";
+import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, confidenceHtml, fmtInt, fmtAgo } from "../ui.js";
 import { loadProviders, loadLineups, loadConfig, invalidate, normalizeGroups, normalizePage, providerName, pct, HIGH, LOW } from "../state.js";
+import { TABS, REASONS, tabRows, tabCounts, pillsHtml, rowBadge } from "./lineupview.js";
 
 const PER_PAGE = 100;
 
@@ -23,9 +24,11 @@ function freshState() {
     filter: "all",
     lineup: "",
     group: "",
-    sort: "manual",
+    sort: "dvr",
+    tab: "dvr",
+    view: undefined,   // the lineup view (/api/lineupview): undefined until read, null when it could not be read
     q: "",
-    cat: { open: true, provider: "", group: "", q: "", offset: 0, total: 0, items: [], selected: new Map(), loading: false, groups: [], anchor: null },
+    cat: { open: false, provider: "", group: "", q: "", offset: 0, total: 0, items: [], selected: new Map(), loading: false, groups: [], anchor: null },
     loading: true,
   };
 }
@@ -33,7 +36,6 @@ function freshState() {
 export async function mount(el) {
   root = el;
   S = freshState();
-  try { S.cat.open = localStorage.getItem("coax.catalog") !== "0"; } catch {}
   draft = newDraft({ job: null });
   renderFrame();
   if (await reload()) { await loadDraft(); renderFrame(); }
@@ -135,12 +137,34 @@ async function reload() {
   if (!S) return false;
   S.loading = false;
   renderFrame();
+  if (ok) loadView();
   return ok;
+}
+
+// The lineup view is read on its own: a slow or dead Channels DVR never holds up the channel list or a save. Until
+// the first answer the rows wait; later answers replace the old view in place. A failed read leaves the Coax order list.
+let viewSeq = 0;
+async function loadView() {
+  const st = S, seq = ++viewSeq;
+  let v = null;
+  try { v = await api.lineupView(); } catch (e) {
+    if (S !== st || seq !== viewSeq) return;
+    if (S.view !== null) toastError("Could not read the lineup", e);
+  }
+  if (S !== st || seq !== viewSeq) return;
+  S.view = v;
+  if (!v && S.sort === "dvr") S.sort = "manual";
+  renderView();
+}
+function renderView() {
+  const head = $("#lvHead", root), so = $("#sortSel", root);
+  if (head) head.innerHTML = viewHeadHtml();
+  if (so) so.innerHTML = sortOpts();
+  renderRows();
 }
 
 // ---------- Derived ----------
 const chById = (id) => S.channels.find((c) => c.id === id);
-const backupsOf = (c) => (c.streams || []).slice(1);
 // Backups that can actually play: enabled streams still in the catalog, after the first one.
 const liveBackups = (c) => (c.streams || []).filter((s) => !s.disabled && !s.missing).slice(1);
 // Unsaved Auto-match suggestions on this channel (a guide station or backup streams), sure ones included.
@@ -196,23 +220,42 @@ const offOnly = (c) => {
   return off.size > 0 && (c.streams || []).length > 0 && c.streams.every((r) => off.has(r.provider));
 };
 const inScope = (c) => !offOnly(c) && (!S.lineup || lineupsOf(c).includes(S.lineup)) && (!S.group || (c.group || "") === S.group);
-function visibleChannels() {
-  const q = S.q.trim().toLowerCase();
-  const words = q ? q.split(/\s+/) : [];
-  return S.channels.filter((c) => {
-    if (!inScope(c)) return false;
-    if (S.filter === "attention" && !needsAttention(c)) return false;
-    if (S.filter === "unmatched" && !unmatched(c)) return false;
-    if (S.filter === "nobackups" && liveBackups(c).length) return false;
-    if (S.filter === "review" && !hasSuggestions(c)) return false;
-    if (S.filter === "left" && !leftAsIs(c)) return false;
-    if (S.filter === "missing" && !c.missing_streams) return false;
-    if (words.length) {
-      const hay = `${c.number} ${c.tv_number || ""} ${c.name} ${c.group} ${c.guide?.station_id || ""} ${c.guide?.xmltv_id || ""}`.toLowerCase();
-      if (!words.every((w) => hay.includes(w))) return false;
-    }
-    return true;
-  }).sort(sorter(S.sort));
+// The rows on screen: the tab's rows of the lineup view (a channel in two lineups is two rows), or, without a view,
+// every channel in scope. Filters, search and group apply to every tab but Other tuners; a game channel has no group
+// and nothing to review, so only search finds it.
+function visibleEntries() {
+  if (!S.view) return S.channels.filter((c) => inScope(c) && passes(c)).sort(sorter(S.sort)).map((c) => ({ key: `ch:${c.id}`, channel: c, row: null, reason: "" }));
+  const rows = tabRows(S.tab, S.view, S.channels, S.lineup);
+  if (S.tab === "others") return rows;
+  const words = S.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return sortEntries(rows.filter((e) => (e.channel ? (!S.group || (e.channel.group || "") === S.group) && passes(e.channel)
+    : S.filter === "all" && !S.group && words.every((w) => `${e.row.number} ${e.row.name}`.toLowerCase().includes(w)))));
+}
+// DVR number is the view's own order; Coax order puts game channels last.
+function sortEntries(list) {
+  if (S.sort === "dvr") return list;
+  if (S.sort === "manual") {
+    const at = new Map(S.channels.map((c, i) => [c.id, i]));
+    return list.slice().sort((a, b) => (at.get(a.channel?.id) ?? 1e9) - (at.get(b.channel?.id) ?? 1e9));
+  }
+  const f = sorter(S.sort), as = (e) => e.channel || { name: e.row?.name };
+  return list.slice().sort((a, b) => f(as(a), as(b)));
+}
+// The channels on screen, once each, in order: what selection, Auto-match and the guide's "next" act on.
+const visibleChannels = () => [...new Set(visibleEntries().map((e) => e.channel).filter(Boolean))];
+function passes(c) {
+  const words = S.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (S.filter === "attention" && !needsAttention(c)) return false;
+  if (S.filter === "unmatched" && !unmatched(c)) return false;
+  if (S.filter === "nobackups" && liveBackups(c).length) return false;
+  if (S.filter === "review" && !hasSuggestions(c)) return false;
+  if (S.filter === "left" && !leftAsIs(c)) return false;
+  if (S.filter === "missing" && !c.missing_streams) return false;
+  if (words.length) {
+    const hay = `${c.number} ${c.tv_number || ""} ${c.name} ${c.group} ${c.guide?.station_id || ""} ${c.guide?.xmltv_id || ""}`.toLowerCase();
+    if (!words.every((w) => hay.includes(w))) return false;
+  }
+  return true;
 }
 function sorter(mode) {
   const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : Infinity; };
@@ -274,16 +317,17 @@ function renderFrameInner() {
       <p class="sub">Pick streams, match the guide and attach backups in one pass.</p>
     </div>
     <div class="page-actions">
-      <button class="btn" data-act="toggle-catalog" aria-pressed="${S.cat.open}">${icon("layers")}${S.cat.open ? "Hide catalog" : "Show catalog"}</button>
+      <button class="btn" data-act="toggle-catalog" aria-pressed="${S.cat.open}">${icon("plus")}Add channels</button>
       <button class="btn" data-act="autonumber">${icon("hash")}Auto-number</button>
       <button class="btn btn-primary" data-act="automatch" title="Suggests a guide match (Gracenote) and backup streams (similar channels from your providers) for the selected rows, or all visible">${icon("wand")}Auto-match</button>
     </div>
   </div>
   ${S.config && !(S.config.server?.base_url || "").trim() ? `<div class="callout" style="margin-bottom:14px">${icon("alert")}<div><b>Set the Base URL first.</b> Channels DVR needs it to reach coax. <a href="#/settings/general">Open Settings</a></div></div>` : ""}
   ${countersHtml(k)}
-  <div class="setup ${S.cat.open ? "with-catalog" : ""}">
-    ${S.cat.open ? `<section class="card catalog" aria-label="Catalog">${catalogHtml()}</section>` : ""}
+  <div class="setup">
+    ${S.cat.open ? `<section class="card catalog cat-panel" aria-label="Add channels">${catalogHtml()}</section>` : ""}
     <section class="card channels-card" aria-label="Channels">
+      <div id="lvHead">${viewHeadHtml()}</div>
       <div class="toolbar">
         <label class="search" style="flex:1 1 180px"><span class="sr-only">Filter channels</span>${icon("search")}<input class="input input-sm" data-search data-ch-q placeholder="Filter channels" value="${esc(S.q)}"><kbd>/</kbd></label>
         <div class="seg" role="group" aria-label="Filter">
@@ -293,10 +337,7 @@ function renderFrameInner() {
         <label class="sr-only" for="lineupFilter">Lineup</label>
         <select class="input input-sm" id="lineupFilter" style="width:auto;min-width:130px">${`<option value="">All lineups</option>${lineupOpts}`}</select>
         <label class="sr-only" for="sortSel">Order</label>
-        <select class="input input-sm" id="sortSel" style="width:auto" title="Display order">
-          <option value="manual" ${S.sort === "manual" ? "selected" : ""}>Coax order</option>
-          <option value="provider" ${S.sort === "provider" ? "selected" : ""}>Provider number</option>
-          <option value="alpha" ${S.sort === "alpha" ? "selected" : ""}>A to Z</option></select>
+        <select class="input input-sm" id="sortSel" style="width:auto" title="Display order">${sortOpts()}</select>
         <label class="sr-only" for="groupFilter">Group</label>
         <select class="input input-sm" id="groupFilter" style="width:auto;min-width:130px;max-width:220px">${groupOpts()}</select>
       </div>
@@ -311,7 +352,7 @@ function renderFrameInner() {
             <th>Channel</th>
             <th style="width:64px">On</th>
             <th style="min-width:170px">Guide</th>
-            <th style="min-width:190px">Backups</th>
+            <th style="min-width:190px">Streams</th>
             <th class="w-act"><span class="sr-only">Actions</span></th>
           </tr></thead>
           <tbody id="chBody">${S.loading ? skeletonRows(10, 8) : ""}</tbody>
@@ -322,6 +363,29 @@ function renderFrameInner() {
   </div>`;
   if (!S.loading) renderRows();
   wireFrame();
+}
+function sortOpts() {
+  const opts = [...(S.view ? [["dvr", "DVR number"]] : []), ["manual", "Coax order"], ["provider", "Provider number"], ["alpha", "A to Z"]];
+  return opts.map(([v, label]) => `<option value="${v}" ${S.sort === v ? "selected" : ""}>${label}</option>`).join("");
+}
+// Tabs with counts, and what Channels DVR said: when it was read, or why not, lineups it does not have, and a Sync
+// (the Lineups page's) for every lineup with a difference.
+function viewHeadHtml() {
+  const v = S.view;
+  if (!v) return "";
+  const counts = tabCounts(v, S.channels);
+  const tabs = TABS.map(([id, label]) => `<button type="button" data-tab="${id}" aria-pressed="${S.tab === id}">${esc(label)} <span class="num faint">${fmtInt(counts[id])}</span></button>`).join("");
+  const name = (l) => l.name || l.id;
+  const diffs = (l) => v.rows.filter((r) => r.lineup === l.id && r.diff.length).length + v.extra.filter((x) => x.lineup === l.id).length;
+  const differing = v.lineups.filter((l) => l.added && diffs(l));
+  const n = differing.reduce((sum, l) => sum + diffs(l), 0);
+  const said = v.checked
+    ? `Checked against Channels DVR ${esc(fmtAgo(v.checked_at))}.${n ? ` ${fmtInt(n)} difference${n === 1 ? "" : "s"}.` : " Everything matches."}`
+    : `Not checked against Channels DVR${v.error ? `: ${esc(v.error)}` : "."}`;
+  const missing = v.lineups.filter((l) => !l.added).map((l) => `<span>${esc(name(l))} is not added to Channels DVR.</span>`).join("");
+  const sync = differing.map((l) => `<button class="btn btn-sm" data-act="dvr-sync" data-lineup="${esc(l.id)}" title="Send ${esc(name(l))} to Channels DVR again (as on the Lineups page)">${icon("refresh")}Sync ${esc(name(l))}</button>`).join("");
+  return `<div class="seg lv-tabs" role="group" aria-label="View">${tabs}</div>
+    <div class="lv-status small ${v.checked ? "" : "warn"}"><span>${icon(v.checked ? "check" : "alert")} ${said}</span>${missing}${sync}</div>`;
 }
 function countersHtml(k) {
   return `<div class="counters ${k.missing ? "five" : ""}">
@@ -379,28 +443,32 @@ function renderRows() {
   const body = $("#chBody", root);
   const empty = $("#chEmpty", root);
   if (!body) return;
-  const rows = visibleChannels();
+  const entries = S.view === undefined ? [] : visibleEntries();
+  const rows = [...new Set(entries.map((e) => e.channel).filter(Boolean))];   // each channel once
   if (!S.channels.length) {
     body.innerHTML = "";
     empty.innerHTML = emptyState({
       art: "tv",
       title: "No channels yet",
       text: S.providers.length
-        ? "Search the catalog on the left, tick the streams you want and press <b>Add selected</b>. Then run <b>Auto-match</b> to fill in the guide and backups."
+        ? "Press <b>Add channels</b>, tick the streams you want and press <b>Add selected</b>. Then run <b>Auto-match</b> to fill in the guide and backups."
         : "Add a provider first, choose its groups, then come back here to pick channels.",
-      actions: S.providers.length ? (S.cat.open ? "" : `<button class="btn btn-primary" data-act="toggle-catalog">${icon("layers")}Open catalog</button>`) : `<a class="btn btn-primary" href="#/providers">${icon("plus")}Add a provider</a>`,
+      actions: S.providers.length ? (S.cat.open ? "" : `<button class="btn btn-primary" data-act="toggle-catalog">${icon("plus")}Add channels</button>`) : `<a class="btn btn-primary" href="#/providers">${icon("plus")}Add a provider</a>`,
     });
     return;
   }
-  if (!rows.length) {
+  if (S.view === undefined) { empty.innerHTML = ""; body.innerHTML = skeletonRows(10, 8); return; }
+  if (!entries.length) {
     pruneSelection(rows);
     body.innerHTML = "";
-    empty.innerHTML = emptyState({ art: "signal", title: "Nothing matches", text: "No channel fits these filters.", actions: `<button class="btn" data-act="clear-filters">Clear filters</button>` });
+    empty.innerHTML = S.view && S.tab === "others"
+      ? emptyState({ art: "signal", title: "No other tuners", text: S.view.checked ? "Channels DVR has no channels from other sources." : "Channels DVR was not read." })
+      : emptyState({ art: "signal", title: "Nothing matches", text: "No channel fits these filters.", actions: `<button class="btn" data-act="clear-filters">Clear filters</button>` });
     return;
   }
   empty.innerHTML = "";
   pruneSelection(rows);
-  body.innerHTML = rows.map(rowHtml).join("");
+  body.innerHTML = entries.map(entryHtml).join("");
   setPageBox($("[data-check-all]", root), rows.filter((c) => S.selected.has(c.id)).length, rows.length);
 }
 // Bulk actions act on the selection, so a row a filter or search hides is never kept selected.
@@ -413,17 +481,37 @@ function pruneSelection(rows) {
   if (bar && !S.selected.size) bar.remove();
   else if (bar) bar.firstChild.textContent = `${S.selected.size} selected`;
 }
-function rowHtml(c) {
+// A row of the list: a channel, a game channel (read-only, kept on the Sports page) or another tuner's channel.
+function entryHtml(e) {
+  if (e.channel) return rowHtml(e.channel, e);
+  const r = e.row;
+  if (!r.game) {
+    return `<tr class="other-row"><td></td><td></td><td class="mono num-cell">${esc(r.number)}</td>
+      <td colspan="4"><div class="cell-name"><div style="min-width:0"><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.source)}${r.station ? ` · station <span class="num">${esc(r.station)}</span>` : ""}</div></div></div></td><td></td></tr>`;
+  }
+  return `<tr data-game="${esc(e.key)}" class="game-row"><td></td><td></td><td class="mono num-cell">${esc(r.number)}</td>
+    <td colspan="4"><div class="cell-name"><div style="min-width:0"><div class="row name-row" style="gap:6px"><div class="name">${esc(r.name)}</div>${rowBadge(e, S.pending)}</div>
+      <div class="meta"><span class="lchip">${esc(lineupName(r.lineup))}</span><a href="#/sports">Game channel, from the Sports page</a></div></div></div></td><td></td></tr>`;
+}
+const lineupName = (id) => S.view?.lineups.find((l) => l.id === id)?.name || S.lineups.find((l) => l.id === id)?.name || id;
+function rowHtml(c, e = {}) {
   const sel = S.selected.has(c.id);
   const p = S.pending.get(c.id);
+  // Where a lineup sets numbers itself (a start number, a TV provider's numbers), its row shows what it sends.
+  const note = e.row ? S.view?.lineups.find((l) => l.id === e.row.lineup)?.number_note : "";
+  const numberCell = note
+    ? `<input class="input num-input" readonly value="${esc(e.row.number)}" aria-label="Channel number in Channels DVR for ${esc(c.name)}"><div class="small faint num-note" data-pop="${esc(note === "start number" ? "Numbered by the lineup's start number" : `Numbered by ${note}`)}" data-pop-sub="Change it on the Lineups page" data-pop-always>${esc(note === "start number" ? "Start number" : note)}</div>`
+    : `<input class="input num-input" data-num value="${esc(c.number ?? "")}" aria-label="Channel number for ${esc(c.name)}" inputmode="decimal">${!e.row && c.tv_number ? `<div class="small mono" style="margin-top:3px;white-space:nowrap;font-weight:600;text-align:right" title="${esc(`Channel ${c.tv_number} in Channels DVR: its lineup takes the numbers of ${c.tv_lineup}. The number in the box is coax's own, used by lineups without a TV provider's numbers.`)}"><span class="faint" style="font-weight:400">DVR</span> ${esc(c.tv_number)}</div>` : ""}`;
+  const lineup = e.row ? `<span class="lchip">${esc(lineupName(e.row.lineup))}</span>` : "";
+  const why = e.reason && e.reason !== "event" ? `<span class="faint">${esc(REASONS[e.reason] || "")}</span>` : "";
   return `<tr data-id="${c.id}" class="${sel ? "selected" : ""} ${c.enabled === false ? "disabled" : ""} ${p ? "has-pending" : ""}">
     <td class="keep">${checkHtml(sel, `data-sel aria-label="Select ${esc(c.name)}"`)}</td>
-    <td class="keep">${S.sort !== "manual" ? "" : `<button class="drag-handle" draggable="true" data-drag aria-label="Reorder ${esc(c.name)}, Alt plus arrow keys" title="Drag to reorder (Alt+↑/↓)">${icon("grip")}</button>`}</td>
-    <td><input class="input num-input" data-num value="${esc(c.number ?? "")}" aria-label="Channel number for ${esc(c.name)}" inputmode="decimal">${c.tv_number ? `<div class="small mono" style="margin-top:3px;white-space:nowrap;font-weight:600;text-align:right" title="${esc(`Channel ${c.tv_number} in Channels DVR: its lineup takes the numbers of ${c.tv_lineup}. The number in the box is coax's own, used by lineups without a TV provider's numbers.`)}"><span class="faint" style="font-weight:400">DVR</span> ${esc(c.tv_number)}</div>` : ""}</td>
-    <td><div class="cell-name">${logo(c.logo, c.name)}<div style="min-width:0"><div class="row name-row" style="gap:4px"><div class="name">${esc(c.name)}</div>${sourceOnly(c)}<button class="btn btn-ghost btn-sm btn-icon edit-ch" data-act="edit" aria-label="Edit name, number, group and logo of ${esc(c.name)}" data-pop="Edit channel" data-pop-sub="Name, number, group and logo" data-pop-always>${icon("edit")}</button></div><div class="meta">${lineupCell(c)}${c.missing_streams ? ` <span class="badge badge-bad" title="A stream vanished from the provider catalog">${icon("alert", 'style="width:12px;height:12px"')}${c.missing_streams} vanished</span>` : ""}</div>${sourceNote(c)}</div></div></td>
+    <td class="keep">${!dragging() ? "" : `<button class="drag-handle" draggable="true" data-drag aria-label="Reorder ${esc(c.name)}, Alt plus arrow keys" title="Drag to reorder (Alt+↑/↓)">${icon("grip")}</button>`}</td>
+    <td>${numberCell}</td>
+    <td><div class="cell-name">${logo(c.logo, c.name)}<div style="min-width:0"><div class="row name-row" style="gap:4px"><div class="name">${esc(c.name)}</div>${sourceOnly(c)}<button class="btn btn-ghost btn-sm btn-icon edit-ch" data-act="edit" aria-label="Edit name, number, group and logo of ${esc(c.name)}" data-pop="Edit channel" data-pop-sub="Name, number, group and logo" data-pop-always>${icon("edit")}</button></div><div class="meta">${rowBadge(e.channel ? e : { channel: c }, S.pending)}${lineup || lineupCell(c)}${why}</div>${sourceNote(c)}</div></div></td>
     <td class="keep">${switchHtml("", c.enabled !== false, "", `data-enabled aria-label="Enabled"`)}</td>
     <td>${guideCell(c, p)}</td>
-    <td>${backupsCell(c, p)}</td>
+    <td>${streamsCell(c, p)}</td>
     <td class="w-act keep"></td>
   </tr>`;
 }
@@ -470,14 +558,14 @@ function currentGuide(c) {
   }
   return `<button class="cell-btn" data-act="guide" aria-label="Edit guide for ${esc(c.name)}">${inner}</button>`;
 }
-function backupsCell(c, p) {
-  const b = backupsOf(c);
-  const more = b.length > 2 ? `<span class="badge" data-pop="${esc(b.slice(2).map((s) => s.name || s.stream_id).join(" · "))}" data-pop-sub="More backups" data-pop-always>+${b.length - 2}</span>` : "";
-  const chips = b.slice(0, 2).map((s, i) => `<span class="bchip ${s.missing ? "missing" : ""}${s.disabled ? " off" : ""}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(`Backup ${i + 1} · ${providerName(S.providers, s.provider)}${s.missing ? " · vanished from the provider" : ""}${s.disabled ? " · disabled" : ""}`)}" data-pop-always><span class="ord">${i + 1}</span><span class="ellip">${esc(s.name || s.stream_id)}</span><span class="prov">${esc(providerName(S.providers, s.provider))}</span></span>`).join("");
+// Provider pills in failover order, the name of the stream that plays first, and held Auto-match backups to check.
+function streamsCell(c, p) {
+  const first = (c.streams || []).find((s) => !s.disabled);
   const pend = (p?.backups || []).map((s, i) => `<label class="bchip pending ${s.checked ? "on" : ""}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(`Suggested · ${providerName(S.providers, s.provider)} · ${pct(s.score)}%${s.reason ? " · " + s.reason : ""}`)}" data-pop-always>${checkHtml(s.checked, `data-bcheck="${i}" aria-label="Accept backup ${esc(s.name)}"`)}<span class="ellip">${esc(s.name || s.stream_id)}</span><span class="prov">${esc(providerName(S.providers, s.provider))}</span><span class="num small">${pct(s.score)}%</span></label>`).join("");
-  const none = !b.length && !pend ? `<span class="faint">None</span>` : "";
-  return `<div class="bchips"><button class="btn btn-sm edit-bk" data-act="streams" aria-label="Edit backup streams for ${esc(c.name)}" data-pop="Edit backups" data-pop-sub="Add, search, reorder or remove backup streams" data-pop-always>${icon("layers")}Backups</button>${chips}${more}${pend}${none}</div>`;
+  return `<div class="ppills">${pillsHtml(c, S.providers) || `<span class="faint">No streams</span>`}</div>${first ? `<div class="faint small ellip first-name">${esc(first.name || first.stream_id)}</div>` : ""}${pend ? `<div class="bchips">${pend}</div>` : ""}`;
 }
+// Drag and Alt+arrows reorder channels only in Coax order, where the list is coax's own order.
+const dragging = () => S.sort === "manual" && !(S.view && S.tab === "others");
 function lineupCell(c) {
   const ids = lineupsOf(c).filter((id) => !S.offLineups?.has(id));
   const chips = ids.map((id) => {
@@ -507,12 +595,16 @@ function wireFrame() {
 async function onClick(e) {
   const t = e.target;
   if (t.matches("[data-sel]")) { selectRange(t, e.shiftKey); return; }
-  const rowEl = t.closest("#chBody tr[data-id]");   // a click on the row itself selects it (selection.js)
+  // A click on the row itself opens its panel; with Shift it selects a range (selection.js), like its checkbox.
+  const rowEl = t.closest("#chBody tr[data-id]");
   if (rowEl && isRowClick(t, rowEl, e)) {
     const box = rowEl.querySelector("[data-sel]");
-    if (box) { box.checked = !box.checked; selectRange(box, e.shiftKey); }
+    if (e.shiftKey) { if (box) { box.checked = !box.checked; selectRange(box, true); } }
+    else { const c = chById(Number(rowEl.dataset.id)); if (c) sidePanel(c); }
     return;
   }
+  const tab = t.closest("[data-tab]");
+  if (tab) { S.tab = tab.dataset.tab; renderView(); return; }
   const f = t.closest("[data-filter]");
   if (f && !f.disabled) { S.filter = S.filter === f.dataset.filter && f.classList.contains("counter") ? "all" : f.dataset.filter; renderFrame(); return; }
   const a = t.closest("[data-act]");
@@ -522,11 +614,19 @@ async function onClick(e) {
   switch (a.dataset.act) {
     case "toggle-catalog":
       S.cat.open = !S.cat.open;
-      try { localStorage.setItem("coax.catalog", S.cat.open ? "1" : "0"); } catch {}
       renderFrame();
       if (S.cat.open) loadCatalog();
       break;
     case "clear-filters": S.filter = "all"; S.q = ""; S.lineup = ""; S.group = ""; renderFrame(); break;
+    case "dvr-sync": busy(a, async () => {
+      const st = S;
+      try {
+        const r = await api.syncLineupDvr(a.dataset.lineup);
+        toast("Synced with Channels DVR", `${r?.guide_started ? "Channels reloaded and guide download started." : "Channels reloaded."} This list reads Channels DVR again within 30 seconds.`, "ok");
+      } catch (err) { toastError("Sync failed", err); return; }
+      loadView();
+      setTimeout(() => { if (S === st) loadView(); }, 31000);   // the server keeps Channels DVR's answer 30 s
+    }); break;
     case "autonumber": autoNumberModal(); break;
     case "automatch": autoMatch(); break;
     case "accept": busy(a, acceptChecked); break;
@@ -576,12 +676,13 @@ async function onChange(e) {
       Object.assign(c, v && typeof v === "object" ? v : { enabled: t.checked });
       tr.classList.toggle("disabled", !t.checked);
       if (c.lineup_match) renderFrame();   // a doubtful lineup match leaves or joins To review with its switch
+      loadView();   // on or off moves it between tabs
     } catch (err) { t.checked = !t.checked; toastError("Could not update channel", err); }
   } else if (t.matches("[data-num]")) {
     const c = chById(id);
     const v = t.value.trim();
     if (v && !/^\d+(\.\d+)?$/.test(v)) { toast("Invalid number", "Use a number like 101 or 101.1", "warn"); t.value = c.number ?? ""; return; }
-    try { const r = await api.updateChannel(id, { number: v }); c.number = r?.number ?? v; t.value = c.number; }
+    try { const r = await api.updateChannel(id, { number: v }); c.number = r?.number ?? v; t.value = c.number; loadView(); }
     catch (err) { t.value = c.number ?? ""; toastError("Could not save number", err); }
   } else if (t.matches("[data-gcheck]")) {
     const p = S.pending.get(id); p.guide.checked = t.checked; t.closest(".sugg").classList.toggle("on", t.checked); refreshPendingBar();
@@ -611,7 +712,8 @@ function selectRange(t, shift) {
     if (focused) $(`#chBody tr[data-id="${id}"] [data-sel]`, root)?.focus({ preventScroll: true });
     return;
   }
-  tr.classList.toggle("selected", t.checked);
+  // A channel in two lineups is two rows: both follow.
+  for (const r of $$(`#chBody tr[data-id="${id}"]`, root)) { r.classList.toggle("selected", t.checked); const b = r.querySelector("[data-sel]"); if (b) b.checked = t.checked; }
   const bar = $(".selection-bar:not(.pending-bar)", root);
   if (bar) bar.firstChild.textContent = `${S.selected.size} selected`;
   const ids = visibleChannels().map((c) => c.id);
@@ -665,7 +767,9 @@ function wireDrag() {
     if (!h || !e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
     e.preventDefault();
     const tr = h.closest("tr");
-    const sib = e.key === "ArrowUp" ? tr.previousElementSibling : tr.nextElementSibling;
+    let sib = tr;   // the next other channel: past game rows and this channel's own row in another lineup
+    do sib = e.key === "ArrowUp" ? sib.previousElementSibling : sib.nextElementSibling;
+    while (sib && (!sib.dataset.id || sib.dataset.id === tr.dataset.id));
     if (!sib) return;
     moveChannel(Number(tr.dataset.id), Number(sib.dataset.id), e.key === "ArrowUp", true);
   });
@@ -682,6 +786,7 @@ async function moveChannel(fromId, toId, before, refocus = false) {
   if (refocus) $(`tr[data-id="${fromId}"] [data-drag]`, root)?.focus();
   try {
     await api.reorder(S.channels.map((c) => c.id));
+    loadView();
   } catch (e) {
     S.channels = prev;
     renderRows();
@@ -697,6 +802,7 @@ async function bulkSet(set) {
     ids.forEach((id) => Object.assign(chById(id) || {}, set));
     toast("Updated", `${ids.length} channel${ids.length === 1 ? "" : "s"}`, "ok");
     renderFrame();
+    loadView();
   } catch (e) { toastError("Bulk update failed", e); }
 }
 async function deleteSelected() {
@@ -710,6 +816,7 @@ async function deleteSelected() {
     S.selected.clear();
     toast("Deleted", `${ids.length} channel${ids.length === 1 ? "" : "s"}`, "ok");
     renderFrame();
+    loadView();
   } catch (e) { toastError("Delete failed", e); }
 }
 
@@ -752,6 +859,7 @@ function autoNumberModal() {
       toast("Renumbered", `${Object.keys(nums).length} channels`, "ok");
       m.close();
       renderRows();
+      loadView();
     } catch (err) { toastError("Auto-number failed", err); }
   });
 }
@@ -1115,6 +1223,7 @@ function guideModal(c) {
       toast("Guide saved", c.name, "ok", 1500);
       m.close();
       renderFrame();
+      loadView();
       const next = goNext && nextId != null ? chById(nextId) : null;
       if (next) guideModal(next);
       else if (goNext) toast("End of the list", "", "info", 2000);
@@ -1150,26 +1259,9 @@ function candList(list, current) {
 
 // ---------- Streams / backups editor ----------
 const refKey = (s) => `${s.provider}:${s.stream_id}`;
-function streamsModal(c) {
-  let streams = (c.streams || []).map((s) => ({ ...s }));
-  const p = S.pending.get(c.id);
-  const m = openModal({
-    title: `Streams · ${c.name}`,
-    wide: true,
-    body: `
-      <p class="muted small" style="margin-bottom:14px">The first stream is the primary. When a stream fails or its provider has no free line, coax tries the others, the most reliable first (by Smart Standby score), in this order when they tie. Drag to reorder.</p>
-      <div class="grid grid-2">
-        <div class="stack"><div class="label">Order</div><div class="backup-list" id="bList"></div>
-          ${p?.backups?.length ? `<div class="label" style="margin-top:6px">Suggested</div><div class="backup-list" id="bSugg"></div>` : ""}</div>
-        <div class="stack"><div class="label">Add from any provider</div>
-          <div class="row"><select class="input input-sm" id="bProv" style="flex:0 0 40%"><option value="">All providers</option>${onProviders().map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select>
-          <label class="search" style="flex:1"><span class="sr-only">Search streams</span>${icon("search")}<input class="input input-sm" id="bQ" value="${esc(c.name.replace(/^[A-Z]{2,3}\s*[|:]\s*/, ""))}"></label></div>
-          ${switchHtml("", false, "Include unselected groups", 'id="bAll"')}
-          <div class="result-list" id="bRes" style="max-height:360px;overflow:auto"></div></div>
-      </div>`,
-    foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Save streams</button>`,
-  });
-  const el = m.el;
+// The order list of a channel's streams (#bList in el): drag, Alt+arrows, Disable, remove and, with `first`, Play first.
+// `streams` is changed in place. `onDraw` runs after every redraw, `onDone` after every finished change.
+function orderList(el, streams, { first = false, onDraw = null, onDone = null } = {}) {
   const draw = () => {
     $("#bList", el).innerHTML = streams.length ? streams.map((s, i) => `<div class="backup-item ${i === 0 ? "primary" : ""} ${s.missing ? "missing" : ""} ${s.disabled ? "off" : ""}" data-i="${i}">
       <button class="drag-handle" data-bdrag aria-label="Move ${esc(s.name || s.stream_id)}, Alt plus arrow keys">${icon("grip")}</button>
@@ -1178,16 +1270,12 @@ function streamsModal(c) {
       ${fcPill(s)}
       ${i === 0 ? `<span class="badge badge-accent">Primary</span>` : ""}
       ${s.disabled ? `<span class="badge badge-bad">Disabled</span>` : ""}
+      ${first && i > 0 ? `<button type="button" class="btn btn-sm btn-ghost" data-bfirst="${i}">Play first</button>` : ""}
       <label class="f-off" title="A disabled stream is never played or used as a backup"><input type="checkbox" data-boff="${i}" ${s.disabled ? "checked" : ""}> Disable</label>
-      <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rm="${i}" aria-label="Remove">${icon("x")}</button></div>`).join("") : `<div class="faint small">No streams. Add one from the right.</div>`;
-    const sg = $("#bSugg", el);
-    if (sg) {
-      const keys = new Set(streams.map(refKey));
-      const left = p.backups.filter((b) => !keys.has(refKey(b)));
-      sg.innerHTML = left.length ? left.map((b) => resultHtml(b, `${pct(b.score)}%`)).join("") : `<div class="faint small">All suggestions added.</div>`;
-    }
+      <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rm="${i}" aria-label="Remove">${icon("x")}</button></div>`).join("") : `<div class="faint small">No streams yet.</div>`;
+    onDraw?.();
   };
-  const resultHtml = (s, extra = "") => `<button type="button" class="result" data-add='${esc(JSON.stringify({ provider: s.provider, stream_id: String(s.stream_id), name: s.name, group: s.group }))}'>${logo(s.logo, s.name, "logo-sm")}<span class="r-main"><span class="r-title ellip">${esc(s.name)}</span><br><span class="r-sub">${esc(providerName(S.providers, s.provider))}${s.group ? ` · ${esc(s.group)}` : ""}${s.reason ? ` · ${esc(s.reason)}` : ""}</span></span>${extra ? `<span class="badge">${esc(extra)}</span>` : ""}${icon("plus", 'style="width:16px;height:16px;color:var(--accent)"')}</button>`;
+  const done = () => { draw(); onDone?.(); };
   draw();
   // Reorder with pointer events instead of HTML drag-and-drop: the list reorders live as you move,
   // gaps between items and dropping outside an item still count, and it works the same in every browser.
@@ -1195,8 +1283,8 @@ function streamsModal(c) {
   let drag = null;
   list.addEventListener("pointerdown", (e) => {
     const it = e.target.closest(".backup-item");
-    if (!it || e.button !== 0 || e.target.closest("[data-rm]")) return;
-    drag = { i: Number(it.dataset.i), y: e.clientY, on: false, id: e.pointerId };
+    if (!it || e.button !== 0 || e.target.closest("[data-rm], [data-bfirst]")) return;
+    drag = { i: Number(it.dataset.i), y: e.clientY, on: false, id: e.pointerId, moved: false };
   });
   list.addEventListener("pointermove", (e) => {
     if (!drag || e.pointerId !== drag.id) return;
@@ -1216,15 +1304,18 @@ function streamsModal(c) {
     const [x] = streams.splice(drag.i, 1);
     streams.splice(to, 0, x);
     drag.i = to;
+    drag.moved = true;
     draw();
     list.querySelector(`.backup-item[data-i="${to}"]`)?.classList.add("dragging");
   });
   const endDrag = (e) => {
     if (!drag || (e && e.pointerId !== drag.id)) return;
     if (drag.on) { try { list.releasePointerCapture(drag.id); } catch {} }
+    const moved = drag.moved;
     drag = null;
     list.classList.remove("reordering");
     $$(".dragging", list).forEach((x) => x.classList.remove("dragging"));
+    if (moved) onDone?.();
   };
   list.addEventListener("pointerup", endDrag);
   list.addEventListener("pointercancel", endDrag);
@@ -1235,12 +1326,52 @@ function streamsModal(c) {
     const i = Number(h.closest(".backup-item").dataset.i), j = e.key === "ArrowUp" ? i - 1 : i + 1;
     if (j < 0 || j >= streams.length) return;
     [streams[i], streams[j]] = [streams[j], streams[i]];
-    draw();
+    done();
     $(`.backup-item[data-i="${j}"] [data-bdrag]`, el)?.focus();
   });
   el.addEventListener("click", (e) => {
     const rm = e.target.closest("[data-rm]");
-    if (rm) { streams.splice(Number(rm.dataset.rm), 1); draw(); return; }
+    if (rm) { streams.splice(Number(rm.dataset.rm), 1); done(); return; }
+    const top = e.target.closest("[data-bfirst]");
+    if (top) { const [x] = streams.splice(Number(top.dataset.bfirst), 1); streams.unshift(x); done(); }
+  });
+  el.addEventListener("change", (e) => { const t = e.target.closest("[data-boff]"); if (t) { streams[Number(t.dataset.boff)].disabled = t.checked; done(); } });
+  return draw;
+}
+const streamRefs = (streams) => streams.map((s) => ({ provider: s.provider, stream_id: String(s.stream_id), ...(s.disabled ? { disabled: true } : {}) }));
+const allDisabled = (streams) => streams.length && streams.every((s) => s.disabled);
+const KEEP_ONE = ["Keep one stream enabled", "A channel needs at least one stream that is not disabled."];
+function streamsModal(c) {
+  const streams = (c.streams || []).map((s) => ({ ...s }));
+  const p = S.pending.get(c.id);
+  const m = openModal({
+    title: `Streams · ${c.name}`,
+    wide: true,
+    body: `
+      <p class="muted small" style="margin-bottom:14px">The first stream is the primary. When a stream fails or its provider has no free line, coax tries the others, the most reliable first (by Smart Standby score), in this order when they tie. Drag to reorder.</p>
+      <div class="grid grid-2">
+        <div class="stack"><div class="label">Order</div><div class="backup-list" id="bList"></div>
+          ${p?.backups?.length ? `<div class="label" style="margin-top:6px">Suggested</div><div class="backup-list" id="bSugg"></div>` : ""}</div>
+        <div class="stack"><div class="label">Add from any provider</div>
+          <div class="row"><select class="input input-sm" id="bProv" style="flex:0 0 40%"><option value="">All providers</option>${onProviders().map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}</select>
+          <label class="search" style="flex:1"><span class="sr-only">Search streams</span>${icon("search")}<input class="input input-sm" id="bQ" value="${esc(c.name.replace(/^[A-Z]{2,3}\s*[|:]\s*/, ""))}"></label></div>
+          ${switchHtml("", false, "Include unselected groups", 'id="bAll"')}
+          <div class="result-list" id="bRes" style="max-height:360px;overflow:auto"></div></div>
+      </div>`,
+    foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Save streams</button>`,
+  });
+  const el = m.el;
+  const resultHtml = (s, extra = "") => `<button type="button" class="result" data-add='${esc(JSON.stringify({ provider: s.provider, stream_id: String(s.stream_id), name: s.name, group: s.group }))}'>${logo(s.logo, s.name, "logo-sm")}<span class="r-main"><span class="r-title ellip">${esc(s.name)}</span><br><span class="r-sub">${esc(providerName(S.providers, s.provider))}${s.group ? ` · ${esc(s.group)}` : ""}${s.reason ? ` · ${esc(s.reason)}` : ""}</span></span>${extra ? `<span class="badge">${esc(extra)}</span>` : ""}${icon("plus", 'style="width:16px;height:16px;color:var(--accent)"')}</button>`;
+  const draw = orderList(el, streams, {
+    onDraw: () => {
+      const sg = $("#bSugg", el);
+      if (!sg) return;
+      const keys = new Set(streams.map(refKey));
+      const left = p.backups.filter((b) => !keys.has(refKey(b)));
+      sg.innerHTML = left.length ? left.map((b) => resultHtml(b, `${pct(b.score)}%`)).join("") : `<div class="faint small">All suggestions added.</div>`;
+    },
+  });
+  el.addEventListener("click", (e) => {
     const add = e.target.closest("[data-add]");
     if (add) {
       const s = JSON.parse(add.dataset.add);
@@ -1264,17 +1395,73 @@ function streamsModal(c) {
   $("#bProv", el).addEventListener("change", search);
   $("#bAll", el).addEventListener("change", search);
   search();
-  el.addEventListener("change", (e) => { const t = e.target.closest("[data-boff]"); if (t) { streams[Number(t.dataset.boff)].disabled = t.checked; draw(); } });
   $("[data-save]", el).onclick = (e) => busy(e.currentTarget, async () => {
     try {
-      if (streams.length && streams.every((s) => s.disabled)) { toast("Keep one stream enabled", "A channel needs at least one stream that is not disabled.", "warn"); return; }
-      const r = await api.updateChannel(c.id, { streams: streams.map((s) => ({ provider: s.provider, stream_id: String(s.stream_id), ...(s.disabled ? { disabled: true } : {}) })) });
+      if (allDisabled(streams)) { toast(...KEEP_ONE, "warn"); return; }
+      const r = await api.updateChannel(c.id, { streams: streamRefs(streams) });
       Object.assign(chById(c.id) || c, r && r.id ? r : { streams });
       settleHeld();   // drops only the held backups the channel now has; the others stay to review
       toast("Streams saved", c.name, "ok", 2500);
       m.close();
       renderFrame();
+      loadView();
     } catch (err) { toastError("Could not save streams", err); }
+  });
+}
+
+// ---------- Side panel ----------
+// A row's panel: its streams (each change saved at once, like dragging on the Status card; saving an order never
+// switches a playing stream) and the channel's dialogs. Opens on the channel's current streams, so a Smart Standby
+// promotion or a Disable from the Status card since the page loaded is not saved over.
+async function sidePanel(c) {
+  const st = S;
+  try { Object.assign(c, await api.getChannel(c.id)); } catch (err) { toastError("Could not load the channel", err); return; }
+  if (S !== st) return;
+  const streams = (c.streams || []).map((s) => ({ ...s }));
+  let saved = streams.map((s) => ({ ...s }));
+  const m = openModal({
+    title: c.name,
+    body: `<div class="row row-wrap side-acts">
+        <button class="btn btn-sm" data-side="guide">${icon("guide")}Guide</button>
+        <button class="btn btn-sm" data-side="edit">${icon("edit")}Name, number, group, logo</button>
+        <button class="btn btn-sm" data-side="lineups">${icon("lineups")}Lineups</button>
+        <button class="btn btn-sm" data-side="streams">${icon("plus")}Add backup</button></div>
+      <div class="label" style="margin:16px 0 6px">Streams</div>
+      <p class="faint small" style="margin-bottom:10px">The first plays first; the others are backups. Changes save at once and never switch a stream that is playing.</p>
+      <div class="backup-list" id="bList"></div>`,
+  });
+  m.el.classList.add("side");
+  m.el.parentElement.classList.add("side-back");
+  let queue = Promise.resolve();
+  const save = () => {
+    if (allDisabled(streams)) { toast(...KEEP_ONE, "warn"); streams.splice(0, streams.length, ...saved.map((s) => ({ ...s }))); draw(); return; }
+    const refs = streamRefs(streams);
+    queue = queue.then(async () => {
+      try {
+        const r = await api.updateChannel(c.id, { streams: refs });
+        saved = (r && r.id ? r.streams : streams).map((s) => ({ ...s }));
+        Object.assign(chById(c.id) || c, r && r.id ? r : { streams: saved.map((s) => ({ ...s })) });
+        if (S !== st) return;
+        settleHeld();
+        renderRows();
+        loadView();
+      } catch (err) {
+        toastError("Could not save streams", err);
+        streams.splice(0, streams.length, ...saved.map((s) => ({ ...s })));
+        if (!m.closed) draw();
+      }
+    });
+  };
+  const draw = orderList(m.el, streams, { first: true, onDone: save });
+  m.el.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-side]");
+    if (!b) return;
+    const ch = chById(c.id) || c;
+    m.close();
+    if (b.dataset.side === "guide") guideModal(ch);
+    else if (b.dataset.side === "edit") editModal(ch);
+    else if (b.dataset.side === "lineups") lineupModal([ch.id]);
+    else streamsModal(ch);
   });
 }
 
@@ -1306,6 +1493,7 @@ function lineupModal(ids) {
       toast("Lineups updated", "", "ok", 2000);
       m.close();
       renderFrame();
+      loadView();
     } catch (err) { toastError("Could not update lineups", err); }
   });
 }
@@ -1329,13 +1517,13 @@ function editModal(c) {
   $("[data-save]", m.el).onclick = (e) => busy(e.currentTarget, async () => {
     const body = { name: $("#eName", m.el).value.trim(), number: $("#eNum", m.el).value.trim(), group: $("#eGroup", m.el).value.trim(), logo: $("#eLogo", m.el).value.trim() };
     if (!body.name) { toast("Name is required", "", "warn"); return; }
-    try { const r = await api.updateChannel(c.id, body); Object.assign(c, r && r.id ? r : body); m.close(); renderFrame(); toast("Saved", c.name, "ok", 2000); }
+    try { const r = await api.updateChannel(c.id, body); Object.assign(c, r && r.id ? r : body); m.close(); renderFrame(); loadView(); toast("Saved", c.name, "ok", 2000); }
     catch (err) { toastError("Could not save channel", err); }
   });
   $("[data-del]", m.el).onclick = async () => {
     m.close();
     if (!(await confirmDialog({ title: `Delete ${c.name}?`, message: "It disappears from every lineup.", confirm: "Delete", danger: true }))) return;
-    try { await api.deleteChannel(c.id); S.channels = S.channels.filter((x) => x.id !== c.id); S.selected.delete(c.id); S.pending.delete(c.id); renderFrame(); toast("Deleted", c.name, "ok"); }
+    try { await api.deleteChannel(c.id); S.channels = S.channels.filter((x) => x.id !== c.id); S.selected.delete(c.id); S.pending.delete(c.id); renderFrame(); loadView(); toast("Deleted", c.name, "ok"); }
     catch (err) { toastError("Delete failed", err); }
   };
 }
@@ -1343,7 +1531,7 @@ function editModal(c) {
 // ---------- Catalog ----------
 function catalogHtml() {
   return `<div class="catalog-head">
-      <div class="row"><h2 style="font-size:15px;font-weight:620">Catalog</h2><span class="spacer"></span><span class="faint small num" id="catTotal"></span></div>
+      <div class="row"><h2 style="font-size:15px;font-weight:620">Add channels</h2><span class="spacer"></span><span class="faint small num" id="catTotal"></span><button class="btn btn-ghost btn-sm btn-icon" data-act="toggle-catalog" aria-label="Close">${icon("x")}</button></div>
       <div class="catalog-filters" id="catFilters">${catalogFiltersHtml()}</div>
       <label class="search"><span class="sr-only">Search catalog</span>${icon("search")}<input class="input input-sm" id="catQ" placeholder="Search streams" value="${esc(S.cat.q)}"></label>
     </div>
