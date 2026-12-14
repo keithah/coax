@@ -3271,11 +3271,20 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
             raise bad_request("items must be a list of {id, was, streams}")
         self._ids({"ids": [i.get("id") for i in items]})
+        if len({i["id"] for i in items}) != len(items):
+            raise bad_request("a channel is listed twice")
         items = [(i["id"], stream_refs(i.get("was"), "was"), stream_refs(i.get("streams"))) for i in items]
         # outside the config lock, and only for providers that add a stream: a reorder needs no catalog
         configured = {p["id"] for p in self.app.store.get()["providers"]}
-        adding = {r["provider"] for _, was, streams in items for r in streams
-                  if r["stream_id"] not in {w["stream_id"] for w in was if w["provider"] == r["provider"]}}
+        adding = set()
+        for _cid, was, streams in items:
+            was_by_provider = {}
+            for w in was:
+                was_by_provider.setdefault(w["provider"], set()).add(w["stream_id"])
+            for r in streams:
+                known = was_by_provider.get(r["provider"])
+                if known is None or r["stream_id"] not in known:
+                    adding.add(r["provider"])
         catalogs = {}
         for pid in adding & configured:
             try:
@@ -3294,14 +3303,19 @@ class Handler(BaseHTTPRequestHandler):
                 if channel is None or [key(r) for r in channel["streams"]] != [key(r) for r in was]:
                     stale.append(cid)
                     continue
-                have = {key(r): r for r in channel["streams"]}
+                have = {}
+                for r in channel["streams"]:
+                    if key(r) not in have or r.get("disabled"):    # a stored duplicate that is disabled wins
+                        have[key(r)] = r
                 wanted = [key(r) for r in streams]
                 if len(set(wanted)) != len(wanted) or not set(have) <= set(wanted):
                     raise bad_request("streams of channel %s must list every current stream once" % cid)
                 for pid, sid in set(wanted) - set(have):
                     if not catalogs.get(pid) or sid not in catalogs[pid]["by_id"]:
                         raise bad_request("stream %s is not in the catalog of provider %s" % (sid, pid))
-                channel["streams"] = [have.get(key(r), r) for r in streams]    # the stored ref keeps "disabled"
+                # A stored ref keeps its dict ("disabled" survives); a new one is stored clean, never disabled.
+                channel["streams"] = [have[k] if k in have else {"provider": k[0], "stream_id": k[1]}
+                                      for k in wanted]
                 updated.append(cid)
             return {"updated": updated, "stale": stale}
         return self.app.store.update(mutate)

@@ -290,6 +290,28 @@ class Orders(Served):
         self.assertEqual(code, 200)
         self.assertEqual(self.stored(2), refs("2", disabled=True) + refs("1"))
 
+    def test_disabled_duplicate_wins_over_enabled_copy(self):
+        on, off = refs("1")[0], refs("1", disabled=True)[0]
+        self.store.update(lambda cfg: cfg["channels"].extend([
+            channel(3, "Dup One", streams=[off, on]), channel(4, "Dup Two", streams=[on, off])]))
+        for cid in (3, 4):
+            code, body = self.post({"id": cid, "was": refs("1", "1"), "streams": refs("1")})
+            self.assertEqual((code, body), (200, {"updated": [cid], "stale": []}))
+            self.assertEqual(self.stored(cid), [off])
+
+    def test_duplicate_channel_ids_are_refused(self):
+        before = self.store.get()
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("1")},
+                               {"id": 1, "was": refs("1"), "streams": refs("1")})
+        self.assertEqual(code, 400)
+        self.assertEqual(body.get("error"), "a channel is listed twice")
+        self.assertEqual(self.store.get(), before)
+
+    def test_new_stream_cannot_arrive_disabled(self):
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("1") + refs("3", disabled=True)})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.stored(1), refs("1", "3"))
+
     def assert_refused(self, *items):
         before = self.store.get()
         code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")}, *items)
@@ -299,6 +321,18 @@ class Orders(Served):
     def test_dropping_a_stream_is_refused(self):
         self.assert_refused({"id": 2, "was": refs("1", "2"), "streams": refs("1")})
         self.assert_refused({"id": 2, "was": refs("1", "2"), "streams": refs("1", "2", "1")})
+
+    def test_many_refs_reorder_and_duplicate(self):
+        ids = [str(i) for i in range(1, 301)]
+        self.store.update(lambda cfg: cfg["channels"].extend([channel(5, "Many", streams=refs(*ids))]))
+        code, body = self.post({"id": 5, "was": refs(*ids), "streams": refs(*reversed(ids))})
+        self.assertEqual((code, body), (200, {"updated": [5], "stale": []}))
+        self.assertEqual(self.stored(5), refs(*reversed(ids)))
+        dup = refs(*reversed(ids))
+        dup[-1] = dup[0]
+        code, body = self.post({"id": 5, "was": refs(*reversed(ids)), "streams": dup})
+        self.assertEqual(code, 400)
+        self.assertEqual(self.stored(5), refs(*reversed(ids)))
 
     def test_unknown_new_stream_is_refused(self):
         self.assert_refused({"id": 2, "was": refs("1", "2"), "streams": refs("1", "2", "99")})
