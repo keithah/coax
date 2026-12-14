@@ -4,7 +4,7 @@
 // A motorsport league in the guide also has its sessions (practice, sprint, qualifying, race): only those picked get channels.
 // Record (a game not started) asks coax to schedule that one game in Channels DVR once its channel is in the guide.
 import { api } from "../api.js";
-import { $, esc, icon, fmtAgo, fmtInt, emptyState, logo, openModal, switchHtml, toastError } from "../ui.js";
+import { $, esc, icon, shortProvider, fmtAgo, fmtInt, emptyState, logo, openModal, switchHtml, toastError } from "../ui.js";
 
 const SOURCE = { espn: "ESPN", justwatch: "JustWatch", thesportsdb: "TheSportsDB" };
 // shortcut: a game without a stop time reads LIVE for 3 h after its start; drop it when every source sends a stop.
@@ -659,7 +659,7 @@ export function panelHtml(g) {
   else if (g.timed === false) now = `<span>${esc(dateOnly(g.start, { weekday: "long", month: "short", day: "numeric" }))}, time not announced</span>${noteHtml(g.guide)}${recordHtml(g)}`;
   else now = `<span>Starts ${esc(longWhen(g.start))}</span>${noteHtml(g.guide)}${recordHtml(g)}`;
   const srcs = (g.sources || []).length
-    ? `<ol class="sp-plist">${g.sources.map((s) => `<li><span class="badge${kindBadge(s.provider_kind)}">${esc(s.provider || "Source")}</span><span>${esc(s.name)}${s.why ? `<span class="faint small"> · ${esc(s.why)}</span>` : ""}</span></li>`).join("")}</ol>`
+    ? `<ol class="sp-plist">${g.sources.map((s) => `<li><span class="badge${kindBadge(s.provider_kind)}">${esc(shortProvider(s.provider) || "Source")}</span><span>${esc(s.name)}${s.why ? `<span class="faint small"> · ${esc(s.why)}</span>` : ""}</span></li>`).join("")}</ol>`
     : '<p class="faint small">None of your sources carries this game yet.</p>';
   const follow = [`<div class="sp-row"><span class="sp-name">${esc(g.league?.name || "")} <span class="faint small">${esc(g.league?.kind === "cup" ? "cup" : "league")}</span></span>${guideSwitch("league", g.league?.key || "", !!g.league?.in_guide)}</div>${sessionsHtml(g.league?.key || "", g.league?.sessions)}`,
     ...teams.map((t) => `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<span class="sp-name">${esc(t.name)}</span>${guideSwitch("team", t.key, !!t.in_guide)}</div>`)].join("");
@@ -695,7 +695,7 @@ function kindBadge(kind) {
 export function badgeHtml(g) {
   const places = new Map();
   for (const s of g.sources || []) {
-    const where = (s.provider_kind === "fastchannels" && s.group) || s.provider || "Source";
+    const where = (s.provider_kind === "fastchannels" && s.group) || shortProvider(s.provider) || "Source";
     const text = [where, s.name].filter(Boolean).join(" · ");
     places.set(`${s.provider_id} ${text}`, { text, cls: kindBadge(s.provider_kind) });
   }
@@ -707,7 +707,7 @@ export function badgeHtml(g) {
   const label2 = list_.length ? `Sources: ${list_.map((k) => k.text).join(", ")}` : (g.guide ? "No source (in guide)" : "No source");
   const on = g.on?.length ? `<span class="sp-on faint small">${esc(onText(g))}</span>` : "";
   const list = g.sources?.length
-    ? `<ol class="sp-pop">${g.sources.map((s) => `<li><b>${esc(s.provider)}</b> ${esc(s.name)}${s.why ? ` <span class="faint">(${esc(s.why)})</span>` : ""}</li>`).join("")}</ol>`
+    ? `<ol class="sp-pop">${g.sources.map((s) => `<li><b>${esc(shortProvider(s.provider))}</b> ${esc(s.name)}${s.why ? ` <span class="faint">(${esc(s.why)})</span>` : ""}</li>`).join("")}</ol>`
     : `<div class="sp-pop">None of your sources carries this game.</div>`;
   return `${on}<span class="sp-src"><button type="button" data-src aria-expanded="false" aria-label="${esc(label2)}">${badges}</button>${list}</span>`;
 }
