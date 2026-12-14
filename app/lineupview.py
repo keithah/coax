@@ -42,18 +42,19 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             if not game:
                 sent.add(str(ch["id"]))
             station = output.sends_station(lineup, ch)
+            mine = _station(station)    # "" for one that is no number: Channels DVR would never show it
             diff = []
             if device is not None:
                 their = theirs.get(coax_id)
                 if their is None:
                     diff = ["missing"]
                 else:
-                    if number and not renumbers and str(their.get("GuideNumber") or "") != number:
+                    if number and not renumbers and _same(str(their.get("GuideNumber") or "")) != _same(number):
                         diff.append("number")
                     if str(their.get("GuideName") or "").strip() != output._title(name):
                         diff.append("name")
                     # Without a station from coax, one in Channels DVR is its own mapping, which a sync keeps.
-                    if station and _station(their.get("Station")) != station:
+                    if mine and _station(their.get("Station")) != mine:
                         diff.append("station")
             rows.append({"key": "%s:%s" % (lid, coax_id), "lineup": lid, "channel": None if game else ch["id"],
                          "game": game, "number": number, "name": name, "station": station, "diff": diff})
@@ -73,6 +74,14 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
     return {"checked": devices is not None, "checked_at": int(time.time()) if devices is not None else 0, "error": "",
             "lineups": lineups, "rows": rows, "extra": extra, "not_sent": _not_sent(cfg, sent), "others": others,
             "matches": _matches(cfg, catalogs)}
+
+
+def _same(number):
+    """A number as output._num compares it ("01" is "1"); text that is no number compares as it is."""
+    try:
+        return output._num(number)
+    except ValueError:
+        return number
 
 
 def _entry(lineup_id, their):

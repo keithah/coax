@@ -199,7 +199,8 @@ def devices(cfg):
         return []
     if not isinstance(answer, list):
         raise DvrError("Channels DVR did not answer /devices with a list")
-    return [d for d in answer if isinstance(d, dict)]
+    return [dict(d, Channels=[c for c in d["Channels"] if isinstance(c, dict)] if isinstance(d.get("Channels"), list)
+                 else []) for d in answer if isinstance(d, dict)]
 
 
 def refresh_source(cfg, lineup_id):

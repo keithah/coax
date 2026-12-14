@@ -10,6 +10,7 @@ import unittest
 import urllib.request
 from unittest import mock
 
+from app import channels_dvr
 from app import config as configmod
 from app import lineupview
 from app import server as servermod
@@ -138,6 +139,28 @@ class Dvr(Case):
         self.assertEqual([r["diff"] for r in rows], [["number"], [], ["number"]])
         cfg["lineups"][0]["dvr"] = {"numbering": "ignore"}
         self.assertEqual([r["diff"] for r in lineupview.build(cfg, {}, dvr)["rows"]], [[], [], []])
+
+
+    def test_station_that_is_no_number_is_not_compared(self):
+        cfg = config([channel(1, "Raccoon News", "40", "raccoon.us")])
+        dvr = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News", "coax-1"),
+                      theirs("coax-game-6000", "6000", "Raccoons at Cats"))]
+        self.assertEqual(lineupview.build(cfg, {}, dvr)["rows"][0]["diff"], [])
+
+    def test_numbers_compared_as_numbers(self):
+        cfg = config([channel(1, "Raccoon News", "01"), channel(2, "Cat Court", "4.1"), channel(3, "Dog Days", "5")])
+        dvr = [device("M3U-coaxmain", theirs("coax-1", "1", "Raccoon News"), theirs("coax-2", "4.01", "Cat Court"),
+                      theirs("coax-3", "", "Dog Days"), theirs("coax-game-6000", "6000", "Raccoons at Cats"))]
+        self.assertEqual([r["diff"] for r in lineupview.build(cfg, {}, dvr)["rows"]],
+                         [[], ["number"], ["number"], []])
+
+    def test_devices_keep_only_channel_objects(self):
+        answer = [{"DeviceID": "A", "Channels": ["x", {"ID": "1"}]}, {"DeviceID": "B", "Channels": "x"},
+                  {"DeviceID": "C"}, "x"]
+        with mock.patch("app.channels_dvr._call", return_value=answer):
+            got = channels_dvr.devices({})
+        self.assertEqual([d["Channels"] for d in got], [[{"ID": "1"}], [], []])
+        lineupview.build(config([channel(1, "Raccoon News")]), {}, got)
 
 
 class Matches(Case):
