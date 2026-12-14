@@ -1576,6 +1576,75 @@ class RouteTests(DvrTestCase):
         self.assertEqual((status, st["dvr_url_set"]), (200, False))
         self.assertEqual(self.call("GET", "/api/lineups/nope/dvr")[0], 404)
 
+    def test_dvr_admin_read_routes(self):
+        status, out = self.call("GET", "/api/dvr/backups")
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, {
+            "backups": [{"name": "backup-2026-12-11.zip", "time": "2026-12-11T03:00:00Z"},
+                        {"name": "backup-2026-12-12.zip", "time": "2026-12-12T03:00:00Z"}],
+            "path": self.fake.path,
+            "last_backup": self.fake.last_backup,
+        })
+
+        status, out = self.call("GET", "/api/dvr/clients")
+        self.assertEqual(status, 200, out)
+        self.assertEqual([c["id"] for c in out["clients"]], ["cid-live", "cid-old"])
+        self.assertEqual(out["total"], 2)
+
+        status, out = self.call("GET", "/api/dvr/clients/global/settings")
+        self.assertEqual((status, out), (200, {"downloads.path": "/mnt/channels-dvr"}))
+        status, out = self.call("GET", "/api/dvr/clients/cid1/settings")
+        self.assertEqual((status, out), (200, {"foo.bar": "baz"}))
+        status, out = self.call("GET", "/api/dvr/clients/cid-empty/settings")
+        self.assertEqual((status, out), (200, {}))
+
+        status, out = self.call("GET", "/api/dvr/trash")
+        self.assertEqual((status, out), (200, self.fake.trash))
+        status, out = self.call("GET", "/api/dvr/missing")
+        self.assertEqual((status, out), (200, self.fake.missing))
+        status, out = self.call("GET", "/api/dvr/frames")
+        self.assertEqual((status, out), (200, self.fake.frames))
+
+    def test_dvr_admin_client_settings_unknown_client_is_404(self):
+        # The DVR answers 200 null for an unknown client; the route surfaces the
+        # explicit 404 from app.dvradmin.client_settings, not an empty dict.
+        self.fake.requests.clear()
+        status, out = self.call("GET", "/api/dvr/clients/nope/settings")
+        self.assertEqual(status, 404, out)
+        self.assertIn("unknown Channels DVR client nope", out["error"])
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/nope")])
+
+    def test_dvr_admin_client_settings_route_allows_no_slash_traversal(self):
+        for path in ("/api/dvr/clients/a/b/settings",
+                     "/api/dvr/clients/../settings",
+                     "/api/dvr/clients/./settings"):
+            self.fake.requests.clear()
+            status, out = self.call("GET", path)
+            self.assertEqual(status, 404, (path, out))
+            self.assertIn("error", out)
+            self.assertEqual(self.fake.requests, [], path)
+
+    def test_dvr_admin_read_routes_with_the_dvr_switched_off_are_400_with_no_upstream_calls(self):
+        def off(cfg):
+            cfg["channels_dvr"]["enabled"] = False
+        self.store.update(off)
+        self.fake.requests.clear()
+        for path in ("/api/dvr/backups", "/api/dvr/clients", "/api/dvr/clients/cid1/settings",
+                     "/api/dvr/trash", "/api/dvr/missing", "/api/dvr/frames"):
+            status, out = self.call("GET", path)
+            self.assertEqual(status, 400, (path, out))
+            self.assertIn("switched off", out["error"], path)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_dvr_admin_unknown_paths_are_404_json_and_never_proxied(self):
+        self.fake.requests.clear()
+        for path in ("/api/dvr/proxy/dvr", "/api/dvr/proxy/clients/info",
+                     "/api/dvr/backups/nope", "/api/dvr/unknown"):
+            status, out = self.call("GET", path)
+            self.assertEqual(status, 404, (path, out))
+            self.assertIn("error", out, path)
+        self.assertEqual(self.fake.requests, [])
+
 
 if __name__ == "__main__":
     unittest.main()

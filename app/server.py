@@ -935,6 +935,12 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/dvr/jobs/(stop|skip|unskip|cancel)", "h_dvrmon_job"),
         ("GET", r"/api/dvr/history", "h_dvrmon_history"),
         ("GET", r"/api/dvr/art/(logo|file|airing|job)/([\w.-]{1,64})", "h_dvrmon_art"),
+        ("GET", r"/api/dvr/backups", "h_dvradm_backups"),
+        ("GET", r"/api/dvr/clients", "h_dvradm_clients"),
+        ("GET", r"/api/dvr/clients/([^/]{1,128})/settings", "h_dvradm_client_settings"),
+        ("GET", r"/api/dvr/trash", "h_dvradm_trash"),
+        ("GET", r"/api/dvr/missing", "h_dvradm_missing"),
+        ("GET", r"/api/dvr/frames", "h_dvradm_frames"),
         ("POST", r"/api/egress/test", "h_egress_test"),
         ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
         ("POST", r"/api/egress/apply", "h_egress_apply"),
@@ -3613,6 +3619,35 @@ class Handler(BaseHTTPRequestHandler):
         ctype, body = self._dvr_art_fetch(src)
         self._send_bytes(200, body, ctype, {"Cache-Control": "private, max-age=%d" % ART_TTL,
                                             "X-Content-Type-Options": "nosniff"})
+
+    # -- Channels DVR admin reads (app.dvradmin): stateless reads over channels_dvr._call, no generic proxy
+    def _dvradm(self, method, *args):
+        try:
+            return getattr(lazy("app.dvradmin"), method)(self.app.store.get(), *args)
+        except lazy("app.channels_dvr").DvrError as exc:
+            raise ApiError(exc.status, exc.message)
+
+    def h_dvradm_backups(self):
+        return self._dvradm("backups_list")
+
+    def h_dvradm_clients(self):
+        return self._dvradm("clients_list")
+
+    def h_dvradm_client_settings(self, cid):
+        # One path segment (the route forbids a literal slash); a dot segment is not a client.
+        # app.dvradmin quotes the segment, so anything else percent-encoded stays one segment upstream.
+        if cid in (".", ".."):
+            raise not_found("unknown Channels DVR client %s" % (cid,))
+        return self._dvradm("client_settings", cid)
+
+    def h_dvradm_trash(self):
+        return self._dvradm("trash_list")
+
+    def h_dvradm_missing(self):
+        return self._dvradm("missing_content")
+
+    def h_dvradm_frames(self):
+        return self._dvradm("frames_status")
 
     def _dvr_art_fetch(self, url):
         now, cache, lock = time.time(), self.app.dvr_art, self.app.dvr_art_lock
