@@ -66,6 +66,9 @@ def load_settings(path=None):
     dvr = c.get("channels_dvr")
     dvr = dvr.get("url") if isinstance(dvr, dict) and dvr.get("enabled", True) is not False else ""
     tc = c.get("transcode")
+    env_tc = (os.environ.get("COAX_TRANSCODE") or "").strip().lower()
+    if env_tc in ("off", "1080p60", "1080p30", "720p60", "720p30", "1080p50", "1080p25", "720p50", "720p25"):
+        tc = env_tc   # the hub's per-provider "transcode on input" (coax spawns this engine for that provider)
     srv = c.get("server")
     port = srv.get("port") if isinstance(srv, dict) else None
     port = os.environ["COAX_PORT"] if re.fullmatch("[0-9]+", os.environ.get("COAX_PORT", "")) else port  # the port coax really listens on

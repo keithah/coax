@@ -86,6 +86,13 @@ class DirectUrlTests(unittest.TestCase):
         cfg = config("off", self.HD_FIRST)
         self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "http://192.168.1.50:5004/auto/v7.1")
 
+    def test_no_direct_address_when_the_tuner_transcodes_on_input(self):
+        # "Transcode on input" on the tuner provider: the video must pass through coax's transcoder, so
+        # the playlist keeps coax's own address even with the global setting off.
+        cfg = config("off", self.HD_FIRST)
+        cfg["providers"][0]["transcode_input"] = True
+        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
+
     def test_coax_address_with_transcoding_on(self):
         cfg = config("1080p60", self.HD_FIRST)
         self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
