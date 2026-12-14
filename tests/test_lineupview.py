@@ -1,0 +1,219 @@
+"""The Channels page's lineup view: the playlist's entries beside what Channels DVR has."""
+
+import json
+import os
+import re
+import socket
+import tempfile
+import threading
+import unittest
+import urllib.request
+from unittest import mock
+
+from app import config as configmod
+from app import lineupview
+from app import server as servermod
+from app.guide import output
+from app.providers import catalog
+
+GAME = {"id": 900000001, "uuid": "game-6000", "game_number": 6000, "name": "Raccoons at Cats", "streams": []}
+
+
+def channel(cid, name, number="", station="", providers=("p1",), **more):
+    return {"id": cid, "uuid": "u%d" % cid, "name": name, "number": number, "enabled": True,
+            "guide": {"mode": "gracenote", "station_id": station},
+            "streams": [{"provider": p, "stream_id": "%d" % cid} for p in providers], **more}
+
+
+def config(channels, lineups=None, providers=None):
+    return {"channels": channels,
+            "providers": providers or [{"id": "p1", "groups": ["News"]}],
+            "lineups": lineups or [{"id": "main", "name": "Main", "channels": [c["id"] for c in channels]}]}
+
+
+def device(did, *channels, **more):
+    return {"DeviceID": did, "Channels": list(channels), **more}
+
+
+def theirs(cid, number, name, station=""):
+    return {"ID": cid, "GuideNumber": number, "GuideName": name, "Station": station}
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        # A channel named "Slot ..." stands for one in an event group (source only).
+        for target, fake in (("app.guide.output.source_only", lambda cfg, ch: ch["name"].startswith("Slot")),
+                             ("app.sports.channels.channels", lambda cfg: [dict(GAME)])):
+            patch = mock.patch(target, side_effect=fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+
+class Rows(Case):
+    def test_rows_match_the_playlist(self):
+        cfg = config([channel(1, "Raccoon News", "40", "111"), channel(2, "Slot 01", "41"),
+                      channel(3, "Cat Court", "42", enabled=False), channel(4, "Comedy Cats", "43")])
+        view = lineupview.build(cfg, {}, None)
+        text = output.m3u(cfg, "main")
+        self.assertEqual(re.findall(r'channel-id="([^"]*)"', text), [r["key"].split(":")[1] for r in view["rows"]])
+        self.assertEqual(re.findall(r'channel-number="([^"]*)"', text), [r["number"] for r in view["rows"]])
+        self.assertEqual(view["rows"], [
+            {"key": "main:coax-1", "lineup": "main", "channel": 1, "game": False, "number": "40",
+             "name": "Raccoon News", "station": "111", "diff": []},
+            {"key": "main:coax-4", "lineup": "main", "channel": 4, "game": False, "number": "43",
+             "name": "Comedy Cats", "station": "", "diff": []},
+            {"key": "main:coax-game-6000", "lineup": "main", "channel": None, "game": True, "number": "6000",
+             "name": "Raccoons at Cats", "station": "", "diff": []}])
+
+    def test_provider_sorted_lineup_uses_provider_numbers(self):
+        cfg = config([channel(1, "Zebra"), channel(2, "Aardvark")],
+                     [{"id": "main", "sort": "provider", "channels": [1, 2]}])
+
+        def numbered_cfg(c, _lineup):
+            return dict(c, channels=[dict(ch, _pnum=str(ch["id"])) for ch in c["channels"]])
+
+        rows = lineupview.build(cfg, {}, None, numbered_cfg)["rows"]
+        self.assertEqual([r["channel"] for r in rows if not r["game"]], [1, 2])
+
+    def test_number_note(self):
+        cfg = config([channel(1, "Raccoon News")], [
+            {"id": "a", "channels": [1]}, {"id": "b", "channels": [1], "start_number": 500},
+            {"id": "off", "enabled": False, "channels": [1]}])
+        self.assertEqual([(l["id"], l["number_note"]) for l in lineupview.build(cfg, {}, None)["lineups"]],
+                         [("a", ""), ("b", "start number")])
+        cfg["lineups"] = [{"id": "c", "channels": [1], "number_lineup": "USA-X", "number_lineup_name": "Cable Town"}]
+        with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {}}):
+            self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "Cable Town")
+
+    def test_not_sent_reasons(self):
+        channels = [channel(1, "Sent"), channel(2, "Slot 02", enabled=False), channel(3, "Off", enabled=False),
+                    channel(4, "Gone Provider", providers=("p2",)), channel(5, "Loose"), channel(6, "Parked")]
+        cfg = config(channels, [{"id": "main", "channels": [1, 2, 3, 4]},
+                                {"id": "off", "enabled": False, "channels": [1, 6]}],
+                     [{"id": "p1"}, {"id": "p2", "enabled": False}])
+        self.assertEqual(lineupview.build(cfg, {}, None)["not_sent"],
+                         {"2": "event", "3": "off", "4": "providers_off", "5": "no_lineup", "6": "lineups_off"})
+
+
+class Dvr(Case):
+    def test_dvr_differences(self):
+        cfg = config([channel(1, "Raccoon News", "40", "111"), channel(2, "Cat Court", "41", "222"),
+                      channel(3, "Comedy Cats", "42", "333"), channel(4, "Dog Days", "43"),
+                      channel(5, 'The "Best" Cats', "44")])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News", "111"),
+                   theirs("coax-2", "99", "Cat Court", "222"), theirs("coax-3", "42", "Comedy Dogs", "999"),
+                   theirs("coax-5", "44", "The 'Best' Cats", "coax-5"),
+                   theirs("coax-game-6000", "6000", "Raccoons at Cats", "coax-game-6000"),
+                   theirs("coax-77", "77", "Stale")),
+            device("M3U-coaxgone", theirs("coax-9", "9", "Left Over")),
+            device("AB12", {"GuideNumber": "2.1", "GuideName": "KCAT", "Station": "555"}, FriendlyName="Tuner"),
+        ])
+        self.assertTrue(view["checked"])
+        self.assertGreater(view["checked_at"], 0)
+        self.assertEqual({r["key"].split(":")[1]: r["diff"] for r in view["rows"]},
+                         {"coax-1": [], "coax-2": ["number"], "coax-3": ["name", "station"], "coax-4": ["missing"],
+                          "coax-5": [], "coax-game-6000": []})
+        self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-77", "number": "77", "name": "Stale"},
+                                         {"lineup": "", "id": "coax-9", "number": "9", "name": "Left Over"}])
+        self.assertEqual(view["others"], [{"source": "Tuner", "number": "2.1", "name": "KCAT", "station": "555"}])
+
+    def test_not_checked(self):
+        view = lineupview.build(config([channel(1, "Raccoon News", "40")]), {}, None)
+        self.assertIs(view["checked"], False)
+        self.assertEqual((view["checked_at"], view["extra"], view["others"]), (0, [], []))
+        self.assertEqual([r["diff"] for r in view["rows"]], [[], []])
+        self.assertTrue(view["lineups"][0]["added"])    # not read: nothing says it was never added
+
+    def test_lineup_not_added(self):
+        view = lineupview.build(config([channel(1, "Raccoon News", "40")]), {}, [])
+        self.assertIs(view["lineups"][0]["added"], False)
+        self.assertEqual([r["diff"] for r in view["rows"]], [[], []])
+
+    def test_numbers_not_compared(self):
+        cfg = config([channel(1, "Raccoon News", "40"), channel(2, "Cat Court")])
+        dvr = [device("M3U-coaxmain", theirs("coax-1", "1", "Raccoon News"), theirs("coax-2", "2", "Cat Court"),
+                      theirs("coax-game-6000", "3", "Raccoons at Cats"))]
+        rows = lineupview.build(cfg, {}, dvr)["rows"]
+        self.assertEqual([r["diff"] for r in rows], [["number"], [], ["number"]])
+        cfg["lineups"][0]["dvr"] = {"numbering": "ignore"}
+        self.assertEqual([r["diff"] for r in lineupview.build(cfg, {}, dvr)["rows"]], [[], [], []])
+
+
+class Matches(Case):
+    def test_station_matches(self):
+        def stream(sid, name, station="", group="News"):
+            return {"stream_id": sid, "name": name, "station_id": station, "group": group}
+
+        cfg = config([channel(1, "Raccoon News", station="111"), channel(2, "Cat Court", station="222",
+                                                                        providers=("p1", "p2")),
+                      channel(3, "No Station")],
+                     providers=[{"id": "p1", "groups": ["News"]}, {"id": "p2", "groups": ["News"]},
+                                {"id": "p3", "groups": ["News"], "enabled": False}])
+        catalogs = {"p1": {"streams": [stream("1", "Own", "111")]},
+                    "p2": {"streams": [stream("9", "Raccoon News"), stream("8", "Unpicked", "111", "Other"),
+                                       stream("7", "RN West", "111"), stream("6", "RN East", "111"),
+                                       stream("5", "Cat Court", "222")]},
+                    "p3": {"streams": [stream("4", "Switched Off", "111")]}}
+        self.assertEqual(lineupview.build(cfg, catalogs, None)["matches"],
+                         {"1": {"p2": [{"stream_id": "7", "name": "RN West"}, {"stream_id": "6", "name": "RN East"}]}})
+
+
+class Route(unittest.TestCase):
+    def serve(self, dvr_url):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(catalog, "DATA_DIR", tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        store = configmod.ConfigStore(os.path.join(tmp.name, "config.json"))
+        store.load()
+        store.update(lambda cfg: cfg.update(
+            channels_dvr={"url": dvr_url},
+            providers=[{"id": "p1", "name": "One", "type": "xtream", "server": "http://host.example",
+                        "lines": [{"id": "l1", "name": "Line", "username": "u", "password": "p"}]}],
+            channels=[channel(1, "Raccoon News", "40")],
+            lineups=[{"id": "main", "name": "Main", "channels": [1]}]))
+        app = servermod.App(store, None, servermod.RingLogHandler(50))
+        httpd = servermod.make_server(app, "127.0.0.1", 0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True).start()
+        url = "http://127.0.0.1:%d/api/lineupview" % httpd.server_address[1]
+
+        def get():
+            with urllib.request.urlopen(url, timeout=30) as resp:
+                self.assertEqual(resp.status, 200)
+                return json.load(resp)
+
+        return get
+
+    def test_route_survives_a_dead_dvr(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        view = self.serve("http://someuser:hunter2@127.0.0.1:%d" % port)()
+        self.assertEqual((view["checked"], view["checked_at"]), (False, 0))
+        self.assertIn("could not reach Channels DVR", view["error"])
+        self.assertNotIn("hunter2", view["error"])
+        self.assertEqual([(r["channel"], r["number"], r["diff"]) for r in view["rows"]], [(1, "40", [])])
+
+    def test_route_keeps_the_dvr_answer(self):
+        answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+        get = self.serve("http://dvr.example:8089")
+        with mock.patch("app.channels_dvr.devices", return_value=answer) as read:
+            first, second = get(), get()
+        self.assertEqual(read.call_count, 1)
+        self.assertTrue(first["checked"] and second["checked"])
+        self.assertEqual(first["checked_at"], second["checked_at"])
+        self.assertEqual(first["rows"][0]["diff"], [])
+
+    def test_route_without_a_dvr(self):
+        with mock.patch("app.channels_dvr.devices") as read:
+            view = self.serve("")()
+        read.assert_not_called()
+        self.assertEqual((view["checked"], view["error"]), (False, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

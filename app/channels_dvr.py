@@ -12,6 +12,7 @@ DVR endpoints used (all JSON, values are strings):
   GET  /providers/m3u/sources/{key}            read a source
   POST /providers/m3u/sources/{key}/refresh    reload the source's channel list
   GET  /dvr/lineups                            {"M3U-<key>": "<lineup id>", ...}
+  GET  /devices                                every source and its channels (devices: the Channels page's check)
   PUT  /dvr/lineups/{lineup id}                download guide data for that lineup
   PUT  /dvr/guide?force=true                   refresh every guide source (after a renumber, see force_guide)
   GET  /devices/M3U-{key}/channels             the channels the DVR has for a source (a new game channel, see has_channels)
@@ -189,6 +190,16 @@ def _call(cfg, method, path, body=None, timeout=TIMEOUT, missing_ok=False):
         return resp.json()
     except ValueError:
         return resp.text
+
+
+def devices(cfg):
+    """Every source Channels DVR has, with its channels (GET /devices). Raises DvrError."""
+    answer = _call(cfg, "GET", "/devices")
+    if answer is None:      # Channels DVR sends null for an empty list
+        return []
+    if not isinstance(answer, list):
+        raise DvrError("Channels DVR did not answer /devices with a list")
+    return [d for d in answer if isinstance(d, dict)]
 
 
 def refresh_source(cfg, lineup_id):

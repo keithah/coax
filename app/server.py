@@ -297,6 +297,7 @@ class App:
         self.automatch_lock = threading.Lock()
         self.testing = set()        # provider ids with a Test already running (Test is synchronous)
         self.testing_lock = threading.Lock()
+        self.dvr_devices = None     # (url, read at, devices, error): the lineup view's last read of Channels DVR
         self.lineup_match = None    # the last Match the TV lineup run: {lineup, state, done, total, created, off, ...}
         # Unsaved Auto-match suggestions (the Channels page's checks included) live on disk until you Save or
         # Discard them, so a reload, another device or a restart never loses them and nothing is applied for you.
@@ -899,6 +900,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/ondemand/add-all", "h_ondemand_add_all"),
         ("POST", r"/api/ondemand/preview", "h_ondemand_preview"),
         ("GET", r"/api/catalog/streams", "h_catalog_streams"),
+        ("GET", r"/api/lineupview", "h_lineup_view"),
         ("GET", r"/api/channels", "h_channels_list"),
         ("POST", r"/api/channels", "h_channels_create"),
         ("POST", r"/api/channels/bulk-add", "h_channels_bulk_add"),
@@ -2954,6 +2956,30 @@ class Handler(BaseHTTPRequestHandler):
             for cid in lineup["channels"]:
                 lineup_map[cid].append(lineup["id"])
         return lineup_map
+
+    def h_lineup_view(self):
+        """The lineups as Channels DVR gets them, compared with what it has. Only its answer is kept (30 s), so
+        an edit in coax shows at once."""
+        app = self.app
+        cfg = app.store.get()
+        dvr = lazy("app.channels_dvr")
+        url, at, devices, error = "", 0, None, ""
+        if dvr.is_on(cfg):
+            url = dvr.dvr_url(cfg)
+            cached = app.dvr_devices
+            if cached and cached[0] == url and time.time() - cached[1] < 30:
+                url, at, devices, error = cached
+            else:
+                try:
+                    devices = dvr.devices(cfg)
+                except dvr.DvrError as exc:   # the message can hold the address and its login
+                    error = lazy("app.guide.dvrguide")._error(exc)
+                at = time.time()
+                app.dvr_devices = (url, at, devices, error)
+        view = lazy("app.lineupview").build(cfg, self._picked_catalogs(cfg), devices,
+                                            lambda c, _lineup: app.with_provider_numbers(c))
+        view.update(checked_at=int(at) if devices is not None else 0, error=error)
+        return view
 
     def h_channels_list(self):
         cfg = self.app.store.get()
