@@ -411,6 +411,30 @@ return seen;""")
         self.assertEqual(got, [[1, 2], [1, 2], [1, 2], [2]])
         self.assertGreaterEqual(read("pages", "channels.js").count("pruneOthersTab()"), 3)
 
+    def test_automatch_with_explicit_ids_runs_on_those_channels(self):
+        setup = """
+const calls = [];
+const api = { automatchStart: (ids) => { calls.push(ids); } };
+const toast = () => {};
+const watchAutoMatch = () => {};
+const shownUnder = () => "";
+const visibleChannels = () => [{ id: 7 }];
+let S = { tab: "dvr", view: {}, selected: new Set([9]) };
+""" + grab("othersTab") + grab("autoMatch")
+        got = self.run_js(setup, """
+autoMatch([3, 4]); autoMatch();
+S.selected.clear(); autoMatch();
+S.tab = "others"; autoMatch([5]);   // the Other tuners guard still comes first, explicit ids or not
+return calls;""")
+        self.assertEqual(got, [[3, 4], [9], [7]])
+
+    def test_selection_bar_offers_use_provider_first_and_automatch(self):
+        src = read("pages", "channels.js")
+        self.assertIn('id="useFirstSel" data-use-first', src)
+        self.assertIn('data-act="automatch">Auto-match</button>', src.split("function selectionBar()")[1].split("function selectionBarVisible")[0])
+        # Both Auto-match buttons (page head and selection bar) are disabled while a run is in progress.
+        self.assertEqual(src.count("$$('[data-act=\"automatch\"]', root)"), 2)
+
     def test_clear_filters_also_goes_back_to_the_dvr_tab(self):
         got = self.run_js("let S = { filter: 'review', q: 'cat', lineup: 'main', group: 'News', tab: 'off', selected: new Set([7]) };\n"
                           + grab("clearFilters"), "clearFilters(); return [S.filter, S.q, S.lineup, S.group, S.tab, [...S.selected]];")

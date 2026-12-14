@@ -6,7 +6,7 @@ import { newDraft, keepOnServer } from "../autosave.js";
 import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, refocus, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, confidenceHtml, fmtInt, fmtAgo } from "../ui.js";
 import { loadProviders, loadLineups, loadConfig, invalidate, normalizeGroups, normalizePage, providerName, pct, HIGH, LOW } from "../state.js";
-import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge } from "./lineupview.js";
+import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst } from "./lineupview.js";
 
 const PER_PAGE = 100;
 
@@ -494,7 +494,10 @@ function pendingBar() {
     <button class="btn btn-sm btn-primary" data-act="accept" ${n && !accepting ? "" : "disabled"}>${icon("check")}Save ${n} checked</button></div>`;
 }
 function selectionBar() {
+  const provs = onProviders();
   return `<div class="selection-bar">${S.selected.size} selected<span class="spacer"></span>
+    ${provs.length ? `<select class="input input-sm use-first-sel" id="useFirstSel" data-use-first aria-label="Use provider first"><option value="">Use provider first</option>${provs.map((p) => `<option value="${esc(p.id)}">Use ${esc(p.name || p.id)} first</option>`).join("")}</select>` : ""}
+    <button class="btn btn-sm btn-ghost" data-act="automatch">Auto-match</button>
     <button class="btn btn-sm btn-ghost" data-act="sel-enable">Enable</button>
     <button class="btn btn-sm btn-ghost" data-act="sel-disable">Disable</button>
     <button class="btn btn-sm btn-ghost" data-act="sel-lineup">${icon("lineups")}Lineups…</button>
@@ -809,7 +812,11 @@ async function onChange(e) {
   const t = e.target;
   const tr = t.closest("tr[data-id]");
   const id = tr ? Number(tr.dataset.id) : null;
-  if (t.matches("[data-check-all]")) {
+  if (t.matches("[data-use-first]")) {
+    const pid = t.value;
+    t.value = "";
+    if (pid) useFirstPreview(pid, visibleChannels().filter((c) => S.selected.has(c.id)));
+  } else if (t.matches("[data-check-all]")) {
     const ids = visibleChannels().map((c) => c.id);
     ids.forEach((x) => (t.checked ? S.selected.add(x) : S.selected.delete(x)));
     renderFrame();
@@ -976,6 +983,77 @@ async function deleteSelected() {
   } catch (e) { toastError("Delete failed", e); }
 }
 
+// Use <provider> first on the given channels: a preview first (checkbox per change, a picker when the channel
+// has several streams to choose from, the skipped with Auto-match), and nothing is sent until Apply. Apply sends
+// one streamOrders save of the checked changes, stripped to id, was and streams; a 400 keeps the dialog open.
+function useFirstPreview(providerId, channels) {
+  const plan = planUseFirst(providerId, channels, S.view?.matches || {});
+  const pname = providerName(S.providers, providerId);
+  if (!plan.changes.length && !plan.skipped.length) {
+    toast("Already first", `${pname} already plays first on the selected channels.`, "info", 2500);
+    return;
+  }
+  const refLabel = (r) => (!r ? "Nothing plays first" : `${providerName(S.providers, r.provider)}: ${r.name || r.stream_id}`);
+  const rows = plan.changes.map((ch, i) => `<div class="uf-row">
+      ${checkHtml(true, `data-uf="${i}" aria-label="Use ${esc(pname)} first for ${esc(ch.name)}"`)}
+      <div class="uf-main"><span>${esc(ch.name)}</span><span class="faint small" data-uf-to="${i}">${esc(refLabel(ch.from))} → ${esc(refLabel(ch.to))}</span></div>
+      ${ch.choices.length > 1 ? `<select class="input input-sm" data-uf-choice="${i}" aria-label="Stream to use first for ${esc(ch.name)}">${ch.choices.map((x, j) => `<option value="${j}" ${j === 0 ? "selected" : ""}>${esc(x.name || x.stream_id)}</option>`).join("")}</select>` : ""}
+    </div>`).join("");
+  const skipped = plan.skipped.length ? `<div class="uf-skipped">
+      <div class="label">No match</div>
+      <p class="faint small">${plan.skipped.map((s) => esc(s.name)).join(", ")}</p>
+      <button type="button" class="btn btn-sm" data-uf-automatch>Run Auto-match on these</button>
+    </div>` : "";
+  const m = openModal({
+    title: `Use ${pname} first`,
+    wide: true,
+    body: `<div class="uf-list">${rows}</div>${skipped}`,
+    foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-ok ${plan.changes.length ? "" : "disabled"}>Apply</button>`,
+  });
+  const applyBtn = $("[data-ok]", m.el);
+  const syncApply = () => { applyBtn.disabled = !m.el.querySelector("[data-uf]:checked"); };
+  m.el.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.matches("[data-uf]")) { syncApply(); return; }
+    const sel = t.closest("[data-uf-choice]");
+    if (!sel) return;
+    const i = Number(sel.dataset.ufChoice);
+    const ch = plan.changes[i];
+    const choice = ch.choices[Number(sel.value)];
+    ch.to = choice;
+    ch.streams = [
+      {provider: String(choice.provider), stream_id: String(choice.stream_id)},
+      ...ch.was.filter((r) => !(String(r.provider) === String(choice.provider) && String(r.stream_id) === String(choice.stream_id)))
+    ];
+    const toEl = m.el.querySelector(`[data-uf-to="${i}"]`);
+    if (toEl) toEl.textContent = `${refLabel(ch.from)} → ${refLabel(ch.to)}`;
+  });
+  m.el.addEventListener("click", (e) => {
+    if (!e.target.closest("[data-uf-automatch]")) return;
+    m.close();
+    autoMatch(plan.skipped.map((s) => s.id));
+  });
+  applyBtn.onclick = (e) => busy(e.currentTarget, async () => {
+    const checked = plan.changes.filter((ch, i) => m.el.querySelector(`[data-uf="${i}"]`)?.checked);
+    const items = checked.map((ch) => ({id: ch.id, was: ch.was, streams: ch.streams}));
+    let r;
+    try {
+      r = await api.streamOrders(items);
+    } catch (err) {
+      toastError("Could not save the new stream orders", err);
+      return;
+    }
+    m.close();
+    if (r?.stale?.length) {
+      const names = plan.changes.filter((ch) => r.stale.includes(ch.id)).map((ch) => ch.name).join(", ");
+      toast("Some channels changed", `${names} ${r.stale.length === 1 ? "was" : "were"} not updated because the streams changed since the preview. Showing the latest.`, "warn", 8000);
+    } else {
+      toast("Saved", `${pname} plays first on ${items.length} channel${items.length === 1 ? "" : "s"}.`, "ok", 2500);
+    }
+    await reload();
+  });
+}
+
 function autoNumberModal() {
   const sel = S.selected.size;
   const lineupChoices = S.lineups.map((l) => `<option value="${esc(l.id)}" ${S.lineup === l.id ? "selected" : ""}>${esc(l.name)}</option>`).join("");
@@ -1031,12 +1109,12 @@ const shownUnder = () => (S.view ? ` under ${TABS.find(([id]) => id === S.tab)?.
 
 // ---------- Auto-match ----------
 let amTimer = null;
-async function autoMatch() {
+async function autoMatch(onlyIds) {
   if (othersTab()) { toast("Nothing to match", `No coax channels are shown${shownUnder()}.`, "warn"); return; }
-  const ids = S.selected.size ? [...S.selected] : visibleChannels().map((c) => c.id);
+  const ids = onlyIds && onlyIds.length ? [...onlyIds] : S.selected.size ? [...S.selected] : visibleChannels().map((c) => c.id);
   if (!ids.length) { toast("Nothing to match", S.view && S.tab !== "dvr" ? `No coax channels are shown${shownUnder()}.` : "Add channels first.", "warn"); return; }
   try { await api.automatchStart(ids); } catch (e) { toastError("Auto-match failed", e); return; }
-  if (!S.selected.size && S.view) toast("Auto-match started", `${ids.length} channel${ids.length === 1 ? "" : "s"} shown${shownUnder()}.`, "info", 4000);
+  if (S.view && (!S.selected.size || (onlyIds && onlyIds.length))) toast("Auto-match started", `${ids.length} channel${ids.length === 1 ? "" : "s"} shown${shownUnder()}.`, "info", 4000);
   watchAutoMatch();
 }
 // Polls the server-side job. Runs on mount too, so leaving the page never loses a match in progress.
@@ -1064,7 +1142,7 @@ function watchAutoMatch() {
 }
 function drawAmProgress(j) {
   let el = $("#amProgress", root);
-  if (!j) { el?.remove(); const b = $('[data-act="automatch"]', root); if (b) b.disabled = false; return; }
+  if (!j) { el?.remove(); $$('[data-act="automatch"]', root).forEach((b) => { b.disabled = false; }); return; }
   const pct = j.total ? Math.min(100, Math.round((j.done / j.total) * 100)) : 0;
   const n = (j.ids || []).length;
   const label = j.phase === "backups" ? "Finding backup streams" : "Matching Gracenote stations";
@@ -1079,7 +1157,7 @@ function drawAmProgress(j) {
   el.querySelector(".am-label").textContent = `${label} · ${n} channel${n === 1 ? "" : "s"} · runs in the background, you can leave this page`;
   el.querySelector(".am-pct").textContent = `${pct}%`;
   el.querySelector(".am-bar span").style.width = `${pct}%`;
-  const b = $('[data-act="automatch"]', root); if (b) b.disabled = true;
+  $$('[data-act="automatch"]', root).forEach((b) => { b.disabled = true; });
 }
 function applyAutoMatch(ids, res) {
   const results = res?.results || res || {};
