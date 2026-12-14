@@ -101,7 +101,7 @@ function cardHtml(p) {
     : `<span class="badge badge-warn"><span class="dot"></span>Not fetched</span>`;
   const host = p.type === "m3u" ? p.m3u_url : p.server;
   const fc = p.type === "fastchannels";
-  const typeLabel = fc ? "FastChannels" : p.type === "hdhomerun" ? "HDHomeRun" : p.type === "m3u" ? "M3U" : "Xtream";
+  const typeLabel = fc ? "FastChannels" : p.type === "hdhomerun" ? "HDHomeRun" : p.type === "dvrhdhr" ? "DVR tuners" : p.type === "m3u" ? "M3U" : "Xtream";
   // FastChannels: the last sync problem as a warning, else how many channels coax has turned on there.
   const fcLine = !fc || !p.fc_sync ? ""
     : p.fc_sync.error ? `<div class="small" style="color:var(--warn);margin-top:6px">${esc(p.fc_sync.error)}</div>`
@@ -232,8 +232,8 @@ function showTest(r) {
 
 // ---------- Add / edit ----------
 // Types set up by their address alone: no login, lines, format or XMLTV fields.
-const ADDRESS_ONLY = ["fastchannels", "hdhomerun"];
-const serverHint = (type) => (type === "fastchannels" ? "http://host:5523" : type === "hdhomerun" ? "http://192.168.1.50" : "http://host:80");
+const ADDRESS_ONLY = ["fastchannels", "hdhomerun", "dvrhdhr"];
+const serverHint = (type) => (type === "fastchannels" ? "http://host:5523" : type === "hdhomerun" ? "http://192.168.1.50" : type === "dvrhdhr" ? "http://channels-dvr:8089" : "http://host:80");
 function blankLine(i, type) { return { name: `Line ${i}`, username: "", password: "", max_streams: type === "m3u" ? 0 : 1, search: "", replace: "" }; }
 
 function editModal(p) {

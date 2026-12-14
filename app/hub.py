@@ -266,7 +266,7 @@ def _provider_rank(provider):
     (Xtream/M3U). Call sites sort blocked streams and just-failed streams ahead of this;
     within a type the channel's stored stream order decides."""
     t = str((provider or {}).get("type") or "").lower()
-    if t == "hdhomerun":
+    if t in ("hdhomerun", "dvrhdhr"):
         return 0
     if t == "fastchannels":
         return 1
