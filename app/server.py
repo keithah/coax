@@ -872,6 +872,10 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv"),
         ("GET", r"/livetv/([A-Za-z0-9_-]+)\.xml", "h_livetv_xmltv"),
         ("GET", r"/livetv/([A-Za-z0-9_-]+)\.m3u", "h_livetv_m3u"),
+        ("GET", r"/pvr/v1/lineups", "h_pvr_lineups"),
+        ("GET", r"/pvr/v1/lineups/([A-Za-z0-9_-]+)/channels", "h_pvr_channels"),
+        ("GET", r"/pvr/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_pvr_epg"),
+        ("GET", r"/pvr/v1/capabilities", "h_pvr_capabilities"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.m3u8", "h_stream_master"),
         ("GET", r"/stream/([A-Za-z0-9-]+)/variant\.m3u8", "h_stream_variant"),
@@ -1105,7 +1109,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
-        is_api = path.startswith("/api/")
+        is_api = path.startswith("/api/") or path.startswith("/pvr/v1/")
         self.user, self.via, self.status_sent, routed = None, "local", None, False
         try:
             self.connection.settimeout(REQUEST_TIMEOUT)   # streaming handlers raise it via _stream_socket()
@@ -1119,7 +1123,7 @@ class Handler(BaseHTTPRequestHandler):
             is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(("/internal/", "/stream/",
-                                                                                    "/output/", "/vod/", "/hdhr/")) \
+                                                                                    "/output/", "/vod/", "/hdhr/", "/pvr/")) \
                         and re.fullmatch(HDHR_ROOT, path) is None:
                     self.send_response(302)
                     self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
@@ -1558,6 +1562,20 @@ class Handler(BaseHTTPRequestHandler):
         lazy("app.guide.livetv").ensure(lineup_id, cfg, self.app.browser)
         text = self.app.lineup_m3u(cfg, lineup_id, livetv=True)
         self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
+
+    # Kodi PVR API (/pvr/v1): LAN/Tailscale auth exactly like /stream (see _identify); unsigned remote
+    # gets 401, never a login redirect (the "/pvr/" prefix in _dispatch). Logic lives in app.pvr.
+    def h_pvr_lineups(self):
+        return lazy("app.pvr").lineups(self.app.store.get())
+
+    def h_pvr_channels(self, lineup_id):
+        return lazy("app.pvr").channels(self.app.store.get(), lineup_id)
+
+    def h_pvr_epg(self, lineup_id):
+        return lazy("app.pvr").epg(self.app.store.get(), lineup_id, {})
+
+    def h_pvr_capabilities(self):
+        return lazy("app.pvr").capabilities(self.app.store.get())
 
     def _stream_socket(self):
         """Time out a stalled write and notice a peer that vanished without closing (TCP keepalive)."""
