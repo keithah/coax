@@ -283,6 +283,39 @@ return [dvr.total, dvr.review, S.tab, S.filter, off.total, off.review];""")
         # The DVR tab has Cat Courtroom and Raccoon (twice, counted once), nothing to review; the review is on Off.
         self.assertEqual(got, [2, 0, "off", "review", 2, 1])
 
+    def test_selection_survives_a_tab_switch(self):
+        setup = "\n".join([grab(n) for n in ("othersTab", "pruneForTab", "pruneSelection", "syncSelectionBar",
+                                             "selectionBarVisible", "selectionBar")]) + """
+let pruneTab = null;
+const bar = { firstChild: { textContent: "" }, remove() { this.removed = true; } };
+const $ = (sel) => (sel.includes("selection-bar") ? bar : null);
+const root = {};
+const icon = () => "";
+const S = { tab: "dvr", view: {}, selected: new Set([1, 2]), channels: [{ id: 1 }, { id: 2 }, { id: 3 }] };
+"""
+        got = self.run_js(setup, """
+const seen = [];
+pruneForTab([{ id: 1 }, { id: 2 }]); seen.push([...S.selected]);          // first paint on DVR
+S.tab = "events"; pruneForTab([{ id: 3 }]); seen.push([...S.selected]);   // tab switch: kept
+S.tab = "dvr"; pruneForTab([{ id: 1 }, { id: 2 }]); seen.push([...S.selected]);
+S.channels = [{ id: 1 }, { id: 3 }]; S.tab = "events"; pruneForTab([{ id: 3 }]);   // 2 deleted meanwhile: pruned
+seen.push([...S.selected]);
+S.tab = "dvr"; pruneForTab([{ id: 1 }]); pruneForTab([{ id: 3 }]); seen.push([...S.selected]);  // same-tab filter: pruned to visible
+return seen;""")
+        self.assertEqual(got, [[1, 2], [1, 2], [1, 2], [1], []])
+        self.assertIn("!!S.selected.size && !othersTab()", read("pages", "channels.js"))
+
+    def test_clear_filters_also_goes_back_to_the_dvr_tab(self):
+        got = self.run_js("let S = { filter: 'review', q: 'cat', lineup: 'main', group: 'News', tab: 'off', selected: new Set([7]) };\n"
+                          + grab("clearFilters"), "clearFilters(); return [S.filter, S.q, S.lineup, S.group, S.tab, [...S.selected]];")
+        self.assertEqual(got, ["all", "", "", "", "dvr", [7]])
+        self.assertIn('data-act="clear-filters"', read("pages", "channels.js").split("No other tuners")[1].split("\n")[0])
+
+    def test_other_tuners_tab_hides_the_toolbar(self):
+        got = self.run_js(grab("othersTab") + "\nlet S = { view: {}, tab: 'dvr' };", "const a = othersTab(); S.tab = 'others'; const b = othersTab(); S.view = null; return [a, b, othersTab()];")
+        self.assertEqual(got, [False, True, False])
+        self.assertIn('${othersTab() ? "" : `<div class="toolbar">', read("pages", "channels.js"))
+
 
 if __name__ == "__main__":
     unittest.main()

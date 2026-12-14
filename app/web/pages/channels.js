@@ -37,6 +37,7 @@ export async function mount(el) {
   root = el;
   S = freshState();
   rowDrag = false;
+  pruneTab = null;
   draft = newDraft({ job: null });
   renderFrame();
   if (await reload()) { await loadDraft(); renderFrame(); }
@@ -165,6 +166,7 @@ function renderView() {
   set(head, viewHeadHtml());
   set(so, sortOpts());
   if (cs) { const html = countersHtml(counters()); if (cs.outerHTML !== html) cs.outerHTML = html; }
+  syncSelectionBar();
   renderRows();
 }
 
@@ -225,6 +227,7 @@ const offOnly = (c) => {
   return off.size > 0 && (c.streams || []).length > 0 && c.streams.every((r) => off.has(r.provider));
 };
 const inScope = (c) => !offOnly(c) && (!S.lineup || lineupsOf(c).includes(S.lineup)) && (!S.group || (c.group || "") === S.group);
+function othersTab() { return !!(S.view && S.tab === "others"); }
 // The channels the counters count: those of the tab on screen (lineup and group applied), or, without a view, every
 // channel in scope. Other tuners holds no coax channel.
 function scope() {
@@ -323,6 +326,9 @@ function normalizeFilters() {
   if (S.group && !S.channels.some((c) => (c.group || "") === S.group)) S.group = "";
   if (S.lineup && !S.lineups.some((l) => l.id === S.lineup)) S.lineup = "";
 }
+function clearFilters() {
+  S.filter = "all"; S.q = ""; S.lineup = ""; S.group = ""; S.tab = "dvr";
+}
 function renderFrameInner() {
   const k = counters();
   const lineupOpts = S.lineups.map((l) => `<option value="${esc(l.id)}" ${S.lineup === l.id ? "selected" : ""}>${esc(l.name)}</option>`).join("");
@@ -345,7 +351,7 @@ function renderFrameInner() {
     ${S.cat.open ? `<section class="card catalog cat-panel" aria-label="Add channels">${catalogHtml()}</section>` : ""}
     <section class="card channels-card" aria-label="Channels">
       <div id="lvHead">${viewHeadHtml()}</div>
-      <div class="toolbar">
+      ${othersTab() ? "" : `<div class="toolbar">
         <label class="search" style="flex:1 1 180px"><span class="sr-only">Filter channels</span>${icon("search")}<input class="input input-sm" data-search data-ch-q placeholder="Filter channels" value="${esc(S.q)}"><kbd>/</kbd></label>
         <div class="seg" role="group" aria-label="Filter">
           ${segBtn("all", "All")}${segBtn("attention", "Needs attention")}${segBtn("unmatched", "Unmatched guide")}${segBtn("nobackups", "No backups")}${segBtn("review", "To review")}${segBtn("left", "Left as is")}
@@ -357,9 +363,9 @@ function renderFrameInner() {
         <select class="input input-sm" id="sortSel" style="width:auto" title="Display order">${sortOpts()}</select>
         <label class="sr-only" for="groupFilter">Group</label>
         <select class="input input-sm" id="groupFilter" style="width:auto;min-width:130px;max-width:220px">${groupOpts()}</select>
-      </div>
+      </div>`}
       ${S.pending.size ? pendingBar() : ""}
-      ${S.selected.size ? selectionBar() : ""}
+      ${selectionBarVisible() ? selectionBar() : ""}
       <div class="table-wrap ch-wrap">
         <table class="table ch-table">
           <thead><tr>
@@ -446,6 +452,19 @@ function selectionBar() {
     <button class="btn btn-sm btn-ghost btn-danger" data-act="sel-delete">${icon("trash")}Delete</button>
     <button class="btn btn-sm btn-ghost" data-act="sel-clear">Clear</button></div>`;
 }
+function selectionBarVisible() {
+  return !!S.selected.size && !othersTab();
+}
+function syncSelectionBar() {
+  const bar = $(".selection-bar:not(.pending-bar)", root);
+  const want = selectionBarVisible();
+  if (want && !bar) {
+    const pend = $(".pending-bar", root);
+    if (pend) pend.insertAdjacentHTML("afterend", selectionBar());
+    else $(".ch-wrap", root)?.insertAdjacentHTML("beforebegin", selectionBar());
+  } else if (!want && bar) bar.remove();
+  else if (want && bar) bar.firstChild.textContent = `${S.selected.size} selected`;
+}
 
 function groupOpts() {
   const counts = new Map();
@@ -474,17 +493,17 @@ function renderRows() {
     });
     return;
   }
-  const others = S.view && S.tab === "others";
+  const others = othersTab();
   if (!entries.length) {
-    if (!others) pruneSelection(rows);   // Other tuners lists no coax channel: the selection waits for another tab
+    if (!others) pruneForTab(rows);   // Other tuners lists no coax channel: the selection waits for another tab
     paintRows(body, "");
     empty.innerHTML = S.view && S.tab === "others"
-      ? emptyState({ art: "signal", title: "No other tuners", text: S.view.checked ? "Channels DVR has no channels from other sources." : "Channels DVR was not read." })
+      ? emptyState({ art: "signal", title: "No other tuners", text: S.view.checked ? "Channels DVR has no channels from other sources." : "Channels DVR was not read.", actions: `<button class="btn" data-act="clear-filters">Clear filters</button>` })
       : emptyState({ art: "signal", title: "Nothing matches", text: "No channel fits these filters.", actions: `<button class="btn" data-act="clear-filters">Clear filters</button>` });
     return;
   }
   empty.innerHTML = "";
-  if (!others) pruneSelection(rows);
+  if (!others) pruneForTab(rows);
   paintRows(body, entries.map(entryHtml).join(""));
   setPageBox($("[data-check-all]", root), rows.filter((c) => S.selected.has(c.id)).length, rows.length);
 }
@@ -511,15 +530,21 @@ function paintRows(body, html) {
   if (keep.typed && keep.start != null) { try { el.setSelectionRange(keep.start, keep.end); } catch {} }
   return true;
 }
+let pruneTab = null;   // the tab the selection was last pruned on
+// A tab switch keeps the selection (it may hold channels of the tab you left): prune only to channels that
+// still exist. On the same tab (a filter, search or lineup change) prune to the rows on screen.
+function pruneForTab(rows) {
+  const switched = pruneTab !== S.tab;
+  pruneTab = S.tab;
+  pruneSelection(switched ? S.channels : rows);
+}
 // Bulk actions act on the selection, so a row a filter or search hides is never kept selected.
 function pruneSelection(rows) {
   const shown = new Set(rows.map((c) => c.id));
   let gone = false;
   for (const id of [...S.selected]) if (!shown.has(id)) { S.selected.delete(id); gone = true; }
   if (!gone) return;
-  const bar = $(".selection-bar:not(.pending-bar)", root);
-  if (bar && !S.selected.size) bar.remove();
-  else if (bar) bar.firstChild.textContent = `${S.selected.size} selected`;
+  if (gone) syncSelectionBar();
 }
 // A row of the list: a channel, a game channel (read-only, kept on the Sports page) or another tuner's channel.
 function entryHtml(e) {
@@ -662,7 +687,7 @@ async function onClick(e) {
       renderFrame();
       if (S.cat.open) loadCatalog();
       break;
-    case "clear-filters": S.filter = "all"; S.q = ""; S.lineup = ""; S.group = ""; renderFrame(); break;
+    case "clear-filters": clearFilters(); renderFrame(); break;
     case "dvr-sync": busy(a, async () => {
       const st = S;
       try {
@@ -920,6 +945,7 @@ const shownUnder = () => (S.view ? ` under ${TABS.find(([id]) => id === S.tab)?.
 // ---------- Auto-match ----------
 let amTimer = null;
 async function autoMatch() {
+  if (othersTab()) { toast("Nothing to match", `No coax channels are shown${shownUnder()}.`, "warn"); return; }
   const ids = S.selected.size ? [...S.selected] : visibleChannels().map((c) => c.id);
   if (!ids.length) { toast("Nothing to match", S.view && S.tab !== "dvr" ? `No coax channels are shown${shownUnder()}.` : "Add channels first.", "warn"); return; }
   try { await api.automatchStart(ids); } catch (e) { toastError("Auto-match failed", e); return; }
