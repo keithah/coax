@@ -18,6 +18,13 @@ log = logging.getLogger("coax.fcsync")
 
 PERIOD = 6 * 3600   # reconcile every 6 hours even without a change (FC may have turned channels off)
 RETRY = 60          # after a failed sync, try again this soon (channels not yet turned on or resolved wait on it)
+# Bridged channels join the resolve loop only to capture their preview's DRM fields (the bridge plays them, so
+# their play addresses are not needed): at most this many per reconcile pass, on top of each resolve's own
+# pairing read, so a first pass never bursts through every bridged channel FC offers. The resolve loop had no
+# budget before -- it was simply sequential in this thread -- so non-bridged channels keep their old behaviour
+# (re-resolved every pass: a play address can move) and only these extra capture resolves are capped. Deferred
+# channels wait for the next pass (periodic, on wake, or RETRY after a failure elsewhere); deferral is no error.
+BRIDGED_RESOLVE_PER_RUN = 25
 
 
 def desired(cfg, provider_id):
@@ -58,6 +65,16 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _captured(entry):
+    """Whether a resolved entry already carries what a capture-aware resolve writes (fastchannels.resolve, since
+    the Kodi handoff capture): a preview address, a license address, or the unpaired mark. An entry without any
+    of them was written before the capture existed (play address and XMLTV id only) and is re-resolved once to
+    upgrade it; after that it is left alone, the same durable reuse stream_url and the catalog already give a
+    resolved entry -- no freshness window of its own. A channel that stops being bridged is re-resolved every
+    pass again like any other, so a stale capture is never pinned by this."""
+    return isinstance(entry, dict) and any(k in entry for k in ("preview_url", "license_url", "drm_unfetchable"))
+
+
 def _patch(provider, fc_id, on, name):
     """Turn one FC channel on or off. Returns "" or an error text."""
     url = fastchannels.base(provider) + "/api/channels/%s" % quote(fc_id, safe="")
@@ -89,7 +106,9 @@ def reconcile(provider, cfg, gen=None):
         by_id = {str(c.get("id")): c for c in channels}
         fc_enabled = {i: bool(c.get("is_enabled")) for i, c in by_id.items()}
         with fastchannels.state_lock(pid):
-            owned = {str(i) for i in fastchannels.load_state(pid)["owned"]}
+            loaded = fastchannels.load_state(pid)
+            owned = {str(i) for i in loaded["owned"]}
+            resolved_before = loaded["resolved"]   # what this pass may skip re-resolving (bridged captures)
         # A bridged channel coax plays at the provider's DRM bridge is not DRM to coax: FC must keep it on.
         at_bridge = fastchannels.bridged(provider)
         drm = {i for i, c in by_id.items() if fastchannels.drm(c) and i not in at_bridge}
@@ -132,9 +151,21 @@ def reconcile(provider, cfg, gen=None):
         missing = sorted(wanted - set(by_id))
         if missing:
             log.warning("FastChannels no longer lists channel(s) %s used by coax channels", ", ".join(missing))
-        for fc_id in sorted((wanted & set(by_id)) - set(at_bridge)):   # the bridge plays the others
+        bridged_resolves = 0
+        for fc_id in sorted(wanted & set(by_id)):
             if fastchannels.resets(pid) != gen:
                 break                                   # another server now: no old play addresses into its state
+            if fc_id in at_bridge:
+                # The bridge plays it; resolving it is only for the preview capture fastchannels.resolve keeps
+                # (license address and friends for the catalog's drm block). An already-captured entry is not
+                # re-fetched, and this pass's capture budget bounds the rest, one sequential resolve at a time
+                # in this thread, exactly as the loop below always ran. A failure is recorded per channel
+                # (below) and never stops the pass; a pairing failure is resolve's own drm_unfetchable record.
+                if _captured(resolved_before.get(fc_id)):
+                    continue
+                if bridged_resolves >= BRIDGED_RESOLVE_PER_RUN:
+                    continue
+                bridged_resolves += 1
             try:
                 fastchannels.resolve(provider, fc_id, gen=gen)   # FC's play address can move; tuning then needs no retry
             except ProviderError as exc:
@@ -242,15 +273,18 @@ def guide_fills(cfg, provider_id, resolved):
 
 def guide_ids(provider_id):
     """{fc_id: {"xmltv_id"}} for guide_fills: each resolved channel's, and each bridged one's FC guide id from the
-    catalog (the bridge plays those, so they are never resolved). A bridged channel only the bridge names has none
-    yet: a bridge id is never saved as a guide."""
+    catalog (a bridged channel not captured yet: reconcile resolves bridged channels for capture at most
+    BRIDGED_RESOLVE_PER_RUN per pass). A bridged channel only the bridge names has none yet: a bridge id is never
+    saved as a guide."""
     state = fastchannels.load_state(provider_id)
     ids = dict(state["resolved"])
     if state["bridged"]:
         from app.providers import catalog
         for s in (catalog.load(provider_id) or {}).get("streams") or []:
-            if s.get("stream_id") in state["bridged"] and s.get("fc_tvg"):
-                ids.setdefault(s["stream_id"], {"xmltv_id": s["fc_tvg"]})
+            if s.get("stream_id") in state["bridged"] and s.get("fc_tvg") \
+                    and not (ids.get(s["stream_id"]) or {}).get("xmltv_id"):
+                # Not resolved yet, or resolved without naming a guide: the catalog's FC id still fills it.
+                ids[s["stream_id"]] = {"xmltv_id": s["fc_tvg"]}
     return ids
 
 
