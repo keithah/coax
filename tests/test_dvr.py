@@ -238,6 +238,55 @@ class AddTests(DvrTestCase):
 
     def test_source_key(self):
         self.assertEqual(dvr.source_key("my-cable_1"), "coaxmycable1")
+        self.assertEqual(dvr.source_key("my-cable_1", "hls"), "coaxmycable1hls")
+
+    def split_config(self):
+        """make_config plus a bridge-HLS channel in the cable lineup, with direct_hls on (split)."""
+        cfg = make_config(self.fake.url)
+        cfg["providers"].append(dict(configmod.default_provider(), id="fc", name="FastChannels", type="fastchannels",
+                                     server="http://fc.test:5523",
+                                     lines=[dict(configmod.default_line(), id="l1", name="Default", max_streams=0)]))
+        cfg["channels"].append(
+            dict(configmod.default_channel(), id=3, uuid="u-3", number="103", name="Bridge One",
+                 streams=[{"provider": "fc", "stream_id": "x1", "format": "hls",
+                           "url": "http://192.168.1.60:8765/fc/hbomax/channel-x/playlist.m3u8"}],
+                 guide={"mode": "none", "station_id": "", "xmltv_id": "", "xmltv_provider": ""}))
+        cfg["lineups"][0]["channels"] = [1, 3]
+        cfg["lineups"][0]["direct_hls"] = True
+        configmod.atomic_write(self.store.path, json.dumps(cfg).encode())
+        self.store.load()
+
+    def test_split_lineup_adds_both_sources(self):
+        self.split_config()
+        result = self.add(guide="xmltv")
+        ts = self.fake.sources["coaxcable"]
+        hls = self.fake.sources["coaxcablehls"]
+        self.assertEqual((ts["type"], ts["url"]), ("MPEG-TS", "http://coax.test:7780/output/m3u/cable.m3u"))
+        self.assertEqual((hls["type"], hls["url"]),
+                         ("HLS", "http://coax.test:7780/output/m3u/cable-hls.m3u"))
+        self.assertEqual(hls["name"], "coax Cable (HLS)")
+        self.assertEqual(result["hls"]["key"], "coaxcablehls")
+        calls = self.fake.calls()
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), calls)
+        self.assertIn(("PUT", "/dvr/lineups/X-coaxcablehls"), calls)
+
+    def test_split_sync_refreshes_and_downloads_the_hls_part_alone(self):
+        self.split_config()
+        self.add(guide="xmltv")
+        self.fake.requests.clear()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.mark_synced("cable")
+        self.fake.requests.clear()
+
+        def rename(c):
+            for ch in c["channels"]:
+                if ch["id"] == 3:
+                    ch["name"] = "Bridge Renamed"
+        self.store.update(rename)
+        syncer.sync_all()
+        calls = self.fake.calls()
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), calls)
+        self.assertIn(("PUT", "/dvr/lineups/X-coaxcablehls"), calls)
 
     def test_tuner_count_is_always_six(self):
         # The lines allow 4 and the provider 3: coax enforces those itself, so the DVR may tune 6.
@@ -1175,6 +1224,35 @@ class RouteTests(DvrTestCase):
         status, result = self.call("POST", "/api/lineups/cable/dvr/sync", {})
         self.assertEqual(status, 200)
         self.assertTrue(result["refreshed"])
+
+    def raw(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=20) as resp:
+            return resp.status, resp.read().decode()
+
+    def test_split_lineup_output_parts(self):
+        # /output/m3u/<id>.m3u is the MPEG-TS part, /output/m3u/<id>-hls.m3u the HLS part, of one
+        # split lineup; a lineup id that merely ends in -hls keeps its own playlist when unsplit.
+        cfg = make_config(self.fake.url)
+        cfg["providers"].append(dict(configmod.default_provider(), id="fc", name="FastChannels", type="fastchannels",
+                                     server="http://fc.test:5523",
+                                     lines=[dict(configmod.default_line(), id="l1", name="Default", max_streams=0)]))
+        cfg["channels"].append(
+            dict(configmod.default_channel(), id=3, uuid="u-3", number="103", name="Bridge One",
+                 streams=[{"provider": "fc", "stream_id": "x1", "format": "hls",
+                           "url": "http://192.168.1.60:8765/fc/hbomax/channel-x/playlist.m3u8"}],
+                 guide={"mode": "none", "station_id": "", "xmltv_id": "", "xmltv_provider": ""}))
+        cfg["lineups"][0]["channels"] = [1, 3]
+        cfg["lineups"][0]["direct_hls"] = True
+        configmod.atomic_write(self.store.path, json.dumps(cfg).encode())
+        self.store.load()
+        status, ts_text = self.raw("/output/m3u/cable.m3u")
+        self.assertEqual(status, 200)
+        self.assertIn("/stream/u-1.ts", ts_text)
+        self.assertNotIn("u-3", ts_text)
+        status, hls_text = self.raw("/output/m3u/cable-hls.m3u")
+        self.assertEqual(status, 200)
+        self.assertIn("/stream/u-3.m3u8", hls_text)
+        self.assertNotIn("u-1", hls_text)
 
     def in_dvr(self, groups=("News",)):
         def mutate(cfg):
