@@ -773,7 +773,10 @@ class JellyfinApiTests(ApiTestCase):
         self.store.update(lambda c: c["jellyfin"].update(enabled=True, url="http://jf:8096", api_key="k"))
         status, body, _ = self.request("POST", "/api/jellyfin/sync")
         self.assertEqual((status, body, Sync.asked), (200, {"requested": True}, 1))
-        self.assertEqual(self.request("GET", "/api/jellyfin/status")[1], {"enabled": True, "reachable": True})
+        self.assertEqual(self.request("GET", "/api/jellyfin/status")[1],
+                         {"enabled": True, "reachable": True,
+                          "live": {"enabled": False, "lineups": [], "served": [], "last_sync": None,
+                                   "error": "", "syncing": False, "shadowed": False}})
 
     def test_remove_only_while_switched_off(self):
         self.app.jellyfin = None
