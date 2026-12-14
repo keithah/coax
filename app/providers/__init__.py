@@ -43,8 +43,8 @@ def stream_format(provider, stream):
     provider = provider or {}
     if _kind(provider) == "fastchannels":
         return "hls"
-    if _kind(provider) == "hdhomerun":
-        return "ts"   # the tuner only sends MPEG-TS
+    if _kind(provider) in ("hdhomerun", "dvrhdhr"):
+        return "ts"   # the tuner (direct, or through Channels DVR) only sends MPEG-TS
     fmt, url = "", ""
     if isinstance(stream, dict) and not stream.get("format") and not stream.get("url") \
             and stream.get("stream_id") not in (None, ""):
@@ -84,6 +84,9 @@ def stream_url(provider, line, stream_id):
     if _kind(provider) == "hdhomerun":
         from . import hdhomerun
         return hdhomerun.stream_url(provider, stream_id)
+    if _kind(provider) == "dvrhdhr":
+        from . import dvrhdhr
+        return dvrhdhr.stream_url(provider, stream_id)
     return xtream.stream_url(provider, line, stream_id)
 
 
@@ -115,6 +118,9 @@ def test_connection(provider):
         if _kind(provider) == "hdhomerun":
             from . import hdhomerun
             return hdhomerun.test_connection(provider)
+        if _kind(provider) == "dvrhdhr":
+            from . import dvrhdhr
+            return dvrhdhr.test_connection(provider)
         info = xtream.account_info(provider)
         info["expires"] = xtream.expiry(info["exp_date"])   # Unix seconds, or None (none reported, or not a date)
         info["ok"] = info["status"].lower() == "active"

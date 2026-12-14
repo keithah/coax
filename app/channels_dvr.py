@@ -74,6 +74,50 @@ def device_id(lineup_id):
     return "M3U-" + source_key(lineup_id)
 
 
+HDHR_PROVIDER_ID = "dvr-hdhr"   # the managed provider id for Channels DVR's own HDHomeRun tuners
+
+
+def sync_hdhr_provider(store, cfg):
+    """Sweep DVR /devices for HDHomeRun tuners and keep one managed provider pointing at Channels DVR,
+    so DVR-held tuners are sports sources and backups without coax owning the tuner. Creates the
+    provider once, follows the DVR URL afterwards; never deletes and never fights a user edit (a
+    different type on the fixed id). Read-only against DVR; any DVR problem is a no-op, never a sync
+    failure. The config write wakes one more debounced pass, which finds nothing to change."""
+    from app.providers import dvrhdhr
+    url = ((cfg.get("channels_dvr") or {}).get("url") or "").strip().rstrip("/")
+    if not url or (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
+        return
+    try:
+        devices = _call(cfg, "GET", "/devices", timeout=15)
+    except Exception:  # noqa: BLE001 - the sweep is an enhancement; the source sync proceeds regardless
+        log.debug("DVR HDHR sweep: /devices not read", exc_info=True)
+        return
+    if not any(dvrhdhr.is_hdhr_device(d) for d in (devices if isinstance(devices, list) else [])):
+        return
+    existing = next((p for p in cfg.get("providers") or [] if p.get("id") == HDHR_PROVIDER_ID), None)
+    if existing is not None:
+        if existing.get("type") != "dvrhdhr":
+            return   # the user put something else on the fixed id; never overwrite it
+        if (existing.get("server") or "").strip().rstrip("/") != url:
+            def follow(c):
+                p = next((x for x in c.get("providers") or [] if x.get("id") == HDHR_PROVIDER_ID), None)
+                if p is not None and p.get("type") == "dvrhdhr":
+                    p["server"] = url
+            store.update(follow)
+        return
+
+    def create(c):
+        from app import config as configmod
+        p = configmod.default_provider()
+        p.update({"id": HDHR_PROVIDER_ID, "name": "Channels DVR tuners", "type": "dvrhdhr",
+                  "server": url, "format": "ts", "max_streams": 0, "xmltv_url": "",
+                  "groups": [dvrhdhr.GROUP], "enabled": True,
+                  "lines": [dict(configmod.default_line(), id="l1", name="Default", max_streams=0)]})
+        c.setdefault("providers", []).append(p)
+    store.update(create)
+    log.info("Channels DVR HDHomeRun tuners added as provider %s", HDHR_PROVIDER_ID)
+
+
 def _find_lineup(cfg, lineup_id):
     for lineup in cfg.get("lineups") or []:
         if lineup.get("id") == lineup_id:
@@ -546,6 +590,8 @@ class Syncer:
         self._running = 0                    # passes running now (background and Sync now)
         self.results = {}                    # lineup id -> last sync result for the UI
         self._guide_check = {}               # lineup id -> DVR ids of game channels whose programs the next tick checks
+        self._hdhr_sweep_at = 0.0            # monotonic time of the next DVR HDHR tuner sweep (startup, then hourly)
+        self._hdhr_sweep_every = 3600.0
         # Whole-guide refresh state, on disk so a restart keeps it: lineups owed one (it failed), and numbers a
         # channel left since the last one ({number: channel id}, every lineup: DVR numbers are one space).
         self._guide_state_path = os.path.join(os.path.dirname(store.path), GUIDE_STATE_FILE)
@@ -579,6 +625,12 @@ class Syncer:
 
     def _run(self):
         while not self._stop:
+            if time.monotonic() >= self._hdhr_sweep_at:
+                self._hdhr_sweep_at = time.monotonic() + self._hdhr_sweep_every
+                try:
+                    sync_hdhr_provider(self.store, self.store.get())
+                except Exception:  # noqa: BLE001 - the tuner sweep never stops the syncer thread
+                    log.exception("Channels DVR HDHR provider sweep failed")
             woken = self._wake.wait(TICK_SECONDS)
             if self._stop:
                 return
