@@ -277,7 +277,8 @@ class EmbyConfigTests(unittest.TestCase):
         cfg.pop("emby")
         configmod.fill_defaults(cfg)
         self.assertEqual(cfg["emby"],
-                         {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax"})
+                         {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax",
+                      "live_enabled": False})
         configmod.validate(cfg)
 
     def test_validation(self):
