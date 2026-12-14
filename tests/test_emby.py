@@ -487,6 +487,16 @@ class EmbyLiveTests(unittest.TestCase):
                                              "/LiveTv/Channels", "/LiveTv/GuideInfo",
                                              "/LiveTv/ChannelMappingOptions")) or path in allowed, path)
 
+    def test_reprovision_after_tuner_deleted_server_side_creates_real_tuner(self):
+        # I1 parity: the inherited _provision must not re-send a phantom recorded Id.
+        self.sync.provision("main")
+        self.fake.tuners.clear()
+        self.sync.provision("main")
+        self.assertEqual(len(self.fake.tuners), 1)
+        posts = [c[3] for c in self.fake.calls if c[:2] == ("POST", "/LiveTv/TunerHosts")]
+        self.assertEqual(posts[-1].get("Id", ""), "")
+        self.assertEqual(self.cfg["lineups"][0]["emby"]["tuner_id"], self.fake.tuners[0]["Id"])
+
     def test_duplicate_avoidance_and_remove_parity(self):
         self.sync.provision("main")
         self.sync.provision("main")

@@ -893,6 +893,82 @@ class JellyfinLiveTests(unittest.TestCase):
         self.assertFalse(self.sync.remove("main")["cleared"])       # second remove: no calls at all
         self.assertEqual(len(self.fake.calls), calls)
 
+    def test_reprovision_after_tuner_deleted_server_side_creates_real_tuner(self):
+        # I1: recorded Id must not be re-sent when GET-first finds nothing by Id/Url/Name.
+        self.sync.provision("main")
+        self.fake.tuners.clear()                       # server-side deletion
+        posts_before = len(self.tuner_posts())
+        result = self.sync.provision("main")
+        self.assertEqual(len(self.fake.tuners), 1)     # exactly one real tuner
+        self.assertEqual(self.fake.tuners[0]["Url"], "http://coax:7780/livetv/main.m3u")
+        posts = self.tuner_posts()
+        self.assertEqual(len(posts), posts_before + 1)
+        self.assertEqual(posts[-1].get("Id", ""), "")  # create, not the phantom recorded Id
+        self.assertEqual(result["tuner_id"], self.fake.tuners[0]["Id"])
+        self.assertEqual(self.cfg["lineups"][0]["jellyfin"]["tuner_id"], self.fake.tuners[0]["Id"])
+        self.assertTrue(self.sync.live_status("main")["in_server"])
+
+    def test_reprovision_after_guide_deleted_server_side_creates_real_guide(self):
+        # I1 twin for the guide.
+        self.sync.provision("main")
+        self.fake.providers.clear()
+        self.sync.provision("main")
+        self.assertEqual(len(self.fake.providers), 1)
+        self.assertEqual(self.fake.providers[0]["Path"], "http://coax:7780/livetv/main.xml")
+        guide_posts = [c[3] for c in self.fake.calls if c[:2] == ("POST", "/LiveTv/ListingProviders")]
+        self.assertEqual(guide_posts[-1].get("Id", ""), "")
+        self.assertEqual(self.cfg["lineups"][0]["jellyfin"]["guide_id"], self.fake.providers[0]["Id"])
+        self.assertEqual(self.fake.providers[0]["EnabledTuners"], [self.fake.tuners[0]["Id"]])
+
+    def test_remove_empty_block_clears_without_deletes(self):
+        # M3: a block with no recorded Ids still clears (zero DELETEs), cleared=True.
+        self.cfg["lineups"][0]["jellyfin"] = {}
+        self.sync.state["livetv"]["main"] = {"error": "leftover"}
+        calls = len(self.fake.calls)
+        result = self.sync.remove("main")
+        self.assertEqual(result, {"removed_tuner": False, "removed_guide": False, "cleared": True})
+        self.assertEqual(len(self.fake.calls), calls)  # zero server calls
+        self.assertNotIn("jellyfin", self.cfg["lineups"][0])
+        self.assertNotIn("main", self.sync.state.get("livetv", {}))
+
+    def test_name_only_adoption_requires_a_recorded_name(self):
+        # M7: a user's tuner that merely shares the FriendlyName is not adopted (and never deleted).
+        self.fake.tuners.append({"Id": "user-tuner", "Type": "m3u", "Url": "http://user/other.m3u",
+                                 "FriendlyName": "coax Main"})
+        self.sync.provision("main")
+        self.assertEqual(len(self.fake.tuners), 2)
+        self.assertEqual(self.cfg["lineups"][0]["jellyfin"]["tuner_id"], self.fake.tuners[1]["Id"])
+        self.sync.remove("main")
+        self.assertEqual([t["Id"] for t in self.fake.tuners], ["user-tuner"])
+
+    def test_name_adoption_uses_a_recorded_name(self):
+        # M7 positive: a name recorded in state/block may be adopted by FriendlyName (stale Url updated).
+        self.fake.tuners.append({"Id": "orphan-tuner", "Type": "m3u", "Url": "http://old/livetv/main.m3u",
+                                 "FriendlyName": "coax Old Main"})
+        self.cfg["lineups"][0]["jellyfin"] = {"name": "coax Old Main"}
+        self.sync.provision("main")
+        self.assertEqual(len(self.fake.tuners), 1)
+        self.assertEqual(self.cfg["lineups"][0]["jellyfin"]["tuner_id"], "orphan-tuner")
+        self.assertEqual(self.fake.tuners[0]["Url"], "http://coax:7780/livetv/main.m3u")
+
+    def test_live_status_own_guide_with_unknown_id_does_not_shadow_and_persists(self):
+        # M5: own guide (Path = recorded xmltv_url) with no recorded guide Id is not a shadower;
+        # the shadowed flag is persisted to the state file for summary().
+        self.sync.provision("main")
+        del self.cfg["lineups"][0]["jellyfin"]["guide_id"]
+        self.sync.state["livetv"]["main"].pop("guide_id", None)
+        st = self.sync.live_status("main")
+        self.assertFalse(st["shadowed"])
+
+        def saved_shadowed():
+            with open(self.sync.state_path, encoding="utf-8") as handle:
+                return json.load(handle)["livetv"]["main"]["shadowed"]
+
+        self.assertEqual(saved_shadowed(), False)
+        self.fake.providers.append({"Id": "other", "Type": "xmltv", "EnableAllTuners": True})
+        self.assertTrue(self.sync.live_status("main")["shadowed"])
+        self.assertEqual(saved_shadowed(), True)
+
     def test_live_status_and_shadowed(self):
         self.assertFalse(self.sync.live_status("main")["in_server"])
         self.sync.provision("main")

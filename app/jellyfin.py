@@ -441,17 +441,23 @@ class Jellyfin:
         name = "coax " + (lineup.get("name") or lineup_id)
         recorded_tuner, recorded_guide = self._live_recorded(cfg, lineup_id)
         entry = dict(self.state.get("livetv", {}).get(lineup_id) or {})
+        block = lineup.get(self.DEST) or {}
+        recorded_names = {n for n in (entry.get("name"), block.get("name")) if n}
         created = not recorded_tuner
         try:
             conf = self._live_config(settings)
             tuner = next((t for t in conf["TunerHosts"] if recorded_tuner and t.get("Id") == recorded_tuner), None)
             if tuner is None:
                 tuner = next((t for t in conf["TunerHosts"] if t.get("Url") == m3u_url), None)
-            if tuner is None:
-                tuner = next((t for t in conf["TunerHosts"] if t.get("FriendlyName") == name), None)
+            if tuner is None and recorded_names:
+                # Name-only adoption only for a name coax recorded (state/block): a user's tuner that
+                # merely shares "coax <lineup>" must never be adopted (and later deleted as recorded).
+                tuner = next((t for t in conf["TunerHosts"] if t.get("FriendlyName") in recorded_names), None)
             created = tuner is None
             payload = dict(tuner or {})
-            payload.update({"Id": (tuner or {}).get("Id") or recorded_tuner or "",
+            # I1: only a tuner actually found in GET-first may be updated by Id. Sending a recorded
+            # Id the server no longer has creates nothing server-side (a phantom record, owed forever).
+            payload.update({"Id": (tuner or {}).get("Id") or "",
                             "Type": self._live_tuner_type(settings), "Url": m3u_url, "FriendlyName": name,
                             "TunerCount": 0, "AllowStreamSharing": True,
                             "ImportFavoritesOnly": False, "EnableStreamLooping": False})
@@ -477,7 +483,8 @@ class Jellyfin:
             if guide is None:
                 guide = next((p for p in conf["ListingProviders"] if p.get("Path") == xml_url), None)
             gpayload = dict(guide or {})
-            gpayload.update({"Id": (guide or {}).get("Id") or recorded_guide or "",
+            # I1 twin: only a guide actually found may be updated by Id; otherwise create ("").
+            gpayload.update({"Id": (guide or {}).get("Id") or "",
                              "Type": self._live_guide_type(settings), "Path": xml_url,
                              "EnableAllTuners": False, "EnabledTuners": [tuner_id]})
             answer = self._live_call(settings, "POST", "/LiveTv/ListingProviders", params=self._live_guide_params(),
@@ -525,13 +532,19 @@ class Jellyfin:
         return None
 
     def remove(self, lineup_id):
-        """Delete this lineup's recorded tuner+guide only. No recorded Ids -> no calls, nothing cleared."""
+        """Delete this lineup's recorded tuner+guide only. A block/state with no recorded Ids still
+        clears (zero DELETEs, cleared=True); with neither block nor state, nothing is cleared."""
         with self._lock:
             cfg = self.store.get()
             settings = cfg.get(self.DEST) or {}
             tuner_id, guide_id = self._live_recorded(cfg, lineup_id)
             if not tuner_id and not guide_id:
-                return {"removed_tuner": False, "removed_guide": False, "cleared": False}
+                lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True)
+                had_block = lineup is not None and self.DEST in lineup
+                had_state = lineup_id in (self.state.get("livetv") or {})
+                if not had_block and not had_state:
+                    return {"removed_tuner": False, "removed_guide": False, "cleared": False}
+                # fall through: zero DELETEs, then pop block+state below
             removed_guide = removed_tuner = False
             if guide_id:
                 self._live_delete(settings, "/LiveTv/ListingProviders/" + _quote_id(guide_id))
@@ -578,8 +591,20 @@ class Jellyfin:
             return out
         if tuner_id:
             out["in_server"] = any(t.get("Id") == tuner_id for t in conf["TunerHosts"])
+        xml_url = entry.get("xmltv_url") or ""
+        if not xml_url:
+            try:
+                _m3u_url, xml_url = _live_urls(cfg, lineup_id)
+            except JellyfinError:
+                xml_url = ""
         for p in conf["ListingProviders"]:
             if guide_id and p.get("Id") == guide_id:
+                continue
+            # M5: coax's own guide with an unknown/unrecorded Id (recorded Path/Url matches, or the
+            # provider carries no Id) is not a competitor: its EnabledTuners naming our tuner is by
+            # construction, so flagging it would be a self-shadow.
+            if xml_url and (p.get("Path") == xml_url or p.get("Url") == xml_url) \
+                    and (not guide_id or not p.get("Id")):
                 continue
             if p.get("EnableAllTuners") or (tuner_id and tuner_id in (p.get("EnabledTuners") or [])):
                 out["shadowed"] = True
@@ -587,6 +612,7 @@ class Jellyfin:
             with self._lock:
                 if lineup_id in (self.state.get("livetv") or {}):
                     self.state["livetv"][lineup_id]["shadowed"] = out["shadowed"]
+                    self._save()
         return out
 
     def _library_options(self, path):
