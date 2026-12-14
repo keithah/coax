@@ -52,10 +52,12 @@ def _cfg(channels, lineups):
 class StubBrowser:
     """Duck-type stub for Browser.programmes."""
 
-    def __init__(self, mapping):
-        # mapping: {channel_id: [Program, ...]} or callable
+    def __init__(self, mapping, stamps=()):
+        # mapping: {channel_id: [Program, ...]} or callable; stamps: the catalog stamps
+        # catalog_stamps() hands livetv (provider catalog stamps via Browser._inputs).
         self._mapping = mapping
         self.calls = []
+        self.stamps = tuple(sorted(stamps))
 
     def programmes(self, lineup_id, start, stop):
         self.calls.append((start, stop))
@@ -63,6 +65,9 @@ class StubBrowser:
         if callable(m):
             return m(lineup_id, start, stop)
         return dict(m)   # copy so caller can't mutate
+
+    def catalog_stamps(self):
+        return self.stamps
 
 
 def _prog(channel_id, start, stop, title, subtitle="", desc="", image="", program_id="", episode=""):
@@ -783,6 +788,30 @@ class CacheKeyTest(LivetvCase):
         cfg4 = copy.deepcopy(cfg)
         cfg4["channels"][0]["group"] = "Sports"
         self.assertNotEqual(base, livetv._cache_key("main", cfg4))
+
+    def test_catalog_stamp_change_changes_cache_key_and_regenerates(self):
+        """A provider catalog-stamp change alone (no index, config or fallback change) folds
+        into the key and regenerates the prog file through prepare_lineups."""
+        ch = _channel(1, "News One", uuid="uuid-1")
+        cfg = _cfg([ch], [_lineup("main", [1])])
+        browser_v1 = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "v1")]}, stamps=(("p1", 111),))
+        path = livetv.ensure("main", cfg, browser_v1, now=NOW)
+        self.assertIsNotNone(path)
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("v1", f.read())
+
+        self.assertNotEqual(livetv._cache_key("main", cfg, browser_v1),
+                            livetv._cache_key("main", cfg,
+                                              StubBrowser({}, stamps=(("p1", 222),))))
+        # Old-args callers still work and read no catalog stamps (() without a browser).
+        self.assertIsNotNone(livetv._cache_key("main", cfg))
+        self.assertEqual(livetv._cache_key("main", cfg),
+                         livetv._cache_key("main", cfg, StubBrowser({})))
+
+        browser_v2 = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "v2")]}, stamps=(("p1", 222),))
+        livetv.prepare_lineups(cfg, browser_v2, now=NOW)
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("v2", f.read())
 
 
 # ---------------------------------------------------------------------------

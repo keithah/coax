@@ -68,10 +68,14 @@ def _now():
 def _captured(entry):
     """Whether a resolved entry already carries what a capture-aware resolve writes (fastchannels.resolve, since
     the Kodi handoff capture): a preview address, a license address, or the unpaired mark. An entry without any
-    of them was written before the capture existed (play address and XMLTV id only) and is re-resolved once to
-    upgrade it; after that it is left alone, the same durable reuse stream_url and the catalog already give a
-    resolved entry -- no freshness window of its own. A channel that stops being bridged is re-resolved every
-    pass again like any other, so a stale capture is never pinned by this."""
+    of them is uncaptured and is re-resolved: written before the capture existed (play address and XMLTV id
+    only), it is re-resolved once to upgrade it and then left alone; written after a TRANSIENT pairing failure,
+    resolve deliberately left it uncaptured (no license fields, no drm_unfetchable -- see
+    fastchannels._manifest_paired's tri-state), so it is retried on the next pass, still bounded by
+    BRIDGED_RESOLVE_PER_RUN. Only a definite outcome (paired, or the drm_unfetchable mark a definite non-DRM
+    answer sets) counts as captured and is trusted durably -- the same reuse stream_url and the catalog already
+    give a resolved entry, with no freshness window of its own. A channel that stops being bridged is
+    re-resolved every pass again like any other, so a stale capture is never pinned by this."""
     return isinstance(entry, dict) and any(k in entry for k in ("preview_url", "license_url", "drm_unfetchable"))
 
 
@@ -160,7 +164,10 @@ def reconcile(provider, cfg, gen=None):
                 # (license address and friends for the catalog's drm block). An already-captured entry is not
                 # re-fetched, and this pass's capture budget bounds the rest, one sequential resolve at a time
                 # in this thread, exactly as the loop below always ran. A failure is recorded per channel
-                # (below) and never stops the pass; a pairing failure is resolve's own drm_unfetchable record.
+                # (below) and never stops the pass; a definite pairing failure is resolve's drm_unfetchable
+                # record (captured, never retried), while a transient one leaves the entry uncaptured
+                # (play address and guide id only), so this loop retries it on the next pass under the same
+                # per-run budget.
                 if _captured(resolved_before.get(fc_id)):
                     continue
                 if bridged_resolves >= BRIDGED_RESOLVE_PER_RUN:

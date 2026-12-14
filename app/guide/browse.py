@@ -79,9 +79,11 @@ class _Built(NamedTuple):
     at: float
     covered: dict
     rows: list
+    include_dvr_hidden: bool = False    # export rows keep channels hidden only in Channels DVR; the page's do not
 
-    def same(self, config, stamps):
-        return self.config is config and self.stamps == stamps
+    def same(self, config, stamps, include_dvr_hidden=False):
+        return (self.config is config and self.stamps == stamps
+                and self.include_dvr_hidden == include_dvr_hidden)
 
     def fresh(self, now):
         return 0 <= now - self.at < MAX_AGE
@@ -365,14 +367,18 @@ class Browser:
         return [{"id": c["id"], "number": c["number"], "name": c["name"], "reason": why}
                 for c, why in [*likely.values(), *rest]]
 
-    def programmes(self, lineup_id, start, stop):
+    def programmes(self, lineup_id, start, stop, include_dvr_hidden=True):
         """{coax channel id: [Program, ...]} of programs overlapping [start, stop) for each coax channel in the
         lineup that has a programme source and at least one programme in the window. Channels with zero programmes
-        are absent (omit-empty). Raises KeyError for an unknown lineup (propagated from listed_channels)."""
+        are absent (omit-empty). Raises KeyError for an unknown lineup (propagated from listed_channels).
+
+        An export (the livetv and PVR EPG callers): a channel listed in the lineup keeps its programmes even when
+        its only Channels DVR copy is turned off there, so include_dvr_hidden defaults True; the Guide page asks
+        for rows without them."""
         cfg = self._get_config()
         listed = {ch["id"] for ch in output.listed_channels(cfg, lineup_id)}
         ch_names = {ch.get("id"): ch.get("name") or "" for ch in cfg.get("channels") or []}
-        rows = [row for row in self._all_rows()
+        rows = [row for row in self._all_rows(include_dvr_hidden=include_dvr_hidden)
                 if row.kind == "coax" and row.channel_id in listed and row.source and row.channel]
         # Group coax channel_ids by their (source, channel) index key — one Reader.programs call per group.
         groups = {}
@@ -397,6 +403,14 @@ class Browser:
                     out[row.channel_id] = progs
         return out
 
+    def catalog_stamps(self):
+        """A sorted tuple of ((provider id), catalog stamp) for every provider switched on: the
+        catalog half of _inputs' stamps, read-only for callers that key a cache on what the rows
+        are read from (livetv's programmes cache key). A stamp is the CatalogCache entry's file
+        stamp (None without a catalog). No rows are built and no programmes logic runs."""
+        _config, stamps, _entries = self._inputs()
+        return tuple(sorted((pid, stamps.get(("catalog", pid))) for pid in _providers_on(_config) if ("catalog", pid) in stamps))
+
     def prepare(self):
         """Build the rows again when an index was replaced since: for a timer, so the next request finds them ready. Does
         nothing before the first request has built them: the page may never be opened. Nothing else is looked at, not
@@ -410,23 +424,23 @@ class Browser:
             self._prepared = stamps
             self._all_rows()
 
-    def _all_rows(self):
+    def _all_rows(self, include_dvr_hidden=False):
         built = self._built
         config, stamps, _entries = self._inputs()
-        if built and built.same(config, stamps) and built.fresh(self._now()):
+        if built and built.same(config, stamps, include_dvr_hidden) and built.fresh(self._now()):
             return built.rows
         with self._lock:
             config, stamps, entries = self._inputs()     # again: another request may have built them meanwhile
             built, now = self._built, self._now()
-            same = built is not None and built.same(config, stamps)
+            same = built is not None and built.same(config, stamps, include_dvr_hidden)
             if same and built.fresh(now):
                 return built.rows
             covered = _Covered(stamps, now)
             if same and all(covered[source] == channels for source, channels in built.covered.items()):
                 rows = built.rows       # no channel ran out of programs since
             else:
-                rows = _build(config, entries, covered)
-            self._built = _Built(config, stamps, now, covered, rows)
+                rows = _build(config, entries, covered, include_dvr_hidden)
+            self._built = _Built(config, stamps, now, covered, rows, include_dvr_hidden)
             return rows
 
     def _inputs(self):
@@ -1244,11 +1258,12 @@ def _quality(name, flags=()):
     return (by_name if by_name in ("4k", "fhd") else "hd") if any(flags) else "sd"
 
 
-def _build(config, entries, covered):
+def _build(config, entries, covered, include_dvr_hidden=False):
     dvr = _Dvr(config, _dvr_channels(config), covered["dvr"])
     dvr.fallback = _fastchannels_stations(config, entries, covered)
     allowed, logins = match.regions(config), guide.Logins(config)
-    rows = _dvr_rows(dvr, covered, allowed, logins) + _coax_rows(config, dvr, covered, allowed, logins)
+    rows = (_dvr_rows(dvr, covered, allowed, logins)
+            + _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden))
     rows.sort(key=lambda r: (output._num_key(r.number), output._name_key(r.name), r.key))
     on_channel = streams_on_channels(config, entries)
     for provider in config.get("providers") or []:
@@ -1277,13 +1292,13 @@ def _dvr_rows(dvr, covered, allowed, logins):
     return rows
 
 
-def _coax_rows(config, dvr, covered, allowed, logins):
+def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False):
     off = output.off_providers(config)
     rows = []
     for ch in config.get("channels") or []:
         copies = dvr.copies.get("coax-%s" % ch.get("id"), [])
         if not output.listed(ch, off) or configmod.lineups_off(config, ch) or (
-                not copies and "coax-%s" % ch.get("id") in dvr.hidden):
+                not include_dvr_hidden and not copies and "coax-%s" % ch.get("id") in dvr.hidden):
             continue
         name, group = logins.text(ch.get("name")), ch.get("group") or ""
         g = ch.get("guide") or {}

@@ -725,6 +725,31 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
         streams[0]["license_type"] = "fairplay"
         self.assertFalse(self.caps(fc_on, self.fake_catalogs({"fc1": streams}))["drm"])
 
+    def test_ref_only_complete_drm_counts(self):
+        # stream_desc merges the channel's main ref DRM fields over its catalog stream, so a
+        # completion that exists only in the merged view (catalog incomplete, ref carries the
+        # missing type) must flip capabilities too -- the same predicate, the same merge.
+        from app import pvr
+        fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
+        incomplete = [{"stream_id": "9", "manifest_url": COMPLETE_DRM["manifest_url"],
+                       "license_url": COMPLETE_DRM["license_url"]}]
+        ch = {"id": 1, "uuid": "u1", "streams": [{"provider": "fc1", "stream_id": "9",
+                                                  "drm_type": "widevine"}]}
+        cfg = {"providers": fc_on, "channels": [ch], "lineups": []}
+        # The catalog alone is incomplete: no capability today.
+        self.assertFalse(self.caps(fc_on, self.fake_catalogs({"fc1": incomplete}))["drm"])
+        # Merged with the ref's drm_type it completes, for both caps and stream_desc.
+        self.assertTrue(pvr.capabilities(cfg, catalogs=self.fake_catalogs({"fc1": incomplete}))["drm"])
+        desc = pvr.stream_desc(cfg, "main", ch, "http://coax:7780",
+                               catalog_lookup=lambda pid, sid: incomplete[0], direct_hls=False)
+        self.assertEqual(desc["kind"], "hls")
+        self.assertIn("drm", desc)
+        # Dormant otherwise: without the ref's drm_type nothing counts.
+        ch_plain = {"id": 1, "uuid": "u1", "streams": [{"provider": "fc1", "stream_id": "9"}]}
+        cfg_plain = {"providers": fc_on, "channels": [ch_plain], "lineups": []}
+        self.assertFalse(pvr.capabilities(cfg_plain,
+                                          catalogs=self.fake_catalogs({"fc1": incomplete}))["drm"])
+
 
 # ---------------------------------------------------------------------------
 # Task 4: stream-kind selection (TS default / coax HLS master / DRM-direct gated on data)

@@ -304,6 +304,55 @@ class ReconcileTests(FcCase):
         self.assertNotIn("license_type", entry)                   # never fabricated from a failed pairing
         self.assertEqual(len([r for r in self.fake.requests if r["key"] == "/preview/drm/x.m3u8"]), 1)
 
+    def test_bridged_transient_pairing_failure_is_retried_next_pass(self):
+        # A transient pairing failure (retryable 5xx here) must not set drm_unfetchable and must leave the
+        # entry uncaptured, so the next reconcile retries the resolve (bounded by BRIDGED_RESOLVE_PER_RUN)
+        # instead of trusting the failure forever.
+        self.bridged_pages(COOKING)
+        provider = self.bridged_provider(COOKING)
+        body = {"play_url": "/play/drm/x.m3u8", "preview_url": "/preview/drm/x.m3u8",
+                "channel": {"source_name": "drm_src", "source_channel_id": "x1",
+                            "requires_drm_bridge": True, "license_url": "https://lic.example/x"}}
+        self.fake.set("/api/channels/%s/preview" % COOKING, (200, JSON, json.dumps(body).encode()))
+        self.fake.set("/preview/drm/x.m3u8", (500, {}, b"boom"))   # transient: retryable status
+        sync = fcsync.reconcile(provider, self.cfg(COOKING))
+        self.assertEqual(sync["error"], "")                       # pairing is resolve's record, not a sync failure
+        entry = fastchannels.load_state("p9")["resolved"][COOKING]
+        self.assertNotIn("drm_unfetchable", entry)                # transient never sets the durable mark
+        self.assertNotIn("license_url", entry)                    # uncaptured: next pass retries
+        self.assertFalse(fcsync._captured(entry))
+        self.assertEqual(entry["play_url"], "/play/drm/x.m3u8")   # the bridge still gets its play address
+        # The source recovers: the very next pass retries the resolve and now captures the DRM fields.
+        # (The fake serves /api/channels pages in order, so re-serve them for the second listing.)
+        self.bridged_pages(COOKING)
+        self.fake.set("/preview/drm/x.m3u8", (200, {}, b'#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="https://lic.example/x"\n#EXTINF:6,\n/seg/x.ts\n'))
+        self.fake.requests.clear()
+        sync = fcsync.reconcile(provider, self.cfg(COOKING))
+        self.assertEqual(sync["error"], "")
+        entry = fastchannels.load_state("p9")["resolved"][COOKING]
+        self.assertEqual(entry["license_url"], "https://lic.example/x")
+        self.assertNotIn("drm_unfetchable", entry)
+        self.assertTrue(fcsync._captured(entry))
+        self.assertEqual(len(self.previews(COOKING)), 1)          # retried exactly once on the next pass
+
+    def test_bridged_definite_pairing_failure_stays_captured(self):
+        # A definite 404 sets drm_unfetchable and the entry counts as captured: no later pass re-fetches it.
+        self.bridged_pages(COOKING)
+        provider = self.bridged_provider(COOKING)
+        body = {"play_url": "/play/drm/x.m3u8", "preview_url": "/preview/drm/x.m3u8",
+                "channel": {"source_name": "drm_src", "source_channel_id": "x1",
+                            "requires_drm_bridge": True, "license_url": "https://lic.example/x"}}
+        self.fake.set("/api/channels/%s/preview" % COOKING, (200, JSON, json.dumps(body).encode()))
+        self.fake.set("/preview/drm/x.m3u8", (404, {}, b"not found"))
+        fcsync.reconcile(provider, self.cfg(COOKING))
+        entry = fastchannels.load_state("p9")["resolved"][COOKING]
+        self.assertTrue(entry["drm_unfetchable"])
+        self.assertTrue(fcsync._captured(entry))
+        self.bridged_pages(COOKING)                                 # re-serve the listing for pass two
+        self.fake.requests.clear()
+        fcsync.reconcile(provider, self.cfg(COOKING))
+        self.assertEqual(self.previews(COOKING), [])                # definite: never retried
+
     def test_turns_off_only_what_it_owns(self):
         fastchannels.save_state("p9", {"owned": [AETV]})
         sync = fcsync.reconcile(self.provider, self.cfg())

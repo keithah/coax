@@ -84,6 +84,33 @@ def _direct_hls(cfg, lineup_id, output):
         return False
 
 
+# The ref fields stream_desc's DRM step merges over the catalog stream (pinned by
+# test_ref_carried_drm_data_counts / test_ref_only_drm_type_completes): the drm{} sub-keys ride the
+# ref's own "drm" dict (merged wholesale when the catalog stream has none), and every top-level key
+# _complete_drm reads off a stream -- drm_manifest_url, manifest_url, license_url, license_type,
+# drm_type, license_headers (M2 added drm_type; the rest were already merged).
+_REF_DRM_KEYS = ("drm_manifest_url", "manifest_url", "license_url", "license_type", "drm_type",
+                 "license_headers")
+
+
+def _merged_stream(cfg, ch, catalog_lookup=None):
+    """(stream, ref): the channel's main catalog stream with its main ref's DRM fields merged in
+    (the one merge stream_desc's DRM step and capabilities() both read): the catalog stream copied,
+    the ref's drm{} dict filled in wholesale when the catalog stream has none, and each _REF_DRM_KEYS
+    field the ref carries copied over only when the stream lacks it. `stream` is {} when the channel
+    has no main ref on an enabled provider; `ref` is that main ref or None."""
+    ref, _providers = _main_ref(cfg, ch)
+    stream = {}
+    if ref is not None:
+        stream = dict(_catalog_stream(catalog_lookup, ref.get("provider"), ref.get("stream_id")) or {})
+        if isinstance(ref.get("drm"), dict) and "drm" not in stream:
+            stream["drm"] = ref["drm"]
+        for key in _REF_DRM_KEYS:
+            if key in ref and key not in stream:
+                stream[key] = ref[key]
+    return stream, ref
+
+
 def stream_desc(cfg, lineup_id, ch, base_url, catalog_lookup=None, direct_hls=None, output=None):
     """The typed stream object for one channel (decision order per the Kodi plan, Task 4).
 
@@ -98,19 +125,7 @@ def stream_desc(cfg, lineup_id, ch, base_url, catalog_lookup=None, direct_hls=No
     # tune (accounting/failover/slate bypassed for that channel, the accepted tradeoff).
     # Deferred: Option 2 coax-proxied short manifest/license URLs, if ever needed.
     if D_A1_APPROVED:
-        ref, _providers = _main_ref(cfg, ch)
-        stream = {}
-        if ref is not None:
-            stream = dict(_catalog_stream(catalog_lookup, ref.get("provider"), ref.get("stream_id")) or {})
-            if isinstance(ref.get("drm"), dict) and "drm" not in stream:
-                stream["drm"] = ref["drm"]
-            # Every top-level key _complete_drm reads off a stream: drm_manifest_url,
-            # manifest_url, license_url, license_type, drm_type, license_headers (M2 added
-            # drm_type; the rest were already merged). The drm{} sub-keys ride the dict above.
-            for key in ("drm_manifest_url", "manifest_url", "license_url", "license_type",
-                        "drm_type", "license_headers"):
-                if key in ref and key not in stream:
-                    stream[key] = ref[key]
+        stream, _ref = _merged_stream(cfg, ch, catalog_lookup)
         complete = _complete_drm(stream)
         if complete is not None:
             manifest, wire = complete
@@ -394,41 +409,89 @@ def _complete_drm(stream):
     return str(manifest), wire
 
 
+def _capabilities_catalog_lookup(catalogs):
+    """A stream_desc-shaped lookup over a capabilities `catalogs` cache: entry["by_id"] first (the
+    CatalogCache entry stream_desc's server hands it), then the entry's own catalog streams."""
+    def lookup(provider_id, stream_id):
+        entry = catalogs.get(provider_id)
+        if not isinstance(entry, dict):
+            return None
+        by_id = entry.get("by_id")
+        if isinstance(by_id, dict):
+            return by_id.get(str(stream_id))
+        streams = []
+        if isinstance(entry.get("catalog"), dict):
+            streams = entry["catalog"].get("streams") or []
+        elif isinstance(entry.get("streams"), list):
+            streams = entry["streams"]
+        return next((s for s in streams if str(s.get("stream_id")) == str(stream_id)), None)
+    return lookup
+
+
 def capabilities(cfg, catalogs=None):
     """{"recorder": "none", "recordings": false, "timers": false, "drm": bool} for /pvr/v1.
 
     The recorder block is inert in v1 (nothing reads it), so the answer is always "none".
-    drm is data-driven under D-A1 Option 1: true when any enabled provider's catalog carries
-    a stream with complete DRM data (see _complete_drm) -- the same predicate stream_desc
-    emits on, for any provider (M1: counting only FastChannels understated the capability
-    whenever another provider's complete data was emitted). FairPlay never counts: it is not
-    in the emittable KEY_SYSTEMS map. Note the deliberate asymmetry: stream_desc also merges
-    DRM fields from the channel's own stream ref (the ref-merge in its step 1), so a ref-only
-    completion can emit per-channel DRM while this capabilities flag stays false — it counts
-    catalog-level data only. Dormant in production: no catalog or ref carries a complete
-    block today.
+    drm is data-driven under D-A1 Option 1 and now counts exactly what stream_desc would emit:
+    true when any enabled provider's catalog carries a stream with complete DRM data (see
+    _complete_drm), OR when any cfg channel's merged stream (the channel's main catalog stream
+    with its main ref's DRM fields merged in, _merged_stream -- the same merge and predicate
+    stream_desc's step 1 runs) is complete, so a ref-only completion (a channel whose ref alone
+    carries the missing manifest/license/type) flips the capability just as it emits per-channel
+    DRM. FairPlay never counts: it is not in the emittable KEY_SYSTEMS map. Dormant in
+    production: no catalog or ref carries a complete block today.
     Deferred: Option 2 coax-proxied short manifest/license URLs, if ever needed.
     """
     drm = False
     if D_A1_APPROVED and catalogs is not None:
-        for provider in (cfg or {}).get("providers") or []:
-            if not isinstance(provider, dict) or provider.get("enabled", True) is False:
+        lookup = _capabilities_catalog_lookup(catalogs)
+        # Merged (catalog + main ref) completeness over every cfg channel's main ref: the same
+        # predicate stream_desc emits with, so a ref-only completion counts here too.
+        for ch in (cfg or {}).get("channels") or []:
+            if not isinstance(ch, dict):
                 continue
             try:
-                entry = catalogs.get(provider.get("id"))
-            except Exception:  # noqa: BLE001 - one unreadable catalog never flips the capability
-                log.warning("pvr: catalog of %s unreadable for capabilities", provider.get("id"),
-                            exc_info=True)
+                merged, _ref = _merged_stream(cfg, ch, lookup)
+            except Exception:  # noqa: BLE001 - a channel whose lookup fails never flips the capability
+                log.warning("pvr: merged stream lookup failed for capabilities", exc_info=True)
                 continue
-            streams = []
-            if isinstance(entry, dict):
-                if isinstance(entry.get("by_id"), dict):
-                    streams = list(entry["by_id"].values())
-                elif isinstance(entry.get("catalog"), dict):
-                    streams = entry["catalog"].get("streams") or []
-                elif isinstance(entry.get("streams"), list):
-                    streams = entry["streams"]
-            if any(_complete_drm(stream) is not None for stream in streams):
+            if _complete_drm(merged) is not None:
                 drm = True
                 break
+        if not drm:
+            for provider in (cfg or {}).get("providers") or []:
+                if not isinstance(provider, dict) or provider.get("enabled", True) is False:
+                    continue
+                try:
+                    entry = catalogs.get(provider.get("id"))
+                except Exception:  # noqa: BLE001 - one unreadable catalog never flips the capability
+                    log.warning("pvr: catalog of %s unreadable for capabilities", provider.get("id"),
+                                exc_info=True)
+                    continue
+                streams = []
+                if isinstance(entry, dict):
+                    if isinstance(entry.get("by_id"), dict):
+                        streams = list(entry["by_id"].values())
+                    elif isinstance(entry.get("catalog"), dict):
+                        streams = entry["catalog"].get("streams") or []
+                    elif isinstance(entry.get("streams"), list):
+                        streams = entry["streams"]
+                if any(_complete_drm(stream) is not None for stream in streams):
+                    drm = True
+                    break
+        # A ref-only completion on a channel with no catalog at all (catalogs.get returned no
+        # entry for its provider) is still a merged stream _merged_stream can complete from
+        # the ref alone; like stream_desc with catalog_lookup=None it counts here.
+        if not drm:
+            for ch in (cfg or {}).get("channels") or []:
+                if not isinstance(ch, dict):
+                    continue
+                try:
+                    merged, _ref = _merged_stream(cfg, ch, catalog_lookup=None)
+                except Exception:  # noqa: BLE001 - never flips the capability on a lookup failure
+                    log.warning("pvr: ref-only merged lookup failed for capabilities", exc_info=True)
+                    continue
+                if _complete_drm(merged) is not None:
+                    drm = True
+                    break
     return {"recorder": "none", "recordings": False, "timers": False, "drm": drm}

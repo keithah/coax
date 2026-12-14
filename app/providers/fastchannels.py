@@ -36,7 +36,7 @@ from urllib.parse import quote
 import requests
 
 from . import catalog, m3u
-from .net import ProviderError, get, read_body
+from .net import RETRY_STATUSES, ProviderError, get, read_body
 
 log = logging.getLogger("coax.providers")
 
@@ -520,29 +520,63 @@ def _preview_text(data, channel, keys):
     return ""
 
 
+# Tri-state outcomes of _manifest_paired: PAIRED (the manifest answers anonymously as a DRM playlist, so the
+# capture is usable), UNFETCHABLE (a definite answer says the manifest does not pair: an auth refusal or a missing
+# playlist, or the playlist itself read clear/empty/not-a-playlist -- retrying cannot change that, so the caller
+# records it durably as drm_unfetchable) and TRANSIENT (the check itself could not complete -- timeout, connection
+# failure, a retryable status, a deadline or a body-read failure: no answer was reached, so the caller must LEAVE
+# THE ENTRY UNCATURED, never drm_unfetchable, and the next reconcile pass retries; fcsync._captured reads that
+# uncaptured entry as not-yet-captured and its per-run budget (BRIDGED_RESOLVE_PER_RUN) still bounds the retries).
+_PAIRED, _UNFETCHABLE, _TRANSIENT = "paired", "unfetchable", "transient"
+# Statuses whose answer is definite: the manifest was addressed and refused or not found. Always definite-invalid,
+# never retryable through this check.
+_DEFINITE_STATUSES = frozenset({401, 403, 404})
+_HTTP_STATUS_RE = re.compile(r"HTTP (\d{3})")
+
+
+def _paired_status(manifest_outcome):
+    """The HTTP status an outcome came from, when the transport error names one (net.get reports 'HTTP 404' inline
+    and 'failed after N attempts: HTTP 503' on exhaustion; read_body's errors carry no status)."""
+    found = _HTTP_STATUS_RE.findall(str(manifest_outcome))
+    return int(found[-1]) if found else None
+
+
 def _manifest_paired(provider, url, deadline):
-    """One bounded anonymous read of a DRM manifest candidate: paired only when it answers a playlist carrying an
-    EXT-X-KEY with METHOD=SAMPLE-AES (the Task 5 probe's directv case). Anything else - an error, a non-playlist or
-    a clear playlist - is not paired: the caller records drm_unfetchable instead of guessing, and the channel keeps
-    playing through the bridge. Never raises."""
+    """One bounded anonymous read of a DRM manifest candidate. Returns one of _PAIRED / _UNFETCHABLE /
+    _TRANSIENT (see the tri-state note above): paired only when it answers a playlist carrying an EXT-X-KEY
+    with METHOD=SAMPLE-AES (the Task 5 probe's directv case). A definite non-DRM answer (HTTP 401/403/404, a
+    clear playlist, an empty or non-playlist body) is _UNFETCHABLE: the caller records drm_unfetchable instead
+    of guessing, and the channel keeps playing through the bridge. A transport failure that never reached a
+    definite answer (timeout, connection error, a retryable 5xx/408/425/429 status, the overall deadline, a
+    dropped body) is _TRANSIENT: the entry is left uncaptured so the next reconcile retries it. Never raises."""
     if not url:
-        return False
+        return _UNFETCHABLE          # no candidate to check: definite, nothing to retry
     end = time.monotonic() + DRM_PAIR_DEADLINE
     if deadline is not None:
         end = min(end, deadline)
     absolute = url if "://" in url else base(provider) + (url if url.startswith("/") else "/" + url)
     try:
         resp = get(absolute, provider, label="FastChannels DRM manifest check", deadline=end, stream=True)
-    except ProviderError:
-        return False
+    except ProviderError as exc:
+        status = _paired_status(exc)
+        # net.get already retries RETRY_STATUSES internally; a ProviderError still naming one means every
+        # attempt came back that way (or the deadline cut the retries short) -- either way no definite answer
+        # was reached, so it stays transient and the next reconcile pass tries again.
+        if status in _DEFINITE_STATUSES:
+            return _UNFETCHABLE
+        if status is not None and status not in RETRY_STATUSES:
+            return _UNFETCHABLE     # a non-retryable status net.get refuses at once (e.g. 410): definite
+        return _TRANSIENT
     try:
         body = read_body(resp, end, "FastChannels DRM manifest check", DRM_PAIR_CAP)
     except (ProviderError, requests.RequestException):
-        return False
+        return _TRANSIENT           # deadline, size cap or a dropped connection mid-body: never reached an answer
     finally:
         resp.close()
     text = body.decode("utf-8", "ignore")
-    return text.lstrip().startswith("#EXTM3U") and "EXT-X-KEY" in text and "SAMPLE-AES" in text
+    if text.lstrip().startswith("#EXTM3U") and "EXT-X-KEY" in text and "SAMPLE-AES" in text:
+        return _PAIRED              # the anonymous DRM playlist pairing proves the manifest opens
+    return _UNFETCHABLE             # a clear playlist, an empty body or something that is not a playlist at all
 
 
 def resolve(provider, fc_id, deadline=None, gen=None):
@@ -576,7 +610,16 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             headers = channel.get(key) if isinstance(channel.get(key), dict) else data.get(key)
             if isinstance(headers, dict) and headers:
                 entry[key] = {str(k): str(v) for k, v in headers.items()}
-        if not _manifest_paired(provider, entry.get("preview_url") or play, deadline):
+        outcome = _manifest_paired(provider, entry.get("preview_url") or play, deadline)
+        if outcome == _TRANSIENT:
+            # No answer was reached (timeout/connection/5xx/deadline): leave the entry UNCATURED -- no
+            # license fields, no drm_unfetchable -- so fcsync's _captured() reads it as not-yet-captured
+            # and the next reconcile retries the pairing (bounded by BRIDGED_RESOLVE_PER_RUN). The play
+            # address and guide id above are still stored: they play through the bridge meanwhile.
+            log.info("FastChannels channel %s: its DRM manifest check did not complete (transient); "
+                     "leaving it uncaptured so the next sync retries (the bridge still plays it)", fc_id)
+            entry = {"play_url": entry["play_url"], "xmltv_id": entry["xmltv_id"]}
+        elif outcome == _UNFETCHABLE:
             entry["drm_unfetchable"] = True
             log.info("FastChannels channel %s: its DRM manifest did not answer anonymously as a DRM playlist; "
                      "no Kodi DRM handoff for it (the bridge still plays it)", fc_id)

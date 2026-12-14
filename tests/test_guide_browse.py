@@ -2261,6 +2261,58 @@ class ProgrammesCoreTest(GuideCase):
         with self.assertRaises(KeyError):
             self.browser.programmes("nonexistent", NOW, NOW + 3600)
 
+    def _hidden_in_dvr(self):
+        """Channel 1 is listed in "main" but its only Channels DVR copy is disabled there; its programmes come
+        from its own XMLTV guide."""
+        self.config["channels"] = [channel(1, "Raccoon News", guide={
+            "mode": "xmltv", "xmltv_id": "rn.us", "xmltv_provider": "p1"})]
+        self.config["lineups"][0]["channels"] = [1]
+        self.dvr({MAIN + "/coax-1": dvr("1", "Raccoon News", enabled=False)})
+        self.write("xmltv-p1", {"rn.us": [(NOW - 600, NOW + 3600, "Raccoon Hour")]})
+
+    def test_programmes_include_dvr_hidden_by_default_but_guide_rows_hide_it(self):
+        """The export keeps a listed channel whose only DVR copy is disabled; the Guide page still has no row."""
+        self._hidden_in_dvr()
+        self.assertEqual(self.keys(), [])                    # the page hides it
+        result = self.browser.programmes("main", NOW - 600, NOW + 3600)     # the export default keeps it
+        self.assertEqual([p.title for p in result[1]], ["Raccoon Hour"])
+        self.assertEqual(self.keys(), [])                    # and the page still hides it after the export built
+
+    def test_programmes_without_include_dvr_hidden_omits_the_channel(self):
+        """include_dvr_hidden=False is the Guide page's view: no programmes for the DVR-disabled channel."""
+        self._hidden_in_dvr()
+        self.assertEqual(self.browser.programmes("main", NOW - 600, NOW + 3600, include_dvr_hidden=False), {})
+
+    def test_built_cache_key_separates_include_dvr_hidden(self):
+        """One cache slot, two row sets: _Built.same() must not serve export rows to the page or the reverse."""
+        self._hidden_in_dvr()
+        page = browse._Built(self.config, {}, NOW, {}, [], False)
+        export = browse._Built(self.config, {}, NOW, {}, [], True)
+        self.assertTrue(page.same(self.config, {}))
+        self.assertFalse(page.same(self.config, {}, True))
+        self.assertFalse(export.same(self.config, {}))
+        self.assertTrue(export.same(self.config, {}, True))
+        self.browser.programmes("main", NOW - 600, NOW + 3600)      # builds and caches the export rows
+        self.assertTrue(self.browser._built.same(self.config, self.browser._built.stamps, True))
+        self.assertFalse(self.browser._built.same(self.config, self.browser._built.stamps))
+        self.assertEqual(self.keys(), [])       # the page rebuilds without it rather than reusing the export rows
+        self.assertFalse(self.browser._built.include_dvr_hidden)
+
+    def test_livetv_generate_includes_dvr_disabled_channel(self):
+        """livetv.generate (which calls programmes() with no flag) writes <programme> for the DVR-disabled
+        channel, and the Guide page still has no row for it."""
+        self._hidden_in_dvr()
+        from app.guide import livetv
+        with mock.patch.object(guide, "CACHE_DIR", self.cache):
+            path = livetv.generate("main", self.config, self.browser, now=NOW)
+        self.assertIsNotNone(path)
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('<programme start=', text)
+        self.assertIn('channel="coax-1"', text)
+        self.assertIn("<title>Raccoon Hour</title>", text)
+        self.assertEqual(self.keys(), [])                    # the page rows still hide it
+
 
 class WatchFeedsTest(GuideCase):
     # What each row can play (Browser.watch_info's feeds, Browser.watch_target)

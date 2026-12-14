@@ -536,6 +536,32 @@ class ResolveTests(unittest.TestCase):
                 self.assertEqual(got["license_url"], "https://lic.example/x")
                 self.assertNotIn("license_type", got)
 
+    def test_resolve_leaves_the_entry_uncaptured_on_a_transient_manifest_failure(self):
+        # A timeout/connection/5xx manifest check never reached a definite answer: resolve must NOT record
+        # drm_unfetchable and must leave the entry uncaptured (play address and guide id only), so fcsync's
+        # _captured() is False and the next reconcile retries the pairing.
+        self.serve_preview()
+        self.fake.set("/preview/drm/x.m3u8", (500, {}, b"boom"))   # retryable status, exhausted by net.get
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertNotIn("drm_unfetchable", got)
+        self.assertNotIn("license_url", got)      # uncaptured: none of the captured keys is present
+        self.assertNotIn("preview_url", got)
+        self.assertEqual((got["play_url"], got["xmltv_id"]), ("/play/drm/x.m3u8", "drm_src.x1"))
+        from app import fcsync
+        self.assertFalse(fcsync._captured(got))
+        self.assertEqual(fastchannels.load_state("p9")["resolved"]["2709"], got)
+
+    def test_resolve_records_drm_unfetchable_on_a_definite_404_and_stays_captured(self):
+        # A definite HTTP 404 is a final answer: drm_unfetchable is recorded and _captured() counts the
+        # entry as captured, so the next reconcile does not retry it.
+        self.serve_preview()
+        self.serve_manifest(status=404)
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertTrue(got["drm_unfetchable"])
+        self.assertEqual(got["license_url"], "https://lic.example/x")
+        from app import fcsync
+        self.assertTrue(fcsync._captured(got))
+
     def test_resolve_captures_a_type_field_raw_when_a_preview_carries_one(self):
         # No captured FC sample carries a type field (Task 5 probe): if one ever does, it is kept raw for
         # app.pvr to validate, never mapped or invented here.

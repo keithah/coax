@@ -107,13 +107,30 @@ def _reset_for_tests():
         _inflight = {}
 
 
-def _cache_key(lineup_id, cfg):
+def _catalog_stamps(browser):
+    """A sorted tuple of ((pid), stamp) from the browser's catalog stamps, () without a browser
+    or without the accessor (a StubBrowser in tests): the provider catalog stamps the browser
+    already holds via its _inputs, folded into the cache key."""
+    if browser is None:
+        return ()
+    stamps_of = getattr(browser, "catalog_stamps", None)
+    if not callable(stamps_of):
+        return ()
+    return tuple(sorted(stamps_of() or ()))
+
+
+def _cache_key(lineup_id, cfg, browser=None):
     """Compute the cache key for a lineup.
 
     Key = (RENDERER_VERSION, sorted(_index_stamps(cfg).items()),
            sha256(json of lineup-dict + its channel-dicts' fields + enabled provider ids
                   + per-provider event_groups tags + gracenote regions + sports guide),
-           _fallback_stamp(lineup_id))
+           _catalog_stamps(browser), _fallback_stamp(lineup_id))
+
+    The catalog stamps fold in so a provider catalog-only change (which can move a channel's
+    programmes source) regenerates the prog file even when no index stamp or config field
+    changed. `browser` defaults to None for callers with only (lineup_id, cfg): no catalog
+    stamps then, and every source test doubles without the accessor reads ().
 
     Returns None if cfg doesn't contain the lineup (KeyError) or any import fails.
     """
@@ -150,10 +167,11 @@ def _cache_key(lineup_id, cfg):
         ).encode()
         config_hash = hashlib.sha256(config_blob).hexdigest()
 
-        # Catalog stamps are deliberately absent: browse keeps its row cache keyed on internal
-        # inputs with no stamp accessor livetv can read here (a seam in browse.py would be needed).
-        # A catalog-only change surfaces through an index stamp or a config change instead.
-        return (RENDERER_VERSION, stamps_key, config_hash, _fallback_stamp(lineup_id))
+        # Provider catalog stamps (the browser's _inputs, via Browser.catalog_stamps): a
+        # catalog-only change can move a channel's programmes source with no index stamp or
+        # config change, so it must invalidate the prog file too.
+        return (RENDERER_VERSION, stamps_key, config_hash, _catalog_stamps(browser),
+                _fallback_stamp(lineup_id))
     except Exception:
         log.debug("livetv._cache_key failed for lineup %s", lineup_id, exc_info=True)
         return None
@@ -190,7 +208,7 @@ def ensure(lineup_id, cfg, browser, now=None):
     # Possible outcomes: "return_path", "first_gen", "spawn_regen", "return_stale"
     action = None
     lock = None
-    current_key = _cache_key(lineup_id, cfg)     # outside the guard: it hashes config and stats index files
+    current_key = _cache_key(lineup_id, cfg, browser)     # outside the guard: it hashes config and stats index files
 
     with _guard:
         _requested.add(lineup_id)
@@ -307,7 +325,7 @@ def prepare_lineups(cfg, browser, now=None):
             continue
 
         try:
-            current_key = _cache_key(lineup_id, cfg)
+            current_key = _cache_key(lineup_id, cfg, browser)
         except Exception:
             log.debug("livetv.prepare_lineups: cache key failed for %s", lineup_id, exc_info=True)
             continue
