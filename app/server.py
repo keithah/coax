@@ -484,6 +484,11 @@ class App:
             ch["_pnum"] = self.provider_num(ch)
         return cfg
 
+    def drop_dvr_devices(self):
+        """The DVR sync pushed: the lineup view's cached /devices answer is pre-push now."""
+        with self.dvr_devices_lock:
+            self.dvr_devices = None
+
     def lineup_m3u(self, cfg, lineup_id, part=None):
         """A lineup's M3U as Channels DVR gets it (provider numbers applied when the lineup sorts by them).
         The DVR sync compares this text, so a provider renumbering is pushed like any other change.
@@ -3306,20 +3311,34 @@ class Handler(BaseHTTPRequestHandler):
                 known = was_by_provider.get(r["provider"])
                 if known is None or r["stream_id"] not in known:
                     adding.add(r["provider"])
-        catalogs = {}
-        stamps = {}
-        for pid in adding & configured:
-            try:
-                catalogs[pid] = self.app.catalogs.get(pid)
-            except ApiError:
-                pass    # unreadable: the new stream is refused below
-            if catalogs.get(pid) is not None:
-                stamps[pid] = catalogs[pid]["stamp"]
+        def read_catalogs():
+            """{provider id: entry} and their stamps, read outside the config lock. An unreadable catalog
+            reads as missing (its new streams are refused below); the stamp says whether the entry is current."""
+            catalogs, stamps = {}, {}
+            for pid in adding & configured:
+                try:
+                    catalogs[pid] = self.app.catalogs.get(pid)
+                except ApiError:
+                    pass
+                if catalogs.get(pid) is not None:
+                    stamps[pid] = catalogs[pid]["stamp"]
+            return catalogs, stamps
+
+        catalogs, stamps = read_catalogs()
 
         def key(ref):
             return ref["provider"], ref["stream_id"]
 
         def mutate(cfg):
+            # Inside the same update that saves: a catalog refreshed since the read forces a re-read
+            # outside the lock (CatalogChanged), never a save against the stale entry. Checking in a
+            # separate update would leave a gap between the check and the write, and would write the
+            # config and notify listeners for a check that changes nothing.
+            for pid, stamp in stamps.items():
+                provider = next((p for p in cfg["providers"] if p["id"] == pid), None)
+                if provider is not None and provider.get("enabled", True) is not False \
+                        and self.app.catalogs.stamp(pid) != stamp:
+                    raise CatalogChanged()
             channels = {c["id"]: c for c in cfg["channels"]}
             updated, stale = [], []
             for cid, was, streams in items:
@@ -3332,44 +3351,26 @@ class Handler(BaseHTTPRequestHandler):
                 for r in channel["streams"]:
                     if key(r) not in have or not r.get("disabled"):
                         have[key(r)] = r    # a stored duplicate: the enabled copy wins, so the channel keeps playing
-                saved = [have[key(r)] if key(r) in have else {"provider": r["provider"], "stream_id": r["stream_id"]}
-                         for r in streams]
-                if streams and all(r.get("disabled") for r in saved):
-                    stale.append(cid)     # collapsing duplicates must not switch the channel off for playback
-                    continue
                 wanted = [key(r) for r in streams]
                 if len(set(wanted)) != len(wanted) or not set(have) <= set(wanted):
                     raise bad_request("streams of channel %s must list every current stream once" % cid)
                 for pid, sid in set(wanted) - set(have):
                     if not catalogs.get(pid) or sid not in catalogs[pid]["by_id"]:
                         raise bad_request("stream %s is not in the catalog of provider %s" % (sid, pid))
+                saved = [have[key(r)] if key(r) in have else {"provider": r["provider"], "stream_id": r["stream_id"]}
+                         for r in streams]
+                if streams and all(r.get("disabled") for r in saved):
+                    stale.append(cid)     # collapsing duplicates must not switch the channel off for playback
+                    continue
                 # A stored ref keeps its dict ("disabled" survives); a new one is stored clean, never disabled.
                 channel["streams"] = saved
                 updated.append(cid)
             return {"updated": updated, "stale": stale}
 
-        def check_stamps(cfg):
-            for pid, stamp in stamps.items():
-                provider = next((p for p in cfg["providers"] if p["id"] == pid), None)
-                if provider is not None and provider.get("enabled", True) is not False \
-                        and self.app.catalogs.stamp(pid) != stamp:
-                    raise CatalogChanged()
-            return None
-
         try:
-            self.app.store.update(check_stamps)
             return self.app.store.update(mutate)
         except CatalogChanged:      # a provider refreshed since the catalogs were read: read them again once
-            catalogs = {}
-            stamps = {}
-            for pid in adding & configured:
-                try:
-                    catalogs[pid] = self.app.catalogs.get(pid)
-                except ApiError:
-                    pass
-                if catalogs.get(pid) is not None:
-                    stamps[pid] = catalogs[pid]["stamp"]
-            self.app.store.update(check_stamps)
+            catalogs, stamps = read_catalogs()
             return self.app.store.update(mutate)
 
     def h_channel_feed(self, channel_id):
@@ -5074,7 +5075,8 @@ class Handler(BaseHTTPRequestHandler):
         """(module, syncer). The syncer is made on first use when main did not create one (tests)."""
         module = lazy("app.channels_dvr")
         if self.app.dvr is None:
-            self.app.dvr = module.Syncer(self.app.store, start=False, m3u_func=self.app.lineup_m3u)
+            self.app.dvr = module.Syncer(self.app.store, start=False, m3u_func=self.app.lineup_m3u,
+                                         on_pushed=self.app.drop_dvr_devices)
         return module, self.app.dvr
 
     def _dvr_call(self, func, *args):

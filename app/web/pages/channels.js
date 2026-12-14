@@ -838,7 +838,8 @@ async function onClick(e) {
     if (c) {
       // Capture focus before busy() disables the cell (which drops focus to <body>), and the cell it becomes.
       const sig = frameFocusSig(gf);
-      busy(gf, () => saveFirst(c, gf.dataset.provider, sig, postSaveFocusSig(sig)));
+      busy(gf, () => saveFirst(c, gf.dataset.provider, sig, postSaveFocusSig(sig),
+                               gf.hasAttribute("data-grid-first") ? (gf.dataset.stream || "") : ""));
     }
     return;
   }
@@ -859,13 +860,11 @@ async function onClick(e) {
       break;
     case "clear-filters": clearFilters(); renderFrame(); break;
     case "dvr-sync": busy(a, async () => {
-      const st = S;
       try {
         const r = await api.syncLineupDvr(a.dataset.lineup);
-        toast("Synced with Channels DVR", `${r?.guide_started ? "Channels reloaded and guide download started." : "Channels reloaded."} This list reads Channels DVR again within 30 seconds.`, "ok");
+        toast("Synced with Channels DVR", r?.guide_started ? "Channels reloaded and guide download started." : "Channels reloaded.", "ok");
       } catch (err) { toastError("Sync failed", err); return; }
-      loadView();
-      setTimeout(() => { if (S === st) loadView(); }, 31000);   // the server keeps Channels DVR's answer 30 s
+      loadView();   // the server drops its cached DVR answer when a sync pushes
     }); break;
     case "autonumber": autoNumberModal(); break;
     case "automatch": autoMatch(); break;
@@ -936,6 +935,7 @@ async function onChange(e) {
     const p = S.pending.get(id); p.backups[Number(t.dataset.bcheck)].checked = t.checked; t.closest(".bchip").classList.toggle("on", t.checked); refreshPendingBar();
   } else if (t.matches("[data-cat-provider]")) {
     S.cat.provider = t.value; S.cat.group = ""; S.cat.offset = 0; catFiltersChanged(); renderCatalogFilters(); loadCatalog();
+    $("[data-cat-provider]", root)?.focus({ preventScroll: true });   // the rebuild replaced the focused select
   } else if (t.matches("[data-cat-group]")) {
     S.cat.group = t.value; S.cat.offset = 0; catFiltersChanged(); loadCatalog();
   } else if (t.matches("[data-cat-all]")) {
@@ -1118,7 +1118,7 @@ function useFirstPreview(providerId, channels) {
     ch.to = choice;
     ch.streams = [
       {provider: String(choice.provider), stream_id: String(choice.stream_id)},
-      ...ch.was.filter((r) => !(String(r.provider) === String(choice.provider) && String(r.stream_id) === String(choice.stream_id)))
+      ...(ch.uniqRefs || ch.was).filter((r) => !(String(r.provider) === String(choice.provider) && String(r.stream_id) === String(choice.stream_id)))
     ];
     const toEl = m.el.querySelector(`[data-uf-to="${i}"]`);
     if (toEl) toEl.textContent = `${refLabel(ch.from)} → ${refLabel(ch.to)}`;
@@ -1151,9 +1151,22 @@ function useFirstPreview(providerId, channels) {
 
 // One grid cell click: a filled cell makes its stream first, a + adds the station match first. The plan decides
 // (the cell's own stream is display context only), saved at once like dragging, then the page reloads.
-async function saveFirst(c, providerId, focusSig, postSaveSig) {
+async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "") {
+  const st = S;
   // Plan from the channel as stored now, not the page's copy (a Disable elsewhere since the read).
   try { Object.assign(c, await api.getChannel(c.id)); } catch {}
+  if (S !== st) return;
+  // The cell the user clicked names a stream: if it is no longer that provider's first playable stream
+  // (another client moved one ahead of it), refresh and ask again rather than promoting a different one.
+  if (shownStreamId) {
+    const live = (c.streams || []).filter((s) => String(s.provider) === String(providerId) && !s.disabled && !s.missing);
+    if (!live.length || String(live[0].stream_id) !== String(shownStreamId)) {
+      toast("Streams changed", `${c.name} changed since this page was read. Showing the latest.`, "warn");
+      await reload();
+      if (S === st) restoreFrameFocus(postSaveSig);
+      return;
+    }
+  }
   const plan = planUseFirst(providerId, [c], S.view?.matches || {});
   const ch = plan.changes[0];
   const pname = providerName(S.providers, providerId);
@@ -1246,7 +1259,9 @@ async function autoMatch(onlyIds) {
   if (othersTab()) { toast("Nothing to match", `No coax channels are shown${shownUnder()}.`, "warn"); return; }
   const ids = onlyIds && onlyIds.length ? [...onlyIds] : S.selected.size ? [...S.selected] : visibleChannels().map((c) => c.id);
   if (!ids.length) { toast("Nothing to match", S.view && S.tab !== "dvr" ? `No coax channels are shown${shownUnder()}.` : "Add channels first.", "warn"); return; }
-  try { await api.automatchStart(ids); } catch (e) { toastError("Auto-match failed", e); return; }
+  const st = S;
+  try { await api.automatchStart(ids); } catch (e) { if (S === st) toastError("Auto-match failed", e); return; }
+  if (S !== st) return;   // left the page: the job runs server-side and the next visit picks it up
   if (S.view && (!S.selected.size || (onlyIds && onlyIds.length))) toast("Auto-match started", `${ids.length} channel${ids.length === 1 ? "" : "s"} shown${shownUnder()}.`, "info", 4000);
   watchAutoMatch();
 }
@@ -1638,8 +1653,10 @@ function candList(list, current) {
 // ---------- Streams / backups editor ----------
 const refKey = (s) => `${s.provider}:${s.stream_id}`;
 // The order list of a channel's streams (#bList in el): drag, Alt+arrows, Disable, remove and, with `first`, Play first.
-// `streams` is changed in place. `onDraw` runs after every redraw, `onDone` after every finished change.
-function orderList(el, streams, { first = false, onDraw = null, onDone = null, emptyText = "No streams yet." } = {}) {
+// `streams` is changed in place. `onDraw` runs after every redraw, `onDone` after every finished change. When `onOp`
+// is given it runs instead of `onDone`, with the one edit ({type: move|disable|remove, key, at?, disabled?}), so the
+// caller can apply that edit by stream identity to the server's current list rather than replacing it wholesale.
+function orderList(el, streams, { first = false, onDraw = null, onDone = null, onOp = null, emptyText = "No streams yet." } = {}) {
   const draw = () => {
     $("#bList", el).innerHTML = streams.length ? streams.map((s, i) => `<div class="backup-item ${i === 0 ? "primary" : ""} ${s.missing ? "missing" : ""} ${s.disabled ? "off" : ""}" data-i="${i}">
       <button class="drag-handle" data-bdrag aria-label="Move ${esc(s.name || s.stream_id)}, Alt plus arrow keys">${icon("grip")}</button>
@@ -1654,6 +1671,7 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, e
     onDraw?.();
   };
   const done = () => { draw(); onDone?.(); };
+  const opNow = (op) => { if (onOp) { onOp(op); } else { onDone?.(); } };
   const focusRef = (key, ctl) => {
     const i = streams.findIndex((s) => refKey(s) === key);
     if (i >= 0) $(`.backup-item[data-i="${i}"] [${ctl}]`, el)?.focus({ preventScroll: true });
@@ -1666,7 +1684,8 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, e
   list.addEventListener("pointerdown", (e) => {
     const it = e.target.closest(".backup-item");
     if (!it || e.button !== 0 || e.target.closest("[data-rm], [data-bfirst]")) return;
-    drag = { i: Number(it.dataset.i), y: e.clientY, on: false, id: e.pointerId, moved: false };
+    drag = { i: Number(it.dataset.i), y: e.clientY, on: false, id: e.pointerId, moved: false,
+             key: refKey(streams[Number(it.dataset.i)]) };
   });
   list.addEventListener("pointermove", (e) => {
     if (!drag || e.pointerId !== drag.id) return;
@@ -1693,11 +1712,11 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, e
   const endDrag = (e) => {
     if (!drag || (e && e.pointerId !== drag.id)) return;
     if (drag.on) { try { list.releasePointerCapture(drag.id); } catch {} }
-    const moved = drag.moved;
+    const moved = drag.moved, key = drag.key, at = drag.i;
     drag = null;
     list.classList.remove("reordering");
     $$(".dragging", list).forEach((x) => x.classList.remove("dragging"));
-    if (moved) onDone?.();
+    if (moved) opNow({ type: "move", key, at });
   };
   list.addEventListener("pointerup", endDrag);
   list.addEventListener("pointercancel", endDrag);
@@ -1708,7 +1727,8 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, e
     const i = Number(h.closest(".backup-item").dataset.i), j = e.key === "ArrowUp" ? i - 1 : i + 1;
     if (j < 0 || j >= streams.length) return;
     [streams[i], streams[j]] = [streams[j], streams[i]];
-    done();
+    draw();
+    opNow({ type: "move", key: refKey(streams[j]), at: j });
     focusRef(refKey(streams[j]), "data-bdrag");
   });
   el.addEventListener("click", (e) => {
@@ -1716,8 +1736,10 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, e
     if (rm) {
       const i = Number(rm.dataset.rm);
       const go = () => {
+        const key = refKey(streams[i]);
         streams.splice(i, 1);
-        done();
+        draw();
+        opNow({ type: "remove", key });
         const at = Math.min(i, streams.length - 1);
         if (at >= 0) $(`.backup-item[data-i="${at}"] [data-rm]`, el)?.focus({ preventScroll: true });
       };
@@ -1730,7 +1752,9 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, e
       const s = streams[Number(top.dataset.bfirst)];
       if (!s || s.disabled || s.missing) return;   // a stream that cannot play is never promoted to first
       const key = refKey(s);
-      const [x] = streams.splice(Number(top.dataset.bfirst), 1); streams.unshift(x); done();
+      const [x] = streams.splice(Number(top.dataset.bfirst), 1); streams.unshift(x);
+      draw();
+      opNow({ type: "move", key, at: 0 });
       focusRef(key, "data-bdrag");
     }
   });
@@ -1739,7 +1763,8 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, e
     if (!t) return;
     const key = refKey(streams[Number(t.dataset.boff)]);
     streams[Number(t.dataset.boff)].disabled = t.checked;
-    done();
+    draw();
+    opNow({ type: "disable", key, disabled: t.checked });
     focusRef(key, "data-boff");
   });
   return draw;
@@ -1841,46 +1866,58 @@ async function sidePanel(c) {
   m.el.classList.add("side");
   m.el.parentElement.classList.add("side-back");
   let queue = Promise.resolve();
-  // The panel's draft is a copy; another surface (the Status card's Disable, Smart Standby) may move the
-  // stored streams while it is open. Before each write, merge the draft's edit onto the server's current
-  // refs (flags another surface set survive a reorder here); on any failure, rebuild from the server.
-  const resync = async (rebuild = false) => {
-    const cur = await api.getChannel(c.id);
-    if (S !== st || !cur || !Array.isArray(cur.streams)) return false;
-    Object.assign(chById(c.id) || c, cur);
-    if (rebuild) {
-      streams.splice(0, streams.length, ...cur.streams.map((s) => ({ ...s })));   // the failed edit is dropped
-    } else {
-      const byKey = new Map(cur.streams.map((s) => [refKey(s), s]));
-      for (const s of streams) {
-        const fresh = byKey.get(refKey(s));
-        if (fresh) s.disabled = !!fresh.disabled;
-      }
-      if (allDisabled(streams)) streams.splice(0, streams.length, ...cur.streams.map((s) => ({ ...s })));
-    }
-    saved = streams.map((s) => ({ ...s }));
-    return true;
+  // Each edit is applied by stream identity to the server's current list when its turn comes, so a stream
+  // added, removed or disabled elsewhere while the panel is open is preserved, and a queued edit behind a
+  // failed one still applies (or reports itself gone). The panel's draft shows the edits at once; a failed
+  // edit rebuilds the draft from the server.
+  const rebuild = (cur) => {
+    const fresh = (cur && Array.isArray(cur.streams) ? cur.streams : []).map((s) => ({ ...s }));
+    streams.splice(0, streams.length, ...fresh);
+    saved = fresh.map((s) => ({ ...s }));
+    if (cur) Object.assign(chById(c.id) || c, cur);
   };
-  const save = () => {
-    if (allDisabled(streams)) { toast(...KEEP_ONE, "warn"); streams.splice(0, streams.length, ...saved.map((s) => ({ ...s }))); draw(); return; }
-    queue = queue.then(async () => {
-      try {
-        await resync();   // flags another surface set are merged into the draft before anything is sent
-        const r = await api.updateChannel(c.id, { streams: streamRefs(streams) });
-        saved = (r && r.id ? r.streams : streams).map((s) => ({ ...s }));
-        Object.assign(chById(c.id) || c, r && r.id ? r : { streams: saved.map((s) => ({ ...s })) });
-        if (S !== st) return;
-        settleHeld();
-        renderRows();
-        loadView();
-      } catch (err) {
-        toastError("Could not save streams", err);
-        try { await resync(true); } catch {}
-        if (!m.closed) draw();
-      }
+  const applyOp = async (op) => {
+    const cur = await api.getChannel(c.id);
+    if (S !== st) return;
+    Object.assign(chById(c.id) || c, cur);
+    const refs = (cur.streams || []).map((s) => ({ ...s }));
+    const idx = refs.findIndex((s) => refKey(s) === op.key);
+    if (idx < 0) {
+      toast("Streams changed elsewhere", "That stream is no longer on this channel; showing the latest.", "warn");
+      rebuild(cur);
+      if (!m.closed) draw();
+      return;
+    }
+    if (op.type === "remove") refs.splice(idx, 1);
+    else if (op.type === "disable") refs[idx].disabled = !!op.disabled;
+    else if (op.type === "move") { const [x] = refs.splice(idx, 1); refs.splice(Math.min(op.at, refs.length), 0, x); }
+    if (allDisabled(refs)) {
+      toast(...KEEP_ONE, "warn");
+      rebuild(cur);
+      if (!m.closed) draw();
+      return;
+    }
+    const r = await api.updateChannel(c.id, { streams: streamRefs(refs) });
+    saved = (r && r.id ? r.streams : refs).map((s) => ({ ...s }));
+    Object.assign(chById(c.id) || c, r && r.id ? r : { streams: saved.map((s) => ({ ...s })) });
+    if (S !== st) return;
+    settleHeld();
+    renderRows();
+    loadView();
+    // The draft predates a stream another surface added or removed: show the list as stored now.
+    if (streams.map(refKey).join(",") !== saved.map(refKey).join(",")) {
+      rebuild(chById(c.id) || c);
+      if (!m.closed) draw();
+    }
+  };
+  const onOp = (op) => {
+    queue = queue.then(() => applyOp(op)).catch(async (err) => {
+      toastError("Could not save streams", err);
+      try { rebuild(await api.getChannel(c.id)); } catch {}
+      if (!m.closed) draw();
     });
   };
-  const draw = orderList(m.el, streams, { first: true, onDone: save });
+  const draw = orderList(m.el, streams, { first: true, onOp });
   m.el.addEventListener("change", async (e) => {
     const t = e.target.closest("[data-side-on]");
     if (!t) return;
@@ -1922,12 +1959,14 @@ function lineupModal(ids) {
   });
   $$("[data-l]", m.el).forEach((cb) => { if (state.get(cb.dataset.l) === null) cb.indeterminate = true; cb.onchange = () => state.set(cb.dataset.l, cb.checked); });
   $("[data-save]", m.el).onclick = (e) => busy(e.currentTarget, async () => {
+    let saved = 0;
     try {
       for (const c of chans) {
         const cur = new Set(lineupsOf(c));
         for (const [lid, v] of state) { if (v === true) cur.add(lid); else if (v === false) cur.delete(lid); }
         const r = await api.updateChannel(c.id, { lineups: [...cur] });
         c.lineups = r?.lineups || [...cur];
+        saved++;
       }
       invalidate("lineups");
       try { setLineups(await loadLineups(true)); } catch {}
@@ -1935,7 +1974,15 @@ function lineupModal(ids) {
       m.close();
       renderFrame();
       loadView();
-    } catch (err) { toastError("Could not update lineups", err); }
+    } catch (err) {
+      toastError("Could not update lineups", err);
+      if (saved) {   // earlier channels committed: the list behind must not keep showing their old lineups
+        invalidate("lineups");
+        try { setLineups(await loadLineups(true)); } catch {}
+        renderFrame();
+        loadView();
+      }
+    }
   });
 }
 export function guideBadge(g) {

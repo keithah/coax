@@ -175,6 +175,12 @@ console.log(JSON.stringify(out));
         self.assertEqual(clash2([1], 10.04), ["10.0"])   # 10.04 saves as 10.0, which D holds
         # A disabled selected channel is not renumbered (onlyEnabled) but keeps its number: still a holder.
         self.assertEqual(self.run_js("return numberClashes([3, 1], %s, 30, 1, true);" % json.dumps(chans)), ["30"])
+        # Holders are checked per target: A (X) takes 10, B (Y) takes 11; an X-only holder of 11 is no clash for B.
+        chans3 = [dict(channel(1, "A"), number="1", lineups=["x"]), dict(channel(2, "B"), number="2", lineups=["y"]),
+                  dict(channel(3, "H"), number="11", lineups=["x"])]
+        self.assertEqual(self.run_js("return numberClashes([1, 2], %s, 10, 1, false);" % json.dumps(chans3)), [])
+        chans4 = chans3 + [dict(channel(4, "H2"), number="10", lineups=["x"])]
+        self.assertEqual(self.run_js("return numberClashes([1, 2], %s, 10, 1, false);" % json.dumps(chans4)), ["10"])
 
     def test_badge_priority(self):
         two = [stream("p1", "1"), stream("p2", "2")]
@@ -232,6 +238,19 @@ console.log(JSON.stringify(out));
         self.assertEqual(c["was"], [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"},
                                     {"provider": "p1", "stream_id": "11"}])
         self.assertEqual(c["streams"], [{"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "21"}])
+
+    def test_an_enabled_duplicate_survives_a_disabled_copy(self):
+        # Stored [p2/21, p1/11 disabled, p1/11 enabled]: the enabled copy is the playable one to move.
+        ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11", disabled=True), stream("p1", "11"))
+        got = self.run_js("return planUseFirst('p1', %s, {});" % json.dumps([ch]))
+        self.assertEqual(got["skipped"], [])
+        c = got["changes"][0]
+        self.assertEqual(c["streams"], [{"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "21"}])
+        self.assertEqual(c["uniqRefs"], [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"}])
+
+    def test_preview_picker_rebuilds_from_the_deduplicated_refs(self):
+        src = read("pages", "channels.js")
+        self.assertIn("(ch.uniqRefs || ch.was).filter", src)   # never the stored duplicates back in
 
     def test_a_match_the_channel_already_holds_is_not_added_again(self):
         # Streams changed since the view was read: the match is now a disabled stream on the channel.

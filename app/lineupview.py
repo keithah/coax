@@ -37,8 +37,8 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         elif isinstance(lineup.get("start_number"), int):
             note = "start number"
         # added is False when Channels DVR was read and lacks any of the lineup's sources (a split lineup has two).
-        lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note,
-                        "added": devices is None or all(device is not None for device in source.values())})
+        added = devices is None or all(device is not None for device in source.values())
+        lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added})
         renumbers = (lineup.get("dvr") or {}).get("numbering") == "ignore"    # Channels DVR numbers this source itself
         if numbered_cfg and lineup.get("sort") == "provider":
             if not pnum_done:
@@ -58,7 +58,9 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             station = output.sends_station(lineup, ch)
             mine = _station(station)    # "" for one that is no number: Channels DVR would never show it
             diff = []
-            if source[part] is not None:
+            # A lineup Channels DVR does not have (a part source missing too) shows no per-row badges:
+            # the header says it is not added, and badges nobody counts or can Sync would only confuse.
+            if added and source[part] is not None:
                 their = theirs[part].get(coax_id)
                 if their is None:
                     diff = ["missing"]

@@ -65,14 +65,14 @@ export function numberClashes(ids, channels, start, step, onlyEnabled) {
   const targets = ids.map((id) => byId.get(id)).filter((c) => c && (!onlyEnabled || c.enabled !== false));
   const renumbered = new Set(targets.map((c) => c.id));
   const lineupsOf = (c) => c.lineups || [];
-  const holders = channels.filter((c) => !renumbered.has(c.id) && c.number !== "" && c.number != null &&
-    lineupsOf(c).some((l) => targets.some((t) => lineupsOf(t).includes(l))));
-  const held = new Set(holders.map((c) => Math.round(Number(c.number) * 10)));
+  const holders = channels.filter((c) => !renumbered.has(c.id) && c.number !== "" && c.number != null);
   const clashes = [];
   targets.forEach((t, i) => {
     const given = Math.round((start + i * step) * 10);
     const shown = fmtNumber(start + i * step);
-    if (held.has(given) && !clashes.includes(shown)) clashes.push(shown);
+    // Only a holder sharing a lineup with this target clashes with the number it would take.
+    if (holders.some((h) => Math.round(Number(h.number) * 10) === given && lineupsOf(h).some((l) => lineupsOf(t).includes(l)))
+        && !clashes.includes(shown)) clashes.push(shown);
   });
   return clashes;
 }
@@ -140,15 +140,15 @@ export function planUseFirst(providerId, channels, matches) {
     seen.add(String(c.id));
 
     // A stored duplicate (the same ref twice) is planned once: `was` keeps every stored ref, `streams` each key once.
+    // When one key is stored once disabled and once enabled, the enabled copy is the one that survives.
     const streams = c.streams || [];
     const was = streams.map(refOf);
-    const seenKey = new Set();
-    const uniq = streams.filter((s) => {
+    const seenKey = new Map();
+    for (const s of streams) {
       const k = `${s.provider}:${s.stream_id}`;
-      if (seenKey.has(k)) return false;
-      seenKey.add(k);
-      return true;
-    });
+      if (!seenKey.has(k) || (seenKey.get(k).disabled && !s.disabled)) seenKey.set(k, s);
+    }
+    const uniq = streams.filter((s) => seenKey.get(`${s.provider}:${s.stream_id}`) === s);
     const live = uniq.filter((s) =>
       String(s.provider) === pid && !s.disabled && !s.missing);
     const first = uniq.find((s) => !s.disabled && !s.missing) || null;
@@ -165,6 +165,7 @@ export function planUseFirst(providerId, channels, matches) {
         name: c.name || "",
         was,
         streams: [refOf(pick), ...rest],
+        uniqRefs: uniq.map(refOf),   // the deduplicated refs: the preview picker rebuilds the order from these
         from: labelOf(first),
         to: labelOf(pick),
         choices: live.map(labelOf)
@@ -192,6 +193,7 @@ export function planUseFirst(providerId, channels, matches) {
           {provider: pid, stream_id: choices[0].stream_id},
           ...uniq.map(refOf)
         ],
+        uniqRefs: uniq.map(refOf),
         from: labelOf(first),
         to: choices[0],
         choices

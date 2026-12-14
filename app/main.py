@@ -66,11 +66,11 @@ def start_hub(store):
         return None
 
 
-def start_dvr_sync(store, m3u_func=None):
+def start_dvr_sync(store, m3u_func=None, on_pushed=None):
     """Keep Channels DVR sources of added lineups in step with config changes and provider refreshes."""
     try:
         dvr = importlib.import_module("app.channels_dvr")
-        return dvr.Syncer(store, m3u_func=m3u_func).register()
+        return dvr.Syncer(store, m3u_func=m3u_func, on_pushed=on_pushed).register()
     except Exception:  # noqa: BLE001 - coax works without the DVR sync
         log.exception("Channels DVR sync failed to start")
         return None
@@ -249,7 +249,7 @@ def main(argv=None):
             hub.health = app.health
     except Exception:  # noqa: BLE001 - coax streams without feed health
         log.exception("feed health failed to start")
-    app.dvr = start_dvr_sync(store, app.lineup_m3u)
+    app.dvr = start_dvr_sync(store, app.lineup_m3u, app.drop_dvr_devices)
     app.dvrmon = start_dvrmon(store, os.path.dirname(os.path.abspath(path)))
     try:
         app.fcsync = importlib.import_module("app.fcsync").FcSync(store).register().start()

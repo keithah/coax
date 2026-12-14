@@ -184,12 +184,12 @@ class Dvr(Case):
     def test_malformed_devices_are_an_error_not_an_empty_source(self):
         # A source whose channel list could not be read must fail the check, not read as a source
         # with no channels (which would mark every expected channel missing and offer a Sync).
-        ok = [{"DeviceID": "A", "Channels": [{"ID": "1"}]}, {"DeviceID": "C"}, "x"]
+        ok = [{"DeviceID": "A", "Channels": [{"ID": "1"}]}, {"DeviceID": "C"}]
         with mock.patch("app.channels_dvr._call", return_value=ok):
             got = channels_dvr.devices({})
         self.assertEqual([d["Channels"] for d in got], [[{"ID": "1"}], []])
         lineupview.build(config([channel(1, "Raccoon News")]), {}, got)
-        for bad in ([{"DeviceID": "B", "Channels": "x"}], [{"DeviceID": "B", "Channels": ["x"]}]):
+        for bad in ([{"DeviceID": "B", "Channels": "x"}], [{"DeviceID": "B", "Channels": ["x"]}], ["x"]):
             with mock.patch("app.channels_dvr._call", return_value=bad):
                 with self.assertRaises(channels_dvr.DvrError):
                     channels_dvr.devices({})
@@ -256,6 +256,16 @@ class Split(Case):
         view = lineupview.build(cfg, {}, [
             device("M3U-coaxmain", theirs("coax-2", "41", "TS Cats", "222"),
                    theirs("coax-game-6000", "6000", "Raccoons at Cats"))])
+        self.assertIs(view["lineups"][0]["added"], False)
+        self.assertEqual([r["diff"] for r in view["rows"]], [[], [], []])
+
+    def test_a_partly_missing_lineup_shows_no_row_diffs(self):
+        # The HLS part exists and its channel differs there, but the lineup is not added (the TS part
+        # is missing): no per-row badges, which nobody counts and no Sync is offered for.
+        cfg = config([self.hls(1, "HLS Cats", "40", "111"), self.ts(2, "TS Cats", "41", "222")],
+                     [{"id": "main", "name": "Main", "channels": [1, 2], "direct_hls": True}])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmainhls", theirs("coax-1", "40", "HLS Dogs", "111"))])
         self.assertIs(view["lineups"][0]["added"], False)
         self.assertEqual([r["diff"] for r in view["rows"]], [[], [], []])
 
@@ -542,31 +552,37 @@ class Orders(Served):
 
     def test_a_catalog_refresh_between_read_and_save_is_revalidated(self):
         # The catalog the handler read has stream 3; by the save it has refreshed without it.
-        # The stamp check inside the update must force a re-read, and the re-read refuses the add.
+        # The stamp check inside the saving update must force a re-read, and the re-read refuses the add.
+        # Keyed on events, not call numbers: the first stamp() consulted after the handler's read lies
+        # once (the refresh), and the handler's re-read then returns the refreshed entry without stream 3.
         real_get = servermod.CatalogCache.get
         real_stamp = servermod.CatalogCache.stamp
-        calls = {"get": 0, "stamp": 0}
-        refreshed_stamp = [None]
+        calls = {"get": 0}
+        refreshed = []
+        lie = {"armed": False, "spent": False}
 
         def fake_get(cache, pid):
-            calls["get"] += 1
             entry = real_get(cache, pid)
-            if entry is not None and calls["get"] == 2:    # the retry's re-read: 3 has gone
-                entry = dict(entry, by_id={k: v for k, v in entry["by_id"].items() if k != "3"})
+            calls["get"] += 1
+            if entry is not None:
+                lie["armed"] = True
+                if refreshed:
+                    entry = dict(entry, by_id={k: v for k, v in entry["by_id"].items() if k != "3"})
             return entry
 
         def fake_stamp(cache, pid):
-            calls["stamp"] += 1
             stamp = real_stamp(cache, pid)
-            if calls["stamp"] == 2 and stamp is not None:  # the check inside the first update
-                refreshed_stamp[0] = stamp
+            if lie["armed"] and not lie["spent"] and stamp is not None:
+                lie["spent"] = True
+                refreshed.append(pid)     # a refresh landed between the read and the check
                 return stamp + 1
             return stamp
 
         with mock.patch.object(servermod.CatalogCache, "get", fake_get), \
                 mock.patch.object(servermod.CatalogCache, "stamp", fake_stamp):
             code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
-        self.assertIsNotNone(refreshed_stamp[0])   # the in-update check really ran
+        self.assertTrue(refreshed)          # the in-update check saw the refresh and forced the re-read
+        self.assertGreaterEqual(calls["get"], 2)
         self.assertEqual(code, 400)
         self.assertEqual(self.stored(1), refs("1"))
 

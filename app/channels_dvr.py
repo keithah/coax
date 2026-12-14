@@ -262,7 +262,7 @@ def devices(cfg):
     out = []
     for d in answer:
         if not isinstance(d, dict):
-            continue
+            raise DvrError("Channels DVR did not answer /devices with device records")
         channels = d.get("Channels")
         if channels is None:
             channels = []
@@ -653,8 +653,9 @@ class Syncer:
     """Keeps Channels DVR sources in step with coax. Register with store.listeners.append(syncer.on_change)."""
 
     def __init__(self, store, debounce=3.0, m3u_func=None, xmltv_refresh=None, start=True, events_refresh=None,
-                 collections_sync=None, resolve=None):
+                 collections_sync=None, resolve=None, on_pushed=None):
         self.store = store
+        self.on_pushed = on_pushed or (lambda: None)   # called after a pass or Sync now actually pushed to the DVR
         self.resolve = resolve or _default_resolve
         self.collections_sync = collections_sync or _default_collections_sync
         self.debounce = debounce
@@ -796,6 +797,11 @@ class Syncer:
                 self._check_games(cfg, lineup_id, came)
         self._force_guide(cfg, renumbered)
         self._record(cfg)
+        if any((r or {}).get("refreshed") or (r or {}).get("source_updated") for r in self.results.values()):
+            try:
+                self.on_pushed()
+            except Exception:  # noqa: BLE001 - the hook only drops a cache; the sync itself is done
+                log.exception("Channels DVR sync push hook failed")
         # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
         # those passes look up new names (cached, the next 48 h only), after pushing, so a lookup that waits on
         # ESPN never holds a config change back; the next tick's fingerprint carries the answers to Channels DVR.
@@ -986,6 +992,11 @@ class Syncer:
             result = self._sync(cfg, lineup_id, force=True)
             self._force_guide(cfg, [lineup_id] if (result or {}).get("renumbered") else [])
             self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
+            if (result or {}).get("refreshed") or (result or {}).get("source_updated"):
+                try:
+                    self.on_pushed()
+                except Exception:  # noqa: BLE001
+                    log.exception("Channels DVR sync push hook failed")
         finally:
             with self._state_lock:
                 self._running -= 1
