@@ -1178,6 +1178,10 @@ class Syncer:
             # numbers another lineup has or left.
             moved = self._moved(lineup_id, (before or {}).get("numbers") or {}, self.baseline[lineup_id]["numbers"])
             self._force_guide(self.store.get(), [lineup_id] if moved else [])
+            try:
+                self.on_pushed()   # an Add pushes a source too: the lineup view's cache is stale now
+            except Exception:  # noqa: BLE001
+                log.exception("Channels DVR sync push hook failed")
             return result
 
     def last_result(self, lineup_id):

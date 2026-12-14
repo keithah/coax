@@ -630,6 +630,28 @@ class Orders(Served):
                                     "streams": refs("2", "1", "3")})
             self.assertEqual((code, body), (200, {"updated": [], "stale": [2]}))
 
+    def test_a_new_stream_in_an_event_group_is_refused_alone(self):
+        # The preview matched stream 3 while its group was ordinary; the group was tagged as an event
+        # group since. Saving it first would make the channel source-only: stale, not saved.
+        def tag(cfg):
+            for p in cfg["providers"]:
+                if p["id"] == "p1":
+                    p["groups"] = ["News", "PPV"]
+                    p["event_groups"] = {"PPV": {"kind": "slots", "zone": "Eastern"}}
+        self.store.update(tag)
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "PPV" if i == "3" else "News"}
+                                               for i in "123"], "groups": []})
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
+        self.assertEqual(self.stored(1), refs("1"))
+
+    def test_an_all_stale_save_writes_nothing(self):
+        before = self.store.get()
+        code, body = self.post({"id": 9, "was": refs("1"), "streams": refs("1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [9]}))
+        self.assertEqual(self.store.get(), before)
+
     def test_channel_update_was_streams_compare_and_swap(self):
         # The side panel reads the streams, edits by identity, and sends back what it read: if the
         # stored list moved meanwhile (another surface wrote), the write is refused with 409.

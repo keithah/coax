@@ -417,6 +417,14 @@ class SyncerTests(DvrTestCase):
         self.wait_idle()
         self.assertEqual(self.fake.calls(), [])
 
+    def test_on_pushed_fires_on_add_and_sync_now_only_when_they_push(self):
+        pushed = []
+        self.syncer.on_pushed = lambda: pushed.append(1)
+        self.syncer.add("cable", {"guide": "gracenote_xmltv"})
+        self.assertEqual(pushed, [1])          # an Add pushes a source
+        self.syncer.sync_now("cable")
+        self.assertEqual(pushed, [1, 1])       # Sync now pushes too
+
     def test_on_pushed_fires_for_a_pushing_pass_only(self):
         # The lineup view drops its /devices cache when the sync pushes; a pass that pushed nothing
         # (the tick, an unrelated change) must not fire it again.

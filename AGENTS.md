@@ -1109,7 +1109,9 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   ids can match: FastChannels today; the xtream, m3u and hdhomerun catalogs carry `tvg_id`, not a Gracenote
   station id; streams FastChannels marks unplayable and event-group streams never match); reads
   `channels_dvr.devices` only when the DVR output is on and keeps the answer 30 s in
-  `App.dvr_devices` (a malformed `/devices` answer is an error, never an empty source). A split lineup
+  `App.dvr_devices` (a malformed `/devices` answer is an error, never an empty source; the sync drops the
+  cached answer whenever it pushes, via `Syncer(on_pushed=…)` to `App.drop_dvr_devices`, generation-guarded
+  so an in-flight read cannot re-cache a pre-push answer). A split lineup
   (`channels_dvr._parts`) is one lineup: each channel is compared with the
   DVR device of its part (an HLS channel with `M3U-coax<id>hls`, a game or TS channel with the TS source),
   `added` needs every part, and a stale part source of a switched-off lineup is an extra of that lineup
@@ -1120,10 +1122,16 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   focus and caret and holds the redraw during a row drag. Row click opens `sidePanel` (streams saved at once, never a switch; Guide, edit,
   lineups and Add backup reuse the existing dialogs); **+ Add channels** is the catalog as a `cat-panel` over
   the list. `POST /api/channels/stream-orders` (`h_channels_stream_orders`, `api.streamOrders`): saves
-  reviewed orders in one update, refuses a channel whose current refs differ from `was` as stale (the rest
-  apply), requires every current stream exactly once, keeps the stored ref so `disabled` survives, refuses a
-  new stream not in its provider catalog with 400 and nothing saved (a catalog it cannot read refuses its new
-  streams the same way), and never tells the hub to switch. The Use provider first preview and the grid cells
+  reviewed orders in one update, refuses a channel whose current refs (flags included) differ from `was`
+  as stale (the rest apply), requires every current stream exactly once (a duplicated key is the one 400),
+  keeps the stored ref so `disabled` survives, and refuses alone (stale, never a batch-wide failure) a
+  channel whose order drops a current stream, adds one no longer in its provider catalog (a catalog it
+  cannot read refuses its new streams the same way), adds one whose group became an event group since the
+  preview, or would collapse duplicates into an all-disabled list it previously played from; an all-stale
+  save writes nothing. `PUT /api/channels/<id>` takes an optional `was_streams` compare-and-swap (409 when
+  the stored streams moved since the caller read them), which the side panel sends with each edit; the
+  panel itself applies each edit by stream identity (with its duplicate occurrence) to a fresh read, and
+  never tells the hub to switch. The Use provider first preview and the grid cells
   call it now (`api.streamOrders`); see below.
 - Use provider first (`planUseFirst` in pages/lineupview.js) and the provider grid (`gridRowHtml`):
   selection bar select over switched-on providers, options *Use provider first* and *Use <provider> first*,

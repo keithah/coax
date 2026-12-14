@@ -57,21 +57,23 @@ export function fmtNumber(v) {
 }
 
 // The numbers Auto-number would give `ids` (start, then step by step, in order; only enabled ones when asked) that
-// a channel outside the renumbered ones already has. A number only clashes within a lineup both channels share, and
-// a selected channel that is not renumbered (disabled, with onlyEnabled) keeps its number and can still clash.
-// The server rounds to one decimal on save, so 10.04 and a stored 10 are the same number there.
-export function numberClashes(ids, channels, start, step, onlyEnabled) {
+// a channel outside the renumbered ones already has. A number only clashes within a lineup both channels share
+// that sends the channels' own numbers: a lineup numbering by position (a start number, a TV lineup's numbers,
+// `positional`) sends neither stored number, so neither can clash there. A selected channel that is not
+// renumbered (disabled, with onlyEnabled) keeps its number and can still clash. The server rounds to one
+// decimal on save, so 10.04 and a stored 10 are the same number there.
+export function numberClashes(ids, channels, start, step, onlyEnabled, positional = new Set()) {
   const byId = new Map(channels.map((c) => [c.id, c]));
   const targets = ids.map((id) => byId.get(id)).filter((c) => c && (!onlyEnabled || c.enabled !== false));
   const renumbered = new Set(targets.map((c) => c.id));
-  const lineupsOf = (c) => c.lineups || [];
+  const storedLineups = (c) => (c.lineups || []).filter((l) => !positional.has(l));
   const holders = channels.filter((c) => !renumbered.has(c.id) && c.number !== "" && c.number != null);
   const clashes = [];
   targets.forEach((t, i) => {
     const given = Math.round((start + i * step) * 10);
     const shown = fmtNumber(start + i * step);
-    // Only a holder sharing a lineup with this target clashes with the number it would take.
-    if (holders.some((h) => Math.round(Number(h.number) * 10) === given && lineupsOf(h).some((l) => lineupsOf(t).includes(l)))
+    if (holders.some((h) => Math.round(Number(h.number) * 10) === given &&
+        storedLineups(h).some((l) => storedLineups(t).includes(l)))
         && !clashes.includes(shown)) clashes.push(shown);
   });
   return clashes;
@@ -173,8 +175,9 @@ export function planUseFirst(providerId, channels, matches) {
       continue;
     }
 
-    // A match the channel already holds (its streams changed since the view was read) is not added again:
-    // the server refuses a duplicated ref, so plan only from matches the current streams do not carry.
+    // A match is added only when the channel has no stream from that provider at all: a disabled or
+    // vanished ref counts as having one (the design), and a match it already holds is never added again.
+    if (uniq.some((s) => String(s.provider) === pid)) { skipped.push({id: c.id, name: c.name || ""}); continue; }
     const heldKeys = new Set(uniq.map((s) => `${String(s.provider)}:${String(s.stream_id)}`));
     const found = ((matches || {})[String(c.id)] || {})[pid] || [];
     const usable = found.filter((m) =>

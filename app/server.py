@@ -119,6 +119,11 @@ def not_found(message="not found"):
     return ApiError(404, message)
 
 
+class _NoChange(Exception):
+    """Raised inside a ConfigStore.update mutate that decided nothing applies: the store then writes
+    nothing and notifies nobody (it only writes after mutate returns)."""
+
+
 class CatalogChanged(ApiError):
     """A provider's catalog was refreshed while a change that read it waited for the config lock."""
     def __init__(self):
@@ -299,6 +304,7 @@ class App:
         self.testing_lock = threading.Lock()
         self.dvr_devices = None     # (url, read at, devices, error): the lineup view's last read of Channels DVR
         self.dvr_devices_lock = threading.Lock()   # one such read at a time; concurrent misses share its answer
+        self.dvr_devices_gen = 0    # bumped by drop_dvr_devices: an in-flight read must not re-cache a pre-push answer
         self.lineup_match = None    # the last Match the TV lineup run: {lineup, state, done, total, created, off, ...}
         # Unsaved Auto-match suggestions (the Channels page's checks included) live on disk until you Save or
         # Discard them, so a reload, another device or a restart never loses them and nothing is applied for you.
@@ -485,9 +491,11 @@ class App:
         return cfg
 
     def drop_dvr_devices(self):
-        """The DVR sync pushed: the lineup view's cached /devices answer is pre-push now. A plain
-        assignment (the GIL makes it atomic): never queue the sync thread behind a slow DVR read
-        holding dvr_devices_lock."""
+        """The DVR sync pushed: the lineup view's cached /devices answer is pre-push now. Lock-free
+        (the GIL makes the assignments atomic): never queue the sync thread behind a slow DVR read
+        holding dvr_devices_lock. The generation bump also stops a read already in flight from
+        re-caching the answer it started before the push."""
+        self.dvr_devices_gen += 1
         self.dvr_devices = None
 
     def lineup_m3u(self, cfg, lineup_id, part=None):
@@ -823,6 +831,11 @@ def stream_refs(value, what="streams"):
             ref["disabled"] = True   # never played and never used as a backup; stays listed
         refs.append(ref)
     return refs
+
+
+def stream_sig(refs):
+    """A stream list as comparable signatures: (provider, stream_id, disabled) per ref, in order."""
+    return [(r["provider"], r["stream_id"], bool(r.get("disabled"))) for r in refs]
 
 
 def number_value(text):
@@ -3000,12 +3013,14 @@ class Handler(BaseHTTPRequestHandler):
                     if cached and cached[0] == url and time.time() - cached[1] < 30:
                         url, at, devices, error = cached
                     else:
+                        gen = app.dvr_devices_gen
                         try:
                             devices = dvr.devices(cfg)
                         except dvr.DvrError as exc:   # the message can hold the address and its login
                             error = lazy("app.guide.dvrguide")._error(exc)
                         at = time.time()
-                        app.dvr_devices = (url, at, devices, error)
+                        if app.dvr_devices_gen == gen:   # no push landed during the read
+                            app.dvr_devices = (url, at, devices, error)
         view = lazy("app.lineupview").build(cfg, self._picked_catalogs(cfg), devices,
                                             lambda c, _lineup: app.with_provider_numbers(c))
         view.update(checked_at=int(at) if devices is not None else 0, error=error)
@@ -3102,10 +3117,7 @@ class Handler(BaseHTTPRequestHandler):
             if "was_streams" in body:
                 # Compare-and-swap for a caller that read the streams it is replacing (the side panel):
                 # if they moved since the read, refuse rather than overwrite another surface's edit.
-                was = stream_refs(body["was_streams"])
-                have = [(r["provider"], r["stream_id"], bool(r.get("disabled"))) for r in channel["streams"]]
-                want = [(r["provider"], r["stream_id"], bool(r.get("disabled"))) for r in was]
-                if have != want:
+                if stream_sig(channel["streams"]) != stream_sig(stream_refs(body["was_streams"])):
                     raise ApiError(409, "the channel's streams changed since they were read")
             for key in ("number", "name", "group", "logo", "enabled", "streams"):
                 if key in body:
@@ -3354,8 +3366,7 @@ class Handler(BaseHTTPRequestHandler):
             updated, stale = [], []
             for cid, was, streams in items:
                 channel = channels.get(cid)
-                if channel is None or [ (key(r), bool(r.get("disabled"))) for r in channel["streams"]] != \
-                        [(key(r), bool(r.get("disabled"))) for r in was]:
+                if channel is None or stream_sig(channel["streams"]) != stream_sig(was):
                     stale.append(cid)     # changed since the preview, a stream disabled among them included
                     continue
                 have = {}
@@ -3364,13 +3375,15 @@ class Handler(BaseHTTPRequestHandler):
                         have[key(r)] = r    # a stored duplicate: the enabled copy wins, so the channel keeps playing
                 wanted = [key(r) for r in streams]
                 if len(set(wanted)) != len(wanted):
-                    raise bad_request("streams of channel %s must list every current stream once" % cid)
+                    raise bad_request("streams of channel %s lists a stream twice" % cid)
                 if not set(have) <= set(wanted):
                     stale.append(cid)     # a current stream is missing from the order: changed since the preview
                     continue
                 if any(not catalogs.get(pid) or sid not in catalogs[pid]["by_id"]
+                       or in_event_group(next((p for p in cfg["providers"] if p["id"] == pid), {}),
+                                         catalogs[pid]["by_id"][sid])
                        for pid, sid in set(wanted) - set(have)):
-                    stale.append(cid)     # a new stream vanished from its catalog since the preview
+                    stale.append(cid)     # a new stream vanished, or its group became an event group, since the preview
                     continue
                 saved = [have[key(r)] if key(r) in have else {"provider": r["provider"], "stream_id": r["stream_id"]}
                          for r in streams]
@@ -3381,13 +3394,20 @@ class Handler(BaseHTTPRequestHandler):
                 # A stored ref keeps its dict ("disabled" survives); a new one is stored clean, never disabled.
                 channel["streams"] = saved
                 updated.append(cid)
+            if not updated:
+                raise _NoChange    # nothing applied: no config write, no listener broadcast
             return {"updated": updated, "stale": stale}
 
         try:
             return self.app.store.update(mutate)
         except CatalogChanged:      # a provider refreshed since the catalogs were read: read them again once
             catalogs, stamps = read_catalogs()
-            return self.app.store.update(mutate)
+            try:
+                return self.app.store.update(mutate)
+            except _NoChange:
+                return {"updated": [], "stale": [cid for cid, _w, _s in items]}
+        except _NoChange:
+            return {"updated": [], "stale": [cid for cid, _w, _s in items]}
 
     def h_channel_feed(self, channel_id):
         """Disable or enable one stream of a channel. Disabling the stream that plays moves playback off it."""
