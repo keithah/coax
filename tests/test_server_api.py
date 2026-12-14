@@ -71,7 +71,7 @@ def make_stubs(data_dir):
     providers_pkg.test_connection = test_connection
 
     output = types.ModuleType("app.guide.output")
-    output.m3u = lambda cfg, lineup: "#EXTM3U\n" + "".join(
+    output.m3u = lambda cfg, lineup, *a, **k: "#EXTM3U\n" + "".join(
         "#EXTINF:-1,%s\n%s/stream/%s.ts\n" % (c["name"], cfg["server"]["base_url"], c["uuid"])
         for c in cfg["channels"] if c["id"] in next(l for l in cfg["lineups"] if l["id"] == lineup)["channels"])
     output.off_providers = lambda cfg: {str(p.get("id")) for p in cfg.get("providers") or []
@@ -643,7 +643,7 @@ class ProviderRoutes(ApiTestCase):
         self.request("POST", "/api/channels/bulk-add", {"streams": [{"provider": "p1", "stream_id": "1"}]})
         seen = []
         out = sys.modules["app.guide.output"]
-        real, out.m3u = out.m3u, lambda cfg, lineup: seen.append([c.get("_pnum") for c in cfg["channels"]]) or ""
+        real, out.m3u = out.m3u, lambda cfg, lineup, *a, **k: seen.append([c.get("_pnum") for c in cfg["channels"]]) or ""
         try:
             cfg = self.store.get()
             self.app.lineup_m3u(cfg, cfg["lineups"][0]["id"])
