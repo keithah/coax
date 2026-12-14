@@ -850,6 +850,8 @@ store_init = [False]    # an init segment is currently stored
 store_bad = [False]     # a store failure was already logged
 store_next = [0]        # next coax-owned output seq (persisted as "outseq" beside the window)
 store_src = [None]      # the stream the newest stored segment came from (None: this process stored none yet)
+store_held = []         # [(upstream seq, file name, duration, stream)] fetched, on disk, not yet served: the reserve
+store_hn = [0]          # counter for the held files' names (q<n>.ts)
 store_dseq = [0]        # discontinuities that left the window (EXT-X-DISCONTINUITY-SEQUENCE, persisted as "dseq")
 tgt = 10                # playlist target duration (the fetch loop refreshes it per read)
 STORE_MAX = 30          # stored segments kept (the reserve window the server advertises)
@@ -898,22 +900,49 @@ def store_gc(directory, keep_names):
             pass
     return gone
 
-def store_seg(n, dur, data, src=None):
-    """Store one fetched segment under the next coax-owned output seq and advance the window.
+def store_hold(n, dur, data, src=None):
+    """Keep one fetched segment on disk, not yet in the served window: store_publish adds it when the writer
+    reaches it. The segments held are the reserve. Channels DVR keeps only about 6 s of an HLS source (measured
+    Dec 13, 2026 on a live direct-HLS stream, its own buffer_seconds 5.2 to 7.4) and plays at the newest segment
+    of the playlist, so a window that advanced at fetch speed left no reserve at all. True once on disk."""
+    if not SEGSTORE:
+        return False
+    store_hn[0] += 1
+    name = "q%d.ts" % store_hn[0]
+    if not store_put(name, data):
+        return False
+    store_held.append((n, name, dur, src))
+    return True
+
+def store_publish(n):
+    """Move the held segment of upstream seq `n` into the served window, under the next coax-owned output seq.
 
     Output seqs are contiguous and ours, not the upstream's: a skipped upstream segment
     (105 fails, 106 stores) must not change 106's rendered MEDIA-SEQUENCE when the window
-    slides past 104 later. `n` (upstream) stays fetch bookkeeping only (last/seen). Only a
-    successful write joins the window — a failed write keeps the last coherent window.
+    slides past 104 later. Held segments before it never reached the writer (a handoff
+    dropped them): their files go. Only a file that is on disk joins the window.
 
-    `src` is the stream the segment came from. A segment after one of another stream (a failover, a hand
-    switch) or after a restart of this process is marked: its timestamps, and maybe its format, do not
-    continue the one before it, and the playlist must say so (EXT-X-DISCONTINUITY)."""
+    A segment after one of another stream (a failover, a hand switch) or after a restart of this process is
+    marked: its timestamps, and maybe its format, do not continue the one before it, and the playlist must say
+    so (EXT-X-DISCONTINUITY)."""
     if not SEGSTORE:
         return None
+    at = next((i for i, held in enumerate(store_held) if held[0] == n), None)
+    if at is None:
+        return None     # never held (its write failed): the segments held after it stay for their own turn
+    for held in store_held[:at]:
+        try:
+            os.remove(os.path.join(SEGSTORE, held[1]))
+        except OSError:
+            pass
+    hit = store_held[at]
+    del store_held[:at + 1]
+    _n, name, dur, src = hit
     outseq = store_next[0]
-    if not store_put("%d.ts" % outseq, data):
-        return None
+    try:
+        os.replace(os.path.join(SEGSTORE, name), os.path.join(SEGSTORE, "%d.ts" % outseq))
+    except OSError:
+        return None     # its file is gone (a new init cleared the store): the window keeps what it has
     store_next[0] = outseq + 1
     disc = bool(store_win) and src != store_src[0]
     store_src[0] = src
@@ -926,6 +955,16 @@ def store_seg(n, dur, data, src=None):
         except OSError:
             pass
     return outseq
+
+def store_seg(n, dur, data, src=None):
+    """Store one segment and serve it at once (hold, then publish): the output seq, or None."""
+    return store_publish(n) if store_hold(n, dur, data, src) else None
+
+def store_lead():
+    """How far the served window may run ahead of real time: three target durations, what an HLS player starts
+    behind the newest segment at most, and never under the 6 s Channels DVR holds. Fetched video past it waits
+    as the reserve."""
+    return max(3.0 * tgt, 6.0)
 
 def store_init_put(data):
     if not SEGSTORE:
@@ -950,6 +989,7 @@ def _store_reset_win():
     """Clear the stored window/listings after a new init is safely stored (init.mp4 stays)."""
     store_dseq[0] += sum(1 for e in store_win if len(e) > 2)
     store_win.clear()
+    del store_held[:]       # their files go with the old timeline (store_gc below)
     store_init[0] = True
     store_gc(SEGSTORE, {"init.mp4"})
 
@@ -957,6 +997,7 @@ def store_clear():
     if not SEGSTORE:
         return
     store_win.clear()
+    del store_held[:]
     store_init[0] = False
     store_gc(SEGSTORE, set())
 
@@ -1678,11 +1719,17 @@ def writer():
                 time.sleep(0.05)
                 continue
             if SEGSTORE and it[0] == "seg":
-                # HLS serving: the segment is already in the store (written at fetch time).
-                # Drain the queue at fetch speed with the usual bookkeeping, no pacing/remux.
+                # HLS serving: the segment is on disk since it was fetched; here it joins the served window, at
+                # real-time pace. What waits in the queue is the reserve, as for MPEG-TS output, so the reserve
+                # figure and every rule that reads it (ended playlist, no new video, slow feed) mean the same.
+                if lead >= store_lead():
+                    time.sleep(0.02)
+                    continue
                 with ql:
                     Q.popleft()
                     Qs[0] -= it[2]
+                if store_publish(it[3]) is not None:    # not served (its write failed): the window did not advance
+                    lead += it[2]
                 wlast = it[3]
                 wpart = None
                 save()
@@ -2060,8 +2107,8 @@ while not gone():
             if rpart and rpart[0] == n and (rpart[1] < len(d)):
                 o = rpart[1] - rpart[1] % 188
                 rpart = None
+            store_hold(n, q["d"] or tgt, d, cur)   # before it is queued: the writer serves it from the store
             enq(["seg", d, q["d"] or tgt, n, p0, o])
-            store_seg(n, q["d"] or tgt, d, cur)   # full segment: HLS clients never resume mid-segment
             fmtnote(cur, d, q["d"] or tgt)
             dq.append((mono(), q["d"] or tgt))
             ns += 1

@@ -266,6 +266,34 @@ class HubTests(unittest.TestCase):
         b.close()
         c.close()
 
+    def test_hdhomerun_tuner_count_is_the_provider_cap(self):
+        # A QUATRO has four tuners: coax may hold four sessions on it, never a fifth -- whatever the
+        # line's own limit says. The count comes from the tuner's catalog (discover.json).
+        p = provider("hd", 0)
+        p["type"] = "hdhomerun"
+        p["tuners"] = 2
+        h, _ = make(config([p], [channel(i, [("hd", "%d.1" % i)]) for i in (1, 2, 3)]))
+        a = h.open("uuid-1", "ip", "ua")
+        b = h.open("uuid-2", "ip", "ua")
+        self.assertIsNotNone(a)
+        self.assertIsNotNone(b)
+        self.assertIsNone(h.open("uuid-3", "ip", "ua"))
+        a.close()
+        c = h.open("uuid-3", "ip", "ua")
+        self.assertIsNotNone(c)
+        b.close()
+        c.close()
+
+    def test_hdhomerun_without_a_count_is_uncapped(self):
+        # No catalog count read yet (0/absent): the tuner cap stays off, as before.
+        p = provider("hd", 0)
+        p["type"] = "hdhomerun"
+        h, _ = make(config([p], [channel(i, [("hd", "%d.1" % i)]) for i in (1, 2, 3)]))
+        got = [h.open("uuid-%d" % i, "ip", "ua") for i in (1, 2, 3)]
+        self.assertTrue(all(got))
+        for s in got:
+            s.close()
+
     def test_close_from_other_thread_while_reading(self):
         h, _ = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]))
         for _ in range(5):
@@ -1447,6 +1475,59 @@ class HlsServingTests(unittest.TestCase):
         self.assertEqual([p for p in problems if p[0] == "problem"], [])
         again, _ = h.hls_session("uuid-1", "ip", "ua")
         self.assertIs(again, session)
+        session.close()
+
+    def test_two_first_fetches_at_once_tune_once(self):
+        # The master and the variant playlist are asked for within milliseconds: each tuned, and one viewer
+        # held two provider connections.
+        cfg = hls_config([("fc", "x")], lines=(0, 0))
+        h, _ = make(cfg)
+        real, go, got = h.tune, threading.Event(), []
+
+        def slow(*a):
+            go.wait(5)
+            return real(*a)
+        h.tune = slow
+        threads = [threading.Thread(target=lambda: got.append(h.hls_session("uuid-1", "ip", "ua")[0])) for _ in (0, 1)]
+        for t in threads:
+            t.start()
+        time.sleep(0.2)
+        go.set()
+        for t in threads:
+            t.join(10)
+        self.assertEqual(len(got), 2)
+        self.assertIs(got[0], got[1])
+        self.assertEqual(sum(l["used"] for l in h.line_status()), 1)
+        got[0].close()
+
+    def test_a_dead_engine_is_not_tuned_again_at_once(self):
+        cfg = hls_config([("fc", "x")], lines=(0,))
+        h, _ = make(cfg, "--exit-after", "0.2")
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertTrue(wait_for(lambda: session.closed, 10))
+        self.assertEqual(h.hls_session("uuid-1", "ip", "ua"), (None, False))    # the player's next ask: wait
+        n, until = h._hls_died["uuid-1"]
+        self.assertEqual(n, 1)
+        self.assertTrue(0 < until - time.monotonic() <= 1.0)
+        h._hls_died["uuid-1"] = (n, time.monotonic() - 0.01)                    # the wait is over: tuned again
+        again, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertIsNotNone(again)
+        self.assertTrue(wait_for(lambda: again.closed, 10))
+        self.assertEqual(h._hls_died["uuid-1"][0], 2)                           # died young again: twice as long
+        self.assertTrue(1.0 < h._hls_died["uuid-1"][1] - time.monotonic() <= 2.0)
+
+    def test_a_serving_session_refuses_a_switch_to_an_mpeg_ts_stream(self):
+        cfg = hls_config([("fc", "x")], lines=(0,))
+        cfg["providers"].append(provider("xt", 0, fmt="ts"))
+        cfg["channels"][0]["streams"].append({"provider": "xt", "stream_id": "y", "format": "ts",
+                                              "url": "http://panel/live/2.ts"})
+        h, _ = make(cfg)
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        self.assertTrue(wait_for(lambda: session.proc is not None, 5))
+        with self.assertRaisesRegex(ValueError, "only plays as MPEG-TS"):
+            h.switch(1, session.instance, "xt", "y")
+        self.assertEqual((session.cur_key, session.closed), (("fc", "x"), False))
+        self.assertEqual(sum(l["used"] for l in h.line_status()), 1)          # the line taken for it is given back
         session.close()
 
     def test_reaper_sweeps_idle_without_any_hls_request(self):

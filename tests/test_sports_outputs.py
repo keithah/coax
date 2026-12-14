@@ -69,6 +69,18 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual(lines[6], "http://coax:7780/stream/game-6000.ts")
         self.assertIn('channel-number="100"', lines[1])
 
+    def test_an_ordinary_channel_in_the_pool_keeps_one_number_as_games_come_and_go(self):
+        # It read 6000 with no game live, 6300 while a game held 6000: every change a renumber in Channels DVR.
+        cfg = config()
+        cfg["sports"]["guide"] = [{"kind": "league", "key": "l/epl"}]
+        number = lambda: {str(ch.get("id")): n for ch, n, _ in output.numbered(cfg, "main")}["2"]
+        idle = number()
+        self.store(n6000=assignment())
+        self.assertEqual((idle, number()), ("6300", "6300"))
+        cfg["sports"]["guide"] = []                    # nothing followed: no game channels, nothing moves
+        self.store()
+        self.assertEqual(number(), "6000")
+
     def test_an_ordinary_channel_on_a_held_game_number_moves(self):
         # Channel 2's own number is 6000 and a live game holds 6000: in the M3U the ordinary channel moves
         # above the pool and the game channel keeps 6000 (Channels DVR keys programs by number, so
@@ -452,6 +464,28 @@ class GameRecord(unittest.TestCase):
         self.fake.answer = real
         self.syncer.sync_all(tick=True)
         self.assertEqual(self.record.requests()["espn:1"]["state"], "scheduled")
+
+    def test_a_job_request_that_got_no_answer_keeps_its_job(self):
+        # The POST timed out, but Channels DVR made the job. The next pass found it, took it for one the DVR
+        # already had and kept no id: Cancel and a moved game left it in Channels DVR.
+        from app import channels_dvr as dvr
+        self.guide(self.airing())
+        real = dvr._call
+
+        def lost(cfg, method, path, body=None, **kw):
+            got = real(cfg, method, path, body, **kw)
+            if path == "/dvr/jobs/new":
+                err = dvr.DvrError("could not reach Channels DVR: read timed out")
+                err.unanswered = True
+                raise err
+            return got
+        with mock.patch.object(dvr, "_call", lost), self.assertLogs("coax.dvr", "WARNING"):
+            self.syncer.sync_all(tick=True)
+        self.assertEqual((self.record.requests()["espn:1"]["state"], len(self.fake.jobs)), ("failed", 1))
+        self.syncer.sync_all(tick=True)
+        held = self.record.requests()["espn:1"]
+        self.assertEqual((held["state"], held["job_id"]), ("scheduled", "%d-6000" % (self.start - 10)))
+        self.assertEqual(len(self.fake.jobs), 1)
 
     def test_the_minute_check_after_a_new_game_channel_schedules_too(self):
         self.come()

@@ -922,6 +922,7 @@ class Hub:
         """Wait on one HLS engine process: if it exits while its session is still the serving one,
         close the session (slot freed, next fetch re-tunes). A session already closed, or one whose
         engine was superseded (a hand switch started a new proc), is left alone."""
+        began = time.monotonic()
         try:
             proc.wait()
         except Exception:  # noqa: BLE001
@@ -940,6 +941,12 @@ class Hub:
             return
         log.warning("[%s] HLS engine exited; closing its serving session so the next fetch re-tunes",
                     session.name)
+        # The player asks again within a second or two, and each ask would tune: an engine that dies at once
+        # (a dead address) hammered the provider. Wait like any other tune does, doubling to 15 s; never give up.
+        with self._lock:
+            died = self.__dict__.setdefault("_hls_died", {})
+            n = died.get(str(session.uuid), (0, 0.0))[0] + 1 if time.monotonic() - began < 60 else 1
+            died[str(session.uuid)] = (n, time.monotonic() + min(15.0, 2.0 ** (n - 1)))
         try:
             self._health("problem", session.channel_id, session.cur_key, "dead")
         except Exception:  # noqa: BLE001
@@ -1006,6 +1013,23 @@ class Hub:
         if found is not None and self._hls_servable(found):
             self._ensure_started(found)
             return found, False
+        # One tune per channel at a time: the master and the variant are asked for within milliseconds, and two
+        # first fetches each tuned (two provider connections for one viewer). The second waits, then finds the first's.
+        with self._lock:
+            gate = self.__dict__.setdefault("_hls_gates", {}).setdefault(str(uuid), threading.Lock())
+            wait = self.__dict__.setdefault("_hls_died", {}).get(str(uuid), (0, 0.0))[1] - time.monotonic()
+        if wait > 0:
+            return None, False      # its engine just died: the player's next ask after the wait tunes again
+        with gate:
+            with self._lock:
+                found = next((s for s in self._sessions if not s.closed and str(s.channel_id) == str(channel_cfg.get("id"))
+                              and getattr(s, "hls_last_seen", None) is not None and self._hls_servable(s)), None)
+            if found is not None:
+                return found, False
+            return self._hls_tune(uuid, client_ip, user_agent)
+
+    def _hls_tune(self, uuid, client_ip, user_agent):
+        """Tune a serving session (hls_session, under the channel's gate)."""
         session, full = self.tune(uuid, client_ip, user_agent)
         if session is not None and not self._hls_servable(session):
             # The tune's first free line plays a TS stream (the HLS main blocked or bad): its
@@ -1082,11 +1106,26 @@ class Hub:
             if provider is not None and stream.get("stream_id") not in (None, ""):
                 yield stream, provider
 
+    def _provider_cap(self, provider):
+        """The provider-wide tune cap: max_streams, and for an HDHomeRun also its tuner count
+        (the catalog's `tuners`, from discover.json; a `tuners` on the provider wins over the
+        cached catalog's), whichever is smaller. 0 = no cap."""
+        caps = [_int(provider.get("max_streams"))]
+        if (provider.get("type") or "").lower() == "hdhomerun":
+            tuners = _int(provider.get("tuners"))
+            if tuners <= 0:
+                from app.providers import catalog
+                tuners = _int((catalog.load(provider.get("id")) or {}).get("tuners"))
+            if tuners > 0:
+                caps.append(tuners)
+        caps = [c for c in caps if c > 0]
+        return min(caps) if caps else 0
+
     def _free_locked(self, provider, line):
         limit = _int(line.get("max_streams"))
         if limit > 0 and len(self._slots.get((provider.get("id"), line.get("id")), ())) >= limit:
             return False
-        cap = _int(provider.get("max_streams"))  # provider-wide total; 0 = no cap
+        cap = self._provider_cap(provider)  # provider-wide total; 0 = no cap
         if cap > 0:
             used = sum(len(v) for (pid, _), v in self._slots.items() if pid == provider.get("id"))
             if used >= cap:
@@ -1676,7 +1715,7 @@ class Hub:
             for provider, stream_id in pairs:
                 pid = provider.get("id")
                 keys |= {(pid, l.get("id")) for l in self._lines(provider, stream_id)}
-                cap = _int(provider.get("max_streams"))
+                cap = self._provider_cap(provider)
                 if cap > 0 and sum(len(v) for (p, _l), v in self._slots.items() if p == pid) >= cap:
                     keys |= {k for k in self._slots if k[0] == pid}
         return keys
@@ -2150,6 +2189,13 @@ class Hub:
             fmt = stream_format(provider, refs[i]) or provider.get("format") or "hls"
         except Exception:  # noqa: BLE001
             fmt = provider.get("format") or "hls"
+        if fmt == "ts" and getattr(s, "hls_last_seen", None) is not None:
+            # A session Channels DVR reads as HLS has no MPEG-TS output: the engine of such a stream writes no
+            # segments, and the player would get nothing until the session was closed.
+            if not same and not reuse:
+                with self._lock:
+                    self._drop_locked(s, new_key)
+            raise ValueError("this lineup is sent to Channels DVR as HLS, and that stream only plays as MPEG-TS")
         msg = why or "Switched to stream %s by hand" % stream_id
         # The session lock keeps the copy loop from starting an engine on the old address meanwhile: an engine
         # it already started is in s.proc and gets stopped below, a later one starts on the new address.

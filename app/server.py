@@ -757,7 +757,10 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     stream id is the one the Guide page's rows and the watch page's address already carry; URLs and credentials never
     leave the server."""
     sources = g["sources"]
-    uhd = lazy("app.sports.match").UHD
+    match = lazy("app.sports.match")
+    uhd = match.UHD
+    # the networks carrying it, by the matcher's US-for-display rule, de-duplicated there
+    on = [c["name"] for c in match.us_broadcasts(g.get("broadcasts"))]
     best = next((s for s in sources if not uhd.search(s.get("name") or "")), sources[0] if sources else None)
     watch = None
     if best and best.get("provider") and best.get("stream_id") not in (None, ""):
@@ -770,9 +773,10 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     return {"key": g["key"], "start": g["start"], "stop": g["stop"], "title": g["title"], **more,
             "timed": g.get("timed", True), "final": bool(g.get("final")),
             "league": {**g["league"], "in_guide": g["league"].get("key") in follows[0], **league},
-            "teams": [{**t, "in_guide": t.get("key") in follows[1]} for t in g["teams"]], "badge": g["badge"],
+            "teams": [{**t, "in_guide": t.get("key") in follows[1]} for t in g["teams"]], "badge": g["badge"], "on": on,
             "sources": [{"provider": s.get("provider_name") or s.get("provider") or "",
-                         "provider_kind": s.get("provider_kind") or "", "name": s.get("name") or "",
+                         "provider_id": str(s.get("provider") or ""), "provider_kind": s.get("provider_kind") or "",
+                         "name": s.get("name") or "",
                          "why": s.get("why") or (s.get("evidence") if isinstance(s.get("evidence"), str) else "")}
                         for s in sources],
             "watch": watch}
@@ -3486,7 +3490,7 @@ class Handler(BaseHTTPRequestHandler):
             if hit and hit[0] > now:
                 return hit[1], hit[2]
         import requests
-        body = b""
+        body, end = b"", time.monotonic() + 15    # the whole image: the 5 s only bounds one read
         try:
             with requests.get(url, timeout=5, stream=True, allow_redirects=False) as resp:
                 ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -3496,6 +3500,8 @@ class Handler(BaseHTTPRequestHandler):
                     body += chunk
                     if len(body) > ART_MAX:
                         raise ApiError(502, "the image is too large")
+                    if time.monotonic() > end:
+                        raise ApiError(502, "could not fetch the image")
         except requests.RequestException:
             raise ApiError(502, "could not fetch the image")
         with lock:
@@ -3581,7 +3587,13 @@ class Handler(BaseHTTPRequestHandler):
         # the stored numbers first, planned from the same games as the pool (stored ones the index dropped too)
         games = channels.with_stored(index.followed(*sguide.follows(cfg), sguide.picks(cfg)))
         plan = sguide.plan(games, cfg, now, held=channels.held())
-        return plan, sguide.counter(games, plan, now)
+        counter = sguide.counter(games, plan, now)
+        # Every lineup switched on sends Gracenote stations only (or Channels DVR HLS): none can list a game
+        # channel, and "Channel 6003" on the page would be a channel nobody has. The page says so.
+        lineups = [l for l in cfg.get("lineups") or [] if l.get("enabled", True) is not False]
+        if lineups and not any(lazy("app.guide.output").carries_games(l) for l in lineups):
+            counter["unlisted"] = True
+        return plan, counter
 
     @staticmethod
     def _sports_games(games, plan, follows, picked):
@@ -3920,7 +3932,7 @@ class Handler(BaseHTTPRequestHandler):
             if not any(l.get("dvr") and output.carries_games(l) for l in cfg.get("lineups") or []):
                 raise ApiError(409, "No lineup in Channels DVR lists game channels, so nothing would be recorded. "
                                     "Game channels need a lineup added to Channels DVR that sends its own guide "
-                                    "(not Gracenote stations only).")
+                                    "(not Gracenote stations only) with direct HLS off.")
             # always the game's own entry, even beside a league or team follow: taking that follow out later must not
             # take away the channel the recording is on
             added = not any((e["kind"], e["key"]) == ("game", key) for e in cfg["sports"]["guide"])
@@ -3939,6 +3951,11 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 request = record.hold(game, added)
             except OSError:
+                if added:   # take back the guide entry just added: with no request, nothing would ever remove it
+                    try:
+                        record.unpick(self.app.store, [key])
+                    except Exception:  # noqa: BLE001 - the answer below still says nothing was recorded
+                        log.exception("could not take back the guide entry of %s", key)
                 raise ApiError(500, "Could not keep the recording request on disk (see Logs); nothing was recorded")
             # Wake the DVR syncer even when the game was already followed (added=False, no config write above):
             # _record runs at the end of a sync pass, and without the wake a Record pressed minutes before
@@ -4643,8 +4660,7 @@ class Handler(BaseHTTPRequestHandler):
         numbers = gracenote.lineup_numbers(cdvr, lineup["number_lineup"])
         if not numbers.get("stations"):
             raise ApiError(502, "the TV provider's channels could not be read")
-        regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
-                   for r in (cfg.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
+        regions = gracenote.regions_of(cfg)
         matcher = gracenote.cached_matcher(regions)
         if matcher is None:
             raise bad_request("the station list of your Auto-match region is not ready: set the region in Settings "

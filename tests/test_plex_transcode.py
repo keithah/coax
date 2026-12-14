@@ -246,6 +246,19 @@ class SessionTest(unittest.TestCase):
         self.tx.stop_all()
         shutil.rmtree(self.root, True)
 
+    def test_a_late_end_leaves_the_folder_of_the_session_starting_again(self):
+        # The old ffmpeg outlived the stop's short wait and the same session id started again: between the new
+        # folder being made and the session being registered, the old end removed it.
+        root = os.path.join(self.tx.root, "s1")
+        old = transcode.Session("s1", root, "hls", "T", "tv", "1.2.3.4", "movie", {}, 7200000, "c")
+        os.makedirs(root)
+        self.tx._starting["s1"] = [threading.Lock(), 1]     # a start of this id is under way
+        self.tx._end(old)
+        self.assertTrue(os.path.isdir(root))
+        self.tx._starting.pop("s1")
+        self.tx._end(old)                       # nobody has the id: the folder goes
+        self.assertFalse(os.path.isdir(root))
+
     def popen(self, cmd, **_kw):
         proc = FakeProc(cmd, self.term_delay)
         self.procs.append(proc)

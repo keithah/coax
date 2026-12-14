@@ -257,8 +257,10 @@ class PollTests(Base):
 
     def test_device_calls_follow_no_redirects(self):
         with mock.patch("requests.get") as get, mock.patch("requests.post") as post:
-            get.return_value.json.return_value = {}
-            dvrmon._http_get("192.168.1.40", "/api/status", 1)
+            resp = mock.Mock(spec=["iter_content", "close", "raise_for_status"])
+            resp.iter_content.return_value = [b'{"status": ', b'"playing"}']
+            get.return_value.__enter__.return_value = resp
+            self.assertEqual(dvrmon._http_get("192.168.1.40", "/api/status", 1), {"status": "playing"})
             dvrmon._http_post("192.168.1.40", "/api/stop", 1)
         self.assertIs(get.call_args.kwargs["allow_redirects"], False)
         self.assertIs(post.call_args.kwargs["allow_redirects"], False)
@@ -414,6 +416,7 @@ class HistoryTests(Base):
                  "client": "Bedroom", "brand": "firetv", "started": NOW - 3600, "ended": NOW - 1800, "watched_s": 1800}]
         with open(os.path.join(self.dir, "dvr-history.jsonl"), "w", encoding="utf-8") as f:
             f.writelines(json.dumps(r) + "\n" for r in rows)
+            f.write("5\n")     # valid JSON that is no record: skipped, never stops the monitor
         self.make()
         self.assertEqual([r["key"] for r in self.lines()], ["b", "c"])
         h = self.mon.history(days=7)

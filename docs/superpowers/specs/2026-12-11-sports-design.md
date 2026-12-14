@@ -73,9 +73,9 @@ button. At phone width it becomes a row of chips.
 - A day strip: today and the next 13 days (14 days in all), scrolling. A game in progress shows *LIVE*.
 - The selected sport's games of that day, grouped by league, in start order: leagues in the guide first, then the
   rest. Each league header shows its country (and *cup*) and carries its *Add to guide* switch.
-- Each game: local start time, the teams, and a source badge (FastChannels, HDHomeRun, IPTV, or a highlighted
-  *No source*). Games without a source are shown, never hidden. Hovering or tapping the badge lists the ranked
-  sources and why each matched.
+- Each game: local start time, the teams, the networks carrying it, and a badge per provider that has it
+  (FastChannels, HDHomeRun, your IPTV providers, or a highlighted *No source*). Games without a source
+  are shown, never hidden. Hovering or tapping the badges lists the ranked sources and why each matched.
 - A game in the guide says so under the teams: *Channel 6003 from Fri 15:00*, or in red *In guide when a source is
   found*, or *Over the 50 limit*.
 - Tapping a team opens its own schedule across every competition, with its *Add to guide* switch.

@@ -128,17 +128,30 @@ Date.now = () => %d;
         self.assertNotIn("sp-comp", html)                           # the league header names the competition
         self.assertIn('<span class="sp-note bad small">In guide when a source is found</span>', html)
         self.assertIn('<span class="sp-note bad small">Over the 50 limit</span>', html)
-        self.assertRegex(html, r'class="badge badge-bad" data-src[^>]*>No source<')
+        self.assertRegex(html, r'class="badge badge-bad">No source<')
         quiet = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_NONE, "guide": None}))
-        self.assertRegex(quiet, r'class="badge" data-src[^>]*>No source<')   # red only for a game in the guide
+        self.assertRegex(quiet, r'class="badge">No source<')   # red only for a game in the guide
+        row = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_FC, "on": ["ESPN", "B", "C", "D"]}))
+        self.assertIn('<span class="sp-on faint small">ESPN, B, C +1</span>', row)   # the networks, then who has it
+        # a badge per provider, each in its own kind's colour
+        self.assertRegex(row, r'class="badge badge-ok">FastChannels</span><span class="badge badge-info">My IPTV</span>')
         self.assertIn("Add to guide", html)
         self.assertNotIn("http", html)
         fc = self.run_js("return gameHtml(%s, true);" % json.dumps(GAME_FC))
         self.assertIn("Channel 6003 from Sun 16:00", fc)
         self.assertIn("Mon 16:00", fc)                              # a team's games carry their day
         self.assertIn("Premier League", fc)                         # and their competition
-        self.assertRegex(fc, r'class="badge badge-ok" data-src[^>]*>FastChannels<')
+        self.assertRegex(fc, r'class="badge badge-ok">FastChannels</span><span class="badge badge-info">My IPTV</span>')
         self.assertRegex(fc, r"<ol class=\"sp-pop\"><li><b>FastChannels</b> Peacock 1 .*broadcaster Peacock.*<li><b>My IPTV</b> EPL 03")
+        # same-named providers of different kinds keep separate badges; same kind shares one
+        twin = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_FC, "sources": [
+            {"provider": "TV", "provider_kind": "hdhomerun", "name": "KTVU-HD", "why": "broadcaster Fox (KTVU)"},
+            {"provider": "TV", "provider_kind": "iptv", "name": "US: FOX", "why": "broadcaster Fox"},
+            {"provider": "TV", "provider_kind": "iptv", "name": "US: FOX HD", "why": "broadcaster Fox"}]}))
+        self.assertRegex(twin, r'class="badge badge-ok">TV</span><span class="badge badge-info">TV</span>')
+        self.assertIn('aria-label="Sources: TV (HDHomeRun), TV (IPTV)"', twin)
+        bare = self.run_js("return gameHtml(%s);" % json.dumps(GAME_NONE))
+        self.assertIn('aria-label="No source (in guide)"', bare)
 
     def test_rows_open_the_panel_and_a_live_row_plays(self):
         html = self.run_js("return gamesHtml(%s, true);" % json.dumps([GAME_LIVE, GAME_FC, GAME_NONE]))
@@ -157,8 +170,11 @@ Date.now = () => %d;
         self.assertIn("since 14:30", html)                             # the local start
         self.assertIn('<a class="btn btn-primary" href="%s" target="_blank" rel="noopener">' % WATCH, html)
         self.assertNotIn("Record", html)
-        # the kind as a badge, the provider's own name only when it is not the kind's
-        self.assertRegex(html, r"FastChannels</span><span>Peacock 1<span class=\"faint small\"> · broadcaster Peacock.*IPTV</span><span><b>My IPTV</b> EPL 03")
+        # each source's provider name (the panel names providers, as the row badges do)
+        self.assertRegex(html, r"FastChannels</span><span>Peacock 1<span class=\"faint small\"> · broadcaster Peacock.*My IPTV</span><span>EPL 03")
+        # the panel's network line lists every network, uncapped (the row caps at three)
+        net = self.run_js("return panelHtml(%s);" % json.dumps({**GAME_LIVE_TEAMS, "on": ["ESPN", "FOX", "CBS", "NBC", "USA"]}))
+        self.assertIn("On ESPN, FOX, CBS, NBC, USA", net)
         self.assertRegex(html, r'checked data-guide="league" data-key="l:efl"')
         self.assertRegex(html, r'checked data-guide="team" data-key="t:sun"')
         self.assertRegex(html, r'<input type="checkbox"\s+data-guide="team" data-key="t:lee"')
@@ -534,6 +550,22 @@ return { hash, team, q, league, back: bodyHtml(), asked, parsed: [parseHash("#/s
         self.assertNotIn("sp-comp", league)                         # the header names the competition
         self.assertIn("sp-days", got["back"])
         self.assertEqual(got["parsed"], [{"view": "browse", "focus": None}, {"view": "schedule", "focus": None}])
+
+    def test_a_late_answer_never_replaces_the_sport_picked_after_it(self):
+        got = self.run_js("""await pickDay(undefined);
+const b = ROUTES["GET /api/sports/browse?sport=Unamerican%20Football"];
+ROUTES["GET /api/sports/browse?sport=Cricket"] = { ...b, sport: "Cricket" };
+const real = globalThis.fetch; let release;
+globalThis.fetch = (url, o) => url.includes("browse?sport=Unamerican") ? new Promise((r) => { release = () => r(real(url, o)); }) : real(url, o);
+const first = loadBrowse("Unamerican Football"), second = loadBrowse("Cricket");
+await second; release(); await first;
+return st.browse.sport;""")
+        self.assertEqual(got, "Cricket")
+
+    def test_the_counter_warns_when_no_lineup_lists_game_channels(self):
+        got = self.run_js("""return { plain: counterHtml({ used: 2, limit: 50 }), warn: counterHtml({ used: 2, limit: 50, unlisted: true }) };""")
+        self.assertNotIn("No lineup", got["plain"])
+        self.assertIn("No lineup lists game channels", got["warn"])
 
     def test_a_failed_fill_is_not_asked_again_by_a_redraw(self):
         # A redraw puts every open node back and the browser fires toggle for each: that passes retry false. Only

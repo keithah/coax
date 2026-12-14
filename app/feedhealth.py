@@ -432,6 +432,11 @@ class FeedHealth:
             # Blocking only moves playback to another stream, so a channel with one enabled stream is left alone.
             if chan is None or len([s for s in chan.get("streams") or [] if not s.get("disabled")]) < 2:
                 return
+            # A game channel tuned before its game: an offline placeholder is what a slot shows until then. A
+            # block would last 12 hours, the whole game.
+            start = (chan.get("game") or {}).get("start")
+            if kind == "placeholder" and start and now < start:
+                return
             if self.is_blocked(ch, key, now):
                 return
             rec = self._rec(ch, key)

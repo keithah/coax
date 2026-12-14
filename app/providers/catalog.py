@@ -137,6 +137,12 @@ def refresh(provider):
             # never be auto-added. A panel that never had categories still refreshes.
             raise ProviderError("provider returned no categories; keeping the previous list")
         catalog = {"fetched_at": now_iso(), "groups": fresh["groups"], "streams": fresh["streams"]}
+        # HDHomeRun: the cap the hub tunes by (hub._provider_cap); a discover that failed (0) keeps the last one
+        # ... but never another device's: the count is kept only while the address is the same
+        same = (previous or {}).get("tuner_server") == provider.get("server")
+        tuners = fresh.get("tuners") or ("tuners" in fresh and same and previous.get("tuners"))
+        if tuners:
+            catalog["tuners"], catalog["tuner_server"] = tuners, provider.get("server")
         expires = fresh.get("expires")
         if "expires" not in fresh and (provider.get("type") or "xtream").lower() == "xtream":
             expires = xtream.expiry((previous or {}).get("expires"))   # the read failed this time: keep the last one

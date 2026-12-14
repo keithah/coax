@@ -24,7 +24,7 @@ import re
 import zoneinfo
 
 from app import names
-from app.guide import events
+from app.guide import events, gracenote
 from app.providers import is_enabled
 
 from . import common
@@ -36,9 +36,9 @@ GUIDE_AHEAD = 24 * 3600
 
 # Broadcast and stream name words to one spelling ("USA Net", "Golf Chnl", "NBC Sports Phil").
 WORDS = {"net": "network", "ntwk": "network", "chnl": "channel", "chan": "channel", "phil": "philadelphia",
-         "plus": "+"}
+           "plus": "+"}
 # Whole names to one spelling, after WORDS.
-ALIASES = {"fox sports 1": "fs1", "fox sports 2": "fs2", "espn 2": "espn2", "espnu": "espnu",
+ALIASES = {"fox sports 1": "fs1", "fox sports 2": "fs2", "espn 2": "espn2", "espnu": "espnu", "the cw": "cw",
            "cbs sports network": "cbssn", "cbs sports": "cbssn", "nfl net": "nfl network",
            "paramount": "paramount+", "big ten network": "btn", "nbc sports ba": "nbc sports bay area",
            "nbc sports bo": "nbc sports boston", "paramount+ essential": "paramount+"}
@@ -100,6 +100,37 @@ def _country(text):
     return COUNTRIES.get(common._key(text)) if text else None
 
 
+def us_broadcasts(casts):
+    """A game's US broadcasts, for display (the Sports rows): those naming the US, plus those
+    naming no country (ESPN's carry no country and count as US). Every named broadcast when none
+    is US, as the README promises, even one whose country matching does not know ("Japan"): the
+    row says who carries the game, and matching keeps its own country rule (find())."""
+    named = [c for c in casts or [] if c.get("name")]
+    us = [c for c in named if not c.get("country") or _country(c["country"]) == "US"]
+    return dedupe_broadcasts(us or named)
+
+
+def dedupe_broadcasts(casts):
+    """The broadcasts once each, by canonical name and country (no country counts as US): the same
+    network from two schedule sources ("FOX" and "Fox") is one entry, while a same-named network
+    in two countries stays two. `kind` is merged rather than dropped: when any duplicate is a
+    streaming entry the kept one is too, so package matching still sees it. Copies, never the
+    caller's dicts."""
+    out, index = [], {}
+    for c in casts or []:
+        if not c.get("name"):
+            continue
+        k = (_canon(c["name"]), _country(c.get("country")) if c.get("country") else "US")
+        if not k[0]:
+            continue
+        if k not in index:
+            index[k] = len(out)
+            out.append(dict(c))
+        elif c.get("kind") == "streaming" and out[index[k]].get("kind") != "streaming":
+            out[index[k]]["kind"] = "streaming"
+    return out
+
+
 def _group_country(group):
     m = PREFIX.match(group or "")
     if m and m.group(1).lower() in COUNTRIES:
@@ -114,6 +145,28 @@ def _group_country(group):
 def _channel_key(name):
     text = BRACKETS.sub(" ", names.clean_name(name))
     return _canon(QUALITY.sub(" ", text))
+
+
+# A tuner's names are call signs ("KTVU-HD"); a game names the network ("FOX"). The stations map
+# bridges them: {"calls": {call sign: affiliate network}} from the Gracenote lineup index
+# (app.sports.index builds it; tests pass one straight in). Main channel only: a subchannel
+# (2.2, a diginet under the same call) is not the affiliate.
+_CALL = re.compile(r"^([KWC][A-Z]{2,3})(?:[-\s]?(?:DT|TV|CD|LD|HD))?(?=$|[\s(:|])", re.IGNORECASE)
+_SUB = re.compile(r"\.(\d+)$")
+
+
+def _call_sign(name, stream_id):
+    """The broadcast call sign a tuner stream's name gives ("KTVU FOX", "WCBS-TV (CBS)"), "" for the
+    subchannels and everything else. The leading word only: a plain "FOX 11" is a network name, not a call."""
+    sub = _SUB.search(str(stream_id or ""))
+    if sub and int(sub.group(1)) > 1:
+        return ""
+    m = _CALL.match((name or "").strip())
+    if not m:
+        return ""
+    # The stations map decides whether a call is real; a leading K/W/C word of call shape is
+    # a candidate (a plain network name like "FOX 11" has no call shape and stays out).
+    return m.group(1).upper()
 
 
 def _sides(name):
@@ -178,9 +231,11 @@ def _load(pid):
 class _Streams:
     """Every playable stream of the providers switched on, indexed once per find()."""
 
-    def __init__(self, config, catalogs, zone, now):
+    def __init__(self, config, catalogs, zone, now, stations=None):
         off = _disabled(config)
         self.by_channel, self.by_group, self.rows, self.row_words, self.by_tvg = {}, {}, [], {}, {}
+        self.tvgs = {}
+        calls = (stations or {}).get("calls") or {}
         self.dated, self.dated_words = [], {}       # dated event rows, with or without sides, by event word
         for rank, prov in enumerate(config.get("providers") or []):
             if not is_enabled(prov):
@@ -201,11 +256,26 @@ class _Streams:
                 country = COUNTRIES.get(m.group(1).lower()) if m else None
                 rec["country"] = country or _group_country(s.get("group"))
                 self.by_channel.setdefault(_channel_key(name), []).append(rec)
+                if kind == "hdhomerun":
+                    call = _call_sign(name, sid)
+                    network = calls.get(call, "") if call else ""
+                    if network:
+                        rec["call_sign"] = call
+                        self.by_channel.setdefault(_canon(network), []).append(rec)
+                    # A tuner naming the network itself ("FOX 11", "ION"): the channel number is
+                    # part of the GuideName, so index the bare network name too.
+                    words = _channel_key(name).split()
+                    # broadcast networks only: "ESPN 3" is not ESPN
+                    if words and words[-1].isdigit() and " ".join(words[:-1]).upper() in gracenote.AFFILIATE:
+                        self.by_channel.setdefault(" ".join(words[:-1]), []).append(rec)
                 group = common._key(s.get("group") or "")
                 self.by_group.setdefault(group, []).append(rec)
-                tvg = str(s.get("tvg_id") or "").strip().casefold()
-                if tvg:
-                    self.by_tvg.setdefault((pid, tvg), []).append(rec)
+                raw = str(s.get("tvg_id") or "").strip()
+                if raw:
+                    # The guide index compares channel ids case-sensitively ("TV20WMYD.us"): index
+                    # and ask by the id as written, so case variants never merge onto one another.
+                    self.by_tvg.setdefault((pid, raw), []).append(rec)
+                    self.tvgs.setdefault(pid, set()).add(raw)
                 parsed = events.parse(_women(name), zone, now) if common._SIDES.search(name) else None
                 if parsed and parsed.get("kind") == "event" and parsed.get("start") and parsed.get("event"):
                     self._dated(rec, parsed)
@@ -214,9 +284,7 @@ class _Streams:
                     self._row(rec, rec["sides"], parsed)
                 elif common._SIDES.search(name):
                     rec["sides"], rec["parsed"] = _both_women(name, _sides(name)), {}
-        self.tvgs = {}
-        for pid, tvg in self.by_tvg:
-            self.tvgs.setdefault(pid, []).append(tvg)
+        self.tvgs = {pid: sorted(ids) for pid, ids in self.tvgs.items()}
 
     def _row(self, rec, sides, parsed):
         i = len(self.rows)
@@ -256,30 +324,37 @@ def _other_match(rec, teams):
     return bool(rec.get("sides")) and (len(teams) != 2 or not _same(rec["sides"], teams))
 
 
-def find(config, games, guide=None, catalogs=None, now=None):
+def find(config, games, guide=None, catalogs=None, now=None, stations=None):
     """{game key: [source]} for every game, best first. catalogs ({provider id: catalog}) defaults to the provider
     cache; guide ({provider id: app.guide.index.Reader}) is optional; now (an aware datetime) defaults to now.
+    stations ({"calls": {call sign: affiliate network}}) lets a tuner's call-sign channels match the network
+    a game names; without it they match nothing by name.
 
     A source's "evidence" is true for proof (an event row with both teams and a time that agrees, a guide program
     naming both teams within 30 min of the start) and false for a guess (broadcaster channel, package group).
     Within one provider, proof comes before guesses, and an HD stream before a 4K one (4K only when nothing else
     carries the game)."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    streams = _Streams(config, catalogs, common._zone(config), now)
+    streams = _Streams(config, catalogs, common._zone(config), now, stations)
     packages = {}
     out = {}
     for game in games:
         teams = _teams(game)
         start = datetime.datetime.fromtimestamp(int(game.get("start") or 0), datetime.timezone.utc)
         hits = []   # (rec, evidence, tier, why)
-        for cast in game.get("broadcasts") or []:
+        # Every broadcast is tried against streams of its own country, de-duplicated so the same
+        # network from two schedule sources ("FOX" and "Fox", same country) is tried once. The
+        # US-only list is a display rule (app.server.sports_game); matching stays general.
+        for cast in dedupe_broadcasts(game.get("broadcasts")):
             key = _canon(cast.get("name") or "")
             if not key:
                 continue
             # no country is US (ESPN); a country with no code here (TheSportsDB's "Japan") matches no channel
             want = _country(cast.get("country")) if cast.get("country") else "US"
-            hits += [(rec, False, NETWORK, "broadcaster %s" % cast.get("name")) for rec in streams.by_channel.get(key, [])
-                     if (rec["country"] or "US") == want and not _other_match(rec, teams)]
+            hits += [(rec, False, NETWORK, "broadcaster %s%s" % (cast.get("name"),
+                    " (%s)" % rec["call_sign"] if rec.get("call_sign") else ""))
+                    for rec in streams.by_channel.get(key, [])
+                    if (rec["country"] or "US") == want and not _other_match(rec, teams)]
             if (cast.get("kind") == "streaming" or key in PACKAGES) and len(teams) == 2:
                 if key not in packages:
                     packages[key] = streams.package(key)
@@ -320,6 +395,13 @@ def find(config, games, guide=None, catalogs=None, now=None):
     return out
 
 
+def _guide_streams(streams, pid, channel):
+    """The provider's streams for a guide program's channel, by the channel id as written. The
+    guide index compares ids case-sensitively and the reader was asked only for these exact
+    ids, so an exact key is the only correct answer; a case variant belongs to another channel."""
+    return streams.by_tvg.get((pid, str(channel)), [])
+
+
 def _guide(guide, streams, game, teams):
     """Programs naming both teams that start within 30 min of the game, mapped to the provider's streams by tvg-id.
     The search asks for each team's longest word; the title must then give both teams."""
@@ -335,7 +417,7 @@ def _guide(guide, streams, game, teams):
             if abs(prog.start - game["start"]) > near or NOT_LIVE.search(prog.title) or not (sides and _same(sides, teams)):
                 continue
             hits += [(rec, True, GUIDE, "guide %s" % prog.title)
-                     for rec in streams.by_tvg.get((pid, str(prog.channel).casefold()), [])]
+                     for rec in _guide_streams(streams, pid, prog.channel)]
     return hits
 
 
@@ -349,7 +431,7 @@ def _guide_event(guide, streams, key, lo, hi, shows=None):
                     or shows and shows.search(prog.title):
                 continue
             hits += [(rec, True, GUIDE, "guide %s" % prog.title)
-                     for rec in streams.by_tvg.get((pid, str(prog.channel).casefold()), [])]
+                     for rec in _guide_streams(streams, pid, prog.channel)]
     return hits
 
 

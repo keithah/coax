@@ -11,7 +11,7 @@ from unittest import mock
 
 from app import guide
 from app.guide import events
-from app.sports import index, sources
+from app.sports import index, match, sources
 
 NOW = 1797012000    # Dec 11, 2026 18:00 UTC
 H, D = 3600, 86400
@@ -511,6 +511,16 @@ class SportsIndexTest(unittest.TestCase):
         days = ["202612%02d" % d for d in range(11, 25)]
         self.assertEqual({a for a in asked if a[0] in ("DE", "FR")}, {(c, d) for c in ("DE", "FR") for d in days})
 
+    def test_a_kept_row_that_cannot_be_read_does_not_stop_later_refreshes(self):
+        import sqlite3
+        asked, fakes = self.cold(["US"])
+        index.refresh({}, now=NOW, sources=fakes, sleep=lambda s: None)
+        with sqlite3.connect(index.path()) as con:
+            con.execute("UPDATE raw SET data = '{'")
+        with self.assertLogs("coax", "WARNING"):
+            index.refresh({}, now=NOW + H, sources=fakes, sleep=lambda s: None)
+        self.assertEqual(index.status()["refreshed_at"], NOW + H)
+
     def test_a_first_build_is_ready_once_espn_is_in(self):
         seen = []
         asked, fakes = self.cold(["US"])
@@ -953,3 +963,59 @@ class KeyMoveTest(unittest.TestCase):
                              {keys[c][0]: league_key for c in others}, where)
             self.assertEqual(index.canonical("team", [keys[c][1] for c in keys]),
                              {keys[c][1]: team_key for c in others}, where)
+
+
+class StationsOfTest(unittest.TestCase):
+    """The tuner call-sign map, built from a Gracenote lineup index on disk: keys normalized to the
+    matcher's form, affiliate codes inverted to network names, and no index means no map."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.old = guide.CACHE_DIR
+        guide.CACHE_DIR = self.dir
+        self.addCleanup(setattr, guide, "CACHE_DIR", self.old)
+
+    def write_index(self, stations):
+        with open(os.path.join(self.dir, "gracenote-index-USA94112.json"), "w", encoding="utf-8") as f:
+            json.dump({"stations": stations, "lineups": 1, "problems": []}, f)
+
+    def config(self):
+        return {"gracenote": {"regions": [{"country": "USA", "postal": "94112"}]}}
+
+    def test_call_signs_normalized_and_affiliates_inverted(self):
+        # Gracenote writes "KTVULD" and "WCBS-TV"; a tuner writes "KTVU-HD". Both must land as
+        # "KTVU" / "WCBS", and the affiliate code "TELE" must come back as the network "TELEMUNDO".
+        self.write_index({
+            "1": {"station_id": "1", "call_sign": "KTVULD", "name": "KTVU-LD", "type": "TV",
+                  "affiliate": "FOX", "langs": [], "logo": "", "lineups": [], "countries": [], "outside": False},
+            "2": {"station_id": "2", "call_sign": "WCBS-TV", "name": "WCBS-TV", "type": "TV",
+                  "affiliate": "CBS", "langs": [], "logo": "", "lineups": [], "countries": [], "outside": False},
+            "3": {"station_id": "3", "call_sign": "WNJU", "name": "Telemundo WNJU", "type": "TV",
+                  "affiliate": "TELE", "langs": [], "logo": "", "lineups": [], "countries": [], "outside": False},
+            "4": {"station_id": "4", "call_sign": "KQED", "name": "KQED", "type": "TV",
+                  "affiliate": "", "langs": [], "logo": "", "lineups": [], "countries": [], "outside": False},
+        })
+        self.assertEqual(index._stations_of(match, self.config()),
+                         {"calls": {"KTVU": "FOX", "WCBS": "CBS", "WNJU": "TELEMUNDO"}})
+
+    def test_no_index_or_no_region_is_no_map(self):
+        self.assertIsNone(index._stations_of(match, self.config()))          # nothing on disk yet
+        self.assertIsNone(index._stations_of(match, {"gracenote": {"regions": []}}))
+        self.assertIsNone(index._stations_of(match, {}))
+
+    def test_a_corrupt_index_is_no_map(self):
+        # A truncated or wrong-shaped index file loses the tuner tier, never the match.
+        with open(os.path.join(self.dir, "gracenote-index-USA94112.json"), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        self.assertIsNone(index._stations_of(match, self.config()))
+
+    def test_a_shared_call_sign_keeps_the_first_affiliate(self):
+        # Two stations normalizing to one key (a main and its "-DT" twin) keep the first affiliate.
+        self.write_index({
+            "1": {"station_id": "1", "call_sign": "KTVU", "name": "KTVU", "type": "TV",
+                  "affiliate": "FOX", "langs": [], "logo": "", "lineups": [], "countries": [], "outside": False},
+            "2": {"station_id": "2", "call_sign": "KTVU-DT", "name": "KTVU-DT", "type": "TV",
+                  "affiliate": "CW", "langs": [], "logo": "", "lineups": [], "countries": [], "outside": False},
+        })
+        self.assertEqual(index._stations_of(match, self.config()), {"calls": {"KTVU": "FOX"}})
