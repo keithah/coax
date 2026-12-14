@@ -30,9 +30,11 @@ restore-from-file round-trip of the downloaded zip.
 """
 
 import logging
+import os
 import tempfile
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from urllib.parse import quote, urlencode
 
@@ -437,9 +439,11 @@ def set_channelcollections(cfg, cid, slugs, call=None):
 # handler in app.server and makes no call itself. Restore is the dangerous one: PUT
 # /backups/restore stops the DVR server and leaves it disabled, its answer may be lost in the
 # bounce (an unanswered DvrError is the expected outcome, never a failure), and the server is
-# brought back by polling GET /dvr after one re-enable POST /dvr {"path": <path captured before
-# the PUT>} on the first failed poll — the bundle's own setup flow, with the path from our own
-# GET /dvr, never from the browser. One restore (named or upload) at a time, module-wide.
+# brought back by polling GET /dvr, POSTing the re-enable /dvr {"path": <path captured before
+# the PUT>} on every failed poll (it usually fails while the server is still restarting) and
+# again whenever a poll answers with recording disabled, until a GET reports it enabled — the
+# bundle's own setup flow, with the path from our own GET /dvr, never from the browser. One
+# restore (named or upload) at a time, module-wide.
 RESTORE_POLL = 3.0              # seconds between GET /dvr polls while a restore bounces the server
 RESTORE_TIMEOUT = 300           # give up polling (still-down) after this many seconds
 # 2 GiB — confirm order of magnitude at manual gate (backups are whole-database zips; the
@@ -518,36 +522,41 @@ def _before_path(cfg, call):
 
 def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
              sleep=time.sleep, clock=time.monotonic):
-    """Poll GET /dvr until it answers or ``timeout`` seconds pass (``poll`` seconds apart;
-    ``sleep``/``clock`` injectable for tests). On the FIRST failed poll, POST the re-enable
-    exactly once: POST /dvr {"path": before_path} — the setup-flow variant, with the path
-    captured pre-restore, never user input. The POST's own failure is logged and ignored:
-    the poll result decides. Returns {"ok": True, "state": "up", "path": …} on the first
-    answering poll (which may be the first, if the server never went away), else
-    {"ok": False, "state": "still-down", "path": …} — still-down never raises."""
+    """Poll GET /dvr until it reports the server up and recording enabled, or ``timeout``
+    seconds pass (``poll`` seconds apart; ``sleep``/``clock`` injectable for tests).
+
+    A failed poll, and a poll whose answer says ``enabled: false``, each POST the re-enable
+    (POST /dvr {"path": before_path} — the setup-flow variant, with the path captured
+    pre-restore, never user input). The POST is retried on every such poll rather than once,
+    because the first one usually lands while the server is still restarting. A POST's own
+    failure is logged and ignored: the next poll decides, and up is never reported while a
+    poll says recording is disabled. Returns {"ok": True, "state": "up", "path": …} only
+    once a poll answers with recording enabled (which may be the first, if the server never
+    went away), else {"ok": False, "state": "still-down", "path": …} — still-down never
+    raises."""
     deadline = clock() + timeout
-    reenabled = False
     while True:
+        up = False
         try:
-            call(cfg, "GET", "/dvr")
-            return {"ok": True, "state": "up", "path": before_path}
+            answer = call(cfg, "GET", "/dvr")
+            up = not (isinstance(answer, dict) and answer.get("enabled") is False)
         except Exception as exc:            # noqa: BLE001 - a failed poll is a failed poll,
             # whatever raised it; still-down (never a crash) is the only safe shape here
             if not isinstance(exc, channels_dvr.DvrError):
                 log.warning("Channels DVR restore: poll GET /dvr failed unexpectedly; "
                             "treating it as still down: %s", exc)
-            if not reenabled:
-                reenabled = True
-                try:
-                    call(cfg, "POST", "/dvr", {"path": before_path})
-                except Exception as post_exc:      # noqa: BLE001 - logged and ignored;
-                    # polling decides (see the except above)
-                    log.warning("Channels DVR restore: re-enable POST /dvr failed; "
-                                "polling decides: %s", post_exc)
-            remaining = deadline - clock()
-            if remaining <= 0:
-                return {"ok": False, "state": "still-down", "path": before_path}
-            sleep(min(poll, remaining))
+        if up:
+            return {"ok": True, "state": "up", "path": before_path}
+        try:
+            call(cfg, "POST", "/dvr", {"path": before_path})
+        except Exception as post_exc:      # noqa: BLE001 - logged and ignored; the next
+            # poll decides (see the except above)
+            log.warning("Channels DVR restore: re-enable POST /dvr failed; "
+                        "polling decides: %s", post_exc)
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return {"ok": False, "state": "still-down", "path": before_path}
+        sleep(min(poll, remaining))
 
 
 def backup_restore(cfg, name, confirm=False, call=None, poll=RESTORE_POLL,
@@ -559,7 +568,8 @@ def backup_restore(cfg, name, confirm=False, call=None, poll=RESTORE_POLL,
     2. PUT /backups/restore {"Name": name} — an ``unanswered`` DvrError is the expected
        bounce (the request was carried out and the answer lost), so proceed; any other
        DvrError propagates (restore refused, server presumed still up, no polling);
-    3. _wait_up: poll, one re-enable POST on the first failed poll, up or still-down.
+    3. _wait_up: poll, a re-enable POST on every failed (or disabled) poll, up only once
+       recording is enabled, else still-down.
     Returns _wait_up's {"ok", "state", "path"} dict."""
     channels_dvr.require_on(cfg)
     name = _backup_name(name)
@@ -827,12 +837,64 @@ def parse_multipart(stream, content_length, boundary):
     return fields, parts
 
 
+_UPLOAD_CHUNK = 256 * 1024
+
+
+def _upload_stream(fileobj, filename):
+    """(body, headers): a streaming multipart/form-data body with one ``file`` part
+    (application/zip) and the headers requests needs, so the backup is never held whole in
+    RAM (the incoming handler already spooled it to disk). The body length is sent as
+    Content-Length when the file can be measured; a non-seekable upload streams chunked."""
+    boundary = uuid.uuid4().hex
+    safe_name = filename.replace("\\", "\\\\").replace('"', '\\"')
+    head = ("--%s\r\n"
+            "Content-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n"
+            "Content-Type: application/zip\r\n\r\n"
+            % (boundary, safe_name)).encode("utf-8")
+    tail = ("\r\n--%s--\r\n" % boundary).encode("utf-8")
+    file_size = None
+    try:
+        fileobj.seek(0, os.SEEK_END)
+        file_size = int(fileobj.tell())
+        fileobj.seek(0)
+    except (OSError, ValueError, AttributeError):
+        log.warning("Channels DVR restore upload: the file cannot be measured; "
+                    "streaming it chunked")
+        try:
+            fileobj.seek(0)
+        except Exception:  # noqa: BLE001 - a non-seekable upload streams from where it is
+            pass
+
+    def chunks():
+        yield head
+        if file_size is None:
+            while True:
+                chunk = fileobj.read(_UPLOAD_CHUNK)
+                if not chunk:
+                    break
+                yield chunk
+        else:
+            remaining = file_size
+            while remaining > 0:
+                chunk = fileobj.read(min(_UPLOAD_CHUNK, remaining))
+                if not chunk:
+                    raise OSError("the uploaded backup ended before its measured size")
+                remaining -= len(chunk)
+                yield chunk
+        yield tail
+
+    headers = {"Content-Type": "multipart/form-data; boundary=" + boundary}
+    if file_size is not None:
+        headers["Content-Length"] = str(len(head) + file_size + len(tail))
+    return chunks(), headers
+
+
 def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
                           poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
                           sleep=time.sleep, clock=time.monotonic):
-    """Restore from an uploaded backup zip: POST /backups/restore/upload as multipart
-    (``files={"file": (filename, fileobj, "application/zip")}``, timeout (10, 300) — not
-    _call, which is JSON), then the same _wait_up tail as a named restore. Requires
+    """Restore from an uploaded backup zip: POST /backups/restore/upload as a streaming
+    multipart body (``_upload_stream``: one ``file`` part, application/zip, timeout
+    (10, 300) — not _call, which is JSON), then the same _wait_up tail as a named restore. Requires
     ``confirm is True`` exactly (400, no call and no upload, otherwise — the handler also
     checks the multipart confirm field, and this rechecks) and the module restore lock
     (409 under contention). The storage path is captured via GET /dvr first (missing →
@@ -856,9 +918,9 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
             fileobj.seek(0)
         except Exception:                         # noqa: BLE001 - a non-seekable file uploads as-is
             pass
+        body, headers = _upload_stream(fileobj, filename)
         try:
-            resp = requests.post(url + "/backups/restore/upload",
-                                 files={"file": (filename, fileobj, "application/zip")},
+            resp = requests.post(url + "/backups/restore/upload", data=body, headers=headers,
                                  timeout=(10, 300))
         except requests.RequestException as exc:
             # The answer was lost, not necessarily the upload: the DVR may have

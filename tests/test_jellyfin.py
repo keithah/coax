@@ -131,14 +131,16 @@ class FakeJellyfin:
                         new = dict(body, Id="guide-%d" % (len(fake.providers) + 1))
                         fake.providers.append(new)
                         return self._send(204)
-                    if self.command == "DELETE" and url.path.startswith("/LiveTv/TunerHosts/"):
-                        tid = url.path.rsplit("/", 1)[1]
+                    # Jellyfin/Emby delete live-TV records with DELETE <collection>?id=<Id>:
+                    # the Id-suffixed path form 404s (and must not be accepted by the fake).
+                    if (self.command, url.path) == ("DELETE", "/LiveTv/TunerHosts"):
+                        tid = query.get("id")
                         if tid not in [t.get("Id") for t in fake.tuners]:
                             return self._send(404)
                         fake.tuners = [t for t in fake.tuners if t.get("Id") != tid]
                         return self._send(204)
-                    if self.command == "DELETE" and url.path.startswith("/LiveTv/ListingProviders/"):
-                        gid = url.path.rsplit("/", 1)[1]
+                    if (self.command, url.path) == ("DELETE", "/LiveTv/ListingProviders"):
+                        gid = query.get("id")
                         if gid not in [p.get("Id") for p in fake.providers]:
                             return self._send(404)
                         fake.providers = [p for p in fake.providers if p.get("Id") != gid]
@@ -941,15 +943,39 @@ class JellyfinLiveTests(unittest.TestCase):
         self.sync.remove("main")
         self.assertEqual([t["Id"] for t in self.fake.tuners], ["user-tuner"])
 
-    def test_name_adoption_uses_a_recorded_name(self):
-        # M7 positive: a name recorded in state/block may be adopted by FriendlyName (stale Url updated).
-        self.fake.tuners.append({"Id": "orphan-tuner", "Type": "m3u", "Url": "http://old/livetv/main.m3u",
-                                 "FriendlyName": "coax Old Main"})
-        self.cfg["lineups"][0]["jellyfin"] = {"name": "coax Old Main"}
-        self.sync.provision("main")
-        self.assertEqual(len(self.fake.tuners), 1)
-        self.assertEqual(self.cfg["lineups"][0]["jellyfin"]["tuner_id"], "orphan-tuner")
-        self.assertEqual(self.fake.tuners[0]["Url"], "http://coax:7780/livetv/main.m3u")
+    def test_a_recorded_name_does_not_adopt_another_lineups_tuner(self):
+        # Two lineups can both be named "News" (both "coax News"): a recorded name is not
+        # proof of ownership, so provisioning creates a tuner instead of rewriting that one.
+        self.fake.tuners.append({"Id": "other-tuner", "Type": "m3u", "Url": "http://coax:7780/livetv/other.m3u",
+                                 "FriendlyName": "coax News"})
+        self.cfg["lineups"][0]["jellyfin"] = {"name": "coax News"}
+        result = self.sync.provision("main")
+        self.assertEqual(len(self.fake.tuners), 2)
+        self.assertNotEqual(result["tuner_id"], "other-tuner")
+        self.assertEqual(self.fake.tuners[0]["Url"], "http://coax:7780/livetv/other.m3u")  # untouched
+        self.sync.remove("main")
+        self.assertEqual([t["Id"] for t in self.fake.tuners], ["other-tuner"])
+
+    def test_recorded_ids_from_another_destination_url_are_not_ownership(self):
+        # The Jellyfin URL changed: the old server's Ids may collide on the new server.
+        self.fake.tuners.append({"Id": "tuner-9", "Type": "m3u", "Url": "http://elsewhere/gone.m3u",
+                                 "FriendlyName": "Other"})
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "tuner-9", "dest_url": "http://old:8096"}
+        self.sync.state["livetv"]["main"] = {"tuner_id": "tuner-9", "dest_url": "http://old:8096"}
+        result = self.sync.provision("main")
+        self.assertEqual(len(self.fake.tuners), 2)                 # created, not the colliding Id
+        self.assertNotEqual(result["tuner_id"], "tuner-9")
+        self.assertEqual(self.fake.tuners[0]["Id"], "tuner-9")      # never rewritten
+        self.assertEqual(self.cfg["lineups"][0]["jellyfin"]["dest_url"], self.fake.url)
+        self.sync.remove("main")                                    # deletes only the new one
+        self.assertEqual([t["Id"] for t in self.fake.tuners], ["tuner-9"])
+
+    def test_live_status_ignores_ids_from_another_destination_url(self):
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "tuner-9", "dest_url": "http://old:8096"}
+        self.sync.state["livetv"]["main"] = {"tuner_id": "tuner-9", "dest_url": "http://old:8096"}
+        status = self.sync.live_status("main")
+        self.assertEqual((status["tuner_id"], status["guide_id"]), ("", ""))
+        self.assertFalse(status["in_server"])
 
     def test_live_status_own_guide_with_unknown_id_does_not_shadow_and_persists(self):
         # M5: own guide (Path = recorded xmltv_url) with no recorded guide Id is not a shadower;

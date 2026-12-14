@@ -155,6 +155,124 @@ class LiveSyncerTest(unittest.TestCase):
         self.assertEqual(self.fake.removes(), [("remove", "kids")])
         self.assertNotIn("kids", self.syncer.baseline)
 
+    def test_failed_cleanup_of_a_deleted_lineup_is_retried(self):
+        self.fake.fail_remove = True
+        self.cfg["lineups"] = [l for l in self.cfg["lineups"] if l["id"] != "kids"]
+        with self.assertLogs("coax.livetv", level="WARNING"):
+            self.syncer.sync_all()
+        self.assertEqual(self.fake.removes(), [("remove", "kids")])
+        self.assertIn("kids", self.syncer._gone)       # still owed, not forgotten
+        self.fake.fail_remove = False
+        self.fake.calls.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.removes(), [("remove", "kids")])
+        self.assertNotIn("kids", self.syncer._gone)
+
+    def test_failed_cleanup_survives_a_restart(self):
+        self.fake.fail_remove = True
+        self.cfg["lineups"] = [l for l in self.cfg["lineups"] if l["id"] != "kids"]
+        with self.assertLogs("coax.livetv", level="WARNING"):
+            self.syncer.sync_all()
+        restored = FakeConnector()
+        second = livetv.LiveSyncer(self.store, "jellyfin", restored, start=False,
+                                   xmltv_refresh=lambda cfg: None)
+        second.sync_all()
+        self.assertEqual(restored.removes(), [("remove", "kids")])
+        self.assertNotIn("kids", second._gone)
+
+    def test_failed_refresh_keeps_every_affected_lineup_owed(self):
+        def boom(cfg):
+            raise RuntimeError("refresh boom")
+        self.syncer.xmltv_refresh = boom
+        self.cfg["channels"][0]["name"] = "One HD"
+        self.cfg["channels"][1]["name"] = "Two HD"
+        with self.assertLogs("coax.livetv", level="WARNING"):
+            self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main"), ("provision", "kids")])
+        self.assertEqual(self.syncer._owed, {"main", "kids"})   # provisioned, guide still stale
+        self.syncer.xmltv_refresh = lambda cfg: self.refreshes.append(cfg)
+        self.fake.calls.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main"), ("provision", "kids")])
+        self.assertEqual(self.syncer._owed, set())
+
+    def test_mid_flight_base_url_change_is_left_for_the_next_pass(self):
+        orig = self.fake.provision
+
+        def provision(lineup_id):
+            answer = orig(lineup_id)
+            self.cfg["server"]["base_url"] = "http://new:7780"     # arrives during the remote write
+            return answer
+
+        self.fake.provision = provision
+        self.cfg["channels"][0]["name"] = "One HD"
+        self.syncer.sync_all()       # main is applied with the old URL; kids (unchanged until now) sees the new one
+        self.assertEqual(self.fake.provisions(), [("provision", "main"), ("provision", "kids")])
+        self.assertEqual(self.syncer.baseline["main"]["base_url"], "http://coax:7780")  # what was applied
+        self.fake.calls.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])  # the new URL is pushed
+        self.assertEqual(self.syncer.baseline["main"]["base_url"], "http://new:7780")
+
+    def test_add_marks_only_the_inputs_it_applied(self):
+        orig = self.fake.provision
+
+        def provision(lineup_id):
+            answer = orig(lineup_id)
+            self.cfg["server"]["base_url"] = "http://new:7780"
+            return answer
+
+        self.fake.provision = provision
+        self.syncer.add("main")
+        self.assertEqual(self.syncer.baseline["main"]["base_url"], "http://coax:7780")
+        self.fake.calls.clear()
+        self.syncer.sync_all()
+        self.assertIn(("provision", "main"), self.fake.provisions())
+
+    def test_restart_with_a_changed_base_url_pushes_the_saved_lineup(self):
+        self.syncer.mark_synced("main")                 # persisted as applied
+        self.cfg["server"]["base_url"] = "http://new:7780"
+        second_fake = FakeConnector()
+        second = livetv.LiveSyncer(self.store, "jellyfin", second_fake, start=False,
+                                   xmltv_refresh=lambda cfg: None)
+        second.sync_all()
+        self.assertEqual(second_fake.provisions(), [("provision", "main"), ("provision", "kids")])
+        self.assertEqual(second.baseline["main"]["base_url"], "http://new:7780")
+
+    def test_restart_retries_an_owed_lineup_whose_snapshot_did_not_change(self):
+        self.fake.fail = True
+        self.syncer.sync_now("main")                    # owed and persisted with the old snapshot
+        second_fake = FakeConnector()
+        second = livetv.LiveSyncer(self.store, "jellyfin", second_fake, start=False,
+                                   xmltv_refresh=lambda cfg: None)
+        second.sync_all()
+        self.assertEqual(second_fake.provisions(), [("provision", "main")])
+        self.assertNotIn("main", second._owed)
+
+    def test_a_changed_destination_url_reprovisions(self):
+        self.cfg["channels"][0]["name"] = "One HD"
+        self.syncer.sync_all()
+        self.fake.calls.clear()
+        self.cfg["jellyfin"]["url"] = "http://jf2:8096"
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main"), ("provision", "kids")])
+        self.assertEqual(self.syncer.baseline["main"]["dest_url"], "http://jf2:8096")
+
+    def test_restart_after_a_destination_url_change_reprovisions(self):
+        self.syncer.mark_synced("main")
+        self.cfg["jellyfin"]["url"] = "http://jf2:8096"
+        second_fake = FakeConnector()
+        second = livetv.LiveSyncer(self.store, "jellyfin", second_fake, start=False,
+                                   xmltv_refresh=lambda cfg: None)
+        second.sync_all()
+        self.assertEqual(second_fake.provisions(), [("provision", "main"), ("provision", "kids")])
+
+    def test_sync_rechecks_the_opt_in_under_the_lock(self):
+        cfg_before = copy.deepcopy(self.cfg)            # a pass captured this
+        del self.cfg["lineups"][0]["jellyfin"]          # Remove while the pass waited
+        self.assertIsNone(self.syncer._sync(cfg_before, "main"))
+        self.assertEqual(self.fake.provisions(), [])
+
     def test_block_stripped_lineup_present_no_remove(self):
         del self.cfg["lineups"][1]["jellyfin"]     # kids opted out by stripping the block
         self.syncer.sync_all()
@@ -366,6 +484,24 @@ class LiveRoutesTest(unittest.TestCase):
         self.assertNotIn("main", self.syncer.baseline)
         status, _body = self.request("POST", "/api/lineups/main/jellyfin/remove", {})
         self.assertEqual(status, 400)          # nothing recorded any more (fake has no state id either)
+
+    def test_remove_and_delete_serialize_with_the_syncer_lock(self):
+        held = []
+        orig = self.fake.remove
+
+        def probe(lineup_id):
+            # Called on the request's thread: RLock._is_owned() tells that this thread holds it.
+            held.append(self.syncer.lock._is_owned())
+            return orig(lineup_id)
+
+        self.fake.remove = probe
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1"}
+        status, _body = self.request("POST", "/api/lineups/main/jellyfin/remove", {})
+        self.assertEqual(status, 200)
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1"}
+        status, body = self.request("DELETE", "/api/lineups/main")
+        self.assertEqual((status, body), (200, {"deleted": "main"}))
+        self.assertEqual(held, [True, True])       # connector.remove ran under the sync lock
 
     def test_global_live_sync(self):
         status, body = self.request("POST", "/api/jellyfin/live/sync", {})

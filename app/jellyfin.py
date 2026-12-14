@@ -392,15 +392,24 @@ class Jellyfin:
         pass    # Emby records a channel-mapping audit here; Jellyfin has nothing to add.
 
     def _live_recorded(self, cfg, lineup_id):
-        """(tuner_id, guide_id) recorded for a lineup: its block first, then state; ("", "") when neither."""
+        """(tuner_id, guide_id) recorded for a lineup: its block first, then state; ("", "") when
+        neither. Ids recorded against another destination URL are not evidence of ownership on
+        the current server (a replaced Jellyfin/Emby may reuse Ids), so they are ignored."""
         lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True) or {}
         block = lineup.get(self.DEST) or {}
         entry = (self.state.get("livetv") or {}).get(lineup_id) or {}
+        recorded_at = str(block.get("dest_url") or entry.get("dest_url") or "").strip().rstrip("/")
+        identity = _dest_identity(cfg.get(self.DEST) or {})
+        if recorded_at and identity and recorded_at != identity:
+            return "", ""
         return (block.get("tuner_id") or entry.get("tuner_id") or "",
                 block.get("guide_id") or entry.get("guide_id") or "")
 
     def _live_save(self, lineup_id, **fields):
         """Merge fields into state["livetv"][lineup_id] and the lineup block (ids/name), then persist both."""
+        identity = _dest_identity(self.store.get().get(self.DEST) or {})
+        if identity:
+            fields["dest_url"] = identity
         entry = dict(self.state.setdefault("livetv", {}).get(lineup_id) or {})
         entry.update(fields)
         self.state["livetv"][lineup_id] = entry
@@ -412,7 +421,7 @@ class Jellyfin:
             if lu is None:
                 return
             block = dict(lu.get(self.DEST) or {})
-            for key in ("tuner_id", "guide_id", "name", "added_at"):
+            for key in ("tuner_id", "guide_id", "name", "added_at", "dest_url"):
                 if entry.get(key):
                     block[key] = entry[key]
             if block:
@@ -441,18 +450,15 @@ class Jellyfin:
         name = "coax " + (lineup.get("name") or lineup_id)
         recorded_tuner, recorded_guide = self._live_recorded(cfg, lineup_id)
         entry = dict(self.state.get("livetv", {}).get(lineup_id) or {})
-        block = lineup.get(self.DEST) or {}
-        recorded_names = {n for n in (entry.get("name"), block.get("name")) if n}
         created = not recorded_tuner
         try:
             conf = self._live_config(settings)
             tuner = next((t for t in conf["TunerHosts"] if recorded_tuner and t.get("Id") == recorded_tuner), None)
             if tuner is None:
                 tuner = next((t for t in conf["TunerHosts"] if t.get("Url") == m3u_url), None)
-            if tuner is None and recorded_names:
-                # Name-only adoption only for a name coax recorded (state/block): a user's tuner that
-                # merely shares "coax <lineup>" must never be adopted (and later deleted as recorded).
-                tuner = next((t for t in conf["TunerHosts"] if t.get("FriendlyName") in recorded_names), None)
+            # No display-name fallback: two lineups can be named News (both "coax News"), so a name
+            # match is not proof of ownership and would rewrite the other lineup's tuner. Without a
+            # recorded Id or the exact URL, create a tuner instead of adopting one.
             created = tuner is None
             payload = dict(tuner or {})
             # I1: only a tuner actually found in GET-first may be updated by Id. Sending a recorded
@@ -546,11 +552,14 @@ class Jellyfin:
                     return {"removed_tuner": False, "removed_guide": False, "cleared": False}
                 # fall through: zero DELETEs, then pop block+state below
             removed_guide = removed_tuner = False
+            # Jellyfin/Emby remove these by query parameter (DELETE ...?id=…), not by an
+            # Id-suffixed path: the path form answers 404, which _live_delete would take for
+            # already-gone while the record stayed on the server.
             if guide_id:
-                self._live_delete(settings, "/LiveTv/ListingProviders/" + _quote_id(guide_id))
+                self._live_delete(settings, "/LiveTv/ListingProviders", guide_id)
                 removed_guide = True
             if tuner_id:
-                self._live_delete(settings, "/LiveTv/TunerHosts/" + _quote_id(tuner_id))
+                self._live_delete(settings, "/LiveTv/TunerHosts", tuner_id)
                 removed_tuner = True
 
             def clear(c):
@@ -562,26 +571,29 @@ class Jellyfin:
             self._save()
             return {"removed_tuner": removed_tuner, "removed_guide": removed_guide, "cleared": True}
 
-    def _live_delete(self, settings, path):
+    def _live_delete(self, settings, path, record_id):
         try:
-            self._live_call(settings, "DELETE", path)
+            self._live_call(settings, "DELETE", path, params={"id": record_id})
         except JellyfinError as exc:
             if exc.status != 404:     # already gone is the goal state; anything else keeps the records for retry
                 raise
 
     def live_status(self, lineup_id):
         """What the server has for this lineup. Never raises for server problems (mirrors channels_dvr.status)."""
-        with self._lock:
-            entry = dict(self.state.get("livetv", {}).get(lineup_id) or {})
-        tuner_id, guide_id = entry.get("tuner_id", ""), entry.get("guide_id", "")
+        # Read the live records without taking self._lock: the VOD sync holds that lock across
+        # provider episode fetches, and a status request must not wait for VOD work (or time
+        # out in the browser) when the live record itself is a cheap snapshot.
+        cfg = self.store.get()
+        settings = cfg.get(self.DEST) or {}
+        entry = dict((self.state.get("livetv") or {}).get(lineup_id) or {})
+        block = (_find_live_lineup(cfg, lineup_id, missing_ok=True) or {}).get(self.DEST) or {}
+        identity = _dest_identity(settings)
+        recorded_at = str(block.get("dest_url") or entry.get("dest_url") or "").strip().rstrip("/")
+        stale_dest = bool(recorded_at and identity and recorded_at != identity)
+        tuner_id = "" if stale_dest else (entry.get("tuner_id") or block.get("tuner_id") or "")
+        guide_id = "" if stale_dest else (entry.get("guide_id") or block.get("guide_id") or "")
         out = {"in_server": False, "tuner_id": tuner_id, "guide_id": guide_id,
                "programmes_at": entry.get("programmes_at"), "shadowed": False, "error": entry.get("error", "")}
-        cfg = self.store.get()
-        if not tuner_id and not guide_id:
-            block = ((_find_live_lineup(cfg, lineup_id, missing_ok=True) or {}).get(self.DEST) or {})
-            tuner_id, guide_id = block.get("tuner_id", ""), block.get("guide_id", "")
-            out["tuner_id"], out["guide_id"] = tuner_id, guide_id
-        settings = cfg.get(self.DEST) or {}
         if not (settings.get("url") or "").strip() or not self._token(settings):
             return out
         try:
@@ -591,7 +603,7 @@ class Jellyfin:
             return out
         if tuner_id:
             out["in_server"] = any(t.get("Id") == tuner_id for t in conf["TunerHosts"])
-        xml_url = entry.get("xmltv_url") or ""
+        xml_url = "" if stale_dest else (entry.get("xmltv_url") or "")
         if not xml_url:
             try:
                 _m3u_url, xml_url = _live_urls(cfg, lineup_id)
@@ -610,12 +622,17 @@ class Jellyfin:
             if p.get("EnableAllTuners") or (tuner_id and tuner_id in (p.get("EnabledTuners") or [])):
                 out["shadowed"] = True
         if lineup_id in (self.state.get("livetv") or {}):     # persist, so the syncer's summary() can read it without HTTP
-            with self._lock:
-                if lineup_id in (self.state.get("livetv") or {}):
-                    entry = self.state["livetv"][lineup_id]
-                    if entry.get("shadowed") != out["shadowed"]:   # only on a change: this runs per poll
-                        entry["shadowed"] = out["shadowed"]
-                        self._save()
+            # Never wait on the VOD sync for this best-effort write: if the lock is busy this
+            # poll skips the save and the next poll persists the flag.
+            if self._lock.acquire(blocking=False):
+                try:
+                    if lineup_id in (self.state.get("livetv") or {}):
+                        entry = self.state["livetv"][lineup_id]
+                        if entry.get("shadowed") != out["shadowed"]:   # only on a change: this runs per poll
+                            entry["shadowed"] = out["shadowed"]
+                            self._save()
+                finally:
+                    self._lock.release()
         return out
 
     def _library_options(self, path):
@@ -1352,9 +1369,10 @@ def _live_urls(cfg, lineup_id):
     return "%s/livetv/%s.m3u" % (base, lineup_id), "%s/livetv/%s.xml" % (base, lineup_id)
 
 
-def _quote_id(value):
-    from urllib.parse import quote
-    return quote(str(value), safe="")
+def _dest_identity(settings):
+    """The destination server's identity for live-TV records: its normalized URL. Ids recorded
+    against another URL are not trusted on this server."""
+    return (str((settings or {}).get("url") or "")).strip().rstrip("/")
 
 
 def _iso(when):

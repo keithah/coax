@@ -1221,6 +1221,16 @@ class DvrAdminWriteRoutes(ApiTestCase):
         fn.assert_called_once()
         self.assertEqual(self.args_after_cfg(fn), ("guide-force", True, None))
 
+    def test_maintenance_confirm_must_be_json_true(self):
+        # A string "false" (or any other truthy value) is not confirmation: only JSON true is.
+        with self.patched("maintenance", return_value={"ok": True, "action": "guide-force", "result": True}) as fn:
+            for confirm in ("false", "true", 1, [1]):
+                status, _out, _ = self.request("POST", "/api/dvr/maintenance/guide-force",
+                                               {"confirm": confirm})
+                self.assertEqual(status, 200)
+        self.assertEqual([c.args[1:] for c in fn.call_args_list],
+                         [("guide-force", False, None)] * 4)
+
     def test_maintenance_prune_deleted_returns_reconcile_directly(self):
         reconcile = {"requested": ["a", "b"], "pruned": ["b"], "not_pruned": ["a"]}
         with self.patched("maintenance", return_value=reconcile) as fn:
@@ -1270,6 +1280,15 @@ class DvrAdminWriteRoutes(ApiTestCase):
                                           {"cid": "c1", "confirm": True})
         self.assertEqual(status, 200, out)
         self.assertEqual(self.args_after_cfg(fn), ("c1", True))
+
+    def test_client_remove_confirm_must_be_json_true(self):
+        with self.patched("remove_client", return_value={"ok": True}) as fn:
+            for confirm in ("false", "true", 1, [1]):
+                status, _out, _ = self.request("POST", "/api/dvr/clients/remove",
+                                               {"cid": "c1", "confirm": confirm})
+                self.assertEqual(status, 200)
+        self.assertEqual([c.args[1:] for c in fn.call_args_list],
+                         [("c1", False)] * 4)
 
     def test_client_setting_forwards_value(self):
         with self.patched("set_client_setting", return_value={"ok": True}) as fn:

@@ -26,6 +26,7 @@ import time
 import urllib.parse
 import urllib.request
 import zoneinfo
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from app import audit
@@ -3674,8 +3675,9 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("unknown maintenance action %s" % (action,))
         body = self._body_object()
         # prune-deleted returns its reconcile dict directly; every other action returns
-        # {"ok", "action", "result"} — either way the core's dict goes out as-is.
-        return self._dvradm("maintenance", action, bool(body.get("confirm")), body.get("ids"))
+        # {"ok", "action", "result"} — either way the core's dict goes out as-is. Only a
+        # literal JSON true confirms: "false" (or any other truthy value) must not.
+        return self._dvradm("maintenance", action, body.get("confirm") is True, body.get("ids"))
 
     def h_dvradm_client_op(self, op):
         """One client-write op per route segment, dispatching on body fields (the /api/dvr/jobs/<op> style).
@@ -3685,7 +3687,7 @@ class Handler(BaseHTTPRequestHandler):
         if op == "rename":
             return self._dvradm("rename_client", body.get("cid"), body.get("alias"))
         if op == "remove":
-            return self._dvradm("remove_client", body.get("cid"), bool(body.get("confirm")))
+            return self._dvradm("remove_client", body.get("cid"), body.get("confirm") is True)
         if op == "setting":
             if "key" not in body or "value" not in body:
                 raise bad_request("setting needs both key and value (value may be null to restore the default)")
@@ -5264,19 +5266,29 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_lineup_delete(self, lineup_id):
         cfg = self.app.store.get()
-        lineup = find_lineup(cfg, lineup_id)     # 404 before anything is touched
-        for dest in ("jellyfin", "emby"):
-            if dest in lineup:
-                try:
-                    connector = getattr(self.app, dest)
-                    if connector is not None:
-                        connector.remove(lineup_id)   # best-effort: its tuner/guide goes with the lineup
-                except Exception:  # noqa: BLE001 - a failed removal never blocks the delete (the syncer's pass is the backstop)
-                    log.warning("could not remove %s live objects for deleted lineup %s", dest, lineup_id, exc_info=True)
-        def mutate(c):
-            find_lineup(c, lineup_id)
-            c["lineups"] = [l for l in c["lineups"] if l["id"] != lineup_id]
-        self.app.store.update(mutate)
+        find_lineup(cfg, lineup_id)     # 404 before anything is touched
+        # Hold each live syncer's lock across the remote cleanup AND the config write: a pass
+        # that already captured this lineup waits here, then rechecks the opt-in under its
+        # lock and stops; releasing between the two steps could let it provision again.
+        with ExitStack() as stack:
+            for dest in ("jellyfin", "emby"):
+                syncer = getattr(self.app, dest + "_live", None)
+                if syncer is not None:
+                    stack.enter_context(syncer.lock)
+            cfg = self.app.store.get()
+            lineup = find_lineup(cfg, lineup_id)
+            for dest in ("jellyfin", "emby"):
+                if dest in lineup:
+                    try:
+                        connector = getattr(self.app, dest)
+                        if connector is not None:
+                            connector.remove(lineup_id)   # best-effort: its tuner/guide goes with the lineup
+                    except Exception:  # noqa: BLE001 - a failed removal never blocks the delete (the syncer's pass is the backstop)
+                        log.warning("could not remove %s live objects for deleted lineup %s", dest, lineup_id, exc_info=True)
+            def mutate(c):
+                find_lineup(c, lineup_id)
+                c["lineups"] = [l for l in c["lineups"] if l["id"] != lineup_id]
+            self.app.store.update(mutate)
         return {"deleted": lineup_id}
 
     # ------------------------------------------------------------ Channels DVR source per lineup
@@ -5522,14 +5534,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _live_remove(self, dest, lineup_id):
         connector, syncer = self._live(dest)
-        cfg = self.app.store.get()
-        lineup = find_lineup(cfg, lineup_id)
-        state_entry = ((getattr(connector, "state", {}) or {}).get("livetv") or {}).get(lineup_id) or {}
-        if dest not in lineup and not (state_entry.get("tuner_id") or state_entry.get("guide_id")):
-            raise bad_request("this lineup is not in %s live TV" % ondemand.LABELS[dest])
-        result = self._live_call(connector.remove, lineup_id)
-        syncer.forget(lineup_id)
-        return result
+        # The sync lock orders this removal against automatic passes: a pass that captured the
+        # lineup before the block was cleared waits, then rechecks and skips provisioning.
+        with syncer.lock:
+            cfg = self.app.store.get()
+            lineup = find_lineup(cfg, lineup_id)
+            state_entry = ((getattr(connector, "state", {}) or {}).get("livetv") or {}).get(lineup_id) or {}
+            if dest not in lineup and not (state_entry.get("tuner_id") or state_entry.get("guide_id")):
+                raise bad_request("this lineup is not in %s live TV" % ondemand.LABELS[dest])
+            result = self._live_call(connector.remove, lineup_id)
+            syncer.forget(lineup_id)
+            return result
 
     def _live_sync_all(self, dest):
         _connector, syncer = self._live(dest)

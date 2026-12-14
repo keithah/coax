@@ -111,14 +111,16 @@ class FakeEmby:
                         new = dict(body, Id="guide-%d" % (len(fake.providers) + 1))
                         fake.providers.append(new)
                         return self._send(204)
-                    if self.command == "DELETE" and url.path.startswith("/LiveTv/TunerHosts/"):
-                        tid = url.path.rsplit("/", 1)[1]
+                    # LiveTV records are removed by query parameter (DELETE <collection>?id=…),
+                    # exactly as Jellyfin/Emby's controllers route it; a path Id 404s.
+                    if (self.command, url.path) == ("DELETE", "/LiveTv/TunerHosts"):
+                        tid = query.get("id")
                         if tid not in [t.get("Id") for t in fake.tuners]:
                             return self._send(404)
                         fake.tuners = [t for t in fake.tuners if t.get("Id") != tid]
                         return self._send(204)
-                    if self.command == "DELETE" and url.path.startswith("/LiveTv/ListingProviders/"):
-                        gid = url.path.rsplit("/", 1)[1]
+                    if (self.command, url.path) == ("DELETE", "/LiveTv/ListingProviders"):
+                        gid = query.get("id")
                         if gid not in [p.get("Id") for p in fake.providers]:
                             return self._send(404)
                         fake.providers = [p for p in fake.providers if p.get("Id") != gid]

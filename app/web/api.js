@@ -391,14 +391,18 @@ export const api = {
   addLineupToDvr: (id, opts) => post(routes.lineupDvr(id), opts, { timeout: 90000 }),
   syncLineupDvr: (id) => post(routes.lineupDvrSync(id), {}, { timeout: 90000 }),
   // Live TV in Jellyfin/Emby: the same per-lineup shape as Channels DVR, plus an explicit Remove.
-  lineupJellyfin: (id) => get(routes.lineupJellyfin(id), { timeout: 15000 }),
-  addLineupToJellyfin: (id) => post(routes.lineupJellyfin(id), {}, { timeout: 90000 }),
-  syncLineupJellyfin: (id) => post(routes.lineupJellyfinSync(id), {}, { timeout: 90000 }),
-  removeLineupJellyfin: (id) => post(routes.lineupJellyfinRemove(id), {}, { timeout: 30000 }),
-  lineupEmby: (id) => get(routes.lineupEmby(id), { timeout: 15000 }),
-  addLineupToEmby: (id) => post(routes.lineupEmby(id), {}, { timeout: 90000 }),
-  syncLineupEmby: (id) => post(routes.lineupEmbySync(id), {}, { timeout: 90000 }),
-  removeLineupEmby: (id) => post(routes.lineupEmbyRemove(id), {}, { timeout: 30000 }),
+  // The status read asks the server once (30 s upstream budget); add/sync may save two
+  // records at 120 s each plus programme polling, and remove deletes two records in sequence:
+  // the browser budget must outlast the server's or a live save is reported as failed while
+  // it is still running. (The server caps each tuner/guide POST at LIBRARY_TIMEOUT = 120 s.)
+  lineupJellyfin: (id) => get(routes.lineupJellyfin(id), { timeout: 45000 }),
+  addLineupToJellyfin: (id) => post(routes.lineupJellyfin(id), {}, { timeout: 600000 }),
+  syncLineupJellyfin: (id) => post(routes.lineupJellyfinSync(id), {}, { timeout: 600000 }),
+  removeLineupJellyfin: (id) => post(routes.lineupJellyfinRemove(id), {}, { timeout: 300000 }),
+  lineupEmby: (id) => get(routes.lineupEmby(id), { timeout: 45000 }),
+  addLineupToEmby: (id) => post(routes.lineupEmby(id), {}, { timeout: 600000 }),
+  syncLineupEmby: (id) => post(routes.lineupEmbySync(id), {}, { timeout: 600000 }),
+  removeLineupEmby: (id) => post(routes.lineupEmbyRemove(id), {}, { timeout: 300000 }),
   jellyfinLiveSync: () => post(routes.jellyfinLiveSync(), {}),
   embyLiveSync: () => post(routes.embyLiveSync(), {}),
   // Channel collections: the lineup's groups, and switching one on or off. A first switch-on of a name the DVR

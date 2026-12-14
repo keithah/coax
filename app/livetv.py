@@ -8,6 +8,7 @@ pass. A dest switched off is a pause (baselines kept, nothing deleted), like the
 
 import copy
 import hashlib
+import json
 import logging
 import os
 import threading
@@ -25,8 +26,15 @@ def live_on(cfg, dest):
     return ((cfg.get(dest) or {}).get("live_enabled")) is True
 
 
-def _live_snapshot(cfg, lineup_id):
-    """What the connector cares about: the numbered rows, the livetv documents' stamps, the Base URL."""
+def _dest_identity(cfg, dest):
+    """The destination server's identity: its normalized URL. A replaced server gets a fresh
+    registration even when coax's Base URL and the lineup are unchanged."""
+    return (str(((cfg.get(dest) or {}).get("url") or ""))).strip().rstrip("/")
+
+
+def _live_snapshot(cfg, lineup_id, dest=None):
+    """What the connector cares about: the numbered rows, the livetv documents' stamps, the Base URL,
+    and (when dest is known) the destination server's identity."""
     from app.guide import output
     # M1: uuid/logo/group ride in the M3U beside id/number/name, so they belong in the hash.
     # M1 residual: so does tvc-guide-stationid (output.sends_station off the channel's guide
@@ -79,11 +87,14 @@ def _live_snapshot(cfg, lineup_id):
 
     # The rows hash covers everything the livetv M3U carries (order, numbers, names, uuids via the rows);
     # the programmes file's stamp covers guide churn the rows cannot see.
-    return {
+    snap = {
         "rows": hashlib.sha256(repr(rows).encode()).hexdigest(),
         "xml": stamp(livetvdocs.prog_path(lineup_id)),
         "base_url": ((cfg.get("server") or {}).get("base_url") or "").strip().rstrip("/"),
     }
+    if dest is not None:
+        snap["dest_url"] = _dest_identity(cfg, dest)
+    return snap
 
 
 def _default_xmltv_refresh(cfg):
@@ -106,15 +117,16 @@ class LiveSyncer:
         self.debounce = debounce
         self.tick_seconds = tick_seconds
         self.xmltv_refresh = xmltv_refresh or _default_xmltv_refresh
-        self.snapshot_func = snapshot_func or _live_snapshot
+        self.snapshot_func = snapshot_func or (lambda cfg, lineup_id: _live_snapshot(cfg, lineup_id, dest))
         self.lock = threading.RLock()        # one conversation with the dest server at a time
         self._state_lock = threading.Lock()
         self._wake = threading.Event()
         self._due = None
         self._stop = False
-        self.baseline = {}                   # lineup id -> snapshot last synced
+        self.baseline = {}                   # lineup id -> snapshot last applied to the dest
         self.results = {}                    # lineup id -> last sync result for the UI
-        self._owed = set()                   # lineup ids whose last provision failed (retried every pass)
+        self._owed = set()                   # lineup ids whose last provision or refresh failed (retried every pass)
+        self._gone = set()                   # deleted lineup ids whose remote cleanup is still owed
         self._running = 0
         try:
             self._mark_all(store.get())
@@ -127,20 +139,93 @@ class LiveSyncer:
 
     # -- baselines ----------------------------------------------------------
 
+    def _state_path(self):
+        data_dir = getattr(self.store, "data_dir", "") or ""
+        if not data_dir:
+            return ""
+        return os.path.join(data_dir, "cache", "livetv-%s.json" % self.dest)
+
+    def _load_state(self, cfg):
+        """The applied snapshots, owed ids and pending cleanups saved by the last run.
+
+        A state file written for another destination URL is kept, not discarded: its applied
+        snapshots carry the old URL, so every changed lineup is pushed to the new server (and
+        the connector ignores recorded Ids from the old server). Discarding them would let the
+        first-sight rule assume the new server already has everything."""
+        path = self._state_path()
+        if not path:
+            return {}
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except FileNotFoundError:
+            return {}
+        except Exception:  # noqa: BLE001 - a corrupt state file must not stop the syncer
+            log.warning("%s live: unreadable state file %s; starting with no applied snapshots",
+                        self.dest, path, exc_info=True)
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        saved = str(data.get("dest_url") or "")
+        now = _dest_identity(cfg, self.dest)
+        if saved and now and saved != now:
+            log.info("%s live: destination address changed from %s to %s; reconciling registrations",
+                     self.dest, saved, now)
+        return data
+
+    def _persist(self):
+        """Save the applied snapshots, owed ids and pending cleanups (best effort, under self.lock)."""
+        path = self._state_path()
+        if not path:
+            return
+        try:
+            from app.providers.catalog import atomic_write_json
+            atomic_write_json(path, {
+                "version": 1,
+                "dest_url": _dest_identity(self.store.get(), self.dest),
+                "applied": self.baseline,
+                "owed": sorted(self._owed),
+                "gone": sorted(self._gone),
+            })
+        except Exception:  # noqa: BLE001 - state saving must never break a sync pass
+            log.exception("%s live: could not save state", self.dest)
+
     def _mark_all(self, cfg):
-        """Remember the current state of every opted-in lineup, so a restart assumes the server has it."""
+        """Restore the applied snapshots saved before a restart. A lineup whose saved snapshot
+        differs from the current config is pushed by the next pass; without a saved snapshot
+        (a new opt-in) the current state is remembered, as before. Owed ids and pending
+        cleanups also survive a restart."""
+        saved = self._load_state(cfg)
+        applied = saved.get("applied") if isinstance(saved.get("applied"), dict) else {}
+        for lineup_id in saved.get("owed") or []:
+            if isinstance(lineup_id, str):
+                self._owed.add(lineup_id)
+        for lineup_id in saved.get("gone") or []:
+            if isinstance(lineup_id, str):
+                self._gone.add(lineup_id)
+        for lineup_id, snap in applied.items():
+            if isinstance(lineup_id, str) and isinstance(snap, dict):
+                self.baseline[lineup_id] = copy.deepcopy(snap)
+        existing = {str(l.get("id")) for l in cfg.get("lineups") or []}
+        for lineup_id in (getattr(self.connector, "state", {}) or {}).get("livetv") or {}:
+            if str(lineup_id) not in existing:
+                self._gone.add(str(lineup_id))    # deleted while coax was not watching
         if not live_on(cfg, self.dest):
             return
         for lineup in livetvdocs.dest_lineups(cfg, self.dest):
+            lineup_id = lineup["id"]
+            if lineup_id in self.baseline:
+                continue
             try:
-                self.baseline[lineup["id"]] = self.snapshot_func(cfg, lineup["id"])
+                self.baseline[lineup_id] = self.snapshot_func(cfg, lineup_id)
             except Exception:  # noqa: BLE001 - one bad lineup must not stop the others being remembered
-                log.exception("could not snapshot lineup %s for the %s live syncer", lineup["id"], self.dest)
+                log.exception("could not snapshot lineup %s for the %s live syncer", lineup_id, self.dest)
 
-    def mark_synced(self, lineup_id, cfg=None):
-        cfg = cfg or self.store.get()
+    def mark_synced(self, lineup_id, cfg=None, snapshot=None):
         with self.lock:
-            self.baseline[lineup_id] = self.snapshot_func(cfg, lineup_id)
+            self.baseline[lineup_id] = (copy.deepcopy(snapshot) if snapshot is not None
+                                        else self.snapshot_func(cfg or self.store.get(), lineup_id))
+            self._persist()
 
     # -- change hook --------------------------------------------------------
 
@@ -216,10 +301,10 @@ class LiveSyncer:
             log.exception("%s live sync could not read the config", self.dest)
             return
         if not live_on(cfg, self.dest):
-            return   # switched off is a pause: baselines kept, nothing deleted
+            return   # switched off is a pause: baselines and pending cleanups kept, nothing deleted
         opted = [l["id"] for l in livetvdocs.dest_lineups(cfg, self.dest)]
         existing = {str(l.get("id")) for l in cfg.get("lineups") or []}
-        refreshed = []
+        refreshed = {}
         with self.lock:
             for lineup_id in list(self.baseline):
                 if lineup_id in opted:
@@ -228,52 +313,96 @@ class LiveSyncer:
                     # Still exists but no longer opted in (block stripped): provenance unknown, hands off.
                     self.baseline.pop(lineup_id, None)
                     self._owed.discard(lineup_id)
+                    self._gone.discard(lineup_id)
                     self.results.pop(lineup_id, None)
+                    self._persist()
                 else:
-                    # The lineup is gone from config: best-effort remove (the connector reads its own
-                    # state for the recorded Ids), then forget it locally whatever happened.
-                    try:
-                        self.connector.remove(lineup_id)
-                    except Exception:  # noqa: BLE001 - a gone lineup must not wedge the pass
-                        log.warning("%s live: removing gone lineup %s failed", self.dest, lineup_id, exc_info=True)
+                    # The lineup is gone from config: queue its remote cleanup. The sweep below
+                    # removes it once this pass (a failure stays owed in self._gone — persisted,
+                    # so a backend that is down for this pass or through a restart retries later).
+                    self._gone.add(lineup_id)
                     self.baseline.pop(lineup_id, None)
                     self._owed.discard(lineup_id)
                     self.results.pop(lineup_id, None)
+                    self._persist()
+            for lineup_id in sorted(self._gone):
+                if lineup_id in opted or str(lineup_id) in existing:
+                    # Back in the config (opted in or just present): no longer a deleted lineup.
+                    self._gone.discard(lineup_id)
+                    self._persist()
+                    continue
+                try:
+                    self.connector.remove(lineup_id)
+                except Exception:  # noqa: BLE001 - keep it queued for the next pass
+                    log.warning("%s live: removing gone lineup %s failed; will retry",
+                                self.dest, lineup_id, exc_info=True)
+                    continue
+                self._gone.discard(lineup_id)
+                self._persist()
         for lineup_id in opted:
             self._sync(cfg, lineup_id, force=False, tick=tick, refreshed=refreshed)
 
     def _sync(self, cfg, lineup_id, force=False, tick=False, refreshed=None):
         with self.lock:
+            # Re-read the config under the lock: a Remove, a lineup delete or a gate change may
+            # have happened while this pass waited. A lineup no longer opted in must never be
+            # provisioned from the stale snapshot the pass captured.
+            try:
+                cfg = self.store.get()
+            except Exception:  # noqa: BLE001
+                log.exception("%s live sync could not read the config", self.dest)
+                return None
+            lineup = next((l for l in cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
+            if lineup is None or livetvdocs.DEST_BLOCKS[self.dest] not in lineup \
+                    or not live_on(cfg, self.dest):
+                return None
             result = {"at": _iso_now(), "ok": True, "error": "", "created": False}
             try:
                 new = self.snapshot_func(cfg, lineup_id)
                 old = self.baseline.get(lineup_id)
-                if old is None and not force:
+                if old is None and not force and lineup_id not in self._owed:
                     self.baseline[lineup_id] = new    # first sight: just remember it
+                    self._persist()
                     return None
                 changed = force or lineup_id in self._owed or (old or {}) != new
                 if not changed:
                     return None
                 if refreshed is None:
-                    refreshed = []
-                if "done" not in refreshed:
-                    refreshed.append("done")
+                    refreshed = {}
+                if not refreshed.get("attempted"):
+                    refreshed["attempted"] = True
                     try:
                         self.xmltv_refresh(cfg)
                     except Exception as exc:  # noqa: BLE001 - a failed rebuild must not block provisioning
+                        refreshed["ok"] = False
                         log.warning("%s live: XMLTV refresh before provisioning %s failed: %s",
                                     self.dest, lineup_id, exc)
+                    else:
+                        refreshed["ok"] = True
+                # Record only the snapshot provisioning is about to apply. Re-reading the config
+                # after the remote writes could mark a Base URL (or row) change that arrived
+                # mid-flight as already pushed; taking it before the call leaves it for the next
+                # pass instead.
+                applied = self.snapshot_func(self.store.get(), lineup_id)
                 answer = self.connector.provision(lineup_id)
                 result["created"] = bool((answer or {}).get("created"))
-                self.baseline[lineup_id] = self.snapshot_func(self.store.get(), lineup_id)
-                self._owed.discard(lineup_id)
+                self.baseline[lineup_id] = applied
+                if refreshed.get("ok"):
+                    self._owed.discard(lineup_id)
+                else:
+                    # The tuner/guide POST succeeded but the guide rebuild did not: keep the
+                    # lineup owed so the next pass retries the refresh (and provisioning whole).
+                    self._owed.add(lineup_id)
+                self._persist()
             except jellyfinmod.JellyfinError as exc:
                 result.update(ok=False, error=str(exc))
                 self._owed.add(lineup_id)
+                self._persist()
                 log.warning("%s live sync for lineup %s failed: %s", self.dest, lineup_id, exc)
             except Exception as exc:  # noqa: BLE001 - the syncer must never raise
                 result.update(ok=False, error=str(exc))
                 self._owed.add(lineup_id)
+                self._persist()
                 log.exception("%s live sync for lineup %s failed", self.dest, lineup_id)
             self.results[lineup_id] = result
             return copy.deepcopy(result)
@@ -292,7 +421,7 @@ class LiveSyncer:
         return self.last_result(lineup_id) if result is not None else result
 
     def add(self, lineup_id):
-        """Provision under the sync lock and remember the synced state, so the next pass does not repeat it."""
+        """Provision under the sync lock and remember the applied state, so the next pass does not repeat it."""
         with self.lock:
             before = self.baseline.get(lineup_id)
             refresh_failed = False
@@ -307,6 +436,9 @@ class LiveSyncer:
                 log.warning("%s live: XMLTV refresh before provisioning %s failed: %s",
                             self.dest, lineup_id, exc)
                 self._owed.add(lineup_id)
+            # Capture the inputs the connector is about to apply, not the config after the
+            # remote writes (a Base URL change mid-flight must stay owed for the next pass).
+            applied = self.snapshot_func(self.store.get(), lineup_id)
             try:
                 answer = self.connector.provision(lineup_id)
             except Exception:
@@ -315,12 +447,14 @@ class LiveSyncer:
                 lineup = next((l for l in self.store.get().get("lineups") or [] if l.get("id") == lineup_id), {})
                 if before is None and livetvdocs.DEST_BLOCKS[self.dest] in lineup:
                     self.baseline[lineup_id] = {}    # partial provision: the next pass retries whole
+                self._persist()
                 raise
-            self.mark_synced(lineup_id)
+            self.baseline[lineup_id] = applied
             if not refresh_failed:
                 self._owed.discard(lineup_id)
             self.results[lineup_id] = {"at": _iso_now(), "ok": True, "error": "",
                                        "created": bool((answer or {}).get("created"))}
+            self._persist()
             return answer
 
     def forget(self, lineup_id):
@@ -328,7 +462,9 @@ class LiveSyncer:
         with self.lock:
             self.baseline.pop(lineup_id, None)
             self._owed.discard(lineup_id)
+            self._gone.discard(lineup_id)
             self.results.pop(lineup_id, None)
+            self._persist()
 
     def last_result(self, lineup_id):
         return copy.deepcopy(self.results.get(lineup_id))
