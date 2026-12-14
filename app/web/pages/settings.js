@@ -332,7 +332,7 @@ function dvrAdminSettingRow(entry, mine, glob) {
   const mineText = hasMine ? dvrAdminValueText(mine[key]) : "inherits";
   const globText = hasGlob ? `global: ${dvrAdminValueText(glob[key])}`
     : Object.prototype.hasOwnProperty.call(entry, "defaultValue") ? `default: ${dvrAdminValueText(entry.defaultValue)}` : "no global value";
-  return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div style="min-width:0"><span>${esc(entry.name || key)}</span> <span class="faint small mono">${esc(key)}</span></div><div class="small" style="text-align:right">This client: <strong>${esc(mineText)}</strong> · ${esc(globText)}</div></div>`;
+  return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div style="min-width:0"><span>${esc(entry.name || key)}</span> <span class="faint small mono">${esc(key)}</span></div><div class="small" style="text-align:right;min-width:0;overflow-wrap:anywhere">This client: <strong>${esc(mineText)}</strong> · ${esc(globText)}</div></div>`;
 }
 function dvrAdminListText(value, labels) {
   const ids = String(value ?? "").split(",").map((s) => s.trim()).filter(Boolean);

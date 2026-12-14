@@ -109,7 +109,13 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
         elif m_ids:
             stale = m_ids.group(1) not in providers and age > DAY
         elif m_guide:
-            stale = m_guide.group(1) not in lineups and age > DAY
+            # xmltv-prog-<lineup>.xml is the livetv programmes file of an existing lineup
+            # (app.guide.livetv.prog_path): strip the prog- prefix before the membership
+            # test, or the daily cleanup deletes it as an orphan every day.
+            gid = m_guide.group(1)
+            if gid.startswith("prog-"):
+                gid = gid[len("prog-"):]
+            stale = gid not in lineups and age > DAY
         elif m_index:
             stale = m_index.group(1) not in providers and age > DAY
         elif name.startswith("gracenote-index-") or name.startswith("lineup-numbers-"):

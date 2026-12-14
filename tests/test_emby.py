@@ -99,7 +99,8 @@ class FakeEmby:
                         if body.get("Id"):
                             fake.tuners = [body if t.get("Id") == body["Id"] else t for t in fake.tuners]
                             return self._send(200, body)
-                        new = dict(body, Id="tuner-%d" % (len(fake.tuners) + 1))
+                        fake.next_tuner = getattr(fake, "next_tuner", 0) + 1
+                        new = dict(body, Id="tuner-%d" % fake.next_tuner)   # monotonic: a recreated tuner gets a new Id
                         fake.tuners.append(new)
                         return self._send(204)
                     if route == ("POST", "/LiveTv/ListingProviders"):
@@ -108,7 +109,8 @@ class FakeEmby:
                         if body.get("Id"):
                             fake.providers = [body if p.get("Id") == body["Id"] else p for p in fake.providers]
                             return self._send(200, body)
-                        new = dict(body, Id="guide-%d" % (len(fake.providers) + 1))
+                        fake.next_guide = getattr(fake, "next_guide", 0) + 1
+                        new = dict(body, Id="guide-%d" % fake.next_guide)   # monotonic: a recreated guide gets a new Id
                         fake.providers.append(new)
                         return self._send(204)
                     # LiveTV records are removed by query parameter (DELETE <collection>?id=…),
@@ -498,6 +500,26 @@ class EmbyLiveTests(unittest.TestCase):
         posts = [c[3] for c in self.fake.calls if c[:2] == ("POST", "/LiveTv/TunerHosts")]
         self.assertEqual(posts[-1].get("Id", ""), "")
         self.assertEqual(self.cfg["lineups"][0]["emby"]["tuner_id"], self.fake.tuners[0]["Id"])
+
+    def test_manage_refusal_probe_has_a_bounded_timeout(self):
+        # J4: the /System/Info classification probe after a 401/403 must be time-bounded
+        # (10s), not the 30s default, so it cannot hold the live request for 60s total.
+        seen = []
+        original_call = embymod.jellyfinmod.Jellyfin._call
+
+        def recording_call(self, settings, method, path, params=None, body=None, timeout=None):
+            seen.append((method, path, timeout))
+            return original_call(self, settings, method, path, params=params, body=body,
+                                 timeout=timeout if timeout is not None else embymod.jellyfinmod.TIMEOUT)
+        self.fake.manage_refused = True
+        try:
+            embymod.jellyfinmod.Jellyfin._call = recording_call   # both _live_call paths funnel here
+            with self.assertRaises(embymod.JellyfinError):
+                self.sync.provision("main")
+        finally:
+            embymod.jellyfinmod.Jellyfin._call = original_call
+        probes = [t for m, p, t in seen if (m, p) == ("GET", "/System/Info")]
+        self.assertEqual(probes, [10])
 
     def test_duplicate_avoidance_and_remove_parity(self):
         self.sync.provision("main")

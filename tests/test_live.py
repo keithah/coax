@@ -365,6 +365,150 @@ class LiveSyncerTest(unittest.TestCase):
         self.syncer.request()      # must not raise; due is set in the past-ish debounce window
 
 
+class LiveRestartTest(unittest.TestCase):
+    """F-A/F-B/F-C/F-D: the persisted-snapshot findings. Each test fails on the code
+    before the fix: the tuple stamp never survived JSON, a refresh *summary* that
+    reported the lineup not rebuilt was ignored (only exceptions counted), a
+    corrupt state file was taken as a first sight (nothing re-provisioned), and a
+    gone lineup id reappearing in the config was silently trusted."""
+
+    def setUp(self):
+        self.cfg = make_cfg()
+        self.store = Store(self.cfg)
+        self.fake = FakeConnector()
+        self.refreshes = []
+        self.syncer = livetv.LiveSyncer(
+            self.store, "jellyfin", self.fake, start=False,
+            xmltv_refresh=lambda cfg: self.refreshes.append(cfg),
+            snapshot_func=None)
+
+    def tearDown(self):
+        shutil.rmtree(os.path.dirname(self.store.path), ignore_errors=True)
+
+    def _state_path(self):
+        return os.path.join(self.store.data_dir, "cache", "livetv-jellyfin.json")
+
+    def test_stamp_survives_a_restart_without_reprovisioning(self):
+        # F-A: stamp() must return a list so the snapshot compares equal after a
+        # JSON round-trip through the persisted state file.
+        from app import guide as guidepkg
+        from app.guide import livetv as livetvdocs
+        cache = os.path.join(self.store.data_dir, "cache")
+        os.makedirs(cache, exist_ok=True)
+        old = guidepkg.CACHE_DIR
+        guidepkg.CACHE_DIR = cache
+        try:
+            path = livetvdocs.prog_path("main")
+            with open(path, "w") as f:
+                f.write("x" * 10)
+            first = livetv._live_snapshot(self.cfg, "main", "jellyfin")
+            self.assertIsInstance(first["xml"], list)      # JSON-stable, not a tuple
+            self.syncer.mark_synced("main")                # persisted as applied
+        finally:
+            guidepkg.CACHE_DIR = old
+        # A restart: the second syncer loads the JSON state; the stamp must match.
+        guidepkg.CACHE_DIR = cache
+        try:
+            second_fake = FakeConnector()
+            second = livetv.LiveSyncer(self.store, "jellyfin", second_fake, start=False,
+                                        xmltv_refresh=lambda cfg: None)
+            second.sync_all()
+        finally:
+            guidepkg.CACHE_DIR = old
+        self.assertEqual(second_fake.provisions(), [])
+
+    def test_summary_failure_keeps_lineup_owed(self):
+        # F-B: xmltv.refresh keeps the previous guide and reports the lineup ok=False
+        # in its summary instead of raising; _sync must keep the lineup owed.
+        def failing(cfg):
+            self.refreshes.append(cfg)
+            return {"providers": {}, "lineups": {"main": {"ok": False, "error": "kept the previous guide"}},
+                    "finished_at": ""}
+        self.syncer.xmltv_refresh = failing
+        self.cfg["channels"][0]["name"] = "One HD"
+        with self.assertLogs("coax.livetv", level="WARNING"):
+            self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        self.assertIn("main", self.syncer._owed)
+        # Healthy refresh again: the owed retry provisions whole and clears the debt.
+        self.syncer.xmltv_refresh = lambda cfg: {"lineups": {"main": {"ok": True}}, "finished_at": ""}
+        self.fake.calls.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        self.assertNotIn("main", self.syncer._owed)
+
+    def test_add_summary_failure_keeps_lineup_owed(self):
+        # F-B in add(): a summary reporting this lineup not rebuilt keeps it owed.
+        self.syncer.xmltv_refresh = lambda cfg: {
+            "lineups": {"main": {"ok": False, "error": "kept the previous guide"}}, "finished_at": ""}
+        with self.assertLogs("coax.livetv", level="WARNING"):
+            answer = self.syncer.add("main")
+        self.assertTrue(answer["created"])
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        self.assertIn("main", self.syncer._owed)
+        self.syncer.xmltv_refresh = lambda cfg: {"lineups": {"main": {"ok": True}}, "finished_at": ""}
+        self.fake.calls.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        self.assertNotIn("main", self.syncer._owed)
+
+    def test_corrupt_state_seeds_every_opted_lineup_owed(self):
+        # F-C: an unreadable state file must not be taken as a first sight.
+        path = self._state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("{not json")
+        second_fake = FakeConnector()
+        second = livetv.LiveSyncer(self.store, "jellyfin", second_fake, start=False,
+                                    xmltv_refresh=lambda cfg: None)
+        self.assertTrue(second._state_corrupt)
+        self.assertEqual(second._owed, {"main", "kids"})
+        second.sync_all()
+        self.assertEqual(sorted(second_fake.provisions()),
+                         [("provision", "kids"), ("provision", "main")])
+        self.assertEqual(second._owed, set())
+
+    def test_missing_state_is_a_first_sight_not_owed(self):
+        # F-C control: no state file at all is a genuine first sight (no provisions).
+        self.assertFalse(self.syncer._state_corrupt)
+        self.assertEqual(self.syncer._owed, set())
+
+    def test_empty_state_with_applied_expected_seeds_nothing(self):
+        # F-C leaving case: a state file that parses but holds no applied snapshots
+        # (written by a run that died before its first persist) is a first sight.
+        path = self._state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"version": 1, "dest_url": "http://jf:8096", "applied": {},
+                       "owed": [], "gone": []}, f)
+        second_fake = FakeConnector()
+        second = livetv.LiveSyncer(self.store, "jellyfin", second_fake, start=False,
+                                    xmltv_refresh=lambda cfg: None)
+        self.assertFalse(second._state_corrupt)
+        second.sync_all()
+        self.assertEqual(second_fake.provisions(), [])
+
+    def test_gone_lineup_rewhen_reused_is_reprovisioned(self):
+        # F-D: the lineup vanishes (remote cleanup owed, failing), then the same id
+        # reappears opted in: the next pass must force-provision it, not trust the
+        # stale baseline nor silently drop the gone marker.
+        self.fake.fail_remove = True
+        kids = self.cfg["lineups"][1]
+        self.cfg["lineups"] = [l for l in self.cfg["lineups"] if l["id"] != "kids"]
+        with self.assertLogs("coax.livetv", level="WARNING"):
+            self.syncer.sync_all()
+        self.assertIn("kids", self.syncer._gone)
+        self.assertNotIn("kids", self.syncer.baseline)
+        self.cfg["lineups"].append(kids)                  # the id comes back, opted in
+        self.fake.fail_remove = False
+        self.fake.calls.clear()
+        self.syncer.sync_all()
+        self.assertNotIn("kids", self.syncer._gone)
+        self.assertEqual(self.fake.provisions(), [("provision", "kids")])
+        self.assertIn("kids", self.syncer.baseline)
+        self.assertNotIn("kids", self.syncer._owed)
+
+
 class LiveSnapshotProviderSortTest(unittest.TestCase):
     """_live_snapshot must order a provider-sorted lineup by the provider's own numbers, exactly as
     lineup_m3u does (server.with_provider_numbers): a provider renumbering then changes the snapshot

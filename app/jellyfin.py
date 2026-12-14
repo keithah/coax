@@ -388,26 +388,34 @@ class Jellyfin:
     def _live_call(self, settings, method, path, params=None, body=None, timeout=TIMEOUT):
         return self._call(settings, method, path, params=params, body=body, timeout=timeout)
 
-    def _live_after_provision(self, settings, lineup_id):
+    def _live_after_provision(self, settings, lineup_id, dest_url=None):
         pass    # Emby records a channel-mapping audit here; Jellyfin has nothing to add.
 
     def _live_recorded(self, cfg, lineup_id):
         """(tuner_id, guide_id) recorded for a lineup: its block first, then state; ("", "") when
-        neither. Ids recorded against another destination URL are not evidence of ownership on
-        the current server (a replaced Jellyfin/Emby may reuse Ids), so they are ignored."""
+        neither. Ids recorded against another destination URL — or with no recorded destination
+        at all (a record from before dest_url was stamped) while a destination URL is configured
+        now — are not evidence of ownership on the current server (a replaced Jellyfin/Emby may
+        reuse Ids), so they are ignored. With no URL configured there is no identity to distrust
+        against (a fresh install), and the recorded Ids are trusted as before."""
         lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True) or {}
         block = lineup.get(self.DEST) or {}
         entry = (self.state.get("livetv") or {}).get(lineup_id) or {}
         recorded_at = str(block.get("dest_url") or entry.get("dest_url") or "").strip().rstrip("/")
         identity = _dest_identity(cfg.get(self.DEST) or {})
-        if recorded_at and identity and recorded_at != identity:
+        tuner_id = block.get("tuner_id") or entry.get("tuner_id") or ""
+        guide_id = block.get("guide_id") or entry.get("guide_id") or ""
+        if identity and (tuner_id or guide_id) and (not recorded_at or recorded_at != identity):
             return "", ""
-        return (block.get("tuner_id") or entry.get("tuner_id") or "",
-                block.get("guide_id") or entry.get("guide_id") or "")
+        return tuner_id, guide_id
 
-    def _live_save(self, lineup_id, **fields):
-        """Merge fields into state["livetv"][lineup_id] and the lineup block (ids/name), then persist both."""
-        identity = _dest_identity(self.store.get().get(self.DEST) or {})
+    def _live_save(self, lineup_id, dest_url=None, **fields):
+        """Merge fields into state["livetv"][lineup_id] and the lineup block (ids/name), then persist both.
+        `dest_url` is the destination identity captured by the caller when its request started
+        (_dest_identity(settings) in _provision): the store is never re-read for it here, so a URL
+        changed mid-flight records the Ids under the server actually talked to, not the new one.
+        A caller that captures nothing (dest_url=None) leaves any recorded dest_url as it is."""
+        identity = (str(dest_url or "")).strip().rstrip("/")
         if identity:
             fields["dest_url"] = identity
         entry = dict(self.state.setdefault("livetv", {}).get(lineup_id) or {})
@@ -422,7 +430,10 @@ class Jellyfin:
                 return
             block = dict(lu.get(self.DEST) or {})
             for key in ("tuner_id", "guide_id", "name", "added_at", "dest_url"):
-                if entry.get(key):
+                # Mirror the state entry, including an explicit "" clear (a recreated tuner
+                # clearing guide_id): copying only truthy values would leave the stale Id
+                # in the block beside the new tuner.
+                if key in entry and entry[key] is not None:
                     block[key] = entry[key]
             if block:
                 lu[self.DEST] = block
@@ -448,6 +459,10 @@ class Jellyfin:
         lineup = _find_live_lineup(cfg, lineup_id)
         m3u_url, xml_url = _live_urls(cfg, lineup_id)
         name = "coax " + (lineup.get("name") or lineup_id)
+        # J2: the destination identity of this request, captured with the settings it calls
+        # with. Every save below stamps it, so a URL changed mid-flight cannot relabel records
+        # made on the old server as the new server's.
+        dest_url = _dest_identity(settings)
         recorded_tuner, recorded_guide = self._live_recorded(cfg, lineup_id)
         entry = dict(self.state.get("livetv", {}).get(lineup_id) or {})
         created = not recorded_tuner
@@ -478,11 +493,19 @@ class Jellyfin:
                 raise JellyfinError("%s saved the tuner but gave back no Id for %s; will adopt it by URL next sync"
                                     % (self.LABEL, m3u_url))
             now = _iso(time.time())
-            self._live_save(lineup_id, tuner_id=tuner_id, name=name, url=m3u_url, xmltv_url=xml_url,
-                            base_url=((cfg.get("server") or {}).get("base_url") or ""))
+            # J3: a tuner created (or adopted) here under a new Id is a new tuner, and the guide
+            # recorded against the previous one is not its guide: clear guide_id in the same save
+            # (the guide save below repopulates it; a guide failure leaves no stale guide_id
+            # pointing at a guide enabled for the replaced tuner).
+            fresh_tuner = bool(tuner_id) and tuner_id != recorded_tuner
+            tuner_fields = {"tuner_id": tuner_id, "name": name, "url": m3u_url, "xmltv_url": xml_url,
+                            "base_url": ((cfg.get("server") or {}).get("base_url") or "")}
+            if fresh_tuner:
+                tuner_fields["guide_id"] = ""
+            self._live_save(lineup_id, dest_url=dest_url, **tuner_fields)
             entry = dict(self.state["livetv"][lineup_id])
             entry.setdefault("added_at", now)
-            self._live_save(lineup_id, added_at=entry["added_at"])
+            self._live_save(lineup_id, dest_url=dest_url, added_at=entry["added_at"])
 
             conf = self._live_config(settings)
             guide = next((p for p in conf["ListingProviders"] if recorded_guide and p.get("Id") == recorded_guide), None)
@@ -503,17 +526,18 @@ class Jellyfin:
             if not guide_id:
                 raise JellyfinError("%s saved the guide but gave back no Id for %s; will adopt it by path next sync"
                                     % (self.LABEL, xml_url))
-            self._live_save(lineup_id, guide_id=guide_id, error="")
+            self._live_save(lineup_id, dest_url=dest_url, guide_id=guide_id, error="")
         except JellyfinError as exc:
             entry = dict(self.state.get("livetv", {}).get(lineup_id) or {})
             entry["error"] = str(exc)
             self.state.setdefault("livetv", {})[lineup_id] = entry
             self._save()
             raise
-        self._live_after_provision(settings, lineup_id)
+        self._live_after_provision(settings, lineup_id, dest_url=dest_url)
         programmes_at = self._live_poll_programmes(settings)
         if programmes_at:
-            self._live_save(lineup_id, programmes_at=programmes_at, updated_at=_iso(time.time()))
+            self._live_save(lineup_id, dest_url=dest_url, programmes_at=programmes_at,
+                            updated_at=_iso(time.time()))
         entry = self.state["livetv"][lineup_id]
         return {"created": created, "tuner_id": entry.get("tuner_id", ""), "guide_id": entry.get("guide_id", ""),
                 "name": entry.get("name", name), "url": m3u_url, "xmltv_url": xml_url,

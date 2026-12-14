@@ -30,7 +30,6 @@ restore-from-file round-trip of the downloaded zip.
 """
 
 import logging
-import os
 import tempfile
 import threading
 import time
@@ -189,7 +188,7 @@ def maintenance(cfg, action, confirm=False, ids=None, call=None):
     if entry is None:
         raise channels_dvr.DvrError("unknown maintenance action %r" % (action,), 400)
     method, path, needs_confirm = entry
-    if needs_confirm and not confirm:
+    if needs_confirm and confirm is not True:
         raise channels_dvr.DvrError("maintenance action %s needs confirm" % (action,), 400)
     call = call or channels_dvr._call
     if action == "prune-deleted":
@@ -521,32 +520,58 @@ def _before_path(cfg, call):
 
 
 def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
-             sleep=time.sleep, clock=time.monotonic):
-    """Poll GET /dvr until it reports the server up and recording enabled, or ``timeout``
-    seconds pass (``poll`` seconds apart; ``sleep``/``clock`` injectable for tests).
+             sleep=time.sleep, clock=time.monotonic, delivered=True):
+    """Poll GET /dvr until it reports the server up and recording enabled — strictly
+    ``{"enabled": True}`` (missing, ``false``, ``0`` or ``"false"`` all read as not up:
+    fail closed) — or ``timeout`` seconds pass (``poll`` seconds apart; ``sleep``/``clock``
+    injectable for tests).
 
-    A failed poll, and a poll whose answer says ``enabled: false``, each POST the re-enable
+    A failed poll, and a poll whose answer is anything but enabled, each POST the re-enable
     (POST /dvr {"path": before_path} — the setup-flow variant, with the path captured
     pre-restore, never user input). The POST is retried on every such poll rather than once,
     because the first one usually lands while the server is still restarting. A POST's own
-    failure is logged and ignored: the next poll decides, and up is never reported while a
-    poll says recording is disabled. Returns {"ok": True, "state": "up", "path": …} only
-    once a poll answers with recording enabled (which may be the first, if the server never
-    went away), else {"ok": False, "state": "still-down", "path": …} — still-down never
-    raises."""
+    failure is logged and ignored: the next poll decides, and up is never reported from
+    anything but an enabled poll.
+
+    ``delivered=False`` means the restore dispatch was never answered (an unanswered PUT,
+    or a transport error on the upload): the restore may not have landed at all, in which
+    case the very first poll reads enabled and no bounce was ever observed. That first
+    enabled poll is not reported up — polling continues for an observed
+    down/disabled -> enabled transition, and if the server never goes down the result is
+    {"ok": False, "state": "unconfirmed", "path": …} (never a false "up"). A failed or
+    disabled poll before the first enabled one confirms the bounce happened, so the
+    enabled poll after it reports up normally.
+
+    Returns {"ok": True, "state": "up", "path": …} once an enabled poll is accepted (which
+    may be the first, if the restore was delivered and the server never went away), else
+    {"ok": False, "state": "still-down", "path": …} — or, for an undelivered dispatch that
+    never went down, "unconfirmed". Neither shape raises."""
     deadline = clock() + timeout
+    observed_down = delivered                     # a delivered restore is taken to have bounced
     while True:
         up = False
         try:
             answer = call(cfg, "GET", "/dvr")
-            up = not (isinstance(answer, dict) and answer.get("enabled") is False)
+            up = isinstance(answer, dict) and answer.get("enabled") is True
         except Exception as exc:            # noqa: BLE001 - a failed poll is a failed poll,
             # whatever raised it; still-down (never a crash) is the only safe shape here
+            observed_down = True            # a failed poll is an observed outage, bounce or not
             if not isinstance(exc, channels_dvr.DvrError):
                 log.warning("Channels DVR restore: poll GET /dvr failed unexpectedly; "
                             "treating it as still down: %s", exc)
-        if up:
+        if not up:
+            observed_down = True            # disabled / unusable answer: the bounce was seen
+        if up and observed_down:
             return {"ok": True, "state": "up", "path": before_path}
+        if up:                              # enabled, but no bounce was ever observed and the
+            log.warning("Channels DVR restore: the server answers enabled on the first poll "
+                        "after an unanswered restore dispatch; no bounce was observed, so the "
+                        "restore is unconfirmed, not up")
+            remaining = deadline - clock()  # never re-enable a server that is already up:
+            if remaining <= 0:              # it never went down, so there is nothing to fix
+                return {"ok": False, "state": "unconfirmed", "path": before_path}
+            sleep(min(poll, remaining))
+            continue
         try:
             call(cfg, "POST", "/dvr", {"path": before_path})
         except Exception as post_exc:      # noqa: BLE001 - logged and ignored; the next
@@ -555,7 +580,9 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
                         "polling decides: %s", post_exc)
         remaining = deadline - clock()
         if remaining <= 0:
-            return {"ok": False, "state": "still-down", "path": before_path}
+            if not observed_down:           # undelivered dispatch, server never went away:
+                return {"ok": False, "state": "unconfirmed", "path": before_path}   # enabled
+            return {"ok": False, "state": "still-down", "path": before_path}        # throughout
         sleep(min(poll, remaining))
 
 
@@ -566,10 +593,12 @@ def backup_restore(cfg, name, confirm=False, call=None, poll=RESTORE_POLL,
     (409 if a restore is already running). Sequence, all under the lock:
     1. GET /dvr and capture path (missing → DvrError 502, before any PUT);
     2. PUT /backups/restore {"Name": name} — an ``unanswered`` DvrError is the expected
-       bounce (the request was carried out and the answer lost), so proceed; any other
-       DvrError propagates (restore refused, server presumed still up, no polling);
-    3. _wait_up: poll, a re-enable POST on every failed (or disabled) poll, up only once
-       recording is enabled, else still-down.
+       bounce (the request may have been carried out and the answer lost), so proceed with
+       delivered=False: the tail reports ``unconfirmed``, never up, unless a poll observes
+       the server down/disabled before it comes back enabled; any other DvrError propagates
+       (restore refused, server presumed still up, no polling);
+    3. _wait_up: poll, a re-enable POST on every failed (or not-enabled) poll, up only once
+       recording is enabled, else still-down (or unconfirmed, above).
     Returns _wait_up's {"ok", "state", "path"} dict."""
     channels_dvr.require_on(cfg)
     name = _backup_name(name)
@@ -578,13 +607,15 @@ def backup_restore(cfg, name, confirm=False, call=None, poll=RESTORE_POLL,
     call = call or channels_dvr._call
     with _restore_lock():
         before_path = _before_path(cfg, call)
+        delivered = True
         try:
             call(cfg, "PUT", "/backups/restore", {"Name": name})
         except channels_dvr.DvrError as exc:
             if not getattr(exc, "unanswered", False):
                 raise
+            delivered = False               # never answered: the restore may not have landed
         return _wait_up(cfg, before_path, call, poll=poll, timeout=timeout,
-                        sleep=sleep, clock=clock)
+                        sleep=sleep, clock=clock, delivered=delivered)
 
 
 # Multipart parsing for restore-upload. Minimal stdlib-only parser (cgi is gone in 3.13):
@@ -842,9 +873,12 @@ _UPLOAD_CHUNK = 256 * 1024
 
 def _upload_stream(fileobj, filename):
     """(body, headers): a streaming multipart/form-data body with one ``file`` part
-    (application/zip) and the headers requests needs, so the backup is never held whole in
-    RAM (the incoming handler already spooled it to disk). The body length is sent as
-    Content-Length when the file can be measured; a non-seekable upload streams chunked."""
+    (application/zip), so the backup is never held whole in RAM (the incoming handler
+    already spooled it to disk). Framing is single, always: requests sends a generator
+    body chunked (``Transfer-Encoding: chunked``) and no Content-Length is set here —
+    a manual Content-Length on top of a generator would put BOTH framings on the wire
+    (requests prepares it that way). The generator yields head, the file in bounded
+    reads, and the tail, so the length actually sent is exactly the length streamed."""
     boundary = uuid.uuid4().hex
     safe_name = filename.replace("\\", "\\\\").replace('"', '\\"')
     head = ("--%s\r\n"
@@ -852,40 +886,17 @@ def _upload_stream(fileobj, filename):
             "Content-Type: application/zip\r\n\r\n"
             % (boundary, safe_name)).encode("utf-8")
     tail = ("\r\n--%s--\r\n" % boundary).encode("utf-8")
-    file_size = None
-    try:
-        fileobj.seek(0, os.SEEK_END)
-        file_size = int(fileobj.tell())
-        fileobj.seek(0)
-    except (OSError, ValueError, AttributeError):
-        log.warning("Channels DVR restore upload: the file cannot be measured; "
-                    "streaming it chunked")
-        try:
-            fileobj.seek(0)
-        except Exception:  # noqa: BLE001 - a non-seekable upload streams from where it is
-            pass
 
     def chunks():
         yield head
-        if file_size is None:
-            while True:
-                chunk = fileobj.read(_UPLOAD_CHUNK)
-                if not chunk:
-                    break
-                yield chunk
-        else:
-            remaining = file_size
-            while remaining > 0:
-                chunk = fileobj.read(min(_UPLOAD_CHUNK, remaining))
-                if not chunk:
-                    raise OSError("the uploaded backup ended before its measured size")
-                remaining -= len(chunk)
-                yield chunk
+        while True:
+            chunk = fileobj.read(_UPLOAD_CHUNK)
+            if not chunk:
+                break
+            yield chunk
         yield tail
 
     headers = {"Content-Type": "multipart/form-data; boundary=" + boundary}
-    if file_size is not None:
-        headers["Content-Length"] = str(len(head) + file_size + len(tail))
     return chunks(), headers
 
 
@@ -900,9 +911,10 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
     (409 under contention). The storage path is captured via GET /dvr first (missing →
     DvrError 502 before any upload). A non-2xx answer is a DvrError 502 with the DVR's
     text truncated (the URL in the message is the DVR base only — no filename or secrets).
-    A transport failure enters the same _wait_up tail (the upload may have landed and
-    bounced the DVR with the answer lost — polling decides, exactly like a named restore;
-    an undelivered upload reads up on the first poll and never re-enables spuriously),
+    A transport failure enters the same _wait_up tail with delivered=False (the upload may
+    have landed and bounced the DVR with the answer lost — polling decides, exactly like a
+    named restore; an upload that never landed reads enabled on every poll, never gets a
+    spurious re-enable POST, and reports ``unconfirmed``, not up),
     while a non-2xx answer stays a 502 with no polling: the server answered, so no
     bounce is in flight. Ownership: ``fileobj`` stays the caller's (the handler's spool) —
     this never closes it, though it seeks it to 0 when it can. Returns _wait_up's dict."""
@@ -924,13 +936,14 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
                                  timeout=(10, 300))
         except requests.RequestException as exc:
             # The answer was lost, not necessarily the upload: the DVR may have
-            # taken the restore and bounced. Poll like a named restore — an
-            # undelivered upload is simply up on the first poll (no re-enable
-            # POST), a delivered one gets the usual exactly-one re-enable.
+            # taken the restore and bounced. Poll like a named restore, but
+            # delivered=False: an upload that never landed reads enabled on
+            # every poll and must come back unconfirmed (no re-enable POST),
+            # while a landed one gets the usual re-enable and reports up.
             log.warning("Channels DVR restore upload to %s did not answer; "
                         "polling whether the restore landed: %s", url, str(exc)[:300])
             return _wait_up(cfg, before_path, call, poll=poll, timeout=timeout,
-                            sleep=sleep, clock=clock)
+                            sleep=sleep, clock=clock, delivered=False)
         status = getattr(resp, "status_code", None)
         if status is None or not 200 <= status < 300:
             text = getattr(resp, "text", "") or ""

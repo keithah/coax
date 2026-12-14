@@ -116,7 +116,8 @@ class FakeJellyfin:
                         if body.get("Id"):
                             fake.tuners = [body if t.get("Id") == body["Id"] else t for t in fake.tuners]
                             return self._send(200, body)
-                        new = dict(body, Id="tuner-%d" % (len(fake.tuners) + 1))
+                        fake.next_tuner = getattr(fake, "next_tuner", 0) + 1
+                        new = dict(body, Id="tuner-%d" % fake.next_tuner)   # monotonic: a recreated tuner gets a new Id
                         fake.tuners.append(new)
                         if fake.tuner_fail_once:
                             fake.tuner_fail_once = False
@@ -128,7 +129,8 @@ class FakeJellyfin:
                         if body.get("Id"):
                             fake.providers = [body if p.get("Id") == body["Id"] else p for p in fake.providers]
                             return self._send(200, body)
-                        new = dict(body, Id="guide-%d" % (len(fake.providers) + 1))
+                        fake.next_guide = getattr(fake, "next_guide", 0) + 1
+                        new = dict(body, Id="guide-%d" % fake.next_guide)   # monotonic: a recreated guide gets a new Id
                         fake.providers.append(new)
                         return self._send(204)
                     # Jellyfin/Emby delete live-TV records with DELETE <collection>?id=<Id>:
@@ -1008,6 +1010,87 @@ class JellyfinLiveTests(unittest.TestCase):
         # A different provider still shadows (the skip is the Path match, not a blanket pass).
         recreated["Path"] = "http://user/other.xml"
         self.assertTrue(self.sync.live_status("main")["shadowed"])
+
+    def test_legacy_record_without_dest_url_is_distrusted_once_a_url_is_configured(self):
+        # J1: a record made before dest_url was stamped carries no destination. With a URL
+        # configured now it cannot prove ownership on the current server: remove sends no
+        # DELETE for it there, and provision creates a fresh tuner rather than reusing it.
+        self.fake.tuners.append({"Id": "tuner-9", "Type": "m3u", "Url": "http://elsewhere/gone.m3u",
+                                 "FriendlyName": "Other"})
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "tuner-9", "guide_id": "guide-9"}
+        self.sync.state["livetv"]["main"] = {"tuner_id": "tuner-9", "guide_id": "guide-9"}   # no dest_url
+        result = self.sync.remove("main")
+        self.assertEqual(result, {"removed_tuner": False, "removed_guide": False, "cleared": True})
+        self.assertEqual([t["Id"] for t in self.fake.tuners], ["tuner-9"])   # untouched on this server
+        self.assertFalse([c for c in self.fake.calls if c[0] == "DELETE"])
+        # fresh provision on this server, unpolluted by the legacy record
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "tuner-9", "guide_id": "guide-9"}
+        self.sync.state["livetv"]["main"] = {"tuner_id": "tuner-9", "guide_id": "guide-9"}
+        provisioned = self.sync.provision("main")
+        self.assertEqual(len(self.fake.tuners), 2)
+        self.assertNotEqual(provisioned["tuner_id"], "tuner-9")
+        self.assertEqual(self.fake.tuners[0]["Url"], "http://elsewhere/gone.m3u")   # never rewritten
+
+    def test_legacy_record_is_trusted_while_no_url_is_configured(self):
+        # J1's fresh-install guard: no URL configured (no identity) keeps the old trust.
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "tuner-9", "guide_id": "guide-9"}
+        self.sync.state["livetv"]["main"] = {"tuner_id": "tuner-9", "guide_id": "guide-9"}
+        cfg = dict(self.cfg, jellyfin=dict(self.cfg["jellyfin"], url=""))
+        self.assertEqual(self.sync._live_recorded(cfg, "main"), ("tuner-9", "guide-9"))
+
+    def test_mid_flight_url_change_records_under_the_captured_destination(self):
+        # J2: settings captured A when the request started; the store moves to B mid-flight.
+        # The saves must still stamp A, the server actually talked to.
+        captured = self.fake.url
+        original_save = self.sync._live_save
+        flipped = []
+        inner = self.cfg["jellyfin"]
+
+        def flipped_save(lineup_id, **fields):
+            if not flipped:
+                flipped.append(True)
+                self.cfg["jellyfin"] = dict(inner, url="http://moved:8096")   # B lands during the request
+            return original_save(lineup_id, **fields)
+        self.sync._live_save = flipped_save
+        try:
+            self.sync.provision("main")
+        finally:
+            self.sync._live_save = original_save
+        for where in (self.cfg["lineups"][0]["jellyfin"], self.sync.state["livetv"]["main"]):
+            self.assertEqual(where["dest_url"], captured)
+            self.assertNotEqual(where["dest_url"], "http://moved:8096")
+
+    def test_tuner_recreate_clears_guide_id_and_guide_failure_leaves_none(self):
+        # J3: the tuner is deleted server-side and recreated with a new Id; the old guide_id
+        # (enabled for the replaced tuner) must be cleared in the same save, so a guide
+        # failure leaves no stale guide_id in either record.
+        self.sync.provision("main")
+        old = dict(self.cfg["lineups"][0]["jellyfin"])
+        clears = []
+        original_save = self.sync._live_save
+
+        def watching_save(lineup_id, **fields):
+            clears.append(dict(fields))
+            return original_save(lineup_id, **fields)
+        self.fake.tuners.clear()                 # deleted server-side: recreated next provision
+        self.fake.xml_ready = False              # and now the guide cannot be saved
+        self.sync._live_save = watching_save
+        try:
+            with self.assertRaises(jf.JellyfinError):
+                self.sync.provision("main")
+        finally:
+            self.sync._live_save = original_save
+        self.assertNotEqual(self.fake.tuners[0]["Id"], old["tuner_id"])
+        tuner_save = next(f for f in clears if f.get("tuner_id"))
+        self.assertEqual(tuner_save.get("guide_id"), "")          # cleared in the tuner save itself
+        for where in (self.cfg["lineups"][0]["jellyfin"], self.sync.state["livetv"]["main"]):
+            self.assertEqual(where["tuner_id"], self.fake.tuners[0]["Id"])
+            self.assertEqual(where.get("guide_id"), "")           # no stale guide beside the new tuner
+        # the final guide save repopulates it once the guide can be saved
+        self.fake.xml_ready = True
+        result = self.sync.provision("main")
+        self.assertEqual(result["guide_id"], self.fake.providers[0]["Id"])
+        self.assertEqual(self.cfg["lineups"][0]["jellyfin"]["guide_id"], self.fake.providers[0]["Id"])
 
     def test_live_status_and_shadowed(self):
         self.assertFalse(self.sync.live_status("main")["in_server"])

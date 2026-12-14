@@ -131,7 +131,9 @@ class Emby(jellyfinmod.Jellyfin):
             if exc.status not in (401, 403) or path == "/System/Info":
                 raise
             try:
-                super()._call(settings, "GET", "/System/Info")   # reads work -> capability refusal, not a bad key
+                # J4: a bounded probe: this call exists only to classify the 401/403 above, so it
+                # must not hold the live request for the full default timeout (30s).
+                super()._call(settings, "GET", "/System/Info", timeout=10)   # reads work -> capability refusal, not a bad key
             except JellyfinError:
                 raise exc
             raise JellyfinError(
@@ -139,7 +141,7 @@ class Emby(jellyfinmod.Jellyfin):
                 "bad key — enable Live TV management for the user behind the key, or sign in as an Emby administrator "
                 "(probe E6)", 403)
 
-    def _live_after_provision(self, settings, lineup_id):
+    def _live_after_provision(self, settings, lineup_id, dest_url=None):
         # Record-only numbers audit: which tuner channels still have no guide mapping (never writes one).
         try:
             answer = self._live_call(settings, "GET", "/LiveTv/ChannelMappingOptions")
@@ -148,7 +150,8 @@ class Emby(jellyfinmod.Jellyfin):
         channels = (answer or {}).get("TunerChannels") or [] if isinstance(answer, dict) else []
         unmapped = [str(e.get("Name") or e.get("Id") or "") for e in channels
                     if isinstance(e, dict) and not e.get("ProviderChannelId")][:50]
-        self._live_save(lineup_id, mapping={"at": jellyfinmod._iso(jellyfinmod.time.time()), "unmapped": unmapped})
+        self._live_save(lineup_id, dest_url=dest_url,
+                        mapping={"at": jellyfinmod._iso(jellyfinmod.time.time()), "unmapped": unmapped})
 
     def quick_connect(self, url):
         raise JellyfinError("Emby signs in with an API key only (Emby Dashboard, API Keys)")

@@ -73,7 +73,17 @@ class FakeDvr:
                     length = int(self.headers.get("Content-Length") or 0)
                 except ValueError:
                     length = 0
-                raw = self.rfile.read(length) if length else b""
+                if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+                    raw = b""                                   # restore-upload body (chunked framing)
+                    while True:
+                        size = int(self.rfile.readline().strip() or b"0", 16)
+                        if not size:
+                            self.rfile.readline()               # trailing CRLF after the 0 chunk
+                            break
+                        raw += self.rfile.read(size)
+                        self.rfile.readline()                   # CRLF after each chunk
+                else:
+                    raw = self.rfile.read(length) if length else b""
                 headers = {k: v for k, v in self.headers.items()}
                 ctype = (self.headers.get("Content-Type") or "").lower()
                 body = None
@@ -189,7 +199,7 @@ class FakeDvr:
         if path == "/dvr" and method == "GET":
             if not getattr(self, "up", True):
                 return 503, {"error": "dvr is down"}    # restore bounce: down until POST /dvr re-enables it
-            return 200, {"padding": self.padding, "path": getattr(self, "path", ""),
+            return 200, {"enabled": True, "padding": self.padding, "path": getattr(self, "path", ""),
                          "last_backup": getattr(self, "last_backup", "")}
         if path == "/dvr" and method == "POST":
             if getattr(self, "reenable_works", True):
@@ -516,7 +526,7 @@ class DvrAdminMaintenanceTests(DvrTestCase):
         self.assertIsNone(self.fake.requests[-1][2])
 
     def test_guide_force_without_confirm_is_400_with_zero_calls(self):
-        for confirm in (False, None, 0, ""):
+        for confirm in (False, None, 0, "", 1, "true", "false", [], [True]):
             with self.subTest(confirm=confirm):
                 self.fake.requests.clear()
                 with self.assertRaises(dvr.DvrError) as ctx:
@@ -1178,6 +1188,8 @@ class DvrAdminRestoreTests(DvrTestCase):
         seen = []
         state = {"restored": False, "fails_left": fail_polls}
 
+        # Real GET /dvr answers carry enabled (the shape _wait_up requires strictly);
+        # the capture answer keeps the bare {"path": …} shape for the path tests.
         def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
             seen.append((method, path, body, timeout))
             if method == "GET" and path == "/dvr":
@@ -1186,7 +1198,7 @@ class DvrAdminRestoreTests(DvrTestCase):
                 if state["fails_left"] > 0:
                     state["fails_left"] -= 1
                     raise dvr.DvrError("dvr is down", 503)
-                return {"path": self.PATH}
+                return {"path": self.PATH, "enabled": True}
             if method == "PUT" and path == "/backups/restore":
                 state["restored"] = True
                 if restore_exc is not None:
@@ -1249,6 +1261,116 @@ class DvrAdminRestoreTests(DvrTestCase):
         self.assertEqual([(m, p) for m, p, _b, _t in seen], [
             ("GET", "/dvr"), ("PUT", "/backups/restore"), ("GET", "/dvr"),
             ("POST", "/dvr"), ("GET", "/dvr")])
+
+    def test_restore_unanswered_put_first_poll_up_never_reports_up(self):
+        # The PUT's answer was lost: the server may never have gone down (the
+        # restore may not have landed at all). An enabled first poll then proves
+        # nothing — unconfirmed, never up — and no re-enable POST goes out.
+        lost = dvr.DvrError("could not reach Channels DVR")
+        lost.unanswered = True
+        clock = _FakeClock()
+        seen, call = self.injected_restore(fail_polls=0, restore_exc=lost)
+        with self.assertLogs("coax.dvr", level="WARNING") as logs:
+            result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                             poll=1, timeout=2, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
+        self.assertTrue(any("unconfirmed" in line for line in logs.output), logs.output)
+        self.assertEqual([(m, p) for m, p, _b, _t in seen], [
+            ("GET", "/dvr"), ("PUT", "/backups/restore"),
+            ("GET", "/dvr"), ("GET", "/dvr"), ("GET", "/dvr")])   # polls only, no POST
+        self.assertRestoreLockFree()
+
+    def test_restore_unanswered_put_down_then_up_reports_up(self):
+        # Polling continues past the (unconfirming) enabled first poll: once a
+        # poll observes the server down and a later one enabled, the bounce is
+        # confirmed and up is reported normally.
+        lost = dvr.DvrError("could not reach Channels DVR")
+        lost.unanswered = True
+        clock = _FakeClock()
+        seen = []
+        polls = {"n": 0}
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body))
+            if method == "GET" and path == "/dvr":
+                polls["n"] += 1
+                if polls["n"] == 1:
+                    return {"path": self.PATH}                  # capture
+                if polls["n"] == 3:                             # observed down
+                    raise dvr.DvrError("dvr is down", 503)
+                return {"path": self.PATH, "enabled": True}
+            if method == "PUT" and path == "/backups/restore":
+                raise lost
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        with self.assertLogs("coax.dvr", level="WARNING") as logs:
+            result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                             poll=1, timeout=30, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
+        self.assertTrue(any("unconfirmed" in line for line in logs.output), logs.output)
+        self.assertEqual([(m, p) for m, p, _b in seen], [
+            ("GET", "/dvr"), ("PUT", "/backups/restore"), ("GET", "/dvr"),
+            ("GET", "/dvr"), ("POST", "/dvr"), ("GET", "/dvr")])
+        self.assertRestoreLockFree()
+
+    def test_wait_up_shape_matrix_fail_closed(self):
+        # Only a dict with enabled literally True is up. {}, 0, "false", None, a
+        # list, True, missing enabled, enabled 0/"false"/"true"/1 — all read as
+        # not up, each POSTs a re-enable, until the deadline (still-down).
+        for shape in ({}, {"enabled": False}, {"enabled": 0}, {"enabled": "false"},
+                      {"enabled": "true"}, {"enabled": 1}, {"path": self.PATH},
+                      None, 0, "false", True, [], {"enabled": None}):
+            with self.subTest(shape=shape):
+                clock = _FakeClock()
+                polls = []
+
+                def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False,
+                         shape=shape):
+                    polls.append((method, path))
+                    if method == "GET" and path == "/dvr":
+                        return shape
+                    if method == "POST" and path == "/dvr":
+                        return True
+                    raise AssertionError("unexpected call %s %s" % (method, path))
+
+                result = dvradmin._wait_up(self.cfg(), self.PATH, call, poll=1, timeout=2,
+                                           sleep=clock.sleep, clock=clock)
+                self.assertEqual(result, {"ok": False, "state": "still-down", "path": self.PATH})
+                self.assertEqual(polls.count(("POST", "/dvr")), 3)      # one per poll
+
+    def test_wait_up_enabled_true_literal_is_up_on_first_poll(self):
+        clock = _FakeClock()
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            return {"path": self.PATH, "enabled": True}
+
+        result = dvradmin._wait_up(self.cfg(), self.PATH, call, poll=1, timeout=30,
+                                   sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
+        self.assertEqual(clock.slept, [])
+
+    def test_wait_up_delivered_false_never_up_without_observed_down(self):
+        # Direct _wait_up with an undelivered dispatch behind it: enabled polls
+        # forever and the server never goes down -> unconfirmed at the deadline,
+        # with zero re-enable POSTs.
+        clock = _FakeClock()
+        seen = []
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path))
+            if method == "GET" and path == "/dvr":
+                return {"path": self.PATH, "enabled": True}
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        with self.assertLogs("coax.dvr", level="WARNING"):
+            result = dvradmin._wait_up(self.cfg(), self.PATH, call, poll=1, timeout=2,
+                                       sleep=clock.sleep, clock=clock, delivered=False)
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
+        self.assertNotIn(("POST", "/dvr"), seen)
 
     def test_restore_other_put_errors_propagate_with_no_poll_or_reenable(self):
         for exc in (dvr.DvrError("refused", 502),
@@ -1485,9 +1607,11 @@ class DvrAdminRestoreTests(DvrTestCase):
             seen.append((method, path, body))
             if method == "GET" and path == "/dvr":
                 polls["n"] += 1
+                if polls["n"] == 1:
+                    return {"path": self.PATH}                    # capture
                 if polls["n"] == 2:                                 # first poll after upload: down
                     raise dvr.DvrError("dvr is down", 503)
-                return {"path": self.PATH}
+                return {"path": self.PATH, "enabled": True}
             if method == "POST" and path == "/dvr":
                 return True
             raise AssertionError("unexpected call %s %s" % (method, path))
@@ -1514,7 +1638,13 @@ class DvrAdminRestoreTests(DvrTestCase):
         self.assertIn(b'name="file"; filename="up.zip"', sent)
         self.assertIn(b"Content-Type: application/zip\r\n\r\nzipbytes\r\n--", sent)
         self.assertTrue(kwargs["headers"]["Content-Type"].startswith("multipart/form-data; boundary="))
-        self.assertEqual(kwargs["headers"]["Content-Length"], str(len(sent)))
+        # Single framing: no manual Content-Length (requests sends the generator chunked).
+        self.assertNotIn("Content-Length", kwargs["headers"])
+        prepped = dvradmin.requests.Request(
+            "POST", self.fake.url + "/backups/restore/upload", data=iter([sent]),
+            headers=kwargs["headers"]).prepare()
+        self.assertNotIn("Content-Length", prepped.headers)
+        self.assertEqual(prepped.headers.get("Transfer-Encoding"), "chunked")
         self.assertFalse(fileobj.closed)
 
     def test_upload_stream_reads_in_bounded_chunks(self):
@@ -1534,9 +1664,14 @@ class DvrAdminRestoreTests(DvrTestCase):
         chunks = list(body)
         self.assertEqual(b"".join(chunks), payload + chunks[-1])
         self.assertTrue(all(0 < s <= dvradmin._UPLOAD_CHUNK for s in fileobj.sizes[:-1]))
-        self.assertEqual(int(headers["Content-Length"]),
-                         len(head) + len(payload) + len(chunks[-1]))
-        self.assertEqual(fileobj.sizes[-1], 7)                      # tail read never asks past EOF
+        # Single framing, always chunked: never a manual Content-Length on a generator
+        # (requests would prepare BOTH Content-Length and Transfer-Encoding).
+        self.assertNotIn("Content-Length", headers)
+        prepped = dvradmin.requests.Request(
+            "POST", "http://dvr.test/backups/restore/upload", data=iter([b"x"]),
+            headers=headers).prepare()
+        self.assertNotIn("Content-Length", prepped.headers)
+        self.assertEqual(prepped.headers.get("Transfer-Encoding"), "chunked")
 
     def test_upload_stream_non_seekable_is_chunked(self):
         class Pipe:
@@ -1548,7 +1683,7 @@ class DvrAdminRestoreTests(DvrTestCase):
                 return chunk
 
         body, headers = dvradmin._upload_stream(Pipe(b"abc"), "pipe.zip")
-        self.assertNotIn("Content-Length", headers)
+        self.assertNotIn("Content-Length", headers)                 # single framing, chunked
         self.assertIn(b"abc", b"".join(body))
 
     def test_restore_upload_confirm_gate_is_400_with_no_call_and_no_post(self):
@@ -1598,15 +1733,19 @@ class DvrAdminRestoreTests(DvrTestCase):
         self.assertRestoreLockFree()
 
     def test_restore_upload_transport_error_up_first_poll_never_reenables(self):
-        # The upload may have landed and bounced the DVR even though coax never
-        # saw the answer: poll decides. Up on the first poll = undelivered or
-        # already back — no spurious re-enable POST.
+        # The upload may never have landed (transport error before delivery):
+        # every poll reads enabled and the server never goes down, so the result
+        # is unconfirmed — never a false "up" — and no re-enable POST goes out.
         seen = []
+        polls = {"n": 0}
 
         def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
             seen.append((method, path, body))
             if method == "GET" and path == "/dvr":
-                return {"path": self.PATH}
+                polls["n"] += 1
+                if polls["n"] == 1:
+                    return {"path": self.PATH}                    # capture
+                return {"path": self.PATH, "enabled": True}
             if method == "POST" and path == "/dvr":
                 return True
             raise AssertionError("unexpected call %s %s" % (method, path))
@@ -1618,10 +1757,12 @@ class DvrAdminRestoreTests(DvrTestCase):
                 self.assertLogs("coax.dvr", level="WARNING") as logs:
             result = dvradmin.backup_restore_upload(
                 self.cfg(), fileobj, "up.zip", confirm=True, call=call,
-                poll=1, timeout=30, sleep=clock.sleep, clock=clock)
-        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
-        self.assertEqual(seen, [("GET", "/dvr", None), ("GET", "/dvr", None)])
+                poll=1, timeout=2, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
         self.assertTrue(any("boom" in line for line in logs.output), logs.output)
+        self.assertTrue(any("unconfirmed" in line for line in logs.output), logs.output)
+        self.assertEqual(seen, [("GET", "/dvr", None), ("GET", "/dvr", None),
+                                ("GET", "/dvr", None), ("GET", "/dvr", None)])
         self.assertFalse(fileobj.closed)
         self.assertRestoreLockFree()
 
@@ -1633,9 +1774,11 @@ class DvrAdminRestoreTests(DvrTestCase):
             seen.append((method, path, body))
             if method == "GET" and path == "/dvr":
                 polls["n"] += 1
+                if polls["n"] == 1:
+                    return {"path": self.PATH}                    # capture
                 if polls["n"] == 2:                                 # first poll after upload: down
                     raise dvr.DvrError("dvr is down", 503)
-                return {"path": self.PATH}
+                return {"path": self.PATH, "enabled": True}
             if method == "POST" and path == "/dvr":
                 return True
             raise AssertionError("unexpected call %s %s" % (method, path))

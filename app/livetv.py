@@ -81,7 +81,10 @@ def _live_snapshot(cfg, lineup_id, dest=None):
     def stamp(path):
         try:
             st = os.stat(path)
-            return (st.st_mtime_ns, st.st_size)
+            # A list, not a tuple: the snapshot is persisted as JSON and loaded back as
+            # lists, so a tuple here would never compare equal after a restart and
+            # every lineup would be re-provisioned on the first pass.
+            return [st.st_mtime_ns, st.st_size]
         except OSError:
             return None
 
@@ -100,6 +103,23 @@ def _live_snapshot(cfg, lineup_id, dest=None):
 def _default_xmltv_refresh(cfg):
     from app.guide import xmltv
     return xmltv.refresh(cfg, wait=False)
+
+
+def _xmltv_summary_failed(summary, lineup_id):
+    """True when an xmltv.refresh summary says this lineup's guide was not rebuilt.
+
+    xmltv.refresh never raises for a provider failure: it keeps the previous guide
+    file and reports the lineup as {"ok": False} in the summary's "lineups". A
+    summary that is absent or silent about the lineup is not a failure (older
+    refresh callables return None, and a lineup the refresh did not write about
+    kept whatever it had)."""
+    if not isinstance(summary, dict):
+        return False
+    lineups = summary.get("lineups")
+    if not isinstance(lineups, dict):
+        return False
+    entry = lineups.get(lineup_id)
+    return isinstance(entry, dict) and entry.get("ok") is False
 
 
 def _iso_now():
@@ -127,6 +147,7 @@ class LiveSyncer:
         self.results = {}                    # lineup id -> last sync result for the UI
         self._owed = set()                   # lineup ids whose last provision or refresh failed (retried every pass)
         self._gone = set()                   # deleted lineup ids whose remote cleanup is still owed
+        self._state_corrupt = False          # the saved state was unreadable: nothing is known applied
         self._running = 0
         try:
             self._mark_all(store.get())
@@ -161,10 +182,12 @@ class LiveSyncer:
         except FileNotFoundError:
             return {}
         except Exception:  # noqa: BLE001 - a corrupt state file must not stop the syncer
+            self._state_corrupt = True
             log.warning("%s live: unreadable state file %s; starting with no applied snapshots",
                         self.dest, path, exc_info=True)
             return {}
         if not isinstance(data, dict):
+            self._state_corrupt = True
             return {}
         saved = str(data.get("dest_url") or "")
         now = _dest_identity(cfg, self.dest)
@@ -212,8 +235,15 @@ class LiveSyncer:
                 self._gone.add(str(lineup_id))    # deleted while coax was not watching
         if not live_on(cfg, self.dest):
             return
+        # A corrupt state file left nothing known-applied: with no saved snapshots the
+        # first-sight rule below would assume the dest server already has everything,
+        # so seed every opted lineup as owed and let the next pass re-provision them
+        # (provisioning is idempotent). A missing file is a genuine first sight.
+        corrupt = self._state_corrupt
         for lineup in livetvdocs.dest_lineups(cfg, self.dest):
             lineup_id = lineup["id"]
+            if corrupt and lineup_id not in self.baseline:
+                self._owed.add(lineup_id)
             if lineup_id in self.baseline:
                 continue
             try:
@@ -328,7 +358,17 @@ class LiveSyncer:
             for lineup_id in sorted(self._gone):
                 if lineup_id in opted or str(lineup_id) in existing:
                     # Back in the config (opted in or just present): no longer a deleted lineup.
+                    # A gone id that reappears opted in is a reused id, and its remote objects
+                    # were queued for deletion as a deleted lineup's: force re-provisioning
+                    # (pop the stale baseline, mark owed) instead of silently discarding the
+                    # marker and assuming the old registration still matches. The sweep above
+                    # already popped the baseline when the lineup disappeared; pop again for
+                    # a marker restored across a restart, so nothing stale is trusted.
+                    reused = lineup_id in opted
                     self._gone.discard(lineup_id)
+                    if reused:
+                        self.baseline.pop(lineup_id, None)
+                        self._owed.add(lineup_id)
                     self._persist()
                     continue
                 try:
@@ -372,13 +412,23 @@ class LiveSyncer:
                 if not refreshed.get("attempted"):
                     refreshed["attempted"] = True
                     try:
-                        self.xmltv_refresh(cfg)
+                        summary = self.xmltv_refresh(cfg)
                     except Exception as exc:  # noqa: BLE001 - a failed rebuild must not block provisioning
                         refreshed["ok"] = False
                         log.warning("%s live: XMLTV refresh before provisioning %s failed: %s",
                                     self.dest, lineup_id, exc)
                     else:
-                        refreshed["ok"] = True
+                        # xmltv.refresh never raises for a provider failure: the lineup keeps
+                        # its previous guide file and the summary reports it not ok. That is
+                        # a refresh failure too, so the lineup stays owed (the guide is stale).
+                        if _xmltv_summary_failed(summary, lineup_id):
+                            refreshed["ok"] = False
+                            entry = (summary.get("lineups") or {}).get(lineup_id) or {}
+                            log.warning("%s live: XMLTV refresh before provisioning %s kept the "
+                                        "previous guide: %s", self.dest, lineup_id,
+                                        entry.get("error") or "not rebuilt")
+                        else:
+                            refreshed["ok"] = True
                 # Record only the snapshot provisioning is about to apply. Re-reading the config
                 # after the remote writes could mark a Base URL (or row) change that arrived
                 # mid-flight as already pushed; taking it before the call leaves it for the next
@@ -426,7 +476,7 @@ class LiveSyncer:
             before = self.baseline.get(lineup_id)
             refresh_failed = False
             try:
-                self.xmltv_refresh(self.store.get())
+                summary = self.xmltv_refresh(self.store.get())
             except Exception as exc:  # noqa: BLE001 - mirror _sync: log and continue to provision
                 # M8 umbrella: a refresh failure here used to escape add() with nothing owed,
                 # so the next pass took the lineup for synced and never retried. Log it, keep
@@ -436,6 +486,17 @@ class LiveSyncer:
                 log.warning("%s live: XMLTV refresh before provisioning %s failed: %s",
                             self.dest, lineup_id, exc)
                 self._owed.add(lineup_id)
+            else:
+                # xmltv.refresh never raises for a provider failure: it keeps the previous
+                # guide file and reports the lineup as not ok in its summary. Same handling
+                # as the exception path: log it, keep the lineup owed, still provision below.
+                if _xmltv_summary_failed(summary, lineup_id):
+                    refresh_failed = True
+                    entry = (summary.get("lineups") or {}).get(lineup_id) or {}
+                    log.warning("%s live: XMLTV refresh before provisioning %s kept the "
+                                "previous guide: %s", self.dest, lineup_id,
+                                entry.get("error") or "not rebuilt")
+                    self._owed.add(lineup_id)
             # Capture the inputs the connector is about to apply, not the config after the
             # remote writes (a Base URL change mid-flight must stay owed for the next pass).
             applied = self.snapshot_func(self.store.get(), lineup_id)

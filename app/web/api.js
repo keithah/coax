@@ -270,13 +270,17 @@ export const api = {
   dvrMissing: () => get("/api/dvr/missing", { timeout: 15000 }),
   dvrFrames: () => get("/api/dvr/frames", { timeout: 15000 }),
   // DVR admin writes (API-only until each action is maintainer-verified against the real DVR).
-  dvrMaintenance: (action, body = {}) => post(`/api/dvr/maintenance/${action}`, body, { timeout: 15000 }),
+  // guide-force runs with the server's 30 s refresh timeout; other actions can take longer still, so the
+  // browser budget (75 s) must outlast the server's or a started action reads as failed.
+  dvrMaintenance: (action, body = {}) => post(`/api/dvr/maintenance/${action}`, body, { timeout: 75000 }),
   dvrRenameClient: (cid, alias) => post("/api/dvr/clients/rename", { cid, alias }, { timeout: 15000 }),
   dvrRemoveClient: (cid) => post("/api/dvr/clients/remove", { cid, confirm: true }, { timeout: 15000 }),
   // value null = restore default/inherit (DELETE upstream); "" = set empty (bare PUT). JSON.stringify keeps both.
   dvrSetClientSetting: (cid, key, value) => post("/api/dvr/clients/setting", { cid, key, value }, { timeout: 15000 }),
-  dvrCopyClientSettings: (src, dst) => post("/api/dvr/clients/copy", { src, dst }, { timeout: 15000 }),
-  dvrResetClientSettings: (cid) => post("/api/dvr/clients/reset", { cid }, { timeout: 15000 }),
+  // Copy/reset write once per currently-set key (up to the 134-key catalog), so their budget has to cover
+  // N sequential DVR writes, not one.
+  dvrCopyClientSettings: (src, dst) => post("/api/dvr/clients/copy", { src, dst }, { timeout: 300000 }),
+  dvrResetClientSettings: (cid) => post("/api/dvr/clients/reset", { cid }, { timeout: 300000 }),
   dvrSetSidebar: (cid, items) => post("/api/dvr/clients/sidebar", { cid, items }, { timeout: 15000 }),
   dvrSetChannelCollections: (cid, slugs) => post("/api/dvr/clients/channelcollections", { cid, slugs }, { timeout: 15000 }),
   // Backup writes. Create can zip the whole database (core timeout 120 s); a restore bounces
@@ -315,7 +319,8 @@ export const api = {
   // {message}: Coax leaves the Plex account (plex.tv device removed) and stops serving until the next Connect
   plexDisconnect: () => post(routes.plexDisconnect(), {}, { timeout: 30000 }),
   // {enabled, reachable, libraries, files, last_sync, error}
-  jellyfinStatus: () => get(routes.jellyfinStatus(), { timeout: 15000 }),
+  // Status makes one upstream read (5 s for Jellyfin/Emby reachability); the browser budget outlasts it.
+  jellyfinStatus: () => get(routes.jellyfinStatus(), { timeout: 75000 }),
   jellyfinSync: () => post(routes.jellyfinSync(), {}),
   // {id, code}: a Quick Connect code to enter in a Jellyfin app
   jellyfinConnect: (url) => post(routes.jellyfinConnect(), { url }, { timeout: 30000 }),
@@ -326,7 +331,7 @@ export const api = {
   jellyfinCheck: () => post(routes.jellyfinCheck(), {}, { timeout: 30000 }),
   jellyfinRemove: () => post(routes.jellyfinRemove(), {}, { timeout: 600000 }),
   // Emby: the same as Jellyfin, without Quick Connect
-  embyStatus: () => get(routes.embyStatus(), { timeout: 15000 }),
+  embyStatus: () => get(routes.embyStatus(), { timeout: 75000 }),
   embySync: () => post(routes.embySync(), {}),
   embyCheck: () => post(routes.embyCheck(), {}, { timeout: 30000 }),
   embyRemove: () => post(routes.embyRemove(), {}, { timeout: 600000 }),
@@ -384,22 +389,25 @@ export const api = {
   tvLineups: async () => list(await get(routes.tvLineups(), { timeout: 30000 }), "lineups"),
   createLineup: (l) => post(routes.lineups(), l),
   updateLineup: (id, l) => put(routes.lineup(id), l),
-  deleteLineup: (id) => del(routes.lineup(id)),
+  // Deleting a lineup also removes its live objects from Jellyfin/Emby (two upstream deletes in
+  // sequence under their locks), so the browser budget has to cover that server-side work.
+  deleteLineup: (id) => del(routes.lineup(id), { timeout: 300000 }),
   // {key, dvr, last_sync, guide_refresh_error, defaults, dvr_url_set, base_url_set, in_dvr, source, error}
   lineupDvr: (id) => get(routes.lineupDvr(id), { timeout: 15000 }),
   // body {guide, limit, numbering, start_number, logos, name}
   addLineupToDvr: (id, opts) => post(routes.lineupDvr(id), opts, { timeout: 90000 }),
   syncLineupDvr: (id) => post(routes.lineupDvrSync(id), {}, { timeout: 90000 }),
   // Live TV in Jellyfin/Emby: the same per-lineup shape as Channels DVR, plus an explicit Remove.
-  // The status read asks the server once (30 s upstream budget); add/sync may save two
+  // The status read asks the server once (30 s upstream budget for Jellyfin; Emby's 401/403 probe
+  // can take a second 30 s, so the browser allows 75 s); add/sync may save two
   // records at 120 s each plus programme polling, and remove deletes two records in sequence:
   // the browser budget must outlast the server's or a live save is reported as failed while
   // it is still running. (The server caps each tuner/guide POST at LIBRARY_TIMEOUT = 120 s.)
-  lineupJellyfin: (id) => get(routes.lineupJellyfin(id), { timeout: 45000 }),
+  lineupJellyfin: (id) => get(routes.lineupJellyfin(id), { timeout: 75000 }),
   addLineupToJellyfin: (id) => post(routes.lineupJellyfin(id), {}, { timeout: 600000 }),
   syncLineupJellyfin: (id) => post(routes.lineupJellyfinSync(id), {}, { timeout: 600000 }),
   removeLineupJellyfin: (id) => post(routes.lineupJellyfinRemove(id), {}, { timeout: 300000 }),
-  lineupEmby: (id) => get(routes.lineupEmby(id), { timeout: 45000 }),
+  lineupEmby: (id) => get(routes.lineupEmby(id), { timeout: 75000 }),
   addLineupToEmby: (id) => post(routes.lineupEmby(id), {}, { timeout: 600000 }),
   syncLineupEmby: (id) => post(routes.lineupEmbySync(id), {}, { timeout: 600000 }),
   removeLineupEmby: (id) => post(routes.lineupEmbyRemove(id), {}, { timeout: 300000 }),

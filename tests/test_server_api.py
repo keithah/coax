@@ -1471,7 +1471,8 @@ class DvrAdminBackupRoutes(ApiTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(out, b"".join(chunks))
         getfn.assert_called_once_with("http://dvr/backups/download?name=x",
-                                       stream=True, timeout=(10, 120), allow_redirects=False)
+                                       stream=True, timeout=(10, 120), allow_redirects=False,
+                                       headers={"Accept-Encoding": "identity"})
         self.assertEqual(self.args_after_cfg(mk), (self.NAME,))
         disposition = response.getheader("Content-Disposition") or ""
         self.assertIn("attachment", disposition)
@@ -1525,12 +1526,30 @@ class DvrAdminBackupRoutes(ApiTestCase):
         resp = self.fake_download([b"zipbytes"], headers={"Content-Type": "application/zip"})
         with self.patched("backup_download_request",
                           return_value=("http://dvr/backups/download?name=x", self.NAME)), \
-                mock.patch("requests.get", return_value=resp):
+                mock.patch("requests.get", return_value=resp) as getfn:
             status, out, response = self.request(
                 "GET", "/api/dvr/backups/download?name=%s" % self.NAME)
         self.assertEqual(status, 200)
         self.assertEqual(out, b"zipbytes")
         self.assertIsNone(response.getheader("Content-Length"))
+        self.assertEqual(getfn.call_args.kwargs.get("headers"), {"Accept-Encoding": "identity"})
+
+    def test_download_content_encoded_upstream_drops_content_length(self):
+        # requests streams decoded bytes: forwarding the compressed Content-Length
+        # alongside a Content-Encoding would make the browser hang/truncate, so it
+        # is dropped (and identity is requested upstream in case it still encodes).
+        resp = self.fake_download([b"zipbytes"], headers={
+            "Content-Type": "application/zip", "Content-Length": "999",
+            "Content-Encoding": "gzip"})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.get", return_value=resp) as getfn:
+            status, out, response = self.request(
+                "GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 200)
+        self.assertEqual(out, b"zipbytes")
+        self.assertIsNone(response.getheader("Content-Length"))
+        self.assertEqual(getfn.call_args.kwargs.get("headers"), {"Accept-Encoding": "identity"})
 
     def test_download_non_200_is_502_json_before_any_byte(self):
         resp = self.fake_download([b"nope"], status=404, headers={})
@@ -1563,30 +1582,69 @@ class DvrAdminBackupRoutes(ApiTestCase):
         return response.status, body, response
 
     def test_download_head_sends_headers_only_and_never_fetches_upstream(self):
-        # HEAD maps to the GET route in _dispatch; without a guard it streamed the whole
-        # backup upstream to answer. It validates the name, then sends headers only.
+        # HEAD maps to the GET route in _dispatch. It must confirm existence
+        # upstream (a cheap HEAD, not a body GET) and forward the length, but
+        # never download the zip just to answer a HEAD.
+        resp = mock.Mock(status_code=200, headers={
+            "Content-Type": "application/zip", "Content-Length": "4242"})
         with self.patched("backup_download_request",
                           return_value=("http://dvr/backups/download?name=x", self.NAME)) as mk, \
-                mock.patch("requests.get") as getfn:
+                mock.patch("requests.get") as getfn, \
+                mock.patch("requests.head", return_value=resp) as headfn:
             status, out, response = self.head(
                 "/api/dvr/backups/download?name=%s" % self.NAME)
         self.assertEqual(status, 200)
         self.assertEqual(out, b"")
-        getfn.assert_not_called()
+        getfn.assert_not_called()                                   # no body fetch
+        headfn.assert_called_once_with("http://dvr/backups/download?name=x",
+                                       headers={"Accept-Encoding": "identity"},
+                                       timeout=(10, 120), allow_redirects=False)
+        resp.iter_content.assert_not_called()
+        resp.close.assert_called_once()
         self.assertEqual(self.args_after_cfg(mk), (self.NAME,))
         disposition = response.getheader("Content-Disposition") or ""
         self.assertIn("attachment", disposition)
         self.assertIn(self.NAME, disposition)
         self.assertEqual(response.getheader("Content-Type"), "application/zip")
         self.assertEqual(response.getheader("Cache-Control"), "no-store")
+        self.assertEqual(response.getheader("Content-Length"), "4242")
+
+    def test_download_head_missing_backup_502_like_get(self):
+        # A HEAD for a backup the DVR does not have mirrors the GET's 502, not a
+        # blind 200 (the old no-fetch HEAD lied about existence).
+        resp = mock.Mock(status_code=404, headers={})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.get") as getfn, \
+                mock.patch("requests.head", return_value=resp):
+            status, out, _response = self.head(
+                "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 502)
+        getfn.assert_not_called()
+        resp.close.assert_called_once()
+
+    def test_download_head_content_encoded_upstream_drops_content_length(self):
+        resp = mock.Mock(status_code=200, headers={
+            "Content-Type": "application/zip", "Content-Length": "999",
+            "Content-Encoding": "gzip"})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.head", return_value=resp):
+            status, out, response = self.head(
+                "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 200)
+        self.assertIsNone(response.getheader("Content-Length"))
+        resp.close.assert_called_once()
 
     def test_download_head_invalid_name_400_no_upstream_call(self):
         with self.patched("backup_download_request",
                           side_effect=DvrError("invalid backup name", 400)), \
-                mock.patch("requests.get") as getfn:
+                mock.patch("requests.get") as getfn, \
+                mock.patch("requests.head") as headfn:
             status, out, _ = self.head("/api/dvr/backups/download?name=..%2Fevil")
         self.assertEqual(status, 400, out)
         getfn.assert_not_called()
+        headfn.assert_not_called()
 
     # -- restore upload ------------------------------------------------------
 
@@ -1671,6 +1729,57 @@ class DvrAdminBackupRoutes(ApiTestCase):
             self.assertEqual(status, 415, out)
             create.assert_not_called()
             restore.assert_not_called()
+
+
+class DvrLazyInitTests(ApiTestCase):
+    """Handler._dvr(): the fallback syncer is made under a dedicated lock
+    (double-checked), so concurrent first-use requests share ONE syncer instead
+    of racing to create two (one orphaned)."""
+
+    def test_dvr_lazy_init_lock_exists(self):
+        self.assertIsInstance(self.app._dvr_lock, type(threading.Lock()))
+
+    def test_dvr_concurrent_first_use_makes_one_syncer(self):
+        self.app.dvr = None
+        made = []
+
+        class FakeSyncer:
+            def __init__(self, store, start=False, m3u_func=None):
+                made.append(self)
+                time.sleep(0.02)                    # widen the race window
+
+        handler = object.__new__(servermod.Handler)
+        handler.server = types.SimpleNamespace(app=self.app)
+        real_channels_dvr = sys.modules.get("app.channels_dvr")
+        fake_module = types.SimpleNamespace(Syncer=FakeSyncer)
+        sys.modules["app.channels_dvr"] = fake_module
+        try:
+            barrier = threading.Barrier(8)
+            results = [None] * 8
+            errors = []
+
+            def call(i):
+                try:
+                    barrier.wait(timeout=5)
+                    _module, syncer = handler._dvr()
+                    results[i] = syncer
+                except Exception as exc:  # noqa: BLE001 - collected and asserted below
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=call, args=(i,)) for i in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+        finally:
+            if real_channels_dvr is None:
+                sys.modules.pop("app.channels_dvr", None)
+            else:
+                sys.modules["app.channels_dvr"] = real_channels_dvr
+        self.assertEqual(errors, [])
+        self.assertEqual(len(made), 1, "exactly one syncer must be constructed")
+        self.assertTrue(all(s is made[0] for s in results))
+        self.assertIs(self.app.dvr, made[0])
 
 
 class InEventGroupTests(unittest.TestCase):

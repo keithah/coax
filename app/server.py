@@ -282,6 +282,7 @@ class App:
         self._browser = None        # see browser
         self._plex_account = None   # see plex_account
         self._browser_lock = threading.Lock()   # making the browser, the watches and the Plex sign-in, once each
+        self._dvr_lock = threading.Lock()       # making the DVR syncer on demand (see _dvr), once
         try:    # the Plex matching job compares each channel by the programs of its own guide (app.guide.plexjob)
             lazy("app.guide.plexjob").own_programs = lambda start, stop: self.browser.own_programs(start, stop)
         except ApiError:
@@ -3738,8 +3739,14 @@ class Handler(BaseHTTPRequestHandler):
         """Stream one backup zip from the DVR to the browser: the DVR's headers first, then
         chunks straight to the socket — the body is never buffered whole (unlike
         _dvr_art_fetch, which holds the full image under ART_MAX). A non-200 from the DVR is
-        a 502 JSON error before any byte, so no error page is saved as a zip. Returns None:
-        the answer is already on the wire."""
+        a 502 JSON error before any byte, so no error page is saved as a zip. The upstream
+        request asks for ``Accept-Encoding: identity`` and the DVR's Content-Length is
+        forwarded only when no decoding happened (no Content-Encoding on the answer):
+        requests streams decoded bytes, under a stale compressed length the browser would
+        hang or truncate. A HEAD (_dispatch maps it onto this GET route) confirms existence
+        with a cheap upstream HEAD — never a body fetch — mirrors the GET's 502 for a
+        missing backup, and forwards the length when the DVR sends one. Returns None: the
+        answer is already on the wire."""
         self._stream_socket()
         url, filename = self._dvradm("backup_download_request", self.query.get("name"))
         # RFC 5987: the fallback filename is header-safe (non-latin-1/control
@@ -3751,19 +3758,33 @@ class Handler(BaseHTTPRequestHandler):
         disposition = ("attachment; filename=\"%s\"; filename*=UTF-8''%s"
                        % (safe_name.replace("\\", "\\\\").replace("\"", "\\\""),
                           urllib.parse.quote(raw_name, safe="!#$&+-.^_`|~")))
-        if self.command == "HEAD":
-            # _dispatch maps HEAD onto this GET route: validating the name (above, its 400
-            # passes through) is all a HEAD may do — the upstream fetch and the body are
-            # the GET's alone, never streamed just to answer a HEAD.
-            self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Disposition", disposition)
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            return
         import requests
+        if self.command == "HEAD":
+            try:
+                resp = requests.head(url, headers={"Accept-Encoding": "identity"},
+                                     timeout=(10, 120), allow_redirects=False)
+            except requests.RequestException as exc:
+                raise ApiError(502, "could not reach Channels DVR for the backup download: %s"
+                               % str(exc)[:300])
+            try:
+                if resp.status_code != 200:
+                    raise ApiError(502, "Channels DVR answered %s for the backup download"
+                                   % resp.status_code)
+                ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip() or "application/zip"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Disposition", disposition)
+                self.send_header("Cache-Control", "no-store")
+                length = resp.headers.get("Content-Length")
+                if length and not resp.headers.get("Content-Encoding"):
+                    self.send_header("Content-Length", length)
+                self.end_headers()
+            finally:
+                resp.close()
+            return
         try:
-            resp = requests.get(url, stream=True, timeout=(10, 120), allow_redirects=False)
+            resp = requests.get(url, stream=True, timeout=(10, 120), allow_redirects=False,
+                                headers={"Accept-Encoding": "identity"})
         except requests.RequestException as exc:
             raise ApiError(502, "could not reach Channels DVR for the backup download: %s"
                            % str(exc)[:300])
@@ -3777,7 +3798,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", disposition)
             self.send_header("Cache-Control", "no-store")
             length = resp.headers.get("Content-Length")
-            if length:
+            if length and not resp.headers.get("Content-Encoding"):
                 self.send_header("Content-Length", length)
             self.end_headers()
             try:
@@ -5309,10 +5330,14 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ Channels DVR source per lineup
     def _dvr(self):
-        """(module, syncer). The syncer is made on first use when main did not create one (tests)."""
+        """(module, syncer). The syncer is made on first use when main did not create one (tests).
+        Double-checked under a dedicated lock: two first-use requests racing could otherwise
+        each make a syncer and one would be orphaned (its lock/threads half-started)."""
         module = lazy("app.channels_dvr")
         if self.app.dvr is None:
-            self.app.dvr = module.Syncer(self.app.store, start=False, m3u_func=self.app.lineup_m3u)
+            with self.app._dvr_lock:
+                if self.app.dvr is None:
+                    self.app.dvr = module.Syncer(self.app.store, start=False, m3u_func=self.app.lineup_m3u)
         return module, self.app.dvr
 
     def _dvr_call(self, func, *args):
