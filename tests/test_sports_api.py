@@ -1,5 +1,6 @@
 """The Sports page's routes over HTTP, with the real server and index on a scratch data folder."""
 
+import calendar
 import datetime
 import http.client
 import json
@@ -39,7 +40,15 @@ class SportsBase(unittest.TestCase):
                       mock.patch.object(configmod, "DATA_DIR", tmp.name)):
             patch.start()
             self.addCleanup(patch.stop)
-        self.now = int(time.time())
+        # Fixed at midday UTC so the +2h/+5h fixture games stay on the requested UTC day
+        # at any real time of day (the 19:00-22:00 UTC window otherwise splits them).
+        t = time.gmtime()
+        self.now = calendar.timegm((t.tm_year, t.tm_mon, t.tm_mday, 12, 0, 0))
+        # The sports handlers read time.time() themselves (channels.plan, guide.check), so
+        # freeze it at the same instant or they see the fixture games against the real clock.
+        freeze = mock.patch("time.time", return_value=self.now)
+        freeze.start()
+        self.addCleanup(freeze.stop)
         self.store = configmod.ConfigStore(os.path.join(tmp.name, "config.json"))
         self.store.load()
         app = servermod.App(self.store, None, servermod.RingLogHandler(50))
