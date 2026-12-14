@@ -451,13 +451,24 @@ PVR fully supports `inputstream.adaptive` (IA) purely via stream properties
 (iptvsimple-proven): addon returns URL + `inputstream`/`mimetype`/header props, Kodi
 core instantiates IA, no addon demuxing. Two later steps, kept distinct:
 
-1. **Clear HLS (the FastChannels case, near-term).** Probe finding: the FC bridge
-   decrypts *on the bridge* and serves a clear per-channel HLS master
-   (`<bridge>/fc/s/tv/playlist.m3u8` shape, no credentials) — there is no DRM for
-   Kodi to handle. The later phase is a new stream kind: `{"kind":"hls","url":…}` —
-   and the URL should be coax's own hub-served `.m3u8` master, not the raw bridge
-   URL, so bridge tune limits (`max_streams`) stay enforced by the hub. Buys
-   engine-bypass (multi-audio/subtitles preserved) — no DRM properties involved.
+1. **Clear HLS, and DRM-direct for Kodi (the FastChannels case).** Flow today: FC
+   sends its DRM channels to a bridge (apiTuner), which decrypts and serves a clear
+   per-channel HLS master (`<bridge>/fc/s/tv/playlist.m3u8` shape, no credentials);
+   coax tunes that through the hub on the bridge line. **Maintainer correction
+   (Dec 14): when the client is Kodi, Kodi can handle the DRM URL directly**
+   (inputstream.adaptive + Widevine) — no bridge decryption needed. Two sub-paths:
+   - *Clear HLS via coax:* `{"kind":"hls","url":…}` pointing at coax's own
+     hub-served `.m3u8` master (bridge tune limits stay hub-enforced; multi-audio/
+     subtitles preserved; engine bypassed).
+   - *DRM-direct:* coax hands Kodi the provider/apiTuner **original DRM manifest
+     URL + license data**, Kodi/IA plays it itself. Tradeoff, now explicit: those
+     plays bypass hub line accounting, failover and the stream-limit slate, and are
+     invisible in coax Status. Accepted only as a deliberate, recorded decision
+     (Plan A D-A1 in the Kodi plan) — and gated on data: coax's FC catalog today
+     stores only the bridge clear URL, so the DRM manifest/license fields must
+     first be surfaced by a probe of the FC/apiTuner data (Task 5 in the Kodi
+     plan). Until both the data and the decision exist, `drm{}` is never emitted
+     and capabilities report `drm:false`.
 2. **True DRM (an ATSC 3.0-style encrypted source, later still).** Reserve the
    `drm` block — `{"type":"widevine","license_url":…,"license_headers":{...},
    "key_system":"com.widevine.alpha",...}` — translated by a version-aware property
