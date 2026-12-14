@@ -583,6 +583,10 @@ class Jellyfin:
                 continue
             if p.get("EnableAllTuners") or (tuner_id and tuner_id in (p.get("EnabledTuners") or [])):
                 out["shadowed"] = True
+        if lineup_id in (self.state.get("livetv") or {}):     # persist, so the syncer's summary() can read it without HTTP
+            with self._lock:
+                if lineup_id in (self.state.get("livetv") or {}):
+                    self.state["livetv"][lineup_id]["shadowed"] = out["shadowed"]
         return out
 
     def _library_options(self, path):

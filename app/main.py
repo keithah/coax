@@ -76,6 +76,16 @@ def start_dvr_sync(store, m3u_func=None):
         return None
 
 
+def start_live_sync(store, dest, connector):
+    """Keep one dest's (Jellyfin/Emby) live tuners in step with config changes and provider refreshes."""
+    try:
+        livetv = importlib.import_module("app.livetv")
+        return livetv.LiveSyncer(store, dest, connector).register()
+    except Exception:  # noqa: BLE001 - live TV works without the syncer; the Add button still provisions
+        log.exception("%s live sync failed to start", dest)
+        return None
+
+
 def start_dvrmon(store, data_dir):
     """Watch Channels DVR activity, recordings and tuners for the Status page and keep the viewing history. It reads
     the current config on every call, so it follows the Channels DVR URL set or cleared in Settings."""
@@ -282,6 +292,8 @@ def main(argv=None):
         except Exception:  # noqa: BLE001 - coax works without Jellyfin and Emby
             log.exception("%s on demand failed to start", cls)
             setattr(app, dest, None)
+    app.jellyfin_live = start_live_sync(store, "jellyfin", app.jellyfin) if app.jellyfin else None
+    app.emby_live = start_live_sync(store, "emby", app.emby) if app.emby else None
     try:
         importlib.import_module("app.snapshots").start(store)
     except Exception:  # noqa: BLE001 - backups are optional
@@ -346,6 +358,9 @@ def main(argv=None):
         for server in (app.jellyfin, app.emby):
             if server is not None:
                 server.stop()
+        for live in (app.jellyfin_live, app.emby_live):
+            if live is not None:
+                live.stop()
         try:
             scheduler = sys.modules.get("app.providers.scheduler")
             if scheduler is not None and callable(getattr(scheduler, "stop", None)):

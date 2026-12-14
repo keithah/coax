@@ -274,6 +274,8 @@ class App:
         self.plex = None            # app.plexserver.server.PlexService, set by main
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
+        self.jellyfin_live = None   # app.livetv.LiveSyncer for Jellyfin live TV, set by main
+        self.emby_live = None       # app.livetv.LiveSyncer for Emby live TV, set by main
         self.egress = None          # app.egress.Prober, set by main (measures the VPN / WARP paths)
         self.guide = None           # app.guide.dvrguide.Timer, set by main (the Guide page's indexes)
         self._browser = None        # see browser
@@ -507,6 +509,12 @@ class App:
         for server in (self.jellyfin, self.emby):
             if server is not None:
                 server.request()          # new on-demand titles get their files (written in that server's thread)
+        for live in (self.jellyfin_live, self.emby_live):
+            if live is not None:
+                try:
+                    live.request()        # provider names/numbers may have changed: push live tuner/guide updates
+                except Exception:  # noqa: BLE001 - never break a refresh
+                    log.exception("could not start a live TV sync after the refresh of %s", provider.get("id"))
         try:
             lazy("app.guide.events").record_names(self.store.get(), provider.get("id"))
         except Exception:  # noqa: BLE001 - never break a refresh
