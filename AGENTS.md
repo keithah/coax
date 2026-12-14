@@ -1097,8 +1097,9 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   *Event sources*, *Off / not sent*, *Other tuners*; a channel in two lineups is two rows (`data-key`
   `lineup:coax-id`, `data-id` stays the channel id) counted once by `tabChannels` and bulk actions.
   `S.view` (`undefined` until read, `null` when the read failed), `S.tab`, and default sort `dvr` live in
-  `channels.js`; `loadView()` reads `GET /api/lineupview` apart from `reload()` and runs after reloads and
-  after add, delete, enable, number, stream, lineup and edit saves. `GET /api/lineupview`
+  `channels.js`; `loadView()` reads `GET /api/lineupview` apart from `reload()` and runs after reloads,
+  after add, delete, enable, number, stream, lineup, edit and guide saves, channel reorders and the
+  header Sync. `GET /api/lineupview`
   (`h_lineup_view`): builds with `lineupview.build` from `output.numbered` (game channels included),
   `not_sent` in event, off, providers_off, no_lineup, lineups_off order, `matches` only from switched-on
   providers' picked groups for providers the channel has no stream from (only a catalog that gives station
@@ -1131,8 +1132,9 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - Filters: *To review* = channels with unsaved suggestions (guide or backups), the counter counts the same;
   *Unmatched guide* = no saved guide and not left as is; *No backups* = no playable backup (disabled and
   vanished streams do not count). Counters and scope use the current tab plus lineup and group (Other
-  tuners holds no coax channel and ignores filters and search); a *To review* click jumps to the tab that
-  holds the suggestions when the current tab has none. Filters whose rows are gone fall back to All; the
+  tuners holds no coax channel and ignores filters and search); a *To review* click jumps, when the
+  current tab has none in scope, to the tab that holds the suggestions in the chosen lineup. Filters whose
+  rows are gone fall back to All; the
   selection is pruned to visible rows; drag handles show only in Coax order and not on Other tuners.
 - Status cards are keyed per session (`uuid~instance`) and updated in place (rebuilding flashes). The tune
   card lists `feeds` (Playing now / Disabled badges, Switch button, Disable checkbox, hover popover for
