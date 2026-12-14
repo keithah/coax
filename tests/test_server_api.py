@@ -17,6 +17,8 @@ import types
 import unittest
 import unittest.mock
 
+mock = unittest.mock
+
 from app import config as configmod
 from app import server as servermod
 # Imported before any test puts its stub catalog in sys.modules: schedule takes atomic_write_json from the real one.
@@ -71,12 +73,13 @@ def make_stubs(data_dir):
     providers_pkg.test_connection = test_connection
 
     output = types.ModuleType("app.guide.output")
-    output.m3u = lambda cfg, lineup: "#EXTM3U\n" + "".join(
+    output.m3u = lambda cfg, lineup, livetv=False: "#EXTM3U\n" + "".join(
         "#EXTINF:-1,%s\n%s/stream/%s.ts\n" % (c["name"], cfg["server"]["base_url"], c["uuid"])
         for c in cfg["channels"] if c["id"] in next(l for l in cfg["lineups"] if l["id"] == lineup)["channels"])
     output.off_providers = lambda cfg: {str(p.get("id")) for p in cfg.get("providers") or []
                                          if p.get("enabled", True) is False}
     output.xmltv_path = lambda lineup: os.path.join(data_dir, "cache", "xmltv-%s.xml" % lineup)
+    output.find_lineup = lambda cfg, lid: next((l for l in cfg.get("lineups") or [] if l.get("id") == lid), None)
 
     gracenote = types.ModuleType("app.guide.gracenote")
     gracenote.calls = []
@@ -643,7 +646,7 @@ class ProviderRoutes(ApiTestCase):
         self.request("POST", "/api/channels/bulk-add", {"streams": [{"provider": "p1", "stream_id": "1"}]})
         seen = []
         out = sys.modules["app.guide.output"]
-        real, out.m3u = out.m3u, lambda cfg, lineup: seen.append([c.get("_pnum") for c in cfg["channels"]]) or ""
+        real, out.m3u = out.m3u, lambda cfg, lineup, livetv=False: seen.append([c.get("_pnum") for c in cfg["channels"]]) or ""
         try:
             cfg = self.store.get()
             self.app.lineup_m3u(cfg, cfg["lineups"][0]["id"])
@@ -1203,6 +1206,108 @@ class InEventGroupTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Step 3 (Task 4): /livetv/ route tests
+# ---------------------------------------------------------------------------
+
+class LivetvRoutesTest(ApiTestCase):
+    """Tests for GET /livetv/<lineup>.xml and /livetv/<lineup>.m3u."""
+
+    def setUp(self):
+        super().setUp()
+        # Reset livetv module state
+        from app.guide import livetv as _livetv
+        _livetv._reset_for_tests()
+        # Set up a lineup and channel for route tests
+        self.request("PUT", "/api/config", {"server": {"base_url": "http://coax:7780"}})
+        self.request("POST", "/api/channels", {"name": "One"})
+        status, lineup, _ = self.request("POST", "/api/lineups", {"name": "Kids TV"})
+        self.assertEqual(status, 200)
+        status, lineup, _ = self.request("PUT", "/api/lineups/kids-tv", {"channels": [1]})
+        self.assertEqual(status, 200)
+        self.uuid = self.store.get()["channels"][0]["uuid"]
+        # Reset livetv again after setup (ensure() may have been called)
+        _livetv._reset_for_tests()
+
+    def tearDown(self):
+        from app.guide import livetv as _livetv
+        _livetv._reset_for_tests()
+        super().tearDown()
+
+    def _cache_path(self, name):
+        os.makedirs(os.path.join(self.dir, "cache"), exist_ok=True)
+        return os.path.join(self.dir, "cache", name)
+
+    def test_livetv_xml_serves_cached_file(self):
+        """GET /livetv/kids-tv.xml serves the cached xmltv-prog-kids-tv.xml file."""
+        prog_file = self._cache_path("xmltv-prog-kids-tv.xml")
+        content = b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n'
+        with open(prog_file, "wb") as f:
+            f.write(content)
+
+        from app.guide import livetv as _livetv
+        # Patch ensure to just return the path (we pre-wrote the file)
+        with mock.patch.object(_livetv, "ensure", return_value=prog_file):
+            status, body, _ = self.request("GET", "/livetv/kids-tv.xml")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, content)
+
+    def test_livetv_xml_unknown_lineup_returns_404(self):
+        """GET /livetv/nope.xml returns 404 for unknown lineup."""
+        status, _, _ = self.request("GET", "/livetv/nope.xml")
+        self.assertEqual(status, 404)
+
+    def test_livetv_xml_no_file_returns_empty_tv(self):
+        """GET /livetv/kids-tv.xml with no file (ensure returns None) returns empty <tv/>."""
+        from app.guide import livetv as _livetv
+        with mock.patch.object(_livetv, "ensure", return_value=None):
+            status, body, _ = self.request("GET", "/livetv/kids-tv.xml")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n')
+
+    def test_livetv_xml_generate_oserror_returns_empty_tv(self):
+        """GET /livetv/kids-tv.xml with generate raising OSError → empty <tv/> 200."""
+        from app.guide import livetv as _livetv
+        with mock.patch.object(_livetv, "generate", side_effect=OSError("disk error")):
+            # ensure will catch generate's exception and return None (no existing file)
+            status, body, _ = self.request("GET", "/livetv/kids-tv.xml")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n')
+
+    def test_livetv_m3u_every_stream_coax_ts(self):
+        """GET /livetv/kids-tv.m3u: every stream line ends /stream/<uuid>.ts, no .m3u8, has tvg-chno."""
+        # Update channel with a number so tvg-chno appears
+        status, ch, _ = self.request("PUT", "/api/channels/1", {"number": "10"})
+        self.assertEqual(status, 200)
+        status, lineup_resp, _ = self.request("PUT", "/api/lineups/kids-tv",
+                                               {"channels": [1]})
+
+        from app.guide import livetv as _livetv
+        with mock.patch.object(_livetv, "ensure", return_value=None):
+            status, body, _ = self.request("GET", "/livetv/kids-tv.m3u")
+        self.assertEqual(status, 200)
+        # Every stream line must end in /stream/<uuid>.ts
+        lines = body.decode().strip().split("\n")
+        url_lines = [l for l in lines if l.startswith("http")]
+        self.assertTrue(len(url_lines) >= 1, "No URL lines found")
+        for url in url_lines:
+            self.assertTrue(url.endswith(".ts"), "URL %r does not end with .ts" % url)
+            self.assertIn("/stream/", url)
+        # No .m3u8 anywhere
+        self.assertNotIn(b".m3u8", body)
+        # (tvg-chno rendering itself is pinned in tests/test_guide_xmltv.py against the real output.m3u;
+        #  this stub's m3u() emits bare entries, so the route test pins URLs only.)
+
+    def test_livetv_m3u_no_base_url_returns_409(self):
+        """GET /livetv/kids-tv.m3u without base_url returns 409."""
+        # Clear base_url on the store directly (the /api/config PUT rejects an empty base_url)
+        def clear(c):
+            c["server"]["base_url"] = ""
+        self.store.update(clear)
+        status, _, _ = self.request("GET", "/livetv/kids-tv.m3u")
+        self.assertEqual(status, 409)
 
 
 class XmltvWordSearchTest(unittest.TestCase):

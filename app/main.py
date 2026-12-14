@@ -256,7 +256,10 @@ def main(argv=None):
     except Exception:  # noqa: BLE001 - coax works without the FastChannels sync
         log.exception("FastChannels sync failed to start")
         app.fcsync = None
-    app.guide = start_guide(store, lambda: app.browser.prepare())     # the browser is made in the timer's thread
+    def _guide_prepare():     # the browser is made in the timer's thread; livetv documents follow the same cadence
+        app.browser.prepare()
+        importlib.import_module("app.guide.livetv").prepare_lineups(store.get(), app.browser)
+    app.guide = start_guide(store, _guide_prepare)
     app.sports = start_sports(store, app.health)
     try:
         vod = importlib.import_module("app.vod")

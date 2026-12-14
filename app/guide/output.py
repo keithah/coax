@@ -400,7 +400,7 @@ def sends_station(lineup, ch):
     return _attr(g.get("station_id")) if wants_station else ""
 
 
-def m3u(config, lineup_id):
+def m3u(config, lineup_id, livetv=False):
     """M3U text for one lineup. Raises KeyError if the lineup does not exist.
 
     One entry per enabled channel (see listed; none when the lineup is switched off), in lineup order:
@@ -411,13 +411,17 @@ def m3u(config, lineup_id):
     gracenote and both, never for xmltv, and for per-channel only when the channel's mode is gracenote or both.
     An event slot channel or a team channel (source_only) is never listed and keeps its number reserved: its
     games are listed as game channels (games).
+
+    When livetv=True every URL is {base}/stream/<uuid>.ts; both the direct_hls branch and the
+    direct_url fallback are skipped so the playlist is always coax-only (for /livetv/<lineup>.m3u).
+    Default livetv=False produces byte-identical output to the previous behaviour.
     """
     lineup = find_lineup(config, lineup_id)
     if lineup is None:
         raise KeyError(f"unknown lineup: {lineup_id}")
     base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
     lines = ["#EXTM3U"]
-    direct_hls = lineup_direct_hls(config, lineup_id)    # once: asked per channel, it walked the lineup each time
+    direct_hls = (not livetv) and lineup_direct_hls(config, lineup_id)    # once: asked per channel, it walked the lineup each time
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
     for ch, number, name in numbered(config, lineup_id):
         coax_id = tvg_id(ch)
@@ -440,7 +444,10 @@ def m3u(config, lineup_id):
         # playlist, backed by the engine loop's segment store — standby/retry/failover stay in
         # coax, and the bridge's subtitle renditions are forwarded in the master. Everything
         # else keeps the historical preference: tuner-direct, else coax's MPEG-TS stream.
-        if direct_hls:
+        # When livetv=True both direct_hls and direct_url are skipped: every URL is {base}/stream/<uuid>.ts.
+        if livetv:
+            lines.append(f"{base_url}/stream/{ch['uuid']}.ts")
+        elif direct_hls:
             lines.append(f"{base_url}/stream/{ch['uuid']}.m3u8")
         else:
             lines.append(direct_url(config, ch) or f"{base_url}/stream/{ch['uuid']}.ts")

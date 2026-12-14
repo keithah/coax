@@ -8,12 +8,24 @@ generate(lineup_id, cfg, browser, now=None) writes an XMLTV file (xmltv-prog-<li
   - Game channel <channel> and <programme> elements from xmltv.game_entries(), verbatim.
 
 Never raises to caller: a failure returns the existing prog_path if present, else None.
+
+ensure(lineup_id, cfg, browser, now=None) → str | None
+  Marks the lineup as ever-requested. First-ever call: synchronous generation.
+  On cache-key change: returns the stale path immediately, spawns background regen.
+  Never raises.
+
+prepare_lineups(cfg, browser, now=None) → None
+  Called from the Timer thread. Synchronously regenerates every ever-requested lineup
+  whose cache key has changed since it was last built.
 """
 
+import hashlib
+import json
 import logging
 import os
 import shutil
 import tempfile
+import threading
 import time
 import xml.etree.ElementTree as ET
 
@@ -24,6 +36,195 @@ log = logging.getLogger("coax.guide.livetv")
 
 RENDERER_VERSION = 1
 HORIZON_SECONDS = 3 * 86400
+
+# ---------------------------------------------------------------------------
+# Module state for ensure() / prepare_lineups() single-flight caching
+# ---------------------------------------------------------------------------
+
+_requested = set()          # lineup_ids that have been ensure()'d at least once
+_built_key = {}             # lineup_id -> cache key recorded on the last successful generate
+_inflight = {}              # lineup_id -> threading.Lock() (held while a regen is in flight)
+_guard = threading.Lock()   # protects _requested, _built_key, _inflight
+
+
+def _reset_for_tests():
+    """Clear all module state. Called by tests in setUp to prevent cross-test contamination."""
+    global _requested, _built_key, _inflight
+    with _guard:
+        _requested = set()
+        _built_key = {}
+        _inflight = {}
+
+
+def _cache_key(lineup_id, cfg):
+    """Compute the cache key for a lineup.
+
+    Key = (RENDERER_VERSION, sorted(_index_stamps(cfg).items()),
+           sha256(json of lineup-dict + its channel-dicts' fields + enabled provider ids + sports guide))
+
+    Returns None if cfg doesn't contain the lineup (KeyError) or any import fails.
+    """
+    try:
+        from app.guide.browse import _index_stamps  # module-private helper, shared here deliberately
+        stamps = _index_stamps(cfg)
+        stamps_key = tuple(sorted(stamps.items()))
+
+        # Config fingerprint: lineup + its channels + providers + sports guide
+        lineup = output.find_lineup(cfg, lineup_id)
+        if lineup is None:
+            return None
+
+        channel_ids = set(lineup.get("channels") or [])
+        channels_data = [
+            {k: ch.get(k) for k in ("id", "name", "logo", "uuid", "guide", "streams", "enabled")}
+            for ch in (cfg.get("channels") or [])
+            if ch.get("id") in channel_ids
+        ]
+        provider_ids = sorted(
+            str(p.get("id")) for p in (cfg.get("providers") or [])
+            if p.get("enabled", True) is not False
+        )
+        sports_guide = (cfg.get("sports") or {}).get("guide")
+
+        config_blob = json.dumps(
+            {"lineup": lineup, "channels": channels_data, "providers": provider_ids, "sports_guide": sports_guide},
+            sort_keys=True, separators=(",", ":"),
+        ).encode()
+        config_hash = hashlib.sha256(config_blob).hexdigest()
+
+        return (RENDERER_VERSION, stamps_key, config_hash)
+    except Exception:
+        log.debug("livetv._cache_key failed for lineup %s", lineup_id, exc_info=True)
+        return None
+
+
+def ensure(lineup_id, cfg, browser, now=None):
+    """Return the programmes XMLTV path for lineup_id, generating if needed.
+
+    - Marks lineup_id as ever-requested.
+    - First call (no existing file): generates synchronously; records cache key; returns path or None.
+    - Cache key unchanged: returns path immediately (no generation).
+    - Cache key changed:
+        - Tries to acquire the per-lineup inflight lock non-blocking.
+        - Acquired → spawns daemon thread (holds lock until thread releases in finally); returns stale path.
+        - Not acquired (another thread is already regenerating) → returns stale path.
+    - Catches and logs all exceptions; never raises.
+    """
+    try:
+        path = prog_path(lineup_id)
+    except ValueError:
+        log.debug("livetv.ensure: invalid lineup id %r", lineup_id)
+        return None
+
+    # Determine action under the guard.
+    # Possible outcomes: "return_path", "first_gen", "spawn_regen", "return_stale"
+    action = None
+    lock = None
+    current_key = _cache_key(lineup_id, cfg)     # outside the guard: it hashes config and stats index files
+
+    with _guard:
+        _requested.add(lineup_id)
+        lock = _inflight.setdefault(lineup_id, threading.Lock())
+        file_exists = os.path.exists(path)
+
+        if not file_exists:
+            # First-ever generation: synchronous.
+            # Acquire the inflight lock now (before leaving the guard) to prevent
+            # a concurrent ensure on the same lineup from double-generating.
+            if lock.acquire(blocking=False):
+                action = "first_gen"
+            else:
+                # Another thread is already doing first-gen for this lineup; return None/existing.
+                action = "return_stale"
+        else:
+            built = _built_key.get(lineup_id)
+            if built is not None and built == current_key:
+                action = "return_path"
+            elif lock.acquire(blocking=False):
+                action = "spawn_regen"
+            else:
+                # Another thread is already regenerating; serve stale.
+                action = "return_stale"
+
+    if action == "return_path":
+        return path
+
+    if action == "return_stale":
+        return path if os.path.exists(path) else None
+
+    if action == "first_gen":
+        # Synchronous under the inflight lock (already acquired above).
+        try:
+            result = generate(lineup_id, cfg, browser, now=now)
+            with _guard:
+                if result:
+                    _built_key[lineup_id] = current_key
+            return result if result else (path if os.path.exists(path) else None)
+        except Exception:
+            log.exception("livetv.ensure: synchronous generate failed for lineup %s", lineup_id)
+            return path if os.path.exists(path) else None
+        finally:
+            lock.release()
+
+    # action == "spawn_regen": key changed, lock acquired, spawn background thread.
+    def _regen():
+        try:
+            result = generate(lineup_id, cfg, browser, now=now)
+            with _guard:
+                if result:
+                    _built_key[lineup_id] = _cache_key(lineup_id, cfg)
+        except Exception:
+            log.exception("livetv.ensure background regen failed for lineup %s", lineup_id)
+        finally:
+            lock.release()
+
+    t = threading.Thread(target=_regen, daemon=True, name="livetv-regen-%s" % lineup_id)
+    t.start()
+    return path
+
+
+def prepare_lineups(cfg, browser, now=None):
+    """Synchronously regenerate every ever-requested lineup whose cache key has changed.
+
+    Called from the Timer thread (every CHECK_SECONDS). Blocks on the per-lineup inflight lock
+    so the Timer thread may wait; request threads only ever take the non-blocking path in ensure().
+    """
+    with _guard:
+        requested = set(_requested)
+
+    for lineup_id in requested:
+        try:
+            path = prog_path(lineup_id)
+        except ValueError:
+            continue
+
+        try:
+            current_key = _cache_key(lineup_id, cfg)
+        except Exception:
+            log.debug("livetv.prepare_lineups: cache key failed for %s", lineup_id, exc_info=True)
+            continue
+
+        with _guard:
+            built = _built_key.get(lineup_id)
+            if built is not None and built == current_key:
+                continue   # key unchanged: nothing to do
+            lock = _inflight.setdefault(lineup_id, threading.Lock())
+
+        # Recheck the key AFTER acquiring the lock (another thread may have just regenerated).
+        lock.acquire(blocking=True)
+        try:
+            with _guard:
+                built = _built_key.get(lineup_id)
+            if built is not None and built == current_key:
+                continue   # regenerated while we waited
+            result = generate(lineup_id, cfg, browser, now=now)
+            with _guard:
+                if result:
+                    _built_key[lineup_id] = current_key
+        except Exception:
+            log.exception("livetv.prepare_lineups: generate failed for lineup %s", lineup_id)
+        finally:
+            lock.release()
 
 
 def prog_path(lineup_id):

@@ -482,12 +482,14 @@ class App:
             ch["_pnum"] = self.provider_num(ch)
         return cfg
 
-    def lineup_m3u(self, cfg, lineup_id):
+    def lineup_m3u(self, cfg, lineup_id, livetv=False):
         """A lineup's M3U as Channels DVR gets it (provider numbers applied when the lineup sorts by them).
-        The DVR sync compares this text, so a provider renumbering is pushed like any other change."""
+        The DVR sync compares this text, so a provider renumbering is pushed like any other change.
+        livetv=True passes through to output.m3u, skipping direct_hls and direct_url so every URL
+        is {base}/stream/<uuid>.ts (for the /livetv/<lineup>.m3u route)."""
         if find_lineup(cfg, lineup_id).get("sort") == "provider":
             cfg = self.with_provider_numbers(cfg)
-        return lazy("app.guide.output").m3u(cfg, lineup_id)
+        return lazy("app.guide.output").m3u(cfg, lineup_id, livetv=livetv)
 
     def on_refresh(self, provider, report):
         """Hook after every successful refresh (manual or scheduled): auto_add new streams. Returns count."""
@@ -860,6 +862,8 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/tunnel/connect", "h_tunnel_connect"),
         ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u"),
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv"),
+        ("GET", r"/livetv/([A-Za-z0-9_-]+)\.xml", "h_livetv_xmltv"),
+        ("GET", r"/livetv/([A-Za-z0-9_-]+)\.m3u", "h_livetv_m3u"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.m3u8", "h_stream_master"),
         ("GET", r"/stream/([A-Za-z0-9-]+)/variant\.m3u8", "h_stream_variant"),
@@ -1498,6 +1502,44 @@ class Handler(BaseHTTPRequestHandler):
                 if not chunk:
                     break
                 self.wfile.write(chunk)
+
+    def h_livetv_xmltv(self, lineup_id):
+        cfg = self.app.store.get()
+        find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        _livetv = lazy("app.guide.livetv")
+        path = _livetv.ensure(lineup_id, cfg, self.app.browser)
+        handle = None
+        if path:
+            try:
+                handle = open(path, "rb")   # open first: a background refresh swapping the file serves the old one whole
+            except OSError:
+                handle = None
+        if handle is None:
+            body = b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n'
+            return self._send_bytes(200, body, "application/xml; charset=utf-8", {"Cache-Control": "no-cache"})
+        with handle:
+            self._stream_socket()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/xml; charset=utf-8")
+            self.send_header("Content-Length", str(os.fstat(handle.fileno()).st_size))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            while True:
+                chunk = handle.read(256 * 1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+
+    def h_livetv_m3u(self, lineup_id):
+        cfg = self.app.store.get()
+        find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        if not (cfg["server"].get("base_url") or "").strip():
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+        lazy("app.guide.livetv").ensure(lineup_id, cfg, self.app.browser)
+        text = self.app.lineup_m3u(cfg, lineup_id, livetv=True)
+        self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
 
     def _stream_socket(self):
         """Time out a stalled write and notice a peer that vanished without closing (TCP keepalive)."""

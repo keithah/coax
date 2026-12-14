@@ -1,8 +1,11 @@
 """Tests for app.guide.livetv — programmes XMLTV renderer."""
 
+import hashlib
+import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 import xml.etree.ElementTree as ET
@@ -673,3 +676,284 @@ class ConstantsTest(unittest.TestCase):
     def test_prog_path_bad_id_raises(self):
         with self.assertRaises(ValueError):
             livetv.prog_path("bad id!")
+
+
+# ---------------------------------------------------------------------------
+# Step 1 (Task 4): livetv M3U flag tests
+# ---------------------------------------------------------------------------
+
+def _hdhomerun_channel(cid, name, *, uuid=None, number="", group=""):
+    """A channel whose main stream is an HDHomeRun provider stream."""
+    return {
+        "id": cid,
+        "uuid": uuid or "u%s" % cid,
+        "name": name,
+        "number": number,
+        "group": group,
+        "logo": "",
+        "enabled": True,
+        "streams": [{"provider": "hd1", "stream_id": str(cid)}],
+        "guide": {"mode": "none", "station_id": "", "xmltv_id": "", "xmltv_provider": ""},
+    }
+
+
+def _hdhomerun_cfg(channels, lineups, base_url="http://coax:7780"):
+    return {
+        "providers": [{"id": "hd1", "name": "HDHomeRun", "type": "hdhomerun",
+                       "host": "192.168.1.100"}],
+        "channels": channels,
+        "lineups": lineups,
+        "xmltv_sources": [],
+        "server": {"base_url": base_url},
+        "transcode": "off",
+    }
+
+
+class LivetvM3uFlagTest(LivetvCase):
+    """Step 1 (Task 4): livetv=True skips direct_hls and direct_url; every URL is {base}/stream/<uuid>.ts."""
+
+    def _make_cfg(self, direct_hls=False, number="10"):
+        ch = _hdhomerun_channel(1, "CNN HD", uuid="uuid-1", number=number)
+        lineup = {"id": "main", "guide": "per-channel", "channels": [1], "enabled": True}
+        if direct_hls:
+            lineup["direct_hls"] = True
+        cfg = _hdhomerun_cfg([ch], [lineup])
+        return cfg, ch
+
+    def test_m3u_livetv_variant_always_coax_ts(self):
+        """livetv=True: every URL is {base}/stream/<uuid>.ts, never tuner URL or .m3u8."""
+        cfg, ch = self._make_cfg()
+        # Shared M3U (livetv=False) may have direct_url (tuner) or .ts via coax
+        # livetv=True must always produce {base}/stream/<uuid>.ts
+        result = output.m3u(cfg, "main", livetv=True)
+        lines = result.strip().split("\n")
+        url_lines = [l for l in lines if not l.startswith("#")]
+        self.assertEqual(len(url_lines), 1)
+        expected_url = "http://coax:7780/stream/uuid-1.ts"
+        self.assertEqual(url_lines[0], expected_url)
+        # Must NOT contain .m3u8
+        self.assertNotIn(".m3u8", result)
+
+    def test_m3u_livetv_true_no_direct_hls(self):
+        """livetv=True: even a direct_hls lineup yields .ts URLs."""
+        cfg, ch = self._make_cfg(direct_hls=True)
+        # Patch _hls_main_url so direct_hls branch would fire for livetv=False
+        with mock.patch.object(output, "_hls_main_url", return_value="http://cdn/stream.m3u8"):
+            result = output.m3u(cfg, "main", livetv=True)
+        self.assertNotIn(".m3u8", result)
+        self.assertIn("/stream/uuid-1.ts", result)
+
+    def test_m3u_livetv_true_no_direct_url(self):
+        """livetv=True: even when direct_url returns a tuner URL, coax .ts is used instead."""
+        cfg, ch = self._make_cfg()
+        with mock.patch.object(output, "direct_url", return_value="http://tuner/stream/1.ts"):
+            result = output.m3u(cfg, "main", livetv=True)
+        self.assertNotIn("http://tuner", result)
+        self.assertIn("/stream/uuid-1.ts", result)
+
+    def test_m3u_livetv_false_unchanged(self):
+        """livetv=False (default) keeps historical direct_url behavior."""
+        cfg, ch = self._make_cfg()
+        with mock.patch.object(output, "direct_url", return_value="http://tuner/1.ts"):
+            result_false = output.m3u(cfg, "main", livetv=False)
+            result_default = output.m3u(cfg, "main")
+        self.assertIn("http://tuner/1.ts", result_false)
+        self.assertEqual(result_false, result_default)
+
+    def test_m3u_livetv_true_has_tvg_chno(self):
+        """livetv=True result still has tvg-chno (same attrs as shared)."""
+        cfg, ch = self._make_cfg(number="42")
+        result = output.m3u(cfg, "main", livetv=True)
+        self.assertIn('tvg-chno="42"', result)
+
+
+# ---------------------------------------------------------------------------
+# Step 2 (Task 4): ensure() semantics tests
+# ---------------------------------------------------------------------------
+
+class EnsureTest(LivetvCase):
+    """ensure() semantics: first-gen synchronous, stale-while-revalidate, single-flight."""
+
+    def setUp(self):
+        super().setUp()
+        livetv._reset_for_tests()
+
+    def _make_browser_cfg(self, prog_title="v1"):
+        ch = _channel(1, "News One", uuid="uuid-1", number="10")
+        cfg = _cfg([ch], [_lineup("main", [1])])
+        prog = _prog(1, NOW, NOW + 3600, prog_title)
+        browser = StubBrowser({1: [prog]})
+        return cfg, browser
+
+    def test_ensure_first_generation_is_synchronous(self):
+        """No existing file: ensure() generates synchronously and returns path with content."""
+        cfg, browser = self._make_browser_cfg("v1")
+        path = livetv.ensure("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+        self.assertTrue(os.path.exists(path))
+        with open(path, encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("v1", content)
+
+    def test_ensure_returns_none_for_bad_id(self):
+        """ensure() returns None for bad lineup_id (ValueError from prog_path)."""
+        cfg = _cfg([], [])
+        browser = StubBrowser({})
+        result = livetv.ensure("bad id!", cfg, browser, now=NOW)
+        self.assertIsNone(result)
+
+    def test_ensure_regenerates_on_stamp_change(self):
+        """Key change → stale-while-revalidate: ensure returns stale path, then background updates."""
+        cfg, browser_v1 = self._make_browser_cfg("v1")
+
+        # First gen (synchronous)
+        path = livetv.ensure("main", cfg, browser_v1, now=NOW)
+        self.assertIsNotNone(path)
+
+        # Change the cache key by writing a new index file (changes _index_stamps result)
+        # We do this by writing a new guide index db so the stamp changes.
+        source = "dvr"
+        idx_path = index.path(source)
+        # Write a minimal SQLite file to change the stamp.
+        import sqlite3
+        conn = sqlite3.connect(idx_path)
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT, v TEXT)")
+        conn.commit()
+        conn.close()
+
+        # v2 browser
+        prog_v2 = _prog(1, NOW, NOW + 3600, "v2")
+        browser_v2 = StubBrowser({1: [prog_v2]})
+
+        # ensure() should return stale path immediately (key changed → background regen)
+        returned_path = livetv.ensure("main", cfg, browser_v2, now=NOW)
+        self.assertEqual(returned_path, path)
+
+        # Poll until background regen writes v2
+        deadline = time.time() + 5
+        updated = False
+        while time.time() < deadline:
+            with open(path, encoding="utf-8") as f:
+                content = f.read()
+            if "v2" in content:
+                updated = True
+                break
+            time.sleep(0.05)
+        self.assertTrue(updated, "Background regen did not update the file to v2 within 5s")
+
+    def test_ensure_no_duplicate_generation_concurrent(self):
+        """While a background regen is in flight, a concurrent ensure does not start another."""
+        generate_calls = []
+        orig_generate = livetv.generate
+
+        # First gen (need path to exist)
+        cfg, browser_v1 = self._make_browser_cfg("v1")
+        path = livetv.ensure("main", cfg, browser_v1, now=NOW)
+        self.assertIsNotNone(path)
+
+        # Trigger a stamp change
+        source = "dvr"
+        idx_path = index.path(source)
+        import sqlite3
+        conn = sqlite3.connect(idx_path)
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT, v TEXT)")
+        conn.commit()
+        conn.close()
+
+        # Block generate inside the inflight lock (simulate slow generation)
+        block_event = threading.Event()
+        done_event = threading.Event()
+
+        def slow_generate(lineup_id, cfg_, browser_, now=None):
+            generate_calls.append(1)
+            block_event.wait(timeout=5)
+            return orig_generate(lineup_id, cfg_, browser_, now=now)
+
+        prog_v2 = _prog(1, NOW, NOW + 3600, "v2")
+        browser_v2 = StubBrowser({1: [prog_v2]})
+
+        with mock.patch.object(livetv, "generate", side_effect=slow_generate):
+            # First ensure triggers the background regen
+            r1 = livetv.ensure("main", cfg, browser_v2, now=NOW)
+            # Give background thread a moment to acquire the inflight lock
+            time.sleep(0.1)
+            # Second concurrent ensure should NOT trigger another generate
+            r2 = livetv.ensure("main", cfg, browser_v2, now=NOW)
+            # Unblock
+            block_event.set()
+
+        # Wait for background to finish
+        time.sleep(0.3)
+        # Only 1 generate call despite 2 ensures (second found lock held, returned stale)
+        self.assertEqual(len(generate_calls), 1,
+                         "Expected exactly 1 generate call, got %d" % len(generate_calls))
+
+
+# ---------------------------------------------------------------------------
+# Step 6 (Task 4): prepare_lineups() tests
+# ---------------------------------------------------------------------------
+
+class PrepareLineupsTest(LivetvCase):
+    """prepare_lineups() regenerates only ever-requested lineups whose cache key changed."""
+
+    def setUp(self):
+        super().setUp()
+        livetv._reset_for_tests()
+
+    def _write_index(self, source):
+        """Write a minimal SQLite to change stamp for a source."""
+        import sqlite3
+        idx_path = index.path(source)
+        conn = sqlite3.connect(idx_path)
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT, v TEXT)")
+        conn.commit()
+        conn.close()
+
+    def test_unrequested_lineup_never_generated(self):
+        """prepare_lineups does not generate for a lineup that was never requested via ensure()."""
+        ch = _channel(1, "News One", uuid="uuid-1")
+        cfg = _cfg([ch], [_lineup("main", [1])])
+        prog = _prog(1, NOW, NOW + 3600, "Show")
+        browser = StubBrowser({1: [prog]})
+
+        with mock.patch.object(livetv, "generate", wraps=livetv.generate) as mock_gen:
+            livetv.prepare_lineups(cfg, browser, now=NOW)
+            mock_gen.assert_not_called()
+
+    def test_requested_lineup_stamp_changed_regenerated(self):
+        """A lineup that was ensure()'d and whose stamp changed is regenerated by prepare_lineups."""
+        ch = _channel(1, "News One", uuid="uuid-1")
+        cfg = _cfg([ch], [_lineup("main", [1])])
+        prog_v1 = _prog(1, NOW, NOW + 3600, "v1")
+        browser_v1 = StubBrowser({1: [prog_v1]})
+
+        # Mark lineup as requested
+        path = livetv.ensure("main", cfg, browser_v1, now=NOW)
+        self.assertIsNotNone(path)
+
+        # Change the stamp
+        self._write_index("dvr")
+
+        # prepare_lineups should regenerate
+        prog_v2 = _prog(1, NOW, NOW + 3600, "v2")
+        browser_v2 = StubBrowser({1: [prog_v2]})
+        livetv.prepare_lineups(cfg, browser_v2, now=NOW)
+
+        with open(path, encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("v2", content)
+
+    def test_requested_lineup_key_unchanged_not_regenerated(self):
+        """A lineup that was ensure()'d but whose key hasn't changed is NOT regenerated."""
+        ch = _channel(1, "News One", uuid="uuid-1")
+        cfg = _cfg([ch], [_lineup("main", [1])])
+        prog_v1 = _prog(1, NOW, NOW + 3600, "v1")
+        browser = StubBrowser({1: [prog_v1]})
+
+        path = livetv.ensure("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+
+        # Key unchanged — prepare_lineups should NOT regenerate
+        with mock.patch.object(livetv, "generate", wraps=livetv.generate) as mock_gen:
+            livetv.prepare_lineups(cfg, browser, now=NOW)
+            mock_gen.assert_not_called()
