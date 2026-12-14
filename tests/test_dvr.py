@@ -417,7 +417,7 @@ class SyncerTests(DvrTestCase):
         self.wait_idle()
         self.assertEqual(self.fake.calls(), [])
 
-    def test_on_pushed_fires_on_add_and_sync_now_only_when_they_push(self):
+    def test_on_pushed_fires_on_add_and_sync_now(self):
         pushed = []
         self.syncer.on_pushed = lambda: pushed.append(1)
         self.syncer.add("cable", {"guide": "gracenote_xmltv"})

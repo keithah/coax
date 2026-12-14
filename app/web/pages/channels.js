@@ -1158,7 +1158,9 @@ function useFirstPreview(providerId, channels) {
 async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "", isAdd = false) {
   const st = S;
   // Plan from the channel as stored now, not the page's copy (a Disable elsewhere since the read).
-  try { Object.assign(c, await api.getChannel(c.id)); } catch {}
+  // If that read fails, plan from the page copy no longer: the cell's stream may have moved.
+  try { Object.assign(c, await api.getChannel(c.id)); }
+  catch { toastError("Could not load the channel", new Error("the channel could not be re-read")); return; }
   if (S !== st) return;
   // The cell the user clicked names a stream: a filled cell must still be that provider's first playable
   // stream, a "+" cell's stream must still be addable (the channel gained no stream from that provider,
@@ -1177,6 +1179,14 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
   const plan = planUseFirst(providerId, [c], S.view?.matches || {});
   const ch = plan.changes[0];
   const pname = providerName(S.providers, providerId);
+  // A "+" cell names one stream: if the (possibly refreshed) plan would add a different one, refresh
+  // and ask the user to click the cell again rather than saving a stream they did not choose.
+  if (isAdd && shownStreamId && ch && (!ch.streams.length || String(ch.streams[0].stream_id) !== String(shownStreamId))) {
+    toast("Streams changed", `${c.name} changed since this page was read. Showing the latest.`, "warn");
+    await reload();
+    if (S === st) restoreFrameFocus(focusSig);
+    return;
+  }
   // busy() holds the clicked cell disabled until this returns, and a disabled button takes no focus:
   // putting focus back waits a tick, when busy has re-enabled the cell. After a reload the new cell is
   // enabled already, so postSaveSig is restored at once below.
@@ -1239,11 +1249,13 @@ function autoNumberModal() {
   note();
   $("[data-ok]", m.el).onclick = (e) => busy(e.currentTarget, async () => {
     const ids = pickIds();
+    if (!ids.length) { toast("Nothing to renumber", `No coax channels are shown${shownUnder()}.`, "warn"); return; }
     const start = Number($("#anStart", m.el).value) || 1, step = Number($("#anStep", m.el).value) || 1, only = $("#anOnly", m.el).checked;
     // A number another channel of the same lineups already has would be sent twice to Channels DVR.
     const mine = new Set(ids), lineups = new Set(S.channels.filter((c) => mine.has(c.id)).flatMap(lineupsOf));
     const near = S.channels.filter((c) => mine.has(c.id) || lineupsOf(c).some((l) => lineups.has(l)));
     const positional = new Set((S.view?.lineups || []).filter((l) => l.number_note).map((l) => l.id));
+    for (const l of S.offLineups || []) positional.add(l);   // sends nothing: no shared number can clash there
     const clash = numberClashes(ids, near, start, step, only, positional);
     if (clash.length) { toast("Numbers already taken", `${clash.slice(0, 5).join(", ")}${clash.length > 5 ? "…" : ""} belong to other channels of the same lineups. Start somewhere free.`, "warn", 8000); return; }
     try {
@@ -1674,7 +1686,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
       <span class="order">${i + 1}</span>
       <span class="b-main" style="flex:1;min-width:0"><span class="ellip" style="display:block;font-weight:560" data-pop="${esc(s.name || s.stream_id)}">${esc(s.name || s.stream_id)}</span><span class="faint small">${esc(providerName(S.providers, s.provider))} · <span class="num">${esc(streamTag(S.providers, s))}</span>${s.missing ? ' · <span style="color:var(--bad)">vanished</span>' : ""}</span></span>
       ${fcPill(s)}
-      ${i === 0 ? `<span class="badge badge-accent">Primary</span>` : ""}
+      ${i === streams.findIndex((x) => !x.disabled && !x.missing) ? `<span class="badge badge-accent">Primary</span>` : ""}
       ${s.disabled ? `<span class="badge badge-bad">Disabled</span>` : ""}
       ${first && i > 0 && !s.disabled && !s.missing ? `<button type="button" class="btn btn-sm btn-ghost" data-bfirst="${i}">Play first</button>` : ""}
       <label class="f-off" title="A disabled stream is never played or used as a backup"><input type="checkbox" data-boff="${i}" aria-label="Disable ${esc(s.name || s.stream_id)} (${esc(providerName(S.providers, s.provider))})" ${s.disabled ? "checked" : ""}> Disable</label>
@@ -1730,7 +1742,9 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     list.classList.remove("reordering");
     $$(".dragging", list).forEach((x) => x.classList.remove("dragging"));
     // The neighbor now after it, by identity: an index from this draft means nothing on a changed list.
-    if (moved) opNow({ type: "move", key, occ, beforeKey: at + 1 < streams.length ? refKey(streams[at + 1]) : null });
+    if (moved) opNow({ type: "move", key, occ,
+                       beforeKey: at + 1 < streams.length ? refKey(streams[at + 1]) : null,
+                       beforeOcc: at + 1 < streams.length ? occOf(at + 1) : 0 });
   };
   list.addEventListener("pointerup", endDrag);
   list.addEventListener("pointercancel", endDrag);
@@ -1740,9 +1754,11 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     e.preventDefault();
     const i = Number(h.closest(".backup-item").dataset.i), j = e.key === "ArrowUp" ? i - 1 : i + 1;
     if (j < 0 || j >= streams.length) return;
+    const key = refKey(streams[i]), occ = occOf(i);
     [streams[i], streams[j]] = [streams[j], streams[i]];
     draw();
-    opNow({ type: "move", key: refKey(streams[j]), occ: occOf(j), beforeKey: j + 1 < streams.length ? refKey(streams[j + 1]) : null });
+    opNow({ type: "move", key, occ, beforeKey: j + 1 < streams.length ? refKey(streams[j + 1]) : null,
+            beforeOcc: j + 1 < streams.length ? occOf(j + 1) : 0 });
     focusRef(refKey(streams[j]), "data-bdrag");
   });
   el.addEventListener("click", (e) => {
@@ -1766,9 +1782,10 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
       const s = streams[Number(top.dataset.bfirst)];
       if (!s || s.disabled || s.missing) return;   // a stream that cannot play is never promoted to first
       const key = refKey(s), occ = occOf(Number(top.dataset.bfirst)), wasFirst = streams[0] ? refKey(streams[0]) : null;
+      const wasOcc = streams[0] ? occOf(0) : 0;
       const [x] = streams.splice(Number(top.dataset.bfirst), 1); streams.unshift(x);
       draw();
-      opNow({ type: "move", key, occ, beforeKey: wasFirst });
+      opNow({ type: "move", key, occ, beforeKey: wasFirst, beforeOcc: wasOcc });
       focusRef(key, "data-bdrag");
     }
   });
@@ -1789,6 +1806,7 @@ const allDisabled = (streams) => streams.length && streams.every((s) => s.disabl
 const KEEP_ONE = ["Keep one stream enabled", "A channel needs at least one stream that is not disabled."];
 function streamsModal(c) {
   const streams = (c.streams || []).map((s) => ({ ...s }));
+  const openedRefs = streamRefs(streams);   // the compare-and-swap base for Save (see below)
   const p = S.pending.get(c.id);
   const m = openModal({
     title: `Streams · ${c.name}`,
@@ -1845,7 +1863,9 @@ function streamsModal(c) {
   $("[data-save]", el).onclick = (e) => busy(e.currentTarget, async () => {
     try {
       if (allDisabled(streams)) { toast(...KEEP_ONE, "warn"); return; }
-      const r = await api.updateChannel(c.id, { streams: streamRefs(streams) });
+      // Compare-and-swap against the list as opened: a change elsewhere since then refuses (409)
+      // instead of being overwritten by this dialog's whole-list save.
+      const r = await api.updateChannel(c.id, { streams: streamRefs(streams), was_streams: openedRefs });
       Object.assign(chById(c.id) || c, r && r.id ? r : { streams });
       settleHeld();   // drops only the held backups the channel now has; the others stay to review
       toast("Streams saved", c.name, "ok", 2500);
@@ -1889,11 +1909,11 @@ async function sidePanel(c) {
     const fresh = (cur && Array.isArray(cur.streams) ? cur.streams : []).map((s) => ({ ...s }));
     streams.splice(0, streams.length, ...fresh);
     saved = fresh.map((s) => ({ ...s }));
-    if (cur) Object.assign(chById(c.id) || c, cur);
+    if (cur && S === st && S) Object.assign(chById(c.id) || c, cur);
   };
   const applyOp = async (op) => {
     const cur = await api.getChannel(c.id);
-    if (S !== st) return;
+    if (S !== st || !S) return;   // left the page: never touch page state for a save that already landed
     Object.assign(chById(c.id) || c, cur);
     const refs = (cur.streams || []).map((s) => ({ ...s }));
     // The exact copy the user edited (a stored duplicate pair resolves to its own occurrence).
@@ -1920,7 +1940,10 @@ async function sidePanel(c) {
       const [x] = refs.splice(idx, 1);
       if (op.beforeKey == null) refs.push(x);
       else {
-        const at = refs.findIndex((s) => refKey(s) === op.beforeKey);
+        let at = -1, seen = 0;
+        for (let i = 0; i < refs.length; i++) {
+          if (refKey(refs[i]) === op.beforeKey) { if (seen === (op.beforeOcc || 0)) { at = i; break; } seen++; }
+        }
         if (at < 0) {
           toast("Streams changed elsewhere", "The stream this one was moving beside is gone; showing the latest.", "warn");
           rebuild(cur);
@@ -1944,14 +1967,17 @@ async function sidePanel(c) {
     refreshPendingBar();   // a settled suggestion must leave the bar (and the held draft) too
     renderRows();
     loadView();
-    // The draft predates a stream another surface added or removed: show the list as stored now.
-    if (streams.map(refKey).join(",") !== saved.map(refKey).join(",")) {
+    // The draft predates a stream another surface added, removed or disabled: show the list as stored now
+    // (queued edits behind this one still apply by identity when their turn comes).
+    const sig = (list) => list.map((s) => `${refKey(s)}${s.disabled ? "!" : ""}`).join(",");
+    if (sig(streams) !== sig(saved)) {
       rebuild(chById(c.id) || c);
       if (!m.closed) draw();
     }
   };
   const onOp = (op) => {
     queue = queue.then(() => applyOp(op)).catch(async (err) => {
+      if (S !== st || !S) return;   // left the page mid-save: the server state is the truth on return
       toastError("Could not save streams", err);
       try { rebuild(await api.getChannel(c.id)); }
       catch { streams.splice(0, streams.length, ...saved.map((s) => ({ ...s }))); }   // last confirmed list
@@ -1964,11 +1990,11 @@ async function sidePanel(c) {
     if (!t) return;
     try {
       const v = await api.updateChannel(c.id, { enabled: t.checked });
+      if (S !== st || !S) return;   // left the page: the server took it; never touch page state
       Object.assign(chById(c.id) || c, v && typeof v === "object" ? v : { enabled: t.checked });
-      if (S !== st) return;
       renderFrame();   // counters, To review and the row's switch
       loadView();      // on or off moves it between tabs
-    } catch (err) { t.checked = !t.checked; toastError("Could not update channel", err); }
+    } catch (err) { if (S === st) { t.checked = !t.checked; toastError("Could not update channel", err); } }
   });
   m.el.addEventListener("click", async (e) => {
     const b = e.target.closest("[data-side]");
@@ -2145,6 +2171,8 @@ function renderCatalogList() {
   const focusedRow = document.activeElement && list.contains(document.activeElement)
     ? document.activeElement.closest?.("[data-k]") : null;
   const focusedKey = focusedRow?.dataset.k || "";
+  const focusedAct = foot?.contains(document.activeElement) ? (document.activeElement.dataset.act || "") : "";
+  const focusedInFooter = !!focusedAct;
   const c = S.cat;
   if (tot) tot.textContent = c.total ? `${fmtInt(c.total)} streams` : "";
   if (c.loading && !c.items.length) {
@@ -2179,6 +2207,9 @@ function renderCatalogList() {
   if (focusedKey) {
     const row = list.querySelector(`[data-k="${CSS.escape(focusedKey)}"]`);
     (row || $("#catQ", root))?.focus({ preventScroll: true });
+  } else if (focusedInFooter) {
+    const same = foot?.querySelector(`[data-act="${CSS.escape(focusedAct)}"]:not([disabled])`);
+    (same || $("#catQ", root))?.focus({ preventScroll: true });
   }
 }
 // Every stream the catalog's filters match, on every page (the server pages by 1,000 at most).

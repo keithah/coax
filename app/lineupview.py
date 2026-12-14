@@ -6,6 +6,7 @@ import time
 from app import channels_dvr
 from app.guide import output
 from app.guide.dvrguide import _station, _text
+from app.guide.events import stream_in_event_group
 
 
 def build(cfg, catalogs, devices, numbered_cfg=None):
@@ -141,10 +142,9 @@ def _not_sent(cfg, sent):
 
 
 def _in_event_group(provider, stream):
-    """Whether the stream's group is tagged as an event group on the provider and selected. The one rule
-    lives in server.in_event_group; imported lazily so this module stays importable without the server."""
-    from app.server import in_event_group
-    return in_event_group(provider, stream)
+    """Whether the stream's group is tagged as an event group on the provider and selected (the one rule,
+    guide.events.stream_in_event_group, shared with the TV-lineup matcher)."""
+    return stream_in_event_group(provider, stream)
 
 
 def _matches(cfg, catalogs):

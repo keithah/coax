@@ -732,11 +732,8 @@ def check_base_url(url):
 
 
 def in_event_group(provider, stream):
-    """Whether the stream's group is tagged as an event group on the provider (config dict) and selected: a tag
-    kept on a deselected group has no effect, as in events.event_group."""
-    provider = provider or {}
-    group = stream.get("group")
-    return bool(provider.get("event_groups", {}).get(group)) and group in (provider.get("groups") or [])
+    """The event-group rule lives in guide.events (stream_in_event_group); kept name for the callers here."""
+    return lazy("app.guide.events").stream_in_event_group(provider, stream)
 
 
 def channel_fields_from_stream(provider_id, stream, event=False):
@@ -3013,13 +3010,13 @@ class Handler(BaseHTTPRequestHandler):
                     if cached and cached[0] == url and time.time() - cached[1] < 30:
                         url, at, devices, error = cached
                     else:
-                        gen = app.dvr_devices_gen
+                        gen = app.dvr_devices_gen   # captured before the read; a push during it bumps this
                         try:
                             devices = dvr.devices(cfg)
                         except dvr.DvrError as exc:   # the message can hold the address and its login
                             error = lazy("app.guide.dvrguide")._error(exc)
                         at = time.time()
-                        if app.dvr_devices_gen == gen:   # no push landed during the read
+                        if app.dvr_devices_gen == gen:   # no push landed during the read: safe to cache
                             app.dvr_devices = (url, at, devices, error)
         view = lazy("app.lineupview").build(cfg, self._picked_catalogs(cfg), devices,
                                             lambda c, _lineup: app.with_provider_numbers(c))
@@ -3375,7 +3372,8 @@ class Handler(BaseHTTPRequestHandler):
                         have[key(r)] = r    # a stored duplicate: the enabled copy wins, so the channel keeps playing
                 wanted = [key(r) for r in streams]
                 if len(set(wanted)) != len(wanted):
-                    raise bad_request("streams of channel %s lists a stream twice" % cid)
+                    stale.append(cid)     # a duplicated key is a malformed order for this channel alone
+                    continue
                 if not set(have) <= set(wanted):
                     stale.append(cid)     # a current stream is missing from the order: changed since the preview
                     continue

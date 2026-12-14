@@ -1123,7 +1123,7 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   lineups and Add backup reuse the existing dialogs); **+ Add channels** is the catalog as a `cat-panel` over
   the list. `POST /api/channels/stream-orders` (`h_channels_stream_orders`, `api.streamOrders`): saves
   reviewed orders in one update, refuses a channel whose current refs (flags included) differ from `was`
-  as stale (the rest apply), requires every current stream exactly once (a duplicated key is the one 400),
+  as stale (the rest apply), requires every current stream exactly once (a duplicated key is stale too),
   keeps the stored ref so `disabled` survives, and refuses alone (stale, never a batch-wide failure) a
   channel whose order drops a current stream, adds one no longer in its provider catalog (a catalog it
   cannot read refuses its new streams the same way), adds one whose group became an event group since the

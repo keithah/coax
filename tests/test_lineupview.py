@@ -364,6 +364,7 @@ class Served(unittest.TestCase):
             lineups=[{"id": "main", "name": "Main", "channels": [1]}]))
         app = servermod.App(store, hub, servermod.RingLogHandler(50))
         httpd = servermod.make_server(app, "127.0.0.1", 0)
+        self.app, self.httpd = app, httpd
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
         threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True).start()
@@ -436,6 +437,29 @@ class Route(Served):
         self.assertIsInstance(results["two"], dict)
         self.assertTrue(results["one"]["checked"] and results["two"]["checked"])
         self.assertEqual(results["one"]["checked_at"], results["two"]["checked_at"])
+
+    def test_a_push_during_a_devices_read_is_not_cached(self):
+        # A sync push lands while a /devices read is in flight: the read's (pre-push) answer must
+        # not be cached, so the next view read asks Channels DVR again.
+        answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+        get = self.serve("http://dvr.example:8089")
+        entered, release = threading.Event(), threading.Event()
+
+        def slow_read(_cfg):
+            entered.set()
+            release.wait(10)
+            return answer
+
+        result = {}
+        t = threading.Thread(target=lambda: result.setdefault("view", get()), daemon=True)
+        with mock.patch("app.channels_dvr.devices", side_effect=slow_read):
+            t.start()
+            self.assertTrue(entered.wait(10))     # the read is inside the DVR call
+            self.app.drop_dvr_devices()           # a push lands now
+            release.set()
+            t.join(10)
+        self.assertIsNone(self.app.dvr_devices)   # the pre-push answer was not re-cached
+        self.assertEqual(result["view"]["rows"][0]["diff"], [])   # the in-flight view still answered
 
     def test_route_without_a_dvr(self):
         with mock.patch("app.channels_dvr.devices") as read:
@@ -546,9 +570,11 @@ class Orders(Served):
         self.assertEqual(self.store.get(), before)
 
     def test_dropping_a_stream_is_stale_not_a_batch_failure(self):
-        # A current stream missing from the order means the channel changed since the preview:
-        # it is refused alone, the rest of the batch applies. A duplicated key stays a 400.
-        self.assert_refused({"id": 2, "was": self.was2(), "streams": refs("1", "2", "1")})
+        # A current stream missing from the order, or a duplicated key, means the channel changed
+        # since the preview: it is refused alone, the rest of the batch applies.
+        code, body = self.post({"id": 2, "was": self.was2(), "streams": refs("1", "2", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [2]}))
+        self.assertEqual(self.stored(2), self.was2())
         code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")},
                                {"id": 2, "was": self.was2(), "streams": refs("1")})
         self.assertEqual((code, body), (200, {"updated": [1], "stale": [2]}))
@@ -608,7 +634,7 @@ class Orders(Served):
         dup = refs(*reversed(ids))
         dup[-1] = dup[0]
         code, body = self.post({"id": 5, "was": refs(*reversed(ids)), "streams": dup})
-        self.assertEqual(code, 400)
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [5]}))
         self.assertEqual(self.stored(5), refs(*reversed(ids)))
 
     def test_unknown_new_stream_is_stale_not_a_batch_failure(self):

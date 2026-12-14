@@ -850,6 +850,118 @@ return calls;""" % (json.dumps(provider), json.dumps(shown), json.dumps(is_add))
             ["restore", sel],
         ])
 
+    def test_grid_save_told_stale_by_the_server_reloads_and_says_changed(self):
+        # The server answers stale (flags moved after our fresh read): reload, warn, restore focus.
+        ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"))
+        setup = """
+const calls = [];
+const api = { getChannel: async (id) => JSON.parse(JSON.stringify(%s)),
+              streamOrders: async (items) => { calls.push(["streamOrders", items]); return { updated: [], stale: [1] }; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const reload = async () => { calls.push(["reload"]); return true; };
+const restoreFrameFocus = (sig) => calls.push(["restore", sig && sig.sel]);
+let S = { view: { matches: {} }, providers: [] };
+const channel = %s;
+const sig = { sel: "[data-grid-first]", value: "", typed: false, start: null, end: null };
+""" % (json.dumps(ch), json.dumps(ch))
+        setup += grab("postSaveFocusSig") + grab("saveFirst")
+        got = self.run_js_async(setup, """
+await saveFirst(channel, "p1", sig, postSaveFocusSig(sig), "11", false);
+return calls;""")
+        self.assertEqual(got[0][0], "streamOrders")
+        self.assertIn(["toast", "Channel changed", "Raccoon Network HD changed since this page was read. Showing the latest.", "warn"], got)
+        self.assertIn(["reload"], got)
+        self.assertEqual(got[-1], ["restore", "[data-grid-first]"])
+
+    def test_preview_picker_choice_is_what_apply_sends(self):
+        # Two playable p1 streams and a stored duplicate: picking the second in the preview must send
+        # that one first, with each ref once (was keeps the stored duplicate for the stale check).
+        setup = """
+const calls = [];
+const handlers = {};
+const applyBtn = { disabled: false, onclick: null };
+const check = { checked: true };
+const toEl = { textContent: "" };
+const el = { addEventListener(n, f) { handlers[n] = f; },
+             querySelector: (s) => (s === '[data-uf="0"]' ? check : toEl) };
+const api = { streamOrders: async (items) => { calls.push(items); return { updated: [1], stale: [] }; } };
+const busy = async (btn, fn) => { await fn(); };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const checkHtml = () => "";
+const icon = () => "";
+const esc = String;
+const openModal = () => ({ el, close() { this.closed = true; } });
+const $ = () => applyBtn;
+const reload = async () => true;
+const autoMatch = () => {};
+let S = { view: { matches: {} }, providers: [], channels: [] };
+""" + grab("useFirstPreview")
+        ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"), stream("p1", "12"), stream("p1", "11"))
+        got = self.run_js_async(setup, """
+useFirstPreview("p1", %s);
+const sel = { dataset: { ufChoice: "0" }, value: "1", closest: () => sel };
+handlers.change({ target: { matches: () => false, closest: (s) => (s === "[data-uf-choice]" ? sel : null) } });
+await applyBtn.onclick({ currentTarget: applyBtn });
+return calls;""" % json.dumps([ch]))
+        self.assertEqual(got[0], [{"id": 1,
+                                   "was": [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"},
+                                           {"provider": "p1", "stream_id": "12"}, {"provider": "p1", "stream_id": "11"}],
+                                   "streams": [{"provider": "p1", "stream_id": "12"}, {"provider": "p2", "stream_id": "21"},
+                                               {"provider": "p1", "stream_id": "11"}]}])
+
+    def test_side_panel_applies_edits_by_identity_with_compare_and_swap(self):
+        # The panel's ops land on the server's current list: a stream disabled elsewhere survives a
+        # reorder here, a duplicate resolves to its own occurrence, and every write carries was_streams.
+        setup = """
+const calls = [];
+let stored = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p1", stream_id: "11", name: "A dup", disabled: true },
+  { provider: "p2", stream_id: "21", name: "B" },
+];
+const ch0 = { id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(stored)) };
+let opFn = null;
+const api = {
+  getChannel: async (id) => ({ id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(stored)) }),
+  updateChannel: async (id, body) => { calls.push(["update", body]); stored = body.streams.map((s) => ({ ...s })); return { id: 1, streams: stored }; },
+};
+const orderList = (el, streams, opts) => { opFn = opts.onOp; return () => {}; };
+const openModal = () => ({ el: { classList: { add() {} }, addEventListener() {}, parentElement: { classList: { add() {} } } }, close() {} });
+const switchHtml = () => "";
+const icon = () => "";
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const settleHeld = () => {};
+const refreshPendingBar = () => {};
+const renderRows = () => {};
+const loadView = () => {};
+const guideModal = () => {}, editModal = () => {}, lineupModal = () => {}, streamsModal = () => {};
+const providerName = (provs, id) => id;
+const chById = (id) => ch0;
+let S = { providers: [], channels: [ch0], pending: new Map() };
+const refKey = (s) => s.provider + ":" + s.stream_id;
+""" + grab("const streamRefs") + grab("const allDisabled") + grab("const KEEP_ONE") + grab("sidePanel")
+        got = self.run_js_async(setup, """
+await sidePanel(ch0);
+opFn({ type: "disable", key: "p1:11", occ: 1, disabled: false });   // enable the disabled copy
+await new Promise((r) => setTimeout(r, 10));
+opFn({ type: "move", key: "p2:21", occ: 0, beforeKey: "p1:11", beforeOcc: 1 });   // B before the second A
+await new Promise((r) => setTimeout(r, 10));
+return calls;""")
+        self.assertEqual(got[0], ["update", {"streams": [{"provider": "p1", "stream_id": "11"},
+                                                         {"provider": "p1", "stream_id": "11"},
+                                                         {"provider": "p2", "stream_id": "21"}],
+                                             "was_streams": [{"provider": "p1", "stream_id": "11"},
+                                                             {"provider": "p1", "stream_id": "11", "disabled": True},
+                                                             {"provider": "p2", "stream_id": "21"}]}])
+        self.assertEqual(got[1][1]["streams"], [{"provider": "p1", "stream_id": "11"},
+                                                {"provider": "p2", "stream_id": "21"},
+                                                {"provider": "p1", "stream_id": "11"}])
+
     def test_grid_save_failure_restores_the_clicked_cell_and_reloads_nothing(self):
         sel = 'tr[data-id="1"] [data-grid-first=""][data-provider="p1"][data-stream="11"]'
         got = self.save_first_run(channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11")), "p1", {}, sel,
