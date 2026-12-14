@@ -612,13 +612,24 @@ def resolve(provider, fc_id, deadline=None, gen=None):
                 entry[key] = {str(k): str(v) for k, v in headers.items()}
         outcome = _manifest_paired(provider, entry.get("preview_url") or play, deadline)
         if outcome == _TRANSIENT:
-            # No answer was reached (timeout/connection/5xx/deadline): leave the entry UNCATURED -- no
-            # license fields, no drm_unfetchable -- so fcsync's _captured() reads it as not-yet-captured
-            # and the next reconcile retries the pairing (bounded by BRIDGED_RESOLVE_PER_RUN). The play
-            # address and guide id above are still stored: they play through the bridge meanwhile.
+            # No answer was reached (timeout/connection/5xx/deadline). When no earlier capture
+            # exists, leave the entry UNCATURED -- no license fields, no drm_unfetchable -- so
+            # fcsync's _captured() reads it as not-yet-captured and the next reconcile retries
+            # the pairing (bounded by BRIDGED_RESOLVE_PER_RUN). When a capture already landed
+            # (a channel re-resolved because its play address moved, after a pairing had
+            # already proved out), keep it: the fresh play_url/xmltv_id above stand, and the
+            # earlier preview/license/headers carry over untouched, so the catalog keeps
+            # emitting a DRM block proven against an earlier manifest instead of losing a
+            # working handoff to one flaky manifest read.
             log.info("FastChannels channel %s: its DRM manifest check did not complete (transient); "
                      "leaving it uncaptured so the next sync retries (the bridge still plays it)", fc_id)
+            with state_lock(provider.get("id")):
+                prior = load_state(provider.get("id"))["resolved"].get(fc_id) or {}
             entry = {"play_url": entry["play_url"], "xmltv_id": entry["xmltv_id"]}
+            for key in ("preview_url", "license_url", "license_type", "license_headers",
+                        "custom_headers", "drm_unfetchable"):
+                if key in prior:
+                    entry[key] = prior[key]
         elif outcome == _UNFETCHABLE:
             entry["drm_unfetchable"] = True
             log.info("FastChannels channel %s: its DRM manifest did not answer anonymously as a DRM playlist; "

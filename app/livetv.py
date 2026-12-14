@@ -105,6 +105,22 @@ def _default_xmltv_refresh(cfg):
     return xmltv.refresh(cfg, wait=False)
 
 
+def _summary_entry(summary, lineup_id):
+    """This lineup's row in an xmltv.refresh summary, or None.
+
+    The real refresh keys its summary by str(lineup id) (xmltv.build_plan), so when the
+    id as held in config is not a string, fall back to its string key."""
+    if not isinstance(summary, dict):
+        return None
+    lineups = summary.get("lineups")
+    if not isinstance(lineups, dict):
+        return None
+    entry = lineups.get(lineup_id)
+    if entry is None and not isinstance(lineup_id, str):
+        entry = lineups.get(str(lineup_id))
+    return entry
+
+
 def _xmltv_summary_failed(summary, lineup_id):
     """True when an xmltv.refresh summary says this lineup's guide was not rebuilt.
 
@@ -113,12 +129,7 @@ def _xmltv_summary_failed(summary, lineup_id):
     summary that is absent or silent about the lineup is not a failure (older
     refresh callables return None, and a lineup the refresh did not write about
     kept whatever it had)."""
-    if not isinstance(summary, dict):
-        return False
-    lineups = summary.get("lineups")
-    if not isinstance(lineups, dict):
-        return False
-    entry = lineups.get(lineup_id)
+    entry = _summary_entry(summary, lineup_id)
     return isinstance(entry, dict) and entry.get("ok") is False
 
 
@@ -189,6 +200,18 @@ class LiveSyncer:
         if not isinstance(data, dict):
             self._state_corrupt = True
             return {}
+        # Parseable but the wrong shape counts as corrupt, exactly like unreadable: nothing
+        # can be trusted from it (applied snapshots, owed ids, pending cleanups are the three
+        # fields _persist writes, each with its own type). A MISSING key keeps its old meaning
+        # (_mark_all reads it as empty): only a present field of the wrong type is corrupt.
+        # A missing FILE never reaches here: it is a genuine first sight (see the handler above).
+        wrong = [key for key, kind in (("applied", dict), ("owed", list), ("gone", list))
+                 if key in data and not isinstance(data[key], kind)]
+        if wrong:
+            self._state_corrupt = True
+            log.warning("%s live: state file %s holds %s of the wrong type; starting with "
+                        "no applied snapshots", self.dest, path, ", ".join(wrong))
+            return {}
         saved = str(data.get("dest_url") or "")
         now = _dest_identity(cfg, self.dest)
         if saved and now and saved != now:
@@ -233,17 +256,31 @@ class LiveSyncer:
         for lineup_id in (getattr(self.connector, "state", {}) or {}).get("livetv") or {}:
             if str(lineup_id) not in existing:
                 self._gone.add(str(lineup_id))    # deleted while coax was not watching
-        if not live_on(cfg, self.dest):
-            return
         # A corrupt state file left nothing known-applied: with no saved snapshots the
         # first-sight rule below would assume the dest server already has everything,
         # so seed every opted lineup as owed and let the next pass re-provision them
         # (provisioning is idempotent). A missing file is a genuine first sight.
+        # The seeding runs with the gate either way (presence of the dest block is the
+        # opt-in, as in summary()): persisting the debt now means a gate-off restart does
+        # not lose it, and the gate-on pass that follows provisions the seeded lineups.
         corrupt = self._state_corrupt
+        if corrupt:
+            try:
+                self._state_corrupt = False       # consumed: seeded once, never re-seeded
+                block_key = livetvdocs.DEST_BLOCKS[self.dest]
+                for lineup in cfg.get("lineups") or []:
+                    lineup_id = lineup.get("id")
+                    if lineup_id is None or block_key not in lineup or str(lineup_id) in self.baseline:
+                        continue
+                    self._owed.add(lineup_id)
+                self._persist()                   # the debt (and the consumed flag) survives the restart
+            except Exception:  # noqa: BLE001 - seeding must not stop the syncer coming up
+                log.exception("could not seed owed lineups from the corrupt state of the %s live syncer",
+                              self.dest)
+        if not live_on(cfg, self.dest):
+            return
         for lineup in livetvdocs.dest_lineups(cfg, self.dest):
             lineup_id = lineup["id"]
-            if corrupt and lineup_id not in self.baseline:
-                self._owed.add(lineup_id)
             if lineup_id in self.baseline:
                 continue
             try:
@@ -411,24 +448,29 @@ class LiveSyncer:
                     refreshed = {}
                 if not refreshed.get("attempted"):
                     refreshed["attempted"] = True
+                    # Refresh runs once per pass, but the verdict is PER LINEUP: the summary
+                    # reports each lineup rebuilt or not, so the first lineup provisioned
+                    # must not settle the debt of every later one (its failure used to mark
+                    # all of them owed, its success used to clear all of them).
                     try:
-                        summary = self.xmltv_refresh(cfg)
+                        refreshed["summary"] = self.xmltv_refresh(cfg)
                     except Exception as exc:  # noqa: BLE001 - a failed rebuild must not block provisioning
-                        refreshed["ok"] = False
+                        refreshed["error"] = str(exc)
                         log.warning("%s live: XMLTV refresh before provisioning %s failed: %s",
                                     self.dest, lineup_id, exc)
-                    else:
-                        # xmltv.refresh never raises for a provider failure: the lineup keeps
-                        # its previous guide file and the summary reports it not ok. That is
-                        # a refresh failure too, so the lineup stays owed (the guide is stale).
-                        if _xmltv_summary_failed(summary, lineup_id):
-                            refreshed["ok"] = False
-                            entry = (summary.get("lineups") or {}).get(lineup_id) or {}
-                            log.warning("%s live: XMLTV refresh before provisioning %s kept the "
-                                        "previous guide: %s", self.dest, lineup_id,
-                                        entry.get("error") or "not rebuilt")
-                        else:
-                            refreshed["ok"] = True
+                # This lineup's own verdict: a raised refresh rebuilt nobody, so it fails
+                # every lineup provisioned this pass (the next pass retries whole); a summary
+                # fails only the lineup it reports not ok.
+                if refreshed.get("error") is not None:
+                    refresh_failed = True
+                elif _xmltv_summary_failed(refreshed.get("summary"), lineup_id):
+                    refresh_failed = True
+                    entry = _summary_entry(refreshed.get("summary"), lineup_id) or {}
+                    log.warning("%s live: XMLTV refresh before provisioning %s kept the "
+                                "previous guide: %s", self.dest, lineup_id,
+                                entry.get("error") or "not rebuilt")
+                else:
+                    refresh_failed = False
                 # Record only the snapshot provisioning is about to apply. Re-reading the config
                 # after the remote writes could mark a Base URL (or row) change that arrived
                 # mid-flight as already pushed; taking it before the call leaves it for the next
@@ -437,7 +479,7 @@ class LiveSyncer:
                 answer = self.connector.provision(lineup_id)
                 result["created"] = bool((answer or {}).get("created"))
                 self.baseline[lineup_id] = applied
-                if refreshed.get("ok"):
+                if not refresh_failed:
                     self._owed.discard(lineup_id)
                 else:
                     # The tuner/guide POST succeeded but the guide rebuild did not: keep the
@@ -492,7 +534,7 @@ class LiveSyncer:
                 # as the exception path: log it, keep the lineup owed, still provision below.
                 if _xmltv_summary_failed(summary, lineup_id):
                     refresh_failed = True
-                    entry = (summary.get("lineups") or {}).get(lineup_id) or {}
+                    entry = _summary_entry(summary, lineup_id) or {}
                     log.warning("%s live: XMLTV refresh before provisioning %s kept the "
                                 "previous guide: %s", self.dest, lineup_id,
                                 entry.get("error") or "not rebuilt")

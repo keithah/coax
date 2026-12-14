@@ -551,6 +551,34 @@ class ResolveTests(unittest.TestCase):
         self.assertFalse(fcsync._captured(got))
         self.assertEqual(fastchannels.load_state("p9")["resolved"]["2709"], got)
 
+    def test_transient_failure_after_a_capture_preserves_the_captured_fields(self):
+        # D3: a channel re-resolved (its play address moved) whose pairing check now
+        # fails transiently must keep the capture a previous pass proved out -- fresh
+        # play_url/xmltv_id, earlier preview/license/headers -- so the catalog keeps
+        # emitting the DRM block instead of losing a working handoff to one flaky read.
+        self.serve_preview(channel={"custom_headers": {"X-H": "1"}})
+        self.serve_manifest()                                   # paired: a working capture lands
+        self.assertEqual(fastchannels.resolve(self.provider, "2709")["license_url"],
+                         "https://lic.example/x")
+        # The play address moves and the manifest check now fails transiently (5xx).
+        self.serve_preview(channel={}, play_url="/play/drm/y.m3u8")
+        self.fake.set("/preview/drm/x.m3u8", (500, {}, b"boom"))
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["play_url"], "/play/drm/y.m3u8")   # the fresh address stands
+        self.assertEqual(got["xmltv_id"], "drm_src.x1")
+        self.assertEqual(got["preview_url"], "/preview/drm/x.m3u8")        # prior capture carried over
+        self.assertEqual(got["license_url"], "https://lic.example/x")
+        self.assertEqual(got["custom_headers"], {"X-H": "1"})
+        self.assertNotIn("drm_unfetchable", got)                # transient still records no definite mark
+        from app import fcsync
+        self.assertTrue(fcsync._captured(got))                  # (a capture exists: no retry storm)
+        self.assertEqual(fastchannels.load_state("p9")["resolved"]["2709"], got)
+        # And the catalog still emits a DRM block off the preserved capture.
+        block = fastchannels._catalog_drm(self.fake.url, got)
+        self.assertEqual(block["license_url"], "https://lic.example/x")
+        self.assertEqual(block["manifest_url"], self.fake.url + "/preview/drm/x.m3u8")
+        self.assertEqual(block["license_headers"], {"X-H": "1"})
+
     def test_resolve_records_drm_unfetchable_on_a_definite_404_and_stays_captured(self):
         # A definite HTTP 404 is a final answer: drm_unfetchable is recorded and _captured() counts the
         # entry as captured, so the next reconcile does not retry it.

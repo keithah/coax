@@ -370,7 +370,10 @@ class LiveRestartTest(unittest.TestCase):
     before the fix: the tuple stamp never survived JSON, a refresh *summary* that
     reported the lineup not rebuilt was ignored (only exceptions counted), a
     corrupt state file was taken as a first sight (nothing re-provisioned), and a
-    gone lineup id reappearing in the config was silently trusted."""
+    gone lineup id reappearing in the config was silently trusted. Plus D1/D2/D7:
+    the per-pass refresh verdict made per lineup, corrupt seeding while the gate
+    is off (persisted, consumed once), wrong-shape state read as corrupt, and the
+    summary lookup's str(id) fallback."""
 
     def setUp(self):
         self.cfg = make_cfg()
@@ -460,8 +463,10 @@ class LiveRestartTest(unittest.TestCase):
             f.write("{not json")
         second_fake = FakeConnector()
         second = livetv.LiveSyncer(self.store, "jellyfin", second_fake, start=False,
-                                    xmltv_refresh=lambda cfg: None)
-        self.assertTrue(second._state_corrupt)
+                                   xmltv_refresh=lambda cfg: None)
+        # D2: the corrupt flag is consumed by the seeding (and the debt persisted), so
+        # it does not re-seed on every restart.
+        self.assertFalse(second._state_corrupt)
         self.assertEqual(second._owed, {"main", "kids"})
         second.sync_all()
         self.assertEqual(sorted(second_fake.provisions()),
@@ -487,6 +492,163 @@ class LiveRestartTest(unittest.TestCase):
         self.assertFalse(second._state_corrupt)
         second.sync_all()
         self.assertEqual(second_fake.provisions(), [])
+
+    def test_summary_failure_is_per_lineup_not_per_pass(self):
+        # D1: the refresh runs once per pass, but the verdict is per lineup. The pass
+        # provisions main (rebuilt) and kids (summary says not rebuilt): only kids
+        # stays owed, and only kids is retried next pass.
+        attempts = []
+
+        def verdict(cfg):
+            attempts.append(cfg)
+            return {"lineups": {"main": {"ok": True}, "kids": {"ok": False, "error": "kept"}},
+                    "finished_at": ""}
+
+        self.syncer.xmltv_refresh = verdict
+        self.cfg["channels"][0]["name"] = "One HD"
+        self.cfg["channels"][1]["name"] = "Two HD"
+        with self.assertLogs("coax.livetv", level="WARNING"):
+            self.syncer.sync_all()
+        self.assertEqual(len(attempts), 1)                      # once per pass, not per lineup
+        self.assertEqual(self.fake.provisions(), [("provision", "main"), ("provision", "kids")])
+        self.assertEqual(self.syncer._owed, {"kids"})
+        # Symmetric case in ONE pass: main (the triggering lineup) fails, so it must not
+        # drag kids (which the same summary reports rebuilt, and which had just cleared
+        # its debt above would be re-dirtied if the verdict were still shared).
+        self.syncer.xmltv_refresh = lambda cfg: {
+            "lineups": {"main": {"ok": False, "error": "kept"}, "kids": {"ok": True}},
+            "finished_at": ""}
+        self.fake.calls.clear()
+        self.syncer.sync_all()                                  # only kids was owed, and it is reported rebuilt
+        self.assertEqual(self.fake.provisions(), [("provision", "kids")])
+        # kids provisioned under a summary reporting kids ok -> debt cleared.
+        self.assertNotIn("kids", self.syncer._owed)
+        # Both changed, main failed: main owed, kids cleared - independently.
+        self.cfg["channels"][0]["name"] = "One HD2"
+        self.cfg["channels"][1]["name"] = "Two HD2"
+        self.syncer.xmltv_refresh = lambda cfg: {
+            "lineups": {"main": {"ok": False, "error": "kept"}, "kids": {"ok": True}},
+            "finished_at": ""}
+        self.fake.calls.clear()
+        with self.assertLogs("coax.livetv", level="WARNING"):
+            self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main"), ("provision", "kids")])
+        self.assertEqual(self.syncer._owed, {"main"})
+        # Healthy summary: only the owed lineup is retried, and clears.
+        self.syncer.xmltv_refresh = lambda cfg: {
+            "lineups": {"main": {"ok": True}, "kids": {"ok": True}}, "finished_at": ""}
+        self.fake.calls.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        self.assertEqual(self.syncer._owed, set())
+
+    def test_exception_refresh_fails_every_lineup_it_provisioned(self):
+        # D1: a raised refresh rebuilt nobody, so every lineup provisioned under it
+        # stays owed (not cleansed by the first lineup's verdict being shared).
+        def boom(cfg):
+            raise RuntimeError("refresh boom")
+
+        self.syncer.xmltv_refresh = boom
+        self.cfg["channels"][0]["name"] = "One HD"
+        self.cfg["channels"][1]["name"] = "Two HD"
+        with self.assertLogs("coax.livetv", level="WARNING"):
+            self.syncer.sync_all()
+        self.assertEqual(self.syncer._owed, {"main", "kids"})
+        self.syncer.xmltv_refresh = lambda cfg: {
+            "lineups": {"main": {"ok": True}, "kids": {"ok": True}}, "finished_at": ""}
+        self.fake.calls.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main"), ("provision", "kids")])
+        self.assertEqual(self.syncer._owed, set())
+
+    def test_summary_lookup_falls_back_to_the_string_key(self):
+        # D7: xmltv keys its summary by str(lineup_id); an id held as an int in config
+        # must still find its row.
+        summary = {"lineups": {"7": {"ok": False, "error": "kept"}}}
+        self.assertTrue(livetv._xmltv_summary_failed(summary, 7))
+        self.assertEqual(livetv._summary_entry(summary, 7), {"ok": False, "error": "kept"})
+        self.assertFalse(livetv._xmltv_summary_failed({"lineups": {"7": {"ok": True}}}, 7))
+        self.assertFalse(livetv._xmltv_summary_failed(None, 7))
+        self.assertFalse(livetv._xmltv_summary_failed({"lineups": {}}, 7))
+
+    def test_corrupt_state_seeds_owed_while_gate_off_and_gate_on_provisions(self):
+        # D2: seeding must not wait for the gate. A corrupt state file with live off
+        # still seeds every opted lineup owed (and persists it), and a later gate-on
+        # pass provisions them.
+        self.cfg["jellyfin"]["live_enabled"] = False
+        path = self._state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("{not json")
+        gate_off_fake = FakeConnector()
+        second = livetv.LiveSyncer(self.store, "jellyfin", gate_off_fake, start=False,
+                                   xmltv_refresh=lambda cfg: None)
+        self.assertEqual(second._owed, {"main", "kids"})
+        self.assertFalse(second._state_corrupt)                 # consumed at seeding
+        second.sync_all()                                       # gate off: pause, debt kept
+        self.assertEqual(gate_off_fake.calls, [])
+        self.assertEqual(second._owed, {"main", "kids"})
+        with open(path) as f:
+            saved = json.load(f)                                # the debt was persisted
+        self.assertEqual(sorted(saved["owed"]), ["kids", "main"])
+        # A restart while still gate-off re-reads the persisted debt (no re-seed needed,
+        # and the flag is gone because the file is valid now).
+        third_fake = FakeConnector()
+        third = livetv.LiveSyncer(self.store, "jellyfin", third_fake, start=False,
+                                  xmltv_refresh=lambda cfg: None)
+        self.assertFalse(third._state_corrupt)
+        self.assertEqual(third._owed, {"main", "kids"})
+        # Gate on: the seeded lineups provision and clear.
+        self.cfg["jellyfin"]["live_enabled"] = True
+        third.sync_all()
+        self.assertEqual(sorted(third_fake.provisions()),
+                         [("provision", "kids"), ("provision", "main")])
+        self.assertEqual(third._owed, set())
+
+    def test_corrupt_consumed_flag_not_reseeded_every_restart(self):
+        # D2: once seeding consumed the corrupt flag and persisted the debt, a fresh
+        # syncer over the (now valid) file must not re-flag corrupt or double-seed.
+        path = self._state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("{not json")
+        second = livetv.LiveSyncer(self.store, "jellyfin", FakeConnector(), start=False,
+                                   xmltv_refresh=lambda cfg: None)
+        self.assertFalse(second._state_corrupt)
+        self.assertEqual(second._owed, {"main", "kids"})
+        third = livetv.LiveSyncer(self.store, "jellyfin", FakeConnector(), start=False,
+                                  xmltv_refresh=lambda cfg: None)
+        self.assertFalse(third._state_corrupt)
+        self.assertEqual(third._owed, {"main", "kids"})
+
+    def test_wrong_shape_state_counts_corrupt_but_missing_keys_do_not(self):
+        # D2: parseable JSON with a field of the wrong type is corrupt (nothing in it
+        # can be trusted); a missing key keeps its old empty-reading meaning, and a
+        # missing FILE is a genuine first sight.
+        for payload in ({"applied": ["nope"]}, {"owed": {"main": True}}, {"gone": "kids"}):
+            with self.subTest(payload=payload):
+                path = self._state_path()
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as f:
+                    json.dump(payload, f)
+                fake = FakeConnector()
+                second = livetv.LiveSyncer(self.store, "jellyfin", fake, start=False,
+                                            xmltv_refresh=lambda cfg: None)
+                second.sync_all()
+                self.assertEqual(sorted(fake.provisions()),
+                                 [("provision", "kids"), ("provision", "main")])
+                os.remove(path)
+        # A parseable file with the keys simply absent: first sight, seeds nothing.
+        path = self._state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"version": 1}, f)
+        fake = FakeConnector()
+        second = livetv.LiveSyncer(self.store, "jellyfin", fake, start=False,
+                                   xmltv_refresh=lambda cfg: None)
+        self.assertFalse(second._state_corrupt)
+        second.sync_all()
+        self.assertEqual(fake.provisions(), [])
 
     def test_gone_lineup_rewhen_reused_is_reprovisioned(self):
         # F-D: the lineup vanishes (remote cleanup owed, failing), then the same id
