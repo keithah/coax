@@ -257,7 +257,18 @@ class LiveSyncer:
         """Provision under the sync lock and remember the synced state, so the next pass does not repeat it."""
         with self.lock:
             before = self.baseline.get(lineup_id)
-            self.xmltv_refresh(self.store.get())
+            refresh_failed = False
+            try:
+                self.xmltv_refresh(self.store.get())
+            except Exception as exc:  # noqa: BLE001 - mirror _sync: log and continue to provision
+                # M8 umbrella: a refresh failure here used to escape add() with nothing owed,
+                # so the next pass took the lineup for synced and never retried. Log it, keep
+                # the lineup owed (the guide may be stale) and still provision below; the next
+                # pass retries whole and clears the debt when the refresh succeeds.
+                refresh_failed = True
+                log.warning("%s live: XMLTV refresh before provisioning %s failed: %s",
+                            self.dest, lineup_id, exc)
+                self._owed.add(lineup_id)
             try:
                 answer = self.connector.provision(lineup_id)
             except Exception:
@@ -268,7 +279,8 @@ class LiveSyncer:
                     self.baseline[lineup_id] = {}    # partial provision: the next pass retries whole
                 raise
             self.mark_synced(lineup_id)
-            self._owed.discard(lineup_id)
+            if not refresh_failed:
+                self._owed.discard(lineup_id)
             self.results[lineup_id] = {"at": _iso_now(), "ok": True, "error": "",
                                        "created": bool((answer or {}).get("created"))}
             return answer

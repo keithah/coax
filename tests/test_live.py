@@ -202,6 +202,26 @@ class LiveSyncerTest(unittest.TestCase):
         self.assertEqual(self.fake.provisions(), [("provision", "main")])
         self.assertNotIn("main", self.syncer._owed)
 
+    def test_add_refresh_failure_logs_owed_and_still_provisions(self):
+        # M8 umbrella: xmltv_refresh raising inside add() must not escape untracked (owed
+        # stayed empty and the next pass forgot the lineup). Mirror _sync: log and continue
+        # to provision, but keep the lineup owed so the next pass retries whole.
+        def boom(cfg):
+            raise RuntimeError("refresh boom")
+        self.syncer.xmltv_refresh = boom
+        with self.assertLogs("coax.livetv", level="WARNING") as logs:
+            answer = self.syncer.add("main")
+        self.assertTrue(any("refresh boom" in line for line in logs.output), logs.output)
+        self.assertTrue(answer["created"])
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        self.assertIn("main", self.syncer._owed)
+        # Refresh healthy again: the owed retry provisions once more and clears the debt.
+        self.syncer.xmltv_refresh = lambda cfg: self.refreshes.append(cfg)
+        self.fake.calls.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        self.assertNotIn("main", self.syncer._owed)
+
     def test_summary_shape_no_http(self):
         summary = self.syncer.summary()
         self.assertTrue(summary["enabled"])
