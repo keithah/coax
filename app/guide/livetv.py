@@ -263,6 +263,19 @@ def ensure(lineup_id, cfg, browser, now=None):
     return path
 
 
+def _prune_inflight(lineup_id):
+    """Drop a lineup's _inflight entry only while its lock is idle (no regen in flight).
+
+    Under _guard: ensure() takes the inflight lock only while holding _guard, so the
+    locked() check and the pop are atomic against a new acquirer. A held lock object is
+    never deleted out from under the thread regenerating with it.
+    """
+    with _guard:
+        lock = _inflight.get(lineup_id)
+        if lock is not None and not lock.locked():
+            _inflight.pop(lineup_id, None)
+
+
 def prepare_lineups(cfg, browser, now=None):
     """Synchronously regenerate every ever-requested lineup whose cache key has changed.
 
@@ -283,6 +296,7 @@ def prepare_lineups(cfg, browser, now=None):
             with _guard:
                 _requested.discard(lineup_id)
                 _built_key.pop(lineup_id, None)
+            _prune_inflight(lineup_id)
             continue
 
         try:
@@ -319,6 +333,20 @@ def prepare_lineups(cfg, browser, now=None):
             log.exception("livetv.prepare_lineups: generate failed for lineup %s", lineup_id)
         finally:
             lock.release()
+
+    # Sweep _inflight for lineups gone from cfg that an earlier tick could not prune because
+    # their lock was held (their _requested entry is already gone, so the loop above no
+    # longer visits them). A held lock is kept; _prune_inflight never deletes one.
+    with _guard:
+        inflight_ids = list(_inflight)
+    for lineup_id in inflight_ids:
+        try:
+            known = output.find_lineup(cfg, lineup_id) is not None
+        except Exception:
+            log.debug("livetv.prepare_lineups: lineup lookup failed for %s", lineup_id, exc_info=True)
+            continue
+        if not known:
+            _prune_inflight(lineup_id)
 
 
 def prog_path(lineup_id):

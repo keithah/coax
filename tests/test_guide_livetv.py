@@ -1158,6 +1158,43 @@ class PrepareLineupsTest(LivetvCase):
         self.assertNotIn("main", livetv._requested)
         self.assertNotIn("main", livetv._built_key)
 
+    def test_prepare_prunes_idle_inflight_for_gone_lineup(self):
+        """A gone lineup's idle _inflight lock is pruned alongside _requested/_built_key."""
+        ch = _channel(1, "News One", uuid="uuid-1")
+        cfg = _cfg([ch], [_lineup("main", [1])])
+        browser = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "v1")]})
+        path = livetv.ensure("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+        self.assertIn("main", livetv._inflight)
+
+        cfg_gone = copy.deepcopy(cfg)
+        cfg_gone["lineups"] = []
+        livetv.prepare_lineups(cfg_gone, browser, now=NOW)
+        self.assertNotIn("main", livetv._inflight)
+        self.assertNotIn("main", livetv._requested)
+        self.assertNotIn("main", livetv._built_key)
+
+    def test_prepare_keeps_held_inflight_then_prunes_after_release(self):
+        """A held _inflight lock (regen in flight) is never deleted; once released, the next
+        prepare pass prunes the gone lineup's entry."""
+        ch = _channel(1, "News One", uuid="uuid-1")
+        cfg = _cfg([ch], [_lineup("main", [1])])
+        browser = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "v1")]})
+        path = livetv.ensure("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+
+        cfg_gone = copy.deepcopy(cfg)
+        cfg_gone["lineups"] = []
+        lock = livetv._inflight["main"]
+        lock.acquire()
+        try:
+            livetv.prepare_lineups(cfg_gone, browser, now=NOW)
+            self.assertIn("main", livetv._inflight)   # held: kept
+        finally:
+            lock.release()
+        livetv.prepare_lineups(cfg_gone, browser, now=NOW)
+        self.assertNotIn("main", livetv._inflight)    # idle now: pruned
+
     def test_fallback_file_change_triggers_prepare_regen(self):
         """Today's-file rewrite (fallback source) changes the key; prepare regenerates (I3)."""
         T = NOW
