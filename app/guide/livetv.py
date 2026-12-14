@@ -383,7 +383,9 @@ def _generate(lineup_id, cfg, browser, now, path):
             log.warning("livetv: not enough disk space for lineup %s", lineup_id)
             return (path if os.path.exists(path) else None), False
     except OSError:
-        pass
+        # L2: index._check_room swallows this silently; here at least leave a debug trace.
+        log.debug("livetv: disk_usage failed for lineup %s; writing without the disk guard",
+                  lineup_id, exc_info=True)
 
     # Determine the browser window.
     window_start = now - 3 * 3600
@@ -604,16 +606,13 @@ def _write_fallback(f, cfg, lineup_id, channels, window_start, window_stop):
 
 
 def _parse_stamp(stamp):
-    """Parse an XMLTV timestamp to a Unix timestamp (UTC).
+    """Parse an XMLTV timestamp to a Unix timestamp.
 
-    Accepts: YYYYMMDDHHMMSS +0000, YYYYMMDDHHMMSS Z, YYYYMMDDHHMMSS (assumed UTC).
-    Uses calendar.timegm to interpret the datetime digits as UTC regardless of local timezone.
+    L7: delegate to index.parse_time so a non-UTC offset is applied (the old code stripped
+    the offset and read the digits as UTC). No offset still means UTC. Unreadable stamps
+    raise ValueError, as the fallback caller expects (it catches ValueError/TypeError).
     """
-    import calendar
-    s = stamp.strip()
-    # Strip timezone part (everything after the first space)
-    s_stripped = s.split()[0] if " " in s else s
-    # Pad to 14 digits if needed (YYYYMMDDHHMMSS)
-    s_stripped = s_stripped[:14].ljust(14, "0")
-    t = time.strptime(s_stripped, "%Y%m%d%H%M%S")
-    return calendar.timegm(t)
+    ts = index.parse_time(stamp)
+    if ts is None:
+        raise ValueError("unreadable XMLTV timestamp: %r" % (stamp,))
+    return ts

@@ -225,6 +225,14 @@ class ProgrammeShapeTest(LivetvCase):
         systems = [e.get("system") for e in ep_nums]
         self.assertNotIn("dd_progid", systems)
 
+    def test_mv_id_yields_dd_progid(self):
+        """L6: MV program_id (one movie/game) → dd_progid element, like EP."""
+        root = self._generate_and_parse(program_id="MV000456", episode="1.2")
+        progs = root.findall("programme")
+        ep_nums = [c for c in progs[0] if c.tag == "episode-num"]
+        systems = [(e.get("system"), e.text) for e in ep_nums]
+        self.assertIn(("dd_progid", "MV000456"), systems)
+
     def test_episode_no_season(self):
         """episode='.5' → xmltv_ns='.4.' onscreen='E05', no dd_progid for SH."""
         root = self._generate_and_parse(program_id="SH000123", episode=".5")
@@ -520,6 +528,46 @@ class FallbackCopyTest(LivetvCase):
         ch2_progs = [p for p in progs if p.get("channel") == "coax-2"]
         self.assertEqual(len(ch2_progs), 0, "Out-of-window programmes must not be copied")
 
+    def test_parse_stamp_matches_index_parse_time(self):
+        """L7: _parse_stamp applies the stamp's UTC offset exactly like index.parse_time."""
+        for stamp in ("20260214120000 +0530", "20260214120000 -0500", "20260214120000 +0000",
+                      "20260214120000 Z", "20260214120000", "2026021412 -0230"):
+            self.assertEqual(livetv._parse_stamp(stamp), index.parse_time(stamp), stamp)
+        with self.assertRaises(ValueError):
+            livetv._parse_stamp("not a timestamp")
+
+    def test_fallback_nonutc_offset_programme_window_inclusion(self):
+        """L7: fallback inclusion follows the real (offset-corrected) instants, not the digits.
+
+        Window is [NOW-3h, NOW+3d). The -0500 programme is in-window in UTC but its digits
+        read as UTC would end before the window; the +0530 programme is out-of-window in
+        UTC but its digits read as UTC would fall inside it. Only the first may copy.
+        """
+        T = NOW
+        ch2 = _channel(2, "Sports Two")
+        cfg = _cfg([ch2], [_lineup("main", [2])])
+
+        def stamped(ts, offset_seconds, label):
+            return time.strftime("%Y%m%d%H%M%S ", time.gmtime(ts + offset_seconds)) + label
+
+        minus5_start = stamped(T - 7200, -18000, "-0500")
+        minus5_stop = stamped(T - 3600, -18000, "-0500")
+        plus530_start = stamped(T - 14400, 19800, "+0530")
+        plus530_stop = stamped(T - 12600, 19800, "+0530")
+        today_xml = (
+            f'  <programme start="{minus5_start}" stop="{minus5_stop}" channel="coax-2">'
+            f'<title>Offset Kept Show</title></programme>\n'
+            f'  <programme start="{plus530_start}" stop="{plus530_stop}" channel="coax-2">'
+            f'<title>Offset Dropped Show</title></programme>\n'
+        )
+        self._write_today_file("main", today_xml)
+
+        path = livetv.generate("main", cfg, StubBrowser({}), now=NOW)
+        self.assertIsNotNone(path)
+        titles = [p.findtext("title") for p in self._parse_xml(path).findall("programme")]
+        self.assertIn("Offset Kept Show", titles)
+        self.assertNotIn("Offset Dropped Show", titles)
+
 
 # ---------------------------------------------------------------------------
 # Step 6: Game entries verbatim test
@@ -638,6 +686,18 @@ class DiskGuardTest(LivetvCase):
 
         self.assertIsNotNone(result)
         self.assertTrue(os.path.exists(result))
+
+    def test_disk_usage_oserror_is_logged_and_generation_proceeds(self):
+        """L2: a disk_usage OSError is logged (debug) instead of swallowed silently."""
+        ch1 = _channel(1, "News One")
+        cfg = _cfg([ch1], [_lineup("main", [1])])
+        browser = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "Show")]})
+        with mock.patch.object(shutil, "disk_usage", side_effect=OSError("boom")):
+            with self.assertLogs("coax.guide.livetv", level="DEBUG") as logs:
+                result = livetv.generate("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(result)
+        self.assertTrue(os.path.exists(result))
+        self.assertTrue(any("disk_usage" in line for line in logs.output), logs.output)
 
     def test_generate_never_raises_bad_id(self):
         """ValueError from bad lineup_id is swallowed; returns None."""
