@@ -1115,7 +1115,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
-        is_api = path.startswith("/api/") or path.startswith("/pvr/v1/")
+        is_api = path.startswith("/api/") or path.startswith("/pvr/v1/") or path == "/pvr/v1"
         self.user, self.via, self.status_sent, routed = None, "local", None, False
         try:
             self.connection.settimeout(REQUEST_TIMEOUT)   # streaming handlers raise it via _stream_socket()
@@ -1615,7 +1615,7 @@ class Handler(BaseHTTPRequestHandler):
         if end - start > 14 * 86400:
             raise bad_request("the EPG window can be at most 14 days")
         only_uid = None
-        if self.query.get("channel") not in (None, ""):
+        if "channel" in self.query:   # present-but-empty is a 400 (parse_int), not omitted
             only_uid = parse_int(self.query.get("channel"), "channel")
         try:
             programmes = self.app.browser.programmes(lineup_id, start, end)

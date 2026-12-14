@@ -1352,6 +1352,57 @@ class LivetvRoutesTest(ApiTestCase):
                 self.assertIsNone(res.getheader("Location"), path)
 
 
+class PvrServerRoutesTest(ApiTestCase):
+    """M3/M4 (Kodi PVR re-review minors): bare /pvr/v1 answers JSON, and a present-but-empty
+    epg ?channel= is a 400, not silently the omitted-channel default."""
+
+    def setUp(self):
+        super().setUp()
+        self.app._browser = types.SimpleNamespace(programmes=lambda *a: {})
+        # The stub output module lacks numbered(); an empty listing is all these
+        # handler-validation tests need (the real spine is pinned in tests/test_pvr_api.py).
+        self.stubs["app.guide.output"].numbered = lambda cfg, lid: []
+
+    def test_bare_pvr_v1_local_is_json_404(self):
+        """M3: GET /pvr/v1 (no trailing slash) is a JSON 404, not the text/plain static answer."""
+        status, data, res = self.request("GET", "/pvr/v1")
+        self.assertEqual(status, 404)
+        self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
+        self.assertIn("error", data)
+
+    def test_bare_pvr_v1_remote_unsigned_is_json_401_not_redirect(self):
+        """M3: an unsigned remote GET /pvr/v1 keeps the 401 (never a login redirect) but now as JSON."""
+        from app import auth as authmod
+        with mock.patch.object(authmod, "is_local_ip", return_value=False):
+            status, data, res = self.request("GET", "/pvr/v1")
+        self.assertEqual(status, 401)
+        self.assertIsNone(res.getheader("Location"))
+        self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
+        self.assertIn("error", data)
+
+    def test_epg_empty_channel_is_400_json(self):
+        """M4: ?channel= (present but empty) is a JSON 400, unlike an omitted channel."""
+        status, data, res = self.request("GET", "/pvr/v1/lineups/main/epg?channel=")
+        self.assertEqual(status, 400)
+        self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
+        self.assertIn("error", data)
+
+    def test_epg_omitted_channel_is_200(self):
+        status, data, _res = self.request("GET", "/pvr/v1/lineups/main/epg")
+        self.assertEqual((status, data), (200, []))
+
+    def test_epg_nonint_channel_is_400_json(self):
+        """M4: ?channel=abc stays a JSON 400 (pinned existing parse_int behavior)."""
+        status, data, res = self.request("GET", "/pvr/v1/lineups/main/epg?channel=abc")
+        self.assertEqual(status, 400)
+        self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
+        self.assertIn("error", data)
+
+    def test_epg_valid_channel_uid_is_200(self):
+        status, data, _res = self.request("GET", "/pvr/v1/lineups/main/epg?channel=1")
+        self.assertEqual((status, data), (200, []))
+
+
 class XmltvWordSearchTest(unittest.TestCase):
     def test_partial_phrase_matches_by_words(self):
         from app.server import search_xmltv_items
