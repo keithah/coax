@@ -301,6 +301,35 @@ class LiveRoutesTest(unittest.TestCase):
         status, body = self.request("POST", "/api/jellyfin/live/sync", {})
         self.assertEqual((status, body), (200, {"requested": True}))
 
+    def test_lazy_syncer_sync_all_actually_runs(self):
+        """M6-lazy: with no syncer from main (app.jellyfin_live is None), the first route call must
+        create a started, registered syncer, so "Sync live now" runs a pass (provisions the changed
+        lineup) instead of only requesting into the void."""
+        import time as _time
+        from unittest import mock as _mock
+
+        from app import livetv as livetvmod
+        self.app.jellyfin_live = None
+        syncer = None
+        try:
+            with _mock.patch.object(livetvmod, "_default_xmltv_refresh", lambda cfg: None):
+                status, _body = self.request("GET", "/api/lineups/main/jellyfin")
+                self.assertEqual(status, 200)
+                syncer = self.app.jellyfin_live
+                self.assertIsNotNone(syncer)
+                self.assertIsNotNone(syncer.thread)
+                self.cfg["channels"][0]["name"] = "One HD"     # channel 1 is in main and in kids (overlap)
+                status, body = self.request("POST", "/api/jellyfin/live/sync", {})
+                self.assertEqual((status, body), (200, {"requested": True}))
+                for _ in range(100):
+                    if len(self.fake.provisions()) >= 2:
+                        break
+                    _time.sleep(0.05)
+                self.assertEqual(self.fake.provisions(), [("provision", "main"), ("provision", "kids")])
+        finally:
+            if syncer is not None:
+                syncer.stop()
+
     def test_unknown_lineup_404(self):
         status, _body = self.request("GET", "/api/lineups/nope/jellyfin")
         self.assertEqual(status, 404)

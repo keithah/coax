@@ -1309,6 +1309,48 @@ class LivetvRoutesTest(ApiTestCase):
         status, _, _ = self.request("GET", "/livetv/kids-tv.m3u")
         self.assertEqual(status, 409)
 
+    def test_livetv_xml_head_does_not_generate(self):
+        """M2: HEAD on a cold lineup must not trigger ensure()/generate() (like h_stream_master);
+        it serves the empty guide, and a following GET still generates."""
+        from app.guide import livetv as _livetv
+        cold = self._cache_path("xmltv-prog-kids-tv.xml")
+        if os.path.exists(cold):
+            os.remove(cold)
+        with mock.patch.object(_livetv, "prog_path", return_value=cold), \
+                mock.patch.object(_livetv, "generate", return_value=None) as gen:
+            status, body, _ = self.request("HEAD", "/livetv/kids-tv.xml")
+            self.assertEqual(status, 200)
+            self.assertEqual(body, b"")
+            gen.assert_not_called()
+            status, body, _ = self.request("GET", "/livetv/kids-tv.xml")
+            self.assertEqual(status, 200)
+            self.assertGreaterEqual(gen.call_count, 1)
+
+    def test_livetv_m3u_head_does_not_generate(self):
+        """M2: HEAD on the livetv .m3u must not trigger ensure()/generate() either."""
+        from app.guide import livetv as _livetv
+        cold = self._cache_path("xmltv-prog-kids-tv.xml")
+        if os.path.exists(cold):
+            os.remove(cold)
+        with mock.patch.object(_livetv, "prog_path", return_value=cold), \
+                mock.patch.object(_livetv, "generate", return_value=None) as gen:
+            status, body, _ = self.request("HEAD", "/livetv/kids-tv.m3u")
+            self.assertEqual(status, 200)
+            self.assertEqual(body, b"")
+            gen.assert_not_called()
+            status, body, _ = self.request("GET", "/livetv/kids-tv.m3u")
+            self.assertEqual(status, 200)
+            self.assertGreaterEqual(gen.call_count, 1)
+
+    def test_livetv_remote_unsigned_is_401_not_redirect(self):
+        """M3: an unsigned remote GET /livetv/* gets 401 like /output/*, never the 302 login redirect."""
+        from app import auth as authmod
+        with mock.patch.object(authmod, "is_local_ip", return_value=False):
+            for path in ("/livetv/kids-tv.xml", "/livetv/kids-tv.m3u"):
+                status, _, res = self.request("GET", path)
+                self.assertEqual(status, 401, path)
+                self.assertIsNone(res.getheader("Location"), path)
+
 
 class XmltvWordSearchTest(unittest.TestCase):
     def test_partial_phrase_matches_by_words(self):

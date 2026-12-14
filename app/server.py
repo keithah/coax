@@ -1123,7 +1123,7 @@ class Handler(BaseHTTPRequestHandler):
             is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(("/internal/", "/stream/",
-                                                                                    "/output/", "/vod/", "/hdhr/", "/pvr/")) \
+                                                                                    "/output/", "/livetv/", "/vod/", "/hdhr/", "/pvr/")) \
                         and re.fullmatch(HDHR_ROOT, path) is None:
                     self.send_response(302)
                     self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
@@ -1529,7 +1529,16 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.app.store.get()
         find_lineup(cfg, lineup_id)   # 404 for unknown lineup
         _livetv = lazy("app.guide.livetv")
-        path = _livetv.ensure(lineup_id, cfg, self.app.browser)
+        if self.command == "HEAD":
+            # M2: a HEAD must never trigger generation (ensure() generates synchronously on a cold
+            # lineup): serve the file already there, or the empty guide below — the h_stream_master
+            # treatment in _dispatch.
+            try:
+                path = _livetv.prog_path(lineup_id)
+            except ValueError:
+                path = None
+        else:
+            path = _livetv.ensure(lineup_id, cfg, self.app.browser)
         handle = None
         if path:
             try:
@@ -1559,7 +1568,8 @@ class Handler(BaseHTTPRequestHandler):
         find_lineup(cfg, lineup_id)   # 404 for unknown lineup
         if not (cfg["server"].get("base_url") or "").strip():
             raise ApiError(409, "Set the Base URL in coax Settings first")
-        lazy("app.guide.livetv").ensure(lineup_id, cfg, self.app.browser)
+        if self.command != "HEAD":   # M2: a HEAD must not trigger generation (see h_livetv_xmltv)
+            lazy("app.guide.livetv").ensure(lineup_id, cfg, self.app.browser)
         text = self.app.lineup_m3u(cfg, lineup_id, livetv=True)
         self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
 
@@ -5231,7 +5241,10 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(503, "%s live TV is not running" % ondemand.LABELS[dest])
         syncer = getattr(self.app, dest + "_live", None)
         if syncer is None:
-            syncer = lazy("app.livetv").LiveSyncer(self.app.store, dest, connector, start=False)
+            # main.start_live_sync's pattern (started thread + registered listener): start=False with no
+            # register() left request() waking nobody when main's start failed, so "Sync live now"
+            # answered {"requested": true} and nothing ever ran.
+            syncer = lazy("app.livetv").LiveSyncer(self.app.store, dest, connector).register()
             setattr(self.app, dest + "_live", syncer)
         return connector, syncer
 
