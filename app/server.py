@@ -943,6 +943,11 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/dvr/frames", "h_dvradm_frames"),
         ("POST", r"/api/dvr/maintenance/([a-z-]+)", "h_dvradm_maintenance"),
         ("POST", r"/api/dvr/clients/(rename|remove|setting|copy|reset|sidebar|channelcollections)", "h_dvradm_client_op"),
+        ("POST", r"/api/dvr/backups/create", "h_dvradm_backup_create"),
+        ("GET", r"/api/dvr/backups/download", "h_dvradm_backup_download"),
+        ("POST", r"/api/dvr/backups/delete", "h_dvradm_backup_delete"),
+        ("POST", r"/api/dvr/backups/restore", "h_dvradm_backup_restore"),
+        ("POST", r"/api/dvr/backups/restore/upload", "h_dvradm_backup_upload"),
         ("POST", r"/api/egress/test", "h_egress_test"),
         ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
         ("POST", r"/api/egress/apply", "h_egress_apply"),
@@ -1232,6 +1237,11 @@ class Handler(BaseHTTPRequestHandler):
         if site not in ("", "same-origin", "none") or (site != "same-origin" and origin and not self._own_origin(origin)):
             self.close_connection = True   # the body is left unread
             raise ApiError(403, "cross-site request refused")
+        # The one multipart route: POST /api/dvr/backups/restore/upload carries a form-data
+        # body (a backup zip), so the JSON-body rule below does not apply to exactly that
+        # method+path. The cross-site checks above still apply, everywhere.
+        if self.command == "POST" and urllib.parse.urlsplit(self.path).path == "/api/dvr/backups/restore/upload":
+            return
         kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if (self.headers.get("Content-Length") or "0").strip() != "0" and kind != "application/json":
             self.close_connection = True
@@ -3689,6 +3699,107 @@ class Handler(BaseHTTPRequestHandler):
         if op == "channelcollections":
             return self._dvradm("set_channelcollections", body.get("cid"), body.get("slugs"))
         raise not_found("unknown client operation %s" % (op,))
+
+    # Backup writes (Task 4). Restore/delete/upload need confirm — enforced in app.dvradmin
+    # as well as here: only a JSON true is forwarded as True. A restore returns its
+    # {"ok", "state", "path"} dict with 200 even when still-down (the bounce may yet finish).
+    def h_dvradm_backup_create(self):
+        self._dvradm("backup_create")
+        return {"ok": True}
+
+    def h_dvradm_backup_delete(self):
+        body = self._body_object()
+        self._dvradm("backup_delete", body.get("name"), body.get("confirm") is True)
+        return {"ok": True}
+
+    def h_dvradm_backup_restore(self):
+        body = self._body_object()
+        return self._dvradm("backup_restore", body.get("name"), body.get("confirm") is True)
+
+    def h_dvradm_backup_download(self):
+        """Stream one backup zip from the DVR to the browser: the DVR's headers first, then
+        chunks straight to the socket — the body is never buffered whole (unlike
+        _dvr_art_fetch, which holds the full image under ART_MAX). A non-200 from the DVR is
+        a 502 JSON error before any byte, so no error page is saved as a zip. Returns None:
+        the answer is already on the wire."""
+        self._stream_socket()
+        url, filename = self._dvradm("backup_download_request", self.query.get("name"))
+        import requests
+        try:
+            resp = requests.get(url, stream=True, timeout=(10, 120), allow_redirects=False)
+        except requests.RequestException as exc:
+            raise ApiError(502, "could not reach Channels DVR for the backup download: %s"
+                           % str(exc)[:300])
+        try:
+            if resp.status_code != 200:
+                raise ApiError(502, "Channels DVR answered %s for the backup download"
+                               % resp.status_code)
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip() or "application/zip"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Disposition", "attachment; filename=\"%s\""
+                             % str(filename).replace("\\", "\\\\").replace("\"", "\\\""))
+            self.send_header("Cache-Control", "no-store")
+            length = resp.headers.get("Content-Length")
+            if length:
+                self.send_header("Content-Length", length)
+            self.end_headers()
+            try:
+                for chunk in resp.iter_content(256 * 1024):
+                    if chunk:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                log.debug("backup download: the client went away mid-stream")
+        finally:
+            resp.close()
+
+    def h_dvradm_backup_upload(self):
+        """Restore from an uploaded backup zip (multipart/form-data; the one route exempted
+        from the JSON content-type gate in _refuse_cross_site). A Content-Length is required
+        (chunked is unsupported) and capped at dvradmin.BACKUP_UPLOAD_MAX, read at call time;
+        the confirm field must be the string "true" before anything upstream is called. The
+        file part's spool is rewound and handed to dvradmin; every spool parse_multipart
+        produced is closed here."""
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            raise bad_request("a backup upload needs a Content-Length")
+        try:
+            content_length = int(raw_length)
+        except ValueError:
+            raise bad_request("invalid Content-Length")
+        if content_length < 0:
+            raise bad_request("invalid Content-Length")
+        admin = lazy("app.dvradmin")
+        if content_length > admin.BACKUP_UPLOAD_MAX:
+            self.close_connection = True          # the body is left unread
+            raise ApiError(413, "the backup file is too large")
+        boundary = ""
+        for param in (self.headers.get("Content-Type") or "").split(";")[1:]:
+            key, sep, value = param.partition("=")
+            if sep and key.strip().lower() == "boundary":
+                boundary = value.strip().strip("\"")
+        if not boundary:
+            raise bad_request("a backup upload needs a multipart boundary")
+        try:
+            fields, parts = admin.parse_multipart(self.rfile, content_length, boundary)
+        except lazy("app.channels_dvr").DvrError as exc:
+            raise ApiError(exc.status, exc.message)
+        try:
+            if fields.get("confirm") != "true":
+                raise bad_request("restoring a Channels DVR backup needs confirm=\"true\"")
+            part = parts.get("file")
+            if part is None:
+                raise bad_request("a backup upload needs a file part named file")
+            filename, spool = part
+            spool.seek(0)
+            return self._dvradm("backup_restore_upload", spool, filename, True)
+        finally:
+            for _name, spool in parts.values():
+                try:
+                    spool.close()
+                except Exception:                     # noqa: BLE001 - cleanup must not mask the answer
+                    pass
 
     def _dvr_art_fetch(self, url):
         now, cache, lock = time.time(), self.app.dvr_art, self.app.dvr_art_lock

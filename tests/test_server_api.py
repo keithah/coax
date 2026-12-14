@@ -1345,6 +1345,240 @@ class DvrAdminWriteRoutes(ApiTestCase):
         self.assertEqual(status, 400, out)
 
 
+class DvrAdminBackupRoutes(ApiTestCase):
+    """POST /api/dvr/backups/{create,delete,restore}, the streaming download, and the multipart
+    restore-upload (Task 4 routes). app.dvradmin is mocked at its function boundary (and
+    requests.get for the download stream); the upload tests post a real multipart body so the
+    handler's own gates (Content-Length, cap, confirm field, spool rewinding) are what run."""
+
+    NAME = "backup-2026-12-11.zip"
+    BOUNDARY = "----CoaxTestBoundary1234"
+
+    def patched(self, name, **kwargs):
+        return mock.patch.object(dvradminmod, name, create=True, **kwargs)
+
+    def args_after_cfg(self, call):
+        args = call.call_args.args
+        self.assertIsInstance(args[0], dict)          # the store's cfg, first
+        return args[1:]
+
+    def raw(self, method, path, body=b"", headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request(method, path, body=body, headers=headers or {})
+        response = conn.getresponse()
+        raw_body = response.read()
+        conn.close()
+        ctype = response.getheader("Content-Type", "")
+        payload = json.loads(raw_body) if ctype.startswith("application/json") else raw_body
+        return response.status, payload, response
+
+    def multipart(self, fields=(("confirm", "true"),), file_part=("file", "my backup.zip", b"PAYLOAD")):
+        boundary = self.BOUNDARY.encode()
+        out = b""
+        for name, value in fields:
+            out += b"--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (
+                boundary, name.encode(), value.encode())
+        if file_part:
+            name, filename, payload = file_part
+            out += (b"--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\n"
+                    b"Content-Type: application/zip\r\n\r\n" % (
+                        boundary, name.encode(), filename.encode())) + payload + b"\r\n"
+        out += b"--%s--\r\n" % boundary
+        return out
+
+    def upload(self, body, path="/api/dvr/backups/restore/upload", content_type=None):
+        return self.raw("POST", path, body, {"Content-Type": content_type or
+                                             "multipart/form-data; boundary=%s" % self.BOUNDARY})
+
+    def fake_download(self, chunks, status=200, headers=None):
+        resp = mock.Mock()
+        resp.status_code = status
+        resp.headers = headers if headers is not None else {
+            "Content-Type": "application/zip",
+            "Content-Length": str(sum(len(c) for c in chunks))}
+        resp.iter_content = mock.Mock(return_value=iter(chunks))
+        return resp
+
+    # -- create / delete / restore ------------------------------------------
+
+    def test_backup_create(self):
+        with self.patched("backup_create", return_value={"whatever": 1}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/backups/create", {})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, {"ok": True})
+        fn.assert_called_once()
+        self.assertEqual(self.args_after_cfg(fn), ())
+
+    def test_backup_create_dvr_error_passthrough(self):
+        with self.patched("backup_create", side_effect=DvrError("dvr down", 502)):
+            status, out, _ = self.request("POST", "/api/dvr/backups/create", {})
+        self.assertEqual(status, 502, out)
+
+    def test_backup_delete_forwards_name_and_confirm(self):
+        with self.patched("backup_delete", return_value=True) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/backups/delete",
+                                          {"name": self.NAME, "confirm": True})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual(self.args_after_cfg(fn), (self.NAME, True))
+
+    def test_backup_delete_without_confirm_forwards_false(self):
+        # The confirm gate itself lives in dvradmin (DvrError 400 there); the route forwards
+        # only a JSON true as True, so anything else reaches the core as False.
+        with self.patched("backup_delete", side_effect=DvrError("needs confirm", 400)) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/backups/delete", {"name": self.NAME})
+        self.assertEqual(status, 400, out)
+        self.assertEqual(self.args_after_cfg(fn), (self.NAME, False))
+
+    def test_backup_restore_returns_still_down_dict_with_200(self):
+        result = {"ok": False, "state": "still-down", "path": "/mnt/dvr"}
+        with self.patched("backup_restore", return_value=result) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/backups/restore",
+                                          {"name": self.NAME, "confirm": True})
+        self.assertEqual(status, 200, out)            # still-down is an answer, not an error
+        self.assertEqual(out, result)
+        self.assertEqual(self.args_after_cfg(fn), (self.NAME, True))
+
+    # -- download ------------------------------------------------------------
+
+    def test_download_streams_zip_with_headers(self):
+        chunks = [b"PK\x03\x04" + b"a" * 300000, b"tail"]   # first chunk over the 256 KiB write size
+        resp = self.fake_download(chunks)
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)) as mk, \
+                mock.patch("requests.get", return_value=resp) as getfn:
+            status, out, response = self.request(
+                "GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 200)
+        self.assertEqual(out, b"".join(chunks))
+        getfn.assert_called_once_with("http://dvr/backups/download?name=x",
+                                       stream=True, timeout=(10, 120), allow_redirects=False)
+        self.assertEqual(self.args_after_cfg(mk), (self.NAME,))
+        disposition = response.getheader("Content-Disposition") or ""
+        self.assertIn("attachment", disposition)
+        self.assertIn(self.NAME, disposition)
+        self.assertEqual(response.getheader("Content-Type"), "application/zip")
+        self.assertEqual(response.getheader("Cache-Control"), "no-store")
+        self.assertEqual(response.getheader("Content-Length"), str(len(b"".join(chunks))))
+        resp.close.assert_called_once()
+
+    def test_download_without_dvr_content_length_sends_none(self):
+        resp = self.fake_download([b"zipbytes"], headers={"Content-Type": "application/zip"})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.get", return_value=resp):
+            status, out, response = self.request(
+                "GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 200)
+        self.assertEqual(out, b"zipbytes")
+        self.assertIsNone(response.getheader("Content-Length"))
+
+    def test_download_non_200_is_502_json_before_any_byte(self):
+        resp = self.fake_download([b"nope"], status=404, headers={})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.get", return_value=resp):
+            status, out, _ = self.request("GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 502, out)
+        self.assertIn("error", out)
+        resp.iter_content.assert_not_called()         # no partial file
+        resp.close.assert_called_once()
+
+    def test_download_invalid_name_400_no_upstream_call(self):
+        # Name validation lives in dvradmin.backup_download_request; its 400 passes through and
+        # requests.get is never reached.
+        with self.patched("backup_download_request",
+                          side_effect=DvrError("invalid backup name", 400)), \
+                mock.patch("requests.get") as getfn:
+            status, out, _ = self.request("GET", "/api/dvr/backups/download?name=..%2Fevil")
+        self.assertEqual(status, 400, out)
+        getfn.assert_not_called()
+
+    # -- restore upload ------------------------------------------------------
+
+    def test_upload_round_trips_payload_filename_and_rewound_spool(self):
+        payload = (b"PK\x03\x04binary\r\n--" + self.BOUNDARY.encode() + b"X-not-a-delimiter\r\n"
+                   b"mid-line --" + self.BOUNDARY.encode() + b" bytes\x00\xff\xfe")
+        captured = {}
+
+        def fake(cfg, fileobj, filename, confirm=False, **kwargs):
+            captured["tell"] = fileobj.tell()         # the handler must rewind the spool to 0
+            captured["bytes"] = fileobj.read()
+            captured["filename"] = filename
+            captured["confirm"] = confirm
+            return {"ok": True, "state": "up", "path": "/dvr"}
+
+        with self.patched("backup_restore_upload", side_effect=fake):
+            status, out, _ = self.upload(
+                self.multipart(file_part=("file", "my backup.zip", payload)))
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, {"ok": True, "state": "up", "path": "/dvr"})
+        self.assertEqual(captured["tell"], 0)
+        self.assertEqual(captured["bytes"], payload)
+        self.assertEqual(captured["filename"], "my backup.zip")
+        self.assertIs(captured["confirm"], True)
+
+    def test_upload_confirm_must_be_the_string_true(self):
+        with self.patched("backup_restore_upload") as fn:
+            for fields in ((("confirm", "false"),), (("other", "true"),), ()):
+                status, out, _ = self.upload(self.multipart(fields=fields))
+                self.assertEqual(status, 400, (fields, out))
+            fn.assert_not_called()
+
+    def test_upload_missing_file_part_400(self):
+        with self.patched("backup_restore_upload") as fn:
+            status, out, _ = self.upload(self.multipart(file_part=None))
+        self.assertEqual(status, 400, out)
+        fn.assert_not_called()
+
+    def test_upload_over_cap_413_no_call(self):
+        # The cap is read from dvradmin.BACKUP_UPLOAD_MAX at call time, so patching the module
+        # attribute small exercises the real gate.
+        with self.patched("backup_restore_upload") as fn, \
+                mock.patch.object(dvradminmod, "BACKUP_UPLOAD_MAX", 10):
+            status, out, _ = self.upload(self.multipart())
+        self.assertEqual(status, 413, out)
+        fn.assert_not_called()
+
+    def test_upload_without_content_length_400(self):
+        # http.client's request() would add a Content-Length, so build the request by hand with
+        # putrequest/endheaders and send no length (and no body to speak of).
+        with self.patched("backup_restore_upload") as fn:
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            conn.putrequest("POST", "/api/dvr/backups/restore/upload")
+            conn.putheader("Content-Type", "multipart/form-data; boundary=%s" % self.BOUNDARY)
+            conn.endheaders()
+            response = conn.getresponse()
+            response.read()
+            conn.close()
+        self.assertEqual(response.status, 400)
+        fn.assert_not_called()
+
+    def test_upload_without_boundary_400(self):
+        with self.patched("backup_restore_upload") as fn:
+            status, out, _ = self.upload(self.multipart(), content_type="multipart/form-data")
+        self.assertEqual(status, 400, out)
+        fn.assert_not_called()
+
+    def test_upload_dvr_error_passthrough(self):
+        with self.patched("backup_restore_upload", side_effect=DvrError("dvr down", 502)):
+            status, out, _ = self.upload(self.multipart())
+        self.assertEqual(status, 502, out)
+
+    def test_multipart_exemption_is_exactly_the_upload_route(self):
+        # The JSON content-type gate lets multipart through only for
+        # POST /api/dvr/backups/restore/upload: the same body to a neighbouring route, or to the
+        # upload path with a trailing slash, is still a 415 and reaches no handler.
+        body = self.multipart()
+        with self.patched("backup_create") as create, self.patched("backup_restore_upload") as restore:
+            status, out, _ = self.upload(body, path="/api/dvr/backups/create")
+            self.assertEqual(status, 415, out)
+            status, out, _ = self.upload(body, path="/api/dvr/backups/restore/upload/")
+            self.assertEqual(status, 415, out)
+            create.assert_not_called()
+            restore.assert_not_called()
+
+
 class InEventGroupTests(unittest.TestCase):
     def test_tag_on_deselected_group_has_no_effect(self):
         from app.server import in_event_group

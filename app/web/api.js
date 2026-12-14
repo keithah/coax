@@ -174,6 +174,37 @@ const post = (u, b, o) => request("POST", u, b === undefined ? {} : b, o);
 const put = (u, b, o) => request("PUT", u, b, o);
 const del = (u, o) => request("DELETE", u, undefined, o);
 
+// Multipart POST (the backup restore upload): mirrors post()'s error handling, but the
+// FormData body goes as-is — no JSON Content-Type — so the browser sets the multipart
+// content type and boundary itself.
+async function postFormData(url, formData, { timeout = 600000 } = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeout);
+  let res;
+  try {
+    res = await fetch(url, { method: "POST", body: formData, signal: ctrl.signal, cache: "no-store" });
+  } catch (e) {
+    clearTimeout(timer);
+    const msg = e.name === "AbortError" ? "The server took too long to answer." : "Could not reach the coax server.";
+    throw new ApiError(msg, 0, null);
+  }
+  clearTimeout(timer);
+  const text = await res.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = text; }
+  }
+  if (res.status === 401 && !url.startsWith("/api/auth/")) {
+    // Signed out (or the session ended): the sign-in page brings the browser back here afterwards.
+    location.href = "/login.html?next=" + encodeURIComponent(location.pathname + location.hash);
+  }
+  if (!res.ok) {
+    const msg = (data && typeof data === "object" && (data.error || data.message)) || (typeof data === "string" && data.slice(0, 200)) || `${res.status} ${res.statusText}`;
+    throw new ApiError(msg, res.status, data);
+  }
+  return data;
+}
+
 // Accept [..] or {key: [..]} or {items: [..]}.
 export function list(data, key) {
   if (Array.isArray(data)) return data;
@@ -248,6 +279,14 @@ export const api = {
   dvrResetClientSettings: (cid) => post("/api/dvr/clients/reset", { cid }, { timeout: 15000 }),
   dvrSetSidebar: (cid, items) => post("/api/dvr/clients/sidebar", { cid, items }, { timeout: 15000 }),
   dvrSetChannelCollections: (cid, slugs) => post("/api/dvr/clients/channelcollections", { cid, slugs }, { timeout: 15000 }),
+  // Backup writes. Create can zip the whole database (core timeout 120 s); a restore bounces
+  // the DVR and polls until it answers (core up to 300 s), hence the long timeouts. Download
+  // is a plain href for an <a download>, not a fetch.
+  dvrBackupCreate: () => post("/api/dvr/backups/create", {}, { timeout: 150000 }),
+  dvrBackupDownloadURL: (name) => `/api/dvr/backups/download?name=${enc(name)}`,
+  dvrBackupDelete: (name) => post("/api/dvr/backups/delete", { name, confirm: true }, { timeout: 15000 }),
+  dvrBackupRestore: (name) => post("/api/dvr/backups/restore", { name, confirm: true }, { timeout: 330000 }),
+  dvrBackupUpload: (formData) => postFormData("/api/dvr/backups/restore/upload", formData),
   deleteChannel: (id) => del(routes.channel(id)),
   setChannelStreams: (id, streams, mode = "replace") => post(routes.channelStreams(id), { streams, mode }),
   bulkAdd: (body) => post(routes.channelsBulkAdd(), body),
