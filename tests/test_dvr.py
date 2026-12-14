@@ -909,8 +909,8 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(self.fake.calls().count(("PUT", "/dvr/guide?force=true")), 1)   # 101 both ways: one move
 
     def test_numbers_follow_the_dvr_numbering(self):
-        text = ('#EXTM3U\n#EXTINF:-1 channel-id="coax-1" channel-number="101",A\nhttp://x/1\n'
-                '#EXTINF:-1 channel-id="coax-2" channel-number="102",B\nhttp://x/2\n')
+        text = ('#EXTM3U\n#EXTINF:-1 channel-id="coax-1" channel-number="101" tvg-chno="101",A\nhttp://x/1\n'
+                '#EXTINF:-1 channel-id="coax-2" channel-number="102" tvg-chno="102",B\nhttp://x/2\n')
         self.assertEqual(dvr._numbers(text, None), {"coax-1": "101", "coax-2": "102"})
         self.assertEqual(dvr._numbers(text, 4000), {"coax-1": "4000", "coax-2": "4001"})
         freed = {}
@@ -918,6 +918,9 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(freed, {"4001": "coax-2"})
         self.assertTrue(dvr._renumbered({"coax-1": "4000"}, {"coax-1": "4000", "coax-3": "4001"}, freed))
         self.assertEqual(freed, {})
+        # _numbers must NOT learn to read tvg-chno: a line with only tvg-chno (no channel-number) yields empty number
+        text_tvg_only = '#EXTM3U\n#EXTINF:-1 channel-id="coax-9" tvg-chno="777",C\nhttp://x/9\n'
+        self.assertEqual(dvr._numbers(text_tvg_only, None), {"coax-9": ""})
 
     def switch_on_news(self, cfg):
         cfg["channels"][0]["group"] = "News"

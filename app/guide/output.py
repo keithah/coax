@@ -429,6 +429,8 @@ def m3u(config, lineup_id):
             ("group-title", ch.get("group") or ""),
             ("channel-number", number),
         ]
+        if number:
+            attrs.append(("tvg-chno", number))
         station_id = sends_station(lineup, ch)
         if station_id:
             attrs.append(("tvc-guide-stationid", station_id))

@@ -574,15 +574,67 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(
             lines[1],
             '#EXTINF:-1 channel-id="coax-1" tvg-id="coax-1" tvg-name="CNN \'Live\'" '
-            'tvg-logo="http://logo/cnn.png" group-title="News" channel-number="101",CNN \'Live\'')
+            'tvg-logo="http://logo/cnn.png" group-title="News" channel-number="101" tvg-chno="101",CNN \'Live\'')
         self.assertEqual(lines[2], "http://192.168.1.50:7780/stream/uuid-1.ts")
         self.assertEqual(
             lines[3],
             '#EXTINF:-1 channel-id="coax-2" tvg-id="coax-2" tvg-name="ESPN" tvg-logo="" '
-            'group-title="Sports" channel-number="102" tvc-guide-stationid="10179",ESPN')
+            'group-title="Sports" channel-number="102" tvg-chno="102" tvc-guide-stationid="10179",ESPN')
         self.assertEqual(lines[4], "http://192.168.1.50:7780/stream/uuid-2.ts")
-        self.assertIn('tvc-guide-stationid="50000",BBC One', lines[5])
+        self.assertEqual(
+            lines[5],
+            '#EXTINF:-1 channel-id="coax-4" tvg-id="coax-4" tvg-name="BBC One" tvg-logo="" '
+            'group-title="UK" channel-number="104" tvg-chno="104" tvc-guide-stationid="50000",BBC One')
         self.assertTrue(text.endswith("\n"))
+
+    def test_m3u_unnumbered_channel_has_no_tvg_chno(self):
+        config = make_config()
+        config["channels"][0]["number"] = ""
+        text = output.m3u(config, "main")
+        lines = text.splitlines()
+        # Channel 1 (coax-1) should have no channel-number and no tvg-chno
+        self.assertNotIn('channel-number="101"', lines[1])
+        self.assertNotIn('tvg-chno=', lines[1])
+        # Channel 2 (coax-2) should still have both
+        self.assertIn('channel-number="102"', lines[3])
+        self.assertIn('tvg-chno="102"', lines[3])
+
+    def test_m3u_start_number_fills_tvg_chno(self):
+        config = make_config()
+        config["lineups"][0]["start_number"] = 5000
+        text = output.m3u(config, "main")
+        lines = text.splitlines()
+        # Channel 2 (coax-2) is first in the lineup order, so it gets 5000
+        self.assertIn('channel-number="5000" tvg-chno="5000"', lines[1])
+        # Channel 1 (coax-1) is second in the lineup order, so it gets 5001
+        self.assertIn('channel-number="5001" tvg-chno="5001"', lines[3])
+
+    def test_m3u_tv_lineup_numbers_fill_tvg_chno(self):
+        config = make_config()
+        config["lineups"][0]["number_lineup"] = "X1"
+        from app.guide import gracenote
+        with mock.patch.object(gracenote, "lineup_numbers", return_value={"stations": {"10179": "205"}}), \
+             mock.patch.object(gracenote, "cached_matcher", return_value=None):
+            text = output.m3u(config, "main")
+            lines = text.splitlines()
+            # ESPN (coax-2) has station_id 10179, which maps to 205
+            self.assertIn('channel-number="205" tvg-chno="205"', lines[3])
+
+    def test_m3u_game_channel_and_bumped_channel_numbers(self):
+        config = make_config()
+        config["channels"][0]["number"] = "6000"
+        with mock.patch("app.sports.channels.channels", return_value=[
+            {"game_number": 6000, "name": "Game", "uuid": "uuid-game", "logo": "", "group": "", "streams": []}
+        ]):
+            text = output.m3u(config, "main")
+            lines = text.splitlines()
+            # Game channel should have tvg-id="coax-game-6000", channel-number="6000" tvg-chno="6000"
+            game_line = [l for l in lines if "coax-game-6000" in l][0]
+            self.assertIn('tvg-id="coax-game-6000"', game_line)
+            self.assertIn('channel-number="6000" tvg-chno="6000"', game_line)
+            self.assertIn('/stream/uuid-game.ts', text)
+            # Channel 1 (coax-1) should be bumped above the 6000-6299 pool to 6300
+            self.assertIn('channel-number="6300" tvg-chno="6300"', lines[1])
 
     def test_m3u_no_station_id_when_empty_or_none_mode(self):
         config = make_config()
