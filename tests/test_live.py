@@ -174,6 +174,34 @@ class LiveSyncerTest(unittest.TestCase):
             self.syncer.add("main")
         self.assertEqual(self.syncer.baseline.get("main"), {})
 
+    def test_logo_group_or_uuid_change_provisions(self):
+        # M1: the snapshot covers logo/group/uuid, not only id/number/name.
+        for field, value in (("logo", "http://img/one.png"), ("group", "News"), ("uuid", "u1-new")):
+            self.cfg["channels"][0][field] = value
+            self.fake.calls.clear()
+            self.syncer.sync_all()
+            self.assertEqual(self.fake.provisions(), [("provision", "main")], field)
+
+    def test_summary_reports_opted_lineups_while_gate_off(self):
+        # M2: gate only controls `enabled`; opted ids are still reported.
+        self.cfg["jellyfin"]["live_enabled"] = False
+        summary = self.syncer.summary()
+        self.assertFalse(summary["enabled"])
+        self.assertEqual(summary["lineups"], ["main", "kids"])
+        self.assertEqual(summary["served"], ["main", "kids"])
+
+    def test_add_failure_any_marks_owed_and_retries_without_change(self):
+        # M8: add() failure with an existing baseline still retries on the next pass.
+        self.fake.fail = True
+        with self.assertRaises(jfmod.JellyfinError):
+            self.syncer.add("main")
+        self.assertIn("main", self.syncer._owed)
+        self.fake.fail = False
+        self.fake.calls.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        self.assertNotIn("main", self.syncer._owed)
+
     def test_summary_shape_no_http(self):
         summary = self.syncer.summary()
         self.assertTrue(summary["enabled"])

@@ -28,7 +28,9 @@ def live_on(cfg, dest):
 def _live_snapshot(cfg, lineup_id):
     """What the connector cares about: the numbered rows, the livetv documents' stamps, the Base URL."""
     from app.guide import output
-    rows = [(str(ch.get("id")), number, name) for ch, number, name in output.numbered(cfg, lineup_id)]
+    # M1: uuid/logo/group ride in the M3U beside id/number/name, so they belong in the hash.
+    rows = [(str(ch.get("id")), number, name, ch.get("uuid") or "", ch.get("logo") or "",
+             ch.get("group") or "") for ch, number, name in output.numbered(cfg, lineup_id)]
 
     def stamp(path):
         try:
@@ -259,6 +261,8 @@ class LiveSyncer:
             try:
                 answer = self.connector.provision(lineup_id)
             except Exception:
+                # M8: any add() failure is owed, so the next pass retries without a snapshot change.
+                self._owed.add(lineup_id)
                 lineup = next((l for l in self.store.get().get("lineups") or [] if l.get("id") == lineup_id), {})
                 if before is None and livetvdocs.DEST_BLOCKS[self.dest] in lineup:
                     self.baseline[lineup_id] = {}    # partial provision: the next pass retries whole
@@ -282,8 +286,10 @@ class LiveSyncer:
     def summary(self):
         """Status-line summary for the Settings card (no HTTP)."""
         cfg = self.store.get()
-        opted = livetvdocs.dest_lineups(cfg, self.dest) if live_on(cfg, self.dest) else []
         block_key = livetvdocs.DEST_BLOCKS[self.dest]
+        # M2: opted ids are reported regardless of the gate (presence = opt-in); the gate only
+        # controls `enabled` below, so the Settings card can say "Live TV off" for opted lineups.
+        opted = [l for l in (cfg.get("lineups") or []) if block_key in l]
         served = [l["id"] for l in opted if block_key in l]     # an empty block {} is still served (presence = opt-in)
         error = ""
         last_sync = None
