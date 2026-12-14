@@ -211,6 +211,36 @@ class BridgeHlsStandbyTests(unittest.TestCase):
         self.assertFalse(output.lineup_direct_hls(cfg, "drm"))
         self.assertFalse(output.lineup_direct_hls(cfg, "nope"))
 
+    def test_mixed_lineup_splits_into_hls_and_ts_parts(self):
+        # direct_hls on a mixed lineup: the HLS-main channels serve from the ":hls" part, the rest (and
+        # today's whole-lineup text) from the MPEG-TS part, numbers computed over the whole lineup.
+        plain = {"id": 2, "uuid": "u2", "name": "Plain", "number": "12",
+                 "streams": [{"provider": "fc", "url": "http://panel/live/2.ts", "format": "ts"}]}
+        cfg = bridge_config("off", [dict(bridge_channel(1), number="11"), plain], [1, 2])
+        self.assertTrue(output.lineup_split(cfg, "drm"))
+        self.assertFalse(output.lineup_direct_hls(cfg, "drm"))   # not the legacy all-HLS registration
+        hls_text = output.m3u(cfg, "drm", "hls")
+        ts_text = output.m3u(cfg, "drm", "ts")
+        self.assertIn("http://coax:7780/stream/u1.m3u8", hls_text)
+        self.assertIn('channel-number="11"', hls_text)
+        self.assertNotIn("u2", hls_text)
+        self.assertIn("http://coax:7780/stream/u2.ts", ts_text)
+        self.assertIn('channel-number="12"', ts_text)
+        self.assertNotIn("u1", ts_text)
+        # the whole-lineup text (XC/HDHR and the unsplit path) lists both, HLS where qualified
+        whole = output.m3u(cfg, "drm")
+        self.assertIn("/stream/u1.m3u8", whole)
+        self.assertIn("/stream/u2.ts", whole)
+
+    def test_split_needs_the_flag_and_transcoding_off(self):
+        plain = {"id": 2, "uuid": "u2", "name": "Plain",
+                 "streams": [{"provider": "fc", "url": "http://panel/live/2.ts", "format": "ts"}]}
+        chans = [bridge_channel(1), plain]
+        self.assertFalse(output.lineup_split(bridge_config("off", chans, [1, 2], direct_hls=False), "drm"))
+        self.assertFalse(output.lineup_split(bridge_config("1080p60", chans, [1, 2]), "drm"))
+        self.assertFalse(output.lineup_split(bridge_config("off", [bridge_channel(1)], [1]), "drm"))  # all-HLS: legacy single source
+        self.assertFalse(output.lineup_split(bridge_config("off", chans, [1, 2]), "nope"))
+
     def test_m3u_entry_is_coax_master_url_and_source_type_hls(self):
         from app import channels_dvr
         cfg = bridge_config("off", [bridge_channel(1)], [1])
