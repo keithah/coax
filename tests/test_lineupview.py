@@ -6,6 +6,7 @@ import re
 import socket
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -77,6 +78,19 @@ class Rows(Case):
         rows = lineupview.build(cfg, {}, None, numbered_cfg)["rows"]
         self.assertEqual([r["channel"] for r in rows if not r["game"]], [1, 2])
 
+    def test_provider_numbers_computed_once(self):
+        cfg = config([channel(1, "Zebra"), channel(2, "Aardvark")],
+                     [{"id": "a", "sort": "provider", "channels": [1, 2]},
+                      {"id": "b", "sort": "provider", "channels": [2, 1]}])
+        calls = []
+
+        def numbered_cfg(c, lineup):
+            calls.append(lineup["id"])
+            return dict(c, channels=[dict(ch, _pnum=str(ch["id"])) for ch in c["channels"]])
+
+        lineupview.build(cfg, {}, None, numbered_cfg)
+        self.assertEqual(len(calls), 1)
+
     def test_number_note(self):
         cfg = config([channel(1, "Raccoon News")], [
             {"id": "a", "channels": [1]}, {"id": "b", "channels": [1], "start_number": 500},
@@ -95,6 +109,12 @@ class Rows(Case):
                      [{"id": "p1"}, {"id": "p2", "enabled": False}])
         self.assertEqual(lineupview.build(cfg, {}, None)["not_sent"],
                          {"2": "event", "3": "off", "4": "providers_off", "5": "no_lineup", "6": "lineups_off"})
+
+    def test_not_sent_many_loose_channels(self):
+        channels = [channel(i, "Loose %d" % i) for i in range(10, 60)]
+        cfg = config(channels, [{"id": "main", "channels": []}])
+        self.assertEqual(lineupview.build(cfg, {}, None)["not_sent"],
+                         {str(i): "no_lineup" for i in range(10, 60)})
 
 
 class Dvr(Case):
@@ -162,6 +182,18 @@ class Dvr(Case):
             got = channels_dvr.devices({})
         self.assertEqual([d["Channels"] for d in got], [[{"ID": "1"}], [], []])
         lineupview.build(config([channel(1, "Raccoon News")]), {}, got)
+
+    def test_dvr_names_are_coerced_to_text(self):
+        view = lineupview.build(config([channel(1, "Raccoon News", "40")]), {}, [
+            device("M3U-coaxmain", theirs("coax-1", "40", {"odd": 1}), theirs("coax-77", "77", 99)),
+            device("AB12", {"GuideNumber": "2.1", "GuideName": 42, "Station": "555"}, FriendlyName={"odd": 1}),
+            device("CD34", {"GuideNumber": "3.1", "GuideName": "KCAT"}, FriendlyName=7)])
+        self.assertEqual(view["rows"][0]["diff"], ["name"])
+        self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-77", "number": "77", "name": ""}])
+        self.assertEqual(view["others"], [{"source": "AB12", "number": "2.1", "name": "", "station": "555"},
+                                          {"source": "CD34", "number": "3.1", "name": "KCAT", "station": ""}])
+        for row in view["extra"] + view["others"]:
+            self.assertIsInstance(row["name"], str)
 
 
 class Matches(Case):
@@ -234,6 +266,44 @@ class Route(Served):
         self.assertTrue(first["checked"] and second["checked"])
         self.assertEqual(first["checked_at"], second["checked_at"])
         self.assertEqual(first["rows"][0]["diff"], [])
+
+    def test_concurrent_reads_share_one_dvr_read(self):
+        answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+        get = self.serve("http://dvr.example:8089")
+        entered, release, calls = threading.Event(), threading.Event(), []
+
+        def read(_cfg):
+            calls.append(1)
+            entered.set()
+            release.wait(10)
+            return answer
+
+        results = {}
+
+        def fetch(name, started):
+            started.set()
+            try:
+                results[name] = get()
+            except Exception as exc:  # noqa: BLE001 - shown by the assertions below
+                results[name] = exc
+
+        with mock.patch("app.channels_dvr.devices", side_effect=read):
+            first, second = threading.Event(), threading.Event()
+            t1 = threading.Thread(target=fetch, args=("one", first), daemon=True)
+            t2 = threading.Thread(target=fetch, args=("two", second), daemon=True)
+            t1.start()
+            self.assertTrue(entered.wait(10))     # the first read is inside the DVR call
+            t2.start()
+            self.assertTrue(second.wait(10))
+            time.sleep(0.3)   # let the second request reach the handler and wait on the lock
+            release.set()
+            t1.join(10)
+            t2.join(10)
+        self.assertEqual(len(calls), 1)
+        self.assertIsInstance(results["one"], dict)
+        self.assertIsInstance(results["two"], dict)
+        self.assertTrue(results["one"]["checked"] and results["two"]["checked"])
+        self.assertEqual(results["one"]["checked_at"], results["two"]["checked_at"])
 
     def test_route_without_a_dvr(self):
         with mock.patch("app.channels_dvr.devices") as read:

@@ -298,6 +298,7 @@ class App:
         self.testing = set()        # provider ids with a Test already running (Test is synchronous)
         self.testing_lock = threading.Lock()
         self.dvr_devices = None     # (url, read at, devices, error): the lineup view's last read of Channels DVR
+        self.dvr_devices_lock = threading.Lock()   # one such read at a time; concurrent misses share its answer
         self.lineup_match = None    # the last Match the TV lineup run: {lineup, state, done, total, created, off, ...}
         # Unsaved Auto-match suggestions (the Channels page's checks included) live on disk until you Save or
         # Discard them, so a reload, another device or a restart never loses them and nothing is applied for you.
@@ -2971,12 +2972,17 @@ class Handler(BaseHTTPRequestHandler):
             if cached and cached[0] == url and time.time() - cached[1] < 30:
                 url, at, devices, error = cached
             else:
-                try:
-                    devices = dvr.devices(cfg)
-                except dvr.DvrError as exc:   # the message can hold the address and its login
-                    error = lazy("app.guide.dvrguide")._error(exc)
-                at = time.time()
-                app.dvr_devices = (url, at, devices, error)
+                with app.dvr_devices_lock:    # a second miss waits, then takes the first read's answer
+                    cached = app.dvr_devices
+                    if cached and cached[0] == url and time.time() - cached[1] < 30:
+                        url, at, devices, error = cached
+                    else:
+                        try:
+                            devices = dvr.devices(cfg)
+                        except dvr.DvrError as exc:   # the message can hold the address and its login
+                            error = lazy("app.guide.dvrguide")._error(exc)
+                        at = time.time()
+                        app.dvr_devices = (url, at, devices, error)
         view = lazy("app.lineupview").build(cfg, self._picked_catalogs(cfg), devices,
                                             lambda c, _lineup: app.with_provider_numbers(c))
         view.update(checked_at=int(at) if devices is not None else 0, error=error)
