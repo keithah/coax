@@ -29,8 +29,20 @@ def _live_snapshot(cfg, lineup_id):
     """What the connector cares about: the numbered rows, the livetv documents' stamps, the Base URL."""
     from app.guide import output
     # M1: uuid/logo/group ride in the M3U beside id/number/name, so they belong in the hash.
+    # M1 residual: so does tvc-guide-stationid (output.sends_station off the channel's guide
+    # station_id and the lineup's guide mode; numbered rows carry no station of their own, and
+    # the raw guide.station_id is the fallback when the lineup cannot be found). A station-only
+    # change then re-provisions instead of leaving Jellyfin/Emby mapping the old station.
+    lineup = output.find_lineup(cfg, lineup_id)
+
+    def station_of(ch):
+        if lineup is not None:
+            return output.sends_station(lineup, ch)
+        return ((ch.get("guide") or {}).get("station_id") or "")
+
     rows = [(str(ch.get("id")), number, name, ch.get("uuid") or "", ch.get("logo") or "",
-             ch.get("group") or "") for ch, number, name in output.numbered(cfg, lineup_id)]
+             ch.get("group") or "", station_of(ch))
+            for ch, number, name in output.numbered(cfg, lineup_id)]
 
     def stamp(path):
         try:

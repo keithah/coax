@@ -182,6 +182,16 @@ class LiveSyncerTest(unittest.TestCase):
             self.syncer.sync_all()
             self.assertEqual(self.fake.provisions(), [("provision", "main")], field)
 
+    def test_station_id_change_provisions(self):
+        # M1 residual: the tvc-guide-stationid the livetv M3U carries belongs in the snapshot
+        # hash, so a station-only change re-provisions even though id/number/name are unchanged.
+        self.cfg["channels"][0]["guide"] = {"mode": "gracenote", "station_id": "11111"}
+        self.syncer.sync_all()          # consume the guide addition itself
+        self.fake.calls.clear()
+        self.cfg["channels"][0]["guide"]["station_id"] = "22222"
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+
     def test_summary_reports_opted_lineups_while_gate_off(self):
         # M2: gate only controls `enabled`; opted ids are still reported.
         self.cfg["jellyfin"]["live_enabled"] = False
