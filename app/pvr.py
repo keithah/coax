@@ -240,8 +240,8 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
     livetv renderer takes games from game_entries verbatim, so PVR EPG must merge the same
     elements here or game channels never have guide data. Only uids numbered() lists (and the
     only_uid filter, when set) appear; programmes are kept when they overlap [start, end).
-    The server handler does not pass the window (it is not this module's to change), so an
-    omitted bound defaults like the handler's: now-3h to three days on.
+    The server handler passes the window it parsed (h_pvr_epg's start/end); an omitted bound
+    defaults like the handler's: now-3h to three days on.
     """
     wanted = [u for u in game_uids if only_uid is None or u == only_uid]
     if not wanted:
@@ -402,7 +402,11 @@ def capabilities(cfg, catalogs=None):
     a stream with complete DRM data (see _complete_drm) -- the same predicate stream_desc
     emits on, for any provider (M1: counting only FastChannels understated the capability
     whenever another provider's complete data was emitted). FairPlay never counts: it is not
-    in the emittable KEY_SYSTEMS map.
+    in the emittable KEY_SYSTEMS map. Note the deliberate asymmetry: stream_desc also merges
+    DRM fields from the channel's own stream ref (the ref-merge in its step 1), so a ref-only
+    completion can emit per-channel DRM while this capabilities flag stays false — it counts
+    catalog-level data only. Dormant in production: no catalog or ref carries a complete
+    block today.
     Deferred: Option 2 coax-proxied short manifest/license URLs, if ever needed.
     """
     drm = False
