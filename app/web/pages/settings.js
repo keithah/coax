@@ -37,7 +37,7 @@ let zapPlace = { country: "USA", postal: "" };
 let zapTurn = 0;
 let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 // Channels DVR admin reads (Outputs tab): each section loads and fails on its own, and none of this state
-// is part of the Settings draft or save(). Read-only until a write is maintainer-verified (plan Task 5 gate).
+// is part of the Settings draft or save(). Read-only.
 let dvrAdminStarted = false;
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
@@ -179,8 +179,7 @@ async function loadGuide() {
   if (root === mine) drawGuide();
 }
 // Channels DVR admin reads, in the Outputs tab under the Channels DVR card: backups, maintenance status,
-// clients and their settings, and Trash. Read-only in this step: no write button ships here until the
-// maintainer has clicked that action once against the real DVR (plan Task 5 gate). Every read is a GET
+// clients and their settings, and Trash. Read-only (apart from downloading a backup): every read is a GET
 // through the dvr* helpers in api.js, each section loads and fails on its own (a per-section callout, never
 // the config form), Refresh refetches only its section, and nothing here touches the draft or save().
 function loadDvrAdmin() {
@@ -214,7 +213,7 @@ function dvrAdminHead(title, desc, what) {
   return `<div class="card-head"><div><h2>${esc(title)}</h2><p class="faint small">${desc}</p></div><button type="button" class="btn btn-sm" data-dvradmin-refresh="${esc(what)}">${icon("refresh")}Refresh</button></div>`;
 }
 function dvrAdminBackupsHtml(data, error) {
-  const head = dvrAdminHead("Channels DVR backups", "The backups Channels DVR keeps of its library and settings, as the DVR lists them. Downloading a backup is switched on here: the maintainer verified it against the real DVR on 2026-12-14. Creating, deleting and restoring a backup are not switched on here yet: each one ships only after it has been clicked through once against the real DVR.", "backups");
+  const head = dvrAdminHead("Channels DVR backups", "The backups Channels DVR keeps of its library and settings, as the DVR lists them. You can download a backup from here. Creating, deleting and restoring a backup are not available here yet — manage those in Channels DVR.", "backups");
   let body = "";
   if (error) body = dvrAdminErrorHtml("Backups", error);
   else if (!data) body = `<p class="faint small" style="margin:0">Reading backups…</p>`;
@@ -243,7 +242,7 @@ function dvrAdminFramesLine(frames) {
   return "status read from Channels DVR";
 }
 function dvrAdminMaintenanceHtml(frames, framesError, missing, missingError) {
-  const head = dvrAdminHead("Channels DVR maintenance", "What the DVR reports about its upkeep. Read-only: a maintenance action appears here only after it has been verified once against the real DVR.", "maintenance");
+  const head = dvrAdminHead("Channels DVR maintenance", "What the DVR reports about its upkeep. This is a status list only — there are no maintenance actions to run here yet.", "maintenance");
   const framesPart = framesError ? dvrAdminErrorHtml("Frames status", framesError)
     : frames == null ? `<p class="faint small" style="margin:0">Reading frames status…</p>`
     : `<p class="small" style="margin:0">Frames: ${esc(dvrAdminFramesLine(frames))}</p>`;
@@ -259,17 +258,22 @@ function dvrAdminMaintenanceHtml(frames, framesError, missing, missingError) {
   return `${head}<div class="card-body stack" style="gap:10px">${framesPart}${missingPart}</div>`;
 }
 function dvrAdminTrashHtml(data, error) {
-  const head = dvrAdminHead("Channels DVR Trash", "Files in the DVR's Trash, most recently deleted first. Read-only: emptying Trash and bringing files back are not available here yet.", "trash");
+  const head = dvrAdminHead("Channels DVR Trash", "Files in the DVR's Trash, most recently deleted first. Emptying Trash and bringing files back are not available here yet — manage Trash in Channels DVR.", "trash");
   let body = "";
   if (error) body = dvrAdminErrorHtml("Trash", error);
   else if (!data) body = `<p class="faint small" style="margin:0">Reading Trash…</p>`;
   else {
     const items = dvrAdminItems(data, "trash", "items", "files");
-    const rows = items.map((t) => {
+    // The server asks the DVR for at most 100 rows (limit=100) and this renders at most
+    // those: a full Trash render would build thousands of DOM rows for a read-only list.
+    const shown = items.slice(0, 100);
+    const rows = shown.map((t) => {
       const date = dvrAdminField(t, "deleted", "date_deleted", "DateDeleted", "Deleted", "deleted_at", "time", "Time");
       return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><span style="min-width:0;overflow-wrap:anywhere">${esc(dvrAdminField(t, "Name", "name", "Path", "path", "Title", "title", "FileName", "filename", "file", "id", "ID") || "—")}</span><span class="faint small">${esc(date)}</span></div>`;
     }).join("");
-    body = `<p class="small" style="margin:0"><strong>${plural(items.length, "item")} in Trash</strong></p>`
+    const countNote = items.length > shown.length
+      ? ` <span class="faint">(showing the first ${shown.length} of ${items.length} loaded)</span>` : "";
+    body = `<p class="small" style="margin:0"><strong>${plural(items.length, "item")} in Trash</strong>${countNote}</p>`
       + (rows || `<p class="faint small" style="margin:0">Trash is empty.</p>`);
   }
   return `${head}<div class="card-body stack" style="gap:10px">${body}</div>`;
@@ -386,7 +390,7 @@ function dvrAdminClientEditorHtml(c, mine, glob, error, globalError, loading, fo
   return `<div class="stack" style="gap:8px;margin:8px 0 4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px" data-dvrclienteditor="${esc(forCid || dvrAdminClientId(c))}"><p class="small" style="margin:0"><strong>${esc(name)}</strong></p><div class="row row-wrap" style="gap:6px 14px">${fields}</div>${body}</div>`;
 }
 function dvrAdminClientsHtml(data, error, q, openCid, editorFor) {
-  const head = dvrAdminHead("Channels DVR clients", "Every client in the DVR registry — connected and most recently seen first, the rest folded away. Read-only: settings, renaming and removing a client are not switched on here yet.", "clients");
+  const head = dvrAdminHead("Channels DVR clients", "Every client in the DVR registry — connected and most recently seen first, the rest folded away. Click a client to read its settings. Changing its settings, renaming it and removing it are not available here yet — manage clients in Channels DVR.", "clients");
   let body = "";
   if (error) body = dvrAdminErrorHtml("Clients", error);
   else body = `<div class="field"><label for="dvrAdminClientSearch">Search clients</label><input class="input" id="dvrAdminClientSearch" data-dvrclientq type="search" value="${esc(q || "")}" placeholder="Name, device or platform" autocomplete="off"></div><div id="dvrAdminClientList">${dvrAdminClientsListHtml(data, q, openCid, editorFor)}</div>`;

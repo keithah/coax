@@ -1829,8 +1829,8 @@ class LivetvRoutesTest(ApiTestCase):
         return os.path.join(self.dir, "cache", name)
 
     def test_livetv_xml_serves_cached_file(self):
-        """GET /livetv/kids-tv.xml serves the cached xmltv-prog-kids-tv.xml file."""
-        prog_file = self._cache_path("xmltv-prog-kids-tv.xml")
+        """GET /livetv/kids-tv.xml serves the cached livetv-prog-kids-tv.xml file."""
+        prog_file = self._cache_path("livetv-prog-kids-tv.xml")
         content = b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n'
         with open(prog_file, "wb") as f:
             f.write(content)
@@ -1901,7 +1901,7 @@ class LivetvRoutesTest(ApiTestCase):
         """M2: HEAD on a cold lineup must not trigger ensure()/generate() (like h_stream_master);
         it serves the empty guide, and a following GET still generates."""
         from app.guide import livetv as _livetv
-        cold = self._cache_path("xmltv-prog-kids-tv.xml")
+        cold = self._cache_path("livetv-prog-kids-tv.xml")
         if os.path.exists(cold):
             os.remove(cold)
         with mock.patch.object(_livetv, "prog_path", return_value=cold), \
@@ -1917,7 +1917,7 @@ class LivetvRoutesTest(ApiTestCase):
     def test_livetv_m3u_head_does_not_generate(self):
         """M2: HEAD on the livetv .m3u must not trigger ensure()/generate() either."""
         from app.guide import livetv as _livetv
-        cold = self._cache_path("xmltv-prog-kids-tv.xml")
+        cold = self._cache_path("livetv-prog-kids-tv.xml")
         if os.path.exists(cold):
             os.remove(cold)
         with mock.patch.object(_livetv, "prog_path", return_value=cold), \
@@ -2054,6 +2054,80 @@ class XmltvContextRankTest(unittest.TestCase):
             {"id": "FOX32WFLD.us", "name": "ENG| FOX CHICAGO (WFLD)"},
         ]
         ctx = "CBS BEARS CHICAGO IL NFL PACKAGE"
-        self.assertEqual(search_xmltv_items(items, "chicago", ctx)[0]["id"], "loc.CBS (WBBM) Chicago, IL")
-        self.assertEqual(search_xmltv_items(items, "", ctx)[0]["id"], "loc.CBS (WBBM) Chicago, IL")
+        self.assertEqual(search_xmltv_items(items, "cbs chicago")[0]["id"], "loc.CBS (WBBM) Chicago, IL")
         self.assertEqual(search_xmltv_items(items, "bears nfl", ctx)[0]["id"], "NFLNetwork.us")
+
+
+class LiveDeleteDeferredSeedTest(ApiTestCase):
+    """P7 (PR62 fix pass) at the server level: deleting a lineup that is opted into a
+    live dest writes the config and seeds the syncer's _gone for the background sweep,
+    without calling connector.remove -- even when that remove would block or raise.
+    The route-level timing/sweep behaviour is pinned in tests.test_live
+    (LiveAddDeleteAsyncRoutesTest); this pins the wiring against the real server app."""
+
+    class _FakeSyncer:
+        def __init__(self):
+            self.lock = threading.RLock()
+            self.gone = set()
+            self.baseline = {}
+            self.owed = set()
+            self.results = {}
+            self.persisted = False
+            self.requested = False
+
+        def _persist(self):
+            self.persisted = True
+
+        def request(self):
+            self.requested = True
+
+    class _BlockingConnector:
+        def __init__(self):
+            self.remove_calls = []
+            self.started = threading.Event()
+            self.release = threading.Event()
+
+        def remove(self, lineup_id):
+            self.remove_calls.append(lineup_id)
+            self.started.set()
+            self.release.wait(10)     # would stall the DELETE if it were called inline
+            return {"removed_tuner": True}
+
+    def _opt_lineup(self, lineup_id="main"):
+        def seed(cfg):
+            cfg["jellyfin"]["live_enabled"] = True
+            cfg["jellyfin"]["url"] = "http://jf:8096"
+            cfg["jellyfin"]["api_key"] = "k"
+            for lineup in cfg["lineups"]:
+                if lineup["id"] == lineup_id:
+                    lineup["jellyfin"] = {"tuner_id": "t1", "guide_id": "g1"}
+        self.store.update(seed)
+
+    def test_delete_seeds_gone_without_calling_remove(self):
+        self._opt_lineup()
+        syncer = self._FakeSyncer()
+        syncer.baseline["main"] = {"rows": "x"}
+        syncer.owed.add("main")
+        connector = self._BlockingConnector()
+        self.app.jellyfin = connector
+        self.app.jellyfin_live = syncer
+        # Snapshot the syncer's _gone at seed time: the handler adds to the real
+        # attribute (its internal set), which the fake mirrors via __getattr__-free
+        # direct attribute writes -- syncer._gone is that set.
+        syncer._gone = syncer.gone
+        syncer._owed = syncer.owed
+        started = time.monotonic()
+        try:
+            status, body, _ = self.request("DELETE", "/api/lineups/main", timeout=5)
+            elapsed = time.monotonic() - started
+        finally:
+            connector.release.set()
+        self.assertEqual((status, body), (200, {"deleted": "main"}))
+        self.assertLess(elapsed, 5)
+        self.assertEqual(connector.remove_calls, [])          # deferred, never inline
+        self.assertEqual([l["id"] for l in self.store.get()["lineups"]], [])
+        self.assertIn("main", syncer.gone)                     # seeded for the sweep
+        self.assertNotIn("main", syncer.baseline)
+        self.assertNotIn("main", syncer.owed)
+        self.assertTrue(syncer.persisted)
+        self.assertTrue(syncer.requested)

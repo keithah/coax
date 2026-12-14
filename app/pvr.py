@@ -432,21 +432,25 @@ def capabilities(cfg, catalogs=None):
     """{"recorder": "none", "recordings": false, "timers": false, "drm": bool} for /pvr/v1.
 
     The recorder block is inert in v1 (nothing reads it), so the answer is always "none".
-    drm is data-driven under D-A1 Option 1 and now counts exactly what stream_desc would emit:
-    true when any enabled provider's catalog carries a stream with complete DRM data (see
-    _complete_drm), OR when any cfg channel's merged stream (the channel's main catalog stream
-    with its main ref's DRM fields merged in, _merged_stream -- the same merge and predicate
-    stream_desc's step 1 runs) is complete, so a ref-only completion (a channel whose ref alone
-    carries the missing manifest/license/type) flips the capability just as it emits per-channel
-    DRM. FairPlay never counts: it is not in the emittable KEY_SYSTEMS map. Dormant in
-    production: no catalog or ref carries a complete block today.
+    drm is data-driven under D-A1 Option 1 and counts exactly what stream_desc would emit
+    for a real channel: true only when some cfg channel's merged stream (the channel's main
+    catalog stream with its main ref's DRM fields merged in, _merged_stream -- the same merge
+    and predicate stream_desc's step 1 runs) is complete, so a ref-only completion (a channel
+    whose ref alone carries the missing manifest/license/type) flips the capability just as
+    it emits per-channel DRM. A complete-DRM stream sitting in a provider catalog but
+    referenced by NO channel deliberately does not count: the capability must describe what
+    Kodi will actually be offered, and scanning every enabled provider's whole catalog on
+    each capabilities call was unbounded work for a stream nobody can tune. FairPlay never
+    counts: it is not in the emittable KEY_SYSTEMS map. Dormant in production: no catalog
+    or ref carries a complete block today.
     Deferred: Option 2 coax-proxied short manifest/license URLs, if ever needed.
     """
     drm = False
     if D_A1_APPROVED and catalogs is not None:
         lookup = _capabilities_catalog_lookup(catalogs)
         # Merged (catalog + main ref) completeness over every cfg channel's main ref: the same
-        # predicate stream_desc emits with, so a ref-only completion counts here too.
+        # predicate stream_desc emits with, so a ref-only completion counts here too. There is
+        # deliberately no catalog-wide phase: an unreferenced catalog stream never flips this.
         for ch in (cfg or {}).get("channels") or []:
             if not isinstance(ch, dict):
                 continue
@@ -458,27 +462,6 @@ def capabilities(cfg, catalogs=None):
             if _complete_drm(merged) is not None:
                 drm = True
                 break
-        if not drm:
-            for provider in (cfg or {}).get("providers") or []:
-                if not isinstance(provider, dict) or provider.get("enabled", True) is False:
-                    continue
-                try:
-                    entry = catalogs.get(provider.get("id"))
-                except Exception:  # noqa: BLE001 - one unreadable catalog never flips the capability
-                    log.warning("pvr: catalog of %s unreadable for capabilities", provider.get("id"),
-                                exc_info=True)
-                    continue
-                streams = []
-                if isinstance(entry, dict):
-                    if isinstance(entry.get("by_id"), dict):
-                        streams = list(entry["by_id"].values())
-                    elif isinstance(entry.get("catalog"), dict):
-                        streams = entry["catalog"].get("streams") or []
-                    elif isinstance(entry.get("streams"), list):
-                        streams = entry["streams"]
-                if any(_complete_drm(stream) is not None for stream in streams):
-                    drm = True
-                    break
         # A ref-only completion on a channel with no catalog at all (catalogs.get returned no
         # entry for its provider) is still a merged stream _merged_stream can complete from
         # the ref alone; like stream_desc with catalog_lookup=None it counts here.

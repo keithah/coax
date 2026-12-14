@@ -141,7 +141,7 @@ class LiveSyncer:
     """Keeps one dest's (Jellyfin's or Emby's) live tuners in step with coax. Register with the store."""
 
     def __init__(self, store, dest, connector, debounce=3.0, tick_seconds=TICK_SECONDS,
-                 xmltv_refresh=None, snapshot_func=None, start=True):
+                 xmltv_refresh=None, snapshot_func=None, start=True, prog_sync=None):
         self.store = store
         self.dest = dest
         self.connector = connector
@@ -149,6 +149,11 @@ class LiveSyncer:
         self.tick_seconds = tick_seconds
         self.xmltv_refresh = xmltv_refresh or _default_xmltv_refresh
         self.snapshot_func = snapshot_func or (lambda cfg, lineup_id: _live_snapshot(cfg, lineup_id, dest))
+        # Settles this lineup's programmes document after a refresh: a callable (cfg, lineup_id)
+        # that brings prog_path up to date synchronously (main wires guide.livetv.prepare_lineups,
+        # the Timer's own synchronous regen). None leaves the document to that Timer, and a changed
+        # stamp then re-provisions on a later pass — the behaviour before the loop fix.
+        self.prog_sync = prog_sync
         self.lock = threading.RLock()        # one conversation with the dest server at a time
         self._state_lock = threading.Lock()
         self._wake = threading.Event()
@@ -419,6 +424,26 @@ class LiveSyncer:
         for lineup_id in opted:
             self._sync(cfg, lineup_id, force=False, tick=tick, refreshed=refreshed)
 
+    def _settle_prog(self, lineup_id):
+        """Bring this lineup's programmes document up to date, if a settler was wired.
+
+        The refresh rebuilds the lineup guide; that file is the fallback source of the programmes
+        document, so its new stamp invalidates the document's cache key and the document is
+        regenerated (Timer or a request). Capturing `applied` before that regen left the baseline
+        holding the pre-regen stamp: the next pass saw a changed snapshot, refreshed again, and
+        provisioned again — every pass, forever. Settling here, before `applied` is captured,
+        puts the settled stamp in the baseline, so a pass that changed nothing (identical guide,
+        identical document) provisions nothing. Best effort, like everything else here: a failed
+        settle leaves the old stamp in the baseline and the next pass retries whole.
+        """
+        if self.prog_sync is None:
+            return
+        try:
+            self.prog_sync(self.store.get(), lineup_id)
+        except Exception:  # noqa: BLE001 - the document settles later; the next pass retries
+            log.exception("%s live: settling the programmes document of lineup %s failed",
+                          self.dest, lineup_id)
+
     def _sync(self, cfg, lineup_id, force=False, tick=False, refreshed=None):
         with self.lock:
             # Re-read the config under the lock: a Remove, a lineup delete or a gate change may
@@ -474,7 +499,9 @@ class LiveSyncer:
                 # Record only the snapshot provisioning is about to apply. Re-reading the config
                 # after the remote writes could mark a Base URL (or row) change that arrived
                 # mid-flight as already pushed; taking it before the call leaves it for the next
-                # pass instead.
+                # pass instead. The programmes document is settled first (see _settle_prog), so the
+                # baseline carries the stamp the provisioned guide actually serves.
+                self._settle_prog(lineup_id)
                 applied = self.snapshot_func(self.store.get(), lineup_id)
                 answer = self.connector.provision(lineup_id)
                 result["created"] = bool((answer or {}).get("created"))
@@ -541,6 +568,8 @@ class LiveSyncer:
                     self._owed.add(lineup_id)
             # Capture the inputs the connector is about to apply, not the config after the
             # remote writes (a Base URL change mid-flight must stay owed for the next pass).
+            # The programmes document is settled first, as in _sync (see _settle_prog).
+            self._settle_prog(lineup_id)
             applied = self.snapshot_func(self.store.get(), lineup_id)
             try:
                 answer = self.connector.provision(lineup_id)

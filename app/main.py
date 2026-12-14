@@ -76,12 +76,12 @@ def start_dvr_sync(store, m3u_func=None):
         return None
 
 
-def start_live_sync(store, dest, connector):
+def start_live_sync(store, dest, connector, prog_sync=None):
     """Keep one dest's (Jellyfin/Emby) live tuners in step with config changes and provider refreshes."""
     try:
         livetv = importlib.import_module("app.livetv")
-        return livetv.LiveSyncer(store, dest, connector).register()
-    except Exception:  # noqa: BLE001 - live TV works without the syncer; the Add button still provisions
+        return livetv.LiveSyncer(store, dest, connector, prog_sync=prog_sync).register()
+    except Exception:  # noqa: BLE001 - coax works without the live syncer; the Add button still provisions
         log.exception("%s live sync failed to start", dest)
         return None
 
@@ -292,8 +292,11 @@ def main(argv=None):
         except Exception:  # noqa: BLE001 - coax works without Jellyfin and Emby
             log.exception("%s on demand failed to start", cls)
             setattr(app, dest, None)
-    app.jellyfin_live = start_live_sync(store, "jellyfin", app.jellyfin) if app.jellyfin else None
-    app.emby_live = start_live_sync(store, "emby", app.emby) if app.emby else None
+    def _prog_sync(cfg, lineup_id):    # settle one lineup's livetv programmes doc before its snapshot is taken
+        importlib.import_module("app.guide.livetv").prepare_lineups(
+            cfg, app.browser, only={lineup_id})
+    app.jellyfin_live = start_live_sync(store, "jellyfin", app.jellyfin, prog_sync=_prog_sync) if app.jellyfin else None
+    app.emby_live = start_live_sync(store, "emby", app.emby, prog_sync=_prog_sync) if app.emby else None
     try:
         importlib.import_module("app.snapshots").start(store)
     except Exception:  # noqa: BLE001 - backups are optional

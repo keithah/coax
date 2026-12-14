@@ -736,8 +736,12 @@ class ConstantsTest(unittest.TestCase):
         self.assertEqual(livetv.HORIZON_SECONDS, 3 * 86400)
 
     def test_prog_path_format(self):
+        # livetv-prog-<id>.xml, never xmltv-prog-<id>.xml: the xmltv- namespace holds the plain
+        # lineup guides (xmltv.guide_path), so xmltv-prog-main.xml would collide with the guide
+        # of a lineup whose id is "prog-main".
         path = livetv.prog_path("main")
-        self.assertIn("xmltv-prog-main.xml", path)
+        self.assertIn("livetv-prog-main.xml", path)
+        self.assertEqual(os.path.basename(path), "livetv-prog-main.xml")
 
     def test_prog_path_bad_id_raises(self):
         with self.assertRaises(ValueError):

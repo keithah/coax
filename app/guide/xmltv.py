@@ -122,6 +122,26 @@ def _write_json_atomic(path, data):
         raise
 
 
+def _same_file(path, other):
+    """True when two files already on disk hold identical bytes (chunked, so a whole guide is never
+    read into memory at once). A missing or unreadable file is never the same."""
+    try:
+        if os.path.getsize(path) != os.path.getsize(other):
+            return False
+    except OSError:
+        return False
+    try:
+        with open(path, "rb") as a, open(other, "rb") as b:
+            while True:
+                chunk_a, chunk_b = a.read(256 * 1024), b.read(256 * 1024)
+                if chunk_a != chunk_b:
+                    return False
+                if not chunk_a:
+                    return True
+    except OSError:
+        return False
+
+
 def _unlink(path):
     try:
         os.unlink(path)
@@ -291,7 +311,12 @@ class _LineupWriter:
         self.covered = set()       # coax channel ids with at least one program
 
     def finish(self, final_path):
-        """Assemble the lineup file and move it into place atomically."""
+        """Assemble the lineup file and move it into place atomically, unless it is already there byte for byte.
+
+        An unchanged guide keeps its old file (and mtime): replacing it anyway would look like a fresh
+        guide to every mtime-keyed consumer — the livetv programmes cache key, the live syncer's
+        snapshot — and churn one more rebuild and provisioning out of a refresh that changed nothing.
+        """
         self.channels.close()
         self.programmes.close()
         folder = os.path.dirname(final_path)
@@ -304,7 +329,9 @@ class _LineupWriter:
                     with open(part, encoding="utf-8") as f:
                         shutil.copyfileobj(f, out)
                 out.write("</tv>\n")
-            _atomic_replace(tmp, final_path)
+            if not _same_file(tmp, final_path):
+                _atomic_replace(tmp, final_path)
+            _unlink(tmp)      # already gone after os.replace; a no-op then
         except BaseException:
             _unlink(tmp)
             raise

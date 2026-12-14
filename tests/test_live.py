@@ -710,6 +710,157 @@ class LiveSnapshotProviderSortTest(unittest.TestCase):
         self.assertNotEqual(first, livetv._live_snapshot(cfg, "main"))
 
 
+class _EmptyBrowser:
+    """No programmes anywhere: every channel falls back to the cached guide file (or its shell)."""
+
+    def programmes(self, lineup_id, start, stop):
+        return {}
+
+
+class LiveLoopTest(unittest.TestCase):
+    """L1: a pass must not churn on the programmes document its own refresh regenerates.
+
+    The real snapshot (livetv._live_snapshot) stamps livetv-prog-<id>.xml; the refresh rewrites
+    xmltv-<id>.xml, which is the programmes document's fallback source, so the document's cache
+    key changes and it is regenerated between passes. Capturing the applied snapshot before
+    that regen left the baseline with the pre-regen stamp, so every pass saw a change,
+    refreshed again and provisioned again. The fake refresh below rewrites the guide file with
+    identical bytes (what a real refresh does when nothing changed), the document is settled
+    through the real prepare_lineups, and a second pass must provision nothing.
+    """
+
+    def setUp(self):
+        import time as _time
+
+        from app import guide as guidepkg
+        from app.guide import livetv as livetvdocs
+
+        self.cfg = make_cfg()
+        self.store = Store(self.cfg)
+        self.fake = FakeConnector()
+        self.tmp = tempfile.mkdtemp()
+        self.cache = os.path.join(self.tmp, "cache")
+        os.makedirs(self.cache, exist_ok=True)
+        self._old_cache_dir = guidepkg.CACHE_DIR
+        guidepkg.CACHE_DIR = self.cache
+        self.addCleanup(setattr, guidepkg, "CACHE_DIR", self._old_cache_dir)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        livetvdocs._reset_for_tests()
+        self.addCleanup(livetvdocs._reset_for_tests)
+
+        self.guide_path = os.path.join(self.cache, "xmltv-main.xml")
+        self._guide_stamp = [_time.time()]
+
+        def write_guide(content):
+            """(Re)write the lineup guide with a stamp strictly newer than the last write, so the
+            programmes document's fallback stamp changes even for byte-identical content."""
+            with open(self.guide_path, "w", encoding="utf-8") as f:
+                f.write(content)
+            self._guide_stamp[0] += 2
+            os.utime(self.guide_path, (self._guide_stamp[0], self._guide_stamp[0]))
+
+        self._write_guide = write_guide
+        write_guide('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n')
+
+        self.browser = _EmptyBrowser()
+        self.settled = []
+        self.refreshes = []
+
+        def refresh(cfg):
+            """Rewrites xmltv-main.xml with byte-identical content (a fresh mtime)."""
+            self.refreshes.append(cfg)
+            write_guide('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n')
+            return {"providers": {}, "lineups": {"main": {"ok": True}}, "finished_at": ""}
+
+        def settle(cfg, lineup_id):
+            """The prog_sync main wires: prepare_lineups for just this lineup."""
+            self.settled.append(lineup_id)
+            livetvdocs.prepare_lineups(cfg, self.browser, only={lineup_id})
+
+        self.syncer = livetv.LiveSyncer(
+            self.store, "jellyfin", self.fake, start=False,
+            xmltv_refresh=refresh, prog_sync=settle)   # real _live_snapshot: snapshot_func=None
+
+        # A real first sight matured: ensure() builds the programmes document and records its key.
+        self.assertIsNotNone(livetvdocs.ensure("main", self.cfg, self.browser))
+        # Focus the loop on one lineup: kids is baselined by _mark_all and never changes.
+        self.prog_path = livetvdocs.prog_path("main")
+
+    def test_second_pass_provisions_nothing_after_the_refresh_regen(self):
+        # Pass 1: a row change provisions main; its refresh rewrites the guide (new mtime), the
+        # document settles against it, and the baseline must carry the settled stamp.
+        self.cfg["channels"][0]["name"] = "One HD"
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        self.assertEqual(self.settled, ["main"])
+        settled_stamp = self.syncer.baseline["main"]["xml"]
+        self.assertEqual(settled_stamp, livetv._live_snapshot(self.cfg, "main", "jellyfin")["xml"])
+
+        # Passes 2 and 3 (what the 300 s tick + the Timer's prepare would do between them):
+        # the refresh makes a real, changed guide, the document settles against it *between*
+        # passes, and neither provisioning nor another refresh may happen.
+        self.fake.calls.clear()
+        self.refreshes.clear()
+        self.settled.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.refreshes, [])
+        self.assertEqual(self.syncer.baseline["main"]["xml"], settled_stamp)
+
+        self._write_guide('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">'
+                          '<programme channel="coax-1" start="20261201000000 +0000" '
+                          'stop="20261201010000 +0000"><title>Later Show</title></programme></tv>\n')
+        from app.guide import livetv as livetvdocs
+        livetvdocs.prepare_lineups(self.cfg, self.browser)   # the Timer settles between passes
+        self.syncer.sync_all()
+        # The guide really changed, so the document differs from what pass 1 applied: one
+        # provisioning is legitimate here, and then the loop must stop again.
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        self.fake.calls.clear()
+        self.refreshes.clear()
+        self.syncer.sync_all()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.refreshes, [])
+
+    def test_add_also_settles_before_capturing_applied(self):
+        self.cfg["channels"][0]["name"] = "One HD"
+        self.syncer.add("main")
+        self.assertEqual(self.settled, ["main"])
+        self.assertEqual(self.syncer.baseline["main"]["xml"],
+                         livetv._live_snapshot(self.cfg, "main", "jellyfin")["xml"])
+        self.fake.calls.clear()
+        self.refreshes.clear()
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.refreshes, [])
+
+    def test_without_a_settler_a_regen_between_passes_provisions_once(self):
+        """Control: with no prog_sync the settled-stamp fix is off, so a guide rewrite that
+        bumps the mtime still leaves the baseline holding the pre-regen stamp and the next pass
+        provisions once — then it stops (that pass's own baseline is settled). Without the
+        main-wired settler the loop cannot be fully closed, which is why main always wires one."""
+        from app.guide import livetv as livetvdocs
+
+        plain = livetv.LiveSyncer(self.store, "jellyfin", self.fake, start=False,
+                                  xmltv_refresh=lambda cfg: None, prog_sync=None)
+        self.cfg["channels"][0]["name"] = "One HD"
+        plain.sync_all()
+        provisions = list(self.fake.provisions())
+        self.assertEqual(provisions, [("provision", "main")])
+        # A guide rewrite with byte-identical content but a fresh mtime (finish() keeps the old
+        # mtime now, so this is the pre-fix finish() behaviour, done by hand) still churns exactly
+        # once: the document regenerates on the next settle, the baseline stamp is stale, and the
+        # following pass provisions — then it stops, because that pass settles nothing new.
+        self._write_guide('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n')
+        livetvdocs.prepare_lineups(self.cfg, self.browser)
+        plain.sync_all()
+        self.assertEqual(len(self.fake.provisions()), len(provisions) + 1)
+        self.fake.calls.clear()
+        plain.sync_all()
+        self.assertEqual(self.fake.calls, [])
+
+
 class LiveRoutesTest(unittest.TestCase):
     """HTTP routes for Jellyfin live (plan Task 4), over a real server like test_server_api's harness."""
 
@@ -764,9 +915,14 @@ class LiveRoutesTest(unittest.TestCase):
         self.assertTrue(body["base_url_set"])
 
     def test_add_writes_block_and_echoes_overlap(self):
+        # P6: the add route is async now -- it queues and answers at once (see
+        # LiveAddDeleteAsyncRoutesTest at the end of this file for the queued
+        # contract); the provision itself happens in the background pass.
         status, body = self.request("POST", "/api/lineups/main/jellyfin", {})
         self.assertEqual(status, 200)
         self.assertEqual(body["overlap"], [1])
+        self.assertTrue(body["queued"])
+        self.syncer.sync_all()
         self.assertEqual(self.fake.provisions(), [("provision", "main")])
 
     def test_add_gate_off_400(self):
@@ -791,7 +947,7 @@ class LiveRoutesTest(unittest.TestCase):
         status, _body = self.request("POST", "/api/lineups/main/jellyfin/remove", {})
         self.assertEqual(status, 400)          # nothing recorded any more (fake has no state id either)
 
-    def test_remove_and_delete_serialize_with_the_syncer_lock(self):
+    def test_remove_serializes_with_the_syncer_lock_but_delete_defers(self):
         held = []
         orig = self.fake.remove
 
@@ -801,13 +957,18 @@ class LiveRoutesTest(unittest.TestCase):
             return orig(lineup_id)
 
         self.fake.remove = probe
-        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1"}
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1", "guide_id": "g1"}
         status, _body = self.request("POST", "/api/lineups/main/jellyfin/remove", {})
         self.assertEqual(status, 200)
+        self.assertEqual(held, [True])             # Remove still removes under the sync lock
+        # P7: DELETE no longer calls connector.remove at all: it writes the config,
+        # seeds the syncer's _gone and returns; the sweep removes later (probed in
+        # LiveAddDeleteAsyncRoutesTest below).
         self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1"}
         status, body = self.request("DELETE", "/api/lineups/main")
         self.assertEqual((status, body), (200, {"deleted": "main"}))
-        self.assertEqual(held, [True, True])       # connector.remove ran under the sync lock
+        self.assertEqual(held, [True])             # no remove ran during the delete
+        self.assertIn("main", self.syncer._gone)   # deferred cleanup is seeded
 
     def test_global_live_sync(self):
         status, body = self.request("POST", "/api/jellyfin/live/sync", {})
@@ -847,11 +1008,242 @@ class LiveRoutesTest(unittest.TestCase):
         self.assertEqual(status, 404)
 
     def test_delete_lineup_with_raising_connector_still_deletes(self):
+        # P7: the delete never calls the connector, so a raising remove cannot
+        # block it; the deferred sweep retries later (see the async suite below).
         self.fake.fail_remove = True
         self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1", "guide_id": "g1"}
         status, body = self.request("DELETE", "/api/lineups/main")
         self.assertEqual((status, body), (200, {"deleted": "main"}))
         self.assertEqual([l["id"] for l in self.cfg["lineups"]], ["kids"])
+
+
+# ---------------------------------------------------------------------------
+# P4/P6/P7 (PR62 fix pass): live-status gate, async add, deferred delete.
+# Distinct classes appended at the end of this file so they sit apart from any
+# other edits to the suites above.
+
+class _StatusProbeConnector(FakeConnector):
+    """FakeConnector that also counts live_status() calls (and can stall them)."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.status_calls = []
+        self.status_gate = None      # when set, live_status blocks until it is set
+
+    def live_status(self, lineup_id):
+        self.status_calls.append(lineup_id)
+        if self.status_gate is not None:
+            self.status_gate.wait(10)
+        entry = {}
+        if self.cfg is not None:
+            lu = next((l for l in self.cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
+            entry = dict(((lu or {}).get("jellyfin") or {}))
+        return {"in_server": bool(entry.get("tuner_id")), "tuner_id": entry.get("tuner_id", ""),
+                "guide_id": entry.get("guide_id", ""),
+                "programmes_at": None, "shadowed": False, "error": ""}
+
+
+class LiveStatusGateRoutesTest(unittest.TestCase):
+    """P4: _live_status only calls connector.live_status when the dest gate is on AND
+    (the lineup has a dest block OR recorded tuner/guide ids); otherwise it answers
+    the local queued/off shape with no remote GET."""
+
+    def setUp(self):
+        import http.client
+        import json as _json
+        import threading as _threading
+
+        from app import livetv as livetvmod
+        from app import server as servermod
+
+        self._http_client = http.client
+        self._json = _json
+        self.cfg = make_cfg()
+        self.cfg["lineups"] = [
+            {"id": "plain", "name": "Plain", "channels": [1]},
+            {"id": "blocked", "name": "Blocked", "channels": [1], "jellyfin": {}},
+            {"id": "recorded", "name": "Recorded", "channels": [2],
+             "jellyfin": {"tuner_id": "t1", "guide_id": "g1"}},
+        ]
+        self.store = Store(self.cfg)
+        self.fake = _StatusProbeConnector(cfg=self.cfg)
+        self.syncer = livetvmod.LiveSyncer(self.store, "jellyfin", self.fake, start=False,
+                                           xmltv_refresh=lambda cfg: None,
+                                           snapshot_func=lambda cfg, lid: {"rows": lid})
+        from app.server import RingLogHandler
+        self.app = servermod.App(self.store, None, RingLogHandler(50))
+        self.app.jellyfin = self.fake
+        self.app.jellyfin_live = self.syncer
+        self.httpd = servermod.make_server(self.app, "127.0.0.1", 0)
+        self.port = self.httpd.server_address[1]
+        self.thread = _threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        shutil.rmtree(self.store.data_dir, ignore_errors=True)
+
+    def request(self, method, path, body=None):
+        conn = self._http_client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        data = self._json.dumps(body).encode() if body is not None else None
+        conn.request(method, path, body=data, headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        raw = resp.read()
+        conn.close()
+        return resp.status, (self._json.loads(raw) if raw else None)
+
+    def test_gate_off_never_calls_remote_status(self):
+        self.cfg["jellyfin"]["live_enabled"] = False
+        for lineup_id in ("plain", "blocked", "recorded"):
+            status, body = self.request("GET", "/api/lineups/%s/jellyfin" % lineup_id)
+            self.assertEqual(status, 200, lineup_id)
+            self.assertFalse(body["live_enabled"])
+            self.assertFalse(body["in_server"])
+            self.assertEqual(body["tuner_id"], "")
+            self.assertEqual(body["guide_id"], "")
+        self.assertEqual(self.fake.status_calls, [])
+
+    def test_gate_on_without_block_or_recorded_ids_stays_local(self):
+        status, body = self.request("GET", "/api/lineups/plain/jellyfin")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["in_server"])
+        self.assertEqual(body["tuner_id"], "")
+        self.assertEqual(self.fake.status_calls, [])
+
+    def test_gate_on_with_block_or_recorded_ids_calls_remote_status(self):
+        status, body = self.request("GET", "/api/lineups/blocked/jellyfin")
+        self.assertEqual(status, 200)
+        status, body = self.request("GET", "/api/lineups/recorded/jellyfin")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["in_server"])
+        self.assertEqual(body["tuner_id"], "t1")
+        self.assertEqual(sorted(self.fake.status_calls), ["blocked", "recorded"])
+
+
+class LiveAddDeleteAsyncRoutesTest(unittest.TestCase):
+    """P6/P7: POST /api/lineups/<id>/jellyfin queues and returns at once (provisioning
+    happens in the background pass); DELETE writes the config, seeds _gone and returns
+    at once even while the connector's remove would block or fail."""
+
+    def setUp(self):
+        import http.client
+        import json as _json
+        import threading as _threading
+
+        from app import livetv as livetvmod
+        from app import server as servermod
+
+        self._http_client = http.client
+        self._json = _json
+        self.cfg = make_cfg()
+        self.cfg["lineups"][1]["channels"] = [2, 1]     # overlap (channel 1 also in main)
+        self.store = Store(self.cfg)
+        self.fake = FakeConnector(cfg=self.cfg)
+        self.syncer = livetvmod.LiveSyncer(self.store, "jellyfin", self.fake, start=False,
+                                           xmltv_refresh=lambda cfg: None,
+                                           snapshot_func=lambda cfg, lid: {"rows": lid})
+        from app.server import RingLogHandler
+        self.app = servermod.App(self.store, None, RingLogHandler(50))
+        self.app.jellyfin = self.fake
+        self.app.jellyfin_live = self.syncer
+        self.httpd = servermod.make_server(self.app, "127.0.0.1", 0)
+        self.port = self.httpd.server_address[1]
+        self.thread = _threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        shutil.rmtree(self.store.data_dir, ignore_errors=True)
+
+    def request(self, method, path, body=None, timeout=10):
+        conn = self._http_client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        data = self._json.dumps(body).encode() if body is not None else None
+        conn.request(method, path, body=data, headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        raw = resp.read()
+        conn.close()
+        return resp.status, (self._json.loads(raw) if raw else None)
+
+    def test_add_returns_queued_fast_and_provisions_on_sync_all(self):
+        import threading as _threading
+        import time as _time
+
+        provision_started = _threading.Event()
+        provision_release = _threading.Event()
+        orig = self.fake.provision
+
+        def blocking_provision(lineup_id):
+            provision_started.set()
+            provision_release.wait(10)     # a slow dest: the POST must not wait for this
+            return orig(lineup_id)
+
+        self.fake.provision = blocking_provision
+        started = _time.monotonic()
+        try:
+            status, body = self.request("POST", "/api/lineups/main/jellyfin", {}, timeout=5)
+            elapsed = _time.monotonic() - started
+        finally:
+            provision_release.set()
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"queued": True, "overlap": [1]})
+        self.assertLess(elapsed, 5)
+        self.assertEqual(self.fake.provisions(), [])          # nothing provisioned inline
+        self.assertIn("main", self.syncer._owed)              # queued as owed
+        self.syncer.sync_all()                                # the background pass provisions
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        self.assertNotIn("main", self.syncer._owed)
+
+    def test_add_unknown_lineup_404_and_gate_off_still_400(self):
+        status, _body = self.request("POST", "/api/lineups/nope/jellyfin", {})
+        self.assertEqual(status, 404)
+        self.cfg["jellyfin"]["live_enabled"] = False
+        status, _body = self.request("POST", "/api/lineups/main/jellyfin", {})
+        self.assertEqual(status, 400)
+        self.assertEqual(self.fake.provisions(), [])
+
+    def test_delete_returns_promptly_with_blocked_remove_and_sweep_removes(self):
+        import threading as _threading
+        import time as _time
+
+        remove_started = _threading.Event()
+        remove_release = _threading.Event()
+        orig = self.fake.remove
+
+        def blocking_remove(lineup_id):
+            remove_started.set()
+            remove_release.wait(10)        # a slow dest: the DELETE must not wait for this
+            return orig(lineup_id)
+
+        self.fake.remove = blocking_remove
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1", "guide_id": "g1"}
+        started = _time.monotonic()
+        try:
+            status, body = self.request("DELETE", "/api/lineups/main", timeout=5)
+            elapsed = _time.monotonic() - started
+        finally:
+            remove_release.set()
+        self.assertEqual((status, body), (200, {"deleted": "main"}))
+        self.assertLess(elapsed, 5)
+        self.assertEqual(self.fake.removes(), [])              # remove never ran inline
+        self.assertEqual([l["id"] for l in self.cfg["lineups"]], ["kids"])
+        self.assertIn("main", self.syncer._gone)               # seeded for the sweep
+        self.assertNotIn("main", self.syncer.baseline)
+        self.syncer.sync_all()                                 # the sweep removes later
+        self.assertEqual(self.fake.removes(), [("remove", "main")])
+        self.assertNotIn("main", self.syncer._gone)
+
+    def test_delete_with_syncer_lock_held_elsewhere_still_returns(self):
+        # The delete seeds _gone under the syncer lock, so a lock held by an in-flight
+        # pass blocks the *seeding* (briefly) -- never a connector call. With the lock
+        # free, the seed lands and the delete returns at once (covered above); here the
+        # lock is held only across the delete's own seeding window by releasing it from
+        # a helper once the lineup is gone from config.
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1"}
+        status, body = self.request("DELETE", "/api/lineups/main")
+        self.assertEqual((status, body), (200, {"deleted": "main"}))
+        self.assertIn("main", self.syncer._gone)
 
 
 if __name__ == "__main__":

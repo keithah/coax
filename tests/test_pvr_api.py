@@ -157,6 +157,11 @@ class PvrChannelsCase(PvrCase):
         status, data, _res = self.request("GET", "/pvr/v1/lineups/%s/channels" % lineup)
         return status, data
 
+    def add_fc_channel_ref(self):
+        """A channel whose main ref is fc1 stream 9 (the DRM fixture stream)."""
+        ch = _channel(3, "FC One", number="3", streams=[{"provider": "fc1", "stream_id": "9"}])
+        self.mutate(lambda cfg: cfg["channels"].append(ch))
+
     def add_fc_provider_with_catalog(self, streams):
         def seed(cfg):
             provider = configmod.default_provider()
@@ -657,18 +662,36 @@ class PvrCapabilitiesTests(PvrChannelsCase):
                                             "fc_tvg": "1"}])
         self.assertIs(self.capabilities()["drm"], False)
         # Manifest + license + explicit widevine type, as a fixture: Option 1 data-driven true.
+        # The stream must also be referenced by a channel (see
+        # test_catalog_only_stream_does_not_set_drm): the capability counts what
+        # stream_desc would emit for a real channel, not catalog-wide data.
         self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
+        self.add_fc_channel_ref()
         self.assertIs(self.capabilities()["drm"], True)
 
     def test_drm_true_for_xtream_provider_with_complete_data(self):
         # M1: an Xtream provider's complete DRM catalog data flips the capability too,
-        # matching stream_desc emission (any provider, not only FastChannels).
+        # matching stream_desc emission (any provider, not only FastChannels) -- for a
+        # channel referencing that stream.
         self.assertIs(self.capabilities()["drm"], False)
         cache = os.path.join(self.store.data_dir, "cache")
         os.makedirs(cache, exist_ok=True)
         with open(os.path.join(cache, "catalog-p1.json"), "w", encoding="utf-8") as f:
             json.dump({"streams": [{"stream_id": "9", "drm": dict(COMPLETE_DRM)}]}, f)
         self.app.catalogs.invalidate("p1")
+        self.assertIs(self.capabilities()["drm"], False)   # catalog-only: no channel refs stream 9
+        # A channel on p1 stream 9 makes the merged stream complete, like stream_desc.
+        ch = _channel(5, "Xtream DRM", streams=[{"provider": "p1", "stream_id": "9"}])
+        self.mutate(lambda cfg: cfg["channels"].append(ch))
+        self.assertIs(self.capabilities()["drm"], True)
+
+    def test_catalog_only_stream_does_not_set_drm(self):
+        # P3: a complete-DRM stream in a provider catalog that NO channel references
+        # must not flip the capability (the old catalog-wide scan did). Referencing
+        # it from a channel's main ref flips it again (channel-ref merged phases).
+        self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
+        self.assertIs(self.capabilities()["drm"], False)
+        self.add_fc_channel_ref()
         self.assertIs(self.capabilities()["drm"], True)
 
 
@@ -686,24 +709,46 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
                 return {"by_id": {str(s["stream_id"]): s for s in streams}}
         return Fake()
 
+    def _channel_ref_caps(self, providers, streams_by_provider, ch):
+        from app import pvr
+        cfg = {"providers": providers, "channels": [ch], "lineups": []}
+        return pvr.capabilities(cfg, catalogs=self.fake_catalogs(streams_by_provider))["drm"]
+
     def test_complete_counts_for_any_enabled_provider(self):
-        # M1: stream_desc emits DRM for any provider's complete catalog stream, so the
-        # capability must count any enabled provider -- not only FastChannels. The known-type
+        # M1/P3: stream_desc emits DRM for any provider's complete catalog stream when a
+        # channel's main ref points at it, so the capability counts any enabled provider
+        # -- not only FastChannels -- through the channel-ref merged stream. The known-type
         # predicate is the same _complete_drm map (fairplay does not count, see item 7 tests).
         complete = [{"stream_id": "9", "drm": dict(COMPLETE_DRM)}]
         fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
-        self.assertTrue(self.caps(fc_on, self.fake_catalogs({"fc1": complete}))["drm"])
-        self.assertFalse(self.caps([dict(fc_on[0], enabled=False)],
-                                   self.fake_catalogs({"fc1": complete}))["drm"])
+        fc_ch = {"id": 1, "uuid": "u1", "streams": [{"provider": "fc1", "stream_id": "9"}]}
+        self.assertTrue(self._channel_ref_caps(fc_on, {"fc1": complete}, fc_ch))
+        self.assertFalse(self._channel_ref_caps([dict(fc_on[0], enabled=False)],
+                                                {"fc1": complete}, fc_ch))
         xtream_on = [{"id": "p1", "type": "xtream", "enabled": True}]
-        self.assertTrue(self.caps(xtream_on, self.fake_catalogs({"p1": complete}))["drm"])
-        self.assertFalse(self.caps([dict(xtream_on[0], enabled=False)],
-                                   self.fake_catalogs({"p1": complete}))["drm"])
+        xt_ch = {"id": 1, "uuid": "u1", "streams": [{"provider": "p1", "stream_id": "9"}]}
+        self.assertTrue(self._channel_ref_caps(xtream_on, {"p1": complete}, xt_ch))
+        self.assertFalse(self._channel_ref_caps([dict(xtream_on[0], enabled=False)],
+                                                {"p1": complete}, xt_ch))
         fairplay = [{"stream_id": "9", "drm": {**COMPLETE_DRM, "license_type": "fairplay"}}]
-        self.assertFalse(self.caps(xtream_on, self.fake_catalogs({"p1": fairplay}))["drm"])
+        self.assertFalse(self._channel_ref_caps(xtream_on, {"p1": fairplay}, xt_ch))
+
+    def test_catalog_only_unused_stream_does_not_set_drm(self):
+        # P3: the catalog-wide phase-2 scan is gone. A complete-DRM stream in an enabled
+        # provider's catalog that no channel references (the caps() helper's cfg has no
+        # channels at all) must not flip the capability; point a channel at it and the
+        # channel-ref merged phase flips it again.
+        complete = [{"stream_id": "9", "drm": dict(COMPLETE_DRM)}]
+        fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
+        self.assertFalse(self.caps(fc_on, self.fake_catalogs({"fc1": complete}))["drm"])
+        xtream_on = [{"id": "p1", "type": "xtream", "enabled": True}]
+        self.assertFalse(self.caps(xtream_on, self.fake_catalogs({"p1": complete}))["drm"])
+        ch = {"id": 1, "uuid": "u1", "streams": [{"provider": "fc1", "stream_id": "9"}]}
+        self.assertTrue(self._channel_ref_caps(fc_on, {"fc1": complete}, ch))
 
     def test_incomplete_data_never_counts_no_type_invented(self):
         fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
+        ch = {"id": 1, "uuid": "u1", "streams": [{"provider": "fc1", "stream_id": "9"}]}
         variants = [
             {"manifest_url": COMPLETE_DRM["manifest_url"]},
             {"license_url": COMPLETE_DRM["license_url"], "license_type": "widevine"},
@@ -713,17 +758,18 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
         ]
         for drm in variants:
             streams = [{"stream_id": "9", "drm": drm}]
-            self.assertFalse(self.caps(fc_on, self.fake_catalogs({"fc1": streams}))["drm"], drm)
+            self.assertFalse(self._channel_ref_caps(fc_on, {"fc1": streams}, ch), drm)
 
     def test_top_level_drm_keys_count(self):
         fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
+        ch = {"id": 1, "uuid": "u1", "streams": [{"provider": "fc1", "stream_id": "9"}]}
         streams = [{"stream_id": "9", "drm_manifest_url": COMPLETE_DRM["manifest_url"],
                     "license_url": COMPLETE_DRM["license_url"], "license_type": "widevine"}]
-        self.assertTrue(self.caps(fc_on, self.fake_catalogs({"fc1": streams}))["drm"])
+        self.assertTrue(self._channel_ref_caps(fc_on, {"fc1": streams}, ch))
         # FairPlay is not an emittable known type (the Kodi addon translator treats it as
         # unknown), so even top-level complete FairPlay data must not count.
         streams[0]["license_type"] = "fairplay"
-        self.assertFalse(self.caps(fc_on, self.fake_catalogs({"fc1": streams}))["drm"])
+        self.assertFalse(self._channel_ref_caps(fc_on, {"fc1": streams}, ch))
 
     def test_ref_only_complete_drm_counts(self):
         # stream_desc merges the channel's main ref DRM fields over its catalog stream, so a
@@ -736,7 +782,8 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
         ch = {"id": 1, "uuid": "u1", "streams": [{"provider": "fc1", "stream_id": "9",
                                                   "drm_type": "widevine"}]}
         cfg = {"providers": fc_on, "channels": [ch], "lineups": []}
-        # The catalog alone is incomplete: no capability today.
+        # The catalog alone is incomplete: no capability (and, after P3, a complete
+        # unreferenced catalog stream would not flip it either).
         self.assertFalse(self.caps(fc_on, self.fake_catalogs({"fc1": incomplete}))["drm"])
         # Merged with the ref's drm_type it completes, for both caps and stream_desc.
         self.assertTrue(pvr.capabilities(cfg, catalogs=self.fake_catalogs({"fc1": incomplete}))["drm"])

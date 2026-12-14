@@ -112,7 +112,7 @@ def trash_list(cfg, call=None):
     """The DVR Trash, most recently deleted first: GET /dvr/files?deleted=1... Raw passthrough."""
     channels_dvr.require_on(cfg)
     call = call or channels_dvr._call
-    path = "/dvr/files?" + urlencode({"deleted": "1", "raw": "false", "sort": "date_deleted", "limit": "5000"})
+    path = "/dvr/files?" + urlencode({"deleted": "1", "raw": "false", "sort": "date_deleted", "limit": "100"})
     return call(cfg, "GET", path)
 
 
@@ -202,7 +202,8 @@ def maintenance(cfg, action, confirm=False, ids=None, call=None):
 
 
 # Client writes. Per-key settings URLs, not JSON: PUT …/settings/<cid>/<key>/<value> sets a
-# value, a bare PUT ending at the <key> sets it empty, and DELETE …/settings/<cid>/<key>
+# value (cid, key and value each quoted with safe="" — dots pass through), a bare PUT ending
+# at the <key> sets it empty, and DELETE …/settings/<cid>/<key>
 # restores inheritance (null in the API below). The empty-vs-delete distinction is
 # load-bearing and pinned by the URL-shape tests: "" is never a DELETE, None is never a
 # bare PUT. Single writes return the DVR's raw answer; the loops (copy/reset) return the
@@ -279,9 +280,14 @@ def _cid(cid):
 
 def _key(key):
     """A client-setting key for a write path: a non-empty string of at most 200 chars with
-    no ``/`` and no whitespace or control characters (it goes into the path raw, as one
-    dotted segment). Anything else is a DvrError 400 before any DVR call."""
+    no ``/`` and no whitespace or control characters, and neither ``.`` nor ``..`` (a bare
+    dot segment would let the path escape its slot once the key travels quoted or not).
+    The key is still quoted (``quote(key, safe="")``) at every path build, so characters
+    like ``?``, ``#`` or ``%`` can never alter the path's structure; ``.`` is unreserved
+    and stays, so ordinary dotted keys reach the DVR byte-identical. Anything else is a
+    DvrError 400 before any DVR call."""
     if not isinstance(key, str) or not key or len(key) > 200 or "/" in key \
+            or key in (".", "..") \
             or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in key):
         raise channels_dvr.DvrError("invalid client setting key %r" % (key,), 400)
     return key
@@ -313,15 +319,17 @@ def set_client_setting(cfg, cid, key, value, call=None):
     """Set one client setting: ``value=None`` DELETEs …/settings/<cid>/<key> (restore
     inheritance), ``value=""`` bare-PUTs that same path (path built ending at the key —
     no trailing segment), any other string PUTs …/<key>/<quote(value, safe="")>. The cid
-    is quoted, the dotted key goes in raw (validated). ``value`` must be a string or None;
-    anything else is a DvrError 400 before any DVR call. Returns the DVR's raw answer."""
+    and the key are both quoted with ``safe=""`` (dots are unreserved and stay, so a
+    dotted key arrives unchanged, while ``?``/``#``/``%`` in a key can never alter the
+    path). ``value`` must be a string or None; anything else is a DvrError 400 before
+    any DVR call. Returns the DVR's raw answer."""
     channels_dvr.require_on(cfg)
     cid = _cid(cid)
     key = _key(key)
     if value is not None and not isinstance(value, str):
         raise channels_dvr.DvrError("client setting value must be a string or null", 400)
     call = call or channels_dvr._call
-    path = "/dvr/clients/settings/" + quote(cid, safe="") + "/" + key
+    path = "/dvr/clients/settings/" + quote(cid, safe="") + "/" + quote(key, safe="")
     if value is None:
         return call(cfg, "DELETE", path)
     if value == "":

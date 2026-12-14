@@ -416,7 +416,7 @@ class DvrAdminReadTests(DvrTestCase):
         self.assertEqual(trash_qs["deleted"], ["1"])
         self.assertEqual(trash_qs["raw"], ["false"])
         self.assertEqual(trash_qs["sort"], ["date_deleted"])
-        self.assertEqual(trash_qs["limit"], ["5000"])
+        self.assertEqual(trash_qs["limit"], ["100"])
         self.assertEqual(calls[1], ("GET", "/dvr/pruner/deleted?raw=false"))
         self.assertEqual(calls[2], ("GET", "/dvr/frames?scope=detected"))
 
@@ -702,10 +702,28 @@ class DvrAdminClientWriteTests(DvrTestCase):
                     self.cfg(), cid, "foo.bar", "v"))
 
     def test_bad_keys_are_400_with_zero_calls(self):
-        for key in ("", "a/b", "a b", "a\tb", "a\nb", "a\x01b", "a\x7fb", "x" * 201, None, 123, ["a"]):
+        for key in ("", ".", "..", "a/b", "a b", "a\tb", "a\nb", "a\x01b", "a\x7fb", "x" * 201, None, 123, ["a"]):
             with self.subTest(key=key):
                 self.assert400NoCalls(lambda key=key: dvradmin.set_client_setting(
                     self.cfg(), "cid1", key, "v"))
+
+    def test_key_with_query_or_fragment_chars_is_quoted_into_one_segment(self):
+        # P1: a key like "a?b" must not be able to inject a query string (or a fragment,
+        # or a percent-encoded traversal) into the settings path: with safe="" it lands
+        # percent-encoded in its own segment, and the path keeps exactly three segments.
+        for key, quoted in (("a?b", "a%3Fb"), ("a#b", "a%23b"), ("a%b", "a%25b"),
+                            ("a&b", "a%26b"), ("a..b", "a..b")):
+            with self.subTest(key=key):
+                self.fake.requests.clear()
+                dvradmin.set_client_setting(self.cfg(), "cid1", key, "v")
+                calls = self.fake.calls()
+                self.assertEqual(calls, [("PUT", "/dvr/clients/settings/cid1/%s/v" % quoted)])
+                path = urlparse(calls[0][1]).path
+                self.assertEqual(path.split("/"), ["", "dvr", "clients", "settings", "cid1", quoted, "v"])
+                self.assertEqual(urlparse(calls[0][1]).query, "")
+                self.assertEqual(urlparse(calls[0][1]).fragment, "")
+        # ".." and "." as a whole key are rejected outright (above, zero calls); a dotted
+        # key only differs from them by carrying real segments, and dots survive quoting.
 
     # -- set_client_setting ---------------------------------------------------------
 

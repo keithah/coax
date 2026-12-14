@@ -385,11 +385,11 @@ export const api = {
   // the browser budget must outlast the server's or a live save is reported as failed while
   // it is still running. (The server caps each tuner/guide POST at LIBRARY_TIMEOUT = 120 s.)
   lineupJellyfin: (id) => get(routes.lineupJellyfin(id), { timeout: 75000 }),
-  addLineupToJellyfin: (id) => post(routes.lineupJellyfin(id), {}, { timeout: 600000 }),
+  addLineupToJellyfin: (id) => post(routes.lineupJellyfin(id), {}, { timeout: 30000 }),   // add is async now (queued; the sync pass provisions)
   syncLineupJellyfin: (id) => post(routes.lineupJellyfinSync(id), {}, { timeout: 600000 }),
   removeLineupJellyfin: (id) => post(routes.lineupJellyfinRemove(id), {}, { timeout: 300000 }),
   lineupEmby: (id) => get(routes.lineupEmby(id), { timeout: 75000 }),
-  addLineupToEmby: (id) => post(routes.lineupEmby(id), {}, { timeout: 600000 }),
+  addLineupToEmby: (id) => post(routes.lineupEmby(id), {}, { timeout: 30000 }),   // add is async now (queued; the sync pass provisions)
   syncLineupEmby: (id) => post(routes.lineupEmbySync(id), {}, { timeout: 600000 }),
   removeLineupEmby: (id) => post(routes.lineupEmbyRemove(id), {}, { timeout: 300000 }),
   jellyfinLiveSync: () => post(routes.jellyfinLiveSync(), {}),

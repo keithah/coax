@@ -5303,29 +5303,40 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_lineup_delete(self, lineup_id):
         cfg = self.app.store.get()
-        find_lineup(cfg, lineup_id)     # 404 before anything is touched
-        # Hold each live syncer's lock across the remote cleanup AND the config write: a pass
-        # that already captured this lineup waits here, then rechecks the opt-in under its
-        # lock and stops; releasing between the two steps could let it provision again.
-        with ExitStack() as stack:
-            for dest in ("jellyfin", "emby"):
-                syncer = getattr(self.app, dest + "_live", None)
-                if syncer is not None:
-                    stack.enter_context(syncer.lock)
-            cfg = self.app.store.get()
-            lineup = find_lineup(cfg, lineup_id)
-            for dest in ("jellyfin", "emby"):
-                if dest in lineup:
-                    try:
-                        connector = getattr(self.app, dest)
-                        if connector is not None:
-                            connector.remove(lineup_id)   # best-effort: its tuner/guide goes with the lineup
-                    except Exception:  # noqa: BLE001 - a failed removal never blocks the delete (the syncer's pass is the backstop)
-                        log.warning("could not remove %s live objects for deleted lineup %s", dest, lineup_id, exc_info=True)
-            def mutate(c):
-                find_lineup(c, lineup_id)
-                c["lineups"] = [l for l in c["lineups"] if l["id"] != lineup_id]
-            self.app.store.update(mutate)
+        lineup = find_lineup(cfg, lineup_id)     # 404 before anything is touched
+        opted = [dest for dest in ("jellyfin", "emby") if dest in lineup]
+        # Mutate the config first, then hand the remote cleanup to each opted dest's
+        # syncer as owed-gone work. Holding a syncer lock across connector.remove()
+        # (and, transitively, the connector's own VOD lock) made a delete wait on
+        # unrelated in-flight sync/VOD work and on a slow dest server; instead the
+        # delete returns as soon as the config write lands and the _gone markers are
+        # seeded — the next background pass rechecks the lineup under its lock, sees
+        # it gone, and removes its tuner/guide (a failure stays owed and retries).
+        # A pass that captured this lineup before the write waits on the syncer lock
+        # only for the brief seeding below, then rechecks the opt-in and stops.
+        def mutate(c):
+            find_lineup(c, lineup_id)
+            c["lineups"] = [l for l in c["lineups"] if l["id"] != lineup_id]
+        self.app.store.update(mutate)
+        for dest in opted:
+            syncer = getattr(self.app, dest + "_live", None)
+            if syncer is None:
+                continue    # no syncer running for this dest: nothing to seed (see _live())
+            try:
+                with syncer.lock:
+                    syncer._gone.add(lineup_id)
+                    syncer.baseline.pop(lineup_id, None)
+                    syncer._owed.discard(lineup_id)
+                    syncer.results.pop(lineup_id, None)
+                    syncer._persist()
+            except Exception:  # noqa: BLE001 - seeding must never block (or undo) the delete
+                log.warning("could not seed the %s live cleanup for deleted lineup %s; "
+                            "its next pass will still sweep it", dest, lineup_id, exc_info=True)
+                continue
+            # Caveat: the _gone sweep only runs while that dest's live gate is on
+            # (a gate-off pass is a pause that keeps pending cleanups). The marker is
+            # persisted, so turning the gate back on sweeps the deferred removal then.
+            syncer.request()
         return {"deleted": lineup_id}
 
     # ------------------------------------------------------------ Channels DVR source per lineup
@@ -5548,19 +5559,52 @@ class Handler(BaseHTTPRequestHandler):
                "overlap": self._live_overlap(cfg, dest, lineup_id),
                "in_server": False, "tuner_id": "", "guide_id": "", "programmes_at": None,
                "shadowed": False, "error": ""}
-        if out["dest_url_set"] and hasattr(connector, "live_status"):
+        # Only a lineup that could actually be live on the dest merits the remote
+        # GET /System/Configuration/livetv: the gate must be on AND the lineup must
+        # have a dest block or a recorded tuner/guide id. Every other card answers
+        # from local state alone (in_server False, no recorded ids) — the shape the
+        # UI already renders for an unprovisioned lineup, and no remote call a slow
+        # or down dest server can stall. (A queued-but-unprovisioned lineup — block
+        # present, nothing recorded yet — reports queued/off here, as before.)
+        block = lineup.get(dest) or {}
+        recorded = bool((block.get("tuner_id") or block.get("guide_id")
+                         or (getattr(connector, "state", {}) or {}).get("livetv", {}).get(lineup_id, {}).get("tuner_id")
+                         or (getattr(connector, "state", {}) or {}).get("livetv", {}).get(lineup_id, {}).get("guide_id")))
+        has_block = dest in lineup
+        if out["live_enabled"] and out["dest_url_set"] and (has_block or recorded) \
+                and hasattr(connector, "live_status"):
             out.update(self._live_call(connector.live_status, lineup_id))
         return out
 
+    def _live_queue_add(self, dest, syncer, lineup_id):
+        """Mark a lineup owed so the next background pass provisions it, without blocking
+        this request on the guide rebuild or the dest server. Lives on the server side
+        because the queueing primitive is the syncer's existing lock/state: the owed set
+        is what ``sync_all`` retries, and dropping any stale baseline forces the pass to
+        provision instead of taking the lineup for a first sight. Persisted under the
+        lock (the syncer's own contract for ``_persist``) so a restart keeps the debt."""
+        with syncer.lock:
+            syncer._owed.add(lineup_id)
+            syncer.baseline.pop(lineup_id, None)
+            syncer._gone.discard(lineup_id)
+            syncer._persist()
+        syncer.request()
+
     def _live_add(self, dest, lineup_id):
+        """Queue this lineup for live provisioning and return at once: the background
+        pass (debounced config change / ``request()`` wake) does the XMLTV rebuild and
+        the dest calls, so a slow guide or server never stalls this POST. The response
+        is ``{"queued": True, "overlap": [...]}``; progress and failures land in the
+        lineup's live status (``last_sync``) like any other pass."""
         self._body_object()
         _connector, syncer = self._live(dest)
         cfg = self.app.store.get()
         find_lineup(cfg, lineup_id)
         if not lazy("app.livetv").live_on(cfg, dest):
             raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
-        result = self._live_call(syncer.add, lineup_id) or {}
-        return dict(result, overlap=self._live_overlap(self.app.store.get(), dest, lineup_id))
+        self._live_queue_add(dest, syncer, lineup_id)
+        return {"queued": True,
+                "overlap": self._live_overlap(self.app.store.get(), dest, lineup_id)}
 
     def _live_sync(self, dest, lineup_id):
         _connector, syncer = self._live(dest)

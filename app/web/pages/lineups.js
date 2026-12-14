@@ -3,7 +3,7 @@ import { api, routes } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, copyText, fmtInt, fmtAgo, switchHtml } from "../ui.js";
 import { invalidate, loadConfig } from "../state.js";
 
-let root, lineups = [], channels = [], base = "";
+let root, lineups = [], channels = [], base = "", liveCfg = null;   // liveCfg: the loaded config's jellyfin/emby live_enabled gates
 let dvr = {}; // lineup id -> GET /api/lineups/<id>/dvr result (or {error})
 let cols = {}; // lineup id -> GET /api/lineups/<id>/collections result (or {error})
 let live = { jellyfin: {}, emby: {} }; // dest -> lineup id -> GET /api/lineups/<id>/<dest> result (or {error})
@@ -53,6 +53,7 @@ async function load() {
     const [l, c, cfg] = await Promise.all([api.listLineups(), api.listChannels().catch(() => []), loadConfig(true).catch(() => null)]);
     if (gen !== loadGen) return;
     lineups = l; channels = c; loadFailed = false;
+    liveCfg = cfg;
     base = (cfg?.server?.base_url || location.origin).replace(/\/+$/, "");
   } catch (e) {
     if (gen !== loadGen) return;
@@ -65,10 +66,29 @@ async function load() {
   loadLive(gen);
 }
 
+// Is this dest's live gate on in the loaded config? Unknown cfg (loadConfig failed) is
+// treated as on, so a config hiccup never hides live blocks the server would answer for.
+function liveGateOn(dest) {
+  if (!liveCfg) return true;
+  return liveCfg[dest]?.live_enabled === true;
+}
+
+// Does this lineup carry the dest's opt-in block (presence = opted in, even {})?
+function lineupHasDestBlock(l, dest) {
+  return !!l && Object.prototype.hasOwnProperty.call(l, dest);
+}
+
 // Jellyfin/Emby live status per lineup, loaded after the cards like loadDvr (a slow server never blocks the page).
+// A dest whose gate is off needs no status at all for lineups that never opted in, and a
+// lineup with no block for a dest has nothing live to ask about: both are skipped (the
+// card slot stays empty via liveBlock), so the page makes no per-lineup live request a
+// switched-off or never-added dest would only stall on. Error isolation is per lineup.
 async function loadLive(gen) {
   for (const dest of ["jellyfin", "emby"]) {
+    const gateOn = liveGateOn(dest);
     await Promise.all(lineups.map(async (l) => {
+      if (!gateOn && !lineupHasDestBlock(l, dest)) return;
+      if (gateOn && !lineupHasDestBlock(l, dest) && !live[dest][l.id]?.in_server) return;
       try { live[dest][l.id] = await api["lineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); }
       catch (e) { live[dest][l.id] = { error: e.message }; }
       if (gen !== undefined && gen !== loadGen) return;
@@ -276,6 +296,15 @@ function dvrBlock(l) {
 // tuner_id, guide_id, programmes_at, shadowed, error.
 function liveBlock(l, dest) {
   const n = LIVE_DESTS_UI[dest].name;
+  // Nothing to show (and no status was fetched) when this dest's gate is off for a
+  // lineup that never opted in: the card slot stays empty instead of repeating a
+  // "live TV is switched off" note for every lineup on the page. The gate check is
+  // guarded (typeof) so an extracted/stubbed copy without the page config still
+  // renders its blocks; in the page, liveCfg is always declared.
+  const cfgNow = typeof liveCfg !== "undefined" ? liveCfg : null;
+  const gateOn = !cfgNow || cfgNow[dest]?.live_enabled === true;
+  const hasDestBlock = !!l && Object.prototype.hasOwnProperty.call(l, dest);
+  if (!gateOn && !hasDestBlock) return "";
   const d = live[dest][l.id];
   if (!d) return `<span class="skel" style="width:60%;height:32px"></span>`;
   if (d.error && !d.dest) return `<p class="faint small" style="color:var(--bad)">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} ${n} live TV status could not load: ${esc(String(d.error).split("\n")[0].slice(0, 160))}</p>`;
@@ -593,8 +622,11 @@ function liveModal(l, dest) {
     try {
       const r = await api["addLineupTo" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id);
       m.close();
+      // The add is queued server-side now: provisioning runs in the background, so
+      // watchLive below polls the status until the tuner/guide are reported live.
       toast(d.in_server ? `Updated in ${n} live TV` : `Added to ${n} live TV`,
-            r?.programmes_at ? "Tuner and guide are live." : "Tuner created; guide programs usually appear within a minute or two.", "ok", 6000);
+            r?.queued ? "Provisioning in the background; the tuner and guide appear shortly."
+                      : "Tuner created; guide programs usually appear within a minute or two.", "ok", 6000);
       invalidate("lineups");
       await load();
       watchLive(l, dest);

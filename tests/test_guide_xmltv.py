@@ -658,6 +658,31 @@ class OutputTests(unittest.TestCase):
         text = output.m3u(make_config(), "uk")
         self.assertIn("/stream/uuid-5.ts", text)
 
+    def test_finish_keeps_an_identical_guide_and_its_mtime(self):
+        """_LineupWriter.finish with bytes identical to the file in place leaves it untouched:
+        an unchanged refresh must not bump the mtime every stamp-keyed consumer watches."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "xmltv-main.xml")
+            first = xmltv._LineupWriter(d, "main")
+            first.channels.write('  <channel id="coax-1"></channel>\n')
+            first.finish(path)
+            with open(path, "rb") as f:
+                built = f.read()
+            stamp = os.stat(path).st_mtime_ns
+
+            same = xmltv._LineupWriter(d, "main")
+            same.channels.write('  <channel id="coax-1"></channel>\n')
+            same.finish(path)
+            self.assertEqual(os.stat(path).st_mtime_ns, stamp)     # not replaced
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), built)
+
+            changed = xmltv._LineupWriter(d, "main")
+            changed.channels.write('  <channel id="coax-2"></channel>\n')
+            changed.finish(path)
+            with open(path, "rb") as f:
+                self.assertNotEqual(f.read(), built)               # a real change replaces
+
     def test_xmltv_path(self):
         with mock.patch.object(guide, "CACHE_DIR", "/data/cache"):
             self.assertEqual(output.xmltv_path("main"), "/data/cache/xmltv-main.xml")

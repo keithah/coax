@@ -1,6 +1,6 @@
 """Live TV programmes XMLTV renderer.
 
-generate(lineup_id, cfg, browser, now=None) writes an XMLTV file (xmltv-prog-<lineup_id>.xml) with:
+generate(lineup_id, cfg, browser, now=None) writes an XMLTV file (livetv-prog-<lineup_id>.xml) with:
   - A <channel> shell for every listed (non-game) channel in the lineup.
   - <programme> elements from browser.programmes() for channels that have them.
   - Fallback: for channels with no browser data, <programme> elements copied from today's
@@ -296,14 +296,19 @@ def _prune_inflight(lineup_id):
             _inflight.pop(lineup_id, None)
 
 
-def prepare_lineups(cfg, browser, now=None):
+def prepare_lineups(cfg, browser, now=None, only=None):
     """Synchronously regenerate every ever-requested lineup whose cache key has changed.
 
     Called from the Timer thread (every CHECK_SECONDS). Blocks on the per-lineup inflight lock
     so the Timer thread may wait; request threads only ever take the non-blocking path in ensure().
+
+    only, when given, settles just those lineups: the live syncer settles its own lineup after a
+    refresh, before it snapshots (a lineup it must settle was by construction ensure()'d by a
+    request or a previous pass, so the ever-requested gate below still applies). Lineups the
+    `only` set names that are not requested are left alone, exactly as without it.
     """
     with _guard:
-        requested = set(_requested)
+        requested = set(_requested) if only is None else set(_requested) & set(only)
 
     for lineup_id in requested:
         # Prune lineups no longer in cfg: never regenerate them, forget their recorded key.
@@ -374,7 +379,10 @@ def prog_path(lineup_id):
 
     Raises ValueError for an unsafe lineup id (like guide_path).
     """
-    return os.path.join(guide.cache_dir(), f"xmltv-prog-{guide.check_id(lineup_id, 'lineup id')}.xml")
+    # livetv-prog-<id>.xml, never xmltv-prog-<id>.xml: a lineup whose id starts with "prog-" (or is "prog-<other>")
+    # would collide with the plain guide file xmltv-<prog-id>.xml if this lived under xmltv-, and cleanup
+    # could not tell the two apart.
+    return os.path.join(guide.cache_dir(), f"livetv-prog-{guide.check_id(lineup_id, 'lineup id')}.xml")
 
 
 def _generate_written(lineup_id, cfg, browser, now=None):
