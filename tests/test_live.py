@@ -1,6 +1,7 @@
 """app.livetv.LiveSyncer: the generic push syncer for Jellyfin/Emby live TV (plan Task 3)."""
 
 import copy
+import json
 import os
 import shutil
 import tempfile
@@ -244,6 +245,45 @@ class LiveSyncerTest(unittest.TestCase):
         self.syncer.register()
         self.assertIn(self.syncer.on_change, self.store.listeners)
         self.syncer.request()      # must not raise; due is set in the past-ish debounce window
+
+
+class LiveSnapshotProviderSortTest(unittest.TestCase):
+    """_live_snapshot must order a provider-sorted lineup by the provider's own numbers, exactly as
+    lineup_m3u does (server.with_provider_numbers): a provider renumbering then changes the snapshot
+    hash, so the live tuners are re-provisioned instead of keeping the old order."""
+
+    def setUp(self):
+        from app.providers import catalog
+        self.catalog = catalog
+        self.tmp = tempfile.mkdtemp()
+        self._data_dir = catalog.DATA_DIR
+        catalog.DATA_DIR = self.tmp
+        catalog._memo.pop("p1", None)
+
+    def tearDown(self):
+        self.catalog.DATA_DIR = self._data_dir
+        self.catalog._memo.pop("p1", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_catalog(self, nums):
+        path = self.catalog.cache_path("p1")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        streams = [{"stream_id": sid, "name": "Stream " + sid, "group": "G", "num": num}
+                   for sid, num in nums.items()]
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"groups": ["G"], "streams": streams}, handle)
+        self.catalog._memo.pop("p1", None)      # the file changed: do not serve the parsed copy
+
+    def test_provider_renumber_changes_the_snapshot_and_equal_numbers_do_not(self):
+        cfg = make_cfg()
+        cfg["lineups"] = [{"id": "main", "name": "Main", "channels": [1, 2], "jellyfin": {},
+                           "sort": "provider"}]
+        self.write_catalog({"1": "10", "2": "20"})
+        first = livetv._live_snapshot(cfg, "main")
+        self.assertEqual(first, livetv._live_snapshot(cfg, "main"))     # unchanged: same snapshot
+        self.assertFalse(any("_pnum" in ch for ch in cfg["channels"]))  # stored cfg never mutated
+        self.write_catalog({"1": "300", "2": "20"})                     # channel 2 now sorts first
+        self.assertNotEqual(first, livetv._live_snapshot(cfg, "main"))
 
 
 class LiveRoutesTest(unittest.TestCase):

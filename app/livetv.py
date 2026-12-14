@@ -34,6 +34,32 @@ def _live_snapshot(cfg, lineup_id):
     # the raw guide.station_id is the fallback when the lineup cannot be found). A station-only
     # change then re-provisions instead of leaving Jellyfin/Emby mapping the old station.
     lineup = output.find_lineup(cfg, lineup_id)
+    if lineup is not None and lineup.get("sort") == "provider":
+        # Parity with the livetv M3U (server.App.lineup_m3u): a provider-sorted lineup is ordered by
+        # each channel's provider number, injected as _pnum on a deep copy (App.with_provider_numbers /
+        # App.provider_num: the number_stream ref else the first stream, its catalog stream's "num").
+        # Without it a provider renumbering changed the served M3U but not this snapshot, so the tuners
+        # kept the old order. The catalogs are the same cache files App.catalogs reads.
+        from app.providers import catalog as catalogmod
+        cfg = copy.deepcopy(cfg)
+        lineup = output.find_lineup(cfg, lineup_id)
+        by_provider = {}
+        for ch in cfg.get("channels") or []:
+            ref = ch.get("number_stream") or (ch.get("streams") or [None])[0]
+            num = ""
+            if ref:
+                pid = ref.get("provider")
+                if pid not in by_provider:
+                    try:
+                        entry = catalogmod.load(pid)
+                    except Exception:  # noqa: BLE001 - no catalog: "" like App.provider_num on a miss
+                        log.exception("live snapshot: catalog of %s unreadable for provider numbers", pid)
+                        entry = None
+                    by_provider[pid] = {str(s.get("stream_id")): s
+                                        for s in (entry or {}).get("streams") or [] if isinstance(s, dict)}
+                stream = by_provider[pid].get(ref.get("stream_id"))
+                num = str((stream or {}).get("num") or "")
+            ch["_pnum"] = num
 
     def station_of(ch):
         if lineup is not None:
