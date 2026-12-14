@@ -53,8 +53,8 @@ DOWN_FOR = 30.0
 _down = {}   # provider id -> time.monotonic() until which a tune does not ask FC
 # The Kodi DRM pairing check inside resolve(): one bounded manifest read (body cap and an overall deadline of its
 # own, still capped by the caller's deadline when it has one). Only a resolve whose preview carried a license_url
-# pays it; clear channels are unchanged. Production bridged channels are not resolved today (fcsync leaves them to
-# the bridge), so the capture is dormant there until a follow-up resolves bridged channels.
+# pays it; clear channels are unchanged. fcsync resolves bridged channels under its per-run cap
+# (BRIDGED_RESOLVE_PER_RUN), populating this capture during normal catalog syncs.
 DRM_PAIR_DEADLINE = 10.0
 DRM_PAIR_CAP = 1 << 20
 
