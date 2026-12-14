@@ -9,7 +9,11 @@ bridge's address and its tune count) and the bridge's playlist (<address>/channe
 at the bridge, on that line only, so the bridge never gets more tunes than it has.
 
 State file {data_dir}/cache/fastchannels-<provider_id>.json:
-  {"resolved": {fc_id: {"play_url", "xmltv_id"}}, "owned": [fc_id], "in_use": [fc_id],
+  {"resolved": {fc_id: {"play_url", "xmltv_id", and when a preview carries them, raw for the Kodi handoff:
+                        "preview_url", "license_url", "license_type" (only when the preview itself carries a
+                        type-ish field, kept raw), "license_headers"/"custom_headers", "drm_unfetchable": true
+                        when the preview's manifest candidate did not answer anonymously as a DRM playlist}},
+   "owned": [fc_id], "in_use": [fc_id],
    "sync": {"at": iso, "error": str, "enabled": int, "disabled": int, "owned": int},
    "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes),
    "plain_guide": true when FC's native output is off (see GUIDE),
@@ -47,6 +51,12 @@ PLAYLIST_DEADLINE = 120   # whole-playlist reads (bridge, feed): past this the a
 GUIDE = "/feeds/default/native"     # FC's built-in feed of all enabled channels: <GUIDE>/m3u and <GUIDE>/epg.xml
 DOWN_FOR = 30.0
 _down = {}   # provider id -> time.monotonic() until which a tune does not ask FC
+# The Kodi DRM pairing check inside resolve(): one bounded manifest read (body cap and an overall deadline of its
+# own, still capped by the caller's deadline when it has one). Only a resolve whose preview carried a license_url
+# pays it; clear channels are unchanged. Production bridged channels are not resolved today (fcsync leaves them to
+# the bridge), so the capture is dormant there until a follow-up resolves bridged channels.
+DRM_PAIR_DEADLINE = 10.0
+DRM_PAIR_CAP = 1 << 20
 
 # Tuning (resolve) and the syncer (reconcile) both rewrite a provider's state file: each load_state ... save_state
 # runs under that provider's lock, held only around the file, never across a call to FC.
@@ -384,6 +394,30 @@ def channel_state(channel):
     return ""
 
 
+def _catalog_drm(root, resolved):
+    """The catalog "drm" block app.pvr._complete_drm reads, built from a resolved entry's raw capture, or {} when
+    nothing was captured: a bridged channel without a capture then keeps its exact old entry (bridge clear URL and
+    fc_tvg). The preview manifest candidate is preferred over the play address (the Task 5 probe: on directv both
+    serve SAMPLE-AES anonymously; on session-bound sources neither pairs and the channel falls back to the bridge).
+    A captured type is passed raw under "license_type"; app.pvr validates it against its known key systems, and
+    nothing here derives one."""
+    license_url = resolved.get("license_url")
+    if not isinstance(license_url, str) or not license_url:
+        return {}
+    block = {}
+    manifest = resolved.get("preview_url") or resolved.get("play_url") or ""
+    if isinstance(manifest, str) and manifest:
+        block["manifest_url"] = root + manifest if manifest.startswith("/") else manifest
+    block["license_url"] = license_url
+    kind = resolved.get("license_type")
+    if isinstance(kind, str) and kind.strip():
+        block["license_type"] = kind
+    headers = resolved.get("license_headers") or resolved.get("custom_headers")
+    if isinstance(headers, dict) and headers:
+        block["license_headers"] = {str(k): str(v) for k, v in headers.items()}
+    return block
+
+
 def fetch_catalog(provider, save=True):
     """{"groups", "streams"}, and with a DRM bridge line "bridged" (how many channels it plays) and "bridge_error".
     save=False (a Test) leaves the state as it is."""
@@ -439,6 +473,7 @@ def fetch_catalog(provider, save=True):
         resolved = state["resolved"].get(sid) or {}
         play = bridge.get(sid) or resolved.get("play_url") or ""
         logo = channel.get("logo_display_url") or ""
+        drm_block = _catalog_drm(root, resolved) if sid in bridge else {}
         streams.append({
             "stream_id": sid,
             "name": channel.get("name") or sid,
@@ -455,6 +490,7 @@ def fetch_catalog(provider, save=True):
             # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
             # only this (a bridge id saved as the guide would outlive FC's feed coming back).
             **({"fc_tvg": resolved.get("xmltv_id") or feed.get((num, name), "")} if sid in bridge else {}),
+            **({"drm": drm_block} if drm_block else {}),
         })
     pid = str(provider.get("id"))
     if save:
@@ -470,6 +506,41 @@ def fetch_catalog(provider, save=True):
     return result
 
 
+def _preview_text(data, channel, keys):
+    """The first non-empty string under any of `keys` in the preview's channel, then the preview itself."""
+    for obj in (channel, data):
+        for key in keys:
+            value = obj.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+    return ""
+
+
+def _manifest_paired(provider, url, deadline):
+    """One bounded anonymous read of a DRM manifest candidate: paired only when it answers a playlist carrying an
+    EXT-X-KEY with METHOD=SAMPLE-AES (the Task 5 probe's directv case). Anything else - an error, a non-playlist or
+    a clear playlist - is not paired: the caller records drm_unfetchable instead of guessing, and the channel keeps
+    playing through the bridge. Never raises."""
+    if not url:
+        return False
+    end = time.monotonic() + DRM_PAIR_DEADLINE
+    if deadline is not None:
+        end = min(end, deadline)
+    absolute = url if "://" in url else base(provider) + (url if url.startswith("/") else "/" + url)
+    try:
+        resp = get(absolute, provider, label="FastChannels DRM manifest check", deadline=end, stream=True)
+    except ProviderError:
+        return False
+    try:
+        body = read_body(resp, end, "FastChannels DRM manifest check", DRM_PAIR_CAP)
+    except (ProviderError, requests.RequestException):
+        return False
+    finally:
+        resp.close()
+    text = body.decode("utf-8", "ignore")
+    return text.lstrip().startswith("#EXTM3U") and "EXT-X-KEY" in text and "SAMPLE-AES" in text
+
+
 def resolve(provider, fc_id, deadline=None, gen=None):
     """Ask FC for a channel's play address and XMLTV id, and keep them in the state (not when gen, a resets() count
     from before, moved: the address is the old server's)."""
@@ -483,6 +554,28 @@ def resolve(provider, fc_id, deadline=None, gen=None):
     channel = data.get("channel") if isinstance(data.get("channel"), dict) else {}
     source, source_id = channel.get("source_name") or "", channel.get("source_channel_id") or ""
     entry = {"play_url": play, "xmltv_id": "%s.%s" % (source, source_id) if source and source_id else ""}
+    # Kodi handoff capture (Plan A Task 5, raw-only): the preview's manifest candidate as stored, and - only when
+    # the preview actually carries them - its license URL, a type-ish field kept raw under the key app.pvr reads,
+    # and license/custom headers. No captured FC sample carries a type, license_headers or a non-empty
+    # custom_headers, so in production the type and headers stay absent and app.pvr's complete-DRM predicate stays
+    # false. A license_url costs one bounded manifest read to establish pairing (see _manifest_paired).
+    preview_url = data.get("preview_url") if isinstance(data, dict) else ""
+    if isinstance(preview_url, str) and preview_url:
+        entry["preview_url"] = preview_url
+    license_url = _preview_text(data, channel, ("license_url",))
+    if license_url:
+        entry["license_url"] = license_url
+        kind = _preview_text(data, channel, ("license_type", "drm_type", "type"))
+        if kind:
+            entry["license_type"] = kind
+        for key in ("license_headers", "custom_headers"):
+            headers = channel.get(key) if isinstance(channel.get(key), dict) else data.get(key)
+            if isinstance(headers, dict) and headers:
+                entry[key] = {str(k): str(v) for k, v in headers.items()}
+        if not _manifest_paired(provider, entry.get("preview_url") or play, deadline):
+            entry["drm_unfetchable"] = True
+            log.info("FastChannels channel %s: its DRM manifest did not answer anonymously as a DRM playlist; "
+                     "no Kodi DRM handoff for it (the bridge still plays it)", fc_id)
     with state_lock(provider.get("id")):
         if gen is not None and gen != resets(provider.get("id")):
             return entry

@@ -322,6 +322,72 @@ class CatalogTests(unittest.TestCase):
         tv = self.streams()["&TV"]
         self.assertEqual((tv["tvg_id"], tv["fc_tvg"]), ("s.andtv", ""))   # shown, never saved as the guide
 
+    # -- Kodi handoff: captured preview DRM fields reach the catalog only on bridged streams ------------------------
+
+    def bridged_with_capture(self, extra):
+        self.with_bridge(self.BRIDGE_M3U)
+        sid = self.id_named("&TV")
+        entry = {"play_url": "/play/fubo/tv.m3u8", "preview_url": "/preview/fubo/tv.m3u8",
+                 "xmltv_id": "fubo.tv"}
+        entry.update(extra)
+        fastchannels.save_state("p9", {"resolved": {sid: entry}})
+        return self.streams()["&TV"]
+
+    def pvr_desc(self, stream):
+        from app import pvr
+        cfg = {"server": {"base_url": "http://coax:7780"},
+               "providers": [{"id": "p9", "type": "fastchannels", "enabled": True}]}
+        ch = {"id": 7, "uuid": "u1", "streams": [{"provider": "p9", "stream_id": stream["stream_id"]}]}
+        return pvr.stream_desc(cfg, "main", ch, "http://coax:7780",
+                               catalog_lookup=lambda _pid, _sid: stream, direct_hls=False)
+
+    def test_bridged_with_captured_license_carries_a_drm_block_but_plays_at_the_bridge(self):
+        tv = self.bridged_with_capture({"license_url": "https://lic.example/tv",
+                                        "custom_headers": {"X-H": "1"}})
+        self.assertEqual(tv["url"], "http://wvb.local:8765/fc/s/tv/playlist.m3u8")   # hub/bridge route unchanged
+        self.assertEqual(tv["drm"], {"manifest_url": self.fake.url + "/preview/fubo/tv.m3u8",
+                                     "license_url": "https://lic.example/tv",
+                                     "license_headers": {"X-H": "1"}})
+        desc = self.pvr_desc(tv)     # no verified type anywhere: still incomplete, so coax TS and no drm block
+        self.assertEqual(desc["kind"], "ts")
+        self.assertNotIn("drm", desc)
+
+    def test_bridged_with_an_injected_type_emits_hls_and_drm_through_pvr(self):
+        # Wiring proof only: no FC sample carries a type, so production never reaches this shape today.
+        tv = self.bridged_with_capture({"license_url": "https://lic.example/tv",
+                                        "license_type": "widevine", "custom_headers": {"X-H": "1"}})
+        desc = self.pvr_desc(tv)
+        self.assertEqual((desc["kind"], desc["url"]), ("hls", self.fake.url + "/preview/fubo/tv.m3u8"))
+        self.assertEqual(desc["drm"], {"type": "widevine", "key_system": "com.widevine.alpha",
+                                       "license_url": "https://lic.example/tv",
+                                       "license_headers": {"X-H": "1"}})
+
+    def test_bridged_without_capture_is_unchanged(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        tv = self.streams()["&TV"]
+        self.assertNotIn("drm", tv)
+        self.assertEqual(set(tv), {"stream_id", "name", "group", "logo", "num", "tvg_id", "station_id",
+                                   "url", "format", "fc_state", "fc_tvg"})
+
+    def test_a_capture_on_a_non_bridged_channel_is_not_carried(self):
+        sid = self.id_named("A&E")
+        fastchannels.save_state("p9", {"resolved": {sid: {"play_url": "/play/ae.m3u8", "xmltv_id": "ae.tv",
+                                        "license_url": "https://lic.example/ae", "license_type": "widevine"}}})
+        self.assertNotIn("drm", self.streams()["A&E"])
+
+    def test_an_old_state_file_shape_loads_and_adds_no_drm(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        sid = self.id_named("&TV")
+        path = fastchannels.state_path("p9")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"resolved": {sid: {"play_url": "/play/fubo/tv.m3u8", "xmltv_id": "fubo.tv"}},
+                       "owned": [], "in_use": [], "sync": {}, "provider": "p9", "server": self.fake.url,
+                       "plain_guide": False, "drm": {}, "bridged": {}}, handle)
+        self.assertEqual(fastchannels.load_state("p9")["resolved"][sid],
+                         {"play_url": "/play/fubo/tv.m3u8", "xmltv_id": "fubo.tv"})
+        self.assertNotIn("drm", self.streams()["&TV"])
+
     def test_a_relative_bridge_address_is_joined_to_the_bridge(self):
         self.with_bridge(self.BRIDGE_M3U.replace("http://wvb.local:8765/", "/"))
         self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/wvb/fc/s/tv/playlist.m3u8")
@@ -412,10 +478,65 @@ class ResolveTests(unittest.TestCase):
     def test_resolve_stores_play_url_and_xmltv_id(self):
         self.fake.json(self.PATH, "fc_preview_aetv.json")
         got = fastchannels.resolve(self.provider, "2709")
-        want = {"play_url": "/play/aenetworks_tve/aetv.m3u8", "xmltv_id": "aenetworks_tve.aetv"}
+        want = {"play_url": "/play/aenetworks_tve/aetv.m3u8", "xmltv_id": "aenetworks_tve.aetv",
+                "preview_url": "/play/aenetworks_tve/aetv.m3u8"}
         self.assertEqual(got, want)
         self.assertEqual(fastchannels.load_state("p9")["resolved"]["2709"], want)
         self.assertEqual(self.previews()[0]["query"], {"detect": "0"})
+
+    # -- Kodi handoff capture (Plan A Task 5): raw preview fields, never a guessed type ----------------------------
+
+    DRM_M3U8 = ('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="https://lic.example/x",KEYID=0x1\n'
+                '#EXTINF:6,\n/seg/x.ts\n')
+
+    def serve_preview(self, channel=None, **top):
+        body = {"play_url": "/play/drm/x.m3u8", "preview_url": "/preview/drm/x.m3u8",
+                "channel": {"source_name": "drm_src", "source_channel_id": "x1",
+                            "requires_drm_bridge": True, "license_url": "https://lic.example/x"}}
+        body["channel"].update(channel or {})
+        body.update(top)
+        self.fake.set(self.PATH, (200, {"Content-Type": "application/json"}, json.dumps(body).encode()))
+
+    def serve_manifest(self, body=None, status=200):
+        self.fake.set("/preview/drm/x.m3u8", (status, {}, (self.DRM_M3U8 if body is None else body).encode()))
+
+    def manifest_requests(self):
+        return [r for r in self.fake.requests if r["key"] == "/preview/drm/x.m3u8"]
+
+    def test_resolve_captures_license_and_manifest_candidates_when_paired(self):
+        self.serve_preview(channel={"custom_headers": {"X-H": "1"}})
+        self.serve_manifest()
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["license_url"], "https://lic.example/x")
+        self.assertEqual((got["play_url"], got["preview_url"]), ("/play/drm/x.m3u8", "/preview/drm/x.m3u8"))
+        self.assertEqual(got["custom_headers"], {"X-H": "1"})
+        self.assertNotIn("drm_unfetchable", got)          # the manifest answered anonymously with SAMPLE-AES
+        self.assertNotIn("license_type", got)             # never derived from the manifest or the license
+        self.assertEqual(fastchannels.load_state("p9")["resolved"]["2709"], got)
+        self.assertEqual(len(self.manifest_requests()), 1)
+
+    def test_resolve_records_drm_unfetchable_when_the_manifest_does_not_pair(self):
+        self.serve_preview()
+        for status, body in ((404, "not found"), (200, "#EXTM3U\n#EXTINF:6,\n/seg/x.ts\n")):
+            with self.subTest(status=status, body=body[:12]):
+                self.serve_manifest(body=body, status=status)
+                got = fastchannels.resolve(self.provider, "2709")
+                self.assertTrue(got["drm_unfetchable"])   # no anonymous DRM playlist: record it, guess nothing
+                self.assertEqual(got["license_url"], "https://lic.example/x")
+                self.assertNotIn("license_type", got)
+
+    def test_resolve_captures_a_type_field_raw_when_a_preview_carries_one(self):
+        # No captured FC sample carries a type field (Task 5 probe): if one ever does, it is kept raw for
+        # app.pvr to validate, never mapped or invented here.
+        self.serve_preview(channel={"license_type": "widevine"})
+        self.serve_manifest()
+        self.assertEqual(fastchannels.resolve(self.provider, "2709")["license_type"], "widevine")
+
+    def test_resolve_without_a_license_url_fetches_no_manifest_and_captures_no_drm_fields(self):
+        self.serve_preview(channel={"license_url": None, "requires_drm_bridge": False})
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(set(got), {"play_url", "xmltv_id", "preview_url"})
+        self.assertEqual(self.manifest_requests(), [])    # clear channels pay no pairing read
 
     def test_resolve_waits_for_state_lock(self):
         """resolve() and the syncer's reconcile both rewrite the state file: one at a time."""
