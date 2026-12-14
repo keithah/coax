@@ -19,21 +19,28 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
     lineups, rows, extra = [], [], []
     sent = set()                    # channel ids with a row
     coax_on = set()                 # DeviceIDs of the switched-on lineups
+    owners = {}                     # DeviceID -> lineup id, both parts: an extra source still belongs to its lineup
+    for lineup in cfg.get("lineups") or []:
+        owners[channels_dvr.device_id(lineup["id"])] = lineup["id"]
+        owners[channels_dvr.device_id(lineup["id"], "hls")] = lineup["id"]
     for lineup in cfg.get("lineups") or []:
         if lineup.get("enabled", True) is False:
             continue
         lid = lineup["id"]
-        device = found.get(channels_dvr.device_id(lid))
-        coax_on.add(channels_dvr.device_id(lid))
-        theirs = {str(c.get("ID")): c for c in (device or {}).get("Channels") or []}
+        # A split lineup (guide.output.lineup_split) serves two DVR sources: its HLS channels and the rest.
+        parts = channels_dvr._parts(cfg, lid)
+        source = {part: found.get(channels_dvr.device_id(lid, part)) for part in parts}
+        coax_on.update(channels_dvr.device_id(lid, part) for part in parts)
+        theirs = {part: {str(c.get("ID")): c for c in (device or {}).get("Channels") or []}
+                  for part, device in source.items()}
         note = ""
         if lineup.get("number_lineup"):
             note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
         elif isinstance(lineup.get("start_number"), int):
             note = "start number"
-        # added is False only when Channels DVR was read and has no such source.
+        # added is False when Channels DVR was read and lacks any of the lineup's sources (a split lineup has two).
         lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note,
-                        "added": devices is None or device is not None})
+                        "added": devices is None or all(device is not None for device in source.values())})
         renumbers = (lineup.get("dvr") or {}).get("numbering") == "ignore"    # Channels DVR numbers this source itself
         if numbered_cfg and lineup.get("sort") == "provider":
             if not pnum_done:
@@ -41,18 +48,20 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             ncfg = pnum_cfg
         else:
             ncfg = cfg
-        ids = set()
+        ids = {part: set() for part in parts}
         for ch, number, name in output.numbered(ncfg, lid):
             coax_id = output.tvg_id(ch)
-            ids.add(coax_id)
+            # The source this channel is in, as output.m3u divides a split lineup; every part otherwise.
+            part = (_part_of(cfg, lineup, ch) if len(parts) > 1 else parts[0])
+            ids[part].add(coax_id)
             game = output.is_game(ch)
             if not game:
                 sent.add(str(ch["id"]))
             station = output.sends_station(lineup, ch)
             mine = _station(station)    # "" for one that is no number: Channels DVR would never show it
             diff = []
-            if device is not None:
-                their = theirs.get(coax_id)
+            if source[part] is not None:
+                their = theirs[part].get(coax_id)
                 if their is None:
                     diff = ["missing"]
                 else:
@@ -65,7 +74,8 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
                         diff.append("station")
             rows.append({"key": "%s:%s" % (lid, coax_id), "lineup": lid, "channel": None if game else ch["id"],
                          "game": game, "number": number, "name": name, "station": station, "diff": diff})
-        extra += [_entry(lid, c) for cid, c in theirs.items() if cid not in ids]
+        for part in parts:
+            extra += [_entry(lid, c) for cid, c in theirs[part].items() if cid not in ids[part]]
 
     others = []
     for did, device in found.items():
@@ -75,12 +85,16 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             others += [{"source": source, "number": str(c.get("GuideNumber") or ""), "name": _text(c.get("GuideName")),
                         "station": _station(c.get("Station"))} for c in channels]
         elif did not in coax_on:    # a lineup switched off or deleted: what Channels DVR still has of it
-            lid = next((l["id"] for l in cfg.get("lineups") or [] if channels_dvr.device_id(l["id"]) == did), "")
-            extra += [_entry(lid, c) for c in channels]
+            extra += [_entry(owners.get(did, ""), c) for c in channels]
 
     return {"checked": devices is not None, "checked_at": int(time.time()) if devices is not None else 0, "error": "",
             "lineups": lineups, "rows": rows, "extra": extra, "not_sent": _not_sent(cfg, sent), "others": others,
             "matches": _matches(cfg, catalogs)}
+
+
+def _part_of(cfg, lineup, ch):
+    """The source a channel of a split lineup is in: "hls" or "ts", as output.m3u divides it."""
+    return "hls" if output._channel_hls_served(cfg, lineup, ch) else "ts"
 
 
 def _same(number):

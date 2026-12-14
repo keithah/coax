@@ -208,6 +208,72 @@ class Dvr(Case):
         self.assertEqual([r["diff"] for r in view["rows"]], [["name"], ["name"], []])
 
 
+class Split(Case):
+    @staticmethod
+    def hls(cid, name, number="", station=""):
+        ch = channel(cid, name, number, station)
+        ch["streams"] = [{"provider": "p1", "stream_id": str(cid), "format": "hls",
+                          "url": "https://example.invalid/%d.m3u8" % cid}]
+        return ch
+
+    @staticmethod
+    def ts(cid, name, number="", station=""):
+        ch = channel(cid, name, number, station)
+        ch["streams"] = [{"provider": "p1", "stream_id": str(cid), "format": "ts",
+                          "url": "https://example.invalid/%d.ts" % cid}]
+        return ch
+
+    def test_split_lineup_checks_each_part(self):
+        cfg = config([self.hls(1, "HLS Cats", "40", "111"), self.ts(2, "TS Cats", "41", "222")],
+                     [{"id": "main", "name": "Main", "channels": [1, 2], "direct_hls": True}])
+        game = theirs("coax-game-6000", "6000", "Raccoons at Cats")
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-2", "41", "TS Cats", "222"), game),
+            device("M3U-coaxmainhls", theirs("coax-1", "40", "HLS Cats", "111"))])
+        self.assertEqual({r["key"]: r["diff"] for r in view["rows"]},
+                         {"main:coax-1": [], "main:coax-2": [], "main:coax-game-6000": []})
+        self.assertEqual((view["extra"], view["others"]), ([], []))
+        self.assertTrue(view["lineups"][0]["added"])
+        # A difference in the HLS part is seen against the HLS source, and a channel in the wrong part is extra.
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-2", "41", "TS Cats", "222"), game),
+            device("M3U-coaxmainhls", theirs("coax-1", "40", "HLS Dogs", "111"),
+                   theirs("coax-2", "41", "TS Cats", "222"))])
+        self.assertEqual({r["key"]: r["diff"] for r in view["rows"]},
+                         {"main:coax-1": ["name"], "main:coax-2": [], "main:coax-game-6000": []})
+        self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-2", "number": "41", "name": "TS Cats"}])
+
+    def test_split_missing_part_is_not_added(self):
+        cfg = config([self.hls(1, "HLS Cats", "40", "111"), self.ts(2, "TS Cats", "41", "222")],
+                     [{"id": "main", "name": "Main", "channels": [1, 2], "direct_hls": True}])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-2", "41", "TS Cats", "222"),
+                   theirs("coax-game-6000", "6000", "Raccoons at Cats"))])
+        self.assertIs(view["lineups"][0]["added"], False)
+        self.assertEqual([r["diff"] for r in view["rows"]], [[], [], []])
+
+    def test_all_hls_lineup_is_one_source(self):
+        cfg = config([self.hls(1, "HLS Cats", "40", "111"), self.hls(2, "HLS Dogs", "41", "222")],
+                     [{"id": "main", "name": "Main", "channels": [1, 2], "direct_hls": True}])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-1", "40", "HLS Cats", "111"),
+                   theirs("coax-2", "41", "HLS Dogs", "222"))])
+        self.assertEqual([(r["key"], r["diff"]) for r in view["rows"]],
+                         [("main:coax-1", []), ("main:coax-2", [])])
+        self.assertTrue(view["lineups"][0]["added"])
+
+    def test_stale_hls_source_keeps_its_lineup(self):
+        cfg = config([self.hls(1, "HLS Cats", "40", "111"), self.ts(2, "TS Cats", "41", "222")],
+                     [{"id": "main", "name": "Main", "channels": [1, 2], "direct_hls": True, "enabled": False}])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-2", "41", "TS Cats", "222")),
+            device("M3U-coaxmainhls", theirs("coax-1", "40", "HLS Cats", "111"))])
+        self.assertEqual(view["extra"], [
+            {"lineup": "main", "id": "coax-2", "number": "41", "name": "TS Cats"},
+            {"lineup": "main", "id": "coax-1", "number": "40", "name": "HLS Cats"}])
+        self.assertEqual(view["others"], [])
+
+
 class Matches(Case):
     def test_station_matches(self):
         def stream(sid, name, station="", group="News"):

@@ -35,7 +35,8 @@ app/
   lineupview.py      the Channels page view: what each switched-on lineup sends to Channels DVR (from
                      output.numbered, game channels included) beside what Channels DVR reports
                      (/devices), with not-sent reasons and, where a catalog gives station ids
-                     (FastChannels today), station matches; read-only
+                     (FastChannels today), station matches; read-only. A split lineup checks each
+                     channel against its part's source (channels_dvr._parts)
   backups.py         backup stream suggestions (name, call sign, tvg-id matching across selected groups). A shared
                      tvg-id is sure only when `names_agree` (a shared word, or a rename keeping the first two
                      letters with a SequenceMatcher ratio of 0.5 or more); `filler_only` names ("NFL Channel"/"NFL Network") are weak (`SCORE_FILLER_ONLY`);
@@ -1107,9 +1108,12 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   providers' picked groups for providers the channel has no stream from (only a catalog that gives station
   ids can match: FastChannels today; the xtream, m3u and hdhomerun catalogs carry `tvg_id`, not a Gracenote
   station id); reads `channels_dvr.devices` only when the DVR output is on and keeps the answer 30 s in
-  `App.dvr_devices`. A failed read leaves the Coax order list (sort falls back to manual, the DVR number
-  option goes). Rows redraw through `paintRows`, which keeps a typed number, focus and caret and holds the
-  redraw during a row drag. Row click opens `sidePanel` (streams saved at once, never a switch; Guide, edit,
+  `App.dvr_devices`. A split lineup (`channels_dvr._parts`) is one lineup: each channel is compared with the
+  DVR device of its part (an HLS channel with `M3U-coax<id>hls`, a game or TS channel with the TS source),
+  `added` needs every part, and a stale part source of a switched-off lineup is an extra of that lineup
+  (the build's `owners` map), never another tuner. A failed read leaves the Coax order list (sort falls
+  back to manual, the DVR number option goes). Rows redraw through `paintRows`, which keeps a typed number,
+  focus and caret and holds the redraw during a row drag. Row click opens `sidePanel` (streams saved at once, never a switch; Guide, edit,
   lineups and Add backup reuse the existing dialogs); **+ Add channels** is the catalog as a `cat-panel` over
   the list. `POST /api/channels/stream-orders` (`h_channels_stream_orders`, `api.streamOrders`): saves
   reviewed orders in one update, refuses a channel whose current refs differ from `was` as stale (the rest
