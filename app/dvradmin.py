@@ -450,10 +450,13 @@ _RESTORE_LOCK = threading.Lock()
 
 def _backup_name(name):
     """A backup name for a query value: a non-empty string with no ``/``, no ``..`` and no
-    NUL (a plain DVR backup filename like ``backup-2026-12-11.zip``; spaces are fine, they
-    are urlencoded). Anything else is a DvrError 400 before any DVR call."""
+    control characters (C0 — CR, LF and tab included — or DEL): the name reaches a
+    Content-Disposition header on download, so CR/LF here is header injection. A plain DVR
+    backup filename like ``backup-2026-12-11.zip``; spaces are fine, they are urlencoded.
+    Anything else is a DvrError 400 before any DVR call."""
     if not isinstance(name, str) or not name or "/" in name or ".." in name \
-            or "\x00" in name or name == ".":
+            or name == "." \
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
         raise channels_dvr.DvrError("invalid Channels DVR backup name %r" % (name,), 400)
     return name
 
@@ -527,12 +530,17 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
         try:
             call(cfg, "GET", "/dvr")
             return {"ok": True, "state": "up", "path": before_path}
-        except channels_dvr.DvrError as exc:
+        except Exception as exc:            # noqa: BLE001 - a failed poll is a failed poll,
+            # whatever raised it; still-down (never a crash) is the only safe shape here
+            if not isinstance(exc, channels_dvr.DvrError):
+                log.warning("Channels DVR restore: poll GET /dvr failed unexpectedly; "
+                            "treating it as still down: %s", exc)
             if not reenabled:
                 reenabled = True
                 try:
                     call(cfg, "POST", "/dvr", {"path": before_path})
-                except channels_dvr.DvrError as post_exc:
+                except Exception as post_exc:      # noqa: BLE001 - logged and ignored;
+                    # polling decides (see the except above)
                     log.warning("Channels DVR restore: re-enable POST /dvr failed; "
                                 "polling decides: %s", post_exc)
             remaining = deadline - clock()
@@ -573,9 +581,11 @@ def backup_restore(cfg, name, confirm=False, call=None, poll=RESTORE_POLL,
 # unresolved (a delimiter split across chunks), splitting only on \r\n--<boundary> followed
 # by \r\n (next part) or -- (final) — boundary-like bytes mid-line or followed by other
 # characters are payload. Part headers are capped at 8 KiB; file parts spool to a
-# TemporaryFile (the payload is never fully in RAM), text fields are collected as strings.
+# TemporaryFile (the payload is never fully in RAM), text fields are collected as strings
+# (capped at _TEXT_FIELD_MAX each — they are the only part held whole in RAM).
 _MULTIPART_CHUNK = 256 * 1024
 _PART_HEADERS_MAX = 8 * 1024
+_TEXT_FIELD_MAX = 64 * 1024               # text parts are collected in RAM; file parts spool
 
 
 def _split_header_params(value):
@@ -700,6 +710,8 @@ def parse_multipart(stream, content_length, boundary):
             return
         if current["spool"] is not None:
             current["spool"].write(data)
+        elif len(current["buf"]) + len(data) > _TEXT_FIELD_MAX:
+            raise channels_dvr.DvrError("multipart text field is too large", 400)
         else:
             current["buf"] += data
 
@@ -824,10 +836,13 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
     checks the multipart confirm field, and this rechecks) and the module restore lock
     (409 under contention). The storage path is captured via GET /dvr first (missing →
     DvrError 502 before any upload). A non-2xx answer is a DvrError 502 with the DVR's
-    text truncated (the URL in the message is the DVR base only — no filename or secrets);
-    a transport failure is a 502 marked ``unanswered`` like _call's. Only a 2xx enters the
-    bounce tail. Ownership: ``fileobj`` stays the caller's (the handler's spool) — this
-    never closes it, though it seeks it to 0 when it can. Returns _wait_up's dict."""
+    text truncated (the URL in the message is the DVR base only — no filename or secrets).
+    A transport failure enters the same _wait_up tail (the upload may have landed and
+    bounced the DVR with the answer lost — polling decides, exactly like a named restore;
+    an undelivered upload reads up on the first poll and never re-enables spuriously),
+    while a non-2xx answer stays a 502 with no polling: the server answered, so no
+    bounce is in flight. Ownership: ``fileobj`` stays the caller's (the handler's spool) —
+    this never closes it, though it seeks it to 0 when it can. Returns _wait_up's dict."""
     url = channels_dvr.require_on(cfg)
     if confirm is not True:
         raise channels_dvr.DvrError("restoring a Channels DVR backup needs confirm", 400)
@@ -845,11 +860,14 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
                                  files={"file": (filename, fileobj, "application/zip")},
                                  timeout=(10, 300))
         except requests.RequestException as exc:
-            err = channels_dvr.DvrError(
-                "could not reach Channels DVR at %s for the backup upload: %s"
-                % (url, str(exc)[:300]), 502)
-            err.unanswered = True                 # the upload may have been carried out all the same
-            raise err
+            # The answer was lost, not necessarily the upload: the DVR may have
+            # taken the restore and bounced. Poll like a named restore — an
+            # undelivered upload is simply up on the first poll (no re-enable
+            # POST), a delivered one gets the usual exactly-one re-enable.
+            log.warning("Channels DVR restore upload to %s did not answer; "
+                        "polling whether the restore landed: %s", url, str(exc)[:300])
+            return _wait_up(cfg, before_path, call, poll=poll, timeout=timeout,
+                            sleep=sleep, clock=clock)
         status = getattr(resp, "status_code", None)
         if status is None or not 200 <= status < 300:
             text = getattr(resp, "text", "") or ""

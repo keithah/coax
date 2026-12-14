@@ -1049,14 +1049,17 @@ class DvrAdminBackupTests(DvrTestCase):
 
     def test_backup_name_validator_rejects_bad_names_with_400(self):
         for bad in ("", "a/b", "/abs/path.zip", "a..b", "..", "../escape.zip", "a\x00b",
-                    ".", None, 123, True, ["x.zip"], b"x.zip"):
+                    ".", None, 123, True, ["x.zip"], b"x.zip",
+                    "x.zip\r\nSet-Cookie: evil=1", "a\rb.zip", "a\nb.zip", "a\tb.zip",
+                    "a\x01b.zip", "a\x0bb.zip", "a\x1fb.zip", "a\x7fb.zip"):
             with self.subTest(name=bad):
                 with self.assertRaises(dvr.DvrError) as ctx:
                     dvradmin._backup_name(bad)
                 self.assertEqual(ctx.exception.status, 400)
 
     def test_bad_backup_names_are_400_with_zero_calls_on_every_entry_point(self):
-        for bad in ("", "a/b", "x..y", "a\x00b", None, 123):
+        for bad in ("", "a/b", "x..y", "a\x00b", None, 123,
+                    "x.zip\r\nSet-Cookie: evil=1", "a\tb.zip", "a\x7fb.zip"):
             with self.subTest(name=bad):
                 self.assert400NoCalls(lambda bad=bad: dvradmin.backup_delete(
                     self.cfg(), bad, confirm=True))
@@ -1326,6 +1329,39 @@ class DvrAdminRestoreTests(DvrTestCase):
         self.assertTrue(any("re-enable" in line for line in logs.output), logs.output)
         self.assertEqual(len([s for s in seen if s[0] == "POST"]), 1)
 
+    def test_restore_poll_raising_non_dvr_error_degrades_to_still_down(self):
+        # A poll that raises anything other than DvrError is a failed poll, not a
+        # crash: one re-enable POST on the first failed poll, then still-down.
+        seen = []
+        captured = {"done": False}
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body))
+            if method == "GET" and path == "/dvr":
+                if not captured["done"]:
+                    captured["done"] = True
+                    return {"path": self.PATH}
+                raise RuntimeError("poll boom")
+            if method == "PUT" and path == "/backups/restore":
+                return True
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        clock = _FakeClock()
+        with self.assertLogs("coax.dvr", level="WARNING") as logs:
+            result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                             poll=1, timeout=0, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "still-down", "path": self.PATH})
+        self.assertEqual(seen, [
+            ("GET", "/dvr", None),
+            ("PUT", "/backups/restore", {"Name": "b.zip"}),
+            ("GET", "/dvr", None),
+            ("POST", "/dvr", {"path": self.PATH}),
+        ])
+        self.assertTrue(any("poll boom" in line for line in logs.output), logs.output)
+        self.assertRestoreLockFree()
+
     def test_restore_lock_contention_is_409_with_zero_calls(self):
         seen, call = self.injected_restore()
         self.assertTrue(dvradmin._RESTORE_LOCK.acquire(blocking=False))
@@ -1477,18 +1513,66 @@ class DvrAdminRestoreTests(DvrTestCase):
         self.assertFalse(fileobj.closed)
         self.assertRestoreLockFree()
 
-    def test_restore_upload_transport_error_is_502_unanswered(self):
-        seen, call = self.injected_restore()
+    def test_restore_upload_transport_error_up_first_poll_never_reenables(self):
+        # The upload may have landed and bounced the DVR even though coax never
+        # saw the answer: poll decides. Up on the first poll = undelivered or
+        # already back — no spurious re-enable POST.
+        seen = []
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body))
+            if method == "GET" and path == "/dvr":
+                return {"path": self.PATH}
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        clock = _FakeClock()
         fileobj = io.BytesIO(b"x")
         with mock.patch.object(dvradmin.requests, "post",
-                               side_effect=dvradmin.requests.ConnectionError("boom")):
-            with self.assertRaises(dvr.DvrError) as ctx:
-                dvradmin.backup_restore_upload(self.cfg(), fileobj, "up.zip", confirm=True,
-                                               call=call, poll=0, timeout=0)
-        self.assertEqual(ctx.exception.status, 502)
-        self.assertTrue(getattr(ctx.exception, "unanswered", False))
-        self.assertEqual([(m, p) for m, p, _b, _t in seen], [("GET", "/dvr")])
+                               side_effect=dvradmin.requests.ConnectionError("boom")), \
+                self.assertLogs("coax.dvr", level="WARNING") as logs:
+            result = dvradmin.backup_restore_upload(
+                self.cfg(), fileobj, "up.zip", confirm=True, call=call,
+                poll=1, timeout=30, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
+        self.assertEqual(seen, [("GET", "/dvr", None), ("GET", "/dvr", None)])
+        self.assertTrue(any("boom" in line for line in logs.output), logs.output)
         self.assertFalse(fileobj.closed)
+        self.assertRestoreLockFree()
+
+    def test_restore_upload_transport_error_down_then_up_reenables_once(self):
+        seen = []
+        polls = {"n": 0}
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body))
+            if method == "GET" and path == "/dvr":
+                polls["n"] += 1
+                if polls["n"] == 2:                                 # first poll after upload: down
+                    raise dvr.DvrError("dvr is down", 503)
+                return {"path": self.PATH}
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        clock = _FakeClock()
+        fileobj = io.BytesIO(b"x")
+        with mock.patch.object(dvradmin.requests, "post",
+                               side_effect=dvradmin.requests.ConnectionError("boom")), \
+                self.assertLogs("coax.dvr", level="WARNING"):
+            result = dvradmin.backup_restore_upload(
+                self.cfg(), fileobj, "up.zip", confirm=True, call=call,
+                poll=1, timeout=30, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
+        self.assertEqual(seen, [
+            ("GET", "/dvr", None),                                  # before_path captured first
+            ("GET", "/dvr", None),                                  # first poll: down
+            ("POST", "/dvr", {"path": self.PATH}),                  # re-enable, exactly once
+            ("GET", "/dvr", None),                                  # up
+        ])
+        self.assertFalse(fileobj.closed)
+        self.assertRestoreLockFree()
 
     def test_restore_upload_lock_contention_is_409_with_no_post(self):
         seen, call = self.injected_restore()
@@ -1674,6 +1758,29 @@ class DvrAdminMultipartTests(unittest.TestCase):
               b"X-Pad: " + b"P" * 9000], b"data"),
         ])
         self.assert400(lambda: dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND"))
+
+    def test_text_field_over_64_kib_is_400_and_file_parts_are_unaffected(self):
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="note"'], b"x" * (64 * 1024 + 1)),
+            ([b'Content-Disposition: form-data; name="file"; filename="x.zip"'],
+             b"payload"),
+        ])
+        self.assert400(lambda: dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND"))
+        # Exactly at the cap is a valid text field.
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="note"'], b"x" * (64 * 1024)),
+        ])
+        fields, _parts = dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND")
+        self.assertEqual(fields, {"note": "x" * (64 * 1024)})
+        # A file part well over the text cap still spools whole.
+        payload = b"y" * (64 * 1024 + 1)
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="file"; filename="x.zip"'], payload),
+        ])
+        _fields, parts = dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND")
+        _filename, spool = parts["file"]
+        self.assertEqual(spool.read(), payload)
+        spool.close()
 
     def test_part_without_a_name_is_400(self):
         body = self.build([
