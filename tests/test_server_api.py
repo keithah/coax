@@ -1553,6 +1553,45 @@ class PvrServerRoutesTest(ApiTestCase):
         status, data, _res = self.request("GET", "/pvr/v1/lineups/main/epg?channel=1")
         self.assertEqual((status, data), (200, []))
 
+    def _stub_one_game(self, game_start, game_stop, title="Home v Away"):
+        """One game channel (6000) in `numbered`, its programme served from the xmltv stub's
+        game_entries (the test_pvr_api seam): the handler must window it by the client's
+        start/end, not pvr.epg's now-3h/+3d defaults."""
+        import xml.etree.ElementTree as ET
+        game = {"id": "900000000", "game_number": 6000, "uuid": "game-6000", "name": "Game", "streams": []}
+        self.stubs["app.guide.output"].numbered = lambda cfg, lid: [(game, "6000", "Game")]
+        self.stubs["app.guide.output"].tvg_id = lambda ch: (
+            "coax-game-%d" % ch["game_number"] if "game_number" in ch else "coax-%s" % ch["id"])
+        elem = ET.Element("programme", {
+            "start": time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(game_start)),
+            "stop": time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(game_stop)),
+            "channel": "coax-game-6000"})
+        ET.SubElement(elem, "title").text = title
+        ET.SubElement(elem, "sub-title").text = "League"
+        ET.SubElement(elem, "desc").text = "About the game"
+        self.stubs["app.guide.xmltv"].game_entries = lambda cfg, lid, now=None: ([], [elem])
+
+    def test_epg_game_outside_client_window_absent(self):
+        # The game sits a day out: inside pvr.epg's default window (now-3h..+3d) but outside
+        # the requested hour, so it is absent only when the handler passes start/end through.
+        now = int(time.time())
+        self._stub_one_game(now + 86400, now + 86400 + 3600)
+        status, data, _res = self.request(
+            "GET", "/pvr/v1/lineups/main/epg?start=%d&end=%d" % (now, now + 3600))
+        self.assertEqual(status, 200, data)
+        self.assertNotIn(1_000_006_000, [p["channel_uid"] for p in data])
+
+    def test_epg_game_inside_client_window_present(self):
+        now = int(time.time())
+        self._stub_one_game(now + 86400, now + 86400 + 3600)
+        status, data, _res = self.request(
+            "GET", "/pvr/v1/lineups/main/epg?start=%d&end=%d" % (now, now + 2 * 86400))
+        self.assertEqual(status, 200, data)
+        games = [p for p in data if p["channel_uid"] == 1_000_006_000]
+        self.assertEqual(len(games), 1, data)
+        self.assertEqual((games[0]["title"], games[0]["start"], games[0]["end"]),
+                         ("Home v Away", now + 86400, now + 86400 + 3600))
+
 
 class XmltvWordSearchTest(unittest.TestCase):
     def test_partial_phrase_matches_by_words(self):

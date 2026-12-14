@@ -1626,7 +1626,7 @@ class Handler(BaseHTTPRequestHandler):
         if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
             cfg = self.app.with_provider_numbers(cfg)
         return lazy("app.pvr").epg(cfg, lineup_id, programmes or {}, only_uid=only_uid,
-                                   output=lazy("app.guide.output"))
+                                   output=lazy("app.guide.output"), start=start, end=end)
 
     def h_pvr_capabilities(self):
         return lazy("app.pvr").capabilities(self.app.store.get(), catalogs=self.app.catalogs)
