@@ -308,5 +308,125 @@ class PvrPureChannelsTests(unittest.TestCase):
         self.assertEqual(rows[1]["stream_url"], "http://coax:7780/stream/game-6001.ts")
 
 
+# ---------------------------------------------------------------------------
+# Task 2: EPG
+
+def _prog(start, stop, title="Show", subtitle="", desc="", episode=""):
+    return guide_index.Program(channel="x", start=start, stop=stop, title=title,
+                               subtitle=subtitle, desc=desc, image="", program_id="", episode=episode)
+
+
+class PvrEpgTests(PvrChannelsCase):
+    T0 = 1_700_000_000
+
+    def stub_browser(self, mapping):
+        calls = []
+
+        def programmes(lineup_id, start, stop):
+            calls.append((lineup_id, start, stop))
+            return dict(mapping)
+        self.app._browser = types.SimpleNamespace(programmes=programmes)
+        return calls
+
+    def epg(self, query=""):
+        return self.request("GET", "/pvr/v1/lineups/main/epg" + query)
+
+    def test_field_mapping_and_episode_parsing(self):
+        self.stub_browser({1: [_prog(self.T0, self.T0 + 3600, "News", "Morning", "The news", "1.4"),
+                               _prog(self.T0 + 3600, self.T0 + 7200, "Later", "", "", ".4"),
+                               _prog(self.T0 + 7200, self.T0 + 9000, "Bare", "", "", "")],
+                           999: [_prog(self.T0, self.T0 + 60, "Unlisted")]})
+        status, data, _res = self.epg("?start=%d&end=%d" % (self.T0, self.T0 + 86400))
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data), 3)   # the unlisted channel 999 is dropped
+        first = data[0]
+        self.assertEqual(set(first), {"epg_uid", "channel_uid", "start", "end", "title", "subtitle",
+                                      "plot", "season", "episode", "year"})
+        self.assertEqual((first["channel_uid"], first["start"], first["end"]), (1, self.T0, self.T0 + 3600))
+        self.assertEqual((first["title"], first["subtitle"], first["plot"]), ("News", "Morning", "The news"))
+        self.assertEqual((first["season"], first["episode"], first["year"]), (1, 4, 0))
+        self.assertEqual([(p["season"], p["episode"]) for p in data], [(1, 4), (0, 4), (0, 0)])
+
+    def test_epg_uid_formula_determinism_and_range(self):
+        import hashlib
+        from app import pvr
+        expect = max(1, int(hashlib.sha256("42:1700000000".encode()).hexdigest()[:8], 16) & 0x7FFFFFFF)
+        self.assertEqual(pvr.epg_uid(42, self.T0), expect)
+        self.assertEqual(pvr.epg_uid(42, self.T0), pvr.epg_uid(42, self.T0))
+        self.assertNotEqual(pvr.epg_uid(42, self.T0), pvr.epg_uid(42, self.T0 + 3600))
+        for uid in (pvr.epg_uid(1, 0), pvr.epg_uid(1_000_006_000, self.T0)):
+            self.assertTrue(1 <= uid <= 2 ** 31 - 1, uid)
+
+    def test_season_episode_table(self):
+        from app import pvr
+        for text, want in (("1.4", (1, 4)), (".4", (0, 4)), ("", (0, 0)), (None, (0, 0)),
+                           ("2", (2, 0)), ("x.4", (0, 4)), ("1.x", (1, 0)), ("12.34", (12, 34))):
+            self.assertEqual(pvr.season_episode(text), want, text)
+
+    def test_window_validation_400s_are_json(self):
+        self.stub_browser({})
+        for query in ("?start=abc", "?end=abc", "?start=%d&end=%d" % (self.T0, self.T0),
+                      "?start=%d&end=%d" % (self.T0 + 10, self.T0),
+                      "?start=%d&end=%d" % (self.T0, self.T0 + 14 * 86400 + 1)):
+            status, data, res = self.epg(query)
+            self.assertEqual(status, 400, query)
+            self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"), query)
+            self.assertIn("error", data, query)
+
+    def test_exactly_14_days_is_allowed(self):
+        self.stub_browser({})
+        status, _data, _res = self.epg("?start=%d&end=%d" % (self.T0, self.T0 + 14 * 86400))
+        self.assertEqual(status, 200)
+
+    def test_channel_filter(self):
+        self.stub_browser({1: [_prog(self.T0, self.T0 + 60, "One")], 2: [_prog(self.T0, self.T0 + 60, "Two")]})
+        status, data, _res = self.epg("?channel=2&start=%d&end=%d" % (self.T0, self.T0 + 3600))
+        self.assertEqual(status, 200)
+        self.assertEqual([p["channel_uid"] for p in data], [2])
+        status, data, _res = self.epg("?channel=abc")
+        self.assertEqual(status, 400)
+
+    def test_unknown_channel_uid_is_200_empty(self):
+        self.stub_browser({1: [_prog(self.T0, self.T0 + 60, "One")]})
+        status, data, _res = self.epg("?channel=424242&start=%d&end=%d" % (self.T0, self.T0 + 3600))
+        self.assertEqual((status, data), (200, []))
+
+    def test_game_channel_uid_filter_is_200_empty(self):
+        self.store_game(6000)
+        self.stub_browser({1: [_prog(self.T0, self.T0 + 60, "One")]})
+        status, data, _res = self.epg("?channel=%d&start=%d&end=%d" % (1_000_006_000, self.T0, self.T0 + 3600))
+        self.assertEqual((status, data), (200, []))
+
+    def test_unknown_lineup_404(self):
+        status, data, _res = self.request(
+            "GET", "/pvr/v1/lineups/nope/epg?start=%d&end=%d" % (self.T0, self.T0 + 3600))
+        self.assertEqual(status, 404)
+        self.assertIn("error", data)
+
+    def test_disabled_lineup_is_200_empty(self):
+        self.stub_browser({1: [_prog(self.T0, self.T0 + 60, "One")]})
+        self.mutate(lambda cfg: cfg["lineups"][0].update(enabled=False))
+        status, data, _res = self.epg("?start=%d&end=%d" % (self.T0, self.T0 + 3600))
+        self.assertEqual((status, data), (200, []))
+
+    def test_defaults_omit_window_records_browser_call(self):
+        calls = self.stub_browser({})
+        import time as _time
+        before = int(_time.time())
+        status, _data, _res = self.epg("")
+        after = int(_time.time())
+        self.assertEqual(status, 200)
+        [(lineup_id, start, stop)] = calls
+        self.assertEqual(lineup_id, "main")
+        self.assertTrue(before - 3 * 3600 - 5 <= start <= after - 3 * 3600 + 5, (before, start, after))
+        self.assertEqual(stop - start, 3 * 86400)
+
+    def test_start_only_defaults_end_three_days_later(self):
+        calls = self.stub_browser({})
+        status, _data, _res = self.epg("?start=%d" % self.T0)
+        self.assertEqual(status, 200)
+        self.assertEqual(calls, [("main", self.T0, self.T0 + 3 * 86400)])
+
+
 if __name__ == "__main__":
     unittest.main()

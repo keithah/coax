@@ -1589,7 +1589,26 @@ class Handler(BaseHTTPRequestHandler):
                                         output=lazy("app.guide.output"))
 
     def h_pvr_epg(self, lineup_id):
-        return lazy("app.pvr").epg(self.app.store.get(), lineup_id, {})
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        now = int(time.time())
+        start = parse_int(self.query.get("start"), "start", default=now - 3 * 3600)
+        end = parse_int(self.query.get("end"), "end", default=start + 3 * 86400)
+        if end <= start:
+            raise bad_request("end must be after start")
+        if end - start > 14 * 86400:
+            raise bad_request("the EPG window can be at most 14 days")
+        only_uid = None
+        if self.query.get("channel") not in (None, ""):
+            only_uid = parse_int(self.query.get("channel"), "channel")
+        try:
+            programmes = self.app.browser.programmes(lineup_id, start, end)
+        except KeyError:
+            raise not_found("unknown lineup %s" % lineup_id)
+        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
+            cfg = self.app.with_provider_numbers(cfg)
+        return lazy("app.pvr").epg(cfg, lineup_id, programmes or {}, only_uid=only_uid,
+                                   output=lazy("app.guide.output"))
 
     def h_pvr_capabilities(self):
         return lazy("app.pvr").capabilities(self.app.store.get())

@@ -135,8 +135,74 @@ def channels(cfg, lineup_id, catalog_lookup=None, output=None):
     return out
 
 
-def epg(cfg, lineup_id, programmes, channel_uid=None, output=None):
+def epg_uid(channel_uid_value, start):
+    """Deterministic 31-bit EPG id (never Python hash(), which changes per run)."""
+    return max(1, int(hashlib.sha256(f"{channel_uid_value}:{int(start)}".encode()).hexdigest()[:8], 16)
+               & 0x7FFFFFFF)
+
+
+def season_episode(episode):
+    """"1.4" -> (1, 4), ".4" -> (0, 4), "" -> (0, 0); a non-digit part reads as 0."""
+    parts = ("" if episode is None else str(episode)).split(".")
+
+    def part(text):
+        return int(text) if text.isascii() and text.isdigit() else 0
+
+    return part(parts[0]) if parts else 0, part(parts[1]) if len(parts) > 1 else 0
+
+
+def _field(prog, name, default=""):
+    if isinstance(prog, dict):
+        value = prog.get(name, default)
+    else:
+        value = getattr(prog, name, default)
+    return default if value is None else value
+
+
+def _programmes_for(programmes, ch, output):
+    """The programmes of one channel. Browser.programmes keys by the int config id (the
+    landed Phase-0 shape); the str id and the tvg-id are tolerated for stub seams."""
+    if not isinstance(programmes, dict):
+        return []
+    for key in (ch.get("id"), str(ch.get("id")), output.tvg_id(ch)):
+        if key in programmes:
+            return programmes[key] or []
     return []
+
+
+def epg(cfg, lineup_id, programmes, only_uid=None, output=None):
+    """EPG records for a lineup's listed channels from Browser.programmes' {id: [Program]}.
+
+    Only uids output.numbered() lists can appear: programmes for any other coax id are
+    dropped, and a requested uid with no listed channel is simply absent (the handler
+    answers 200 []). year is always 0 (the guide index has no year field) and genre/rating
+    are omitted for the same reason. Unknown lineup: numbered raises KeyError.
+    """
+    output = _output(output)
+    out = []
+    for ch, _number, _name in output.numbered(cfg, lineup_id):
+        uid = channel_uid(ch, output)
+        if only_uid is not None and uid != only_uid:
+            continue
+        for prog in _programmes_for(programmes, ch, output):
+            start = int(_field(prog, "start", 0) or 0)
+            stop = int(_field(prog, "stop", 0) or 0)
+            if stop <= start:
+                continue
+            season, episode = season_episode(_field(prog, "episode", ""))
+            out.append({
+                "epg_uid": epg_uid(uid, start),
+                "channel_uid": uid,
+                "start": start,
+                "end": stop,
+                "title": str(_field(prog, "title", "") or ""),
+                "subtitle": str(_field(prog, "subtitle", "") or ""),
+                "plot": str(_field(prog, "desc", "") or ""),
+                "season": season,
+                "episode": episode,
+                "year": 0,
+            })
+    return out
 
 
 def capabilities(cfg, catalogs=None):
