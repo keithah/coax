@@ -64,6 +64,7 @@ server. Everything you set lives in one folder, `./data`.
 - [On demand in Emby](#on-demand-in-emby)
 - [Live TV in Jellyfin](#live-tv-in-jellyfin)
 - [Live TV in Emby](#live-tv-in-emby)
+- [Live TV in Kodi](#live-tv-in-kodi)
 - [GPU transcoding](#gpu-transcoding)
   - [Presets](#presets)
   - [How the GPU is used](#how-the-gpu-is-used)
@@ -3138,6 +3139,27 @@ It uses the same Emby URL and API key as on demand.
 One Emby fact to know once: coax provisions the tuner and guide with the API key, but Emby only honors
 timers and recordings with Emby Premiere (single timers are cancelled and series timers are not created
 without it); scheduling stays in Emby's dashboard — coax does not write timers.
+
+## Live TV in Kodi
+
+For Kodi, coax serves a small read-only JSON API (the `pvr.coax` PVR addon, a separate project, consumes it;
+one addon instance is one coax lineup):
+
+- `GET /pvr/v1/lineups` — every lineup, with `enabled` (disabled lineups included).
+- `GET /pvr/v1/lineups/<id>/channels` — the lineup's channels with the same numbers and groups as its M3U, and a
+  typed `stream` (`kind` `ts` or `hls`, the coax `/stream/<uuid>.ts` or `.m3u8` URL from the Base URL, which must be
+  set for this endpoint) plus a flat `stream_url` mirror. Unknown lineup: 404; disabled lineup: `[]`.
+- `GET /pvr/v1/lineups/<id>/epg?channel=<uid>&start=<epoch>&end=<epoch>` — windowed guide programmes from coax's
+  indexes. Omitted bounds default to `[now−3h, now+3d)`; the window can be at most 14 days.
+- `GET /pvr/v1/capabilities` — `{"recorder":"none","recordings":false,"timers":false,"drm":<bool>}`: no recordings
+  or timers in this version, and `drm` only reports whether a FastChannels catalog carries a channel with complete
+  DRM data (manifest, license and an explicit license type).
+
+The auth model is the same as `/stream`: from your home network (or Tailscale) no sign-in is needed; from outside,
+requests need a signed-in session and unsigned ones get `401`. A channel with complete DRM data is handed to Kodi
+with the provider's own manifest and license, so Kodi plays it directly — those plays bypass coax's tuner
+accounting, failover and Status page (an accepted tradeoff, per channel); every other channel plays through coax
+as usual, and no channel is handed a DRM block without complete data.
 
 ## GPU transcoding
 
