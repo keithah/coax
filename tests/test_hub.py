@@ -505,25 +505,6 @@ class HubTests(unittest.TestCase):
         s.close()
         self.assertTrue(all(l["used"] == 0 for l in h.line_status()))
 
-    def test_automatic_failover_never_picks_a_4k_stream_but_manual_ones_do(self):
-        # A 4K feed added by hand stays playable (tune and Switch), but automatic failover -- the engine's
-        # backup list and the hub's cross-engine switch, both from _failover_plan -- never chooses one.
-        names = {("p1", "a"): "Channel HD", ("p1", "b"): "Channel 4K", ("p2", "c"): "Channel HD backup"}
-        cfg = config([provider("p1", 1), provider("p2", 1)],
-                     [channel(1, [("p1", "a"), ("p1", "b"), ("p2", "c")])])
-        h, _ = make(cfg)
-        with mock.patch("app.providers.catalog.find_stream",
-                        side_effect=lambda pid, sid: {"name": names.get((str(pid), str(sid)), "")}):
-            s = h.open("uuid-1", "ip", "ua")                       # tuned on the HD main
-            self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p2/l1/c"])   # no 4K backup
-            text = h.switch(1, s.instance, "p1", "b")               # by hand: onto the 4K feed
-            self.assertIn("b", text)
-            self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/b", "fake://p2/l1/c"])   # the playing 4K feed stays listed; its automatic backups are the HD streams
-            s.close()
-            s = h.open("uuid-1", "ip", "ua")                       # a fresh tune still opens the channel's own order
-            self.assertEqual(s.stream_id, "a")
-            s.close()
-
     def test_transcode_on_input_runs_the_encoder_with_global_transcode_off(self):
         # A provider with "Transcode on input" plays through the transcoder even when the global setting
         # is off; without it the same channel passes through. The global preset wins when it is on.
@@ -546,6 +527,25 @@ class HubTests(unittest.TestCase):
         s = h.open("uuid-1", "ip", "ua")
         self.assertEqual(s.tc_preset, "720p30")   # the global preset, toggle or not
         s.close()
+
+    def test_automatic_failover_never_picks_a_4k_stream_but_manual_ones_do(self):
+        # A 4K feed added by hand stays playable (tune and Switch), but automatic failover -- the engine's
+        # backup list and the hub's cross-engine switch, both from _failover_plan -- never chooses one.
+        names = {("p1", "a"): "Channel HD", ("p1", "b"): "Channel 4K", ("p2", "c"): "Channel HD backup"}
+        cfg = config([provider("p1", 1), provider("p2", 1)],
+                     [channel(1, [("p1", "a"), ("p1", "b"), ("p2", "c")])])
+        h, _ = make(cfg)
+        with mock.patch("app.providers.catalog.find_stream",
+                        side_effect=lambda pid, sid: {"name": names.get((str(pid), str(sid)), "")}):
+            s = h.open("uuid-1", "ip", "ua")                       # tuned on the HD main
+            self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p2/l1/c"])   # no 4K backup
+            text = h.switch(1, s.instance, "p1", "b")               # by hand: onto the 4K feed
+            self.assertIn("b", text)
+            self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/b", "fake://p2/l1/c"])   # the playing 4K feed stays listed; its automatic backups are the HD streams
+            s.close()
+            s = h.open("uuid-1", "ip", "ua")                       # a fresh tune still opens the channel's own order
+            self.assertEqual(s.stream_id, "a")
+            s.close()
 
     def test_backup_urls_need_exactly_one_session(self):
         cfg = config([provider("p1", 0), provider("p2", 0)], [channel(1, [("p1", "a"), ("p2", "b")])])

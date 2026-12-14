@@ -178,30 +178,6 @@ class FindTest(unittest.TestCase):
         derby = game(teams=("Manchester United", "Manchester City"), casts=[cast("Peacock", "streaming")])
         self.assertEqual(find([derby], cats)["g1"], [])
 
-    def test_netflix_and_ppv_packages_match_like_other_streamers(self):
-        # A game only on Netflix (a WWE premium live event) or PPV: the schedule source may list it as a
-        # plain channel (TheSportsDB's TV listings are kind "tv"), so the package tier must know the names,
-        # and the provider's Netflix/PPV group carries the event rows naming both sides.
-        cats = {1: {"streams": [stream(7, "WWE: Cody Rhodes vs. Roman Reigns", "Netflix Events"),
-                                stream(8, "UFC 320: Ankalaev vs. Pereira", "PPV")]}}
-        fight = game(teams=("Cody Rhodes", "Roman Reigns"), casts=[cast("Netflix")])
-        got = find([fight], cats)["g1"]
-        self.assertEqual([(s["stream_id"], s["why"]) for s in got], [(7, "package Netflix")])
-        ppv = game(teams=("Magomed Ankalaev", "Alex Pereira"), casts=[cast("PPV")])
-        got = find([ppv], cats)["g1"]
-        self.assertEqual([(s["stream_id"], s["why"]) for s in got], [(8, "package PPV")])
-
-    def test_4k_streams_are_never_a_source(self):
-        # A 4K feed is never picked for a game, by any tier: with an HD copy beside it only the HD one is
-        # listed, and a game carried only in 4K reads as no source (automatic choice only; a 4K stream a
-        # user adds to a channel by hand still plays there).
-        cats = {3: {"streams": [stream(1, "FOX 4K", "US Sports"), stream(2, "FOX HD", "US Sports"),
-                                stream(3, "Arsenal v. Bournemouth 4K", "Peacock")]}}
-        got = find([game(casts=[cast("Fox"), cast("Peacock", "streaming")])], cats)["g1"]
-        self.assertEqual([s["stream_id"] for s in got], [2])
-        only = {3: {"streams": [stream(1, "FOX 4K", "US Sports")]}}
-        self.assertEqual(find([game(casts=[cast("Fox")])], only)["g1"], [])
-
     def test_guide_channel_ids_are_case_sensitive(self):
         # The guide index compares channel ids case-sensitively ("TV20WMYD.us"): a program from
         # "CH.ONE" must attach only to the stream whose tvg-id is "CH.ONE", never to "ch.one".
@@ -301,6 +277,30 @@ class FindTest(unittest.TestCase):
         casts = [cast("Peacock", "streaming"), cast("Sky Sports Main Event", country="United Kingdom")]
         got = find([game(casts=casts)], cats)["g1"]
         self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2])
+
+    def test_netflix_and_ppv_packages_match_like_other_streamers(self):
+        # A game only on Netflix (a WWE premium live event) or PPV: the schedule source may list it as a
+        # plain channel (TheSportsDB's TV listings are kind "tv"), so the package tier must know the names,
+        # and the provider's Netflix/PPV group carries the event rows naming both sides.
+        cats = {1: {"streams": [stream(7, "WWE: Cody Rhodes vs. Roman Reigns", "Netflix Events"),
+                                stream(8, "UFC 320: Ankalaev vs. Pereira", "PPV")]}}
+        fight = game(teams=("Cody Rhodes", "Roman Reigns"), casts=[cast("Netflix")])
+        got = find([fight], cats)["g1"]
+        self.assertEqual([(s["stream_id"], s["why"]) for s in got], [(7, "package Netflix")])
+        ppv = game(teams=("Magomed Ankalaev", "Alex Pereira"), casts=[cast("PPV")])
+        got = find([ppv], cats)["g1"]
+        self.assertEqual([(s["stream_id"], s["why"]) for s in got], [(8, "package PPV")])
+
+    def test_4k_streams_are_never_a_source(self):
+        # A 4K feed is never picked for a game, by any tier: with an HD copy beside it only the HD one is
+        # listed, and a game carried only in 4K reads as no source (automatic choice only; a 4K stream a
+        # user adds to a channel by hand still plays there).
+        cats = {3: {"streams": [stream(1, "FOX 4K", "US Sports"), stream(2, "FOX HD", "US Sports"),
+                                stream(3, "Arsenal v. Bournemouth 4K", "Peacock")]}}
+        got = find([game(casts=[cast("Fox"), cast("Peacock", "streaming")])], cats)["g1"]
+        self.assertEqual([s["stream_id"] for s in got], [2])
+        only = {3: {"streams": [stream(1, "FOX 4K", "US Sports")]}}
+        self.assertEqual(find([game(casts=[cast("Fox")])], only)["g1"], [])
 
     def test_replays_never_count(self):
         cats = {3: {"streams": [stream(1, "Arsenal v. Bournemouth (Replay)", "Peacock"),

@@ -229,6 +229,16 @@ def _clock(cfg, epoch):
         return time.strftime("%H:%M", time.localtime(epoch))
 
 
+def _tc_preset(cfg, provider):
+    """The transcode preset a session on this provider plays with: the global preset when transcoding
+    is on; else "1080p60" (the recommended preset) when the provider has "Transcode on input" on;
+    else None (passthrough). One decision, used at tune, at every spawn and on the Status card."""
+    glob = str((cfg or {}).get("transcode") or "off").strip().lower()
+    if glob != "off":
+        return glob
+    return "1080p60" if (provider or {}).get("transcode_input") is True else None
+
+
 def _is_uhd(provider_id, stream):
     """True when this stream is a 4K/UHD feed, by the name it carries (the ref's own, else the catalog's).
     Fail-soft: a name that cannot be read is not 4K, so nothing is ever skipped for want of a lookup.
@@ -248,16 +258,6 @@ def _is_uhd(provider_id, stream):
         return bool(UHD.search(name))
     except Exception:  # noqa: BLE001
         return False
-
-
-def _tc_preset(cfg, provider):
-    """The transcode preset a session on this provider plays with: the global preset when transcoding
-    is on; else "1080p60" (the recommended preset) when the provider has "Transcode on input" on;
-    else None (passthrough). One decision, used at tune, at every spawn and on the Status card."""
-    glob = str((cfg or {}).get("transcode") or "off").strip().lower()
-    if glob != "off":
-        return glob
-    return "1080p60" if (provider or {}).get("transcode_input") is True else None
 
 
 def _provider_rank(provider):
