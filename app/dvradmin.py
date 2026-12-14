@@ -8,19 +8,20 @@ gets its own module instead of tangling either lifecycle. Every function calls r
 and takes an injectable call with the full channels_dvr._call signature (timeout=/missing_ok= included),
 the dvr_collections injection pattern. No caching: admin reads are on-demand per click.
 
-Maintenance is core only here — no routes or UI buttons yet. MANUAL GATE: no maintenance button may
+Maintenance shipped core+routes with Tasks 1-4 (this core, routes in app.server); no UI
+buttons yet. MANUAL GATE: no maintenance button may
 ship until the maintainer clicks that action once against the real DVR (.10) and it behaves as
 captured (Task 5 enables buttons individually). DELETE /dvr/guide is deliberately excluded from the
 allowlist (highest risk on the DVR page) and pinned unreachable by test.
 
-Client writes are likewise core only — no routes or UI yet. MANUAL GATE: no client-write button may
+Client writes likewise shipped core+routes (Tasks 1-4); no UI yet. MANUAL GATE: no client-write button may
 ship until the maintainer clicks each one once against the real DVR (.10) — rename, set a setting,
 bare-PUT it empty (confirm it shows empty, not inherited), DELETE it back to inherit, copy
 global→client, reset (confirm the sidebar survives), sidebar ≤15 round-trip — with
 remove-client verified LAST, on a sacrificial stale client only.
 
-Backup writes are core only too — no routes, UI or download-streaming handler yet (the handler is
-the next sub-task; backup_download_request only builds the URL it will stream from). MANUAL GATE:
+Backup writes likewise shipped core+routes, download-streaming handler included (it streams
+from the URL backup_download_request builds); no UI yet. MANUAL GATE:
 a restore bounces the real Channels DVR server, so no backup button (create, download, delete,
 restore, restore-from-file) ships until the maintainer clicks each one through once against .10 —
 Back Up Now, download the new backup through coax (the zip opens), delete a scratch backup, restore
@@ -433,7 +434,7 @@ def set_channelcollections(cfg, cid, slugs, call=None):
 # Backup writes. Shaping notes pinned by test: create is a body-less POST /backups with a 120 s
 # timeout; delete is DELETE /backups?Name=<name> (capital Name, urlencode) behind confirm;
 # download builds dvr_url + "/backups/download?name=<name>" (lowercase name) for the streaming
-# handler (next sub-task) and makes no call itself. Restore is the dangerous one: PUT
+# handler in app.server and makes no call itself. Restore is the dangerous one: PUT
 # /backups/restore stops the DVR server and leaves it disabled, its answer may be lost in the
 # bounce (an unanswered DvrError is the expected outcome, never a failure), and the server is
 # brought back by polling GET /dvr after one re-enable POST /dvr {"path": <path captured before
@@ -485,7 +486,7 @@ def backup_download_request(cfg, name):
     """The URL the streaming download handler will fetch a backup from, and the filename to
     offer it under: (dvr_url + "/backups/download?" + urlencode({"name": name}), name) —
     lowercase ``name`` per the captured shape. Validates and builds only: no DVR call here;
-    the server handler streams the bytes (next sub-task)."""
+    the server handler streams the bytes from it."""
     url = channels_dvr.require_on(cfg)
     name = _backup_name(name)
     return url + "/backups/download?" + urlencode({"name": name}), name

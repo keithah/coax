@@ -3152,7 +3152,7 @@ one addon instance is one coax lineup):
 - `GET /pvr/v1/lineups/<id>/epg?channel=<uid>&start=<epoch>&end=<epoch>` — windowed guide programmes from coax's
   indexes. Omitted bounds default to `[now−3h, now+3d)`; the window can be at most 14 days.
 - `GET /pvr/v1/capabilities` — `{"recorder":"none","recordings":false,"timers":false,"drm":<bool>}`: no recordings
-  or timers in this version, and `drm` only reports whether a FastChannels catalog carries a channel with complete
+  or timers in this version, and `drm` only reports whether any enabled provider's catalog carries a channel with complete
   DRM data (manifest, license and an explicit license type).
 
 The auth model is the same as `/stream`: from your home network (or Tailscale) no sign-in is needed; from outside,

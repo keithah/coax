@@ -111,7 +111,9 @@ def _cache_key(lineup_id, cfg):
     """Compute the cache key for a lineup.
 
     Key = (RENDERER_VERSION, sorted(_index_stamps(cfg).items()),
-           sha256(json of lineup-dict + its channel-dicts' fields + enabled provider ids + sports guide))
+           sha256(json of lineup-dict + its channel-dicts' fields + enabled provider ids
+                  + per-provider event_groups tags + gracenote regions + sports guide),
+           _fallback_stamp(lineup_id))
 
     Returns None if cfg doesn't contain the lineup (KeyError) or any import fails.
     """
