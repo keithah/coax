@@ -10,31 +10,64 @@ export const REASONS = {
 
 // The rows of a tab, in the view's order: [{key, channel, row, reason}]. `channel` is the /api/channels entry (null
 // for a game channel and for Other tuners), `row` the view's row (null on the event and off tabs). A channel in two
-// lineups is two rows with one channel. `lineupId` narrows every tab but Other tuners to one lineup.
+// lineups is two rows with one channel. `lineupId` narrows every tab but Other tuners to one lineup. A channel the view
+// does not know (added since it was read) is listed at the end of the DVR tab until the next read.
 export function tabRows(tab, view, channels, lineupId = "") {
   if (tab === "others") return (view.others || []).map((row, i) => ({ key: `other:${i}`, channel: null, row, reason: "" }));
   const byId = new Map(channels.map((c) => [c.id, c]));
+  const sent = new Set((view.rows || []).map((r) => r.channel));
+  const rest = channels.filter((c) => !sent.has(c.id))
+    .map((c) => ({ key: `ch:${c.id}`, channel: c, row: null, reason: (view.not_sent || {})[c.id] || "" }))
+    .filter((e) => !lineupId || (e.channel.lineups || []).includes(lineupId));
   if (tab === "dvr") {
     return (view.rows || []).filter((r) => !lineupId || r.lineup === lineupId)
       .filter((r) => r.channel == null || byId.has(r.channel))    // a channel deleted since the view was read
-      .map((row) => ({ key: row.key, channel: row.channel == null ? null : byId.get(row.channel), row, reason: "" }));
+      .map((row) => ({ key: row.key, channel: row.channel == null ? null : byId.get(row.channel), row, reason: "" }))
+      .concat(rest.filter((e) => !e.reason));
   }
-  const sent = new Set((view.rows || []).map((r) => r.channel));
-  return channels.filter((c) => !sent.has(c.id))
-    .map((c) => ({ key: `ch:${c.id}`, channel: c, row: null, reason: (view.not_sent || {})[c.id] || "" }))
-    .filter((e) => (tab === "events") === (e.reason === "event"))
-    .filter((e) => !lineupId || (e.channel.lineups || []).includes(lineupId));
+  return rest.filter((e) => e.reason && (tab === "events") === (e.reason === "event"));
+}
+
+// The channels of a tab, each once, in its order: what its counters count and bulk actions act on.
+export function tabChannels(tab, view, channels, lineupId = "") {
+  return [...new Set(tabRows(tab, view, channels, lineupId).map((e) => e.channel).filter(Boolean))];
+}
+
+// The first tab (DVR, events, off) with a channel `has(channel)` is true for, or "".
+export function tabWith(view, channels, lineupId, has) {
+  return ["dvr", "events", "off"].find((tab) => tabChannels(tab, view, channels, lineupId).some(has)) || "";
+}
+
+// A Shift range over the rows on screen, as channel ids: rows from the anchor's row to the clicked one (by row key,
+// so a channel's second row in another lineup never stretches the range), each channel once. Without Shift, or with
+// the anchor off screen, the clicked row's channel only.
+export function rangeIds(entries, anchorKey, key, shift) {
+  const keys = entries.map((e) => e.key);
+  const to = keys.indexOf(key), from = shift && anchorKey != null ? keys.indexOf(anchorKey) : -1;
+  const picked = from < 0 || to < 0 ? entries.filter((e) => e.key === key) : entries.slice(Math.min(from, to), Math.max(from, to) + 1);
+  return [...new Set(picked.map((e) => e.channel?.id).filter((id) => id != null))];
+}
+
+// The numbers Auto-number would give `ids` (start, then step by step, in order; only enabled ones when asked) that
+// a channel outside `ids` already has.
+export function numberClashes(ids, channels, start, step, onlyEnabled) {
+  const byId = new Map(channels.map((c) => [c.id, c]));
+  const targets = ids.map((id) => byId.get(id)).filter((c) => c && (!onlyEnabled || c.enabled !== false));
+  const given = new Set(targets.map((_, i) => Math.round((start + i * step) * 1000)));
+  const mine = new Set(ids);
+  return channels.filter((c) => !mine.has(c.id) && c.number !== "" && c.number != null && given.has(Math.round(parseFloat(c.number) * 1000)))
+    .map((c) => String(c.number));
 }
 
 export function tabCounts(view, channels) {
   return Object.fromEntries(TABS.map(([tab]) => [tab, tabRows(tab, view, channels).length]));
 }
 
-// One pill per stream, in failover order. The first stream that can play (not disabled) is marked.
+// One pill per stream, in failover order. The first stream that can play (not disabled, not vanished) is marked.
 export function pillsHtml(channel, providers) {
   const name = (id) => (providers || []).find((p) => p.id === id)?.name || id || "?";
   const streams = channel?.streams || [];
-  const first = streams.findIndex((s) => !s.disabled);
+  const first = streams.findIndex((s) => !s.disabled && !s.missing);
   return streams.map((s, i) => {
     const cls = ["ppill", i === first ? "first" : "", s.disabled ? "off" : "", s.missing ? "gone" : ""].filter(Boolean).join(" ");
     const sub = [i === first ? "Plays first" : `Stream ${i + 1}`, name(s.provider), s.disabled && "disabled", s.missing && "vanished from the provider"].filter(Boolean).join(" · ");

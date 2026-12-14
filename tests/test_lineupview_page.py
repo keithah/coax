@@ -88,7 +88,7 @@ console.log(JSON.stringify(out));
         counts = self.run_js("return tabCounts(%s, %s);" % (json.dumps(VIEW), json.dumps(CHANNELS)))
         self.assertEqual(counts, {"dvr": 4, "events": 1, "off": 2, "others": 1})
         one = dict(VIEW, rows=[r for r in VIEW["rows"] if r["channel"] == 1])
-        self.assertEqual(self.run_js("return tabCounts(%s, %s).dvr;" % (json.dumps(one), json.dumps(CHANNELS))), 2)
+        self.assertEqual(self.run_js("return tabCounts(%s, %s).dvr;" % (json.dumps(one), json.dumps([RACCOON]))), 2)
 
     def test_event_and_off_tabs_split_by_reason(self):
         self.assertEqual(self.rows("events"), [["ch:3", 3, None, "event"]])
@@ -110,6 +110,48 @@ console.log(JSON.stringify(out));
         self.assertIn("vanished", html)
         self.assertEqual(self.run_js("return pillsHtml(%s, []);" % json.dumps(channel(8, "None"))), "")
 
+    def test_a_vanished_stream_is_not_marked_first(self):
+        ch = channel(7, "Raccoon Network HD", stream("p2", "71", missing=True), stream("p1", "72"))
+        html = self.run_js("return pillsHtml(%s, %s);" % (json.dumps(ch), json.dumps(PROVIDERS)))
+        self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), [" gone", " first"])
+
+    def test_a_channel_the_view_does_not_know_yet_is_on_the_dvr_tab(self):
+        new = channel(9, "Mole Mysteries", stream("p1", "19"))
+        got = self.run_js("return tabRows('dvr', %s, %s).slice(-1).map((e) => [e.key, e.channel.id, e.row]);"
+                          % (json.dumps(VIEW), json.dumps(CHANNELS + [new])))
+        self.assertEqual(got, [["ch:9", 9, None]])
+        self.assertEqual(self.run_js("return tabRows('dvr', %s, %s, 'kids').length;" % (json.dumps(VIEW), json.dumps(CHANNELS + [new]))), 1)
+        off = self.run_js("return tabRows('off', %s, %s).map((e) => e.key);" % (json.dumps(VIEW), json.dumps(CHANNELS + [new])))
+        self.assertNotIn("ch:9", off)
+
+    def test_tab_channels_are_each_channel_once_and_tab_with_finds_the_first_tab(self):
+        ids = self.run_js("return tabChannels('dvr', %s, %s).map((c) => c.id);" % (json.dumps(VIEW), json.dumps(CHANNELS)))
+        self.assertEqual(ids, [2, 1])
+        # Suggestions held only for the switched-off channel: the Off tab holds them, not the DVR tab.
+        self.assertEqual(self.run_js("return tabWith(%s, %s, '', (c) => c.id === 4);" % (json.dumps(VIEW), json.dumps(CHANNELS))), "off")
+        self.assertEqual(self.run_js("return tabWith(%s, %s, '', (c) => c.id === 2);" % (json.dumps(VIEW), json.dumps(CHANNELS))), "dvr")
+        self.assertEqual(self.run_js("return tabWith(%s, %s, '', () => false);" % (json.dumps(VIEW), json.dumps(CHANNELS))), "")
+
+    def test_shift_range_over_twin_rows_maps_row_keys_to_channels(self):
+        rows = self.run_js("return tabRows('dvr', %s, %s);" % (json.dumps(VIEW), json.dumps(CHANNELS)))
+        rng = lambda a, b, shift=True: self.run_js("return rangeIds(%s, %s, %s, %s);" % (json.dumps(rows), json.dumps(a), json.dumps(b), json.dumps(shift)))
+        # From Cat Courtroom (first row) to Raccoon's Main row: the game row between is skipped, Raccoon taken once.
+        self.assertEqual(rng("main:coax-2", "main:coax-1"), [2, 1])
+        # From Raccoon's Kids row (last) back to its Main row: only Raccoon, never Cat Courtroom.
+        self.assertEqual(rng("kids:coax-1", "main:coax-1"), [1])
+        self.assertEqual(rng(None, "main:coax-1"), [1])
+        self.assertEqual(rng("main:coax-2", "kids:coax-1", False), [1])
+
+    def test_number_clashes_with_channels_outside_the_renumbered_ones(self):
+        chans = [dict(channel(1, "A"), number="1"), dict(channel(2, "B"), number="2"), dict(channel(3, "C"), number="3", enabled=False),
+                 dict(channel(4, "D"), number="10")]
+        clash = lambda ids, start, step=1, only=False: self.run_js("return numberClashes(%s, %s, %s, %s, %s);" % (
+            json.dumps(ids), json.dumps(chans), start, step, json.dumps(only)))
+        self.assertEqual(clash([3, 4], 1), ["1", "2"])          # 3 and 4 would take 1 and 2, held by A and B
+        self.assertEqual(clash([3, 4], 3), [])                   # their own numbers are free to reuse
+        self.assertEqual(clash([3, 4], 2, 1, True), ["2"])      # only D (enabled) is numbered
+        self.assertEqual(clash([1, 2], 9.5, 0.5), ["10"])
+
     def test_badge_priority(self):
         two = [stream("p1", "1"), stream("p2", "2")]
         held = "new Map([[9, { guide: { cands: [{ station_id: '1' }] }, backups: [] }]])"
@@ -129,6 +171,89 @@ console.log(JSON.stringify(out));
         self.assertEqual(badge({"channel": channel(9, "Raccoon", *two), "row": None}), "")
         game = view_row("main", 6000, "6000", "Ferrets at Badgers", game=True)
         self.assertEqual(badge({"channel": None, "row": game}), "")
+
+
+def grab(name):
+    """One top-level function or const of channels.js, as written."""
+    src = read("pages", "channels.js")
+    pat = r"^(?:async )?function %s\(.*?^}\n" % name if not name.startswith("const ") else r"^%s = .*?;\n" % re.escape(name)
+    return re.search(pat, src, re.S | re.M).group(0)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class ChannelsPageTests(unittest.TestCase):
+    """channels.js functions, taken from the file, against fake rows and a fake page state."""
+
+    def run_js(self, setup, body):
+        script = """
+globalThis.CSS = { escape: (s) => String(s) };
+%s
+%s
+const out = (() => { %s })();
+console.log(JSON.stringify(out));
+""" % (plain(read("pages", "lineupview.js")), setup, body)
+        out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    # A body whose rows are rebuilt on every innerHTML write (new elements, focus lost), like a browser's.
+    FAKE_DOM = """
+const log = { writes: 0, focused: null, selection: null };
+const control = (key, attr, value) => ({ key, attr, value, defaultValue: value, selectionStart: null, selectionEnd: null,
+  hasAttribute: (n) => n === attr, getAttribute: (n) => (n === attr ? "" : null),
+  closest: (sel) => (sel === "tr[data-key]" ? { dataset: { key } } : null),
+  focus() { log.focused = this; }, setSelectionRange(a, b) { log.selection = [a, b]; } });
+const body = {
+  els: [],
+  set innerHTML(html) { log.writes++; this.html = html;
+    this.els = [...html.matchAll(/data-key="([^"]*)"[^>]*>.*?value="([^"]*)"/g)].map(([, k, v]) => control(k, "data-num", v)); },
+  get innerHTML() { return this.html; },
+  contains: (el) => body.els.includes(el),
+  querySelector(sel) { const k = sel.match(/data-key="([^"]*)"/)[1]; return this.els.find((e) => e.key === k) || null; },
+};
+const document = { activeElement: null };
+let S = {};
+let rowDrag = false;
+const row = (key, number) => `<tr data-key="${key}"><td><input data-num value="${number}"></td></tr>`;
+"""
+
+    def test_a_view_read_keeps_the_number_being_typed_and_its_focus(self):
+        got = self.run_js(self.FAKE_DOM + grab("paintRows"), """
+paintRows(body, row("main:coax-1", "1") + row("main:coax-2", "2"));
+const typing = body.els[1];
+typing.value = "25"; typing.selectionStart = 2; typing.selectionEnd = 2;
+document.activeElement = typing;
+// The view read lands: another row changed, this one did not.
+paintRows(body, row("main:coax-1", "7") + row("main:coax-2", "2"));
+const now = body.els[1];
+const after = [log.writes, now !== typing, log.focused === now, now.value, log.selection];
+// The same rows again: nothing is rewritten.
+document.activeElement = now;
+paintRows(body, row("main:coax-1", "7") + row("main:coax-2", "2"));
+after.push(log.writes);
+// A row drag in progress holds the redraw and marks it owed.
+rowDrag = true;
+paintRows(body, row("main:coax-2", "2") + row("main:coax-1", "7"));
+after.push(log.writes, S.repaint === true);
+return after;""")
+        self.assertEqual(got, [2, True, True, "25", [2, 2], 2, 2, True])
+
+    def test_counters_count_the_tab_and_review_goes_to_the_tab_that_holds_it(self):
+        setup = "\n".join([grab("scope"), grab("showReview"), grab("counters"), grab("pendingCheckedCount"), """
+const VIEW = %s, CHANNELS = %s;
+const S = { view: VIEW, tab: "dvr", lineup: "", group: "", filter: "all", channels: CHANNELS,
+  pending: new Map([[4, { guide: { cands: [{ station_id: "1" }], checked: false }, backups: [] }]]) };
+const inScope = () => true, hasGuide = () => false, liveBackups = (c) => (c.streams || []).slice(1);
+const hasSuggestions = (c) => S.pending.has(c.id);
+""" % (json.dumps(VIEW), json.dumps(CHANNELS))])
+        got = self.run_js(setup, """
+const dvr = counters();
+showReview();
+const off = counters();
+return [dvr.total, dvr.review, S.tab, S.filter, off.total, off.review];""")
+        # The DVR tab has Cat Courtroom and Raccoon (twice, counted once), nothing to review; the review is on Off.
+        self.assertEqual(got, [2, 0, "off", "review", 2, 1])
 
 
 if __name__ == "__main__":

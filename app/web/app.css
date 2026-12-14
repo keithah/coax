@@ -373,8 +373,34 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .catalog.cat-panel { position: fixed; z-index: 40; top: 16px; right: 16px; bottom: 16px; width: min(420px, calc(100vw - 32px)); max-height: none; box-shadow: var(--shadow-3); }
 .modal-backdrop.side-back { place-items: stretch end; padding: 0; }
 .modal.side { width: min(560px, 100%); height: 100%; max-height: none; border-radius: 0; border-width: 0 0 0 1px; }
-.side-acts { gap: 6px; }
+.side-acts { gap: 6px; align-items: center; }
+.side-acts .switch { margin-right: 6px; }
+.cell-name .name-btn { display: block; border: 0; background: none; padding: 0; font: inherit; font-weight: 560; color: inherit; cursor: pointer; text-align: left; min-width: 0; }
+.cell-name .name-btn:hover { color: var(--accent); }
 @media (max-width: 600px) {
+  /* A phone shows each row as a card: checkbox, number, name with its badge and on switch, then the streams and the
+     guide under the name. No sideways scrolling. */
+  .ch-table thead { display: none; }
+  .ch-table, .ch-table tbody { display: block; }
+  .ch-table tbody tr { display: grid; grid-template-columns: 40px 66px minmax(0, 1fr); column-gap: 8px; row-gap: 6px; align-items: start;
+    grid-template-areas: "sel num name" "on streams streams" "drag guide guide"; padding: 10px 10px 12px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+  .ch-table tbody td { display: block; padding: 0; border: 0; min-width: 0; }
+  .ch-table tbody td:nth-child(1) { grid-area: sel; padding-top: 6px; }
+  .ch-table tbody td:nth-child(2) { grid-area: drag; }
+  .ch-table tbody td:nth-child(3) { grid-area: num; }
+  .ch-table tbody td:nth-child(4) { grid-area: name; }
+  .ch-table tbody td:nth-child(5) { grid-area: on; }
+  .ch-table tbody td:nth-child(6) { grid-area: guide; }
+  .ch-table tbody td:nth-child(7) { grid-area: streams; }
+  .ch-table tbody td:nth-child(n+8) { display: none; }
+  .ch-table tbody td:empty { display: none; }
+  .ch-table .cell-name .logo { display: none; }
+  .ch-table .cell-name .name, .ch-table .cell-name .name-btn { max-width: 100%; white-space: normal; overflow-wrap: break-word; }
+  .ch-table .num-input { width: 66px; }
+  .ch-table .cell-name .meta { flex-wrap: wrap; white-space: normal; }
+  .ch-table .ppills, .ch-table .first-name, .ch-table .bchips { max-width: 100%; }
+  .ch-table .num-cell { text-align: left; padding: 6px 0 0; }
+  .ch-wrap { max-height: none; overflow: visible; }
   .catalog.cat-panel { inset: 0; width: auto; border-radius: 0; }
   .modal-backdrop.side-back { padding: 0; }
   .modal.side { width: 100%; max-height: none; border-width: 0; }
@@ -828,8 +854,6 @@ tr.has-pending td:first-child { box-shadow: inset 3px 0 0 var(--copper); }
 /* Row edit buttons: channel edit sits by the name, backups edit leads the backups cell. */
 .edit-ch { opacity: .55; flex: none; }
 tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
-.edit-bk { flex: none; padding: 2px 8px; font-size: 12px; gap: 4px; }
-.edit-bk svg { width: 13px; height: 13px; }
 
 /* Lineup cards: title and badges stack so nothing collides with the edit/delete buttons. */
 .lineup-head { align-items: flex-start; gap: 10px; }

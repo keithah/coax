@@ -329,7 +329,7 @@ console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev), s
         self.assertIn(">%s</div>" % text, got[5])                           # a tap: the same text under the name
         self.assertIn(" hidden>", got[5])
         self.assertEqual((got[4], got[6]), ("", ""))
-        self.assertIn('<div class="name">${esc(c.name)}</div>${sourceOnly(c)}', src)      # right after the name
+        self.assertIn('>${esc(c.name)}</button>${sourceOnly(c)}', src)      # right after the name (a button: it opens the panel)
         self.assertIn('case "source-note":', src)
 
     GROUPS_HARNESS = """

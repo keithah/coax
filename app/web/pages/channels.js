@@ -6,7 +6,7 @@ import { newDraft, keepOnServer } from "../autosave.js";
 import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, refocus, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, confidenceHtml, fmtInt, fmtAgo } from "../ui.js";
 import { loadProviders, loadLineups, loadConfig, invalidate, normalizeGroups, normalizePage, providerName, pct, HIGH, LOW } from "../state.js";
-import { TABS, REASONS, tabRows, tabCounts, pillsHtml, rowBadge } from "./lineupview.js";
+import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge } from "./lineupview.js";
 
 const PER_PAGE = 100;
 
@@ -36,6 +36,7 @@ function freshState() {
 export async function mount(el) {
   root = el;
   S = freshState();
+  rowDrag = false;
   draft = newDraft({ job: null });
   renderFrame();
   if (await reload()) { await loadDraft(); renderFrame(); }
@@ -142,7 +143,8 @@ async function reload() {
 }
 
 // The lineup view is read on its own: a slow or dead Channels DVR never holds up the channel list or a save. Until
-// the first answer the rows wait; later answers replace the old view in place. A failed read leaves the Coax order list.
+// the first answer the page lists coax's channels in coax order; later answers replace the old view in place. A failed
+// read leaves the Coax order list.
 let viewSeq = 0;
 async function loadView() {
   const st = S, seq = ++viewSeq;
@@ -157,9 +159,12 @@ async function loadView() {
   renderView();
 }
 function renderView() {
-  const head = $("#lvHead", root), so = $("#sortSel", root);
-  if (head) head.innerHTML = viewHeadHtml();
-  if (so) so.innerHTML = sortOpts();
+  normalizeFilters();
+  const head = $("#lvHead", root), so = $("#sortSel", root), cs = $(".counters", root);
+  const set = (el, html) => { if (el && el.lastHtml !== html) { el.innerHTML = html; el.lastHtml = html; } };
+  set(head, viewHeadHtml());
+  set(so, sortOpts());
+  if (cs) { const html = countersHtml(counters()); if (cs.outerHTML !== html) cs.outerHTML = html; }
   renderRows();
 }
 
@@ -220,6 +225,18 @@ const offOnly = (c) => {
   return off.size > 0 && (c.streams || []).length > 0 && c.streams.every((r) => off.has(r.provider));
 };
 const inScope = (c) => !offOnly(c) && (!S.lineup || lineupsOf(c).includes(S.lineup)) && (!S.group || (c.group || "") === S.group);
+// The channels the counters count: those of the tab on screen (lineup and group applied), or, without a view, every
+// channel in scope. Other tuners holds no coax channel.
+function scope() {
+  if (!S.view) return S.channels.filter(inScope);
+  if (S.tab === "others") return [];
+  return tabChannels(S.tab, S.view, S.channels, S.lineup).filter((c) => !S.group || (c.group || "") === S.group);
+}
+// To review, on a tab that holds suggestions when the one on screen has none (after Auto-match, or a counter click).
+function showReview() {
+  S.filter = "review";
+  if (S.view && !scope().some(hasSuggestions)) S.tab = tabWith(S.view, S.channels, S.lineup, hasSuggestions) || S.tab;
+}
 // The rows on screen: the tab's rows of the lineup view (a channel in two lineups is two rows), or, without a view,
 // every channel in scope. Filters, search and group apply to every tab but Other tuners; a game channel has no group
 // and nothing to review, so only search finds it.
@@ -265,7 +282,7 @@ function sorter(mode) {
   return () => 0;
 }
 function counters() {
-  const all = S.channels.filter(inScope);
+  const all = scope();
   return {
     total: all.length,
     enabled: all.filter((c) => c.enabled !== false).length,
@@ -301,8 +318,8 @@ function renderFrame() {
 // A filter whose rows are all gone falls back to All, and a group that no longer exists is cleared, so the page
 // never sits on an empty, unhighlighted filter.
 function normalizeFilters() {
-  if (S.filter === "review" && !S.channels.some((c) => inScope(c) && hasSuggestions(c))) S.filter = "all";
-  if (S.filter === "missing" && !S.channels.some((c) => inScope(c) && c.missing_streams)) S.filter = "all";
+  if (S.filter === "review" && !scope().some(hasSuggestions)) S.filter = "all";
+  if (S.filter === "missing" && !scope().some((c) => c.missing_streams)) S.filter = "all";
   if (S.group && !S.channels.some((c) => (c.group || "") === S.group)) S.group = "";
   if (S.lineup && !S.lineups.some((l) => l.id === S.lineup)) S.lineup = "";
 }
@@ -319,7 +336,7 @@ function renderFrameInner() {
     <div class="page-actions">
       <button class="btn" data-act="toggle-catalog" aria-pressed="${S.cat.open}">${icon("plus")}Add channels</button>
       <button class="btn" data-act="autonumber">${icon("hash")}Auto-number</button>
-      <button class="btn btn-primary" data-act="automatch" title="Suggests a guide match (Gracenote) and backup streams (similar channels from your providers) for the selected rows, or all visible">${icon("wand")}Auto-match</button>
+      <button class="btn btn-primary" data-act="automatch" title="Suggests a guide match (Gracenote) and backup streams (similar channels from your providers) for the selected rows, or all those shown in this tab">${icon("wand")}Auto-match</button>
     </div>
   </div>
   ${S.config && !(S.config.server?.base_url || "").trim() ? `<div class="callout" style="margin-bottom:14px">${icon("alert")}<div><b>Set the Base URL first.</b> Channels DVR needs it to reach coax. <a href="#/settings/general">Open Settings</a></div></div>` : ""}
@@ -365,7 +382,7 @@ function renderFrameInner() {
   wireFrame();
 }
 function sortOpts() {
-  const opts = [...(S.view ? [["dvr", "DVR number"]] : []), ["manual", "Coax order"], ["provider", "Provider number"], ["alpha", "A to Z"]];
+  const opts = [...(S.view !== null ? [["dvr", "DVR number"]] : []), ["manual", "Coax order"], ["provider", "Provider number"], ["alpha", "A to Z"]];
   return opts.map(([v, label]) => `<option value="${v}" ${S.sort === v ? "selected" : ""}>${label}</option>`).join("");
 }
 // Tabs with counts, and what Channels DVR said: when it was read, or why not, lineups it does not have, and a Sync
@@ -392,7 +409,7 @@ function countersHtml(k) {
     ${counter("Channels", k.total, `${fmtInt(k.enabled)} enabled`)}
     ${counter("Guide matched", k.guide, pctOf(k.guide, k.total), "unmatched")}
     ${counter("With backups", k.backups, pctOf(k.backups, k.total), "nobackups")}
-    ${counter("To review", k.review, k.review ? `${fmtInt(k.checked)} checked, not saved yet` : "run Auto-match", k.review ? "review" : "")}
+    ${counter("To review", k.review, k.review ? `${fmtInt(k.checked)} checked, not saved yet` : S.pending.size ? "on another tab" : "run Auto-match", k.review || S.pending.size ? "review" : "")}
     ${k.missing ? counter("Vanished streams", k.missing, "flagged by refresh", "missing", "bad") : ""}
   </div>`;
 }
@@ -443,7 +460,7 @@ function renderRows() {
   const body = $("#chBody", root);
   const empty = $("#chEmpty", root);
   if (!body) return;
-  const entries = S.view === undefined ? [] : visibleEntries();
+  const entries = visibleEntries();
   const rows = [...new Set(entries.map((e) => e.channel).filter(Boolean))];   // each channel once
   if (!S.channels.length) {
     body.innerHTML = "";
@@ -457,19 +474,39 @@ function renderRows() {
     });
     return;
   }
-  if (S.view === undefined) { empty.innerHTML = ""; body.innerHTML = skeletonRows(10, 8); return; }
+  const others = S.view && S.tab === "others";
   if (!entries.length) {
-    pruneSelection(rows);
-    body.innerHTML = "";
+    if (!others) pruneSelection(rows);   // Other tuners lists no coax channel: the selection waits for another tab
+    paintRows(body, "");
     empty.innerHTML = S.view && S.tab === "others"
       ? emptyState({ art: "signal", title: "No other tuners", text: S.view.checked ? "Channels DVR has no channels from other sources." : "Channels DVR was not read." })
       : emptyState({ art: "signal", title: "Nothing matches", text: "No channel fits these filters.", actions: `<button class="btn" data-act="clear-filters">Clear filters</button>` });
     return;
   }
   empty.innerHTML = "";
-  pruneSelection(rows);
-  body.innerHTML = entries.map(entryHtml).join("");
+  if (!others) pruneSelection(rows);
+  paintRows(body, entries.map(entryHtml).join(""));
   setPageBox($("[data-check-all]", root), rows.filter((c) => S.selected.has(c.id)).length, rows.length);
+}
+// Rows are redrawn only when they changed, and the control in focus comes back on the same row with its unsaved text
+// and caret (a view read lands while you type a number). A row drag in progress holds the redraw until it ends.
+let rowDrag = false;
+function paintRows(body, html) {
+  if (rowDrag) { S.repaint = true; return false; }
+  if (body.lastHtml === html) return false;
+  const a = document.activeElement;
+  const tr = a && body.contains(a) ? a.closest("tr[data-key]") : null;
+  const ctl = tr && ["data-num", "data-sel", "data-enabled", "data-drag", "data-open", "data-act", "data-bcheck", "data-gcheck"].find((n) => a.hasAttribute(n));
+  const keep = ctl && { key: tr.dataset.key, sel: `[${ctl}="${CSS.escape(a.getAttribute(ctl))}"]`, value: a.value, typed: ctl === "data-num" && a.value !== a.defaultValue, start: a.selectionStart, end: a.selectionEnd };
+  body.innerHTML = html;
+  body.lastHtml = html;
+  if (!keep) return true;
+  const el = body.querySelector(`tr[data-key="${CSS.escape(keep.key)}"] ${keep.sel}`);
+  if (!el) return true;
+  if (keep.typed) el.value = keep.value;
+  el.focus({ preventScroll: true });
+  if (keep.typed && keep.start != null) { try { el.setSelectionRange(keep.start, keep.end); } catch {} }
+  return true;
 }
 // Bulk actions act on the selection, so a row a filter or search hides is never kept selected.
 function pruneSelection(rows) {
@@ -504,11 +541,11 @@ function rowHtml(c, e = {}) {
     : `<input class="input num-input" data-num value="${esc(c.number ?? "")}" aria-label="Channel number for ${esc(c.name)}" inputmode="decimal">${!e.row && c.tv_number ? `<div class="small mono" style="margin-top:3px;white-space:nowrap;font-weight:600;text-align:right" title="${esc(`Channel ${c.tv_number} in Channels DVR: its lineup takes the numbers of ${c.tv_lineup}. The number in the box is coax's own, used by lineups without a TV provider's numbers.`)}"><span class="faint" style="font-weight:400">DVR</span> ${esc(c.tv_number)}</div>` : ""}`;
   const lineup = e.row ? `<span class="lchip">${esc(lineupName(e.row.lineup))}</span>` : "";
   const why = e.reason && e.reason !== "event" ? `<span class="faint">${esc(REASONS[e.reason] || "")}</span>` : "";
-  return `<tr data-id="${c.id}" class="${sel ? "selected" : ""} ${c.enabled === false ? "disabled" : ""} ${p ? "has-pending" : ""}">
+  return `<tr data-id="${c.id}" data-key="${esc(e.key || `ch:${c.id}`)}" class="${sel ? "selected" : ""} ${c.enabled === false ? "disabled" : ""} ${p ? "has-pending" : ""}">
     <td class="keep">${checkHtml(sel, `data-sel aria-label="Select ${esc(c.name)}"`)}</td>
     <td class="keep">${!dragging() ? "" : `<button class="drag-handle" draggable="true" data-drag aria-label="Reorder ${esc(c.name)}, Alt plus arrow keys" title="Drag to reorder (Alt+↑/↓)">${icon("grip")}</button>`}</td>
     <td>${numberCell}</td>
-    <td><div class="cell-name">${logo(c.logo, c.name)}<div style="min-width:0"><div class="row name-row" style="gap:4px"><div class="name">${esc(c.name)}</div>${sourceOnly(c)}<button class="btn btn-ghost btn-sm btn-icon edit-ch" data-act="edit" aria-label="Edit name, number, group and logo of ${esc(c.name)}" data-pop="Edit channel" data-pop-sub="Name, number, group and logo" data-pop-always>${icon("edit")}</button></div><div class="meta">${rowBadge(e.channel ? e : { channel: c }, S.pending)}${lineup || lineupCell(c)}${why}</div>${sourceNote(c)}</div></div></td>
+    <td><div class="cell-name">${logo(c.logo, c.name)}<div style="min-width:0"><div class="row name-row" style="gap:4px"><button type="button" class="name name-btn" data-act="panel" aria-label="Streams and settings of ${esc(c.name)}">${esc(c.name)}</button>${sourceOnly(c)}<button class="btn btn-ghost btn-sm btn-icon edit-ch" data-act="edit" aria-label="Edit name, number, group and logo of ${esc(c.name)}" data-pop="Edit channel" data-pop-sub="Name, number, group and logo" data-pop-always>${icon("edit")}</button></div><div class="meta">${rowBadge(e.channel ? e : { channel: c }, S.pending)}${lineup || lineupCell(c)}${why}</div>${sourceNote(c)}</div></div></td>
     <td class="keep">${switchHtml("", c.enabled !== false, "", `data-enabled aria-label="Enabled"`)}</td>
     <td>${guideCell(c, p)}</td>
     <td>${streamsCell(c, p)}</td>
@@ -560,7 +597,7 @@ function currentGuide(c) {
 }
 // Provider pills in failover order, the name of the stream that plays first, and held Auto-match backups to check.
 function streamsCell(c, p) {
-  const first = (c.streams || []).find((s) => !s.disabled);
+  const first = (c.streams || []).find((s) => !s.disabled && !s.missing);
   const pend = (p?.backups || []).map((s, i) => `<label class="bchip pending ${s.checked ? "on" : ""}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(`Suggested · ${providerName(S.providers, s.provider)} · ${pct(s.score)}%${s.reason ? " · " + s.reason : ""}`)}" data-pop-always>${checkHtml(s.checked, `data-bcheck="${i}" aria-label="Accept backup ${esc(s.name)}"`)}<span class="ellip">${esc(s.name || s.stream_id)}</span><span class="prov">${esc(providerName(S.providers, s.provider))}</span><span class="num small">${pct(s.score)}%</span></label>`).join("");
   return `<div class="ppills">${pillsHtml(c, S.providers) || `<span class="faint">No streams</span>`}</div>${first ? `<div class="faint small ellip first-name">${esc(first.name || first.stream_id)}</div>` : ""}${pend ? `<div class="bchips">${pend}</div>` : ""}`;
 }
@@ -606,7 +643,12 @@ async function onClick(e) {
   const tab = t.closest("[data-tab]");
   if (tab) { S.tab = tab.dataset.tab; renderView(); return; }
   const f = t.closest("[data-filter]");
-  if (f && !f.disabled) { S.filter = S.filter === f.dataset.filter && f.classList.contains("counter") ? "all" : f.dataset.filter; renderFrame(); return; }
+  if (f && !f.disabled) {
+    S.filter = S.filter === f.dataset.filter && f.classList.contains("counter") ? "all" : f.dataset.filter;
+    if (S.filter === "review") showReview();   // held suggestions may all be on another tab
+    renderFrame();
+    return;
+  }
   const a = t.closest("[data-act]");
   if (!a) return;
   const tr = a.closest("tr[data-id]");
@@ -634,13 +676,7 @@ async function onClick(e) {
     case "download-unsaved": downloadUnsaved(); break;
     case "discard": discardPending(); break;
     case "guide": if (c) guideModal(c); break;
-    // The page loads once; take the channel's current streams first, so a Smart Standby promotion or a Disable
-    // from the Status card since then is not saved over.
-    case "streams": if (c) busy(a, async () => {
-      const st = S;
-      try { Object.assign(c, await api.getChannel(c.id)); } catch (err) { toastError("Could not load the channel's streams", err); return; }
-      if (S === st) streamsModal(c);
-    }); break;
+    case "panel": if (c) sidePanel(c); break;
     case "lineups": if (c) lineupModal([c.id]); break;
     case "edit": if (c) editModal(c); break;
     case "source-note": {
@@ -697,19 +733,20 @@ async function onChange(e) {
     renderCatalogList();
   }
 }
-// A row's checkbox; with Shift held, every visible row from the last one clicked to this one takes its state.
-let selAnchor = null;
+// A row's checkbox; with Shift held, every visible row from the last one clicked to this one takes its state (by row,
+// so a channel's other row in another lineup never stretches the range).
+let selAnchor = null;   // the key of the last row clicked
 function selectRange(t, shift) {
   const tr = t.closest("tr[data-id]");
   const id = Number(tr.dataset.id);
-  const range = rangeKeys(visibleChannels().map((c) => c.id), selAnchor, id, shift);
+  const range = rangeIds(visibleEntries(), selAnchor, tr.dataset.key, shift);
   for (const x of range) t.checked ? S.selected.add(x) : S.selected.delete(x);
-  selAnchor = id;
+  selAnchor = tr.dataset.key;
   const hadBar = !!$(".selection-bar:not(.pending-bar)", root);
   if (range.length > 1 || hadBar !== S.selected.size > 0) {
     const focused = document.activeElement === t;
     renderFrame();
-    if (focused) $(`#chBody tr[data-id="${id}"] [data-sel]`, root)?.focus({ preventScroll: true });
+    if (focused) $(`#chBody tr[data-key="${CSS.escape(selAnchor)}"] [data-sel]`, root)?.focus({ preventScroll: true });
     return;
   }
   // A channel in two lineups is two rows: both follow.
@@ -737,6 +774,7 @@ function wireDrag() {
     if (!h) return;
     const tr = h.closest("tr");
     dragId = Number(tr.dataset.id);
+    rowDrag = true;
     tr.classList.add("dragging");
     e.dataTransfer.effectAllowed = "move";
     e.dataTransfer.setData("text/plain", String(dragId));
@@ -753,13 +791,16 @@ function wireDrag() {
   });
   body.addEventListener("dragend", () => {
     dragId = null;
+    rowDrag = false;
     $$(".dragging,.drop-before,.drop-after", body).forEach((x) => x.classList.remove("dragging", "drop-before", "drop-after"));
+    if (S?.repaint) { S.repaint = false; renderRows(); }
   });
   body.addEventListener("drop", (e) => {
     const tr = e.target.closest("tr[data-id]");
     if (!tr || dragId == null) return;
     e.preventDefault();
     const before = tr.classList.contains("drop-before");
+    rowDrag = false;   // drop comes before dragend: the move redraws at once
     moveChannel(dragId, Number(tr.dataset.id), before);
   });
   body.addEventListener("keydown", (e) => {
@@ -826,11 +867,11 @@ function autoNumberModal() {
   const m = openModal({
     title: "Auto-number channels",
     body: `<div class="form-grid">
-      <div class="field full"><label for="anLineup">Lineup</label><select class="input" id="anLineup" ${sel ? "disabled" : ""}><option value="">${sel ? "Selected channels" : "Visible channels"}</option>${lineupChoices}</select><span class="hint" id="anShared"></span></div>
+      <div class="field full"><label for="anLineup">Lineup</label><select class="input" id="anLineup" ${sel ? "disabled" : ""}><option value="">${sel ? "Selected channels" : `Channels shown${shownUnder()}`}</option>${lineupChoices}</select><span class="hint" id="anShared"></span></div>
       <div class="field"><label for="anStart">Start at</label><input class="input mono" id="anStart" value="${esc(S.channels[0]?.number || "1")}" inputmode="decimal" autofocus></div>
       <div class="field"><label for="anStep">Step</label><input class="input mono" id="anStep" value="1" inputmode="numeric"></div>
       <div class="field full">${switchHtml("", false, "Only enabled channels", 'id="anOnly"')}</div>
-      <p class="full faint small">Numbers follow the current order${sel ? ` of the ${sel} selected channels` : S.lineup || S.filter !== "all" || S.q ? " of the visible channels" : ""}.</p>
+      <p class="full faint small">Numbers follow the current order${sel ? ` of the ${sel} selected channels` : S.lineup || S.filter !== "all" || S.q || S.view ? ` of the channels shown${shownUnder()}` : ""}.</p>
     </div>`,
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-ok>${icon("hash")}Renumber</button>`,
   });
@@ -852,8 +893,14 @@ function autoNumberModal() {
   note();
   $("[data-ok]", m.el).onclick = (e) => busy(e.currentTarget, async () => {
     const ids = pickIds();
+    const start = Number($("#anStart", m.el).value) || 1, step = Number($("#anStep", m.el).value) || 1, only = $("#anOnly", m.el).checked;
+    // A number another channel of the same lineups already has would be sent twice to Channels DVR.
+    const mine = new Set(ids), lineups = new Set(S.channels.filter((c) => mine.has(c.id)).flatMap(lineupsOf));
+    const near = S.channels.filter((c) => mine.has(c.id) || lineupsOf(c).some((l) => lineups.has(l)));
+    const clash = numberClashes(ids, near, start, step, only);
+    if (clash.length) { toast("Numbers already taken", `${clash.slice(0, 5).join(", ")}${clash.length > 5 ? "…" : ""} belong to other channels of the same lineups. Start somewhere free.`, "warn", 8000); return; }
     try {
-      const r = await api.autonumber({ start: Number($("#anStart", m.el).value) || 1, step: Number($("#anStep", m.el).value) || 1, ids, only_enabled: $("#anOnly", m.el).checked });
+      const r = await api.autonumber({ start, step, ids, only_enabled: only });
       const nums = r?.numbers || {};
       for (const [id, n] of Object.entries(nums)) { const c = chById(Number(id)); if (c) c.number = n; }
       toast("Renumbered", `${Object.keys(nums).length} channels`, "ok");
@@ -864,12 +911,16 @@ function autoNumberModal() {
   });
 }
 
+// " under <tab>" while the lineup view is on screen: what "the channels shown" means for Auto-match and Auto-number.
+const shownUnder = () => (S.view ? ` under ${TABS.find(([id]) => id === S.tab)?.[1] || ""}` : "");
+
 // ---------- Auto-match ----------
 let amTimer = null;
 async function autoMatch() {
   const ids = S.selected.size ? [...S.selected] : visibleChannels().map((c) => c.id);
-  if (!ids.length) { toast("Nothing to match", "Add channels first.", "warn"); return; }
+  if (!ids.length) { toast("Nothing to match", S.view && S.tab !== "dvr" ? `No coax channels are shown${shownUnder()}.` : "Add channels first.", "warn"); return; }
   try { await api.automatchStart(ids); } catch (e) { toastError("Auto-match failed", e); return; }
+  if (!S.selected.size && S.view) toast("Auto-match started", `${ids.length} channel${ids.length === 1 ? "" : "s"} shown${shownUnder()}.`, "info", 4000);
   watchAutoMatch();
 }
 // Polls the server-side job. Runs on mount too, so leaving the page never loses a match in progress.
@@ -945,7 +996,7 @@ function applyAutoMatch(ids, res) {
   else {
     const a = amSummary();
     toast("Auto-match done", `${a.sure} sure, ${a.review} to review, ${a.backups} backups. They are under To review; press Save to keep the checked ones.`, "ok");
-    S.filter = "review";
+    showReview();
   }
   renderFrame();
 }
@@ -1331,7 +1382,13 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null } 
   });
   el.addEventListener("click", (e) => {
     const rm = e.target.closest("[data-rm]");
-    if (rm) { streams.splice(Number(rm.dataset.rm), 1); done(); return; }
+    if (rm) {
+      // The last stream leaves the channel nothing to play: ask first.
+      const go = () => { streams.splice(Number(rm.dataset.rm), 1); done(); };
+      if (streams.length > 1) go();
+      else confirmDialog({ title: "Remove the last stream?", message: "The channel then has nothing to play until you add one.", confirm: "Remove", danger: true }).then((ok) => ok && go());
+      return;
+    }
     const top = e.target.closest("[data-bfirst]");
     if (top) { const [x] = streams.splice(Number(top.dataset.bfirst), 1); streams.unshift(x); done(); }
   });
@@ -1422,6 +1479,7 @@ async function sidePanel(c) {
   const m = openModal({
     title: c.name,
     body: `<div class="row row-wrap side-acts">
+        ${switchHtml("", c.enabled !== false, "On", 'data-side-on aria-label="Channel on"')}
         <button class="btn btn-sm" data-side="guide">${icon("guide")}Guide</button>
         <button class="btn btn-sm" data-side="edit">${icon("edit")}Name, number, group, logo</button>
         <button class="btn btn-sm" data-side="lineups">${icon("lineups")}Lineups</button>
@@ -1453,11 +1511,24 @@ async function sidePanel(c) {
     });
   };
   const draw = orderList(m.el, streams, { first: true, onDone: save });
-  m.el.addEventListener("click", (e) => {
+  m.el.addEventListener("change", async (e) => {
+    const t = e.target.closest("[data-side-on]");
+    if (!t) return;
+    try {
+      const v = await api.updateChannel(c.id, { enabled: t.checked });
+      Object.assign(chById(c.id) || c, v && typeof v === "object" ? v : { enabled: t.checked });
+      if (S !== st) return;
+      renderFrame();   // counters, To review and the row's switch
+      loadView();      // on or off moves it between tabs
+    } catch (err) { t.checked = !t.checked; toastError("Could not update channel", err); }
+  });
+  m.el.addEventListener("click", async (e) => {
     const b = e.target.closest("[data-side]");
     if (!b) return;
-    const ch = chById(c.id) || c;
     m.close();
+    await queue;   // a dialog opens on the streams the panel saved
+    if (S !== st) return;
+    const ch = chById(c.id) || c;
     if (b.dataset.side === "guide") guideModal(ch);
     else if (b.dataset.side === "edit") editModal(ch);
     else if (b.dataset.side === "lineups") lineupModal([ch.id]);
