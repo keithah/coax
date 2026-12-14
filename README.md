@@ -62,6 +62,8 @@ server. Everything you set lives in one folder, `./data`.
 - [On demand in Plex](#on-demand-in-plex)
 - [On demand in Jellyfin](#on-demand-in-jellyfin)
 - [On demand in Emby](#on-demand-in-emby)
+- [Live TV in Jellyfin](#live-tv-in-jellyfin)
+- [Live TV in Emby](#live-tv-in-emby)
 - [GPU transcoding](#gpu-transcoding)
   - [Presets](#presets)
   - [How the GPU is used](#how-the-gpu-is-used)
@@ -1841,8 +1843,8 @@ section. Everything is saved in `data/config.json`.
 | Outputs | Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** is the one Plex sign-in for everything coax does with Plex. It works without the Plex server: coax keeps the sign-in to read Plex's guide (*Plex guide data*, below). With the Plex server switched on, the same sign-in claims the server for your Plex account and sets it up. **Disconnect** forgets the sign-in and takes Coax out of your Plex account (a coax started without the Plex server cannot remove it: Coax stays listed in your Plex account until you remove it there, or press Disconnect once the Plex server is set up). The status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default), *Always convert old formats* (off by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
 | Outputs | Plex guide data | *Fill channels without programs from Plex's guide* (off by default). It needs **Connect to Plex** (any Plex account; no Plex server) and an Auto-match region. After each guide refresh coax looks for each channel's Plex station by call sign and name, and keeps it only when the station lists the same shows at the same time as the channel's own guide. A channel that got no programs from its own guide in a lineup then gets that station's programs in the lineup's XMLTV, for Kodi, Jellyfin and any other player that reads it. A channel with programs of its own is left alone. The card lists what was matched. |
 | Guide | Free Gracenote listings | Lineups from the public listings grid that zap2it became (United States and Canada, no account). Pick a country, type a postal code, press *Find lineups* and add your cable, satellite or antenna lineup; add as many as you like, then save. A channel with a Gracenote station and no programs from another guide then gets that station's next 14 days in the XMLTV coax serves to Kodi, Jellyfin and other players. Each lineup is downloaded in the background twice a day, and at once when a channel gets a station it carries. A failed download keeps the listings already there and is tried again after an hour. Channels DVR keeps using its own Gracenote guide, and the Guide page's search does not include these programs. It is an unofficial web address that the site can change or block at any time. |
-| Outputs | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
-| Outputs | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). |
+| Outputs | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). *Serve live channels to Jellyfin* (off by default) is separate: same URL and API key (an API key is required; a Quick Connect sign-in may not manage live TV), one tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically. Off is a pause: the tuners stay in Jellyfin. See [Live TV in Jellyfin](#live-tv-in-jellyfin). |
+| Outputs | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). *Serve live channels to Emby* (off by default) is separate and uses the same URL and API key: one tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Emby](#live-tv-in-emby). A lineup added to a live destination carries a block on the lineup in `config.json` (`lineups[].jellyfin` or `lineups[].emby`: `{tuner_id, guide_id, name, added_at}`); its presence is the opt-in, and coax only ever removes the tuner and guide whose ids it recorded there. |
 | Access | Accounts | The user names and passwords for signing in from outside your home network and Tailscale, and each account's *App password* for IPTV apps. See [Remote access](#remote-access). |
 | Access | Tunnel | The Cloudflare Tunnel for reaching coax from anywhere without opening a port. See [Remote access](#remote-access). |
 | VPN | VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves the tunnel, its exit IP and, for WARP, that Cloudflare reports `warp=on`, then measures each provider through it. *Apply location now* moves a Gluetun to another country, city or server without a restart. *Test paths* measures every provider against every endpoint, one at a time. *Automatic* keeps each provider on its own best path, *Fixed* keeps your choice, and *Send every provider through* pins one path for everything. *Measure every* sets how often a round runs (6 hours by default). A new pick applies at the next tune; a playing stream keeps its address until it moves to another provider's stream (a Switch, or an HLS failover), which leaves by that provider's route. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
@@ -3088,6 +3090,54 @@ hardware. Whether and how it converts is set in Emby's dashboard, not in coax.
    the folder, stays.
 3. Delete the `coax` key in Emby (*Dashboard*, *API Keys*). Then remove the folder's mount from Emby's container,
    empty `EMBY_FOLDER` in coax's `.env` and delete the folder.
+
+## Live TV in Jellyfin
+
+Coax can put your lineups into Jellyfin as live TV, managed from coax the same way as Channels DVR: one click
+on a lineup's card (*Add to Jellyfin live TV*), then coax keeps that tuner and its guide in step automatically
+whenever you change the lineup. This is separate from on demand titles above: live TV has its own switch and
+shares nothing with the `.strm` libraries except the server URL and its API key.
+
+**Setting it up**
+
+1. **Switch live TV on.** In coax *Settings*, under **Jellyfin**, switch on *Serve live channels to Jellyfin* and
+   save. It uses the same URL and API key as on demand — but it needs an **API key**: a Quick Connect user
+   sign-in may not be allowed to manage live TV. Make one in Jellyfin's *Dashboard*, *API Keys*, if you don't
+   have one yet.
+2. **Add your lineups.** On the **Lineups** page, press *Add to Jellyfin live TV* on each lineup you want there.
+   Coax makes one M3U tuner per lineup (named *coax \<lineup\>*, unlimited simultaneous streams, viewers share
+   one pull) and one XMLTV guide scoped to that tuner. Your channel numbers are the tuner's numbers, and the
+   guide is coax's XMLTV only — Jellyfin's own guide data is never used for coax channels. Guide programs
+   usually appear within a minute or two (the card says *Provisioning…* until they do).
+3. **Let your Jellyfin users watch live TV.** Each Jellyfin user needs Live TV enabled for them in Jellyfin's
+   dashboard (*Users*, then the user's permissions). Coax does not manage Jellyfin users.
+
+**Things to know**
+
+- **Overlapping lineups.** If two live lineups in Jellyfin share a channel, Jellyfin matches guide programs to
+  only one of its tuners for that channel, so some channels can show the wrong programs. The add dialog warns
+  you and names the channels; split your lineups so each channel is in only one Jellyfin-live lineup.
+- **Another guide provider can shadow coax.** If something else in Jellyfin provides guide data for *all*
+  tuners, Jellyfin may prefer it for coax's channels. The lineup card warns you (*may shadow coax's guide*);
+  coax scopes its own guide to its tuner and leaves the other provider alone — scope or remove it in Jellyfin's
+  dashboard if programs go missing.
+- **Changing the Base URL re-provisions the tuner and can orphan Jellyfin timers and recordings** made against
+  it. Re-check your scheduled recordings after changing coax's Base URL.
+- **Switching live TV off is a pause.** The tuners and guides stay in Jellyfin; coax just stops syncing them.
+  *Sync live now* (on the Jellyfin card) pushes pending changes at once.
+- **Removing a lineup deletes only what coax made.** *Remove* on the lineup card deletes that lineup's tuner
+  and guide from Jellyfin and nothing else. Deleting the lineup itself removes them too.
+
+## Live TV in Emby
+
+The same, in Emby: one-click *Add to Emby live TV* per lineup, one M3U tuner and one coax-XMLTV guide per
+lineup, kept in step automatically, with the same overlap and shadowing warnings, the same Base URL caution,
+and the same pause-on-switch-off and Remove-only-what-coax-made rules as [Live TV in Jellyfin](#live-tv-in-jellyfin).
+It uses the same Emby URL and API key as on demand.
+
+One Emby fact to know once: coax provisions the tuner and guide with the API key, but Emby only honors
+timers and recordings with Emby Premiere (single timers are cancelled and series timers are not created
+without it); scheduling stays in Emby's dashboard — coax does not write timers.
 
 ## GPU transcoding
 
