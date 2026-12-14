@@ -29,6 +29,13 @@ def game(gid, league, league_id, start, away, home, kind="league", country="Engl
             "broadcasts": []}
 
 
+def _from_noon():
+    """A running clock that starts at 12:00 UTC today, so the games hours ahead stay on one UTC and Eastern date."""
+    real = time.time
+    offset = datetime.datetime.now(datetime.timezone.utc).replace(hour=12, minute=0, second=0).timestamp() - real()
+    return lambda: real() + offset
+
+
 class SportsBase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -36,7 +43,8 @@ class SportsBase(unittest.TestCase):
         self.cache = os.path.join(tmp.name, "cache")
         os.mkdir(self.cache)
         for patch in (mock.patch.object(guide, "CACHE_DIR", self.cache),
-                      mock.patch.object(configmod, "DATA_DIR", tmp.name)):
+                      mock.patch.object(configmod, "DATA_DIR", tmp.name),
+                      mock.patch("time.time", _from_noon())):
             patch.start()
             self.addCleanup(patch.stop)
         self.now = int(time.time())

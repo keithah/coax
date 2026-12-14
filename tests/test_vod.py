@@ -538,6 +538,7 @@ class ProxyTests(unittest.TestCase):
         # threw its progress away and asked the same server again; the player buffers through a silence instead.
         self.panel.strict = False
         self.panel.stall_for, self.panel.stall_count = 3.0, 1
+        vodproxy.HEAD = vodproxy.CHUNK   # a read registered after the first chunk still carries on from it
         status, body = self._viewer_read("42", "bytes=0-999999")
         self.assertEqual((status, body == DATA[:1000000]), (206, True))
         self.assertEqual(self.panel.requests, ["bytes=0-"])   # one connection: not opened again for the silence
