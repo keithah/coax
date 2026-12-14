@@ -15,11 +15,22 @@ import urllib.error
 import urllib.request
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
 
 from app import channels_dvr as dvr
 from app import config as configmod
+from app import dvradmin, dvrmon
 from app import server as servermod
 from app.guide import events, output
+
+
+class _RecordedRequest(tuple):
+    """A recorded request (method, path, body, User-Agent) carrying the raw body and headers.
+
+    The tuple stays length 4 so existing unpacking (``m, p, b, ua``) keeps working; binary
+    and multipart requests are available as ``.raw`` / ``.headers`` (and via
+    ``FakeDvr.raw_requests``). ``body`` is parsed JSON for JSON requests, the raw bytes otherwise.
+    """
 
 
 class FakeDvr:
@@ -36,18 +47,51 @@ class FakeDvr:
         self.device_guide = {}     # device id -> rows of /devices/<id>/guide
         self.jobs = []             # recording jobs: POST /dvr/jobs/new adds one with an ID, DELETE removes it
         self.padding = {"start": "10", "end": "30"}   # GET /dvr's default padding, strings as Channels DVR sends
+        self.path = "/mnt/channels-dvr"               # GET /dvr's storage path
+        self.last_backup = "2026-12-12T03:00:00Z"     # GET /dvr's last_backup
+        self.backups = [{"Name": "backup-2026-12-11.zip", "Time": "2026-12-11T03:00:00Z"},
+                        {"Name": "backup-2026-12-12.zip", "Time": "2026-12-12T03:00:00Z"}]
+        self.clients = [{"id": "cid-old", "hostname": "Old", "connected": False, "seen_at": 100},
+                        {"id": "cid-live", "hostname": "Live", "connected": True, "seen_at": 200}]
+        self.client_settings = {"global": {"downloads.path": "/mnt/channels-dvr"},
+                                "cid1": {"foo.bar": "baz"},
+                                "cid-empty": {}}
+        self.trash = [{"Name": "deleted-movie.mp4", "deleted": "2026-12-10T00:00:00Z"}]
+        self.missing = [{"id": "missing-1", "path": "/media/missing.mp4"}]
+        self.frames = {"detected": [{"id": "frame-1"}], "count": 1}
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
             def _handle(self, method):
-                length = int(self.headers.get("Content-Length") or 0)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = 0
                 raw = self.rfile.read(length) if length else b""
-                body = json.loads(raw) if raw else None
-                fake.requests.append((method, self.path, body, self.headers.get("User-Agent")))
+                headers = {k: v for k, v in self.headers.items()}
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                body = None
+                if raw:
+                    if "application/json" in ctype or "+json" in ctype or not ctype:
+                        try:
+                            body = json.loads(raw)
+                        except ValueError:
+                            body = raw
+                    else:
+                        body = raw
+                recorded = _RecordedRequest((method, self.path, body, self.headers.get("User-Agent")))
+                recorded.raw = raw
+                recorded.headers = headers
+                fake.requests.append(recorded)
                 status, data = fake.answer(method, self.path, body)
-                payload = json.dumps(data).encode()
+                if isinstance(data, (bytes, bytearray)):
+                    payload = bytes(data)
+                    resp_ctype = getattr(fake, "binary_content_type", "application/octet-stream")
+                else:
+                    payload = json.dumps(data).encode()
+                    resp_ctype = "application/json"
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", resp_ctype)
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
@@ -76,6 +120,11 @@ class FakeDvr:
         self.server = Server(("127.0.0.1", 0), Handler)
         self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+
+    @property
+    def raw_requests(self):
+        """(method, path, raw body, headers) for every recorded request, for binary/multipart routes."""
+        return [(r[0], r[1], getattr(r, "raw", b""), getattr(r, "headers", {})) for r in self.requests]
 
     def answer(self, method, path, body):
         if self.fail:
@@ -125,7 +174,8 @@ class FakeDvr:
             if what.startswith("guide?") and device in self.device_guide:
                 return 200, self.device_guide[device]
         if path == "/dvr" and method == "GET":
-            return 200, {"padding": self.padding}
+            return 200, {"padding": self.padding, "path": getattr(self, "path", ""),
+                         "last_backup": getattr(self, "last_backup", "")}
         if path == "/dvr/jobs" and method == "GET":
             return 200, self.jobs
         if path == "/dvr/jobs/new" and method == "POST":
@@ -144,6 +194,22 @@ class FakeDvr:
             return 200, {}
         if path == "/dvr/guide?force=true" and method == "PUT":
             return 200, True
+        if method == "GET" and path == "/dvr/clients/info":
+            return 200, getattr(self, "clients", [])
+        if method == "GET" and path.startswith("/dvr/clients/settings/"):
+            cid = unquote(path[len("/dvr/clients/settings/"):].split("/", 1)[0])
+            settings = getattr(self, "client_settings", {})
+            return 200, settings.get(cid)   # 200 null for an unknown cid, {} for a known all-defaults one
+        if method == "GET" and (path == "/backups" or path.startswith("/backups?")):
+            if "Path" not in parse_qs(urlparse(path).query):
+                return 200, []
+            return 200, getattr(self, "backups", [])
+        if method == "GET" and path.startswith("/dvr/files?"):
+            return 200, getattr(self, "trash", [])
+        if method == "GET" and path.startswith("/dvr/pruner/deleted"):
+            return 200, getattr(self, "missing", [])
+        if method == "GET" and path.startswith("/dvr/frames"):
+            return 200, getattr(self, "frames", {})
         return 404, {"error": "no route"}
 
     def calls(self):
@@ -192,6 +258,152 @@ class DvrTestCase(unittest.TestCase):
         dvr.LOOKUP_DELAY = self._delay
         self.fake.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class DvrAdminReadTests(DvrTestCase):
+    """app/dvradmin.py reads: stateless request/response over channels_dvr._call."""
+
+    def cfg(self):
+        return self.store.get()
+
+    def test_clients_path_matches_dvrmon(self):
+        self.assertEqual(dvradmin.CLIENTS_PATH, "/dvr/clients/info")
+        self.assertEqual(dvradmin.CLIENTS_PATH, dvrmon.PATHS["clients"])
+
+    def test_backups_list_uses_database_path_and_stats_false_and_maps_names(self):
+        result = dvradmin.backups_list(self.cfg())
+        self.assertEqual(result, {
+            "backups": [{"name": "backup-2026-12-11.zip", "time": "2026-12-11T03:00:00Z"},
+                        {"name": "backup-2026-12-12.zip", "time": "2026-12-12T03:00:00Z"}],
+            "path": self.fake.path,
+            "last_backup": self.fake.last_backup,
+        })
+        calls = self.fake.calls()
+        self.assertEqual(calls[0], ("GET", "/dvr"))
+        self.assertEqual(calls[1][0], "GET")
+        self.assertTrue(calls[1][1].startswith("/backups?"), calls)
+        qs = parse_qs(urlparse(calls[1][1]).query)
+        self.assertEqual(qs["Path"], [self.fake.path.rstrip("/") + "/Database"])
+        self.assertEqual(qs["stats"], ["false"])
+
+    def test_backups_list_strips_a_trailing_slash_from_the_dvr_path(self):
+        self.fake.path = "/mnt/channels-dvr/"
+        result = dvradmin.backups_list(self.cfg())
+        self.assertEqual(result["path"], "/mnt/channels-dvr/")
+        qs = parse_qs(urlparse(self.fake.calls()[-1][1]).query)
+        self.assertEqual(qs["Path"], ["/mnt/channels-dvr/Database"])
+
+    def test_clients_list_sorts_connected_first_then_seen_at_descending(self):
+        self.fake.clients = [
+            {"id": "stale-new", "seen_at": 9999},                              # missing connected: not connected
+            {"id": "conn-old", "connected": True, "seen_at": 100},
+            {"id": "conn-new", "connected": True, "seen_at": 300},
+            {"id": "stale-old", "connected": False, "seen_at": 200},
+            {"id": "stale-mid", "connected": False, "seen_at": 500},
+            {"id": "conn-no-seen", "connected": True},                         # seen_at counts as 0
+        ]
+        result = dvradmin.clients_list(self.cfg())
+        self.assertEqual([c["id"] for c in result["clients"]],
+                         ["conn-new", "conn-old", "conn-no-seen", "stale-new", "stale-mid", "stale-old"])
+        self.assertEqual(result["total"], 6)
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/info")])
+
+    def test_client_settings_global_normal_and_all_defaults(self):
+        self.assertEqual(dvradmin.client_settings(self.cfg(), "global"),
+                         {"downloads.path": "/mnt/channels-dvr"})
+        self.assertEqual(dvradmin.client_settings(self.cfg(), "cid1"), {"foo.bar": "baz"})
+        self.assertEqual(dvradmin.client_settings(self.cfg(), "cid-empty"), {})
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr/clients/settings/global"),
+            ("GET", "/dvr/clients/settings/cid1"),
+            ("GET", "/dvr/clients/settings/cid-empty"),
+        ])
+
+    def test_client_settings_unknown_cid_raises_404(self):
+        with self.assertRaises(dvr.DvrError) as ctx:
+            dvradmin.client_settings(self.cfg(), "nope")
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/nope")])
+
+    def test_client_settings_quotes_the_cid_segment(self):
+        self.fake.client_settings["a/b c"] = {"x": "y"}
+        self.assertEqual(dvradmin.client_settings(self.cfg(), "a/b c"), {"x": "y"})
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/a%2Fb%20c")])
+
+    def test_client_settings_null_via_injected_call_raises_404(self):
+        seen = []
+
+        def call(cfg, method, path, body=None, timeout=None, missing_ok=False):
+            seen.append((method, path, missing_ok))
+            return None
+        with self.assertRaises(dvr.DvrError) as ctx:
+            dvradmin.client_settings(self.cfg(), "ghost", call=call)
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(seen, [("GET", "/dvr/clients/settings/ghost", True)])
+
+    def test_trash_missing_and_frames_pass_through_raw(self):
+        self.assertEqual(dvradmin.trash_list(self.cfg()), self.fake.trash)
+        self.assertEqual(dvradmin.missing_content(self.cfg()), self.fake.missing)
+        self.assertEqual(dvradmin.frames_status(self.cfg()), self.fake.frames)
+        calls = self.fake.calls()
+        trash_qs = parse_qs(urlparse(calls[0][1]).query)
+        self.assertEqual(urlparse(calls[0][1]).path, "/dvr/files")
+        self.assertEqual(trash_qs["deleted"], ["1"])
+        self.assertEqual(trash_qs["raw"], ["false"])
+        self.assertEqual(trash_qs["sort"], ["date_deleted"])
+        self.assertEqual(trash_qs["limit"], ["5000"])
+        self.assertEqual(calls[1], ("GET", "/dvr/pruner/deleted?raw=false"))
+        self.assertEqual(calls[2], ("GET", "/dvr/frames?scope=detected"))
+
+    def test_every_read_with_the_dvr_switched_off_raises_400_and_records_no_request(self):
+        def off(cfg):
+            cfg["channels_dvr"]["enabled"] = False
+        self.store.update(off)
+        cfg = self.cfg()
+        reads = [
+            lambda: dvradmin.backups_list(cfg),
+            lambda: dvradmin.clients_list(cfg),
+            lambda: dvradmin.client_settings(cfg, "global"),
+            lambda: dvradmin.trash_list(cfg),
+            lambda: dvradmin.missing_content(cfg),
+            lambda: dvradmin.frames_status(cfg),
+        ]
+        self.fake.requests.clear()
+        for read in reads:
+            with self.assertRaises(dvr.DvrError) as ctx:
+                read()
+            self.assertEqual(ctx.exception.status, 400)
+            self.assertIn("switched off", ctx.exception.message)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_handler_records_raw_body_and_headers_without_crashing_on_non_json(self):
+        payload = b"\x00\x01binary\r\n--not-a-boundary\xff"
+        req = urllib.request.Request(
+            self.fake.url + "/backups/restore/upload", data=payload, method="POST",
+            headers={"Content-Type": "multipart/form-data; boundary=X", "X-Test": "yes"})
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(req, timeout=5)
+        recorded = self.fake.requests[-1]
+        self.assertEqual(recorded.raw, payload)
+        self.assertEqual(recorded[2], payload)          # non-JSON body stays raw bytes, never json.loads
+        headers = {k.lower(): v for k, v in recorded.headers.items()}
+        self.assertIn("multipart/form-data", headers["content-type"])
+        self.assertEqual(headers["x-test"], "yes")
+        self.assertEqual(self.fake.raw_requests[-1], ("POST", recorded[1], payload, recorded.headers))
+        # A malformed JSON body is recorded raw too, not a handler crash.
+        req = urllib.request.Request(
+            self.fake.url + "/dvr/frames", data=b"{not json", method="POST",
+            headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(self.fake.requests[-1].raw, b"{not json")
+        self.assertEqual(self.fake.requests[-1][2], b"{not json")
+
+    def test_handler_returns_bytes_answers_raw(self):
+        self.fake.answer = lambda method, path, body: (200, b"PK\x03\x04zip")
+        with urllib.request.urlopen(self.fake.url + "/backups/download?name=x.zip", timeout=5) as resp:
+            self.assertEqual(resp.read(), b"PK\x03\x04zip")
+            self.assertIn("application/octet-stream", resp.headers.get("Content-Type", ""))
 
 
 class HdhrSweepTests(DvrTestCase):
