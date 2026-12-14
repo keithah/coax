@@ -41,6 +41,7 @@ class FakeDvr:
         self.sources = {}
         self.lineups = {}
         self.fail = None          # status code to answer every request with
+        self.fail_paths = []      # substrings: a request whose path contains one answers 500 (still recorded)
         self.collections = []     # Channel collections
         self.collections_fail = None
         self.device_channels = {}  # device id -> [answer, ...] of /devices/<id>/channels, the last one repeated
@@ -130,6 +131,8 @@ class FakeDvr:
     def answer(self, method, path, body):
         if self.fail:
             return self.fail, {"error": "DVR is unhappy"}
+        if any(part in path for part in (getattr(self, "fail_paths", None) or [])):
+            return 500, {"error": "forced failure"}
         if method == "GET" and path == "/devices":
             return 200, getattr(self, "devices", [])
         prefix = "/providers/m3u/sources/"
@@ -212,6 +215,12 @@ class FakeDvr:
             cid = unquote(path[len("/dvr/clients/settings/"):].split("/", 1)[0])
             settings = getattr(self, "client_settings", {})
             return 200, settings.get(cid)   # 200 null for an unknown cid, {} for a known all-defaults one
+        if method in ("PUT", "DELETE") and path.startswith("/dvr/clients/settings/"):
+            return 200, True                # client-setting write (value segment optional: bare PUT and DELETE)
+        if method == "PUT" and path.startswith("/dvr/clients/info/") and path.endswith("/alias"):
+            return 200, True                # rename: PUT /dvr/clients/info/<cid>/alias {"Alias": ...}
+        if method == "DELETE" and path.startswith("/dvr/clients/info/"):
+            return 200, True                # remove client
         if method == "GET" and (path == "/backups" or path.startswith("/backups?")):
             if "Path" not in parse_qs(urlparse(path).query):
                 return 200, []
@@ -587,6 +596,364 @@ class DvrAdminMaintenanceTests(DvrTestCase):
             self.assertEqual(ctx.exception.status, 400)
             self.assertIn("switched off", ctx.exception.message)
         self.assertEqual(self.fake.requests, [])
+
+
+class DvrAdminClientWriteTests(DvrTestCase):
+    """app/dvradmin.py client writes: per-key settings URLs (bare PUT "" vs DELETE None),
+    rename via /alias, remove behind confirm, copy/reset loops, sidebar and channel
+    collections. Core only — no routes/UI yet; every write is maintainer-gated first."""
+
+    NAV_KEY = "serverside.navigationitems"
+    COLLECTIONS_KEY = "serverside.channelcollections"
+
+    def cfg(self):
+        return self.store.get()
+
+    def assert400NoCalls(self, fn):
+        self.fake.requests.clear()
+        with self.assertRaises(dvr.DvrError) as ctx:
+            fn()
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(self.fake.requests, [])
+
+    # -- catalog ---------------------------------------------------------------
+
+    def test_catalog_keys_are_the_134_bundle_keys_excluding_the_two_direct_keys(self):
+        # Provenance: SETTINGS in app/web/pages/clientSettingsCatalog.js, itself ported from
+        # the DVR web-UI bundle clientSettings-VomK4BQP.js (134 expanded keys). The two
+        # direct-bound keys are exported constants there, NOT catalog entries.
+        self.assertIsInstance(dvradmin.CATALOG_KEYS, frozenset)
+        self.assertEqual(len(dvradmin.CATALOG_KEYS), 134)
+        self.assertIn("serverside.sourcelist", dvradmin.CATALOG_KEYS)
+        self.assertIn("serverside.labelblocklist", dvradmin.CATALOG_KEYS)
+        self.assertIn("serverside.labelallowlist", dvradmin.CATALOG_KEYS)
+        self.assertEqual(dvradmin.NAVIGATION_ITEMS_KEY, self.NAV_KEY)
+        self.assertEqual(dvradmin.CHANNEL_COLLECTIONS_KEY, self.COLLECTIONS_KEY)
+        self.assertNotIn(self.NAV_KEY, dvradmin.CATALOG_KEYS)
+        self.assertNotIn(self.COLLECTIONS_KEY, dvradmin.CATALOG_KEYS)
+        catalog_js = os.path.join(os.path.dirname(__file__), "..",
+                                  "app", "web", "pages", "clientSettingsCatalog.js")
+        import re
+        import io
+        with io.open(catalog_js, encoding="utf-8") as fh:
+            js_keys = re.findall(r'\{"key": "([^"]+)"', fh.read())
+        self.assertEqual(len(js_keys), 134)
+        self.assertEqual(set(js_keys), dvradmin.CATALOG_KEYS)   # no drift from the JS catalog
+
+    # -- validators --------------------------------------------------------------
+
+    def test_validators_accept_global_and_boundary_lengths(self):
+        self.assertEqual(dvradmin._cid("global"), "global")
+        self.assertEqual(dvradmin._cid("x" * 128), "x" * 128)
+        self.assertEqual(dvradmin._cid("a..b"), "a..b")          # only bare "." / ".." are refused
+        self.assertEqual(dvradmin._key("x" * 200), "x" * 200)
+        self.assertEqual(dvradmin._key("foo.bar-baz_qux"), "foo.bar-baz_qux")
+
+    def test_bad_cids_are_400_with_zero_calls(self):
+        for cid in ("", ".", "..", "a/b", "a\\b", "a\x00b", "x" * 129, None, 123, ["a"], True):
+            with self.subTest(cid=cid):
+                self.assert400NoCalls(lambda cid=cid: dvradmin.set_client_setting(
+                    self.cfg(), cid, "foo.bar", "v"))
+
+    def test_bad_keys_are_400_with_zero_calls(self):
+        for key in ("", "a/b", "a b", "a\tb", "a\nb", "a\x01b", "a\x7fb", "x" * 201, None, 123, ["a"]):
+            with self.subTest(key=key):
+                self.assert400NoCalls(lambda key=key: dvradmin.set_client_setting(
+                    self.cfg(), "cid1", key, "v"))
+
+    # -- set_client_setting ---------------------------------------------------------
+
+    def test_set_client_setting_quotes_value_and_cid_but_not_the_dotted_key(self):
+        result = dvradmin.set_client_setting(self.cfg(), "cid1", "foo.bar", "a/b c&d")
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/cid1/foo.bar/a%2Fb%20c%26d")])
+        self.assertIsNone(self.fake.requests[-1][2])     # value travels in the path, no body
+        self.fake.requests.clear()
+        dvradmin.set_client_setting(self.cfg(), "a b", "foo.bar", "v")
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/a%20b/foo.bar/v")])
+
+    def test_set_client_setting_empty_value_is_a_bare_put_with_no_trailing_segment(self):
+        # The empty-vs-inherit distinction is load-bearing: "" is a bare PUT (path ends at
+        # the key, no trailing slash/segment), never a DELETE.
+        result = dvradmin.set_client_setting(self.cfg(), "cid1", "foo.bar", "")
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/clients/settings/cid1/foo.bar")])
+        self.assertFalse(self.fake.calls()[0][1].endswith("/"))
+
+    def test_set_client_setting_none_is_delete(self):
+        result = dvradmin.set_client_setting(self.cfg(), "cid1", "foo.bar", None)
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(), [("DELETE", "/dvr/clients/settings/cid1/foo.bar")])
+
+    def test_set_client_setting_global_cid_passes(self):
+        dvradmin.set_client_setting(self.cfg(), "global", "foo.bar", "v")
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/global/foo.bar/v")])
+
+    def test_set_client_setting_rejects_non_string_non_none_values(self):
+        for value in (0, 1, 1.5, True, False, ["x"], {"x": 1}, b"x"):
+            with self.subTest(value=value):
+                self.assert400NoCalls(lambda value=value: dvradmin.set_client_setting(
+                    self.cfg(), "cid1", "foo.bar", value))
+
+    def test_fail_paths_hook_records_the_call_and_answers_500(self):
+        self.fake.fail_paths = ["/foo.bar/"]
+        with self.assertRaises(dvr.DvrError) as ctx:
+            dvradmin.set_client_setting(self.cfg(), "cid1", "foo.bar", "v")
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertIn("500", ctx.exception.message)
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/cid1/foo.bar/v")])   # recorded despite the 500
+        self.fake.fail_paths = []
+        self.fake.requests.clear()
+        dvradmin.set_client_setting(self.cfg(), "cid1", "foo.bar", "v")       # clearing the hook heals it
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/cid1/foo.bar/v")])
+
+    # -- rename / remove ------------------------------------------------------------
+
+    def test_rename_client_puts_alias_body_to_the_alias_path(self):
+        # Corrected Dec 14 shape (bundle-ruled): PUT /dvr/clients/info/<cid>/alias
+        # {"Alias": ...} — not a bare PUT to /dvr/clients/info/<cid>.
+        result = dvradmin.rename_client(self.cfg(), "cid1", "Living Room")
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/clients/info/cid1/alias")])
+        self.assertEqual(self.fake.requests[-1][2], {"Alias": "Living Room"})
+
+    def test_rename_client_allows_slashes_in_the_alias_because_it_is_a_json_body(self):
+        # Documented decision: the alias travels in a JSON body, not a path segment, so
+        # unlike _cid it may contain "/" and "\\"; it is still bounded like _cid
+        # (non-empty string, at most 128 chars, no NUL/control characters).
+        dvradmin.rename_client(self.cfg(), "cid1", "Living / Room \\ TV")
+        self.assertEqual(self.fake.requests[-1][2], {"Alias": "Living / Room \\ TV"})
+
+    def test_rename_client_validates_alias_and_cid_before_any_call(self):
+        for alias in ("", "   ", None, 123, True, ["x"], "x" * 129, "a\x00b", "a\x01b"):
+            with self.subTest(alias=alias):
+                self.assert400NoCalls(lambda alias=alias: dvradmin.rename_client(
+                    self.cfg(), "cid1", alias))
+        for cid in ("", "..", "a/b"):
+            with self.subTest(cid=cid):
+                self.assert400NoCalls(lambda cid=cid: dvradmin.rename_client(
+                    self.cfg(), cid, "Fine"))
+
+    def test_remove_client_requires_confirm_true_exactly(self):
+        for confirm in (False, None, 0, "", 1, "true"):
+            with self.subTest(confirm=confirm):
+                self.assert400NoCalls(lambda confirm=confirm: dvradmin.remove_client(
+                    self.cfg(), "cid1", confirm=confirm))
+        self.assert400NoCalls(lambda: dvradmin.remove_client(self.cfg(), "cid1"))   # omitted
+        self.assert400NoCalls(lambda: dvradmin.remove_client(self.cfg(), "a/b", confirm=True))
+        result = dvradmin.remove_client(self.cfg(), "cid1", confirm=True)
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(), [("DELETE", "/dvr/clients/info/cid1")])
+
+    # -- copy -------------------------------------------------------------------------
+
+    def test_copy_settings_applies_sorted_source_keys_to_the_destination(self):
+        self.fake.client_settings["src"] = {"z.last": "2", "a.first": "1", "m.mid": "x/y"}
+        result = dvradmin.copy_settings(self.cfg(), "src", "dst")
+        self.assertEqual(result, {"applied": ["a.first", "m.mid", "z.last"], "failures": []})
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr/clients/settings/src"),
+            ("PUT", "/dvr/clients/settings/dst/a.first/1"),
+            ("PUT", "/dvr/clients/settings/dst/m.mid/x%2Fy"),
+            ("PUT", "/dvr/clients/settings/dst/z.last/2"),
+        ])
+
+    def test_copy_settings_per_key_failure_is_collected_and_the_rest_apply(self):
+        self.fake.client_settings["src"] = {"bad.key": "x", "good.key": "y", "also.key": "z"}
+        self.fake.fail_paths = ["/dst/bad.key/"]     # only the dst write for bad.key fails
+        result = dvradmin.copy_settings(self.cfg(), "src", "dst")   # never raises for a per-key failure
+        self.assertEqual(result["applied"], ["also.key", "good.key"])
+        self.assertEqual(len(result["failures"]), 1)
+        self.assertEqual(result["failures"][0]["key"], "bad.key")
+        self.assertIn("500", result["failures"][0]["error"])
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr/clients/settings/src"),
+            ("PUT", "/dvr/clients/settings/dst/also.key/z"),
+            ("PUT", "/dvr/clients/settings/dst/bad.key/x"),      # attempted (and recorded), collected
+            ("PUT", "/dvr/clients/settings/dst/good.key/y"),
+        ])
+
+    def test_copy_settings_non_string_source_value_is_a_per_key_failure(self):
+        self.fake.client_settings["src"] = {"a.num": 1, "b.str": "x"}
+        result = dvradmin.copy_settings(self.cfg(), "src", "dst")
+        self.assertEqual(result["applied"], ["b.str"])
+        self.assertEqual([f["key"] for f in result["failures"]], ["a.num"])
+        self.assertIn("string", result["failures"][0]["error"])
+
+    def test_copy_settings_source_get_failure_raises_and_writes_nothing(self):
+        self.fake.client_settings["src"] = {"a.first": "1"}
+        self.fake.fail = 500
+        with self.assertRaises(dvr.DvrError) as ctx:
+            dvradmin.copy_settings(self.cfg(), "src", "dst")
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/src")])
+        self.fake.fail = None
+        self.fake.requests.clear()
+        with self.assertRaises(dvr.DvrError) as ctx:      # unknown source client: explicit 404, still no writes
+            dvradmin.copy_settings(self.cfg(), "ghost", "dst")
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/ghost")])
+
+    def test_copy_settings_validates_both_ids_before_the_get(self):
+        self.assert400NoCalls(lambda: dvradmin.copy_settings(self.cfg(), "a/b", "dst"))
+        self.assert400NoCalls(lambda: dvradmin.copy_settings(self.cfg(), "src", ".."))
+        self.assert400NoCalls(lambda: dvradmin.copy_settings(self.cfg(), "", ""))
+
+    # -- reset --------------------------------------------------------------------------
+
+    def test_reset_settings_deletes_only_catalog_keys_and_reports_exactly_the_two_skipped(self):
+        self.fake.client_settings["cid1"] = {
+            "serverside.sourcelist": "srcs",              # catalog serverside.* key: reset
+            "library.showlibrarytab": "true",             # catalog (deprecated, still catalog): reset
+            "serverside.navigationitems": "channels:Home",
+            "serverside.channelcollections": "slug1",
+            "custom.unknown": "keepme",                   # non-catalog, non-excluded: left alone entirely
+            "foo.bar": "baz",                             # non-catalog: left alone entirely
+        }
+        result = dvradmin.reset_settings(self.cfg(), "cid1")
+        # Exactly the plan shape — non-catalog left-alone keys are in none of the three lists.
+        self.assertEqual(set(result), {"reset", "skipped", "failures"})
+        self.assertEqual(result, {
+            "reset": ["library.showlibrarytab", "serverside.sourcelist"],
+            "skipped": ["serverside.navigationitems", "serverside.channelcollections"],
+            "failures": [],
+        })
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr/clients/settings/cid1"),
+            ("DELETE", "/dvr/clients/settings/cid1/library.showlibrarytab"),
+            ("DELETE", "/dvr/clients/settings/cid1/serverside.sourcelist"),
+        ])
+        deleted = [p for m, p in self.fake.calls() if m == "DELETE"]
+        for untouched in ("navigationitems", "channelcollections", "custom.unknown", "foo.bar"):
+            self.assertFalse(any(untouched in p for p in deleted), deleted)
+
+    def test_reset_settings_collects_per_key_failures(self):
+        self.fake.client_settings["cid1"] = {
+            "library.showlibrarytab": "true",
+            "serverside.sourcelist": "srcs",
+            "serverside.navigationitems": "channels:Home",
+        }
+        self.fake.fail_paths = ["/serverside.sourcelist"]   # the GET path does not contain it; the DELETE does
+        result = dvradmin.reset_settings(self.cfg(), "cid1")   # never raises for a per-key failure
+        self.assertEqual(result["reset"], ["library.showlibrarytab"])
+        self.assertEqual(result["skipped"], ["serverside.navigationitems"])
+        self.assertEqual(len(result["failures"]), 1)
+        self.assertEqual(result["failures"][0]["key"], "serverside.sourcelist")
+        self.assertIn("500", result["failures"][0]["error"])
+
+    def test_reset_settings_reports_no_skipped_when_the_direct_keys_are_not_set(self):
+        self.fake.client_settings["cid1"] = {"library.showlibrarytab": "true",
+                                             "custom.unknown": "keepme"}
+        result = dvradmin.reset_settings(self.cfg(), "cid1")
+        self.assertEqual(result, {"reset": ["library.showlibrarytab"], "skipped": [], "failures": []})
+
+    def test_reset_settings_get_failure_raises_and_bad_cid_is_zero_calls(self):
+        self.fake.fail = 500
+        with self.assertRaises(dvr.DvrError) as ctx:
+            dvradmin.reset_settings(self.cfg(), "cid1")
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/cid1")])
+        self.fake.fail = None
+        self.assert400NoCalls(lambda: dvradmin.reset_settings(self.cfg(), ".."))
+
+    # -- sidebar / channel collections -----------------------------------------------------
+
+    def _written_value(self, path, key):
+        prefix = "/dvr/clients/settings/cid1/" + key
+        self.assertTrue(path.startswith(prefix + "/"), path)
+        return unquote(path[len(prefix) + 1:])
+
+    def test_set_sidebar_joins_items_on_the_navigationitems_key(self):
+        result = dvradmin.set_sidebar(self.cfg(), "cid1", ["channels:Home", "channels:On Now"])
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/clients/settings/cid1/"
+                                        "serverside.navigationitems/"
+                                        "channels%3AHome%2Cchannels%3AOn%20Now")])
+        self.assertEqual(self._written_value(self.fake.calls()[0][1], self.NAV_KEY),
+                         "channels:Home,channels:On Now")
+
+    def test_set_sidebar_empty_list_is_a_bare_put_not_a_delete(self):
+        dvradmin.set_sidebar(self.cfg(), "cid1", [])
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/cid1/serverside.navigationitems")])
+
+    def test_set_sidebar_dedupes_preserving_order(self):
+        # Documented decision (mirrors channelcollections): duplicates carry no meaning in
+        # a comma-joined list, so they are dropped keeping the first occurrence.
+        dvradmin.set_sidebar(self.cfg(), "cid1", ["a", "b", "a"])
+        self.assertEqual(self._written_value(self.fake.calls()[0][1], self.NAV_KEY), "a,b")
+
+    def test_set_sidebar_validates_before_any_call(self):
+        fifteen = ["item%02d" % i for i in range(15)]
+        dvradmin.set_sidebar(self.cfg(), "cid1", fifteen)        # exactly 15 passes
+        self.assertEqual(self._written_value(self.fake.calls()[0][1], self.NAV_KEY), ",".join(fifteen))
+        bad = [
+            ["item%02d" % i for i in range(16)],                 # 16 items: over the sidebar maximum
+            ["a"] * 16,                                          # raw length counts, before dedupe
+            ["a,b"], ["ok", "a,b"],                              # comma is the separator
+            "item1,item2", None, ("a",),                         # not a list
+            ["a", 1], [""], [None],                              # items must be non-empty strings
+        ]
+        for items in bad:
+            with self.subTest(items=items):
+                self.assert400NoCalls(lambda items=items: dvradmin.set_sidebar(
+                    self.cfg(), "cid1", items))
+        self.assert400NoCalls(lambda: dvradmin.set_sidebar(self.cfg(), "a/b", ["x"]))
+
+    def test_set_channelcollections_joins_deduped_slugs_on_its_key(self):
+        result = dvradmin.set_channelcollections(
+            self.cfg(), "cid1", ["bbc-one", "news", "bbc-one", "sport"])
+        self.assertTrue(result)
+        self.assertEqual(self._written_value(self.fake.calls()[0][1], self.COLLECTIONS_KEY),
+                         "bbc-one,news,sport")
+        self.assertEqual(self.fake.calls()[0][0], "PUT")
+
+    def test_set_channelcollections_empty_list_is_a_bare_put_and_there_is_no_length_cap(self):
+        dvradmin.set_channelcollections(self.cfg(), "cid1", [])
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/cid1/serverside.channelcollections")])
+        self.fake.requests.clear()
+        slugs = ["slug%02d" % i for i in range(20)]            # unlike the sidebar, no 15 cap here
+        dvradmin.set_channelcollections(self.cfg(), "cid1", slugs)
+        self.assertEqual(self._written_value(self.fake.calls()[0][1], self.COLLECTIONS_KEY),
+                         ",".join(slugs))
+
+    def test_set_channelcollections_validates_before_any_call(self):
+        for slugs in (["a,b"], ["ok", "a,b"], "a,b", None, ("a",), ["a", 2], [""], [None]):
+            with self.subTest(slugs=slugs):
+                self.assert400NoCalls(lambda slugs=slugs: dvradmin.set_channelcollections(
+                    self.cfg(), "cid1", slugs))
+        self.assert400NoCalls(lambda: dvradmin.set_channelcollections(self.cfg(), "..", ["x"]))
+
+    # -- switched off -------------------------------------------------------------------------
+
+    def test_every_client_write_with_the_dvr_switched_off_is_400_and_records_no_request(self):
+        def off(cfg):
+            cfg["channels_dvr"]["enabled"] = False
+        self.store.update(off)
+        cfg = self.cfg()
+        attempts = [
+            lambda: dvradmin.set_client_setting(cfg, "cid1", "foo.bar", "v"),
+            lambda: dvradmin.set_client_setting(cfg, "", "", 123),   # require_on runs first
+            lambda: dvradmin.rename_client(cfg, "cid1", "Name"),
+            lambda: dvradmin.remove_client(cfg, "cid1", confirm=True),
+            lambda: dvradmin.copy_settings(cfg, "global", "cid1"),
+            lambda: dvradmin.reset_settings(cfg, "cid1"),
+            lambda: dvradmin.set_sidebar(cfg, "cid1", ["x"]),
+            lambda: dvradmin.set_channelcollections(cfg, "cid1", ["x"]),
+        ]
+        for attempt in attempts:
+            self.fake.requests.clear()
+            with self.assertRaises(dvr.DvrError) as ctx:
+                attempt()
+            self.assertEqual(ctx.exception.status, 400)
+            self.assertIn("switched off", ctx.exception.message)
+            self.assertEqual(self.fake.requests, [])
 
 
 class HdhrSweepTests(DvrTestCase):
