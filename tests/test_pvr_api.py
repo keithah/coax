@@ -157,6 +157,22 @@ class PvrChannelsCase(PvrCase):
         status, data, _res = self.request("GET", "/pvr/v1/lineups/%s/channels" % lineup)
         return status, data
 
+    def add_fc_provider_with_catalog(self, streams):
+        def seed(cfg):
+            provider = configmod.default_provider()
+            line = configmod.default_line()
+            line["id"] = "l1"
+            provider.update({"id": "fc1", "name": "FC", "type": "fastchannels",
+                             "server": "https://fc.example", "lines": [line]})
+            if not any(p.get("id") == "fc1" for p in cfg["providers"]):
+                cfg["providers"].append(provider)
+        self.mutate(seed)
+        cache = os.path.join(self.store.data_dir, "cache")
+        os.makedirs(cache, exist_ok=True)
+        with open(os.path.join(cache, "catalog-fc1.json"), "w", encoding="utf-8") as f:
+            json.dump({"streams": streams}, f)
+        self.app.catalogs.invalidate("fc1")
+
     def store_game(self, number=6000):
         now = int(__import__("time").time())
         assignment = {"game_key": "espn:1", "from": now - 3600, "end": now + 3 * 3600, "by": "league",
@@ -497,22 +513,6 @@ class PvrCapabilitiesTests(PvrChannelsCase):
         _status, masked, _res = self.request("GET", "/api/config")
         self.assertEqual(masked["recorder"], stored)
 
-    def add_fc_provider_with_catalog(self, streams):
-        def seed(cfg):
-            provider = configmod.default_provider()
-            line = configmod.default_line()
-            line["id"] = "l1"
-            provider.update({"id": "fc1", "name": "FC", "type": "fastchannels",
-                             "server": "https://fc.example", "lines": [line]})
-            if not any(p.get("id") == "fc1" for p in cfg["providers"]):
-                cfg["providers"].append(provider)
-        self.mutate(seed)
-        cache = os.path.join(self.store.data_dir, "cache")
-        os.makedirs(cache, exist_ok=True)
-        with open(os.path.join(cache, "catalog-fc1.json"), "w", encoding="utf-8") as f:
-            json.dump({"streams": streams}, f)
-        self.app.catalogs.invalidate("fc1")
-
     def test_drm_true_only_with_complete_catalog_data(self):
         # Bridge-clear today: a bridged stream with no DRM data never flips the capability.
         self.add_fc_provider_with_catalog([{"stream_id": "9", "url": "https://bridge.example/x.m3u8",
@@ -564,6 +564,141 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
         streams = [{"stream_id": "9", "drm_manifest_url": COMPLETE_DRM["manifest_url"],
                     "license_url": COMPLETE_DRM["license_url"], "license_type": "fairplay"}]
         self.assertTrue(self.caps(fc_on, self.fake_catalogs({"fc1": streams}))["drm"])
+
+
+# ---------------------------------------------------------------------------
+# Task 4: stream-kind selection (TS default / coax HLS master / DRM-direct gated on data)
+
+class PvrStreamDescTests(unittest.TestCase):
+    CFG = {"server": {"base_url": "http://coax:7780"},
+           "providers": [{"id": "p1", "type": "xtream", "enabled": True},
+                         {"id": "hd1", "type": "hdhomerun", "enabled": True},
+                         {"id": "fc1", "type": "fastchannels", "enabled": True},
+                         {"id": "offp", "type": "fastchannels", "enabled": False}]}
+
+    def desc(self, ch, catalog=None, direct_hls=False):
+        from app import pvr
+        lookup = (lambda pid, sid: (catalog or {}).get((pid, sid))) if catalog is not None else None
+        return pvr.stream_desc(self.CFG, "main", ch, "http://coax:7780",
+                               catalog_lookup=lookup, direct_hls=direct_hls)
+
+    def ch(self, streams, uuid="u1"):
+        return {"id": 1, "uuid": uuid, "name": "One", "streams": streams}
+
+    def test_ts_default(self):
+        d = self.desc(self.ch([{"provider": "p1", "stream_id": "1"}]), catalog={})
+        self.assertEqual(d, {"kind": "ts", "url": "http://coax:7780/stream/u1.ts", "is_realtime": True})
+
+    def test_direct_hls_lineup_gets_coax_master(self):
+        d = self.desc(self.ch([{"provider": "p1", "stream_id": "1"}]), catalog={}, direct_hls=True)
+        self.assertEqual(d, {"kind": "hls", "url": "http://coax:7780/stream/u1.m3u8", "is_realtime": True})
+
+    def test_complete_drm_emits_provider_manifest_verbatim(self):
+        catalog = {("fc1", "9"): {"stream_id": "9", "headers": {"X-H": "1"},
+                                  "drm": {**COMPLETE_DRM, "priority": 2, "use_http_get": True,
+                                          "force_single_session": False}}}
+        d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]), catalog=catalog)
+        self.assertEqual(d["kind"], "hls")
+        self.assertEqual(d["url"], COMPLETE_DRM["manifest_url"])
+        self.assertIs(d["is_realtime"], True)
+        self.assertEqual(d["drm"], {"type": "widevine", "key_system": "com.widevine.alpha",
+                                    "license_url": COMPLETE_DRM["license_url"],
+                                    "license_headers": {"X-Key": "v"}, "use_http_get": True,
+                                    "priority": 2, "force_single_session": False})
+        self.assertEqual(d["headers"], {"X-H": "1"})
+
+    def test_complete_drm_beats_direct_hls(self):
+        catalog = {("fc1", "9"): {"stream_id": "9", "drm": dict(COMPLETE_DRM)}}
+        d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]), catalog=catalog, direct_hls=True)
+        self.assertEqual(d["url"], COMPLETE_DRM["manifest_url"])
+        self.assertIn("drm", d)
+
+    def test_drm_branch_off_falls_back_to_ts(self):
+        from app import pvr
+        catalog = {("fc1", "9"): {"stream_id": "9", "drm": dict(COMPLETE_DRM)}}
+        with mock.patch.object(pvr, "D_A1_APPROVED", False):
+            d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]), catalog=catalog)
+        self.assertEqual(d, {"kind": "ts", "url": "http://coax:7780/stream/u1.ts", "is_realtime": True})
+
+    def test_incomplete_drm_never_emits(self):
+        variants = [
+            {"url": "https://bridge.example/x.m3u8", "format": "hls", "fc_tvg": "1"},
+            {"drm": {"manifest_url": COMPLETE_DRM["manifest_url"], "license_url": COMPLETE_DRM["license_url"]}},
+            {"drm": {**COMPLETE_DRM, "license_type": "mystery"}},
+            {"drm": {"license_url": COMPLETE_DRM["license_url"], "license_type": "widevine"}},
+        ]
+        for stream in variants:
+            d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]),
+                          catalog={("fc1", "9"): {"stream_id": "9", **stream}})
+            self.assertEqual(d["kind"], "ts", stream)
+            self.assertNotIn("drm", d, stream)
+
+    def test_first_non_disabled_ref_on_enabled_provider_wins(self):
+        catalog = {("fc1", "9"): {"stream_id": "9", "drm": dict(COMPLETE_DRM)},
+                   ("offp", "9"): {"stream_id": "9", "drm": dict(COMPLETE_DRM)}}
+        ch = self.ch([{"provider": "fc1", "stream_id": "9", "disabled": True},
+                      {"provider": "p1", "stream_id": "1"}])
+        self.assertEqual(self.desc(ch, catalog=catalog)["kind"], "ts")
+        ch = self.ch([{"provider": "offp", "stream_id": "9"}, {"provider": "fc1", "stream_id": "9"}])
+        self.assertEqual(self.desc(ch, catalog=catalog)["url"], COMPLETE_DRM["manifest_url"])
+
+    def test_ref_carried_drm_data_counts(self):
+        ch = self.ch([{"provider": "fc1", "stream_id": "9", "drm": dict(COMPLETE_DRM)}])
+        self.assertEqual(self.desc(ch, catalog={})["url"], COMPLETE_DRM["manifest_url"])
+
+    def test_hdhr_main_and_game_and_no_streams_are_coax_ts(self):
+        self.assertEqual(self.desc(self.ch([{"provider": "hd1", "stream_id": "3"}]), catalog={})["url"],
+                         "http://coax:7780/stream/u1.ts")
+        game = {"id": "900000000", "game_number": 6000, "uuid": "game-6000", "name": "G",
+                "streams": [{"provider": "p1", "stream_id": "11"}]}
+        self.assertEqual(self.desc(game, catalog={})["url"], "http://coax:7780/stream/game-6000.ts")
+        self.assertEqual(self.desc(self.ch([]), catalog=None)["kind"], "ts")
+
+
+class PvrStreamKindHttpTests(PvrChannelsCase):
+    def add_fc_channel(self):
+        ch = _channel(3, "FC One", number="3", streams=[{"provider": "fc1", "stream_id": "9"}])
+        self.mutate(lambda cfg: (cfg["channels"].append(ch),
+                                 cfg["lineups"][0].update(channels=[1, 2, 3])))
+
+    def test_drm_channel_hls_others_ts_over_http(self):
+        self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
+        self.add_fc_channel()
+        status, data = self.channels()
+        self.assertEqual(status, 200)
+        fc = next(c for c in data if c["uid"] == 3)
+        self.assertEqual(fc["stream"]["kind"], "hls")
+        self.assertEqual(fc["stream_url"], COMPLETE_DRM["manifest_url"])
+        self.assertEqual((fc["stream"]["drm"]["type"], fc["stream"]["drm"]["key_system"]),
+                         ("widevine", "com.widevine.alpha"))
+        one = next(c for c in data if c["uid"] == 1)
+        self.assertEqual(one["stream"]["kind"], "ts")
+        self.assertNotIn("drm", one["stream"])
+
+    def test_bridged_fc_without_drm_data_is_ts_over_http(self):
+        self.add_fc_provider_with_catalog([{"stream_id": "9", "url": "https://bridge.example/x.m3u8",
+                                            "format": "hls", "fc_tvg": "1"}])
+        self.add_fc_channel()
+        _status, data = self.channels()
+        fc = next(c for c in data if c["uid"] == 3)
+        self.assertEqual(fc["stream"], {"kind": "ts", "url": "http://coax:7780/stream/u3.ts",
+                                        "is_realtime": True})
+
+    def test_direct_hls_lineup_and_mixed_lineup_over_http(self):
+        hls_ch = _channel(4, "HLS One", number="4",
+                          streams=[{"provider": "p1", "stream_id": "4", "format": "hls",
+                                    "url": "https://bridge.example/hls.m3u8"}])
+        self.mutate(lambda cfg: (cfg["channels"].append(hls_ch),
+                                 cfg["lineups"].append({"id": "hls", "name": "HLS", "guide": "per-channel",
+                                                        "channels": [4], "enabled": True, "direct_hls": True}),
+                                 cfg["lineups"].append({"id": "mixed", "name": "Mixed", "guide": "per-channel",
+                                                        "channels": [1, 4], "enabled": True})))
+        _s, data = self.channels("hls")
+        self.assertEqual(data[0]["stream"], {"kind": "hls", "url": "http://coax:7780/stream/u4.m3u8",
+                                             "is_realtime": True})
+        _s, data = self.channels("mixed")
+        four = next(c for c in data if c["uid"] == 4)
+        self.assertEqual(four["stream"]["kind"], "ts")   # one HLS main never flips a mixed lineup
 
 
 if __name__ == "__main__":

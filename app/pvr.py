@@ -91,10 +91,35 @@ def stream_desc(cfg, lineup_id, ch, base_url, catalog_lookup=None, direct_hls=No
     """
     base = (base_url or "").rstrip("/")
     uuid = ch.get("uuid") or ""
+    # Step 1 (DRM-direct, D-A1 Option 1): only when the D-A1 decision stands AND the channel's
+    # main catalog stream carries complete DRM data - the provider manifest verbatim, no hub
+    # tune (accounting/failover/slate bypassed for that channel, the accepted tradeoff).
+    # Deferred: Option 2 coax-proxied short manifest/license URLs, if ever needed.
+    if D_A1_APPROVED:
+        ref, _providers = _main_ref(cfg, ch)
+        stream = {}
+        if ref is not None:
+            stream = dict(_catalog_stream(catalog_lookup, ref.get("provider"), ref.get("stream_id")) or {})
+            if isinstance(ref.get("drm"), dict) and "drm" not in stream:
+                stream["drm"] = ref["drm"]
+            for key in ("drm_manifest_url", "manifest_url", "license_url", "license_type", "license_headers"):
+                if key in ref and key not in stream:
+                    stream[key] = ref[key]
+        complete = _complete_drm(stream)
+        if complete is not None:
+            manifest, wire = complete
+            desc = {"kind": "hls", "url": manifest, "is_realtime": True, "drm": wire}
+            headers = stream.get("headers")
+            if isinstance(headers, dict) and headers:
+                desc["headers"] = {str(k): str(v) for k, v in headers.items()}
+            return desc
+    # Step 2 (clear HLS): a direct-HLS lineup is served coax's own hub master for every channel.
     if direct_hls is None:
         direct_hls = _direct_hls(cfg, lineup_id, _output(output))
     if direct_hls:
         return {"kind": "hls", "url": "%s/stream/%s.m3u8" % (base, uuid), "is_realtime": True}
+    # Step 3 (default): coax's MPEG-TS stream - including bridged FastChannels channels, whose
+    # bridge-clear HLS the hub tunes on the bridge line (no drm block: nothing to decrypt).
     return {"kind": "ts", "url": "%s/stream/%s.ts" % (base, uuid), "is_realtime": True}
 
 
