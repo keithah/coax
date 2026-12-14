@@ -219,7 +219,7 @@ def _programme_elem(p, coax_id):
         # dd_progid: only for EP/MV ids (not SH or other shared ids), and only when
         # episode info is present (brief Step 2: episode="" yields no episode-num elements).
         if p.program_id and index.one_program_id(p.program_id):
-            ET.SubElement(elem, "episode-num", {"system": "dd_progid"}).text = p.program_id
+            ET.SubElement(elem, "episode-num", {"system": "dd_progid"}).text = xmltv._xml_text(p.program_id)
 
     elem.tail = "\n"
     return "  " + ET.tostring(elem, encoding="unicode")

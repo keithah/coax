@@ -237,6 +237,56 @@ class ProgrammeShapeTest(LivetvCase):
         ep_nums = [c for c in progs[0] if c.tag == "episode-num"]
         self.assertEqual(ep_nums, [])
 
+    def test_dd_progid_text_is_scrubbed(self):
+        """dd_progid element text passes through _xml_text (L1 fix).
+
+        program_id values are stored via index.one_program_id(), which strips
+        non-alphanumeric chars — so a raw value with e.g. \x01 would not survive
+        storage and would never reach dd_progid from a real DB row.  We test at
+        the renderer seam (stub browser returning a Program directly) to verify:
+        (a) a normal EP id "EP000123" produces a dd_progid element with that text, and
+        (b) a program_id that contains a control char _xml_text would strip (but that
+            still passes index.one_program_id() so the branch is reached) produces
+            scrubbed output.  Because one_program_id strips non-alnum before its
+            regex test, a bare control char in the id would make it fail the
+            EP/MV check and never reach dd_progid.  The safe way to construct a
+            reachable case is to inject via the stub a value that *starts with*
+            "EP" and digits but includes a \x01 somewhere — however one_program_id
+            would strip the \x01 making it "EP000123" and return that (truthy).
+            We therefore call _xml_text on "EP000123" directly to confirm idempotency,
+            and separately assert that a program_id with a control char that *does*
+            reach the dd_progid branch (by one_program_id returning a truthy value)
+            produces clean XML output.  Practically: "EP\x01000123" → one_program_id
+            strips \x01 → "EP000123" (truthy) → branch entered → _xml_text("EP\x01000123")
+            → "EP000123" in XML.
+        """
+        ch1 = _channel(1, "Ch One")
+        cfg = _cfg([ch1], [_lineup("main", [1])])
+
+        # (a) Normal EP id: dd_progid element present and text matches
+        prog_normal = _prog(1, NOW, NOW + 3600, "Show", program_id="EP000123", episode="1.1")
+        path = livetv.generate("main", cfg, StubBrowser({1: [prog_normal]}), now=NOW)
+        self.assertIsNotNone(path)
+        root = self._parse_xml(path)
+        ep_nums = [e for e in root.find("programme") if e.tag == "episode-num"]
+        dd = next((e for e in ep_nums if e.get("system") == "dd_progid"), None)
+        self.assertIsNotNone(dd)
+        self.assertEqual(dd.text, "EP000123")  # scrubbed == original for clean value
+
+        # (b) program_id containing a control char: one_program_id strips \x01 → "EP000123"
+        # (truthy), branch is entered, _xml_text strips \x01 → "EP000123" in output.
+        prog_dirty = _prog(1, NOW, NOW + 3600, "Show", program_id="EP\x01000123", episode="1.1")
+        path2 = livetv.generate("main", cfg, StubBrowser({1: [prog_dirty]}), now=NOW)
+        self.assertIsNotNone(path2)
+        root2 = self._parse_xml(path2)   # must parse (no forbidden chars)
+        ep_nums2 = [e for e in root2.find("programme") if e.tag == "episode-num"]
+        dd2 = next((e for e in ep_nums2 if e.get("system") == "dd_progid"), None)
+        self.assertIsNotNone(dd2)
+        self.assertNotIn("\x01", dd2.text or "")  # control char stripped
+        self.assertEqual(dd2.text, "EP000123")    # _xml_text("EP\x01000123") == "EP000123"
+        raw = self._read_xml(path2)
+        self.assertNotIn("\x01", raw)
+
     def test_no_icon_when_image_empty(self):
         """When image is empty no <icon> child in programme."""
         ch1 = _channel(1, "News One")
@@ -394,6 +444,77 @@ class FallbackCopyTest(LivetvCase):
         progs = root.findall("programme")
         ch2_progs = [p for p in progs if p.get("channel") == "coax-2"]
         self.assertEqual(len(ch2_progs), 0)
+
+    def test_fallback_corrupt_today_file_tolerated(self):
+        """CORRUPT (truncated XML) today's-lineup fallback file is tolerated (L3).
+
+        A truncated or otherwise malformed XMLTV file must not abort generation.
+        The channel gets a shell-only entry; no programme elements are emitted for it.
+        """
+        ch2 = _channel(2, "Sports Two")
+        cfg = _cfg([ch2], [_lineup("main", [2])])
+
+        # Write a truncated/corrupt XML file (cut off mid-element)
+        path = output.xmltv_path("main")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">\n')
+            f.write('  <programme start="20250601120000 +0000" stop="20250601130000 +0000" channel="coax-2">')
+            f.write('<title>Truncated')
+            # Intentionally NOT closed — truncated XML
+
+        browser = StubBrowser({})
+        result = livetv.generate("main", cfg, browser, now=NOW)
+        # Generation must succeed (not raise, not return None)
+        self.assertIsNotNone(result)
+        root = ET.parse(result).getroot()
+
+        # Channel 2 shell is present
+        channels = root.findall("channel")
+        ids = {ch.get("id") for ch in channels}
+        self.assertIn("coax-2", ids)
+
+        # No programmes copied from the corrupt file
+        progs = root.findall("programme")
+        ch2_progs = [p for p in progs if p.get("channel") == "coax-2"]
+        self.assertEqual(len(ch2_progs), 0)
+
+    def test_fallback_out_of_window_programme_not_copied(self):
+        """A programme in today's file that is entirely outside the generation window is NOT copied (L4).
+
+        The window is [NOW - 3h, NOW + HORIZON_SECONDS).  A programme that ends before
+        window_start, or starts after window_stop, must be dropped.
+        """
+        T = NOW
+        ch2 = _channel(2, "Sports Two")
+        cfg = _cfg([ch2], [_lineup("main", [2])])
+
+        # Programme that stopped well before NOW-3h (entirely out of window).
+        # window_start = NOW - 3h = NOW - 10800; stop must be <= window_start.
+        far_past_start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(T - 18000))  # 5h ago
+        far_past_stop = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(T - 14400))   # 4h ago (before 3h window)
+        # Programme entirely after window_stop
+        far_future_start = time.strftime("%Y%m%d%H%M%S +0000",
+                                         time.gmtime(T + livetv.HORIZON_SECONDS + 3600))
+        far_future_stop = time.strftime("%Y%m%d%H%M%S +0000",
+                                        time.gmtime(T + livetv.HORIZON_SECONDS + 7200))
+
+        today_xml = (
+            f'  <programme start="{far_past_start}" stop="{far_past_stop}" channel="coax-2">'
+            f'<title>Old Show</title></programme>\n'
+            f'  <programme start="{far_future_start}" stop="{far_future_stop}" channel="coax-2">'
+            f'<title>Future Show</title></programme>\n'
+        )
+        self._write_today_file("main", today_xml)
+
+        browser = StubBrowser({})
+        result = livetv.generate("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(result)
+        root = ET.parse(result).getroot()
+
+        # Neither out-of-window programme should appear
+        progs = root.findall("programme")
+        ch2_progs = [p for p in progs if p.get("channel") == "coax-2"]
+        self.assertEqual(len(ch2_progs), 0, "Out-of-window programmes must not be copied")
 
 
 # ---------------------------------------------------------------------------
