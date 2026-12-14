@@ -174,6 +174,8 @@ function renderView() {
       if (nc) nc.lastHtml = html;
     }
   }
+  const tb = $(".toolbar", root);
+  if (tb) tb.style.display = othersTab() ? "none" : "";
   syncSelectionBar();
   renderRows();
   restoreFrameFocus(keep);
@@ -393,7 +395,7 @@ function renderFrameInner() {
     ${S.cat.open ? `<section class="card catalog cat-panel" role="dialog" aria-modal="true" aria-label="Add channels">${catalogHtml()}</section>` : ""}
     <section class="card channels-card" aria-label="Channels">
       <div id="lvHead">${viewHeadHtml()}</div>
-      ${othersTab() ? "" : `<div class="toolbar">
+      <div class="toolbar" ${othersTab() ? 'style="display:none"' : ""}>
         <label class="search" style="flex:1 1 180px"><span class="sr-only">Filter channels</span>${icon("search")}<input class="input input-sm" data-search data-ch-q placeholder="Filter channels" value="${esc(S.q)}"><kbd>/</kbd></label>
         <div class="seg" role="group" aria-label="Filter">
           ${segBtn("all", "All")}${segBtn("attention", "Needs attention")}${segBtn("unmatched", "Unmatched guide")}${segBtn("nobackups", "No backups")}${segBtn("review", "To review")}${segBtn("left", "Left as is")}
@@ -405,7 +407,7 @@ function renderFrameInner() {
         <select class="input input-sm" id="sortSel" style="width:auto" title="Display order">${sortOpts()}</select>
         <label class="sr-only" for="groupFilter">Group</label>
         <select class="input input-sm" id="groupFilter" style="width:auto;min-width:130px;max-width:220px">${groupOpts()}</select>
-      </div>`}
+      </div>
       ${S.pending.size ? pendingBar() : ""}
       ${selectionBarVisible() ? selectionBar() : ""}
       <div class="table-wrap ch-wrap">

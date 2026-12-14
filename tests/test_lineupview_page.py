@@ -322,7 +322,11 @@ return seen;""")
     def test_other_tuners_tab_hides_the_toolbar(self):
         got = self.run_js(grab("othersTab") + "\nlet S = { view: {}, tab: 'dvr' };", "const a = othersTab(); S.tab = 'others'; const b = othersTab(); S.view = null; return [a, b, othersTab()];")
         self.assertEqual(got, [False, True, False])
-        self.assertIn('${othersTab() ? "" : `<div class="toolbar">', read("pages", "channels.js"))
+        # The toolbar is always in the frame (its handlers stay bound) and hidden on Other tuners: the frame
+        # conditional paints it hidden, and renderView toggles it on a tab click, which rebuilds no frame.
+        src = read("pages", "channels.js")
+        self.assertIn('<div class="toolbar" ${othersTab() ? \'style="display:none"\' : ""}>', src)
+        self.assertIn('tb.style.display = othersTab() ? "none" : ""', src)
 
     def test_catalog_panel_focuses_search_and_traps_tab(self):
         setup = """
