@@ -51,6 +51,11 @@ class FakeJellyfin:
 
     def __init__(self):
         self.libraries = [{"Name": "Movies", "Locations": ["/media/movies"], "CollectionType": "movies"}]
+        self.tuners = []          # livetv TunerHosts (dicts as Jellyfin stores them)
+        self.providers = []       # livetv ListingProviders
+        self.programmes = False   # GET /LiveTv/Channels answers with programmes?
+        self.xml_ready = True     # False: listing-provider POSTs answer 400 (guide not ready yet)
+        self.tuner_fail_once = False  # append the tuner, then answer 500 once (lost-answer hazard)
         self.calls = []
         self.lock = threading.Lock()
         fake = self
@@ -105,6 +110,44 @@ class FakeJellyfin:
                         return self._send(204)
                     if (self.command, url.path) == ("POST", "/Library/Refresh"):
                         return self._send(204)
+                    if (self.command, url.path) == ("GET", "/System/Configuration/livetv"):
+                        return self._send(200, {"TunerHosts": fake.tuners, "ListingProviders": fake.providers})
+                    if (self.command, url.path) == ("POST", "/LiveTv/TunerHosts"):
+                        if body.get("Id"):
+                            fake.tuners = [body if t.get("Id") == body["Id"] else t for t in fake.tuners]
+                            return self._send(200, body)
+                        new = dict(body, Id="tuner-%d" % (len(fake.tuners) + 1))
+                        fake.tuners.append(new)
+                        if fake.tuner_fail_once:
+                            fake.tuner_fail_once = False
+                            return self._send(500, {"error": "boom"})
+                        return self._send(204)   # Jellyfin creation answers no body: coax must read the Id back
+                    if (self.command, url.path) == ("POST", "/LiveTv/ListingProviders"):
+                        if not fake.xml_ready:
+                            return self._send(400, {"error": "guide not ready"})
+                        if body.get("Id"):
+                            fake.providers = [body if p.get("Id") == body["Id"] else p for p in fake.providers]
+                            return self._send(200, body)
+                        new = dict(body, Id="guide-%d" % (len(fake.providers) + 1))
+                        fake.providers.append(new)
+                        return self._send(204)
+                    if self.command == "DELETE" and url.path.startswith("/LiveTv/TunerHosts/"):
+                        tid = url.path.rsplit("/", 1)[1]
+                        if tid not in [t.get("Id") for t in fake.tuners]:
+                            return self._send(404)
+                        fake.tuners = [t for t in fake.tuners if t.get("Id") != tid]
+                        return self._send(204)
+                    if self.command == "DELETE" and url.path.startswith("/LiveTv/ListingProviders/"):
+                        gid = url.path.rsplit("/", 1)[1]
+                        if gid not in [p.get("Id") for p in fake.providers]:
+                            return self._send(404)
+                        fake.providers = [p for p in fake.providers if p.get("Id") != gid]
+                        return self._send(204)
+                    if (self.command, url.path) == ("GET", "/LiveTv/Channels"):
+                        return self._send(200, [{"Id": "c1", "Name": "One"}] if fake.programmes else [])
+                    if (self.command, url.path) == ("GET", "/LiveTv/GuideInfo"):
+                        return self._send(200, {"StartDate": "2026-12-14T00:00:00Z",
+                                                 "EndDate": "2026-12-17T00:00:00Z"} if fake.programmes else {})
                 return self._send(404)
 
             do_GET = do_POST = do_DELETE = _handle
@@ -134,6 +177,9 @@ class Store:
 
     def get(self):
         return self.cfg
+
+    def update(self, mutate):
+        mutate(self.cfg)
 
 
 class JellyfinTestCase(unittest.TestCase):
@@ -745,6 +791,123 @@ class JellyfinApiTests(ApiTestCase):
         self.store.update(lambda c: c["jellyfin"].update(enabled=False))
         status, body, _ = self.request("POST", "/api/jellyfin/remove")
         self.assertEqual((status, body, Sync.removed), (200, {"libraries": ["Action"], "folder_cleared": True}, 1))
+
+
+class JellyfinLiveTests(unittest.TestCase):
+    """Live TV provisioning: tuner/guide upserts with recorded-Id ownership (plan Task 1)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.fake = FakeJellyfin()
+        self.cfg = {
+            "server": {"base_url": "http://coax:7780"},
+            "jellyfin": {"enabled": True, "live_enabled": True, "url": self.fake.url, "api_key": KEY,
+                         "token": "", "user": "", "folder": "/jellyfin", "jellyfin_folder": "/media/coax"},
+            "lineups": [{"id": "main", "name": "Main", "channels": [1]}],
+            "channels": [],
+        }
+        self.store = Store(self.cfg)
+        self.sync = jf.Jellyfin(self.store, self.tmp)
+        jf.GUIDE_POLL_DELAY = 0
+
+    def tearDown(self):
+        self.fake.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        jf.GUIDE_POLL_DELAY = 1.0
+
+    def tuner_posts(self):
+        return [c[3] for c in self.fake.calls if c[:2] == ("POST", "/LiveTv/TunerHosts")]
+
+    def test_provision_creates_one_tuner_and_scoped_guide(self):
+        self.fake.programmes = True
+        result = self.sync.provision("main")
+        self.assertEqual(len(self.fake.tuners), 1)
+        tuner = self.fake.tuners[0]
+        self.assertEqual(tuner["Type"], "m3u")
+        self.assertEqual(tuner["Url"], "http://coax:7780/livetv/main.m3u")
+        self.assertEqual(tuner["FriendlyName"], "coax Main")
+        self.assertEqual(tuner["TunerCount"], 0)
+        self.assertTrue(tuner["AllowStreamSharing"])
+        self.assertEqual(len(self.fake.providers), 1)
+        guide = self.fake.providers[0]
+        self.assertEqual(guide["Type"], "xmltv")
+        self.assertEqual(guide["Path"], "http://coax:7780/livetv/main.xml")
+        self.assertFalse(guide["EnableAllTuners"])
+        self.assertEqual(guide["EnabledTuners"], [tuner["Id"]])
+        # Ids recorded in the lineup block and in state; result mirrors them.
+        block = self.cfg["lineups"][0]["jellyfin"]
+        self.assertEqual(block["tuner_id"], tuner["Id"])
+        self.assertEqual(block["guide_id"], guide["Id"])
+        self.assertEqual(result["tuner_id"], tuner["Id"])
+        self.assertIsNotNone(result["programmes_at"])
+        self.assertEqual(self.sync.state["livetv"]["main"]["tuner_id"], tuner["Id"])
+
+    def test_second_provision_reuses_ids_no_blank_post(self):
+        self.sync.provision("main")
+        self.sync.provision("main")
+        self.assertEqual(len(self.fake.tuners), 1)
+        self.assertEqual(len(self.fake.providers), 1)
+        posts = self.tuner_posts()
+        self.assertEqual(posts[0].get("Id", ""), "")            # first: create
+        self.assertEqual(posts[1]["Id"], self.fake.tuners[0]["Id"])  # second: update by recorded Id
+
+    def test_lost_answer_adopts_by_url_not_duplicate(self):
+        self.fake.tuner_fail_once = True
+        with self.assertRaises(jf.JellyfinError):
+            self.sync.provision("main")      # tuner appended, answer 500: error surfaces, nothing recorded
+        self.assertNotIn("jellyfin", self.cfg["lineups"][0])
+        self.sync.provision("main")          # retry adopts the appended tuner by Url
+        self.assertEqual(len(self.fake.tuners), 1)
+        self.assertEqual(self.cfg["lineups"][0]["jellyfin"]["tuner_id"], self.fake.tuners[0]["Id"])
+
+    def test_guide_failure_keeps_tuner_recorded_and_retry_completes(self):
+        self.fake.xml_ready = False
+        with self.assertRaises(jf.JellyfinError):
+            self.sync.provision("main")
+        block = self.cfg["lineups"][0]["jellyfin"]
+        self.assertEqual(block["tuner_id"], self.fake.tuners[0]["Id"])   # saved before the guide POST
+        self.assertIn("guide not ready", self.sync.state["livetv"]["main"]["error"])
+        self.fake.xml_ready = True
+        self.sync.provision("main")
+        self.assertEqual(len(self.fake.tuners), 1)
+        self.assertEqual(len(self.fake.providers), 1)
+
+    def test_poll_timeout_is_not_failure(self):
+        result = self.sync.provision("main")   # fake.programmes False: poll exhausts, ids still saved
+        self.assertIsNone(result["programmes_at"])
+        self.assertEqual(self.cfg["lineups"][0]["jellyfin"]["tuner_id"], self.fake.tuners[0]["Id"])
+
+    def test_remove_deletes_recorded_only(self):
+        self.fake.providers.append({"Id": "user-guide", "Type": "xmltv", "Path": "http://user/guide.xml"})
+        self.sync.provision("main")
+        result = self.sync.remove("main")
+        self.assertTrue(result["removed_tuner"] and result["removed_guide"])
+        self.assertEqual(self.fake.tuners, [])
+        self.assertEqual([p["Id"] for p in self.fake.providers], ["user-guide"])   # competitor untouched
+        self.assertNotIn("jellyfin", self.cfg["lineups"][0])
+        self.assertNotIn("main", self.sync.state.get("livetv", {}))
+        calls = len(self.fake.calls)
+        self.assertFalse(self.sync.remove("main")["cleared"])       # second remove: no calls at all
+        self.assertEqual(len(self.fake.calls), calls)
+
+    def test_live_status_and_shadowed(self):
+        self.assertFalse(self.sync.live_status("main")["in_server"])
+        self.sync.provision("main")
+        st = self.sync.live_status("main")
+        self.assertTrue(st["in_server"])
+        self.assertFalse(st["shadowed"])
+        self.fake.providers.append({"Id": "other", "Type": "xmltv", "EnableAllTuners": True})
+        self.assertTrue(self.sync.live_status("main")["shadowed"])
+
+    def test_guards(self):
+        self.cfg["jellyfin"]["live_enabled"] = False
+        with self.assertRaises(jf.JellyfinError) as cm:
+            self.sync.provision("main")
+        self.assertEqual(cm.exception.status, 400)
+        self.cfg["jellyfin"]["live_enabled"] = True
+        with self.assertRaises(jf.JellyfinError) as cm:
+            self.sync.provision("nope")
+        self.assertEqual(cm.exception.status, 404)
 
 
 if __name__ == "__main__":

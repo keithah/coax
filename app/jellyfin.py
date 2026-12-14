@@ -63,6 +63,8 @@ STATUS_SECONDS = 30          # how long a reachability answer is reused by the s
 TIMEOUT = 30
 LIBRARY_TIMEOUT = 120        # making a library starts its first scan, which Jellyfin may do before it answers
 QC_SECONDS = 600             # a Quick Connect code is polled at most this long
+GUIDE_POLL_TRIES = 12        # live TV: polls for programmes after saving a tuner/guide (the refresh queues async)
+GUIDE_POLL_DELAY = 1.0       # seconds between those polls (tests set 0)
 CHECK_FILE = "coax-check.txt"
 COAX_STRM = re.compile(r"(\S+)/vod/[A-Za-z0-9_-]{1,64}/[me]/[^/\s]+\.[^/\s]+")   # what coax writes in a .strm file
 
@@ -308,7 +310,7 @@ class Jellyfin:
         from app.providers import vod as vodcat
         data = vodcat._load_json(self.state_path)
         data = data if isinstance(data, dict) else {}
-        for key in ("folders", "libraries"):
+        for key in ("folders", "libraries", "livetv"):
             if not isinstance(data.get(key), dict):
                 data[key] = {}
         return data
@@ -367,6 +369,220 @@ class Jellyfin:
                                      "type": item.get("CollectionType") or "",
                                      "id": str(item.get("ItemId") or item.get("Id") or ""),   # Emby: id and Guid
                                      "guid": str(item.get("Guid") or "")}
+        return out
+
+    # -- Live TV (per-lineup tuner + XMLTV guide) -------------------------------------------------------------------
+    # The connector the live syncer (app/livetv.py) drives. Same ownership discipline as the VOD libraries: the
+    # server-issued tuner/guide Ids are recorded (lineup block + state["livetv"]) the moment they are known, and
+    # nothing is ever deleted that coax did not record. Emby overrides only the _live_* hooks (app/emby.py).
+
+    def _live_tuner_type(self, settings):
+        return "m3u"
+
+    def _live_guide_type(self, settings):
+        return "xmltv"
+
+    def _live_guide_params(self):
+        return {}
+
+    def _live_call(self, settings, method, path, params=None, body=None, timeout=TIMEOUT):
+        return self._call(settings, method, path, params=params, body=body, timeout=timeout)
+
+    def _live_after_provision(self, settings, lineup_id):
+        pass    # Emby records a channel-mapping audit here; Jellyfin has nothing to add.
+
+    def _live_recorded(self, cfg, lineup_id):
+        """(tuner_id, guide_id) recorded for a lineup: its block first, then state; ("", "") when neither."""
+        lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True) or {}
+        block = lineup.get(self.DEST) or {}
+        entry = (self.state.get("livetv") or {}).get(lineup_id) or {}
+        return (block.get("tuner_id") or entry.get("tuner_id") or "",
+                block.get("guide_id") or entry.get("guide_id") or "")
+
+    def _live_save(self, lineup_id, **fields):
+        """Merge fields into state["livetv"][lineup_id] and the lineup block (ids/name), then persist both."""
+        entry = dict(self.state.setdefault("livetv", {}).get(lineup_id) or {})
+        entry.update(fields)
+        self.state["livetv"][lineup_id] = entry
+        self._save()
+        lineup_id_ = lineup_id
+
+        def blot(c):
+            lu = _find_live_lineup(c, lineup_id_, missing_ok=True)
+            if lu is None:
+                return
+            block = dict(lu.get(self.DEST) or {})
+            for key in ("tuner_id", "guide_id", "name", "added_at"):
+                if entry.get(key):
+                    block[key] = entry[key]
+            if block:
+                lu[self.DEST] = block
+        self.store.update(blot)
+
+    def _live_config(self, settings):
+        """The server's livetv config ({"TunerHosts": [...], "ListingProviders": [...]}), GET-first."""
+        answer = self._live_call(settings, "GET", "/System/Configuration/livetv") or {}
+        return {"TunerHosts": answer.get("TunerHosts") or [], "ListingProviders": answer.get("ListingProviders") or []}
+
+    def provision(self, lineup_id):
+        """Create or update this lineup's tuner + scoped XMLTV guide on the server. Returns the recorded dict."""
+        with self._lock:
+            return self._provision(lineup_id)
+
+    def _provision(self, lineup_id):
+        cfg = self.store.get()
+        settings = cfg.get(self.DEST) or {}
+        if settings.get("live_enabled") is not True:
+            raise JellyfinError("%s live TV is switched off in Settings, Outputs" % self.LABEL, 400)
+        if not (settings.get("url") or "").strip() or not self._token(settings):
+            raise JellyfinError(self.NO_KEY, 400)
+        lineup = _find_live_lineup(cfg, lineup_id)
+        m3u_url, xml_url = _live_urls(cfg, lineup_id)
+        name = "coax " + (lineup.get("name") or lineup_id)
+        recorded_tuner, recorded_guide = self._live_recorded(cfg, lineup_id)
+        entry = dict(self.state.get("livetv", {}).get(lineup_id) or {})
+        created = not recorded_tuner
+        try:
+            conf = self._live_config(settings)
+            tuner = next((t for t in conf["TunerHosts"] if recorded_tuner and t.get("Id") == recorded_tuner), None)
+            if tuner is None:
+                tuner = next((t for t in conf["TunerHosts"] if t.get("Url") == m3u_url), None)
+            if tuner is None:
+                tuner = next((t for t in conf["TunerHosts"] if t.get("FriendlyName") == name), None)
+            created = tuner is None
+            payload = dict(tuner or {})
+            payload.update({"Id": (tuner or {}).get("Id") or recorded_tuner or "",
+                            "Type": self._live_tuner_type(settings), "Url": m3u_url, "FriendlyName": name,
+                            "TunerCount": 0, "AllowStreamSharing": True,
+                            "ImportFavoritesOnly": False, "EnableStreamLooping": False})
+            answer = self._live_call(settings, "POST", "/LiveTv/TunerHosts", body=payload, timeout=LIBRARY_TIMEOUT)
+            tuner_id = (answer or {}).get("Id") if isinstance(answer, dict) else None
+            if not tuner_id:
+                # Creation answers no body (204): read the Id back by Url. Never POST blank-Id twice.
+                conf = self._live_config(settings)
+                found = next((t for t in conf["TunerHosts"] if t.get("Url") == m3u_url), None)
+                tuner_id = (found or {}).get("Id") or ""
+            if not tuner_id:
+                raise JellyfinError("%s saved the tuner but gave back no Id for %s; will adopt it by URL next sync"
+                                    % (self.LABEL, m3u_url))
+            now = _iso(time.time())
+            self._live_save(lineup_id, tuner_id=tuner_id, name=name, url=m3u_url, xmltv_url=xml_url,
+                            base_url=((cfg.get("server") or {}).get("base_url") or ""))
+            entry = dict(self.state["livetv"][lineup_id])
+            entry.setdefault("added_at", now)
+            self._live_save(lineup_id, added_at=entry["added_at"])
+
+            conf = self._live_config(settings)
+            guide = next((p for p in conf["ListingProviders"] if recorded_guide and p.get("Id") == recorded_guide), None)
+            if guide is None:
+                guide = next((p for p in conf["ListingProviders"] if p.get("Path") == xml_url), None)
+            gpayload = dict(guide or {})
+            gpayload.update({"Id": (guide or {}).get("Id") or recorded_guide or "",
+                             "Type": self._live_guide_type(settings), "Path": xml_url,
+                             "EnableAllTuners": False, "EnabledTuners": [tuner_id]})
+            answer = self._live_call(settings, "POST", "/LiveTv/ListingProviders", params=self._live_guide_params(),
+                                     body=gpayload, timeout=LIBRARY_TIMEOUT)
+            guide_id = (answer or {}).get("Id") if isinstance(answer, dict) else None
+            if not guide_id:
+                conf = self._live_config(settings)
+                found = next((p for p in conf["ListingProviders"] if p.get("Path") == xml_url), None)
+                guide_id = (found or {}).get("Id") or ""
+            if not guide_id:
+                raise JellyfinError("%s saved the guide but gave back no Id for %s; will adopt it by path next sync"
+                                    % (self.LABEL, xml_url))
+            self._live_save(lineup_id, guide_id=guide_id, error="")
+        except JellyfinError as exc:
+            entry = dict(self.state.get("livetv", {}).get(lineup_id) or {})
+            entry["error"] = str(exc)
+            self.state.setdefault("livetv", {})[lineup_id] = entry
+            self._save()
+            raise
+        self._live_after_provision(settings, lineup_id)
+        programmes_at = self._live_poll_programmes(settings)
+        if programmes_at:
+            self._live_save(lineup_id, programmes_at=programmes_at, updated_at=_iso(time.time()))
+        entry = self.state["livetv"][lineup_id]
+        return {"created": created, "tuner_id": entry.get("tuner_id", ""), "guide_id": entry.get("guide_id", ""),
+                "name": entry.get("name", name), "url": m3u_url, "xmltv_url": xml_url,
+                "programmes_at": entry.get("programmes_at")}
+
+    def _live_poll_programmes(self, settings):
+        """Poll until the server reports guide programmes (its saves queue the guide refresh). Bounded; None on timeout."""
+        for attempt in range(GUIDE_POLL_TRIES):
+            try:
+                channels = self._live_call(settings, "GET", "/LiveTv/Channels")
+                if isinstance(channels, dict):
+                    channels = channels.get("Items") or []
+                if channels:
+                    return _iso(time.time())
+                info = self._live_call(settings, "GET", "/LiveTv/GuideInfo")
+                if isinstance(info, dict) and info.get("StartDate") and info.get("EndDate"):
+                    return _iso(time.time())
+            except JellyfinError:
+                pass    # the refresh is still running server-side; keep polling within the bound
+            if attempt < GUIDE_POLL_TRIES - 1 and GUIDE_POLL_DELAY:
+                time.sleep(GUIDE_POLL_DELAY)
+        return None
+
+    def remove(self, lineup_id):
+        """Delete this lineup's recorded tuner+guide only. No recorded Ids -> no calls, nothing cleared."""
+        with self._lock:
+            cfg = self.store.get()
+            settings = cfg.get(self.DEST) or {}
+            tuner_id, guide_id = self._live_recorded(cfg, lineup_id)
+            if not tuner_id and not guide_id:
+                return {"removed_tuner": False, "removed_guide": False, "cleared": False}
+            removed_guide = removed_tuner = False
+            if guide_id:
+                self._live_delete(settings, "/LiveTv/ListingProviders/" + _quote_id(guide_id))
+                removed_guide = True
+            if tuner_id:
+                self._live_delete(settings, "/LiveTv/TunerHosts/" + _quote_id(tuner_id))
+                removed_tuner = True
+
+            def clear(c):
+                lu = _find_live_lineup(c, lineup_id, missing_ok=True)
+                if lu is not None:
+                    lu.pop(self.DEST, None)
+            self.store.update(clear)
+            self.state.get("livetv", {}).pop(lineup_id, None)
+            self._save()
+            return {"removed_tuner": removed_tuner, "removed_guide": removed_guide, "cleared": True}
+
+    def _live_delete(self, settings, path):
+        try:
+            self._live_call(settings, "DELETE", path)
+        except JellyfinError as exc:
+            if exc.status != 404:     # already gone is the goal state; anything else keeps the records for retry
+                raise
+
+    def live_status(self, lineup_id):
+        """What the server has for this lineup. Never raises for server problems (mirrors channels_dvr.status)."""
+        with self._lock:
+            entry = dict(self.state.get("livetv", {}).get(lineup_id) or {})
+        tuner_id, guide_id = entry.get("tuner_id", ""), entry.get("guide_id", "")
+        out = {"in_server": False, "tuner_id": tuner_id, "guide_id": guide_id,
+               "programmes_at": entry.get("programmes_at"), "shadowed": False, "error": entry.get("error", "")}
+        cfg = self.store.get()
+        if not tuner_id and not guide_id:
+            block = ((_find_live_lineup(cfg, lineup_id, missing_ok=True) or {}).get(self.DEST) or {})
+            tuner_id, guide_id = block.get("tuner_id", ""), block.get("guide_id", "")
+            out["tuner_id"], out["guide_id"] = tuner_id, guide_id
+        settings = cfg.get(self.DEST) or {}
+        if not (settings.get("url") or "").strip() or not self._token(settings):
+            return out
+        try:
+            conf = self._live_config(settings)
+        except JellyfinError as exc:
+            out["error"] = str(exc)
+            return out
+        if tuner_id:
+            out["in_server"] = any(t.get("Id") == tuner_id for t in conf["TunerHosts"])
+        for p in conf["ListingProviders"]:
+            if guide_id and p.get("Id") == guide_id:
+                continue
+            if p.get("EnableAllTuners") or (tuner_id and tuner_id in (p.get("EnabledTuners") or [])):
+                out["shadowed"] = True
         return out
 
     def _library_options(self, path):
@@ -1081,6 +1297,31 @@ def token_of(settings):
 def _version():
     from app import VERSION
     return VERSION
+
+
+def _find_live_lineup(cfg, lineup_id, missing_ok=False):
+    """The lineup dict for lineup_id (mirror of channels_dvr._find_lineup)."""
+    if not isinstance(lineup_id, str):
+        lineup_id = str(lineup_id)
+    for lineup in cfg.get("lineups") or []:
+        if str(lineup.get("id")) == lineup_id:
+            return lineup
+    if missing_ok:
+        return None
+    raise JellyfinError("unknown lineup %s" % lineup_id, 404)
+
+
+def _live_urls(cfg, lineup_id):
+    """(<base>/livetv/<id>.m3u, <base>/livetv/<id>.xml); JellyfinError 400 without a Base URL."""
+    base = ((cfg.get("server") or {}).get("base_url") or "").strip().rstrip("/")
+    if not base:
+        raise JellyfinError("set coax's Base URL in Settings first: the live tuner and guide point at it", 400)
+    return "%s/livetv/%s.m3u" % (base, lineup_id), "%s/livetv/%s.xml" % (base, lineup_id)
+
+
+def _quote_id(value):
+    from urllib.parse import quote
+    return quote(str(value), safe="")
 
 
 def _iso(when):
