@@ -154,7 +154,7 @@ New module, justified in one line (also the module docstring’s first paragraph
   - value `""` → `PUT /dvr/clients/settings/cid1/foo.bar` — bare PUT, **no trailing slash/segment**;
   - value `None` → `DELETE /dvr/clients/settings/cid1/foo.bar`;
   - non-string/non-None value (`int`, `bool`, list), key containing `/`, empty cid → `DvrError` 400, zero recorded requests;
-  - `rename_client` → `PUT /dvr/clients/info/<cid> {"Alias": alias}`; `remove_client` without confirm → 400/no call, with confirm → `DELETE /dvr/clients/info/<cid>`;
+  - `rename_client` → `PUT /dvr/clients/info/<cid>/alias {"Alias": alias}` (bundle-ruled Dec 14: `ClientPlatformIcon-C58PeM--.js` rename mutation uses `/alias`; the earlier `PUT …/info/<cid>` shape in this plan was wrong — spec was right); `remove_client` without confirm → 400/no call, with confirm → `DELETE /dvr/clients/info/<cid>`;
   - `copy_settings` with one key forced to fail (`fail_paths`) still applies the rest and returns `applied` + `failures: [{key, error}]` (allSettled semantics — never raises for a per-key failure; only a failed source GET raises);
   - `reset_settings` DELETEs catalog keys (incl. catalog `serverside.*` keys like `serverside.sourcelist`), reports exactly `serverside.navigationitems` + `serverside.channelcollections` in `skipped` with no DELETE recorded for them, collects per-key failures likewise;
   - `set_sidebar` with 16 items → 400/no call; 2 items → value `"item1,item2"` on key `serverside.navigationitems`; empty list → bare-PUT `""` (still not DELETE); item containing `,` → 400. `set_channelcollections` same shape on `serverside.channelcollections`, slugs deduped in order.
