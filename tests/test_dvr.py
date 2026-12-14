@@ -59,6 +59,7 @@ class FakeDvr:
         self.trash = [{"Name": "deleted-movie.mp4", "deleted": "2026-12-10T00:00:00Z"}]
         self.missing = [{"id": "missing-1", "path": "/media/missing.mp4"}]
         self.frames = {"detected": [{"id": "frame-1"}], "count": 1}
+        self.prune_answer = {"pruned": []}              # PUT /dvr/pruner/deleted's answer; tests set it
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -190,9 +191,20 @@ class FakeDvr:
             return 200, True
         if path == "/dvr/lineups" and method == "GET":
             return 200, self.lineups
+        if path == "/dvr/lineups/X-VIRTUAL" and method == "PUT":
+            return 200, True
         if path.startswith("/dvr/lineups/") and method == "PUT":
             return 200, {}
         if path == "/dvr/guide?force=true" and method == "PUT":
+            return 200, True
+        if path == "/dvr/pruner/deleted" and method == "PUT":
+            return 200, getattr(self, "prune_answer", {"pruned": []})
+        if method == "PUT" and path in ("/dvr/scanner/scan", "/dvr/scanner/imports/prune",
+                                        "/dvr/database/reindex", "/dvr/movieinfo/update",
+                                        "/dvr/fingerprint", "/dvr/guide", "/dvr/guide/stations",
+                                        "/dvr/frames?scope=detected"):
+            return 200, True                      # body-less maintenance PUTs answer true
+        if method == "DELETE" and path == "/dvr/cache":
             return 200, True
         if method == "GET" and path == "/dvr/clients/info":
             return 200, getattr(self, "clients", [])
@@ -404,6 +416,177 @@ class DvrAdminReadTests(DvrTestCase):
         with urllib.request.urlopen(self.fake.url + "/backups/download?name=x.zip", timeout=5) as resp:
             self.assertEqual(resp.read(), b"PK\x03\x04zip")
             self.assertIn("application/octet-stream", resp.headers.get("Content-Type", ""))
+
+
+class DvrAdminMaintenanceTests(DvrTestCase):
+    """app/dvradmin.py maintenance: a closed allowlist of body-less PUTs (plus prune-deleted
+    with ids), guide-force behind confirm, and DELETE /dvr/guide pinned unreachable."""
+
+    EXPECTED = {
+        "scan":          ("PUT", "/dvr/scanner/scan", False),
+        "prune-imports": ("PUT", "/dvr/scanner/imports/prune", False),
+        "reindex":       ("PUT", "/dvr/database/reindex", False),
+        "movieinfo":     ("PUT", "/dvr/movieinfo/update", False),
+        "fingerprint":   ("PUT", "/dvr/fingerprint", False),
+        "guide-fetch":   ("PUT", "/dvr/guide", False),
+        "guide-force":   ("PUT", "/dvr/guide?force=true", True),
+        "virtual":       ("PUT", "/dvr/lineups/X-VIRTUAL", False),
+        "logos":         ("PUT", "/dvr/guide/stations", False),
+        "frames":        ("PUT", "/dvr/frames?scope=detected", False),
+        "clear-cache":   ("DELETE", "/dvr/cache", False),
+        "prune-deleted": ("PUT", "/dvr/pruner/deleted", False),
+    }
+
+    def cfg(self):
+        return self.store.get()
+
+    def test_allowlist_is_exactly_the_captured_twelve_actions(self):
+        self.assertEqual(dvradmin.MAINTENANCE, self.EXPECTED)
+        self.assertEqual(list(dvradmin.MAINTENANCE), list(self.EXPECTED))
+
+    def test_no_delete_guide_entry_exists_in_the_allowlist(self):
+        # PIN: DELETE /dvr/guide (delete & recreate database) is excluded in v1.
+        self.assertNotIn(("DELETE", "/dvr/guide"), dvradmin.MAINTENANCE.values())
+        for method, path, _needs_confirm in dvradmin.MAINTENANCE.values():
+            self.assertFalse(method == "DELETE" and path == "/dvr/guide",
+                             "DELETE /dvr/guide must never be reachable: %r" % (dvradmin.MAINTENANCE,))
+        for action in ("delete-guide", "guide-delete"):
+            self.assertNotIn(action, dvradmin.MAINTENANCE)
+
+    def test_each_bodyless_action_issues_exactly_its_captured_call(self):
+        for action, (method, path, needs_confirm) in self.EXPECTED.items():
+            if action in ("guide-force", "prune-deleted"):
+                continue                      # covered separately (confirm / ids)
+            with self.subTest(action=action):
+                self.fake.requests.clear()
+                result = dvradmin.maintenance(self.cfg(), action)
+                self.assertEqual(result, {"ok": True, "action": action, "result": True})
+                self.assertEqual(self.fake.calls(), [(method, path)])
+                self.assertIsNone(self.fake.requests[-1][2])     # body-less: no body sent
+
+    def test_guide_force_with_confirm_issues_its_call(self):
+        result = dvradmin.maintenance(self.cfg(), "guide-force", confirm=True)
+        self.assertEqual(result, {"ok": True, "action": "guide-force", "result": True})
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/guide?force=true")])
+        self.assertIsNone(self.fake.requests[-1][2])
+
+    def test_guide_force_without_confirm_is_400_with_zero_calls(self):
+        for confirm in (False, None, 0, ""):
+            with self.subTest(confirm=confirm):
+                self.fake.requests.clear()
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin.maintenance(self.cfg(), "guide-force", confirm=confirm)
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(self.fake.requests, [])
+        self.fake.requests.clear()
+        with self.assertRaises(dvr.DvrError) as ctx:
+            dvradmin.maintenance(self.cfg(), "guide-force")      # confirm omitted
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_guide_force_uses_refresh_timeout_and_others_use_the_default(self):
+        seen = []
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body, timeout))
+            return True
+        dvradmin.maintenance(self.cfg(), "guide-force", confirm=True, call=call)
+        dvradmin.maintenance(self.cfg(), "scan", call=call)
+        dvradmin.prune_missing(self.cfg(), ["a"], call=call)
+        self.assertEqual(seen, [
+            ("PUT", "/dvr/guide?force=true", None, dvr.REFRESH_TIMEOUT),
+            ("PUT", "/dvr/scanner/scan", None, "__unset__"),       # _call's own default applies
+            ("PUT", "/dvr/pruner/deleted", {"ids": ["a"]}, "__unset__"),
+        ])
+        self.assertEqual(dvr.REFRESH_TIMEOUT, 30)
+
+    def test_unknown_actions_are_400_with_zero_calls_and_no_delete(self):
+        for action in ("guide-delete", "delete-guide", "../dvr/guide", "", "SCAN", "guide_force"):
+            with self.subTest(action=action):
+                self.fake.requests.clear()
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin.maintenance(self.cfg(), action, confirm=True, ids=["a"])
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(self.fake.requests, [])
+        self.assertFalse(any(m == "DELETE" for m, _p in self.fake.calls()))
+
+    def test_maintenance_result_is_the_raw_dvr_answer(self):
+        def call(cfg, method, path, body=None, timeout=None, missing_ok=False):
+            return "started"
+        result = dvradmin.maintenance(self.cfg(), "scan", call=call)
+        self.assertEqual(result, {"ok": True, "action": "scan", "result": "started"})
+
+    def test_prune_missing_reconciles_against_the_pruned_answer_in_requested_order(self):
+        self.fake.prune_answer = {"pruned": ["b"]}
+        result = dvradmin.prune_missing(self.cfg(), ["a", "b", "c"])
+        self.assertEqual(result, {"requested": ["a", "b", "c"], "pruned": ["b"], "not_pruned": ["a", "c"]})
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/pruner/deleted")])
+        self.assertEqual(self.fake.requests[-1][2], {"ids": ["a", "b", "c"]})
+
+    def test_prune_missing_dedupes_preserving_first_seen_order(self):
+        # The DVR answers in its own order and may name ids never requested: both are
+        # reconciled back into requested order, extras ignored.
+        self.fake.prune_answer = {"pruned": ["c", "x", "b"]}
+        result = dvradmin.prune_missing(self.cfg(), ["b", "a", "b", "c", "a"])
+        self.assertEqual(result, {"requested": ["b", "a", "c"], "pruned": ["b", "c"], "not_pruned": ["a"]})
+        self.assertEqual(self.fake.requests[-1][2], {"ids": ["b", "a", "c"]})
+
+    def test_prune_missing_without_a_pruned_list_reports_everything_not_pruned(self):
+        # Documented behaviour: an answer with no usable "pruned" list is treated as
+        # pruned == [], so every requested id is reported not_pruned (left alone) —
+        # never retried or trashed again.
+        for answer in ({}, {"other": ["a"]}, {"pruned": None}, {"pruned": "a"}, True):
+            with self.subTest(answer=answer):
+                self.fake.prune_answer = answer
+                self.fake.requests.clear()
+                result = dvradmin.prune_missing(self.cfg(), ["a", "b"])
+                self.assertEqual(result, {"requested": ["a", "b"], "pruned": [], "not_pruned": ["a", "b"]})
+                self.assertEqual(self.fake.calls(), [("PUT", "/dvr/pruner/deleted")])
+
+    def test_prune_missing_validates_ids_before_any_call(self):
+        for ids in (None, [], "a", 123, ("a",), ["a", 1], [""], ["a", ""], ["a", None], [b"a"], [True]):
+            with self.subTest(ids=ids):
+                self.fake.requests.clear()
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin.prune_missing(self.cfg(), ids)
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(self.fake.requests, [])
+
+    def test_prune_deleted_via_maintenance_routes_to_prune_missing(self):
+        self.fake.prune_answer = {"pruned": ["a"]}
+        result = dvradmin.maintenance(self.cfg(), "prune-deleted", ids=["a", "b"])
+        self.assertEqual(result, {"requested": ["a", "b"], "pruned": ["a"], "not_pruned": ["b"]})
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/pruner/deleted")])
+        self.assertEqual(self.fake.requests[-1][2], {"ids": ["a", "b"]})
+
+    def test_prune_deleted_via_maintenance_without_ids_is_400_with_zero_calls(self):
+        for ids in (None, [], "a"):
+            with self.subTest(ids=ids):
+                self.fake.requests.clear()
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin.maintenance(self.cfg(), "prune-deleted", ids=ids)
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(self.fake.requests, [])
+
+    def test_maintenance_and_prune_with_the_dvr_switched_off_are_400_and_record_no_request(self):
+        def off(cfg):
+            cfg["channels_dvr"]["enabled"] = False
+        self.store.update(off)
+        cfg = self.cfg()
+        self.fake.requests.clear()
+        attempts = [
+            lambda: dvradmin.maintenance(cfg, "scan"),
+            lambda: dvradmin.maintenance(cfg, "guide-force", confirm=True),
+            lambda: dvradmin.maintenance(cfg, "prune-deleted", ids=["a"]),
+            lambda: dvradmin.maintenance(cfg, "delete-guide", confirm=True),   # require_on runs first
+            lambda: dvradmin.prune_missing(cfg, ["a"]),
+        ]
+        for attempt in attempts:
+            with self.assertRaises(dvr.DvrError) as ctx:
+                attempt()
+            self.assertEqual(ctx.exception.status, 400)
+            self.assertIn("switched off", ctx.exception.message)
+        self.assertEqual(self.fake.requests, [])
 
 
 class HdhrSweepTests(DvrTestCase):
