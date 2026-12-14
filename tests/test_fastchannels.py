@@ -362,6 +362,17 @@ class CatalogTests(unittest.TestCase):
                                        "license_url": "https://lic.example/tv",
                                        "license_headers": {"X-H": "1"}})
 
+    def test_an_unpaired_capture_with_an_injected_type_emits_no_drm_block(self):
+        # resolve() records drm_unfetchable when the manifest does not pair anonymously; even if a type is
+        # ever captured for such a channel, the catalog must carry no drm block, so pvr falls back to the
+        # bridge-clear TS stream instead of handing Kodi a DRM manifest coax never verified.
+        tv = self.bridged_with_capture({"license_url": "https://lic.example/tv",
+                                        "license_type": "widevine", "drm_unfetchable": True})
+        self.assertNotIn("drm", tv)
+        desc = self.pvr_desc(tv)
+        self.assertEqual(desc["kind"], "ts")
+        self.assertNotIn("drm", desc)
+
     def test_bridged_without_capture_is_unchanged(self):
         self.with_bridge(self.BRIDGE_M3U)
         tv = self.streams()["&TV"]

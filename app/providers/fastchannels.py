@@ -400,7 +400,11 @@ def _catalog_drm(root, resolved):
     fc_tvg). The preview manifest candidate is preferred over the play address (the Task 5 probe: on directv both
     serve SAMPLE-AES anonymously; on session-bound sources neither pairs and the channel falls back to the bridge).
     A captured type is passed raw under "license_type"; app.pvr validates it against its known key systems, and
-    nothing here derives one."""
+    nothing here derives one. An entry resolve() marked drm_unfetchable (its manifest did not pair
+    anonymously) never gets a block, whatever else was captured: pairing is what proves the manifest
+    candidate answers open, so an unpaired channel keeps its bridge-clear entry."""
+    if resolved.get("drm_unfetchable"):
+        return {}
     license_url = resolved.get("license_url")
     if not isinstance(license_url, str) or not license_url:
         return {}
