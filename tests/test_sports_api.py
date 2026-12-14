@@ -50,8 +50,16 @@ class SportsBase(unittest.TestCase):
 
     def seed(self):
         today = index._days(self.now, ZONE)[0]
+        # Between ~19:00-22:00 UTC the +5h cup game crosses UTC midnight while the +2h game (and the
+        # UTC date the day view queries) does not, so the cup game falls off the queried day. In
+        # that window only, start the cup game at the league game's start instead.
+        utc = datetime.timezone.utc
+        cup_start = self.now + 5 * H
+        if (datetime.datetime.fromtimestamp(cup_start, utc).date()
+                != datetime.datetime.fromtimestamp(self.now + 2 * H, utc).date()):
+            cup_start = self.now + 2 * H
         games = [game("1", "English Premier League", "soccer/eng.1", self.now + 2 * H, "Arsenal", "Bournemouth"),
-                 game("2", "English FA Cup", "soccer/eng.fa", self.now + 5 * H, "Chelsea", "Arsenal", kind="cup")]
+                 game("2", "English FA Cup", "soccer/eng.fa", cup_start, "Chelsea", "Arsenal", kind="cup")]
 
         def match(config, built):
             # The shape match.find hands the index: ids, a URL and evidence that must never reach the browser.
