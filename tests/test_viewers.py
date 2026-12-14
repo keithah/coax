@@ -110,7 +110,8 @@ class ViewerTests(unittest.TestCase):
                 mock.patch.object(viewers.egress, "locate_ip", return_value=place):
             got = viewers.resolve("8.8.8.8")
         self.assertEqual(got, {"host": "dns.google",
-                               "location": {"city": "Mountain View", "region": "California", "country": "US"}})
+                               "location": {"city": "Mountain View", "region": "California", "country": "US",
+                                            "org": "AS15169"}})
 
     def test_failed_lookups_leave_blanks_and_free_the_address(self):
         with mock.patch.object(viewers.socket, "gethostbyaddr", side_effect=OSError("no PTR")), \

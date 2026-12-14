@@ -668,6 +668,40 @@ return { off, before, on, r, asked };""")
         self.assertIn(">Off-season<", alone)                         # alone from the address, whatever the toggle
         self.assertIn("No games in the next 14 days.", alone)
 
+    def test_browse_shows_the_off_season_switch_itself(self):
+        # Following a league with no games in the next 14 days must not need the Filters menu: Browse
+        # carries the Off-season switch, and says what it does while it is off.
+        got = self.run_js("""await pickDay(undefined); await showView("browse");
+return bodyHtml();""")
+        self.assertIn('data-offseason', got)
+        self.assertIn("Off-season", got)
+        self.assertIn("no games in the next 14 days are hidden", got)
+
+    def test_a_redraw_keeps_the_keyboard_on_its_switch_and_both_off_season_switches_agree(self):
+        got = self.run_js("""
+globalThis.CSS = { escape: (s) => s };
+let asked_for = null, focused = false;
+const control = { attributes: [{ name: "data-offseason", value: "" }, { name: "title", value: "x" }] };
+document.activeElement = control;
+keepFocus({ contains: (a) => a === control, querySelector: (q) => { asked_for = q; return { focus: () => { focused = true; } }; } }, () => {});
+return { asked_for, focused, source: setOffseason.toString() };""")
+        self.assertEqual(got["asked_for"], '[data-offseason=""]')
+        self.assertTrue(got["focused"])
+        self.assertIn("drawFilter()", got["source"])
+
+    def test_a_tapped_date_is_selected_before_its_games_answer(self):
+        got = self.run_js("""await pickDay(undefined);
+const real = globalThis.fetch; let go;
+globalThis.fetch = async (url, o) => { await new Promise((r) => { go = r; }); return real(url, o); };
+const p = pickDay("2026-12-09"), during = bodyHtml();
+go(); await p;
+return { during, after: bodyHtml() };""")
+        self.assertRegex(got["during"], r'data-date="2026-12-09" aria-pressed="true"')
+        self.assertRegex(got["during"], r'data-date="2026-12-06" aria-pressed="false"')
+        self.assertIn("Loading...", got["during"])
+        self.assertRegex(got["after"], r'data-date="2026-12-09" aria-pressed="true"')
+        self.assertNotIn("Loading...", got["after"])
+
     def test_filter_menu(self):
         dims = {d: {"mode": "all", "items": []} for d in ("sports", "regions", "countries", "leagues", "teams")}
         filt = {"filter": {**dims, "regions": {"mode": "never", "items": ["Europe"]}}, "names": {},

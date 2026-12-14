@@ -68,7 +68,8 @@ class UiPageTests(unittest.TestCase):
         js = source("status.js")
         about = re.search(r"^function viewerAbout\(.*?^}\n", js, re.S | re.M).group(0)
         vod = re.search(r"^function vodCardInner\(.*?^}\n", js, re.S | re.M).group(0)
-        card = re.search(r"^function cardInner\(.*?^}\n", js, re.S | re.M).group(0)
+        card = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
+                       for n in ("viewerRows", "viewerHtml", "cardInner"))
         stubs = ("const history = new Map(); const esc = (s) => String(s); const icon = () => '';"
                  "const spark = () => ''; const fmtRate = () => ''; const fmtDuration = () => '';"
                  "const fmtBytes = () => ''; const stopVodButton = () => ''; const stopChannelButton = () => '';"
@@ -77,7 +78,7 @@ class UiPageTests(unittest.TestCase):
                  "const flag = (cc) => '[' + cc + ']';"
                  "function placeName(n) { return [n?.city, n?.region && n.region !== n.city ? n.region : null]"
                  ".filter(Boolean).join(', '); }")
-        place = {"city": "Mountain View", "region": "California", "country": "US"}
+        place = {"city": "Mountain View", "region": "California", "country": "US", "org": "AS15169 Google LLC"}
         play = {"name": "A", "kind": "movie", "client_ip": "8.8.8.8", "provider_id": "p1", "sent": 0,
                 "client_host": "dns.google", "client_location": place}
         live = {"channel_id": 1, "channel": "Cat Courtroom", "clients": [
@@ -86,7 +87,7 @@ class UiPageTests(unittest.TestCase):
         got = run(stubs + about + vod + card + "console.log(JSON.stringify([vodCardInner(%s, 'k'), cardInner(%s, 'k'),"
                   " vodCardInner(%s, 'k')]))" % (json.dumps(play), json.dumps(live),
                                                  json.dumps({k: v for k, v in play.items() if k.startswith("client_ip") or not k.startswith("client")})))
-        self.assertIn('<span class="va-host">dns.google</span><span class="va-place">[US] Mountain View, California, US</span>', got[0])
+        self.assertIn('<span class="va-isp">Google LLC</span><span class="va-host">dns.google</span><span class="va-place">[US] Mountain View, California, US</span>', got[0])
         self.assertIn("appletv.lan", got[1])
         self.assertIn("10.9.9.9", got[1])
         self.assertNotIn("undefined", got[1])
@@ -96,6 +97,27 @@ class UiPageTests(unittest.TestCase):
         self.assertIn("<b>Den</b>", named)                   # Channels DVR named its viewer: shown, not the DVR
         self.assertIn("AppleTV14,1 · tvOS 27", named)
         self.assertNotIn("10.9.9.9", named)
+
+    def test_channels_dvr_plays_go_on_their_channels_card(self):
+        js = source("status.js")
+        fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
+                      for n in ("joinPlays", "viewerRows", "countViewers"))
+        sessions = [{"channel_id": 1}, {"channel_id": 1}, {"channel_id": 2, "kind": "watch"}]
+        dvr = [{"key": "a", "kind": "live", "coax_id": 1, "client": "Den"},
+               {"key": "b", "kind": "live", "coax_id": 2, "client": "Loft"},
+               {"key": "c", "kind": "recording", "client": "Den"}]
+        card = {"channel_id": 1, "clients": [{"ip": "172.18.0.1"}]}   # Channels DVR's own connection
+        got = run(fns + "const j = joinPlays(%s, %s); console.log(JSON.stringify([j.mine.map((m) => m.map((d) => d.key)),"
+                  " j.left.map((d) => d.key), viewerRows(%s, j.mine[0]).map((r) => r.c.name),"
+                  " viewerRows({watchers: [{name: 'Den'}, {name: 'Porch'}]}, j.mine[0]).map((r) => [r.c.name, !!r.d])]))"
+                  % (json.dumps(sessions), json.dumps(dvr), json.dumps(card)))
+        self.assertEqual(got[0], [["a"], [], []])          # the first instance takes it; a browser watch takes none
+        self.assertEqual(got[1], ["b", "c"])
+        self.assertEqual(got[2], ["Den"])
+        self.assertEqual(got[3], [["Den", True], ["Porch", False]])
+        both = [{"channel_id": 1, "watchers": [{"name": "Den"}, {"name": "Porch"}], "clients": [{}]}] * 2
+        self.assertEqual(run(fns + "console.log(JSON.stringify(countViewers(%s, [{}], %s)))"
+                             % (json.dumps(both), json.dumps(dvr))), 5)   # 2 on the channel, 2 other plays, 1 on demand
 
     def test_status_card_lists_only_the_playing_stream_until_opened(self):
         js = source("status.js")

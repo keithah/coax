@@ -43,15 +43,18 @@ class FindTest(unittest.TestCase):
                                        "evidence"})
 
     def test_fox_4k_for_fox(self):
+        # the only FOX proper is its 4K feed: never picked automatically, so the game has no source here
         cats = {3: {"streams": [stream(1, "US: FOX 4K"), stream(2, "FOX News HD"), stream(3, "Fox Sports 1")]}}
         got = find([game(casts=[cast("Fox")])], cats)["g1"]
-        self.assertEqual([s["name"] for s in got], ["US: FOX 4K"])
+        self.assertEqual(got, [])
 
     def test_hd_before_4k(self):
+        # 4K/UHD feeds are not listed at all any more (they rank nowhere: automatic choice skips them);
+        # the HD copies carry the game.
         cats = {3: {"streams": [stream(1, "US: FOX 4K"), stream(2, "US: FOX"), stream(3, "ESPN UHD"),
                                 stream(4, "ESPN 2160p"), stream(5, "ESPN HD")]}}
         got = find([game(casts=[cast("Fox"), cast("ESPN")])], cats)["g1"]
-        self.assertEqual([s["name"] for s in got], ["US: FOX", "ESPN HD", "US: FOX 4K", "ESPN UHD", "ESPN 2160p"])
+        self.assertEqual([s["name"] for s in got], ["US: FOX", "ESPN HD"])
 
     def test_aliases(self):
         cats = {3: {"streams": [stream(1, "USA Network HD"), stream(2, "Golf Channel"),
@@ -64,7 +67,7 @@ class FindTest(unittest.TestCase):
         cats = {3: {"streams": [stream(1, "Big Ten Network 4K"), stream(2, "NBC Sports Bay Area"),
                                 stream(3, "NBC Sports Boston")]}}
         got = find([game(casts=[cast("BTN"), cast("NBC Sports BA"), cast("NBC Sports BO")])], cats)["g1"]
-        self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2, 3])
+        self.assertEqual(sorted(s["stream_id"] for s in got), [2, 3])   # the 4K BTN feed is never picked
 
     def test_package_tier_is_the_package(self):
         # JustWatch names the tier ("Paramount Plus Essential"); the provider group is just "Paramount+"
@@ -274,6 +277,30 @@ class FindTest(unittest.TestCase):
         casts = [cast("Peacock", "streaming"), cast("Sky Sports Main Event", country="United Kingdom")]
         got = find([game(casts=casts)], cats)["g1"]
         self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2])
+
+    def test_netflix_and_ppv_packages_match_like_other_streamers(self):
+        # A game only on Netflix (a WWE premium live event) or PPV: the schedule source may list it as a
+        # plain channel (TheSportsDB's TV listings are kind "tv"), so the package tier must know the names,
+        # and the provider's Netflix/PPV group carries the event rows naming both sides.
+        cats = {1: {"streams": [stream(7, "WWE: Cody Rhodes vs. Roman Reigns", "Netflix Events"),
+                                stream(8, "UFC 320: Ankalaev vs. Pereira", "PPV")]}}
+        fight = game(teams=("Cody Rhodes", "Roman Reigns"), casts=[cast("Netflix")])
+        got = find([fight], cats)["g1"]
+        self.assertEqual([(s["stream_id"], s["why"]) for s in got], [(7, "package Netflix")])
+        ppv = game(teams=("Magomed Ankalaev", "Alex Pereira"), casts=[cast("PPV")])
+        got = find([ppv], cats)["g1"]
+        self.assertEqual([(s["stream_id"], s["why"]) for s in got], [(8, "package PPV")])
+
+    def test_4k_streams_are_never_a_source(self):
+        # A 4K feed is never picked for a game, by any tier: with an HD copy beside it only the HD one is
+        # listed, and a game carried only in 4K reads as no source (automatic choice only; a 4K stream a
+        # user adds to a channel by hand still plays there).
+        cats = {3: {"streams": [stream(1, "FOX 4K", "US Sports"), stream(2, "FOX HD", "US Sports"),
+                                stream(3, "Arsenal v. Bournemouth 4K", "Peacock")]}}
+        got = find([game(casts=[cast("Fox"), cast("Peacock", "streaming")])], cats)["g1"]
+        self.assertEqual([s["stream_id"] for s in got], [2])
+        only = {3: {"streams": [stream(1, "FOX 4K", "US Sports")]}}
+        self.assertEqual(find([game(casts=[cast("Fox")])], only)["g1"], [])
 
     def test_replays_never_count(self):
         cats = {3: {"streams": [stream(1, "Arsenal v. Bournemouth (Replay)", "Peacock"),

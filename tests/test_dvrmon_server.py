@@ -9,6 +9,7 @@ from unittest import mock
 from app import auth
 from app import channels_dvr
 from app import dvrmon
+from app import viewers
 from tests.test_dvrmon import NOW, PATHS, fixture
 from tests.test_server_api import ApiTestCase
 
@@ -91,6 +92,25 @@ class DvrMonitorRoutes(ApiTestCase):
         self.assertTrue(data["enabled"])
         self.assertTrue(data["now_playing"])
         self.assertEqual(self.mon._touched, NOW)
+
+    def test_monitor_names_the_coax_channel_behind_a_live_play(self):
+        plays = [{"kind": "live", "device_id": "M3U-coax", "channel": "427"},
+                 {"kind": "live", "device_id": "other", "channel": "427"}]
+        maps = {"M3U-coax": {"427": 12}}
+        with mock.patch.object(self.app.dvrmon, "snapshot", return_value={"now_playing": plays}), \
+                mock.patch.dict(viewers._dvr, maps=maps):
+            body = self.request("GET", "/api/dvr/monitor")[1]
+        self.assertEqual([p.get("coax_id") for p in body["now_playing"]], [12, None])
+
+    def test_a_real_read_joins_its_coax_play_and_names_the_viewer_the_same(self):
+        maps = {"M3U-coaxmain": {"63": 12}}   # what viewers.dvr_read builds from the source's channel list
+        with mock.patch.dict(viewers._dvr, maps=maps):
+            plays = self.request("GET", "/api/dvr/monitor")[1]["now_playing"]
+        joined = [p for p in plays if p.get("coax_id") == 12]
+        # The page matches a play to the Status card's watcher by name, so both readers must agree on it.
+        streams = [s for s in fixture(PATHS["/dvr/activity"])["streams"]]
+        named = viewers.watchers_from(streams, fixture(PATHS["/dvr/clients/info"]), maps)
+        self.assertEqual([p["client"] for p in joined], [w["name"] for w in named[12]])
 
     def test_stop_uses_the_monitors_address(self):
         status, data, _ = self.request("POST", "/api/dvr/monitor/stop", {"key": "no-such-key"})

@@ -113,7 +113,8 @@ Channel names, providers and logos below are made up for the demo.
 - **Smart Standby**: switches to a backup only on real trouble, tries the least troubled backup first, blocks
   streams that keep failing for a while (never deletes them), and moves the stream that proves stable ahead of
   the troubled one (to the top when the troubled one was the main stream). Changes appear under the bell with
-  Undo. See [Smart Standby](#smart-standby).
+  Undo. A 4K/UHD feed is never chosen automatically, by failover or for a sports game; one you put on a channel
+  by hand still plays there. See [Smart Standby](#smart-standby).
 - **Never gives up on a stream.** While Channels DVR is connected, coax keeps recovering: a frozen engine is
   restarted, a stream with no video is retuned (alternating to another free line of the provider when there is one),
   and null packets hold the connection open in between, so a recording keeps going. Streams that failed recently
@@ -1797,9 +1798,9 @@ and tends to stay that way. Disable it and coax will not use it again.
 ### Channels DVR monitoring
 
 With your Channels DVR set in Settings, the Status page also shows what Channels DVR itself is doing, not only
-the channels coax serves. Under *Now playing*, a *Channels DVR* section has a card for everything Channels DVR
-is playing: live channels, recordings and videos, on any device, with the program's artwork, the channel, the
-device's name and kind, and how far along it is. A *DVR* card beside it lists what is recording now, what is
+the channels coax serves. *Now playing* has one card for each channel coax is streaming: the program's artwork
+and progress, then each device watching it with its own *Stop*, address and internet provider. Anything else
+Channels DVR plays (recordings, videos, other sources' channels) has a card of its own beside them. A *DVR* card beside it lists what is recording now, what is
 coming up in the next 24 hours, how many tuners are in use and how much disk space is free.
 
 - **Position, pause and Stop** come from the Channels app on the device itself (port 57000). coax can only
@@ -2353,9 +2354,11 @@ are listed. Press Esc or clear the box to go back.
 
 **Filters**, beside the search, opens a menu:
 
-- **Off-season**, off by default. Turned on, the page also lists sports and leagues with no games in the next 14
-  days, marked *Off-season*: the WNBA in December, for example. coax knows these leagues from ESPN's league list, so
-  they can be pinned and added to the guide before their season starts. A league added that way waits for its games.
+- **Off-season**, off by default; the *Browse* tab carries the same switch above its tree. Turned on, the page
+  also lists sports and leagues with no games in the next 14 days, marked *Off-season*: the WNBA in December, for
+  example. coax knows these leagues from ESPN's league list, so they can be pinned and added to the guide before
+  their season starts; a league added that way waits for its games, and its clubs appear under it once it has
+  games again.
 - **Sports, Regions, Countries, Leagues and cups, Teams and clubs.** Each is *Show all* (the default), *Only show*
   the ones you check, or *Never show* them. Something is listed only when every one of them lets it through, so
   *Never show* Europe hides every European league and club, and *Only show* two teams leaves just their games, in
@@ -2391,6 +2394,15 @@ coax thinks it carries the game. An event without two teams (a fight card, a rac
 name: a stream or guide listing named for it (*UFC 335*, *Grant Thornton Invitational*) with a time during the
 event. A tuner channel whose name is a call sign (*KTVU*) counts for its
 network (FOX): coax reads the call sign to network map from your Gracenote lineup index.
+
+A game carried only on a streaming service or pay-per-view (a WWE premium live event on Netflix, a PPV fight) lands
+like any other game: on the row, with its networks named, and its sources ranked. A 4K/UHD feed is never picked
+automatically, so a game carried only in 4K reads *No source* here even though the feed exists. A game between two
+sides is found in your providers' Netflix or PPV groups when a stream there names both. An event without two sides is
+found only by a stream or guide listing named for it. *Watch* plays it live through a provider line, and *Add to
+guide* (or *Record*) puts it on its own game channel like the rest. A schedule coax reads (ESPN, JustWatch Sports or
+TheSportsDB) puts the game on the page; playing it needs a stream for it in a provider you have switched on, and
+without one the row reads *No source*.
 
 There are two controls, and they do different things:
 
@@ -2551,7 +2563,8 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
 they are in no playlist, guide file, HDHomeRun or Xtream Codes list and no channel collection, whatever is on
 them. Their games reach your players from the [Sports](#sports) page instead: add a league or a team to the guide
 there, and each game gets its own game channel, played from whichever of your sources carries it, these streams
-included. What tagging a group gives you is the [Guide](#guide) page: coax reads each slot's name on the group's
+included. A game channel does not use a stream named 4K, UHD or 2160 unless it has no other: services often refuse 4K to the device and send
+an error picture instead, which plays like any video, so nothing would fail over. What tagging a group gives you is the [Guide](#guide) page: coax reads each slot's name on the group's
 clock, looks the game up, and the Guide page lists and searches what every slot has on. The Channels page tags
 these channels *Source only*. They keep their places in a lineup's numbering, so tagging or untagging a group
 moves no other channel.

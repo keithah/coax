@@ -389,7 +389,8 @@ class Monitor:
          "now_playing": [{"key", "kind" ("live"|"recording"|"video"|"web"), "title", "show", "season", "episode",
                           "episode_title", "channel", "channel_name", "client", "device", "platform", "brand", "ip",
                           "started", "position" (s or None), "duration" (s or None), "paused", "delivery",
-                          "resolution", "stoppable", "logo" (coax art path or ""), "art" (coax art path or "")}],
+                          "resolution", "stoppable", "device_id" (the DVR source it is tuned on, or ""),
+                          "logo" (coax art path or ""), "art" (coax art path or "")}],
          "recording": [{"id", "title", "episode_title", "season", "episode", "channel", "channel_name", "start", "end",
                         "series", "logo", "art"}],
          "upcoming": [same as recording plus "skipped"; jobs starting within 24 h, soonest first],
@@ -590,6 +591,7 @@ class Monitor:
                                                                    c.get("machine_id")))
             a["ip"] = a["ip"] or lan_ip(c) or c.get("remote_ip") or ""
         a["channel"] = str(stream.get("channel") or a["channel"])
+        a["device_id"] = (stream.get("tuner") or {}).get("device_id") or ""
         if a["channel"]:
             a["channel_name"] = (channels.get(a["channel"]) or {}).get("Name") or a["channel_name"]
         fmt = stream.get("source_format") or {}
@@ -658,7 +660,7 @@ class Monitor:
         elif s["reported"] is not None:
             # shortcut: carried forward at most one poll, so a pause found 20 s later may step back up to 10 s
             position = s["reported"] + (0 if s["paused"] else min(now - s["moved_at"], POLL))
-        p.update(position=position, duration=duration, paused=s["paused"],
+        p.update(position=position, duration=duration, paused=s["paused"], device_id=s.get("device_id", ""),
                  stoppable=s["kind"] != "web" and private_ip(s["ip"]),
                  logo="/api/dvr/art/logo/%s" % s["channel"] if s["channel"] else "",
                  art="/api/dvr/art/file/%s" % s["file_id"] if s["file_id"] else

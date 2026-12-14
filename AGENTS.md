@@ -466,6 +466,10 @@ answers 409 `{clash: {name, items}}` (`POST /api/lineups/<id>/collections`); the
 
 ## Channels DVR monitoring (app/dvrmon.py)
 
+Status shows one card per coax session and puts the DVR's live plays of that channel on it (`joinPlays` in
+status.js): `h_dvrmon_get` adds `coax_id` from `viewers.channel_of` (the number-to-channel map `dvr_watchers`
+reads), and each viewer row carries the play's badges and Stop. Plays that are no coax session keep their own card.
+
 `main.start_dvrmon` runs `dvrmon.Monitor` while `channels_dvr.url` is set: every 10 s it reads `GET /dvr` (the
 `activity` map: live, file playback, web player and `0-job-<id>` recording lines; `disk`) and `/dvr/activity` (stream
 details), plus cached `/dvr/clients/info` (60 s), `/devices` (5 min, tuners), `/dvr/guide/channels` (10 min, names and

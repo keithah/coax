@@ -104,12 +104,21 @@ function onClick(e) {
   else if (d.retryfill) { const [kind, key] = d.retryfill.split(":"); (kind === "league" ? fillLeague : fillTeam)(key); }
 }
 
+// A redraw replaces the control the keyboard is on: put focus back on its twin, found by its data attributes.
+function keepFocus(el, redraw) {
+  const a = document.activeElement;
+  const twin = a && el.contains(a) ? [...a.attributes].filter((x) => x.name.startsWith("data-")).map((x) => `[${x.name}="${CSS.escape(x.value)}"]`).join("") : "";
+  redraw();
+  if (twin) el.querySelector(twin)?.focus({ preventScroll: true });
+}
+
 function draw() {
   hideRefused();
   if (!root) return;
   // the day strip and the phone's sport chips scroll sideways: keep where they were across a redraw
   const kept = [".sp-days", ".sp-sports"].map((s) => $(s, root)?.scrollLeft || 0);
-  $("#spBody", root).innerHTML = bodyHtml();
+  const body = $("#spBody", root);
+  keepFocus(body, () => { body.innerHTML = bodyHtml(); });
   [".sp-days", ".sp-sports"].forEach((s, i) => { const el = $(s, root); if (el) el.scrollLeft = kept[i]; });
 }
 
@@ -118,8 +127,11 @@ function draw() {
 async function loadDay(date, sport) {
   const n = ++dayAsks;
   let day, error = null;
+  st.picking = date && st.day && date !== st.day.date ? date : null;
+  if (st.picking) draw();         // the tapped date moves at once; its games follow when the answer lands
   try { day = await api.sportsDay(date, sport, st.offseason); } catch (e) { error = e.message; }
   if (n !== dayAsks) return;      // a later day (or another mount) owns the view
+  st.picking = null;
   if (day) {
     st.day = day;
     st.sport = day.sport;
@@ -210,6 +222,7 @@ export async function pin(sport, on) {
 export async function setOffseason(on) {
   st.offseason = on;
   await reload();
+  if (st.filterOpen) drawFilter();   // Browse and Filters each carry the switch
   return true;
 }
 
@@ -235,7 +248,7 @@ export function drawFilter(countOnly = false) {
   if (!el) return;
   if (!countOnly) {
     el.hidden = !st.filterOpen;
-    el.innerHTML = st.filterOpen ? filterHtml(st.filter) : "";
+    keepFocus(el, () => { el.innerHTML = st.filterOpen ? filterHtml(st.filter) : ""; });
   }
   const btn = $("[data-filter-toggle]", root);
   btn.setAttribute("aria-expanded", String(st.filterOpen));
@@ -518,7 +531,7 @@ const when = (ts) => `${weekday(new Date(ts * 1000))} ${clock(ts)}`;
 export function scheduleHtml(d) {
   if (!d) return '<p class="faint small sp-pad">Loading...</p>';
   const strip = (d.days || []).map((x, i) => { const dt = dayDate(x.date);
-    return `<button type="button" data-date="${esc(x.date)}" aria-pressed="${x.date === d.date}" title="${fmtInt(x.games)} ${x.games === 1 ? "game" : "games"}"><b>${i ? esc(weekday(dt)) : "Today"}</b><span class="small">${esc(monthDay(dt))}</span></button>`; }).join("");
+    return `<button type="button" data-date="${esc(x.date)}" aria-pressed="${x.date === (st.picking || d.date)}" title="${fmtInt(x.games)} ${x.games === 1 ? "game" : "games"}"><b>${i ? esc(weekday(dt)) : "Today"}</b><span class="small">${esc(monthDay(dt))}</span></button>`; }).join("");
   const ls = d.leagues || [];
   // each league and club closed until opened (st.open keeps it across a redraw); its name opens it alone
   const league = (l) => node(`s:${l.key}`, `<span class="sp-name"><button type="button" class="sp-link" data-league="${esc(l.key)}"><b>${esc(l.name)}</b></button> <span class="faint">${esc(l.country || "International")}${l.kind === "cup" ? " · cup" : ""}</span></span><span class="sp-end">${favHtml("league", l)}${count(l.games.length)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
@@ -529,7 +542,7 @@ export function scheduleHtml(d) {
   const favs = [...(d.clubs || []).map(club), ...ls.filter((l) => l.pinned).map(league)].join(""), rest = ls.filter((l) => !l.pinned).map(league).join("");
   const body = favs || rest ? (favs ? `<div class="sp-label">Favorites</div>${favs}${rest ? '<div class="sp-label">Leagues</div>' : ""}` : "") + rest
     : `<p class="faint small sp-pad">${st.q ? `No ${esc(d.sport || "")} league or club on this day matches.` : `No ${esc(d.sport || "")} games on this day.`}</p>`;
-  return `<div class="sp-days">${strip}</div>${body}`;
+  return `<div class="sp-days">${strip}</div>${st.picking ? '<p class="faint small sp-pad">Loading...</p>' : body}`;
 }
 
 // an untimed game (a date with no clock; start is 12:00 UTC of that date) is never LIVE; a game ESPN marks final is over
@@ -742,7 +755,11 @@ export function browseHtml(b) {
   const countries = (favs ? node("favorites", '<span class="sp-name">Favorites</span>', favs) : "")
     + cs.map((c) => node(`c:${c.country}`, `<span class="sp-name">${esc(c.country)}</span>${count(sum(c.leagues || []))}`,
       (c.leagues || []).map((l) => league(l)).join(""))).join("");
-  return `<div class="sp-tree"><details class="sp-node sp-top" open><summary>${icon("chevron")}<b class="sp-name">${esc(b.sport || "")}</b>${count(sum(cs.flatMap((c) => c.leagues || [])))}${pinHtml(sp)}</summary>
+  // The Off-season switch lives here too (Filters has it as well): a league with no games in the next
+  // 14 days can be found, pinned and added to the guide from Browse, ready for its season.
+  const off = switchHtml("", st.offseason, "Off-season", 'data-offseason title="Also list leagues and sports with no games in the next 14 days"').replace('class="switch"', 'class="switch sp-off"');
+  const offRow = `<div class="sp-frow">${off}<span class="faint small">${st.offseason ? "Leagues with no games in the next 14 days are listed, marked Off-season. You can pin and add them to your guide now." : "Leagues with no games in the next 14 days are hidden. Turn this on to list, pin and add them to your guide ahead of their season."}</span></div>`;
+  return `${offRow}<div class="sp-tree"><details class="sp-node sp-top" open><summary>${icon("chevron")}<b class="sp-name">${esc(b.sport || "")}</b>${count(sum(cs.flatMap((c) => c.leagues || [])))}${pinHtml(sp)}</summary>
     <div class="sp-kids">${countries || `<p class="faint small sp-pad">${st.q ? `No ${esc(b.sport || "")} league or club matches.` : `No ${esc(b.sport || "")} games in the next 14 days.`}</p>`}</div></details></div>`;
 }
 
