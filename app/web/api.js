@@ -238,6 +238,16 @@ export const api = {
   dvrTrash: () => get("/api/dvr/trash", { timeout: 15000 }),
   dvrMissing: () => get("/api/dvr/missing", { timeout: 15000 }),
   dvrFrames: () => get("/api/dvr/frames", { timeout: 15000 }),
+  // DVR admin writes (API-only until each action is maintainer-verified against the real DVR).
+  dvrMaintenance: (action, body = {}) => post(`/api/dvr/maintenance/${action}`, body, { timeout: 15000 }),
+  dvrRenameClient: (cid, alias) => post("/api/dvr/clients/rename", { cid, alias }, { timeout: 15000 }),
+  dvrRemoveClient: (cid) => post("/api/dvr/clients/remove", { cid, confirm: true }, { timeout: 15000 }),
+  // value null = restore default/inherit (DELETE upstream); "" = set empty (bare PUT). JSON.stringify keeps both.
+  dvrSetClientSetting: (cid, key, value) => post("/api/dvr/clients/setting", { cid, key, value }, { timeout: 15000 }),
+  dvrCopyClientSettings: (src, dst) => post("/api/dvr/clients/copy", { src, dst }, { timeout: 15000 }),
+  dvrResetClientSettings: (cid) => post("/api/dvr/clients/reset", { cid }, { timeout: 15000 }),
+  dvrSetSidebar: (cid, items) => post("/api/dvr/clients/sidebar", { cid, items }, { timeout: 15000 }),
+  dvrSetChannelCollections: (cid, slugs) => post("/api/dvr/clients/channelcollections", { cid, slugs }, { timeout: 15000 }),
   deleteChannel: (id) => del(routes.channel(id)),
   setChannelStreams: (id, streams, mode = "replace") => post(routes.channelStreams(id), { streams, mode }),
   bulkAdd: (body) => post(routes.channelsBulkAdd(), body),

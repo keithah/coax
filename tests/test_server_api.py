@@ -20,7 +20,9 @@ import unittest.mock
 mock = unittest.mock
 
 from app import config as configmod
+from app import dvradmin as dvradminmod
 from app import server as servermod
+from app.channels_dvr import DvrError
 # Imported before any test puts its stub catalog in sys.modules: schedule takes atomic_write_json from the real one.
 from app.guide import schedule
 from app.guide.gracenote import explicit_callsign as _real_explicit_callsign
@@ -1193,6 +1195,155 @@ class InternalAndStream(ApiTestCase):
                 return
             time.sleep(0.05)
         self.fail("condition not met in time")
+
+class DvrAdminWriteRoutes(ApiTestCase):
+    """POST /api/dvr/maintenance/<action> and POST /api/dvr/clients/<op> (Tasks 2+3 routes).
+
+    app.dvradmin is mocked function by function (create=True: the Task 3 client-write
+    functions may land after these routes). The routes are thin: they forward the body
+    fields per op and pass DvrError's status through as ApiError."""
+
+    def patched(self, name, **kwargs):
+        return mock.patch.object(dvradminmod, name, create=True, **kwargs)
+
+    def args_after_cfg(self, call):
+        args = call.call_args.args
+        self.assertIsInstance(args[0], dict)          # the store's cfg, first
+        return args[1:]
+
+    # -- maintenance -------------------------------------------------------
+
+    def test_maintenance_forwards_confirm(self):
+        with self.patched("maintenance", return_value={"ok": True, "action": "guide-force", "result": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/maintenance/guide-force", {"confirm": True})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, {"ok": True, "action": "guide-force", "result": True})
+        fn.assert_called_once()
+        self.assertEqual(self.args_after_cfg(fn), ("guide-force", True, None))
+
+    def test_maintenance_prune_deleted_returns_reconcile_directly(self):
+        reconcile = {"requested": ["a", "b"], "pruned": ["b"], "not_pruned": ["a"]}
+        with self.patched("maintenance", return_value=reconcile) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/maintenance/prune-deleted", {"ids": ["a", "b"]})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, reconcile)              # no ok/action/result wrapper
+        self.assertEqual(self.args_after_cfg(fn), ("prune-deleted", False, ["a", "b"]))
+
+    def test_maintenance_delete_guide_is_unreachable(self):
+        # DELETE /dvr/guide is excluded (plan Task 2): the route rejects every action
+        # outside dvradmin.MAINTENANCE before dispatching, so no dvradmin function runs.
+        with self.patched("maintenance") as fn, self.patched("prune_missing") as prune:
+            for action in ("delete-guide", "guide-delete"):
+                status, out, _ = self.request("POST", "/api/dvr/maintenance/%s" % action, {})
+                self.assertEqual(status, 400, (action, out))
+            fn.assert_not_called()
+            prune.assert_not_called()
+
+    def test_maintenance_unknown_action_400_no_dispatch(self):
+        with self.patched("maintenance") as fn, self.patched("prune_missing") as prune:
+            status, out, _ = self.request("POST", "/api/dvr/maintenance/frobnicate", {})
+            self.assertEqual(status, 400, out)
+            fn.assert_not_called()
+            prune.assert_not_called()
+
+    def test_maintenance_dvr_error_status_passthrough(self):
+        with self.patched("maintenance", side_effect=DvrError("the DVR said no", 502)) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/maintenance/scan", {})
+            self.assertEqual(fn.call_count, 1)
+        self.assertEqual(status, 502, out)
+        with self.patched("maintenance", side_effect=DvrError("unknown maintenance action 'scan'", 400)):
+            status, out, _ = self.request("POST", "/api/dvr/maintenance/scan", {})
+        self.assertEqual(status, 400, out)
+
+    # -- client writes -----------------------------------------------------
+
+    def test_client_rename(self):
+        with self.patched("rename_client", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/rename",
+                                          {"cid": "c1", "alias": "Living Room"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", "Living Room"))
+
+    def test_client_remove_forwards_confirm(self):
+        with self.patched("remove_client", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/remove",
+                                          {"cid": "c1", "confirm": True})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", True))
+
+    def test_client_setting_forwards_value(self):
+        with self.patched("set_client_setting", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/setting",
+                                          {"cid": "c1", "key": "foo.bar", "value": "x y"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", "foo.bar", "x y"))
+
+    def test_client_setting_null_value_means_delete_downstream(self):
+        # Absent != null: an explicit JSON null reaches dvradmin as None (DELETE there).
+        with self.patched("set_client_setting", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/setting",
+                                          {"cid": "c1", "key": "foo.bar", "value": None})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", "foo.bar", None))
+
+    def test_client_setting_empty_value_stays_empty_string(self):
+        with self.patched("set_client_setting", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/setting",
+                                          {"cid": "c1", "key": "foo.bar", "value": ""})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", "foo.bar", ""))
+
+    def test_client_setting_missing_value_or_key_400_no_dispatch(self):
+        with self.patched("set_client_setting") as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/setting",
+                                          {"cid": "c1", "key": "foo.bar"})
+            self.assertEqual(status, 400, out)
+            status, out, _ = self.request("POST", "/api/dvr/clients/setting",
+                                          {"cid": "c1", "value": "x"})
+            self.assertEqual(status, 400, out)
+            fn.assert_not_called()
+
+    def test_client_copy_takes_src_and_dst(self):
+        result = {"applied": ["a.b"], "failures": [{"key": "c.d", "error": "boom"}]}
+        with self.patched("copy_settings", return_value=result) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/copy",
+                                          {"src": "global", "dst": "c1"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, result)
+        self.assertEqual(self.args_after_cfg(fn), ("global", "c1"))
+
+    def test_client_reset(self):
+        result = {"reset": ["a.b"], "skipped": ["serverside.navigationitems"], "failures": []}
+        with self.patched("reset_settings", return_value=result) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/reset", {"cid": "c1"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, result)
+        self.assertEqual(self.args_after_cfg(fn), ("c1",))
+
+    def test_client_sidebar(self):
+        with self.patched("set_sidebar", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/sidebar",
+                                          {"cid": "c1", "items": ["channels:Home", "channels:Guide"]})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", ["channels:Home", "channels:Guide"]))
+
+    def test_client_channelcollections(self):
+        with self.patched("set_channelcollections", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/channelcollections",
+                                          {"cid": "c1", "slugs": ["movies", "sports"]})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", ["movies", "sports"]))
+
+    def test_client_op_dvr_error_status_passthrough(self):
+        with self.patched("rename_client", side_effect=DvrError("unknown client", 404)):
+            status, out, _ = self.request("POST", "/api/dvr/clients/rename",
+                                          {"cid": "nope", "alias": "X"})
+        self.assertEqual(status, 404, out)
+        with self.patched("set_sidebar", side_effect=DvrError("at most 15 items", 400)):
+            status, out, _ = self.request("POST", "/api/dvr/clients/sidebar",
+                                          {"cid": "c1", "items": ["x"] * 16})
+        self.assertEqual(status, 400, out)
+
 
 class InEventGroupTests(unittest.TestCase):
     def test_tag_on_deselected_group_has_no_effect(self):

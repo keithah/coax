@@ -941,6 +941,8 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/dvr/trash", "h_dvradm_trash"),
         ("GET", r"/api/dvr/missing", "h_dvradm_missing"),
         ("GET", r"/api/dvr/frames", "h_dvradm_frames"),
+        ("POST", r"/api/dvr/maintenance/([a-z-]+)", "h_dvradm_maintenance"),
+        ("POST", r"/api/dvr/clients/(rename|remove|setting|copy|reset|sidebar|channelcollections)", "h_dvradm_client_op"),
         ("POST", r"/api/egress/test", "h_egress_test"),
         ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
         ("POST", r"/api/egress/apply", "h_egress_apply"),
@@ -3622,8 +3624,11 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- Channels DVR admin reads (app.dvradmin): stateless reads over channels_dvr._call, no generic proxy
     def _dvradm(self, method, *args):
+        fn = getattr(lazy("app.dvradmin"), method, None)
+        if fn is None:
+            raise ApiError(503, "%s is not available" % method)
         try:
-            return getattr(lazy("app.dvradmin"), method)(self.app.store.get(), *args)
+            return fn(self.app.store.get(), *args)
         except lazy("app.channels_dvr").DvrError as exc:
             raise ApiError(exc.status, exc.message)
 
@@ -3648,6 +3653,42 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_dvradm_frames(self):
         return self._dvradm("frames_status")
+
+    # DVR admin writes (maintenance + client settings). MANUAL GATE: these routes existing is
+    # fine (API-only), but no UI button may ship for an action until the maintainer has clicked
+    # that action once against the real DVR (.10) and seen it behave as captured (plan Task 5
+    # enables buttons individually). DELETE /dvr/guide is excluded by design: the maintenance
+    # route rejects any action outside dvradmin.MAINTENANCE before dispatching.
+    def h_dvradm_maintenance(self, action):
+        if action not in lazy("app.dvradmin").MAINTENANCE:
+            raise bad_request("unknown maintenance action %s" % (action,))
+        body = self._body_object()
+        # prune-deleted returns its reconcile dict directly; every other action returns
+        # {"ok", "action", "result"} — either way the core's dict goes out as-is.
+        return self._dvradm("maintenance", action, bool(body.get("confirm")), body.get("ids"))
+
+    def h_dvradm_client_op(self, op):
+        """One client-write op per route segment, dispatching on body fields (the /api/dvr/jobs/<op> style).
+        copy takes {src, dst} (no cid); setting requires "key" and "value" present — an explicit null
+        value passes through as None (DELETE/inherit downstream), an absent value is a 400."""
+        body = self._body_object()
+        if op == "rename":
+            return self._dvradm("rename_client", body.get("cid"), body.get("alias"))
+        if op == "remove":
+            return self._dvradm("remove_client", body.get("cid"), bool(body.get("confirm")))
+        if op == "setting":
+            if "key" not in body or "value" not in body:
+                raise bad_request("setting needs both key and value (value may be null to restore the default)")
+            return self._dvradm("set_client_setting", body.get("cid"), body.get("key"), body.get("value"))
+        if op == "copy":
+            return self._dvradm("copy_settings", body.get("src"), body.get("dst"))
+        if op == "reset":
+            return self._dvradm("reset_settings", body.get("cid"))
+        if op == "sidebar":
+            return self._dvradm("set_sidebar", body.get("cid"), body.get("items"))
+        if op == "channelcollections":
+            return self._dvradm("set_channelcollections", body.get("cid"), body.get("slugs"))
+        raise not_found("unknown client operation %s" % (op,))
 
     def _dvr_art_fetch(self, url):
         now, cache, lock = time.time(), self.app.dvr_art, self.app.dvr_art_lock
