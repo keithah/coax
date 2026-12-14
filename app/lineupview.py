@@ -7,8 +7,6 @@ from app import channels_dvr
 from app.guide import output
 from app.guide.dvrguide import _station, _text
 
-COAX_DEVICE = channels_dvr.device_id("")    # every coax source's DeviceID starts with it
-
 
 def build(cfg, catalogs, devices, numbered_cfg=None):
     """cfg: the config. catalogs: {provider id: catalog}. devices: GET /devices of Channels DVR, None when it was
@@ -80,12 +78,15 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
     others = []
     for did, device in found.items():
         channels = device.get("Channels") or []
-        if not did.startswith(COAX_DEVICE):
+        # Only a DeviceID coax itself produces for a lineup in the config is coax's: the "M3U-coax" prefix
+        # alone would claim a user's own source whose key starts with "coax" (such as "coaxbackup").
+        # A deleted lineup's source therefore reads as another tuner, never as a difference to sync.
+        if did not in owners:
             source = _text(device.get("FriendlyName")) or did
             others += [{"source": source, "number": str(c.get("GuideNumber") or ""), "name": _text(c.get("GuideName")),
                         "station": _station(c.get("Station"))} for c in channels]
-        elif did not in coax_on:    # a lineup switched off or deleted: what Channels DVR still has of it
-            extra += [_entry(owners.get(did, ""), c) for c in channels]
+        elif did not in coax_on:    # a lineup switched off (or no longer serving this part): what DVR still has
+            extra += [_entry(owners[did], c) for c in channels]
 
     return {"checked": devices is not None, "checked_at": int(time.time()) if devices is not None else 0, "error": "",
             "lineups": lineups, "rows": rows, "extra": extra, "not_sent": _not_sent(cfg, sent), "others": others,
@@ -137,8 +138,14 @@ def _not_sent(cfg, sent):
     return out
 
 
+def _in_event_group(provider, stream):
+    """Whether the stream's group is tagged as an event group on the provider and selected (server.in_event_group)."""
+    group = stream.get("group")
+    return bool((provider.get("event_groups") or {}).get(group)) and group in (provider.get("groups") or [])
+
+
 def _matches(cfg, catalogs):
-    """{channel id: {provider id: [streams with its station]}}, only providers the channel has no stream from."""
+    """{channel id: {provider id: [streams with its station]}, only providers the channel has no stream from."""
     off = output.off_providers(cfg)
     stations = {}       # provider id: {station id: [streams, in catalog order]}
     for provider in cfg.get("providers") or []:
@@ -147,6 +154,10 @@ def _matches(cfg, catalogs):
             continue
         picked = set(provider.get("groups") or [])
         for s in (catalogs.get(provider.get("id")) or {}).get("streams") or []:
+            # Never a stream that cannot play (FastChannels says so) nor one in an event group: the TV-lineup
+            # matcher leaves both out (server.py), and offering one here would save an unusable first stream.
+            if s.get("fc_state") or _in_event_group(provider, s):
+                continue
             station = str(s.get("station_id") or "").strip()
             if station and (s.get("group") or "") in picked:
                 stations.setdefault(pid, {}).setdefault(station, []).append(

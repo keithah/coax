@@ -159,6 +159,23 @@ console.log(JSON.stringify(out));
         self.assertEqual(clash([3, 4], 2, 1, True), ["2"])      # only D (enabled) is numbered
         self.assertEqual(clash([1, 2], 9.5, 0.5), ["10"])
 
+    def test_number_clashes_are_per_lineup_and_server_rounded(self):
+        a = dict(channel(1, "A"), number="10", lineups=["x"])
+        b = dict(channel(2, "B"), number="20", lineups=["y"])
+        c = dict(channel(3, "C"), number="30", lineups=["x"], enabled=False)
+        chans = [a, b, c]
+        clash = lambda ids, start, step=1, only=False: self.run_js(
+            "return numberClashes(%s, %s, %s, %s, %s);" % (json.dumps(ids), json.dumps(chans), start, step, json.dumps(only)))
+        self.assertEqual(clash([2], 10), [])          # B is only in Y; A's 10 in X does not clash
+        self.assertEqual(clash([1], 30), ["30"])      # C (not a target here) keeps 30 in the shared lineup X
+        self.assertEqual(clash([1], 10.04), [])   # 10.04 saves as 10.0; nobody outside the renumbered holds it
+        d = dict(channel(4, "D"), number="10.0", lineups=["x"])
+        chans2 = chans + [d]
+        clash2 = lambda ids, start: self.run_js("return numberClashes(%s, %s, %s, 1, false);" % (json.dumps(ids), json.dumps(chans2), start))
+        self.assertEqual(clash2([1], 10.04), ["10.0"])   # 10.04 saves as 10.0, which D holds
+        # A disabled selected channel is not renumbered (onlyEnabled) but keeps its number: still a holder.
+        self.assertEqual(self.run_js("return numberClashes([3, 1], %s, 30, 1, true);" % json.dumps(chans)), ["30"])
+
     def test_badge_priority(self):
         two = [stream("p1", "1"), stream("p2", "2")]
         held = "new Map([[9, { guide: { cands: [{ station_id: '1' }] }, backups: [] }]])"
@@ -206,6 +223,22 @@ console.log(JSON.stringify(out));
         self.assertEqual(c["to"], {"provider": "p2", "stream_id": "22", "name": "Cat Courtroom West"})
         self.assertEqual([x["stream_id"] for x in c["choices"]], ["22", "23"])
         self.assertEqual(c["from"], {"provider": "p1", "stream_id": "11", "name": "Stream 11"})
+
+    def test_a_stored_duplicate_is_planned_once(self):
+        # The same ref stored twice must not be sent twice (the server refuses a duplicated key).
+        ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"), stream("p1", "11"))
+        got = self.run_js("return planUseFirst('p1', %s, {});" % json.dumps([ch]))
+        c = got["changes"][0]
+        self.assertEqual(c["was"], [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"},
+                                    {"provider": "p1", "stream_id": "11"}])
+        self.assertEqual(c["streams"], [{"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "21"}])
+
+    def test_a_match_the_channel_already_holds_is_not_added_again(self):
+        # Streams changed since the view was read: the match is now a disabled stream on the channel.
+        ch = channel(2, "Cat Courtroom", stream("p1", "11"), stream("p2", "22", disabled=True))
+        matches = {"2": {"p2": [{"stream_id": "22", "name": "Cat Courtroom West"}]}}
+        got = self.run_js("return planUseFirst('p2', %s, %s);" % (json.dumps([ch]), json.dumps(matches)))
+        self.assertEqual(got, {"changes": [], "skipped": [{"id": 2, "name": "Cat Courtroom"}]})
 
     def test_no_match_is_skipped(self):
         ch = channel(3, "Otter Cooking", stream("p1", "13"))
@@ -449,10 +482,9 @@ return [dvr.total, dvr.review, S.tab, S.filter, off.total, off.review];""")
         # The DVR tab has Cat Courtroom and Raccoon (twice, counted once), nothing to review; the review is on Off.
         self.assertEqual(got, [2, 0, "off", "review", 2, 1])
 
-    def test_selection_survives_a_tab_switch(self):
+    def test_selection_is_pruned_to_the_tab_on_screen(self):
         setup = "\n".join([grab(n) for n in ("othersTab", "pruneForTab", "pruneSelection", "syncSelectionBar",
                                              "selectionBarVisible", "selectionBar")]) + """
-let pruneTab = null;
 const bar = { firstChild: { textContent: "" }, remove() { this.removed = true; } };
 const $ = (sel) => (sel.includes("selection-bar") ? bar : null);
 const root = {};
@@ -462,19 +494,17 @@ const S = { tab: "dvr", view: {}, selected: new Set([1, 2]), channels: [{ id: 1 
         got = self.run_js(setup, """
 const seen = [];
 pruneForTab([{ id: 1 }, { id: 2 }]); seen.push([...S.selected]);          // first paint on DVR
-S.tab = "events"; pruneForTab([{ id: 3 }]); seen.push([...S.selected]);   // tab switch: kept
-S.tab = "dvr"; pruneForTab([{ id: 1 }, { id: 2 }]); seen.push([...S.selected]);
-S.channels = [{ id: 1 }, { id: 3 }]; S.tab = "events"; pruneForTab([{ id: 3 }]);   // 2 deleted meanwhile: pruned
-seen.push([...S.selected]);
+S.tab = "events"; pruneForTab([{ id: 3 }]); seen.push([...S.selected]);   // tab switch: pruned to the new tab
+S.tab = "dvr"; S.selected = new Set([1, 2]); pruneForTab([{ id: 1 }, { id: 2 }]); seen.push([...S.selected]);
+S.tab = "events"; pruneForTab([{ id: 3 }]); seen.push([...S.selected]);   // and back: pruned again
 S.tab = "dvr"; pruneForTab([{ id: 1 }]); pruneForTab([{ id: 3 }]); seen.push([...S.selected]);  // same-tab filter: pruned to visible
 return seen;""")
-        self.assertEqual(got, [[1, 2], [1, 2], [1, 2], [1], []])
+        self.assertEqual(got, [[1, 2], [], [1, 2], [], []])
         self.assertIn("!!S.selected.size && !othersTab()", read("pages", "channels.js"))
 
-    def test_selection_survives_an_other_tuners_detour(self):
-        setup = "\n".join([grab(n) for n in ("othersTab", "pruneForTab", "pruneOthersTab", "pruneSelection", "syncSelectionBar",
+    def test_an_other_tuners_detour_clears_the_selection(self):
+        setup = "\n".join([grab(n) for n in ("othersTab", "pruneForTab", "pruneSelection", "syncSelectionBar",
                                               "selectionBarVisible", "selectionBar")]) + """
-let pruneTab = null;
 const bar = { firstChild: { textContent: "" }, remove() { this.removed = true; } };
 const $ = (sel) => (sel.includes("selection-bar") ? bar : null);
 const root = {};
@@ -484,12 +514,12 @@ const S = { tab: "events", view: {}, selected: new Set([1, 2]), channels: [{ id:
         got = self.run_js(setup, """
 const seen = [];
 pruneForTab([{ id: 1 }, { id: 2 }]); seen.push([...S.selected]);          // selection made on Events
-S.tab = "others"; pruneOthersTab(); seen.push([...S.selected]);           // detour: renderRows' others path
-S.tab = "events"; pruneForTab([{ id: 2 }]); seen.push([...S.selected]);    // back: a tab switch, kept whole
-pruneForTab([{ id: 2 }]); seen.push([...S.selected]);                     // same tab again: pruned to visible
+S.tab = "others"; pruneForTab([]); seen.push([...S.selected]);           // detour: no coax channels there
+S.tab = "events"; pruneForTab([{ id: 2 }]); seen.push([...S.selected]);    // back: still cleared, not resurrected
+S.selected = new Set([2]); pruneForTab([{ id: 2 }]); seen.push([...S.selected]);
 return seen;""")
-        self.assertEqual(got, [[1, 2], [1, 2], [1, 2], [2]])
-        self.assertGreaterEqual(read("pages", "channels.js").count("pruneOthersTab()"), 3)
+        self.assertEqual(got, [[1, 2], [], [], [2]])
+        self.assertNotIn("pruneOthersTab", read("pages", "channels.js"))
 
     def test_automatch_with_explicit_ids_runs_on_those_channels(self):
         setup = """

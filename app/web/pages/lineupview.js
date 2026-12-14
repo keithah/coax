@@ -35,9 +35,11 @@ export function tabChannels(tab, view, channels, lineupId = "") {
   return [...new Set(tabRows(tab, view, channels, lineupId).map((e) => e.channel).filter(Boolean))];
 }
 
-// The first tab (DVR, events, off) with a channel `has(channel)` is true for, or "".
-export function tabWith(view, channels, lineupId, has) {
-  return ["dvr", "events", "off"].find((tab) => tabChannels(tab, view, channels, lineupId).some(has)) || "";
+// The first tab (DVR, events, off) with a channel `has(channel)` is true for, or "". `group`, when given, is
+// part of the test: a tab whose matches are all in another group does not count.
+export function tabWith(view, channels, lineupId, has, group = "") {
+  const inGroup = (c) => !group || (c.group || "") === group;
+  return ["dvr", "events", "off"].find((tab) => tabChannels(tab, view, channels, lineupId).some((c) => inGroup(c) && has(c))) || "";
 }
 
 // A Shift range over the rows on screen, as channel ids: rows from the anchor's row to the clicked one (by row key,
@@ -48,15 +50,31 @@ export function rangeIds(entries, anchorKey, key, shift) {
   return [...new Set(entries.filter((e) => keys.includes(e.key)).map((e) => e.channel?.id).filter((id) => id != null))];
 }
 
+// A channel number as the server saves it (server.format_number): whole numbers plain, else one decimal.
+export function fmtNumber(v) {
+  const n = Number(v);
+  return Number.isInteger(n) ? String(n) : (Math.round(n * 10) / 10).toFixed(1);
+}
+
 // The numbers Auto-number would give `ids` (start, then step by step, in order; only enabled ones when asked) that
-// a channel outside `ids` already has.
+// a channel outside the renumbered ones already has. A number only clashes within a lineup both channels share, and
+// a selected channel that is not renumbered (disabled, with onlyEnabled) keeps its number and can still clash.
+// The server rounds to one decimal on save, so 10.04 and a stored 10 are the same number there.
 export function numberClashes(ids, channels, start, step, onlyEnabled) {
   const byId = new Map(channels.map((c) => [c.id, c]));
   const targets = ids.map((id) => byId.get(id)).filter((c) => c && (!onlyEnabled || c.enabled !== false));
-  const given = new Set(targets.map((_, i) => Math.round((start + i * step) * 1000)));
-  const mine = new Set(ids);
-  return channels.filter((c) => !mine.has(c.id) && c.number !== "" && c.number != null && given.has(Math.round(parseFloat(c.number) * 1000)))
-    .map((c) => String(c.number));
+  const renumbered = new Set(targets.map((c) => c.id));
+  const lineupsOf = (c) => c.lineups || [];
+  const holders = channels.filter((c) => !renumbered.has(c.id) && c.number !== "" && c.number != null &&
+    lineupsOf(c).some((l) => targets.some((t) => lineupsOf(t).includes(l))));
+  const held = new Set(holders.map((c) => Math.round(Number(c.number) * 10)));
+  const clashes = [];
+  targets.forEach((t, i) => {
+    const given = Math.round((start + i * step) * 10);
+    const shown = fmtNumber(start + i * step);
+    if (held.has(given) && !clashes.includes(shown)) clashes.push(shown);
+  });
+  return clashes;
 }
 
 export function tabCounts(view, channels) {
@@ -121,11 +139,19 @@ export function planUseFirst(providerId, channels, matches) {
     if (!c || c.id == null || seen.has(String(c.id))) continue;
     seen.add(String(c.id));
 
+    // A stored duplicate (the same ref twice) is planned once: `was` keeps every stored ref, `streams` each key once.
     const streams = c.streams || [];
     const was = streams.map(refOf);
-    const live = streams.filter((s) =>
+    const seenKey = new Set();
+    const uniq = streams.filter((s) => {
+      const k = `${s.provider}:${s.stream_id}`;
+      if (seenKey.has(k)) return false;
+      seenKey.add(k);
+      return true;
+    });
+    const live = uniq.filter((s) =>
       String(s.provider) === pid && !s.disabled && !s.missing);
-    const first = streams.find((s) => !s.disabled && !s.missing) || null;
+    const first = uniq.find((s) => !s.disabled && !s.missing) || null;
 
     if (live.length) {
       const pick = live[0];
@@ -133,7 +159,7 @@ export function planUseFirst(providerId, channels, matches) {
           String(first.provider) === pid &&
           String(first.stream_id) === String(pick.stream_id)) continue;
 
-      const rest = streams.filter((s) => s !== pick).map(refOf);
+      const rest = uniq.filter((s) => s !== pick).map(refOf);
       changes.push({
         id: c.id,
         name: c.name || "",
@@ -146,9 +172,12 @@ export function planUseFirst(providerId, channels, matches) {
       continue;
     }
 
+    // A match the channel already holds (its streams changed since the view was read) is not added again:
+    // the server refuses a duplicated ref, so plan only from matches the current streams do not carry.
+    const heldKeys = new Set(uniq.map((s) => `${String(s.provider)}:${String(s.stream_id)}`));
     const found = ((matches || {})[String(c.id)] || {})[pid] || [];
     const usable = found.filter((m) =>
-      m && m.stream_id != null && m.stream_id !== "");
+      m && m.stream_id != null && m.stream_id !== "" && !heldKeys.has(`${pid}:${String(m.stream_id)}`));
     if (usable.length) {
       const choices = usable.map((m) => ({
         provider: pid,
@@ -161,7 +190,7 @@ export function planUseFirst(providerId, channels, matches) {
         was,
         streams: [
           {provider: pid, stream_id: choices[0].stream_id},
-          ...was.map((r) => ({...r}))
+          ...uniq.map(refOf)
         ],
         from: labelOf(first),
         to: choices[0],

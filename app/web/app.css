@@ -416,7 +416,10 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 @media (max-width: 900px) {
   .lv-mode { display: none; }
 }
+.phone-select-all { display: none; }
 @media (max-width: 600px) {
+  /* The table header (and its Select all) is hidden here: this row carries the same control above the cards. */
+  .phone-select-all { display: flex; align-items: center; gap: 8px; padding: 8px 10px 0; }
   /* A phone shows each row as a card: checkbox, number, name with its badge and on switch, then the streams and the
      guide under the name. No sideways scrolling. */
   .ch-table thead { display: none; }

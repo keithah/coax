@@ -171,6 +171,9 @@ async function loadView() {
   renderView();
 }
 function renderView() {
+  // Grid headings belong to the frame: when the effective grid flips (tab or width), rebuild it whole.
+  const gridSig = `${gridOn()}|${onProviders().map((p) => p.id).join(",")}`;
+  if (S.frameGrid !== gridSig) { S.frameGrid = gridSig; renderFrame(); return; }
   normalizeFilters();
   const keep = captureFrameFocus();
   const head = $("#lvHead", root), so = $("#sortSel", root), cs = $(".counters", root);
@@ -240,6 +243,7 @@ function xmltvOnly(c) {
 function setLineups(ls) {
   S.lineups = ls.filter((l) => l.enabled !== false);
   S.offLineups = new Set(ls.filter((l) => l.enabled === false).map((l) => l.id));
+  S.lineupNames = Object.fromEntries(ls.map((l) => [l.id, l.name || l.id]));
 }
 const onProviders = () => S.providers.filter((p) => p.enabled !== false);
 const offOnly = (c) => {
@@ -260,7 +264,7 @@ function scope() {
 // To review, on a tab that holds suggestions when the one on screen has none (after Auto-match, or a counter click).
 function showReview() {
   S.filter = "review";
-  if (S.view && !scope().some(hasSuggestions)) S.tab = tabWith(S.view, S.channels, S.lineup, hasSuggestions) || S.tab;
+  if (S.view && !scope().some(hasSuggestions)) S.tab = tabWith(S.view, S.channels, S.lineup, hasSuggestions, S.group) || S.tab;
 }
 // The rows on screen: the tab's rows of the lineup view (a channel in two lineups is two rows), or, without a view,
 // every channel in scope. Filters, search and group apply to every tab but Other tuners; a game channel has no group
@@ -270,12 +274,15 @@ function visibleEntries() {
   const rows = tabRows(S.tab, S.view, S.channels, S.lineup);
   if (S.tab === "others") return rows;
   const words = S.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return sortEntries(rows.filter((e) => (e.channel ? (!S.group || (e.channel.group || "") === S.group) && passes(e.channel)
+  return sortEntries(rows.filter((e) => (e.channel ? (!S.group || (e.channel.group || "") === S.group) && passes(e.channel, e.row?.number)
     : S.filter === "all" && !S.group && words.every((w) => `${e.row.number} ${e.row.name}`.toLowerCase().includes(w)))));
 }
-// DVR number is the view's own order; Coax order puts game channels last.
+// DVR number sorts by the number the lineup sends, rows without one last; Coax order puts game channels last.
 function sortEntries(list) {
-  if (S.sort === "dvr") return list;
+  if (S.sort === "dvr") {
+    const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : Infinity; };
+    return list.slice().sort((a, b) => num(a.row?.number) - num(b.row?.number));
+  }
   if (S.sort === "manual") {
     const at = new Map(S.channels.map((c, i) => [c.id, i]));
     return list.slice().sort((a, b) => (at.get(a.channel?.id) ?? 1e9) - (at.get(b.channel?.id) ?? 1e9));
@@ -285,7 +292,7 @@ function sortEntries(list) {
 }
 // The channels on screen, once each, in order: what selection, Auto-match and the guide's "next" act on.
 const visibleChannels = () => [...new Set(visibleEntries().map((e) => e.channel).filter(Boolean))];
-function passes(c) {
+function passes(c, rowNumber = "") {
   const words = S.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (S.filter === "attention" && !needsAttention(c)) return false;
   if (S.filter === "unmatched" && !unmatched(c)) return false;
@@ -294,7 +301,8 @@ function passes(c) {
   if (S.filter === "left" && !leftAsIs(c)) return false;
   if (S.filter === "missing" && !c.missing_streams) return false;
   if (words.length) {
-    const hay = `${c.number} ${c.tv_number || ""} ${c.name} ${c.group} ${c.guide?.station_id || ""} ${c.guide?.xmltv_id || ""}`.toLowerCase();
+    // The row's own number too: a lineup may send a different one (a start number, a TV lineup's).
+    const hay = `${rowNumber} ${c.number} ${c.tv_number || ""} ${c.name} ${c.group} ${c.guide?.station_id || ""} ${c.guide?.xmltv_id || ""}`.toLowerCase();
     if (!words.every((w) => hay.includes(w))) return false;
   }
   return true;
@@ -337,7 +345,9 @@ function frameFocusSig(a) {
     const href = a.getAttribute?.("href");
     return href ? sigFor(`a[href="${CSS.escape(href)}"]`, a) : null;
   }
-  const scope = tr ? `tr[data-id="${CSS.escape(tr.dataset.id)}"] `
+  // A channel in two lineups is two rows: name the row by its key, or restoring lands on the first one.
+  const scope = tr?.dataset.key ? `tr[data-key="${CSS.escape(tr.dataset.key)}"] `
+    : tr ? `tr[data-id="${CSS.escape(tr.dataset.id)}"] `
     : a.closest?.(".cat-panel") ? ".cat-panel "
     : a.closest?.(".counters") ? ".counters "
     : a.closest?.(".page-head") ? ".page-head "
@@ -396,6 +406,7 @@ function clearFilters() {
   S.filter = "all"; S.q = ""; S.lineup = ""; S.group = ""; S.tab = "dvr";
 }
 function renderFrameInner() {
+  S.frameGrid = `${gridOn()}|${onProviders().map((p) => p.id).join(",")}`;
   const k = counters();
   const lineupOpts = S.lineups.map((l) => `<option value="${esc(l.id)}" ${S.lineup === l.id ? "selected" : ""}>${esc(l.name)}</option>`).join("");
   root.innerHTML = `
@@ -436,6 +447,7 @@ function renderFrameInner() {
       </div>
       ${S.pending.size ? pendingBar() : ""}
       ${selectionBarVisible() ? selectionBar() : ""}
+      <div class="phone-select-all row">${checkHtml(false, 'data-check-all aria-label="Select all visible"')}<span class="small">Select all visible</span></div>
       <div class="table-wrap ch-wrap">
         <table class="table ch-table${gridOn() ? " is-grid" : ""}">
           <thead><tr>
@@ -472,14 +484,26 @@ function viewHeadHtml() {
   const name = (l) => l.name || l.id;
   const diffs = (l) => v.rows.filter((r) => r.lineup === l.id && r.diff.length).length + v.extra.filter((x) => x.lineup === l.id).length;
   const differing = v.lineups.filter((l) => l.added && diffs(l));
-  const n = differing.reduce((sum, l) => sum + diffs(l), 0);
+  // Extras of a switched-off lineup (or a part it no longer serves) still sit in Channels DVR: count them,
+  // name the lineup, but offer no Sync (syncing would re-add a lineup the user switched off).
+  const offLineups = new Map(v.lineups.map((l) => [l.id, l]));
+  const offExtras = [...new Set((v.extra || []).map((x) => x.lineup).filter((id) => id && !offLineups.has(id)))];
+  const offCount = (v.extra || []).filter((x) => offExtras.includes(x.lineup)).length;
+  const n = differing.reduce((sum, l) => sum + diffs(l), 0) + offCount;
+  const unadded = v.lineups.filter((l) => !l.added);
+  const clean = v.checked && !n && !unadded.length;
   const said = v.checked
-    ? `Checked against Channels DVR ${esc(fmtAgo(v.checked_at))}.${n ? ` ${fmtInt(n)} difference${n === 1 ? "" : "s"}.` : " Everything matches."}`
+    ? `Checked against Channels DVR ${esc(fmtAgo(v.checked_at))}.${n ? ` ${fmtInt(n)} difference${n === 1 ? "" : "s"}.` : clean ? " Everything matches." : ""}`
     : `Not checked against Channels DVR${v.error ? `: ${esc(v.error)}` : "."}`;
-  const missing = v.lineups.filter((l) => !l.added).map((l) => `<span>${esc(name(l))} is not added to Channels DVR.</span>`).join("");
+  const missing = unadded.map((l) => `<span>${esc(name(l))} is not added to Channels DVR.</span>`).join("");
+  const stale = offExtras.map((id) => {
+    const k = (v.extra || []).filter((x) => x.lineup === id).length;
+    const lname = S.lineupNames?.[id] || id;
+    return `<span>${fmtInt(k)} channel${k === 1 ? "" : "s"} Channels DVR still has from ${esc(lname)}, which is switched off.</span>`;
+  }).join("");
   const sync = differing.map((l) => `<button class="btn btn-sm" data-act="dvr-sync" data-lineup="${esc(l.id)}" title="Send ${esc(name(l))} to Channels DVR again (as on the Lineups page)">${icon("refresh")}Sync ${esc(name(l))}</button>`).join("");
   return `<div class="seg lv-tabs" role="group" aria-label="View">${tabs}</div>
-    <div class="lv-status small ${v.checked ? "" : "warn"}"><span>${icon(v.checked ? "check" : "alert")} ${said}</span>${missing}${sync}</div>`;
+    <div class="lv-status small ${v.checked && clean ? "" : "warn"}"><span>${icon(v.checked && clean ? "check" : "alert")} ${said}</span>${missing}${stale}${sync}</div>`;
 }
 function countersHtml(k) {
   return `<div class="counters ${k.missing ? "five" : ""}">
@@ -555,7 +579,7 @@ function renderRows() {
   if (!body) return;
   const entries = visibleEntries();
   const rows = [...new Set(entries.map((e) => e.channel).filter(Boolean))];   // each channel once
-  if (!S.channels.length) {
+  if (!S.channels.length && !entries.length) {
     body.innerHTML = "";
     empty.innerHTML = emptyState({
       art: "tv",
@@ -569,7 +593,7 @@ function renderRows() {
   }
   const others = othersTab();
   if (!entries.length) {
-    if (others) pruneOthersTab(); else pruneForTab(rows);   // Other tuners lists no coax channel: the selection waits for another tab
+    pruneForTab(rows);
     paintRows(body, "");
     empty.innerHTML = S.view && S.tab === "others"
       ? emptyState({ art: "signal", title: "No other tuners", text: S.view.checked ? "Channels DVR has no channels from other sources." : "Channels DVR was not read.", actions: `<button class="btn" data-act="clear-filters">Clear filters</button>` })
@@ -577,9 +601,9 @@ function renderRows() {
     return;
   }
   empty.innerHTML = "";
-  if (others) pruneOthersTab(); else pruneForTab(rows);
+  pruneForTab(rows);
   paintRows(body, entries.map((e) => (gridOn() ? gridEntryHtml(e) : entryHtml(e))).join(""));
-  setPageBox($("[data-check-all]", root), rows.filter((c) => S.selected.has(c.id)).length, rows.length);
+  for (const box of $$("[data-check-all]", root)) setPageBox(box, rows.filter((c) => S.selected.has(c.id)).length, rows.length);
 }
 // Rows are redrawn only when they changed, and the control in focus comes back on the same row with its unsaved text
 // and caret (a view read lands while you type a number). A row drag in progress holds the redraw until it ends.
@@ -606,18 +630,10 @@ function paintRows(body, html) {
   if (keep.typed && keep.start != null) { try { el.setSelectionRange(keep.start, keep.end); } catch {} }
   return true;
 }
-let pruneTab = null;   // the tab the selection was last pruned on
-// A tab switch keeps the selection (it may hold channels of the tab you left): prune only to channels that
-// still exist. On the same tab (a filter, search or lineup change) prune to the rows on screen.
+// The selection is always pruned to the rows on screen: a tab switch, a filter or a search never leaves a
+// hidden channel selected for a bulk action to hit unseen. Other tuners holds no coax channel, so it clears.
 function pruneForTab(rows) {
-  const switched = pruneTab !== S.tab;
-  pruneTab = S.tab;
-  pruneSelection(switched ? S.channels : rows);
-}
-// Other tuners lists no coax channel, so it never prunes; remembering its tab means coming back counts as a
-// tab switch (the selection is kept, pruned only to channels that still exist), not a same-tab filter change.
-function pruneOthersTab() {
-  pruneTab = S.tab;
+  pruneSelection(othersTab() ? [] : rows);
 }
 // Bulk actions act on the selection, so a row a filter or search hides is never kept selected.
 function pruneSelection(rows) {
@@ -948,7 +964,7 @@ function selectRange(t, shift) {
   const bar = $(".selection-bar:not(.pending-bar)", root);
   if (bar) bar.firstChild.textContent = `${S.selected.size} selected`;
   const ids = visibleChannels().map((c) => c.id);
-  setPageBox($("[data-check-all]", root), ids.filter((x) => S.selected.has(x)).length, ids.length);
+  for (const box of $$("[data-check-all]", root)) setPageBox(box, ids.filter((x) => S.selected.has(x)).length, ids.length);
 }
 function refreshPendingBar() {
   const bar = $(".pending-bar", root);
@@ -1136,6 +1152,8 @@ function useFirstPreview(providerId, channels) {
 // One grid cell click: a filled cell makes its stream first, a + adds the station match first. The plan decides
 // (the cell's own stream is display context only), saved at once like dragging, then the page reloads.
 async function saveFirst(c, providerId, focusSig, postSaveSig) {
+  // Plan from the channel as stored now, not the page's copy (a Disable elsewhere since the read).
+  try { Object.assign(c, await api.getChannel(c.id)); } catch {}
   const plan = planUseFirst(providerId, [c], S.view?.matches || {});
   const ch = plan.changes[0];
   const pname = providerName(S.providers, providerId);
@@ -1630,7 +1648,7 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, e
       ${fcPill(s)}
       ${i === 0 ? `<span class="badge badge-accent">Primary</span>` : ""}
       ${s.disabled ? `<span class="badge badge-bad">Disabled</span>` : ""}
-      ${first && i > 0 ? `<button type="button" class="btn btn-sm btn-ghost" data-bfirst="${i}">Play first</button>` : ""}
+      ${first && i > 0 && !s.disabled && !s.missing ? `<button type="button" class="btn btn-sm btn-ghost" data-bfirst="${i}">Play first</button>` : ""}
       <label class="f-off" title="A disabled stream is never played or used as a backup"><input type="checkbox" data-boff="${i}" aria-label="Disable ${esc(s.name || s.stream_id)} (${esc(providerName(S.providers, s.provider))})" ${s.disabled ? "checked" : ""}> Disable</label>
       <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rm="${i}" aria-label="Remove ${esc(s.name || s.stream_id)} (${esc(providerName(S.providers, s.provider))})">${icon("x")}</button></div>`).join("") : `<div class="faint small">${esc(emptyText)}</div>`;
     onDraw?.();
@@ -1709,7 +1727,9 @@ function orderList(el, streams, { first = false, onDraw = null, onDone = null, e
     }
     const top = e.target.closest("[data-bfirst]");
     if (top) {
-      const key = refKey(streams[Number(top.dataset.bfirst)]);
+      const s = streams[Number(top.dataset.bfirst)];
+      if (!s || s.disabled || s.missing) return;   // a stream that cannot play is never promoted to first
+      const key = refKey(s);
       const [x] = streams.splice(Number(top.dataset.bfirst), 1); streams.unshift(x); done();
       focusRef(key, "data-bdrag");
     }
@@ -1821,12 +1841,32 @@ async function sidePanel(c) {
   m.el.classList.add("side");
   m.el.parentElement.classList.add("side-back");
   let queue = Promise.resolve();
+  // The panel's draft is a copy; another surface (the Status card's Disable, Smart Standby) may move the
+  // stored streams while it is open. Before each write, merge the draft's edit onto the server's current
+  // refs (flags another surface set survive a reorder here); on any failure, rebuild from the server.
+  const resync = async (rebuild = false) => {
+    const cur = await api.getChannel(c.id);
+    if (S !== st || !cur || !Array.isArray(cur.streams)) return false;
+    Object.assign(chById(c.id) || c, cur);
+    if (rebuild) {
+      streams.splice(0, streams.length, ...cur.streams.map((s) => ({ ...s })));   // the failed edit is dropped
+    } else {
+      const byKey = new Map(cur.streams.map((s) => [refKey(s), s]));
+      for (const s of streams) {
+        const fresh = byKey.get(refKey(s));
+        if (fresh) s.disabled = !!fresh.disabled;
+      }
+      if (allDisabled(streams)) streams.splice(0, streams.length, ...cur.streams.map((s) => ({ ...s })));
+    }
+    saved = streams.map((s) => ({ ...s }));
+    return true;
+  };
   const save = () => {
     if (allDisabled(streams)) { toast(...KEEP_ONE, "warn"); streams.splice(0, streams.length, ...saved.map((s) => ({ ...s }))); draw(); return; }
-    const refs = streamRefs(streams);
     queue = queue.then(async () => {
       try {
-        const r = await api.updateChannel(c.id, { streams: refs });
+        await resync();   // flags another surface set are merged into the draft before anything is sent
+        const r = await api.updateChannel(c.id, { streams: streamRefs(streams) });
         saved = (r && r.id ? r.streams : streams).map((s) => ({ ...s }));
         Object.assign(chById(c.id) || c, r && r.id ? r : { streams: saved.map((s) => ({ ...s })) });
         if (S !== st) return;
@@ -1835,7 +1875,7 @@ async function sidePanel(c) {
         loadView();
       } catch (err) {
         toastError("Could not save streams", err);
-        streams.splice(0, streams.length, ...saved.map((s) => ({ ...s })));
+        try { await resync(true); } catch {}
         if (!m.closed) draw();
       }
     });

@@ -140,9 +140,11 @@ class Dvr(Case):
         self.assertEqual({r["key"].split(":")[1]: r["diff"] for r in view["rows"]},
                          {"coax-1": [], "coax-2": ["number"], "coax-3": ["name", "station"], "coax-4": ["missing"],
                           "coax-5": [], "coax-game-6000": []})
-        self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-77", "number": "77", "name": "Stale"},
-                                         {"lineup": "", "id": "coax-9", "number": "9", "name": "Left Over"}])
-        self.assertEqual(view["others"], [{"source": "Tuner", "number": "2.1", "name": "KCAT", "station": "555"}])
+        self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-77", "number": "77", "name": "Stale"}])
+        # A deleted lineup's source is no longer claimed as coax's (its DeviceID could be anyone's):
+        # it reads as another tuner, under its DeviceID when it has no friendly name.
+        self.assertEqual(view["others"], [{"source": "M3U-coaxgone", "number": "9", "name": "Left Over", "station": ""},
+                                          {"source": "Tuner", "number": "2.1", "name": "KCAT", "station": "555"}])
 
     def test_not_checked(self):
         view = lineupview.build(config([channel(1, "Raccoon News", "40")]), {}, None)
@@ -179,13 +181,18 @@ class Dvr(Case):
         self.assertEqual([r["diff"] for r in lineupview.build(cfg, {}, dvr)["rows"]],
                          [[], ["number"], ["number"], []])
 
-    def test_devices_keep_only_channel_objects(self):
-        answer = [{"DeviceID": "A", "Channels": ["x", {"ID": "1"}]}, {"DeviceID": "B", "Channels": "x"},
-                  {"DeviceID": "C"}, "x"]
-        with mock.patch("app.channels_dvr._call", return_value=answer):
+    def test_malformed_devices_are_an_error_not_an_empty_source(self):
+        # A source whose channel list could not be read must fail the check, not read as a source
+        # with no channels (which would mark every expected channel missing and offer a Sync).
+        ok = [{"DeviceID": "A", "Channels": [{"ID": "1"}]}, {"DeviceID": "C"}, "x"]
+        with mock.patch("app.channels_dvr._call", return_value=ok):
             got = channels_dvr.devices({})
-        self.assertEqual([d["Channels"] for d in got], [[{"ID": "1"}], [], []])
+        self.assertEqual([d["Channels"] for d in got], [[{"ID": "1"}], []])
         lineupview.build(config([channel(1, "Raccoon News")]), {}, got)
+        for bad in ([{"DeviceID": "B", "Channels": "x"}], [{"DeviceID": "B", "Channels": ["x"]}]):
+            with mock.patch("app.channels_dvr._call", return_value=bad):
+                with self.assertRaises(channels_dvr.DvrError):
+                    channels_dvr.devices({})
 
     def test_dvr_names_are_coerced_to_text(self):
         view = lineupview.build(config([channel(1, "Raccoon News", "40")]), {}, [
@@ -262,6 +269,18 @@ class Split(Case):
                          [("main:coax-1", []), ("main:coax-2", [])])
         self.assertTrue(view["lineups"][0]["added"])
 
+    def test_a_lineup_that_stopped_splitting_leaves_its_hls_source_as_its_extra(self):
+        # The lineup is still on, but no longer splits: Channels DVR still lists its old hls source.
+        # Those channels are extras of this lineup, not another tuner's.
+        cfg = config([self.ts(2, "TS Cats", "41", "222")],
+                     [{"id": "main", "name": "Main", "channels": [2], "direct_hls": True}])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-2", "41", "TS Cats", "222")),
+            device("M3U-coaxmainhls", theirs("coax-1", "40", "HLS Cats", "111"))])
+        self.assertTrue(view["lineups"][0]["added"])
+        self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-1", "number": "40", "name": "HLS Cats"}])
+        self.assertEqual(view["others"], [])
+
     def test_stale_hls_source_keeps_its_lineup(self):
         cfg = config([self.hls(1, "HLS Cats", "40", "111"), self.ts(2, "TS Cats", "41", "222")],
                      [{"id": "main", "name": "Main", "channels": [1, 2], "direct_hls": True, "enabled": False}])
@@ -293,6 +312,29 @@ class Matches(Case):
                     "p3": {"streams": [stream("4", "Switched Off", "111")]}}
         self.assertEqual(lineupview.build(cfg, catalogs, None)["matches"],
                          {"1": {"p2": [{"stream_id": "7", "name": "RN West"}, {"stream_id": "6", "name": "RN East"}]}})
+
+    def test_matches_skip_unplayable_and_event_group_streams(self):
+        def stream(sid, name, station="111", group="News", **more):
+            return {"stream_id": sid, "name": name, "station_id": station, "group": group, **more}
+
+        cfg = config([channel(1, "Raccoon News", station="111")],
+                     providers=[{"id": "p1", "groups": ["News"]},
+                                {"id": "p2", "groups": ["News", "PPV"], "event_groups": {"PPV": {"kind": "slots"}}}])
+        catalogs = {"p2": {"streams": [stream("9", "Dead", fc_state="drm"),
+                                       stream("8", "Event", group="PPV"),
+                                       stream("7", "Good")]}}
+        self.assertEqual(lineupview.build(cfg, catalogs, None)["matches"],
+                         {"1": {"p2": [{"stream_id": "7", "name": "Good"}]}})
+
+    def test_a_coaxbackup_source_is_another_tuner_not_a_stale_lineup(self):
+        # A user's own M3U source whose key starts with "coax" is not coax's: prefix matching would
+        # claim it as (lineupless) extra; the exact device shape lets it stay another tuner.
+        cfg = config([channel(1, "Raccoon News", "40")])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News")),
+            device("M3U-coaxbackup", theirs("x-1", "1", "Other Thing"), FriendlyName="Backup")])
+        self.assertEqual(view["extra"], [])
+        self.assertEqual(view["others"], [{"source": "Backup", "number": "1", "name": "Other Thing", "station": ""}])
 
 
 class Served(unittest.TestCase):
@@ -421,9 +463,12 @@ class Orders(Served):
     def stored(self, cid):
         return next(c["streams"] for c in self.store.get()["channels"] if c["id"] == cid)
 
+    def was2(self):
+        return [refs("1")[0], refs("2", disabled=True)[0]]    # channel 2 as stored
+
     def test_orders_apply(self):
         code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")},
-                               {"id": 2, "was": refs("1", "2"), "streams": refs("2", "1")})
+                               {"id": 2, "was": self.was2(), "streams": refs("2", "1")})
         self.assertEqual((code, body), (200, {"updated": [1, 2], "stale": []}))
         self.assertEqual(self.stored(1), refs("3", "1"))
 
@@ -436,18 +481,41 @@ class Orders(Served):
         self.assertEqual(self.stored(2), refs("1") + refs("2", disabled=True))
 
     def test_disabled_flag_survives(self):
-        code, _ = self.post({"id": 2, "was": refs("1", "2"), "streams": refs("2", "1")})
+        code, _ = self.post({"id": 2, "was": self.was2(), "streams": refs("2", "1")})
         self.assertEqual(code, 200)
         self.assertEqual(self.stored(2), refs("2", disabled=True) + refs("1"))
 
-    def test_disabled_duplicate_wins_over_enabled_copy(self):
+    def test_enabled_duplicate_wins_over_disabled_copy(self):
+        # Collapsing a stored duplicate must not switch the channel off: the enabled copy wins,
+        # whichever order the copies are stored in.
         on, off = refs("1")[0], refs("1", disabled=True)[0]
         self.store.update(lambda cfg: cfg["channels"].extend([
             channel(3, "Dup One", streams=[off, on]), channel(4, "Dup Two", streams=[on, off])]))
-        for cid in (3, 4):
-            code, body = self.post({"id": cid, "was": refs("1", "1"), "streams": refs("1")})
+        for cid, was in ((3, [off, on]), (4, [on, off])):
+            code, body = self.post({"id": cid, "was": was, "streams": refs("1")})
             self.assertEqual((code, body), (200, {"updated": [cid], "stale": []}))
-            self.assertEqual(self.stored(cid), [off])
+            self.assertEqual(self.stored(cid), [on])
+
+    def test_disabled_duplicate_with_no_enabled_copy_is_stale(self):
+        # Every copy disabled: the order would leave nothing playable, so the channel is left alone.
+        off = refs("1", disabled=True)[0]
+        self.store.update(lambda cfg: cfg["channels"].extend([channel(3, "Dup Off", streams=[off, off])]))
+        before = self.store.get()
+        code, body = self.post({"id": 3, "was": [off, off], "streams": refs("1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [3]}))
+        self.assertEqual(self.store.get(), before)
+
+    def test_a_stream_disabled_after_the_preview_is_stale(self):
+        # The keys in "was" still match, but a stream was disabled since the preview: the reviewed
+        # order no longer means what it said, so the channel is left alone.
+        def maybe_disable(cfg):
+            for ch in cfg["channels"]:
+                if ch["id"] == 2:
+                    ch["streams"] = refs("1") + refs("2", disabled=True)
+        self.store.update(maybe_disable)
+        code, body = self.post({"id": 2, "was": refs("1", "2"), "streams": refs("2", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [2]}))
+        self.assertEqual(self.stored(2), refs("1") + refs("2", disabled=True))
 
     def test_duplicate_channel_ids_are_refused(self):
         before = self.store.get()
@@ -469,8 +537,38 @@ class Orders(Served):
         self.assertEqual(self.store.get(), before)
 
     def test_dropping_a_stream_is_refused(self):
-        self.assert_refused({"id": 2, "was": refs("1", "2"), "streams": refs("1")})
-        self.assert_refused({"id": 2, "was": refs("1", "2"), "streams": refs("1", "2", "1")})
+        self.assert_refused({"id": 2, "was": self.was2(), "streams": refs("1")})
+        self.assert_refused({"id": 2, "was": self.was2(), "streams": refs("1", "2", "1")})
+
+    def test_a_catalog_refresh_between_read_and_save_is_revalidated(self):
+        # The catalog the handler read has stream 3; by the save it has refreshed without it.
+        # The stamp check inside the update must force a re-read, and the re-read refuses the add.
+        real_get = servermod.CatalogCache.get
+        real_stamp = servermod.CatalogCache.stamp
+        calls = {"get": 0, "stamp": 0}
+        refreshed_stamp = [None]
+
+        def fake_get(cache, pid):
+            calls["get"] += 1
+            entry = real_get(cache, pid)
+            if entry is not None and calls["get"] == 2:    # the retry's re-read: 3 has gone
+                entry = dict(entry, by_id={k: v for k, v in entry["by_id"].items() if k != "3"})
+            return entry
+
+        def fake_stamp(cache, pid):
+            calls["stamp"] += 1
+            stamp = real_stamp(cache, pid)
+            if calls["stamp"] == 2 and stamp is not None:  # the check inside the first update
+                refreshed_stamp[0] = stamp
+                return stamp + 1
+            return stamp
+
+        with mock.patch.object(servermod.CatalogCache, "get", fake_get), \
+                mock.patch.object(servermod.CatalogCache, "stamp", fake_stamp):
+            code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
+        self.assertIsNotNone(refreshed_stamp[0])   # the in-update check really ran
+        self.assertEqual(code, 400)
+        self.assertEqual(self.stored(1), refs("1"))
 
     def test_many_refs_reorder_and_duplicate(self):
         ids = [str(i) for i in range(1, 301)]
@@ -485,19 +583,20 @@ class Orders(Served):
         self.assertEqual(self.stored(5), refs(*reversed(ids)))
 
     def test_unknown_new_stream_is_refused(self):
-        self.assert_refused({"id": 2, "was": refs("1", "2"), "streams": refs("1", "2", "99")})
-        self.assert_refused({"id": 2, "was": refs("1", "2"),
+        self.assert_refused({"id": 2, "was": self.was2(), "streams": refs("1", "2", "99")})
+        self.assert_refused({"id": 2, "was": self.was2(),
                              "streams": refs("1", "2") + [{"provider": "nope", "stream_id": "1"}]})
         self.assert_refused({"id": "2", "was": [], "streams": []})
 
     def test_unreadable_catalog_does_not_stop_a_reorder(self):
         with mock.patch.object(servermod.CatalogCache, "get", side_effect=servermod.ApiError(500, "broken")):
-            code, body = self.post({"id": 2, "was": refs("1", "2"), "streams": refs("2", "1")})
+            code, body = self.post({"id": 2, "was": self.was2(), "streams": refs("2", "1")})
             self.assertEqual((code, body["updated"]), (200, [2]))
-            self.assert_refused({"id": 2, "was": refs("2", "1"), "streams": refs("2", "1", "3")})
+            self.assert_refused({"id": 2, "was": [refs("2", disabled=True)[0], refs("1")[0]],
+                                 "streams": refs("2", "1", "3")})
 
     def test_hub_is_not_told_to_switch(self):
-        code, _ = self.post({"id": 2, "was": refs("1", "2"), "streams": refs("2", "1", "3")})
+        code, _ = self.post({"id": 2, "was": self.was2(), "streams": refs("2", "1", "3")})
         self.assertEqual(code, 200)
         self.assertEqual(self.hub.mock_calls, [])
 

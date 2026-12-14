@@ -1107,11 +1107,15 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   `not_sent` in event, off, providers_off, no_lineup, lineups_off order, `matches` only from switched-on
   providers' picked groups for providers the channel has no stream from (only a catalog that gives station
   ids can match: FastChannels today; the xtream, m3u and hdhomerun catalogs carry `tvg_id`, not a Gracenote
-  station id); reads `channels_dvr.devices` only when the DVR output is on and keeps the answer 30 s in
-  `App.dvr_devices`. A split lineup (`channels_dvr._parts`) is one lineup: each channel is compared with the
+  station id; streams FastChannels marks unplayable and event-group streams never match); reads
+  `channels_dvr.devices` only when the DVR output is on and keeps the answer 30 s in
+  `App.dvr_devices` (a malformed `/devices` answer is an error, never an empty source). A split lineup
+  (`channels_dvr._parts`) is one lineup: each channel is compared with the
   DVR device of its part (an HLS channel with `M3U-coax<id>hls`, a game or TS channel with the TS source),
   `added` needs every part, and a stale part source of a switched-off lineup is an extra of that lineup
-  (the build's `owners` map), never another tuner. A failed read leaves the Coax order list (sort falls
+  (the build's `owners` map: only DeviceIDs coax produces for a configured lineup are claimed, so a deleted
+  lineup's source or a user's own `coaxbackup` source reads as another tuner). The header counts a
+  switched-off lineup's extras as differences with a line naming it, but offers it no Sync. A failed read leaves the Coax order list (sort falls
   back to manual, the DVR number option goes). Rows redraw through `paintRows`, which keeps a typed number,
   focus and caret and holds the redraw during a row drag. Row click opens `sidePanel` (streams saved at once, never a switch; Guide, edit,
   lineups and Add backup reuse the existing dialogs); **+ Add channels** is the catalog as a `cat-panel` over

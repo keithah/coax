@@ -3307,11 +3307,14 @@ class Handler(BaseHTTPRequestHandler):
                 if known is None or r["stream_id"] not in known:
                     adding.add(r["provider"])
         catalogs = {}
+        stamps = {}
         for pid in adding & configured:
             try:
                 catalogs[pid] = self.app.catalogs.get(pid)
             except ApiError:
                 pass    # unreadable: the new stream is refused below
+            if catalogs.get(pid) is not None:
+                stamps[pid] = catalogs[pid]["stamp"]
 
         def key(ref):
             return ref["provider"], ref["stream_id"]
@@ -3321,13 +3324,19 @@ class Handler(BaseHTTPRequestHandler):
             updated, stale = [], []
             for cid, was, streams in items:
                 channel = channels.get(cid)
-                if channel is None or [key(r) for r in channel["streams"]] != [key(r) for r in was]:
-                    stale.append(cid)
+                if channel is None or [ (key(r), bool(r.get("disabled"))) for r in channel["streams"]] != \
+                        [(key(r), bool(r.get("disabled"))) for r in was]:
+                    stale.append(cid)     # changed since the preview, a stream disabled among them included
                     continue
                 have = {}
                 for r in channel["streams"]:
-                    if key(r) not in have or r.get("disabled"):    # a stored duplicate that is disabled wins
-                        have[key(r)] = r
+                    if key(r) not in have or not r.get("disabled"):
+                        have[key(r)] = r    # a stored duplicate: the enabled copy wins, so the channel keeps playing
+                saved = [have[key(r)] if key(r) in have else {"provider": r["provider"], "stream_id": r["stream_id"]}
+                         for r in streams]
+                if streams and all(r.get("disabled") for r in saved):
+                    stale.append(cid)     # collapsing duplicates must not switch the channel off for playback
+                    continue
                 wanted = [key(r) for r in streams]
                 if len(set(wanted)) != len(wanted) or not set(have) <= set(wanted):
                     raise bad_request("streams of channel %s must list every current stream once" % cid)
@@ -3335,11 +3344,33 @@ class Handler(BaseHTTPRequestHandler):
                     if not catalogs.get(pid) or sid not in catalogs[pid]["by_id"]:
                         raise bad_request("stream %s is not in the catalog of provider %s" % (sid, pid))
                 # A stored ref keeps its dict ("disabled" survives); a new one is stored clean, never disabled.
-                channel["streams"] = [have[k] if k in have else {"provider": k[0], "stream_id": k[1]}
-                                      for k in wanted]
+                channel["streams"] = saved
                 updated.append(cid)
             return {"updated": updated, "stale": stale}
-        return self.app.store.update(mutate)
+
+        def check_stamps(cfg):
+            for pid, stamp in stamps.items():
+                provider = next((p for p in cfg["providers"] if p["id"] == pid), None)
+                if provider is not None and provider.get("enabled", True) is not False \
+                        and self.app.catalogs.stamp(pid) != stamp:
+                    raise CatalogChanged()
+            return None
+
+        try:
+            self.app.store.update(check_stamps)
+            return self.app.store.update(mutate)
+        except CatalogChanged:      # a provider refreshed since the catalogs were read: read them again once
+            catalogs = {}
+            stamps = {}
+            for pid in adding & configured:
+                try:
+                    catalogs[pid] = self.app.catalogs.get(pid)
+                except ApiError:
+                    pass
+                if catalogs.get(pid) is not None:
+                    stamps[pid] = catalogs[pid]["stamp"]
+            self.app.store.update(check_stamps)
+            return self.app.store.update(mutate)
 
     def h_channel_feed(self, channel_id):
         """Disable or enable one stream of a channel. Disabling the stream that plays moves playback off it."""

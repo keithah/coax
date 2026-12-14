@@ -259,8 +259,19 @@ def devices(cfg):
         return []
     if not isinstance(answer, list):
         raise DvrError("Channels DVR did not answer /devices with a list")
-    return [dict(d, Channels=[c for c in d["Channels"] if isinstance(c, dict)] if isinstance(d.get("Channels"), list)
-                 else []) for d in answer if isinstance(d, dict)]
+    out = []
+    for d in answer:
+        if not isinstance(d, dict):
+            continue
+        channels = d.get("Channels")
+        if channels is None:
+            channels = []
+        if not isinstance(channels, list) or not all(isinstance(c, dict) for c in channels):
+            # A source whose channels could not be read must not look like a source with none:
+            # every expected channel would read as missing and offer a Sync that fixes nothing.
+            raise DvrError("Channels DVR did not answer /devices with channel lists")
+        out.append(dict(d, Channels=channels))
+    return out
 
 
 def refresh_source(cfg, lineup_id, part="ts"):
