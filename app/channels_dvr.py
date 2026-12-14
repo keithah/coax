@@ -65,13 +65,27 @@ class DvrError(Exception):
 
 # ---------------------------------------------------------------- small helpers
 
-def source_key(lineup_id):
-    """DVR source key for a lineup: 'coax' plus the lineup id with only letters and digits."""
-    return "coax" + re.sub(r"[^A-Za-z0-9]", "", str(lineup_id))
+def source_key(lineup_id, part="ts"):
+    """DVR source key for a lineup, or for one part of a split lineup: 'coax' plus the lineup id with
+    only letters and digits, plus 'hls' for the HLS part of a split lineup (guide.output.lineup_split)."""
+    return "coax" + re.sub(r"[^A-Za-z0-9]", "", str(lineup_id)) + ("hls" if part == "hls" else "")
 
 
-def device_id(lineup_id):
-    return "M3U-" + source_key(lineup_id)
+def device_id(lineup_id, part="ts"):
+    return "M3U-" + source_key(lineup_id, part)
+
+
+def _parts(cfg, lineup_id):
+    """The DVR sources a lineup serves as: ["ts"] normally, ["ts", "hls"] for a split lineup
+    (guide.output.lineup_split), ["ts"] carrying the legacy all-HLS registration when every channel
+    qualifies (guide.output.lineup_direct_hls)."""
+    try:
+        from app.guide import output
+        if output.lineup_split(cfg, lineup_id):
+            return ["ts", "hls"]
+    except Exception:  # noqa: BLE001 - a failed check keeps the single source
+        log.exception("could not tell whether lineup %s splits", lineup_id)
+    return ["ts"]
 
 
 HDHR_PROVIDER_ID = "dvr-hdhr"   # the managed provider id for Channels DVR's own HDHomeRun tuners
@@ -152,9 +166,10 @@ def base_url(cfg):
     return url
 
 
-def output_urls(cfg, lineup_id):
+def output_urls(cfg, lineup_id, part="ts"):
     base = base_url(cfg)
-    return base + "/output/m3u/%s.m3u" % lineup_id, base + "/output/xmltv/%s.xml" % lineup_id
+    m3u = base + "/output/m3u/%s%s.m3u" % (lineup_id, "-hls" if part == "hls" else "")
+    return m3u, base + "/output/xmltv/%s.xml" % lineup_id
 
 
 def defaults(cfg, lineup_id):
@@ -194,18 +209,19 @@ def clean_opts(cfg, lineup_id, opts):
     return out
 
 
-def source_payload(cfg, lineup_id, opts):
-    """JSON body for PUT /providers/m3u/sources/{key}."""
-    m3u_url, xml_url = output_urls(cfg, lineup_id)
+def source_payload(cfg, lineup_id, opts, part="ts"):
+    """JSON body for PUT /providers/m3u/sources/{key} for one part of a lineup."""
+    m3u_url, xml_url = output_urls(cfg, lineup_id, part)
     guide = opts["guide"]
-    # An opted-in all-HLS lineup (guide.output.lineup_direct_hls) registers as an HLS source:
-    # its entries are coax's own master playlists over the engine loop's segment store, so the
-    # loop's reserve/lead/failover stay in coax while the bridge's multi-audio tracks and
-    # WebVTT subtitle renditions reach clients. Anything else keeps MPEG-TS, as before.
+    # The HLS part of a split lineup, and a legacy all-HLS lineup (guide.output.lineup_direct_hls),
+    # register as HLS sources: their entries are coax's own master playlists over the engine loop's
+    # segment store, so the loop's reserve/lead/failover stay in coax while the bridge's multi-audio
+    # tracks and WebVTT subtitle renditions reach clients. The MPEG-TS part keeps MPEG-TS, as before.
     from app.guide import output as _output
-    source_type = "HLS" if _output.lineup_direct_hls(cfg, lineup_id) else "MPEG-TS"
+    source_type = "HLS" if part == "hls" or _output.lineup_direct_hls(cfg, lineup_id) else "MPEG-TS"
+    name = opts["name"] + " (HLS)" if part == "hls" else opts["name"]
     return {
-        "name": opts["name"], "type": source_type, "source": "URL", "url": m3u_url, "text": "",
+        "name": name, "type": source_type, "source": "URL", "url": m3u_url, "text": "",
         "refresh": "24", "limit": opts["limit"], "satip": "",
         "numbering": opts["numbering"], "start_number": opts["start_number"], "logos": opts["logos"],
         "xmltv_url": "" if guide == "gracenote" else xml_url, "xmltv_refresh": "",
@@ -235,17 +251,17 @@ def _call(cfg, method, path, body=None, timeout=TIMEOUT, missing_ok=False):
         return resp.text
 
 
-def refresh_source(cfg, lineup_id):
-    _call(cfg, "POST", "/providers/m3u/sources/%s/refresh" % source_key(lineup_id), timeout=REFRESH_TIMEOUT)
+def refresh_source(cfg, lineup_id, part="ts"):
+    _call(cfg, "POST", "/providers/m3u/sources/%s/refresh" % source_key(lineup_id, part), timeout=REFRESH_TIMEOUT)
 
 
-def lookup_lineup(cfg, lineup_id, tries=None):
+def lookup_lineup(cfg, lineup_id, tries=None, part="ts"):
     """DVR lineup id for this source (for example 'X-M3U'), or '' when the DVR has not made one yet."""
     tries = LOOKUP_TRIES if tries is None else tries
     for attempt in range(max(1, tries)):
         data = _call(cfg, "GET", "/dvr/lineups")
-        if isinstance(data, dict) and data.get(device_id(lineup_id)):
-            return str(data[device_id(lineup_id)])
+        if isinstance(data, dict) and data.get(device_id(lineup_id, part)):
+            return str(data[device_id(lineup_id, part)])
         if attempt < tries - 1:
             time.sleep(LOOKUP_DELAY)
     return ""
@@ -254,9 +270,9 @@ def lookup_lineup(cfg, lineup_id, tries=None):
 STATIONS_LINEUP = "X-M3U"     # the DVR's lineup for Gracenote stations named in M3U sources
 
 
-def download_guide(cfg, lineup_id, tries=None, stations=True):
+def download_guide(cfg, lineup_id, tries=None, stations=True, part="ts"):
     """Ask the DVR to fetch guide data for this source. Returns the DVR lineup id or '' when not found yet."""
-    dvr_lineup = lookup_lineup(cfg, lineup_id, tries)
+    dvr_lineup = lookup_lineup(cfg, lineup_id, tries, part)
     if dvr_lineup:
         _call(cfg, "PUT", "/dvr/lineups/%s" % dvr_lineup, timeout=REFRESH_TIMEOUT)
         # A source with stations and XMLTV is listed under its XMLTV lineup, but the DVR keeps the stations' programs
@@ -267,13 +283,13 @@ def download_guide(cfg, lineup_id, tries=None, stations=True):
     return dvr_lineup
 
 
-def has_channels(cfg, lineup_id, ids, tries=None):
+def has_channels(cfg, lineup_id, ids, tries=None, part="ts"):
     """Whether the DVR lists these channel ids (the M3U's channel-id) in the lineup's source, asked up to tries times.
     The reload request can answer before the DVR has taken the new playlist in, and a guide download started then
     files no programs for a channel the DVR does not know yet."""
     tries = LOOKUP_TRIES if tries is None else tries
     for attempt in range(max(1, tries)):
-        rows = _call(cfg, "GET", "/devices/%s/channels" % device_id(lineup_id))
+        rows = _call(cfg, "GET", "/devices/%s/channels" % device_id(lineup_id, part))
         if set(ids) <= {str(r.get("ID")) for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)}:
             return True
         if attempt < tries - 1:
@@ -281,11 +297,11 @@ def has_channels(cfg, lineup_id, ids, tries=None):
     return False
 
 
-def without_programs(cfg, lineup_id, ids, now=None):
+def without_programs(cfg, lineup_id, ids, now=None, part="ts"):
     """Which of these channel ids have no program in the DVR's guide for the coming hour (its own placeholders do
     not count)."""
     now = int(time.time() if now is None else now)
-    rows = _call(cfg, "GET", "/devices/%s/guide?time=%d&duration=3600" % (device_id(lineup_id), now))
+    rows = _call(cfg, "GET", "/devices/%s/guide?time=%d&duration=3600" % (device_id(lineup_id, part), now))
     have = {str((r.get("Channel") or {}).get("ChannelID")) for r in (rows if isinstance(rows, list) else [])
             if isinstance(r, dict) and any(isinstance(a, dict) and a.get("Source") != "placeholder"
                                            for a in r.get("Airings") or [])}
@@ -398,11 +414,11 @@ def _renumbered(was, now, freed, others=None):
     return moved
 
 
-def status(cfg, lineup_id):
-    """{"in_dvr": bool, "source": dict | None, "error": str}. Never raises for DVR problems."""
+def status(cfg, lineup_id, part="ts"):
+    """{"in_dvr": bool, "source": dict | None, "error": str} for one part of a lineup. Never raises for DVR problems."""
     _find_lineup(cfg, lineup_id)
     try:
-        data = _call(cfg, "GET", "/providers/m3u/sources/%s" % source_key(lineup_id), missing_ok=True)
+        data = _call(cfg, "GET", "/providers/m3u/sources/%s" % source_key(lineup_id, part), missing_ok=True)
     except DvrError as exc:
         return {"in_dvr": False, "source": None, "error": exc.message}
     if not isinstance(data, dict) or data.get("error") or not (data.get("url") or data.get("name")):
@@ -434,9 +450,18 @@ def add_or_update(store, lineup_id, opts):
 
     key = source_key(lineup_id)
     existed = status(cfg, lineup_id)["in_dvr"]
+    parts = _parts(cfg, lineup_id)
     payload = source_payload(cfg, lineup_id, opts)
     _call(cfg, "PUT", "/providers/m3u/sources/%s" % key, payload)
     log.info("%s Channels DVR source %s for lineup %s", "updated" if existed else "added", key, lineup_id)
+    hls_payload = None
+    if "hls" in parts:
+        hls_payload = source_payload(cfg, lineup_id, opts, "hls")
+        hls_key = source_key(lineup_id, "hls")
+        hls_existed = status(cfg, lineup_id, "hls")["in_dvr"]
+        _call(cfg, "PUT", "/providers/m3u/sources/%s" % hls_key, hls_payload)
+        log.info("%s Channels DVR source %s for lineup %s (HLS part)", "updated" if hls_existed else "added",
+                 hls_key, lineup_id)
 
     # Saved once the DVR has it, before the reload: if the reload fails, the next pass sees the new numbering.
     def save(c):
@@ -447,17 +472,27 @@ def add_or_update(store, lineup_id, opts):
                          "added_at": previous.get("added_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     store.update(save)
     refresh_source(cfg, lineup_id)
+    if hls_payload is not None:
+        refresh_source(cfg, lineup_id, "hls")
     dvr_lineup = ""
     try:
         dvr_lineup = download_guide(cfg, lineup_id)
     except DvrError as exc:
         log.warning("guide download for %s did not start: %s", key, exc.message)
+    if hls_payload is not None:
+        try:
+            download_guide(cfg, lineup_id, part="hls")
+        except DvrError as exc:
+            log.warning("guide download for %s did not start: %s", source_key(lineup_id, "hls"), exc.message)
     if not dvr_lineup:
         log.info("Channels DVR has no guide lineup for %s yet; it will fetch the guide on its own", key)
 
-    return {"key": key, "name": opts["name"], "created": not existed, "refreshed": True,
-            "guide_lineup": dvr_lineup, "guide_started": bool(dvr_lineup),
-            "url": payload["url"], "xmltv_url": payload["xmltv_url"]}
+    out = {"key": key, "name": opts["name"], "created": not existed, "refreshed": True,
+           "guide_lineup": dvr_lineup, "guide_started": bool(dvr_lineup),
+           "url": payload["url"], "xmltv_url": payload["xmltv_url"]}
+    if hls_payload is not None:
+        out["hls"] = {"key": source_key(lineup_id, "hls"), "url": hls_payload["url"]}
+    return out
 
 
 # ---------------------------------------------------------------- automatic sync
@@ -507,6 +542,22 @@ def _snapshot(cfg, lineup_id, m3u_func):
         text = m3u_func(cfg, lineup_id)
     except Exception as exc:  # noqa: BLE001 - a broken playlist must not stop the syncer
         text, built = "error: %s" % exc, False
+    # A split lineup's parts, as the DVR reads them: the injected builder takes the part when it can
+    # (the server's does, provider numbering included); a two-argument builder feeds the TS part as
+    # before and the HLS part comes from the output module.
+    parts = _parts(cfg, lineup_id)
+    part_texts = {}
+    if "hls" in parts:
+        for part in ("ts", "hls"):
+            try:
+                try:
+                    part_texts[part] = m3u_func(cfg, lineup_id, part)
+                except TypeError:
+                    part_texts[part] = m3u_func(cfg, lineup_id) if part == "ts" else output.m3u(cfg, lineup_id, part)
+            except Exception as exc:  # noqa: BLE001 - a broken playlist must not stop the syncer
+                part_texts[part] = "error: %s" % exc
+                built = False
+        text = part_texts["ts"]
     try:
         from app.guide import events
         event_entries = events.fingerprint(cfg, lineup_id)
@@ -523,6 +574,9 @@ def _snapshot(cfg, lineup_id, m3u_func):
         source_type = "HLS" if output.lineup_direct_hls(cfg, lineup_id) else "MPEG-TS"
     except Exception:  # noqa: BLE001 - the snapshot must never fail over the type alone
         source_type = None
+    part_types = {"ts": source_type}
+    if "hls" in parts:
+        part_types["hls"] = "HLS"
     # The game channels listed, as the M3U lists them (one ending hides with no plan run): a change rewrites their
     # guide and downloads it. Their numbers never count as a renumber: each number keeps its channel id, and their
     # XMLTV programs are healed by the lineup's own guide download.
@@ -531,8 +585,13 @@ def _snapshot(cfg, lineup_id, m3u_func):
                    tuple((p.get("key"), p.get("start"), p.get("title")) for p in ch["game"].get("parts") or []))
                   for ch, _n, name in output.games(cfg, lineup))
     numbers = {cid: n for cid, n in _numbers(text, start).items() if not cid.startswith("coax-game-")} if built else None
+    if numbers is not None and "hls" in parts:
+        # One number space over both parts (numbers are computed over the whole lineup, then partitioned).
+        numbers.update({cid: n for cid, n in _numbers(part_texts.get("hls", ""), start).items()
+                        if not cid.startswith("coax-game-")})
     return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
             "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"), "source_type": source_type,
+            "part_m3u": part_texts or None, "part_types": part_types,
             "games": games, "plex_guide": bool((cfg.get("plex_guide") or {}).get("enabled")),
             "numbers": numbers}    # None: unknown, the caller keeps the last
 
@@ -928,6 +987,17 @@ class Syncer:
                 # A baseline from before type tracking (no source_type) counts as changed, so
                 # an opted-in lineup is rewritten once into its correct type.
                 type_changed = new.get("source_type") is not None and old.get("source_type") != new["source_type"]
+                # Split lineups serve two sources: per-part types and playlists, tracked beside the
+                # whole-lineup TS values above (the snapshot's "m3u"/"source_type" are the TS part's).
+                parts = _parts(cfg, lineup_id)
+                old_types = old.get("part_types") or {}
+                new_types = new.get("part_types") or {}
+                split_changed = set(old_types) != set(new_types)
+                part_type_changed = {p: new_types.get(p) is not None and old_types.get(p) != new_types[p]
+                                     for p in parts}
+                old_part_m3u = old.get("part_m3u") or {}
+                new_part_m3u = new.get("part_m3u") or {}
+                part_playlist_changed = {p: force or old_part_m3u.get(p) != new_part_m3u.get(p) for p in parts}
                 # A source added before the tuner count was fixed at TUNERS is rewritten once.
                 old_limit = bool(lineup.get("dvr")) and lineup["dvr"].get("limit") != TUNERS
                 # New DVR numbering (an Add/Update whose reload failed) renumbers without a new playlist.
@@ -941,10 +1011,12 @@ class Syncer:
                 games_changed = old.get("games", ()) != new["games"]
                 events_only = not full_guide and games_changed
                 guide_changed = full_guide or events_only
-                if not (settings_changed or type_changed or playlist_changed or guide_changed or old_limit):
+                if not (settings_changed or type_changed or playlist_changed or guide_changed or old_limit
+                        or split_changed or any(part_type_changed.values()) or any(part_playlist_changed.values())):
                     return None
                 if tick and untagged_event and not (
                         settings_changed or type_changed or old_limit or playlist_changed
+                        or split_changed or any(part_playlist_changed.values())
                         or bool(new["listed"] - old.get("listed", set()))
                         or old.get("guide_fields") != new["guide_fields"] or games_changed):
                     # Only a channel's event entry moved with the clock (a dated name aging out): a full
@@ -982,14 +1054,21 @@ class Syncer:
                 came = {dvr_id for key, dvr_id in _game_ids(new["games"]).items() if key not in was}
                 if events_only:
                     rebuild()    # local and cheap, so first: the file is ready whenever the DVR reads it
-                if (settings_changed or type_changed or old_limit) and lineup.get("dvr"):
-                    # Guide mode, URLs, source type or the tuner count changed: rewrite the source with the stored options.
+                if lineup.get("dvr") and (settings_changed or type_changed or old_limit or split_changed
+                                          or any(part_type_changed.values())):
                     stored = dict(lineup["dvr"], guide=LINEUP_TO_GUIDE.get(lineup.get("guide"), "gracenote_xmltv"))
                     opts = clean_opts(cfg, lineup_id, stored)
-                    _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id),
-                          source_payload(cfg, lineup_id, opts))
-                    result["source_updated"] = True
+                    for part in parts:
+                        # Guide mode, URLs, source type, split shape or the tuner count changed: rewrite
+                        # this part's source with the stored options.
+                        if settings_changed or type_changed or old_limit or split_changed or part_type_changed.get(part):
+                            _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id, part),
+                                  source_payload(cfg, lineup_id, opts, part))
+                            result["source_updated"] = True
                 refresh_source(cfg, lineup_id)
+                if "hls" in parts and (part_playlist_changed.get("hls") or split_changed
+                                       or settings_changed or type_changed or old_limit):
+                    refresh_source(cfg, lineup_id, "hls")
                 if old_limit:
                     # Only once the source is reloaded: a failed sync rewrites it again on the next try.
                     def mark(c):
@@ -997,7 +1076,8 @@ class Syncer:
                     self.store.update(mark)
                 result["refreshed"] = True
                 log.info("Channels DVR source %s reloaded", source_key(lineup_id))
-                if guide_changed:
+                hls_guide = "hls" in parts and (full_guide or part_playlist_changed.get("hls") or split_changed)
+                if guide_changed or hls_guide:
                     if full_guide:
                         rebuild()    # downloads every source: only once the reload worked (a failed pass is retried)
                     if came:
@@ -1010,10 +1090,15 @@ class Syncer:
                                         source_key(lineup_id), exc.message)
                         self._guide_check.setdefault(lineup_id, set()).update(came)
                         self._check_later(lineup_id)
-                    result["guide_lineup"] = download_guide(cfg, lineup_id, stations=full_guide)
-                    result["guide_started"] = bool(result["guide_lineup"])
-                    if result["guide_started"]:
-                        log.info("Channels DVR guide download started for %s", source_key(lineup_id))
+                    if guide_changed:
+                        result["guide_lineup"] = download_guide(cfg, lineup_id, stations=full_guide)
+                        result["guide_started"] = bool(result["guide_lineup"])
+                        if result["guide_started"]:
+                            log.info("Channels DVR guide download started for %s", source_key(lineup_id))
+                    if hls_guide:
+                        if download_guide(cfg, lineup_id, stations=full_guide, part="hls"):
+                            result["guide_started"] = True
+                            log.info("Channels DVR guide download started for %s", source_key(lineup_id, "hls"))
                 # Only for a pass that got this far: a failed one is retried whole, renumber included.
                 result["renumbered"] = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"])
                 self.baseline[lineup_id] = new

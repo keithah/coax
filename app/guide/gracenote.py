@@ -322,13 +322,17 @@ def fetch_numbers(cdvr_url, lineup_id, cache_dir=None, timeout=TIMEOUT):
     "station_calls": {station_id: call_sign}, "affiliates": {network station id: its local station's number}} for
     one lineup."""
     rows = _get_json(f"{_base(cdvr_url)}/dvr/guide/stations/{urllib.parse.quote(lineup_id)}", timeout) or []
-    stations, calls, station_calls, affiliates = {}, {}, {}, {}
+    stations, calls, station_calls, affiliates, hd_numbers = {}, {}, {}, {}, set()
     for r in rows if isinstance(rows, list) else []:
         num = str(r.get("channel") or "").strip() if isinstance(r, dict) else ""
         if not re.match(r"^\d+(\.\d+)?$", num):
             continue
         sid = str(r.get("stationId") or "")
         stations.setdefault(sid, num)
+        if str((r.get("videoQuality") or {}).get("videoType") or "").upper() == "HDTV":
+            # The lineup's own SD/HD marker: catches feeds the callsign heuristic misses (TMS Pacific
+            # pairs like HISTP 62 SDTV / HSTRYHP 1478 HDTV, where the HD suffix is HP, not HD).
+            hd_numbers.add(num)
         if r.get("callSign"):
             calls.setdefault(str(r["callSign"]).upper(), num)
             station_calls.setdefault(sid, str(r["callSign"]).upper())
@@ -338,7 +342,7 @@ def fetch_numbers(cdvr_url, lineup_id, cache_dir=None, timeout=TIMEOUT):
     if not stations:
         raise GracenoteError(f"lineup {lineup_id} lists no channel numbers")
     data = {"built": time.time(), "stations": stations, "calls": calls, "station_calls": station_calls,
-            "affiliates": affiliates}
+            "affiliates": affiliates, "hd": sorted(hd_numbers)}
     _write_json_atomic(_numbers_path(lineup_id, cache_dir), data)
     return data
 
@@ -375,8 +379,11 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
                 if not all(isinstance(k, str) and isinstance(v, str)
                            for k, v in data.setdefault(key, {}).items()):
                     raise TypeError(f"{key} is not a map of strings")
-            # The numbers of HD feeds (CNNHD, KTVU-DT): where a network has an SD and an HD number, the HD one is used.
-            data["hd"] = {num for call, num in data.get("calls", {}).items() if _call_root(call) != call}
+            # The numbers of HD feeds: the lineup's own HDTV markers from fetch_numbers, plus the
+            # callsign-derived set (CNNHD, KTVU-DT) for caches written before the marker was stored.
+            # Where a network has an SD and an HD number, the HD one is used (_hd_first).
+            data["hd"] = set(data.get("hd") or ()) | {
+                num for call, num in data.get("calls", {}).items() if _call_root(call) != call}
             roots = {}   # root -> the number of its HD feed, else its lowest
             for call, num in data.get("calls", {}).items():
                 root = _call_root(call)

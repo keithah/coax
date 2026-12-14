@@ -227,11 +227,14 @@ def numbered(config, lineup_id):
     lineup's numbers (_real_numbers); else a channel keeps its own number ("" for none)."""
     entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
     lineup = find_lineup(config, lineup_id)
-    whole = carries_games(lineup) and bool((config.get("sports") or {}).get("guide"))
+    # The whole game pool stays reserved while games are followed, so ordinary channels do not renumber as
+    # games come and go. A legacy single all-HLS source carries no game channels (games() is [] there).
+    whole = (carries_games(lineup) and not lineup_direct_hls(config, lineup_id)
+             and bool((config.get("sports") or {}).get("guide")))
     if lineup.get("number_lineup"):
         reserved = set()
-        return _claim_pool(_real_numbers(config, lineup, entries, reserved_out=reserved) + games(config, lineup), reserved,
-                           whole)
+        return _claim_pool(_real_numbers(config, lineup, entries, reserved_out=reserved) + games(config, lineup),
+                           reserved, whole)
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     return _claim_pool([(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
@@ -240,17 +243,17 @@ def numbered(config, lineup_id):
 
 def carries_games(lineup):
     """Whether a lineup lists the game channels: switched on and sending XMLTV (D3): a Gracenote-only lineup cannot
-    carry custom programs. Nor a lineup opted in to direct HLS: Channels DVR takes one format per source, and a
-    game channel's streams are whatever the providers have, so its address there (game-<n>.m3u8) answered 404."""
-    return (lineup.get("enabled", True) is not False and (lineup.get("guide") or "per-channel") != "gracenote"
-            and lineup.get("direct_hls") is not True)
+    carry custom programs. A lineup served as one all-HLS source (lineup_direct_hls) cannot carry them either —
+    games() checks that with the config in hand; a split lineup lists them in its MPEG-TS part (they are never
+    HLS-served, _channel_hls_served)."""
+    return (lineup.get("enabled", True) is not False and (lineup.get("guide") or "per-channel") != "gracenote")
 
 
 def games(config, lineup):
     """(channel, number, name) of the live game channels a lineup lists, after its own channels: their pool numbers
     as they are (no start number, no TV lineup numbers). Never in channel collections (grouped), as they come and go."""
-    if not carries_games(lineup):
-        return []
+    if not carries_games(lineup) or lineup_direct_hls(config, lineup.get("id")):
+        return []   # a single all-HLS source cannot carry game channels (their addresses 404 there)
     try:
         from app.sports import channels
         return [(ch, str(ch["game_number"]), ch.get("name") or "") for ch in channels.channels(config)]
@@ -334,7 +337,8 @@ def _real_numbers(config, lineup, entries, carried=None, reserved_out=None):
             reserved_out.update((_n, "") for _n in range(_sports.FIRST, _sports.LAST + 1))
         own = unique_numbers([ch.get("number") or "" for ch, _p, _n in entries])
         return [(ch, n if ch.get("number") else "", name) for (ch, _p, name), n in zip(entries, own)]
-    regions = gracenote.regions_of(config)
+    regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
+               for r in (config.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
     matcher = gracenote.cached_matcher(regions)
     providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     tuners = lineup.get("tuner_numbers", True) is not False
@@ -400,8 +404,8 @@ def sends_station(lineup, ch):
     return _attr(g.get("station_id")) if wants_station else ""
 
 
-def m3u(config, lineup_id, livetv=False):
-    """M3U text for one lineup. Raises KeyError if the lineup does not exist.
+def m3u(config, lineup_id, part=None, livetv=False):
+    """M3U text for one lineup (or one part of a split lineup). Raises KeyError if the lineup does not exist.
 
     One entry per enabled channel (see listed; none when the lineup is switched off), in lineup order:
       #EXTINF:-1 channel-id="coax-<id>" tvg-id="coax-<id>" tvg-name=".." tvg-logo=".."
@@ -412,18 +416,24 @@ def m3u(config, lineup_id, livetv=False):
     An event slot channel or a team channel (source_only) is never listed and keeps its number reserved: its
     games are listed as game channels (games).
 
-    When livetv=True every URL is {base}/stream/<uuid>.ts; both the direct_hls branch and the
+    When livetv=True every URL is {base}/stream/<uuid>.ts; both the direct-HLS branch and the
     direct_url fallback are skipped so the playlist is always coax-only (for /livetv/<lineup>.m3u).
-    Default livetv=False produces byte-identical output to the previous behaviour.
+    part "ts"/"hls" (a split lineup, lineup_split): only that part's channels, numbers still computed over
+    the whole lineup. part None: every channel, HLS-served ones at their master URL — the text the
+    Xtream/HDHomeRun outputs and an unsplit lineup use.
     """
     lineup = find_lineup(config, lineup_id)
     if lineup is None:
         raise KeyError(f"unknown lineup: {lineup_id}")
     base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
     lines = ["#EXTM3U"]
-    direct_hls = (not livetv) and lineup_direct_hls(config, lineup_id)    # once: asked per channel, it walked the lineup each time
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
     for ch, number, name in numbered(config, lineup_id):
+        served = _channel_hls_served(config, lineup, ch)
+        if part == "hls" and not served:
+            continue
+        if part == "ts" and served:
+            continue
         coax_id = tvg_id(ch)
         attrs = [
             ("channel-id", coax_id),
@@ -440,14 +450,15 @@ def m3u(config, lineup_id, livetv=False):
             attrs.append(("tvc-guide-stationid", station_id))
         attr_text = " ".join(f'{key}="{_attr(value)}"' for key, value in attrs)
         lines.append(f"#EXTINF:-1 {attr_text},{_title(name)}")
-        # An opted-in all-HLS lineup (lineup_direct_hls) is served by coax's own HLS master
-        # playlist, backed by the engine loop's segment store — standby/retry/failover stay in
-        # coax, and the bridge's subtitle renditions are forwarded in the master. Everything
-        # else keeps the historical preference: tuner-direct, else coax's MPEG-TS stream.
-        # When livetv=True both direct_hls and direct_url are skipped: every URL is {base}/stream/<uuid>.ts.
+        # A channel served as HLS (_channel_hls_served: its lineup opted in and its main is an HLS
+        # playlist) is served by coax's own HLS master playlist, backed by the engine loop's segment
+        # store — standby/retry/failover stay in coax, and the bridge's subtitle renditions are
+        # forwarded in the master. Everything else keeps the historical preference: tuner-direct,
+        # else coax's MPEG-TS stream. When livetv=True both branches are skipped: every URL is
+        # {base}/stream/<uuid>.ts so the playlist is always coax-only.
         if livetv:
             lines.append(f"{base_url}/stream/{ch['uuid']}.ts")
-        elif direct_hls:
+        elif served:
             lines.append(f"{base_url}/stream/{ch['uuid']}.m3u8")
         else:
             lines.append(direct_url(config, ch) or f"{base_url}/stream/{ch['uuid']}.ts")
@@ -466,7 +477,8 @@ def direct_url(config, ch):
     if main is None or providers[main["provider"]].get("type") != "hdhomerun":
         return ""
     if providers[main["provider"]].get("transcode_input") is True:
-        return ""   # "Transcode on input": the video passes through coax's transcoder instead (hub._tc_preset)
+        # Transcode on input: the tuner feed plays through coax's transcoder, never straight from the tuner.
+        return ""
     from app.providers import hdhomerun
     try:
         return hdhomerun.stream_url(providers[main["provider"]], main["stream_id"])
@@ -508,22 +520,40 @@ def _hls_main_url(config, ch):
     return url if re.match(r"https?://\S+\.m3u8(?:\?\S*)?$", url) else ""
 
 
+def _hls_opted_in(config, lineup):
+    """Whether a lineup asks for HLS serving at all: the direct_hls opt-in, transcoding off, switched on."""
+    return (lineup is not None and lineup.get("enabled", True) is not False
+            and lineup.get("direct_hls") is True
+            and (config.get("transcode") or "off") == "off")
+
+
+def _channel_hls_served(config, lineup, ch):
+    """True when this channel is served as HLS: its lineup opted in (_hls_opted_in) and its main stream
+    is an HLS playlist (_hls_main_url), on a provider that does not transcode on input. Game channels
+    are never served (their streams are whatever the providers have)."""
+    if is_game(ch) or not _hls_opted_in(config, lineup):
+        return False
+    providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
+    main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)
+    if main is None or providers[main["provider"]].get("transcode_input") is True:
+        return False
+    return bool(_hls_main_url(config, ch))
+
+
 def lineup_direct_hls(config, lineup_id):
     """True when an enabled lineup opts in ("direct_hls": true), transcoding is off, and every
-    channel m3u() lists for it has an HLS playlist as its main stream.
+    channel m3u() lists for it is HLS-served (_channel_hls_served).
 
-    Such a lineup registers with Channels DVR as an HLS source whose entries are coax's own
+    Such a lineup registers with Channels DVR as one HLS source whose entries are coax's own
     master playlists (/stream/<uuid>.m3u8), served from the engine loop's segment store: the
     loop keeps its reserve buffer, shared-viewer behavior, keepalive and failover exactly as
     for MPEG-TS output, while the bridge's multi-audio tracks and WebVTT subtitle renditions
     (forwarded in the master) reach clients untouched — coax's TS output cannot carry them.
-    Channels registers one format per source, so any listed channel without an HLS main (or
-    transcoding on, which reshapes streams through coax) keeps the whole lineup on the
-    historical MPEG-TS registration. Opt-in only: never a default. Unknown lineup: False.
+    Channels registers one format per source. A mixed lineup splits instead (lineup_split).
+    Opt-in only: never a default. Unknown lineup: False.
     """
     lineup = find_lineup(config, lineup_id)
-    if lineup is None or lineup.get("direct_hls") is not True \
-            or (config.get("transcode") or "off") != "off":
+    if not _hls_opted_in(config, lineup):
         return False
     try:
         listed = listed_channels(config, lineup_id)
@@ -531,14 +561,25 @@ def lineup_direct_hls(config, lineup_id):
         return False
     if not listed:
         return False
-    # A listed channel whose main provider transcodes on input plays through the transcoder, not the
-    # segment store: the whole lineup keeps the historical MPEG-TS registration.
-    providers = {p["id"]: p for p in config.get("providers") or []}
-    for ch in listed:
-        main_pid = next((s.get("provider") for s in ch.get("streams") or [] if not s.get("disabled")), None)
-        if (providers.get(main_pid) or {}).get("transcode_input") is True:
-            return False
-    return all(_hls_main_url(config, ch) for ch in listed)
+    return all(_channel_hls_served(config, lineup, ch) for ch in listed)
+
+
+def lineup_split(config, lineup_id):
+    """True when an opted-in lineup serves as two Channels DVR sources: its HLS-served channels as an
+    HLS source, the rest (and the game channels) as the MPEG-TS source it already is. Needs both parts
+    non-empty: all-served is the legacy single HLS source (lineup_direct_hls), none-served is a plain
+    MPEG-TS source. Automatic from the flag; the flag off is the opt-out. Unknown lineup: False."""
+    lineup = find_lineup(config, lineup_id)
+    if not _hls_opted_in(config, lineup):
+        return False
+    try:
+        listed = listed_channels(config, lineup_id)
+    except KeyError:
+        return False
+    if not listed:
+        return False
+    served = [_channel_hls_served(config, lineup, ch) for ch in listed]
+    return any(served) and not all(served)
 
 
 def variant_playlist(state):

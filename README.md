@@ -2133,6 +2133,13 @@ Xtream-style providers usually offer each channel two ways:
 Either way coax sends **MPEG-TS** to Channels DVR, so the DVR source's stream format stays MPEG-TS; only what
 coax reads from the provider differs.
 
+One exception: a lineup can carry *Serve HLS channels as their own HLS source* (with transcoding off). Its
+channels whose main stream is an HLS playlist — FastChannels and its DRM bridge above all — then go to Channels
+DVR as a second, HLS source named after the lineup, served from coax's own master playlists over the engine's
+segment store, so their extra audio tracks and subtitles reach clients (coax's MPEG-TS output cannot carry
+them). The rest of the lineup stays in its MPEG-TS source, numbers unchanged across both. A lineup whose every
+channel qualifies is a single HLS source. Switch the option off and the lineup is one MPEG-TS source again.
+
 | | HLS (recommended) | MPEG-TS |
 | --- | --- | --- |
 | Reserve | about 56 s (a 60 s join minus the 4 s player head start) | about 20 s (what the provider bursts on connect) |
@@ -2393,9 +2400,9 @@ names it (`#/sports/browse?league=...` or `?team=...`), so the browser's Back bu
 the address can be bookmarked. A league opened that way is shown even in its off-season.
 
 Each game row leads with the networks carrying it (the US ones; every country's when none is US), then a
-badge per provider that has it — FastChannels, HDHomeRun, your IPTV providers — or a highlighted *No source*
-when none of them carries it. Tap or hover the badges to see every source, best first, and why
-coax thinks it carries the game. An event without two teams (a fight card, a race, a golf tournament) is found by its
+badge per channel that has it, on one line (the FastChannels service, such as Peacock, or your provider's
+name, then the channel), or a highlighted *No source* when nothing carries it. Scroll the line sideways when it
+does not fit. Tap or hover the badges to see every source, best first, and why coax thinks it carries the game. An event without two teams (a fight card, a race, a golf tournament) is found by its
 name: a stream or guide listing named for it (*UFC 335*, *Grant Thornton Invitational*) with a time during the
 event. A tuner channel whose name is a call sign (*KTVU*) counts for its
 network (FOX): coax reads the call sign to network map from your Gracenote lineup index.

@@ -191,10 +191,14 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual((soon.get("start"), match.get("start"), match.get("stop")),
                          (stamp(start - 24 * H), stamp(start), stamp(start + 3 * H)))
         self.assertEqual(xmltv.game_entries(config(guide="gracenote"), "main"), ([], []))
-        # nor a lineup handed to Channels DVR as HLS: a game channel has no HLS address there
+        # direct_hls on a lineup with no HLS-served channel: no HLS part exists, so it is a plain
+        # MPEG-TS source and carries the game channels in that part (only a single all-HLS source,
+        # lineup_direct_hls, excludes them: a game channel has no HLS address there)
         direct = config()
         direct["lineups"] = [dict(lu, direct_hls=True) for lu in direct["lineups"]]
-        self.assertEqual(xmltv.game_entries(direct, "main"), ([], []))
+        chans, programs = xmltv.game_entries(direct, "main")
+        self.assertEqual([c.get("id") for c in chans], ["coax-game-6000"])
+        self.assertTrue(programs)
 
     def test_full_refresh_writes_the_game_channels(self):
         from tests.test_guide_xmltv import XmltvTestBase, make_config
