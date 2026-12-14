@@ -7,6 +7,7 @@ import socket
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from unittest import mock
 
@@ -182,8 +183,8 @@ class Matches(Case):
                          {"1": {"p2": [{"stream_id": "7", "name": "RN West"}, {"stream_id": "6", "name": "RN East"}]}})
 
 
-class Route(unittest.TestCase):
-    def serve(self, dvr_url):
+class Served(unittest.TestCase):
+    def serve(self, dvr_url, hub=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         patch = mock.patch.object(catalog, "DATA_DIR", tmp.name)
@@ -197,12 +198,13 @@ class Route(unittest.TestCase):
                         "lines": [{"id": "l1", "name": "Line", "username": "u", "password": "p"}]}],
             channels=[channel(1, "Raccoon News", "40")],
             lineups=[{"id": "main", "name": "Main", "channels": [1]}]))
-        app = servermod.App(store, None, servermod.RingLogHandler(50))
+        app = servermod.App(store, hub, servermod.RingLogHandler(50))
         httpd = servermod.make_server(app, "127.0.0.1", 0)
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
         threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True).start()
         url = "http://127.0.0.1:%d/api/lineupview" % httpd.server_address[1]
+        self.store, self.base = store, "http://127.0.0.1:%d" % httpd.server_address[1]
 
         def get():
             with urllib.request.urlopen(url, timeout=30) as resp:
@@ -211,6 +213,8 @@ class Route(unittest.TestCase):
 
         return get
 
+
+class Route(Served):
     def test_route_survives_a_dead_dvr(self):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -236,6 +240,82 @@ class Route(unittest.TestCase):
             view = self.serve("")()
         read.assert_not_called()
         self.assertEqual((view["checked"], view["error"]), (False, ""))
+
+
+def refs(*ids, **flags):
+    return [{"provider": "p1", "stream_id": i, **flags} for i in ids]
+
+
+class Orders(Served):
+    def setUp(self):
+        self.hub = mock.MagicMock()
+        self.serve("", self.hub)
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i} for i in "123"],
+                                   "groups": []})
+        self.store.update(lambda cfg: cfg["channels"].extend([
+            channel(2, "Cat Court", "41", streams=refs("1") + refs("2", disabled=True))]))
+        self.store.update(lambda cfg: cfg["channels"][0].update(streams=refs("1")))
+        self.hub.reset_mock()
+
+    def post(self, *items):
+        req = urllib.request.Request(self.base + "/api/channels/stream-orders", method="POST",
+                                     data=json.dumps({"items": list(items)}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.status, json.load(resp)
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.load(exc)
+
+    def stored(self, cid):
+        return next(c["streams"] for c in self.store.get()["channels"] if c["id"] == cid)
+
+    def test_orders_apply(self):
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")},
+                               {"id": 2, "was": refs("1", "2"), "streams": refs("2", "1")})
+        self.assertEqual((code, body), (200, {"updated": [1, 2], "stale": []}))
+        self.assertEqual(self.stored(1), refs("3", "1"))
+
+    def test_stale_and_deleted_channels_are_refused_the_rest_apply(self):
+        code, body = self.post({"id": 2, "was": refs("2", "1"), "streams": refs("2")},
+                               {"id": 9, "was": refs("1"), "streams": refs("1")},
+                               {"id": 1, "was": refs("1"), "streams": refs("1", "2")})
+        self.assertEqual((code, body), (200, {"updated": [1], "stale": [2, 9]}))
+        self.assertEqual(self.stored(1), refs("1", "2"))
+        self.assertEqual(self.stored(2), refs("1") + refs("2", disabled=True))
+
+    def test_disabled_flag_survives(self):
+        code, _ = self.post({"id": 2, "was": refs("1", "2"), "streams": refs("2", "1")})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.stored(2), refs("2", disabled=True) + refs("1"))
+
+    def assert_refused(self, *items):
+        before = self.store.get()
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")}, *items)
+        self.assertEqual(code, 400, body)
+        self.assertEqual(self.store.get(), before)
+
+    def test_dropping_a_stream_is_refused(self):
+        self.assert_refused({"id": 2, "was": refs("1", "2"), "streams": refs("1")})
+        self.assert_refused({"id": 2, "was": refs("1", "2"), "streams": refs("1", "2", "1")})
+
+    def test_unknown_new_stream_is_refused(self):
+        self.assert_refused({"id": 2, "was": refs("1", "2"), "streams": refs("1", "2", "99")})
+        self.assert_refused({"id": 2, "was": refs("1", "2"),
+                             "streams": refs("1", "2") + [{"provider": "nope", "stream_id": "1"}]})
+        self.assert_refused({"id": "2", "was": [], "streams": []})
+
+    def test_unreadable_catalog_does_not_stop_a_reorder(self):
+        with mock.patch.object(servermod.CatalogCache, "get", side_effect=servermod.ApiError(500, "broken")):
+            code, body = self.post({"id": 2, "was": refs("1", "2"), "streams": refs("2", "1")})
+            self.assertEqual((code, body["updated"]), (200, [2]))
+            self.assert_refused({"id": 2, "was": refs("2", "1"), "streams": refs("2", "1", "3")})
+
+    def test_hub_is_not_told_to_switch(self):
+        code, _ = self.post({"id": 2, "was": refs("1", "2"), "streams": refs("2", "1", "3")})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.hub.mock_calls, [])
 
 
 if __name__ == "__main__":

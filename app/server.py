@@ -907,6 +907,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/channels/bulk-update", "h_channels_bulk_update"),
         ("POST", r"/api/channels/bulk-delete", "h_channels_bulk_delete"),
         ("POST", r"/api/channels/reorder", "h_channels_reorder"),
+        ("POST", r"/api/channels/stream-orders", "h_channels_stream_orders"),
         ("POST", r"/api/channels/auto-number", "h_channels_auto_number"),
         ("GET", r"/api/channels/(\d+)", "h_channel_get"),
         ("PUT", r"/api/channels/(\d+)", "h_channel_update"),
@@ -3262,6 +3263,48 @@ class Handler(BaseHTTPRequestHandler):
             return result
         numbers = self.app.store.update(mutate)
         return {"numbers": {str(k): v for k, v in numbers.items()}}
+
+    def h_channels_stream_orders(self):
+        """Save stream orders the user reviewed. A channel that changed since the preview ("was") is left alone.
+        The order only: a playing stream is never switched."""
+        items = self._body_object().get("items")
+        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+            raise bad_request("items must be a list of {id, was, streams}")
+        self._ids({"ids": [i.get("id") for i in items]})
+        items = [(i["id"], stream_refs(i.get("was"), "was"), stream_refs(i.get("streams"))) for i in items]
+        # outside the config lock, and only for providers that add a stream: a reorder needs no catalog
+        configured = {p["id"] for p in self.app.store.get()["providers"]}
+        adding = {r["provider"] for _, was, streams in items for r in streams
+                  if r["stream_id"] not in {w["stream_id"] for w in was if w["provider"] == r["provider"]}}
+        catalogs = {}
+        for pid in adding & configured:
+            try:
+                catalogs[pid] = self.app.catalogs.get(pid)
+            except ApiError:
+                pass    # unreadable: the new stream is refused below
+
+        def key(ref):
+            return ref["provider"], ref["stream_id"]
+
+        def mutate(cfg):
+            channels = {c["id"]: c for c in cfg["channels"]}
+            updated, stale = [], []
+            for cid, was, streams in items:
+                channel = channels.get(cid)
+                if channel is None or [key(r) for r in channel["streams"]] != [key(r) for r in was]:
+                    stale.append(cid)
+                    continue
+                have = {key(r): r for r in channel["streams"]}
+                wanted = [key(r) for r in streams]
+                if len(set(wanted)) != len(wanted) or not set(have) <= set(wanted):
+                    raise bad_request("streams of channel %s must list every current stream once" % cid)
+                for pid, sid in set(wanted) - set(have):
+                    if not catalogs.get(pid) or sid not in catalogs[pid]["by_id"]:
+                        raise bad_request("stream %s is not in the catalog of provider %s" % (sid, pid))
+                channel["streams"] = [have.get(key(r), r) for r in streams]    # the stored ref keeps "disabled"
+                updated.append(cid)
+            return {"updated": updated, "stale": stale}
+        return self.app.store.update(mutate)
 
     def h_channel_feed(self, channel_id):
         """Disable or enable one stream of a channel. Disabling the stream that plays moves playback off it."""
