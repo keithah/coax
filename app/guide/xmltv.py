@@ -755,6 +755,20 @@ def _add_events(config, lineup_id, writer, event_guide=None):
 SPORT_CATEGORY = {"Unamerican Football": "Soccer"}   # the sports index's label, as guides name the genre
 
 
+def _countdown(seconds):
+    """How long until a game, in words ("2h 15m", "3d 2h", "45m"), for an Upcoming title: the channel appears
+    24 hours ahead, so days count down too. Whole minutes, never negative."""
+    seconds = max(0, int(seconds))
+    days, seconds = divmod(seconds, 86400)
+    hours, seconds = divmod(seconds, 3600)
+    minutes = seconds // 60
+    if days:
+        return "%dd %dh" % (days, hours) if hours else "%dd" % days
+    if hours:
+        return "%dh %02dm" % (hours, minutes) if minutes else "%dh" % hours
+    return "%dm" % minutes
+
+
 def game_entries(config, lineup_id, now=None):
     """XMLTV channel and program elements of the live game channels a lineup lists (output.games): (channels,
     programs). From the channel's start, 24 hours ahead, to the game an Upcoming program (it says when the game
@@ -785,7 +799,12 @@ def game_entries(config, lineup_id, now=None):
         if info.get("desc"):
             about = "%s %s" % (about, info["desc"])
         picture = info.get("image") or logo
-        soon = events._program(cid, when(start - sports.AHEAD), when(start), league,
+        # Channels DVR shows a programme's title, so the titles carry the game: when it starts (the Upcoming
+        # countdown and kickoff), then the matchup itself. The league names nothing on its own: it is the
+        # subtitle, and the description keeps it. (A bare league title read as "National Basketball
+        # Association" in the guide, matchup only in the subtitle nobody sees.)
+        soon_title = "Starts in %s · %s" % (_countdown(start - (now or time.time())), kickoff)
+        soon = events._program(cid, when(start - sports.AHEAD), when(start), soon_title,
                                "Starts %s. The stream opens at the start; until then this channel may show "
                                "nothing. %s" % (kickoff, about), picture)
         events._text(soon, "sub-title", ch.get("name") or "", lang="en")
@@ -796,8 +815,8 @@ def game_entries(config, lineup_id, now=None):
             if stop <= part["start"]:
                 continue
             name = (part.get("title") or ch.get("name") or "") if len(parts) > 1 else ch.get("name") or ""
-            elem = events._program(cid, when(part["start"]), when(stop), league, about, picture)
-            events._text(elem, "sub-title", name, lang="en")
+            elem = events._program(cid, when(part["start"]), when(stop), name, about, picture)
+            events._text(elem, "sub-title", league, lang="en")
             for cat in cats:
                 events._text(elem, "category", cat, lang="en")
             events._text(elem, "episode-num", "episode/" + str(part.get("key") or g.get("key")), system="coax")
