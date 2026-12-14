@@ -145,7 +145,7 @@ def default_provider():
     return {
         "id": "", "name": "", "type": "xtream", "server": "", "m3u_url": "", "xmltv_url": "",
         "user_agent": "", "format": "hls", "refresh_hours": 24, "lines": [], "auto_add": False, "groups": [],
-        "max_streams": 0, "enabled": True,
+        "max_streams": 0, "enabled": True, "transcode_input": False,   # play this provider through the transcoder even with the global setting off
         # group name -> {"kind": "slots", "zone": zone} or {"kind": "teams", "league": league}
         "event_groups": {}, "vod": {"movies": [], "series": [], "all": {"movies": [], "series": []},
                                                     "picks": {"movies": [], "series": []},
@@ -628,6 +628,7 @@ def validate(cfg):
         _num_in(provider.get("refresh_hours"), 0, 24 * 30, label + ": refresh hours (0 = manual only)")
         _require(isinstance(provider.get("auto_add"), bool), label + ": auto_add must be true or false")
         _require(isinstance(provider.get("enabled", True), bool), label + ": enabled must be true or false")
+        _require(isinstance(provider.get("transcode_input", False), bool), label + ": transcode_input must be true or false")
         groups = provider.get("groups")
         _require(isinstance(groups, list) and all(isinstance(g, str) for g in groups),
                  label + ": groups must be a list of names")

@@ -449,6 +449,8 @@ def direct_url(config, ch):
     main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)
     if main is None or providers[main["provider"]].get("type") != "hdhomerun":
         return ""
+    if providers[main["provider"]].get("transcode_input") is True:
+        return ""   # "Transcode on input": the video passes through coax's transcoder instead (hub._tc_preset)
     from app.providers import hdhomerun
     try:
         return hdhomerun.stream_url(providers[main["provider"]], main["stream_id"])
@@ -513,6 +515,13 @@ def lineup_direct_hls(config, lineup_id):
         return False
     if not listed:
         return False
+    # A listed channel whose main provider transcodes on input plays through the transcoder, not the
+    # segment store: the whole lineup keeps the historical MPEG-TS registration.
+    providers = {p["id"]: p for p in config.get("providers") or []}
+    for ch in listed:
+        main_pid = next((s.get("provider") for s in ch.get("streams") or [] if not s.get("disabled")), None)
+        if (providers.get(main_pid) or {}).get("transcode_input") is True:
+            return False
     return all(_hls_main_url(config, ch) for ch in listed)
 
 

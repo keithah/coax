@@ -229,6 +229,16 @@ def _clock(cfg, epoch):
         return time.strftime("%H:%M", time.localtime(epoch))
 
 
+def _tc_preset(cfg, provider):
+    """The transcode preset a session on this provider plays with: the global preset when transcoding
+    is on; else "1080p60" (the recommended preset) when the provider has "Transcode on input" on;
+    else None (passthrough). One decision, used at tune, at every spawn and on the Status card."""
+    glob = str((cfg or {}).get("transcode") or "off").strip().lower()
+    if glob != "off":
+        return glob
+    return "1080p60" if (provider or {}).get("transcode_input") is True else None
+
+
 def _provider_rank(provider):
     """Feed preference by provider type: HDHomeRun tuners first, then FastChannels (the DRM
     bridge path — most reliable and the only one carrying subtitle renditions), then IPTV
@@ -307,6 +317,7 @@ class Session:
         self._pos = 0               # bytes sent mod 188, so injected null packets stay aligned
         self.client_gone = None     # set by the server: callable, True once the DVR closed the connection
         self.had_video = False      # real video has reached the DVR at least once
+        self.tc_preset = _tc_preset(hub._config(), provider)   # the preset this session's engine transcodes with (None = passthrough)
         self.spawned_at = time.monotonic()
         self.instance = 0           # 0 for the first session of this channel, 1 for a second one, ...
         self.proc = None
@@ -326,6 +337,16 @@ class Session:
         cmd = self.hub._engine_command(self.fmt, self.url, self.engine_ua, self.channel_id)
         env = dict(os.environ)
         env["COAX_PORT"] = str(self.hub._port())
+        # The transcode decision for this spawn: the global preset, or the tuned provider's
+        # "Transcode on input" (1080p60) when the global setting is off. Resolved fresh so a hand
+        # switch to another provider re-decides; the engine reads it over the config file's preset.
+        cfg_now = self.hub._config()
+        prov_now = next((p for p in cfg_now.get("providers") or [] if str(p.get("id")) == str(self.provider_id)), None)
+        self.tc_preset = _tc_preset(cfg_now, prov_now or {})
+        if self.tc_preset:
+            env["COAX_TRANSCODE"] = self.tc_preset
+        else:
+            env.pop("COAX_TRANSCODE", None)
         # Two DVR connections can run the same channel at once; keep their engine state files
         # apart. The first session keeps the plain names (so files do not pile up in /tmp).
         env["COAX_SESSION"] = "~%d" % self.instance if self.instance else ""
@@ -2262,7 +2283,7 @@ class Hub:
                 "line_id": s.line_id, "line": s.line_name, "stream_id": s.stream_id,
                 "uptime": round(now - s.started_at, 1), "bytes": s.bytes_out,
                 "bitrate_bps": int(s.bytes_out * 8 / up), "restarts": len(s.restarts),
-                "transcode": {"on": bool(s.encoder), "profile": (self._config().get("transcode") or "off"),
+                "transcode": {"on": bool(s.encoder), "profile": getattr(s, "tc_preset", None) or (self._config().get("transcode") or "off"),
                               "encoder": s.encoder},
                 "speed": {"slow": s.slow, "since": s.slow_since,
                           "reserve": self._live_reserve(s) if self._live_reserve(s) is not None else s.reserve,

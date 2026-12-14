@@ -476,6 +476,29 @@ class HubTests(unittest.TestCase):
         s.close()
         self.assertTrue(all(l["used"] == 0 for l in h.line_status()))
 
+    def test_transcode_on_input_runs_the_encoder_with_global_transcode_off(self):
+        # A provider with "Transcode on input" plays through the transcoder even when the global setting
+        # is off; without it the same channel passes through. The global preset wins when it is on.
+        p = provider("hd", 0)
+        p["type"] = "hdhomerun"
+        p["transcode_input"] = True
+        cfg = config([p], [channel(1, [("hd", "7.1")])])
+        cfg["transcode"] = "off"
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.assertEqual(s.tc_preset, "1080p60")
+        s.close()
+        p["transcode_input"] = False
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.assertIsNone(s.tc_preset)
+        s.close()
+        cfg["transcode"] = "720p30"
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.assertEqual(s.tc_preset, "720p30")   # the global preset, toggle or not
+        s.close()
+
     def test_backup_urls_need_exactly_one_session(self):
         cfg = config([provider("p1", 0), provider("p2", 0)], [channel(1, [("p1", "a"), ("p2", "b")])])
         h, _ = make(cfg)
