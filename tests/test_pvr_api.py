@@ -635,6 +635,17 @@ class PvrCapabilitiesTests(PvrChannelsCase):
         self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
         self.assertIs(self.capabilities()["drm"], True)
 
+    def test_drm_true_for_xtream_provider_with_complete_data(self):
+        # M1: an Xtream provider's complete DRM catalog data flips the capability too,
+        # matching stream_desc emission (any provider, not only FastChannels).
+        self.assertIs(self.capabilities()["drm"], False)
+        cache = os.path.join(self.store.data_dir, "cache")
+        os.makedirs(cache, exist_ok=True)
+        with open(os.path.join(cache, "catalog-p1.json"), "w", encoding="utf-8") as f:
+            json.dump({"streams": [{"stream_id": "9", "drm": dict(COMPLETE_DRM)}]}, f)
+        self.app.catalogs.invalidate("p1")
+        self.assertIs(self.capabilities()["drm"], True)
+
 
 class PvrPureCapabilitiesTests(unittest.TestCase):
     def caps(self, providers, catalogs):
@@ -650,14 +661,21 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
                 return {"by_id": {str(s["stream_id"]): s for s in streams}}
         return Fake()
 
-    def test_complete_only_counts_for_enabled_fastchannels(self):
+    def test_complete_counts_for_any_enabled_provider(self):
+        # M1: stream_desc emits DRM for any provider's complete catalog stream, so the
+        # capability must count any enabled provider -- not only FastChannels. The known-type
+        # predicate is the same _complete_drm map (fairplay does not count, see item 7 tests).
         complete = [{"stream_id": "9", "drm": dict(COMPLETE_DRM)}]
         fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
         self.assertTrue(self.caps(fc_on, self.fake_catalogs({"fc1": complete}))["drm"])
         self.assertFalse(self.caps([dict(fc_on[0], enabled=False)],
                                    self.fake_catalogs({"fc1": complete}))["drm"])
-        self.assertFalse(self.caps([{"id": "p1", "type": "xtream", "enabled": True}],
+        xtream_on = [{"id": "p1", "type": "xtream", "enabled": True}]
+        self.assertTrue(self.caps(xtream_on, self.fake_catalogs({"p1": complete}))["drm"])
+        self.assertFalse(self.caps([dict(xtream_on[0], enabled=False)],
                                    self.fake_catalogs({"p1": complete}))["drm"])
+        fairplay = [{"stream_id": "9", "drm": {**COMPLETE_DRM, "license_type": "fairplay"}}]
+        self.assertFalse(self.caps(xtream_on, self.fake_catalogs({"p1": fairplay}))["drm"])
 
     def test_incomplete_data_never_counts_no_type_invented(self):
         fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]

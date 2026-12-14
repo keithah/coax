@@ -394,15 +394,17 @@ def capabilities(cfg, catalogs=None):
     """{"recorder": "none", "recordings": false, "timers": false, "drm": bool} for /pvr/v1.
 
     The recorder block is inert in v1 (nothing reads it), so the answer is always "none".
-    drm is data-driven under D-A1 Option 1: true only when an enabled FastChannels
-    provider's catalog carries a stream with complete DRM data (see _complete_drm).
+    drm is data-driven under D-A1 Option 1: true when any enabled provider's catalog carries
+    a stream with complete DRM data (see _complete_drm) -- the same predicate stream_desc
+    emits on, for any provider (M1: counting only FastChannels understated the capability
+    whenever another provider's complete data was emitted). FairPlay never counts: it is not
+    in the emittable KEY_SYSTEMS map.
     Deferred: Option 2 coax-proxied short manifest/license URLs, if ever needed.
     """
     drm = False
     if D_A1_APPROVED and catalogs is not None:
         for provider in (cfg or {}).get("providers") or []:
-            if not isinstance(provider, dict) or provider.get("type") != "fastchannels" \
-                    or provider.get("enabled", True) is False:
+            if not isinstance(provider, dict) or provider.get("enabled", True) is False:
                 continue
             try:
                 entry = catalogs.get(provider.get("id"))
