@@ -257,6 +257,70 @@ console.log(JSON.stringify(out));
         self.assertNotIn("data-grid-add", html)
         self.assertIn(">-</span>", html)
 
+    def test_grid_first_marking_follows_the_first_playable_stream(self):
+        # p1 has a live stream too, but p2's plays first: only p2's cell is marked first.
+        ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"))
+        html = self.run_js("return gridRowHtml(%s, %s, {});"
+                           % (json.dumps({"key": "ch:1", "channel": ch, "row": None, "reason": ""}), json.dumps(PROVIDERS)))
+        self.assertEqual(re.findall(r'<td class="grid-cell([^"]*)"><button[^>]*data-provider="([^"]+)"', html),
+                         [("", "p1"), (" first", "p2")])
+
+    def test_grid_cell_names_how_many_live_streams_the_provider_has(self):
+        ch = channel(1, "Raccoon Network HD", stream("p1", "11"), stream("p1", "12"), stream("p2", "21"))
+        html = self.run_js("return gridRowHtml(%s, %s, {});"
+                           % (json.dumps({"key": "ch:1", "channel": ch, "row": None, "reason": ""}), json.dumps(PROVIDERS)))
+        self.assertIn('data-pop-sub="Alpha TV · 2 streams"', html)
+        self.assertIn('data-pop-sub="Beta IPTV"', html)
+
+    def test_grid_row_for_a_game_channel_is_one_dash_per_provider(self):
+        providers = PROVIDERS + [{"id": "p3", "name": "Gamma TV"}]
+        entry = {"key": "main:coax-game-6000", "channel": None,
+                 "row": view_row("main", 6000, "6000", "Ferrets at Badgers", game=True), "reason": ""}
+        html = self.run_js("return gridRowHtml(%s, %s, {});" % (json.dumps(entry), json.dumps(providers)))
+        dash = '<td class="grid-cell empty"><span class="faint grid-dash">-</span></td>'
+        self.assertEqual(html, dash * 3)
+        self.assertNotIn("data-grid-first", html)
+        self.assertNotIn("data-grid-add", html)
+
+    def test_plan_from_null_when_no_stream_can_play_and_a_match_is_added_first(self):
+        ch = channel(6, "Mole Mysteries", stream("p1", "16", disabled=True), stream("p1", "17", missing=True))
+        got = self.run_js("return planUseFirst('p2', %s, %s);"
+                          % (json.dumps([ch]), json.dumps({"6": {"p2": [{"stream_id": "26", "name": "Mole West"}]}})))
+        self.assertEqual(got["skipped"], [])
+        self.assertEqual(len(got["changes"]), 1)
+        c = got["changes"][0]
+        self.assertIsNone(c["from"])   # nothing on the channel can play yet
+        self.assertEqual(c["was"], [{"provider": "p1", "stream_id": "16", "disabled": True},
+                                    {"provider": "p1", "stream_id": "17"}])
+        self.assertEqual(c["streams"], [{"provider": "p2", "stream_id": "26"},
+                                        {"provider": "p1", "stream_id": "16", "disabled": True},
+                                        {"provider": "p1", "stream_id": "17"}])
+        self.assertEqual(c["to"], {"provider": "p2", "stream_id": "26", "name": "Mole West"})
+
+    def test_plan_dedupes_a_channel_passed_twice(self):
+        moving = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"))
+        got = self.run_js("return planUseFirst('p1', %s, {});" % json.dumps([moving, moving]))
+        self.assertEqual([c["id"] for c in got["changes"]], [1])
+        self.assertEqual(got["skipped"], [])
+        skipped = channel(3, "Otter Cooking", stream("p1", "13"))
+        got = self.run_js("return planUseFirst('p2', %s, {});" % json.dumps([skipped, skipped]))
+        self.assertEqual(got, {"changes": [], "skipped": [{"id": 3, "name": "Otter Cooking"}]})
+
+    def test_plan_missing_only_provider_is_skipped_and_a_missing_ref_stays_put(self):
+        only_missing = channel(7, "Newt Documentaries", stream("p1", "17"), stream("p2", "27", missing=True))
+        got = self.run_js("return planUseFirst('p2', %s, {});" % json.dumps([only_missing]))
+        self.assertEqual(got, {"changes": [], "skipped": [{"id": 7, "name": "Newt Documentaries"}]})
+        # Another stream moving first leaves the vanished ref in was/streams exactly as it was.
+        moving = channel(8, "Frog Sports", stream("p2", "28", missing=True), stream("p1", "18"), stream("p2", "29"))
+        got = self.run_js("return planUseFirst('p2', %s, {});" % json.dumps([moving]))
+        self.assertEqual(got["skipped"], [])
+        c = got["changes"][0]
+        self.assertEqual(c["from"], {"provider": "p1", "stream_id": "18", "name": "Stream 18"})
+        self.assertEqual(c["was"], [{"provider": "p2", "stream_id": "28"}, {"provider": "p1", "stream_id": "18"},
+                                    {"provider": "p2", "stream_id": "29"}])
+        self.assertEqual(c["streams"], [{"provider": "p2", "stream_id": "29"}, {"provider": "p2", "stream_id": "28"},
+                                        {"provider": "p1", "stream_id": "18"}])
+
     def test_phone_ch_wrap_rule_comes_after_the_desktop_one(self):
         css = read("app.css")
         self.assertLess(css.index(".ch-wrap { max-height: calc(100vh - 300px); }"),
