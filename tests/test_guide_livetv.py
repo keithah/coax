@@ -1,5 +1,6 @@
 """Tests for app.guide.livetv — programmes XMLTV renderer."""
 
+import copy
 import hashlib
 import json
 import os
@@ -679,6 +680,52 @@ class ConstantsTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Cache key coverage (I3): fallback file, gracenote.regions, event_groups, channel group
+# ---------------------------------------------------------------------------
+
+class CacheKeyTest(LivetvCase):
+    def setUp(self):
+        super().setUp()
+        livetv._reset_for_tests()
+
+    def test_fallback_file_rewrite_changes_cache_key(self):
+        """Rewriting today's cached XMLTV (the fallback source) changes _cache_key."""
+        cfg = _cfg([_channel(2, "Sports Two")], [_lineup("main", [2])])
+        key_before = livetv._cache_key("main", cfg)
+        self.assertIsNotNone(key_before)
+
+        path = output.xmltv_path("main")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('<tv><programme channel="coax-2"><title>One</title></programme></tv>\n')
+        key_mid = livetv._cache_key("main", cfg)
+        self.assertNotEqual(key_before, key_mid)
+
+        # Size-changing rewrite changes it again.
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("<!-- longer fallback content -->\n")
+        self.assertNotEqual(key_mid, livetv._cache_key("main", cfg))
+
+    def test_cache_key_covers_regions_event_groups_and_channel_group(self):
+        """gracenote.regions, per-provider event_groups and channel group all feed the key."""
+        cfg = _cfg([_channel(1, "News One")], [_lineup("main", [1])])
+        base = livetv._cache_key("main", cfg)
+        self.assertIsNotNone(base)
+
+        cfg2 = copy.deepcopy(cfg)
+        cfg2["gracenote"] = {"regions": ["US"]}
+        self.assertNotEqual(base, livetv._cache_key("main", cfg2))
+
+        cfg3 = copy.deepcopy(cfg)
+        cfg3["providers"][0]["event_groups"] = {"Sports": {"kind": "slots", "zone": "Eastern"}}
+        self.assertNotEqual(base, livetv._cache_key("main", cfg3))
+
+        cfg4 = copy.deepcopy(cfg)
+        cfg4["channels"][0]["group"] = "Sports"
+        self.assertNotEqual(base, livetv._cache_key("main", cfg4))
+
+
+# ---------------------------------------------------------------------------
 # Step 1 (Task 4): livetv M3U flag tests
 # ---------------------------------------------------------------------------
 
@@ -888,6 +935,53 @@ class EnsureTest(LivetvCase):
         self.assertEqual(len(generate_calls), 1,
                          "Expected exactly 1 generate call, got %d" % len(generate_calls))
 
+    def test_ensure_thread_spawn_failure_releases_lock(self):
+        """Thread/start raising in ensure(): no exception escapes, inflight lock released (I2)."""
+        cfg, browser_v1 = self._make_browser_cfg("v1")
+        path = livetv.ensure("main", cfg, browser_v1, now=NOW)
+        self.assertIsNotNone(path)
+
+        # Change the cache key
+        idx_path = index.path("dvr")
+        import sqlite3
+        conn = sqlite3.connect(idx_path)
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT, v TEXT)")
+        conn.commit()
+        conn.close()
+
+        browser_v2 = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "v2")]})
+        with mock.patch.object(livetv.threading, "Thread",
+                               side_effect=RuntimeError("cannot start thread")):
+            result = livetv.ensure("main", cfg, browser_v2, now=NOW)   # must not raise
+        self.assertEqual(result, path)
+        self.assertFalse(livetv._inflight["main"].locked(),
+                         "inflight lock leaked after Thread failure")
+
+        # A subsequent ensure can spawn again and regenerates in the background.
+        livetv.ensure("main", cfg, browser_v2, now=NOW)
+        deadline = time.time() + 5
+        updated = False
+        while time.time() < deadline:
+            with open(path, encoding="utf-8") as f:
+                if "v2" in f.read():
+                    updated = True
+                    break
+            time.sleep(0.05)
+        self.assertTrue(updated, "ensure after spawn failure did not regenerate")
+
+    def test_ensure_key_none_serves_existing_without_spawn(self):
+        """current_key None (unknown lineup in cfg): serve existing file, spawn nothing (M1)."""
+        cfg, browser = self._make_browser_cfg("v1")
+        path = livetv.ensure("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+
+        cfg_unknown = copy.deepcopy(cfg)
+        cfg_unknown["lineups"] = []   # _cache_key -> None
+        with mock.patch.object(livetv.threading, "Thread") as mock_thread:
+            result = livetv.ensure("main", cfg_unknown, browser, now=NOW)
+        self.assertEqual(result, path)
+        mock_thread.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # Step 6 (Task 4): prepare_lineups() tests
@@ -957,6 +1051,80 @@ class PrepareLineupsTest(LivetvCase):
         with mock.patch.object(livetv, "generate", wraps=livetv.generate) as mock_gen:
             livetv.prepare_lineups(cfg, browser, now=NOW)
             mock_gen.assert_not_called()
+
+    def test_failed_generate_does_not_record_built_key_and_prepare_retries(self):
+        """Disk-guard failure must not record the new key; prepare retries after restore (I1)."""
+        ch = _channel(1, "News One", uuid="uuid-1")
+        cfg = _cfg([ch], [_lineup("main", [1])])
+        browser_v1 = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "v1")]})
+        path = livetv.ensure("main", cfg, browser_v1, now=NOW)
+        self.assertIsNotNone(path)
+        built_v1 = livetv._built_key["main"]
+
+        self._write_index("dvr")   # stamp change -> new key
+        key_v2 = livetv._cache_key("main", cfg)
+        self.assertIsNotNone(key_v2)
+        self.assertNotEqual(built_v1, key_v2)
+
+        browser_v2 = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "v2")]})
+        low_free = index.RESERVE - 1
+        with mock.patch.object(shutil, "disk_usage",
+                               return_value=Usage(total=10**12, used=0, free=low_free, files=0)):
+            livetv.prepare_lineups(cfg, browser_v2, now=NOW)
+
+        # Nothing written, key NOT recorded: prepare must retry later.
+        self.assertEqual(livetv._built_key.get("main"), built_v1)
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("v1", f.read())
+
+        # Disk restored: prepare regenerates and only then records the key.
+        livetv.prepare_lineups(cfg, browser_v2, now=NOW)
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("v2", f.read())
+        self.assertEqual(livetv._built_key.get("main"), key_v2)
+
+    def test_prepare_prunes_unknown_lineup(self):
+        """A lineup no longer in cfg is dropped from _requested/_built_key (M1)."""
+        ch = _channel(1, "News One", uuid="uuid-1")
+        cfg = _cfg([ch], [_lineup("main", [1])])
+        browser = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "v1")]})
+        path = livetv.ensure("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+        self.assertIn("main", livetv._requested)
+
+        cfg_gone = copy.deepcopy(cfg)
+        cfg_gone["lineups"] = []
+        livetv.prepare_lineups(cfg_gone, browser, now=NOW)
+        self.assertNotIn("main", livetv._requested)
+        self.assertNotIn("main", livetv._built_key)
+
+    def test_fallback_file_change_triggers_prepare_regen(self):
+        """Today's-file rewrite (fallback source) changes the key; prepare regenerates (I3)."""
+        T = NOW
+        ch2 = _channel(2, "Sports Two")
+        cfg = _cfg([ch2], [_lineup("main", [2])])
+
+        def write_today(title):
+            start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(T - 1800))
+            stop = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(T + 1800))
+            p = output.xmltv_path("main")
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">\n')
+                f.write(f'  <programme start="{start}" stop="{stop}" channel="coax-2">'
+                        f'<title>{title}</title></programme>\n</tv>\n')
+
+        write_today("Copied Show")
+        browser = StubBrowser({})
+        path = livetv.ensure("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(path)
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("Copied Show", f.read())
+
+        write_today("Copied Show Extended Version")
+        livetv.prepare_lineups(cfg, browser, now=NOW)
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("Copied Show Extended Version", f.read())
 
 
 class DestRegistryTest(unittest.TestCase):

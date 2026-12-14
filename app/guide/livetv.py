@@ -87,9 +87,10 @@ def dest_lineups(cfg, dest):
 # ---------------------------------------------------------------------------
 
 _requested = set()          # lineup_ids that have been ensure()'d at least once
-_built_key = {}             # lineup_id -> cache key recorded on the last successful generate
+_built_key = {}             # lineup_id -> cache key recorded only when a generate actually wrote the file
 _inflight = {}              # lineup_id -> threading.Lock() (held while a regen is in flight)
 _guard = threading.Lock()   # protects _requested, _built_key, _inflight
+_written_local = threading.local()   # generate() sets .written=True only when its _generate replaced the file
 
 
 def _reset_for_tests():
@@ -121,26 +122,43 @@ def _cache_key(lineup_id, cfg):
 
         channel_ids = set(lineup.get("channels") or [])
         channels_data = [
-            {k: ch.get(k) for k in ("id", "name", "logo", "uuid", "guide", "streams", "enabled")}
+            {k: ch.get(k) for k in ("id", "name", "logo", "uuid", "guide", "streams", "enabled", "group")}
             for ch in (cfg.get("channels") or [])
             if ch.get("id") in channel_ids
         ]
+        providers = cfg.get("providers") or []
         provider_ids = sorted(
-            str(p.get("id")) for p in (cfg.get("providers") or [])
+            str(p.get("id")) for p in providers
             if p.get("enabled", True) is not False
         )
+        # Per-provider event_groups tags decide slot/team treatment (source-only, events) -> guide content.
+        event_groups_fp = {str(p.get("id")): p.get("event_groups") for p in providers}
+        regions = (cfg.get("gracenote") or {}).get("regions")
         sports_guide = (cfg.get("sports") or {}).get("guide")
 
         config_blob = json.dumps(
-            {"lineup": lineup, "channels": channels_data, "providers": provider_ids, "sports_guide": sports_guide},
+            {"lineup": lineup, "channels": channels_data, "providers": provider_ids,
+             "event_groups": event_groups_fp, "regions": regions, "sports_guide": sports_guide},
             sort_keys=True, separators=(",", ":"),
         ).encode()
         config_hash = hashlib.sha256(config_blob).hexdigest()
 
-        return (RENDERER_VERSION, stamps_key, config_hash)
+        # Catalog stamps are deliberately absent: browse keeps its row cache keyed on internal
+        # inputs with no stamp accessor livetv can read here (a seam in browse.py would be needed).
+        # A catalog-only change surfaces through an index stamp or a config change instead.
+        return (RENDERER_VERSION, stamps_key, config_hash, _fallback_stamp(lineup_id))
     except Exception:
         log.debug("livetv._cache_key failed for lineup %s", lineup_id, exc_info=True)
         return None
+
+
+def _fallback_stamp(lineup_id):
+    """(mtime_ns, size) of today's cached XMLTV — the file _write_fallback copies from; None if absent."""
+    try:
+        st = os.stat(output.xmltv_path(lineup_id))
+    except (OSError, ValueError):
+        return None
+    return (st.st_mtime_ns, st.st_size)
 
 
 def ensure(lineup_id, cfg, browser, now=None):
@@ -185,6 +203,9 @@ def ensure(lineup_id, cfg, browser, now=None):
             built = _built_key.get(lineup_id)
             if built is not None and built == current_key:
                 action = "return_path"
+            elif current_key is None:
+                # Unknown in cfg / key uncomputable: serve the existing file, spawn nothing.
+                action = "return_stale"
             elif lock.acquire(blocking=False):
                 action = "spawn_regen"
             else:
@@ -200,9 +221,9 @@ def ensure(lineup_id, cfg, browser, now=None):
     if action == "first_gen":
         # Synchronous under the inflight lock (already acquired above).
         try:
-            result = generate(lineup_id, cfg, browser, now=now)
+            result, written = _generate_written(lineup_id, cfg, browser, now=now)
             with _guard:
-                if result:
+                if result and written and current_key is not None:
                     _built_key[lineup_id] = current_key
             return result if result else (path if os.path.exists(path) else None)
         except Exception:
@@ -214,17 +235,26 @@ def ensure(lineup_id, cfg, browser, now=None):
     # action == "spawn_regen": key changed, lock acquired, spawn background thread.
     def _regen():
         try:
-            result = generate(lineup_id, cfg, browser, now=now)
+            result, written = _generate_written(lineup_id, cfg, browser, now=now)
             with _guard:
-                if result:
-                    _built_key[lineup_id] = _cache_key(lineup_id, cfg)
+                if result and written and current_key is not None:
+                    # The captured key this regen was started for, not a recomputation at completion.
+                    _built_key[lineup_id] = current_key
         except Exception:
             log.exception("livetv.ensure background regen failed for lineup %s", lineup_id)
         finally:
             lock.release()
 
-    t = threading.Thread(target=_regen, daemon=True, name="livetv-regen-%s" % lineup_id)
-    t.start()
+    try:
+        t = threading.Thread(target=_regen, daemon=True, name="livetv-regen-%s" % lineup_id)
+        t.start()
+    except Exception:
+        # Never leak the inflight lock (prepare_lineups would block on it forever) and never raise.
+        log.exception("livetv.ensure: could not spawn regen thread for lineup %s", lineup_id)
+        try:
+            lock.release()
+        except RuntimeError:
+            pass   # the thread somehow ran and already released it
     return path
 
 
@@ -238,6 +268,18 @@ def prepare_lineups(cfg, browser, now=None):
         requested = set(_requested)
 
     for lineup_id in requested:
+        # Prune lineups no longer in cfg: never regenerate them, forget their recorded key.
+        try:
+            known = output.find_lineup(cfg, lineup_id) is not None
+        except Exception:
+            log.debug("livetv.prepare_lineups: lineup lookup failed for %s", lineup_id, exc_info=True)
+            continue
+        if not known:
+            with _guard:
+                _requested.discard(lineup_id)
+                _built_key.pop(lineup_id, None)
+            continue
+
         try:
             path = prog_path(lineup_id)
         except ValueError:
@@ -248,6 +290,8 @@ def prepare_lineups(cfg, browser, now=None):
         except Exception:
             log.debug("livetv.prepare_lineups: cache key failed for %s", lineup_id, exc_info=True)
             continue
+        if current_key is None:
+            continue   # key uncomputable this tick: serve the existing file, retry next tick
 
         with _guard:
             built = _built_key.get(lineup_id)
@@ -262,9 +306,9 @@ def prepare_lineups(cfg, browser, now=None):
                 built = _built_key.get(lineup_id)
             if built is not None and built == current_key:
                 continue   # regenerated while we waited
-            result = generate(lineup_id, cfg, browser, now=now)
+            result, written = _generate_written(lineup_id, cfg, browser, now=now)
             with _guard:
-                if result:
+                if result and written:
                     _built_key[lineup_id] = current_key
         except Exception:
             log.exception("livetv.prepare_lineups: generate failed for lineup %s", lineup_id)
@@ -280,12 +324,25 @@ def prog_path(lineup_id):
     return os.path.join(guide.cache_dir(), f"xmltv-prog-{guide.check_id(lineup_id, 'lineup id')}.xml")
 
 
+def _generate_written(lineup_id, cfg, browser, now=None):
+    """(path, written) for one generation attempt, via public generate().
+
+    `written` is True only when this call's _generate reached os.replace — the disk guard
+    and failure paths return the existing path with written=False, so callers must not
+    record a built key for them. Routed through generate() to keep it the one entry point.
+    """
+    _written_local.written = False
+    result = generate(lineup_id, cfg, browser, now=now)
+    return result, bool(getattr(_written_local, "written", False))
+
+
 def generate(lineup_id, cfg, browser, now=None):
     """Write the programmes XMLTV file for `lineup_id` and return its path.
 
     Returns the path on success, the existing prog_path when the disk guard fires (or None
     when no file exists yet), and None on any other failure. Never raises to caller.
     """
+    _written_local.written = False
     # Resolve prog_path first; ValueError (bad id) is swallowed -> None.
     try:
         path = prog_path(lineup_id)
@@ -297,14 +354,21 @@ def generate(lineup_id, cfg, browser, now=None):
         now = time.time()
 
     try:
-        return _generate(lineup_id, cfg, browser, now, path)
+        result, written = _generate(lineup_id, cfg, browser, now, path)
+        _written_local.written = written
+        return result
     except Exception:
+        _written_local.written = False
         log.exception("livetv.generate failed for lineup %s", lineup_id)
         return path if os.path.exists(path) else None
 
 
 def _generate(lineup_id, cfg, browser, now, path):
-    """Core implementation; may raise. Caller (generate) wraps in try/except."""
+    """Core implementation; may raise. Caller (generate) wraps in try/except.
+
+    Returns (path_or_None, written): written is True only after os.replace put the new file
+    in place; the disk-guard path returns (existing_or_None, False).
+    """
     cache = guide.cache_dir()
 
     # Disk guard: skip write if free space is below RESERVE (total==0 means network volume, skip guard).
@@ -312,7 +376,7 @@ def _generate(lineup_id, cfg, browser, now, path):
         disk = shutil.disk_usage(cache)
         if disk.total and disk.free < index.RESERVE:
             log.warning("livetv: not enough disk space for lineup %s", lineup_id)
-            return path if os.path.exists(path) else None
+            return (path if os.path.exists(path) else None), False
     except OSError:
         pass
 
@@ -387,7 +451,7 @@ def _generate(lineup_id, cfg, browser, now, path):
             f2.flush()
             os.fsync(f2.fileno())
         os.replace(tmp, path)
-        return path
+        return path, True
 
     except BaseException:
         try:
