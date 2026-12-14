@@ -58,7 +58,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
                 else:
                     if number and not renumbers and _same(str(their.get("GuideNumber") or "")) != _same(number):
                         diff.append("number")
-                    if str(their.get("GuideName") or "").strip() != output._title(name):
+                    if _text(their.get("GuideName")) != output._title(name):
                         diff.append("name")
                     # Without a station from coax, one in Channels DVR is its own mapping, which a sync keeps.
                     if mine and _station(their.get("Station")) != mine:

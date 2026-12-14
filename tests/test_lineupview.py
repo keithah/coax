@@ -88,8 +88,12 @@ class Rows(Case):
             calls.append(lineup["id"])
             return dict(c, channels=[dict(ch, _pnum=str(ch["id"])) for ch in c["channels"]])
 
-        lineupview.build(cfg, {}, None, numbered_cfg)
+        view = lineupview.build(cfg, {}, None, numbered_cfg)
         self.assertEqual(len(calls), 1)
+        # The second lineup really uses the numbered config, not the raw one: provider numbers put
+        # Zebra (1) before Aardvark (2), where the raw config would fall back to name order.
+        second = [r for r in view["rows"] if r["lineup"] == "b" and not r["game"]]
+        self.assertEqual([(r["channel"], r["name"]) for r in second], [(1, "Zebra"), (2, "Aardvark")])
 
     def test_number_note(self):
         cfg = config([channel(1, "Raccoon News")], [
@@ -194,6 +198,14 @@ class Dvr(Case):
                                           {"source": "CD34", "number": "3.1", "name": "KCAT", "station": ""}])
         for row in view["extra"] + view["others"]:
             self.assertIsInstance(row["name"], str)
+
+    def test_nonstring_guide_name_differs(self):
+        # A non-string GuideName reads as "" (as in extra/others), so int 42 differs from a channel sent as "42".
+        cfg = config([channel(1, "42", "40"), channel(2, "Raccoon News", "41")])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-1", "40", 42), theirs("coax-2", "41", {"odd": 1}),
+                   theirs("coax-game-6000", "6000", "Raccoons at Cats"))])
+        self.assertEqual([r["diff"] for r in view["rows"]], [["name"], ["name"], []])
 
 
 class Matches(Case):
