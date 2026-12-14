@@ -173,6 +173,21 @@ class LoadSettingsTest(unittest.TestCase):
             with self.subTest(engine=name):
                 self.assertEqual(self.load(name, self.path), ("", "off", 8123, False, ""))
 
+    def test_coax_transcode_env_overrides_the_global_preset(self):
+        # A provider with "Transcode on input" while the global setting is off: the hub spawns the engine
+        # with COAX_TRANSCODE set to the preset to use for that provider's streams.
+        self.write({"transcode": "off"})
+        old = os.environ.get("COAX_TRANSCODE")
+        self.addCleanup(lambda: os.environ.__setitem__("COAX_TRANSCODE", old) if old is not None else os.environ.pop("COAX_TRANSCODE", None))
+        for name in ENGINES:
+            for env, want in (("1080p60", "1080p60"), ("720p30", "720p30"), ("off", "off"), ("bogus", "off"), ("", "off")):
+                with self.subTest(engine=name, env=env):
+                    os.environ["COAX_TRANSCODE"] = env
+                    self.assertEqual(self.load(name, self.path)[1], want)
+            with self.subTest(engine=name, env="unset"):
+                os.environ.pop("COAX_TRANSCODE", None)
+                self.assertEqual(self.load(name, self.path)[1], "off")
+
     def test_coax_port_env_overrides_config(self):
         self.write({"server": {"port": 7999}})
         for name in ENGINES:

@@ -993,6 +993,14 @@ def _saved_doubt(matcher, channel_name, station_id):
 _cached = {}
 
 
+def regions_of(config):
+    """The Auto-match regions as (country, postal) pairs, normalized once for every reader of the
+    lineup indexes (cached_matcher, the Sports tuner map, the Guide output)."""
+    return [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
+            for r in (config.get("gracenote") or {}).get("regions") or []
+            if isinstance(r, dict) and r.get("country")]
+
+
 def cached_matcher(countries, cache_dir=None):
     """A Matcher over the lineup indexes already on disk for these regions, or None. Reads no network and builds
     nothing, so a page listing can ask every time; rebuilt only when an index file changes."""

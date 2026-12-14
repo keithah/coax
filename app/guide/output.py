@@ -180,21 +180,26 @@ def row_numbers(rows, keep=bool):
     return out
 
 
-def _claim_pool(rows, reserved=()):
+def _claim_pool(rows, reserved=(), whole=False):
     """Game channels hold their pool numbers (6000-6299) outright: an ordinary channel numbered on one a live
     game channel holds moves to the first free number above the pool, on every numbering path (its own number,
     a start number block walking into the pool, a tuner's or TV lineup's carried number). Two channels on one
     number files the game's program on the wrong channel in Channels DVR; "" (no number) is left alone. The
     bump target (first free above the pool) is the same whenever the collision happens, unlike row_numbers'
-    above-the-highest rule (which HDHR/XC need, as every channel there must bear a number)."""
+    above-the-highest rule (which HDHR/XC need, as every channel there must bear a number).
+    whole: the lineup lists game channels and something is followed, so the whole pool is held whether a game is
+    live or not. Held only while live, a channel on 6001 read 6001, 6300 or 6301 as games came and went, and each
+    move is a renumber in Channels DVR."""
     held = {_num(str(ch["game_number"])) for ch, _n, _name in rows if is_game(ch)}
-    if not held:
-        return rows
     try:
         from app.sports import guide as sports
         top = sports.LAST
+        if whole:
+            held |= {(n, "") for n in range(sports.FIRST, sports.LAST + 1)}
     except Exception:  # noqa: BLE001 - no sports code: the bump target only needs to clear the rows below
         top = 0
+    if not held:
+        return rows
 
     def key_of(n):
         whole, _dot, frac = n.partition(".")
@@ -222,13 +227,15 @@ def numbered(config, lineup_id):
     lineup's numbers (_real_numbers); else a channel keeps its own number ("" for none)."""
     entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
     lineup = find_lineup(config, lineup_id)
+    whole = carries_games(lineup) and bool((config.get("sports") or {}).get("guide"))
     if lineup.get("number_lineup"):
         reserved = set()
-        return _claim_pool(_real_numbers(config, lineup, entries, reserved_out=reserved) + games(config, lineup), reserved)
+        return _claim_pool(_real_numbers(config, lineup, entries, reserved_out=reserved) + games(config, lineup), reserved,
+                           whole)
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     return _claim_pool([(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
-                        for ch, position, name in entries] + games(config, lineup))
+                        for ch, position, name in entries] + games(config, lineup), whole=whole)
 
 
 def carries_games(lineup):
@@ -327,8 +334,7 @@ def _real_numbers(config, lineup, entries, carried=None, reserved_out=None):
             reserved_out.update((_n, "") for _n in range(_sports.FIRST, _sports.LAST + 1))
         own = unique_numbers([ch.get("number") or "" for ch, _p, _n in entries])
         return [(ch, n if ch.get("number") else "", name) for (ch, _p, name), n in zip(entries, own)]
-    regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
-               for r in (config.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
+    regions = gracenote.regions_of(config)
     matcher = gracenote.cached_matcher(regions)
     providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     tuners = lineup.get("tuner_numbers", True) is not False
@@ -411,6 +417,7 @@ def m3u(config, lineup_id):
         raise KeyError(f"unknown lineup: {lineup_id}")
     base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
     lines = ["#EXTM3U"]
+    direct_hls = lineup_direct_hls(config, lineup_id)    # once: asked per channel, it walked the lineup each time
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
     for ch, number, name in numbered(config, lineup_id):
         coax_id = tvg_id(ch)
@@ -431,7 +438,7 @@ def m3u(config, lineup_id):
         # playlist, backed by the engine loop's segment store — standby/retry/failover stay in
         # coax, and the bridge's subtitle renditions are forwarded in the master. Everything
         # else keeps the historical preference: tuner-direct, else coax's MPEG-TS stream.
-        if lineup_direct_hls(config, lineup_id):
+        if direct_hls:
             lines.append(f"{base_url}/stream/{ch['uuid']}.m3u8")
         else:
             lines.append(direct_url(config, ch) or f"{base_url}/stream/{ch['uuid']}.ts")
@@ -449,6 +456,8 @@ def direct_url(config, ch):
     main = next((s for s in ch.get("streams") or [] if not s.get("disabled") and s.get("provider") in providers), None)
     if main is None or providers[main["provider"]].get("type") != "hdhomerun":
         return ""
+    if providers[main["provider"]].get("transcode_input") is True:
+        return ""   # "Transcode on input": the video passes through coax's transcoder instead (hub._tc_preset)
     from app.providers import hdhomerun
     try:
         return hdhomerun.stream_url(providers[main["provider"]], main["stream_id"])
@@ -513,6 +522,13 @@ def lineup_direct_hls(config, lineup_id):
         return False
     if not listed:
         return False
+    # A listed channel whose main provider transcodes on input plays through the transcoder, not the
+    # segment store: the whole lineup keeps the historical MPEG-TS registration.
+    providers = {p["id"]: p for p in config.get("providers") or []}
+    for ch in listed:
+        main_pid = next((s.get("provider") for s in ch.get("streams") or [] if not s.get("disabled")), None)
+        if (providers.get(main_pid) or {}).get("transcode_input") is True:
+            return False
     return all(_hls_main_url(config, ch) for ch in listed)
 
 

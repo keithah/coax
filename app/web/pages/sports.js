@@ -6,7 +6,6 @@
 import { api } from "../api.js";
 import { $, esc, icon, fmtAgo, fmtInt, emptyState, logo, openModal, switchHtml, toastError } from "../ui.js";
 
-export const BADGE = { fastchannels: "FastChannels", hdhomerun: "HDHomeRun", iptv: "IPTV" };
 const SOURCE = { espn: "ESPN", justwatch: "JustWatch", thesportsdb: "TheSportsDB" };
 // shortcut: a game without a stop time reads LIVE for 3 h after its start; drop it when every source sends a stop.
 const LIVE_FOR = 3 * 3600;
@@ -144,8 +143,14 @@ async function loadDay(date, sport) {
   drawFilter(true);   // the Filters button's count, also for a filter saved on another device
 }
 
+let browseAsks = 0;
 async function loadBrowse(sport) {
-  try { st.browse = await api.sportsBrowse(sport, st.offseason); st.error = null; } catch (e) { st.error = e.message; }
+  const n = ++browseAsks;     // a sport picked meanwhile owns the view: this answer drew the old tree under its name
+  let browse = null, error = null;
+  try { browse = await api.sportsBrowse(sport, st.offseason); } catch (e) { error = e.message; }
+  if (n !== browseAsks) return;
+  if (browse) st.browse = browse;
+  st.error = error;
   draw();
 }
 
@@ -409,9 +414,9 @@ async function reload() {
     fx?.data ? (fx.kind === "league" ? api.sportsLeague(fx.key) : api.sportsTeam(fx.key)).catch(() => fx.data) : null,
     st.q ? api.sportsSearch(st.q, st.offseason).catch(() => st.found) : null,
   ]);
-  if (d) { st.day = d; st.counter = d.counter || st.counter; st.status = d.status || st.status; }
-  st.sport = sport;
-  if (b) st.browse = b;
+  // a day or sport picked while this was asking stays: the answer here is of the old one
+  if (d && st.day === day) { st.day = d; st.counter = d.counter || st.counter; st.status = d.status || st.status; }
+  if (b && st.browse?.sport === b.sport) st.browse = b;
   if (t && st.focus === fx) fx.data = t;
   if (f && askedAt === asks) st.found = f;
   const open = Object.keys(st.teams), openLeagues = Object.keys(st.leagues);
@@ -482,7 +487,10 @@ function searchedHtml() {
 }
 
 export function counterHtml(c) {
-  return c ? `<b class="num">${fmtInt(c.used)}</b> of <span class="num">${fmtInt(c.limit)}</span> game channels in the next 24 h` : "";
+  if (!c) return "";
+  // unlisted: every lineup switched on sends Gracenote stations only or is a direct HLS lineup, so none lists the game channels
+  const unlisted = c.unlisted ? ' <span class="sp-note bad small">No lineup lists game channels: they need a lineup that sends its own guide (not Gracenote stations only) with direct HLS off</span>' : "";
+  return `<b class="num">${fmtInt(c.used)}</b> of <span class="num">${fmtInt(c.limit)}</span> game channels in the next 24 h${unlisted}`;
 }
 
 // Quiet text under the counter: the last refresh, and every source that failed ("off" is a source not switched on).
@@ -617,6 +625,7 @@ export async function setRecord(key, on, btn) {
     // the answer first, so a refresh that fails cannot show the old state
     for (const games of gameLists()) (games || []).forEach((g) => { if (g.key === key) g.record = r?.record ?? null; });
     await reload();
+    if (btn?.isConnected) btn.disabled = false;   // not drawn again (its game left every list): never left dead
     return true;
   } catch (e) {
     if (btn) btn.disabled = false;
@@ -642,7 +651,7 @@ export function panelHtml(g) {
   const head = teams.length
     ? `<div class="sp-match">${teams.map((t) => `<div class="sp-side">${logo(t.logo, t.name, "logo-lg")}<b>${esc(t.name)}</b></div>`).join('<span class="sp-vs faint">v</span>')}</div>`
     : `<div class="sp-match"><b>${esc(g.title)}</b></div>`;
-  const meta = `<p class="sp-meta small">${esc(g.league?.name || "")}</p>`;
+  const meta = `<p class="sp-meta small">${esc(g.league?.name || "")}${g.on?.length ? ` · On ${esc(onText(g, true))}` : ""}</p>`;
   let now;
   if (isLive(g)) now = `<span class="sp-live">LIVE</span><span class="faint small">since ${esc(clock(g.start))}</span>${g.watch
     ? watchLink(g.watch, "btn btn-primary", `${icon("play")}Watch`) : '<span class="faint">None of your sources carries this game.</span>'}${g.record ? recordHtml(g) : ""}`;
@@ -650,7 +659,7 @@ export function panelHtml(g) {
   else if (g.timed === false) now = `<span>${esc(dateOnly(g.start, { weekday: "long", month: "short", day: "numeric" }))}, time not announced</span>${noteHtml(g.guide)}${recordHtml(g)}`;
   else now = `<span>Starts ${esc(longWhen(g.start))}</span>${noteHtml(g.guide)}${recordHtml(g)}`;
   const srcs = (g.sources || []).length
-    ? `<ol class="sp-plist">${g.sources.map((s) => `<li><span class="badge${s.provider_kind === "iptv" ? " badge-info" : " badge-ok"}">${esc(BADGE[s.provider_kind] || s.provider_kind || "Source")}</span><span>${s.provider !== BADGE[s.provider_kind] ? `<b>${esc(s.provider)}</b> ` : ""}${esc(s.name)}${s.why ? `<span class="faint small"> · ${esc(s.why)}</span>` : ""}</span></li>`).join("")}</ol>`
+    ? `<ol class="sp-plist">${g.sources.map((s) => `<li><span class="badge${kindBadge(s.provider_kind)}">${esc(s.provider || "Source")}</span><span>${esc(s.name)}${s.why ? `<span class="faint small"> · ${esc(s.why)}</span>` : ""}</span></li>`).join("")}</ol>`
     : '<p class="faint small">None of your sources carries this game yet.</p>';
   const follow = [`<div class="sp-row"><span class="sp-name">${esc(g.league?.name || "")} <span class="faint small">${esc(g.league?.kind === "cup" ? "cup" : "league")}</span></span>${guideSwitch("league", g.league?.key || "", !!g.league?.in_guide)}</div>${sessionsHtml(g.league?.key || "", g.league?.sessions)}`,
     ...teams.map((t) => `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<span class="sp-name">${esc(t.name)}</span>${guideSwitch("team", t.key, !!t.in_guide)}</div>`)].join("");
@@ -668,14 +677,42 @@ export function noteHtml(x) {
   return `<span class="sp-note ok small">${icon("channels")}${x.channel ? `Channel ${esc(x.channel)}` : "In guide"}${esc(from)}</span>`;
 }
 
-// The best source as a badge, or "No source": red only for a game the user put in the guide, quiet for the rest.
-// Hover, focus or a tap shows every source, best first.
+// The networks carrying the game: three, then how many more.
+const onText = (g, all) => {
+  const on = g.on || [];
+  return all || on.length <= 3 ? on.join(", ") : `${on.slice(0, 3).join(", ")} +${on.length - 3}`;
+};
+
+// The networks, then a badge per provider that has it (best first), or "No source": red only for
+// a game the user put in the guide, quiet for the rest. Each badge is named for its provider and
+// takes that provider's kind colour, so TPS beside FastChannels is never dressed in FastChannels'
+// colour. Hover, focus or a tap shows every source, best first.
+// One colour rule for a source's kind, row and panel alike: IPTV is info-blue, every other kind
+// (FastChannels, HDHomeRun, anything new) is ok-green.
+function kindBadge(kind) {
+  return kind === "iptv" ? " badge-info" : " badge-ok";
+}
 export function badgeHtml(g) {
-  const label = BADGE[g.badge] || "No source";
+  const byName = new Map();
+  for (const s of g.sources || []) {
+    const key = s.provider_id || `${s.provider} ${s.provider_kind}`;   // ids are unique; names are not
+    if (!byName.has(key)) byName.set(key, { name: s.provider, kind: s.provider_kind,
+                                            cls: kindBadge(s.provider_kind) });
+  }
+  const kinds = [...byName.values()];
+  const crumb = (text, cls) => `<span class="badge${cls}">${esc(text)}</span>`;
+  const badges = kinds.length
+    ? kinds.map((k) => crumb(k.name, k.cls)).join("")
+    : `<span class="badge${g.guide ? " badge-bad" : ""}">No source</span>`;
+  const dup = kinds.length !== new Set(kinds.map((k) => k.name)).size;
+  const KIND_WORD = { hdhomerun: "HDHomeRun", fastchannels: "FastChannels", iptv: "IPTV" };
+  const say = (k) => dup && KIND_WORD[k.kind] ? `${k.name} (${KIND_WORD[k.kind]})` : k.name;
+  const label2 = kinds.length ? `Sources: ${kinds.map(say).join(", ")}` : (g.guide ? "No source (in guide)" : "No source");
+  const on = g.on?.length ? `<span class="sp-on faint small">${esc(onText(g))}</span>` : "";
   const list = g.sources?.length
     ? `<ol class="sp-pop">${g.sources.map((s) => `<li><b>${esc(s.provider)}</b> ${esc(s.name)}${s.why ? ` <span class="faint">(${esc(s.why)})</span>` : ""}</li>`).join("")}</ol>`
     : `<div class="sp-pop">None of your sources carries this game.</div>`;
-  return `<span class="sp-src"><button type="button" class="badge${!g.badge ? (g.guide ? " badge-bad" : "") : g.badge === "iptv" ? " badge-info" : " badge-ok"}" data-src aria-expanded="false">${esc(label)}</button>${list}</span>`;
+  return `${on}<span class="sp-src"><button type="button" data-src aria-expanded="false" aria-label="${esc(label2)}">${badges}</button>${list}</span>`;
 }
 
 export function toggleSources(btn) {

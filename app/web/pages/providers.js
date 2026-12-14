@@ -260,6 +260,7 @@ function editModal(p) {
         <div class="field" data-nofc><label for="fMax">Total stream limit</label><input class="input mono" type="number" min="0" id="fMax" value="${esc(d.max_streams ?? 0)}"><span class="hint">Most streams this provider allows at once across all its lines. 0 means only the per-line limits apply.</span></div>
         <div class="field"><label for="fRefresh">Refresh every (hours)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fRefresh" type="number" min="0" max="720" value="${esc(d.refresh_hours ?? 24)}"><span class="hint">0 means refresh only when you press Refresh.</span></div>
         <div class="field full">${switchHtml("", d.auto_add, "Automatically add new streams in selected groups as disabled channels", 'id="fAuto"')}</div>
+        <div class="field full"><span data-tcinput>${switchHtml("", d.transcode_input === true, "Transcode on input", 'id="fTcInput"')}</span><span class="hint">Play this provider's streams through transcoding (1080p60) even when Settings &gt; Transcode is off, so they keep failover and a fixed output format. For an HDHomeRun (MPEG-2) with transcoding off elsewhere. No effect while the global setting is on.</span></div>
       </div>
       <hr class="divider" style="margin:4px 0" data-lines>
       <div class="row" data-lines><div><div style="font-weight:620">Lines</div><div class="faint small" data-x>Separate logins on the same service. Each adds its own connection slots.</div><div class="faint small" data-m>Optional URL rewrite per line (regex search and replace). 0 max streams means unlimited.</div></div><span class="spacer"></span><button type="button" class="btn btn-sm" data-addline>${icon("plus")}Add line</button></div>
@@ -313,7 +314,7 @@ function editModal(p) {
       name: $("#fName", el).value.trim(), type: d.type,
       server: $("#fServer", el).value.trim(), m3u_url: $("#fM3u", el).value.trim(), xmltv_url: $("#fXmltv", el).value.trim(),
       format: $("#fFormat", el).value, max_streams: Number($("#fMax", el).value) || 0, refresh_hours: $("#fRefresh", el).value === "" ? 24 : Number($("#fRefresh", el).value),
-      auto_add: $("#fAuto", el).checked,
+      auto_add: $("#fAuto", el).checked, transcode_input: $("#fTcInput", el).checked,
       ...(d.type === "fastchannels" ? { bridge: $("#fBridge", el).value.trim(), bridge_tunes: Math.round(Number($("#fBridgeTunes", el).value)) || 1 } : {}),
       // FastChannels and HDHomeRun have one implicit line: coax makes it, so a new one sends none.
       lines: ADDRESS_ONLY.includes(d.type) && p?.type !== d.type ? [] : d.lines.map((l) => ({ ...(l.id ? { id: l.id } : {}), name: l.name, username: l.username || "", password: l.password || "", server: (l.server || "").trim(), max_streams: Number(l.max_streams) || 0, search: l.search || "", replace: l.replace || "" })),

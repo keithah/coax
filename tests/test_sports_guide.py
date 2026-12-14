@@ -253,6 +253,15 @@ class GuideTest(unittest.TestCase):
                                        "by": "league"})
         self.assertEqual([k for k, v in plan.items() if v["state"] == "over_limit"], ["l49"])
 
+    def test_a_fight_card_keeps_its_first_part_until_the_card_is_over(self):
+        # Once the prelims' own end passed the card was its main card alone: renamed, its start moved, mid-event.
+        card = [dict(game(k, NOW + h * H, league="l/ufc", teams=(), sport="Combat", sources=True), stop=NOW + (h + 2) * H,
+                     title="UFC 334: %s" % part) for k, h, part in (("prelims", 0, "Prelims"), ("main", 2, "Main Card"))]
+        during = NOW + 2 * H + guide.OVERTIME + 60          # the prelims are over, the main card is on
+        self.assertEqual(set(guide.chosen(card, cfg(("league", "l/ufc")), during)), {"prelims", "main"})
+        self.assertEqual({v.get("card") for v in guide.plan(card, cfg(("league", "l/ufc")), during).values()}, {"prelims"})
+        self.assertEqual(guide.chosen(card, cfg(("league", "l/ufc")), NOW + 4 * H + guide.OVERTIME + 60), {})
+
     def test_fight_card_is_one_channel_counted_once(self):
         card = [dict(game(k, NOW + h * H, league="l/ufc", teams=(), sport="Combat", sources=(k == "main")),
                      title="UFC 334: %s" % part)

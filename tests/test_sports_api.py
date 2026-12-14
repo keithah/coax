@@ -117,11 +117,12 @@ class SportsApiCase(SportsBase):
         self.assertEqual(data["league"]["name"], "English Premier League")
         self.assertEqual(sorted(t["name"] for t in data["teams"]), ["Arsenal", "Bournemouth"])
         g = data["games"][0]
-        self.assertEqual(set(g), {"key", "start", "stop", "title", "timed", "final", "league", "teams", "badge", "sources", "guide", "watch", "record"})
+        self.assertEqual(set(g), {"key", "start", "stop", "title", "timed", "final", "league", "teams", "badge", "on", "sources", "guide", "watch", "record"})
         # the Guide page's row of the stream and its feed, for the watch page
         self.assertEqual(g["watch"], {"row": "s:p1/777", "provider": "p1", "stream_id": "777"})
         self.assertEqual(g["badge"], "fastchannels")
-        self.assertEqual(g["sources"], [{"provider": "FastChannels", "provider_kind": "fastchannels",
+        self.assertEqual(g["sources"], [{"provider": "FastChannels", "provider_id": "p1",
+                                         "provider_kind": "fastchannels",
                                          "name": "Arsenal v. Bournemouth", "why": "broadcaster Peacock"}])
 
     def test_team_has_every_competition(self):
@@ -143,6 +144,19 @@ class SportsApiCase(SportsBase):
         self.assertEqual(pick(src("1", "US: FOX 4K"), src("2", "US: FOX HD")), "2")
         self.assertEqual(pick(src("1", "US: FOX UHD")), "1")                    # 4K only when nothing else
         self.assertEqual(pick(src("3", "Peacock 01"), src("4", "FOX")), "3")
+
+    def test_on_lists_the_us_networks(self):
+        # The row's networks: US broadcasts (a nameless country counts as US), de-duplicated;
+        # every country's when none is US.
+        base = {"key": "g", "start": 0, "stop": None, "title": "", "league": {}, "teams": [], "badge": None, "sources": []}
+        on = lambda casts: servermod.sports_game({**base, "broadcasts": casts})["on"]
+        self.assertEqual(on([{"name": "FOX", "country": "US"}, {"name": "TSN", "country": "Canada"},
+                             {"name": "ESPN", "country": ""}, {"name": "FOX", "country": "United States"}]),
+                         ["FOX", "ESPN"])
+        self.assertEqual(on([{"name": "TSN", "country": "Canada"}, {"name": "DAZN", "country": "Canada"}]),
+                         ["TSN", "DAZN"])                                       # no US cast: all of them
+        self.assertEqual(on([]), [])
+        self.assertEqual(on(None), [])
 
     def test_search_ignores_case_and_accents(self):
         self.seed()
@@ -545,6 +559,18 @@ class SportsRecordApiTest(SportsGuideApiTest):
         # a lineup Channels DVR has that sends its own guide: the one a recording can be made in
         self.store.update(lambda cfg: cfg["lineups"].append(
             {"id": "tv", "name": "TV", "guide": "xmltv", "channels": [], "dvr": {"key": "coaxtv"}}))
+
+    def test_a_request_that_cannot_be_kept_leaves_no_guide_entry(self):
+        from app.sports import record
+        key = self.games()["Arsenal at Bournemouth"]["key"]
+        with mock.patch.object(record, "hold", side_effect=OSError("read-only file system")):
+            self.assertEqual(self.post("/api/sports/record", {"key": key, "on": True})[0], 500)
+        self.assertEqual(self.store.get()["sports"]["guide"], [])
+
+    def test_the_counter_says_when_no_lineup_lists_game_channels(self):
+        self.assertNotIn("unlisted", self.get("/api/sports/day", date=self.date)["counter"])
+        self.store.update(lambda cfg: [l.update(guide="gracenote") for l in cfg["lineups"]])
+        self.assertIs(self.get("/api/sports/day", date=self.date)["counter"]["unlisted"], True)
 
     def test_record_is_refused_when_no_lineup_in_channels_dvr_lists_game_channels(self):
         key = self.games()["Arsenal at Bournemouth"]["key"]

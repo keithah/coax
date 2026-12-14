@@ -32,6 +32,27 @@ def config(**more):
                  "lineups": [{"id": "1", "channels": [1]}]}, **more)
 
 
+class OverallDeadlineTest(unittest.TestCase):
+    """A read timeout bounds one read only: a site sending a few bytes at a time held the fetch for good."""
+
+    def test_a_trickling_answer_ends_at_the_overall_deadline(self):
+        from app.providers import net
+
+        class Trickle:
+            def read(self, n):
+                time.sleep(0.02)
+                return b"x"
+        with self.assertRaises(TimeoutError):
+            net.read_within(Trickle(), 0.1, "listings site")
+
+    def test_a_whole_answer_and_the_size_limit(self):
+        import io
+        from app.providers import net
+        self.assertEqual(net.read_within(io.BytesIO(b"abc" * 50000), 5, "x"), b"abc" * 50000)
+        with self.assertRaises(OSError):
+            net.read_within(io.BytesIO(b"abc" * 50000), 5, "x", limit=1000)
+
+
 class Zap2itTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()

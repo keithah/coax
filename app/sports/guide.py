@@ -150,7 +150,12 @@ def _followed(games, config):
 def chosen(games, config, now):
     """{game key: (game, by)} of the followed games not over yet, without the sessions a league is not followed for
     and without the untimed games (no clock time: no channel)."""
-    return {g["key"]: (g, b) for g, b in _followed(games, config) if g.get("timed", True) and end(g) > now}
+    picked = [(g, b) for g, b in _followed(games, config) if g.get("timed", True)]
+    # A fight card's part that is over stays while a later part of its card is not: dropped, the card took the
+    # next part's name and start mid-event ("UFC 334" became "UFC 334: Main Card", the prelims program went).
+    card = cards([g for g, _ in picked])
+    on = {card.get(g["key"]) for g, _ in picked if end(g) > now} - {None}
+    return {g["key"]: (g, b) for g, b in picked if end(g) > now or card.get(g["key"]) in on}
 
 
 def _stem(game):

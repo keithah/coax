@@ -126,15 +126,19 @@ def rehold(key):
             _save(data, must=True)
 
 
-def failed(key, error):
-    """Mark the request failed with Channels DVR's reason. True when the reason is new (the caller logs it once)."""
+def failed(key, error, posted=None):
+    """Mark the request failed with Channels DVR's reason. True when the reason is new (the caller logs it once).
+    posted: the program start of a job request that got no answer. Channels DVR may have made the job, and the
+    next pass must know the job it then finds is coax's own."""
     with _lock:
         data = _current()
         if key not in data:
             return False
         new = data[key].get("state") != "failed" or data[key].get("error") != error
-        if new:
+        if new or (posted is not None and data[key].get("posted") != posted):
             data[key].update(state="failed", error=error)
+            if posted is not None:
+                data[key]["posted"] = posted
             _save(data)
         return new
 

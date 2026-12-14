@@ -47,6 +47,7 @@ import re
 import urllib.request
 
 from app.guide import events, schedule
+from app.providers import net
 from app.providers.catalog import atomic_write_json
 
 from . import sources, taxonomy
@@ -59,6 +60,7 @@ SITE = "https://sports.justwatch.com/us/soccer"
 AGENT = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
          "Chrome/131.0 Safari/537.36")
 TIMEOUT = 30
+OVERALL = 90        # a whole answer; TIMEOUT only bounds one read
 BUCKETS, BUCKET_SIZE, MAX_EVENTS = 25, 20, 500     # 25 x 20 x 680 and 500 x 680 stay under 350,000
 PAGES = 10          # pages of competitions per day, a bound in case the cursor never ends
 TV = ("LINEAR_FLATRATE", "LINEAR_FREE")
@@ -111,13 +113,13 @@ def _post_json(url, body):
         "Content-Type": "application/json", "Accept": "application/json", "User-Agent": AGENT,
         "Origin": "https://sports.justwatch.com", "Referer": "https://sports.justwatch.com/"})
     with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-        return json.loads(response.read().decode("utf-8", "replace"))
+        return json.loads(net.read_within(response, OVERALL, "JustWatch").decode("utf-8", "replace"))
 
 
 def _get_text(url):
     request = urllib.request.Request(url, headers={"User-Agent": AGENT})
     with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-        return response.read().decode("utf-8", "replace")
+        return net.read_within(response, OVERALL, "JustWatch").decode("utf-8", "replace")
 
 
 def _icon(path):

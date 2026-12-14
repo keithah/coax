@@ -90,7 +90,7 @@ export async function mount(el) {
       default_endpoint: cfg.egress?.default_endpoint || "",
     },
   };
-  hasHdhr = (cfg.providers || []).some((p) => p.type === "hdhomerun" && p.enabled !== false);
+  hasHdhr = (cfg.providers || []).some((p) => p.type === "hdhomerun" && p.enabled !== false && p.transcode_input !== true);
   egProviders = (cfg.providers || []).map((p) => ({ id: p.id, name: p.name || p.id }));
   egChecks = cfg.egress?.checks || {};
   egPanels = cfg.egress?.panels || {};

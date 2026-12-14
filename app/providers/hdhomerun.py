@@ -5,9 +5,12 @@ The user types the tuner's address (http://192.168.1.50); coax never discovers i
 M3U hands Channels DVR that address so the video never passes through coax (guide/output.py).
 """
 
+import logging
 import urllib.parse
 
 from .net import ProviderError, get
+
+log = logging.getLogger("coax.providers.hdhomerun")
 
 GROUP = "HDHomeRun"
 
@@ -44,7 +47,29 @@ def fetch_catalog(provider):
         streams.append({"stream_id": number, "name": str(ch.get("GuideName") or number), "group": GROUP,
                         "logo": "", "num": number, "tvg_id": "", "url": stream_url(provider, number),
                         "format": "ts"})
-    return {"groups": [GROUP] if streams else [], "streams": streams}
+    return {"groups": [GROUP] if streams else [], "streams": streams, "tuners": _tuners(provider)}
+
+
+def _tuners(provider):
+    """How many tuners the device has (/discover.json TunerCount), 0 when it does not answer.
+
+    The hub holds at most that many sessions on the provider, so a QUATRO in two lineups (or
+    beside Channels DVR's own tuner source) is never asked for a fifth tune it cannot give.
+    Best effort: a lineup the tuner answers without discover still lists its channels."""
+    try:
+        resp = get(base(provider) + "/discover.json", provider, label="HDHomeRun discover")
+        try:
+            data = resp.json()
+        finally:
+            resp.close()
+    except Exception as e:  # noqa: BLE001 - the count is a cap, not the catalog; unknown stays uncapped
+        log.warning("HDHomeRun discover.json not read, tuner count unknown: %s", e)
+        return 0
+    try:
+        return max(0, int(data.get("TunerCount") or 0))
+    except (AttributeError, TypeError, ValueError):
+        log.warning("HDHomeRun discover.json is not what a tuner answers, tuner count unknown")
+        return 0
 
 
 def test_connection(provider):

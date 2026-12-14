@@ -1,11 +1,13 @@
 """HDHomeRun provider: catalog from the tuner, server handling, and the direct M3U address with transcoding off."""
 
 import json
+import tempfile
 import unittest
+from unittest import mock
 
 from app import providers
 from app.guide import output
-from app.providers import hdhomerun, net
+from app.providers import catalog, hdhomerun, net
 from tests.test_providers_support import FakeProvider
 from tests.test_server_api import ApiTestCase
 
@@ -32,6 +34,42 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(got["groups"], ["HDHomeRun"])
         self.assertEqual([(s["stream_id"], s["name"], s["format"]) for s in got["streams"]], [("7.1", "WABC-DT", "ts")])
         self.assertTrue(got["streams"][0]["url"].endswith(":5004/auto/v7.1"))
+
+    def test_discover_reads_the_tuner_count(self):
+        self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
+        self.fake.set("/discover.json", (200, {"Content-Type": "application/json"},
+                                         json.dumps({"TunerCount": 2}).encode()))
+        self.assertEqual(hdhomerun.fetch_catalog(self.provider)["tuners"], 2)
+
+    def test_discover_count_survives_a_discover_failure(self):
+        # A tuner that answers the lineup but not discover: the count is unknown (0), never an error.
+        self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
+        with self.assertLogs("coax.providers.hdhomerun", "WARNING"):
+            self.assertEqual(hdhomerun.fetch_catalog(self.provider)["tuners"], 0)
+
+    def test_discover_that_is_not_an_object_is_an_unknown_count(self):
+        self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
+        self.fake.set("/discover.json", (200, {"Content-Type": "application/json"}, b'["unavailable"]'))
+        with self.assertLogs("coax.providers.hdhomerun", "WARNING"):
+            self.assertEqual(hdhomerun.fetch_catalog(self.provider)["tuners"], 0)
+
+    def test_refresh_keeps_the_tuner_count_when_discover_fails(self):
+        with tempfile.TemporaryDirectory() as data, mock.patch.object(catalog, "DATA_DIR", data):
+            self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
+            self.fake.set("/discover.json", (200, {"Content-Type": "application/json"}, b'{"TunerCount": 4}'))
+            catalog.refresh(self.provider)
+            self.fake.set("/discover.json", (500, {}, b""))
+            catalog.refresh(self.provider)
+            self.assertEqual(catalog.load("p3")["tuners"], 4)
+
+    def test_a_new_tuner_address_does_not_keep_the_old_count(self):
+        with tempfile.TemporaryDirectory() as data, mock.patch.object(catalog, "DATA_DIR", data):
+            self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, json.dumps(LINEUP).encode()))
+            self.fake.set("/discover.json", (200, {"Content-Type": "application/json"}, b'{"TunerCount": 4}'))
+            catalog.refresh(self.provider)
+            self.fake.set("/discover.json", (500, {}, b""))
+            catalog.refresh(dict(self.provider, server=self.fake.url.replace("127.0.0.1", "localhost")))
+            self.assertNotIn("tuners", catalog.load("p3"))
 
     def test_not_a_tuner(self):
         self.fake.set("/lineup.json", (200, {"Content-Type": "application/json"}, b'{"channels": []}'))
@@ -85,6 +123,13 @@ class DirectUrlTests(unittest.TestCase):
     def test_tuner_address_with_transcoding_off(self):
         cfg = config("off", self.HD_FIRST)
         self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "http://192.168.1.50:5004/auto/v7.1")
+
+    def test_no_direct_address_when_the_tuner_transcodes_on_input(self):
+        # "Transcode on input" on the tuner provider: the video must pass through coax's transcoder, so
+        # the playlist keeps coax's own address even with the global setting off.
+        cfg = config("off", self.HD_FIRST)
+        cfg["providers"][0]["transcode_input"] = True
+        self.assertEqual(output.direct_url(cfg, cfg["channels"][0]), "")
 
     def test_coax_address_with_transcoding_on(self):
         cfg = config("1080p60", self.HD_FIRST)

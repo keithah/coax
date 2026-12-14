@@ -9,6 +9,26 @@ import unittest
 from app import config as configmod
 
 
+class ProviderTranscodeInputTest(unittest.TestCase):
+    def cfg(self, **provider):
+        base = configmod.default_provider()
+        base.update({"id": "p1", "name": "P1", "type": "hdhomerun", "server": "http://192.168.1.50",
+                     "lines": [{"id": "l1", "name": "Line 1", "server": "", "username": "", "password": "",
+                                "search": "", "replace": "", "max_streams": 0}]})
+        base.update(provider)
+        cfg = configmod.default_config()
+        cfg["providers"] = [base]
+        return configmod.fill_defaults(cfg)
+
+    def test_toggle_kept_and_defaulted_off(self):
+        self.assertIs(self.cfg()["providers"][0].get("transcode_input", False), False)
+        self.assertIs(self.cfg(transcode_input=True)["providers"][0]["transcode_input"], True)
+
+    def test_non_boolean_refused(self):
+        with self.assertRaises(configmod.ConfigError):
+            configmod.validate(self.cfg(transcode_input="yes"))
+
+
 class SportsConfigTest(unittest.TestCase):
     def test_default(self):
         self.assertEqual(configmod.fill_defaults({})["sports"], {"pinned": [], "guide": [], "favorites": [], "filter": configmod.sports_filter(None)})

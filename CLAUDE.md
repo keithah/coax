@@ -428,6 +428,10 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   `/providers/m3u/sources/<key>`; loads the first 750 channels of a custom source; uses mpv. Guide programs are
   filed by channel number: after a renumber only `PUT /dvr/guide?force=true` fixes them (a source reload and the
   lineup's guide download do not; measured Dec 8). Its own HDHomeRun search is never answered by coax.
+  It holds only about 6 s of an HLS source and plays at the newest segment of the playlist (`tuner.hls.buffer_seconds`
+  in `/dvr/activity`, 5.2 to 7.4 over a minute of a live direct-HLS stream, Dec 13, 2026). Recordings by hand:
+  `POST /dvr/jobs/new` answers the job (`ID` `<time>-ch<number>`), `DELETE /dvr/jobs/<id>` answers 200, then 404 for
+  a job already gone, and the same airing or another can be made again at once (checked on production Dec 13).
 - **Event lookups:** slot names starting 6 h back (`RESOLVE_BACK`) to 48 h ahead (`RESOLVE_AHEAD`), after each
   pass that is not the 5-minute tick; a miss is asked again after 2 h (`RESOLVE_RETRY`); one team and a time match
   within 30 min (`CLOCK_NEAR`); a Gracenote airing and an ESPN game within 1 h are one game (`AIRING_NEAR`);
@@ -448,7 +452,7 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - **Smart Standby:** placeholder blocks at once; `dead` blocks on the 3rd confirmed takeover within 6 h;
   `frozen`/`novideo` rank only; blocks 12 h / 24 h / 3 days within a week; proven = 10 clean minutes.
 - **ffmpeg (1.0.6):** input `-dts_delta_threshold 86400 -fflags +discardcorrupt -probesize 1000000
-  -analyzeduration 1000000` (tsloop transcode adds 5 MB / 3 s), transcode `-drc_scale:a 0` (1.0.7-11); passthrough `-map 0:v? -map 0:a? -c copy
+  -analyzeduration 1000000` (tsloop in transcode too since Dec 12, 2026: its 5 MB / 3 s probe is gone; not yet run on a real TS feed), transcode `-drc_scale:a 0` (1.0.7-11); passthrough `-map 0:v? -map 0:a? -c copy
   -copyts`; transcode `-i pipe:0 -map 0:v:0? -map 0:i:<best audio PID>?`, audio
   `aresample=async=1:min_hard_comp=0.1`, 48 kHz, AC-3 5.1 640k with the Dolby setting, else AAC stereo 192k, fixed per DVR connection (1.0.7-4); output `-output_ts_offset ... -f mpegts`.
   Presets `1080p60` (6M), `1080p30`/`720p60` (4.5M), `720p30` (3M), plus 50 Hz variants. Jellyfin ffmpeg 8.1.3.
@@ -682,6 +686,16 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
+- Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real
+  engine, a local 4 s HLS feed, a 24 s feed pause), never on a Channels DVR. Not tested on a player: the
+  `EXT-X-DISCONTINUITY` at a failover, a Switch on a serving session, and how Channels DVR takes a window that
+  starts three target durations long. A Switch onto a stream that only plays as MPEG-TS is refused on a serving
+  session; a failover onto one inside the engine is not handled.
+- Plex: after the 20 s wait for another title's probe, a decision is made without the file's facts (direct play is
+  tried; a conversion is refused as "not read yet" while heavy conversion is off). Waiting longer was the old
+  behavior that stalled unrelated titles; left as it is.
+- A moved game's recording (the job deleted and made again) ran against the fake DVR and, by hand, as the same two
+  calls on production; the syncer itself was not run live.
 - The transcode audio filter has not had a 10+ minute live watch on a healthy HE-AAC feed.
 - Audit of every engine switch trigger against "no switch while the reserve is healthy and the feed still
   delivers" (playlist errors after 5 retries, about 18 s, mark a stream failed).

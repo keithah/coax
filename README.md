@@ -1832,10 +1832,10 @@ section. Everything is saved in `data/config.json`.
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
 | Guide | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
-| General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history, the Channels DVR viewing history and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
+| General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history, the Channels DVR viewing history, the game channels' numbers and Record requests, and Plex's resume points and watched marks. *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). See [GPU transcoding](#gpu-transcoding). |
 | General | Sports schedules | *TheSportsDB API key* (optional): adds leagues ESPN does not cover and is a fallback when ESPN is down, and describes event slots no league covers. A paid (premium) key adds every game of the day and TV listings by country. See [Sports](#sports) and [Event channels](#event-channels). |
-| Transcode | Transcode warning | With an HDHomeRun provider set up and transcoding off, the Transcode section warns that HDHomeRun channels then play straight from the tuner and never fail over. See [HDHomeRun](#hdhomerun). |
+| Transcode | Transcode warning | With an HDHomeRun provider set up and transcoding off, the Transcode section warns that HDHomeRun channels then play straight from the tuner and never fail over — unless that provider has *Transcode on input* on. See [HDHomeRun](#hdhomerun). |
 | Transcode | Always send Dolby Digital 5.1 (640 kbps) | Transcoding only. Every channel goes out as Dolby Digital 5.1; off means AAC stereo at 192 kbps. See [Presets](#presets). |
 | Transcode | Audio language | Transcoding only. The language coax plays when a channel carries it; otherwise the provider's main track. |
 | Outputs | Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** is the one Plex sign-in for everything coax does with Plex. It works without the Plex server: coax keeps the sign-in to read Plex's guide (*Plex guide data*, below). With the Plex server switched on, the same sign-in claims the server for your Plex account and sets it up. **Disconnect** forgets the sign-in and takes Coax out of your Plex account (a coax started without the Plex server cannot remove it: Coax stays listed in your Plex account until you remove it there, or press Disconnect once the Plex server is set up). The status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default), *Always convert old formats* (off by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
@@ -2109,8 +2109,9 @@ coax can read an HDHomeRun antenna tuner on your network directly, so your local
 
 - **Transcoding on (recommended):** coax plays the tuner like any other provider. If the tuner is busy or loses the signal, the channel fails over to its FastChannels or IPTV backup, and the player keeps going because every feed leaves coax in the same format. The tuner sends MPEG-TS while most backups are HLS, which coax plays with its other engine, so this failover starts a new one: the picture stops for a few seconds, then the channel continues from the backup. The output clock carries over, and the HLS backup joins only as far behind live as the viewer was, so nothing already shown is replayed. The same happens the other way, from an HLS stream to an HDHomeRun backup, but there the HLS reserve is not carried over, so the viewer skips forward to the tuner's live picture.
 - **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. In passthrough coax never fails over between streams on its own once a channel is playing, because a switch from the tuner's MPEG-2 to a backup's H.264 mid-stream can freeze the player. The tuner can still play through coax: when its stream is not a channel's main stream (a tune falls back to it when the streams ahead of it are blocked or failing), or when you press *Switch* on the Status page.
+- **Transcode on input (per provider):** every provider can instead carry *Transcode on input* on its card. That provider's streams then play through coax's transcoder (1080p60) even with the global setting off, so an HDHomeRun's MPEG-2 is converted on input: its channels keep failover to their backups and one fixed output format, while every other stream still passes through untouched. The playlist never points at the tuner for such a provider, and the Settings warning stands down for it. No effect while the global setting is on.
 
-**Its tuners.** An HDHomeRun has two to four tuners. coax does not count them: when all are busy the tuner says so and coax moves on to the next stream. If Channels DVR also has the HDHomeRun as its own source (for recordings, say), the two share the tuners without seeing each other, so remove it from Channels DVR once your channels come from coax.
+**Its tuners.** An HDHomeRun has two to four tuners. coax reads the count on every refresh (`/discover.json`) and never holds more tunes on the provider than the device has tuners, so a fifth tune falls back to the next stream instead of being refused by the tuner mid-play. If Channels DVR also has the HDHomeRun as its own source, the two share the tuners without seeing each other: remove it from Channels DVR once your channels come from coax, or channels will appear twice and recordings can lose a tuner to a coax tune (and the other way round).
 
 **Its guide.** The tuner gives channel names and numbers only, no guide ids. Auto-match finds the Gracenote station by call sign (WABC-DT, for example), which works well for local stations.
 
@@ -2386,11 +2387,13 @@ games, in every competition it plays in, so a club's cup game shows up next to i
 names it (`#/sports/browse?league=...` or `?team=...`), so the browser's Back button returns to where you were and
 the address can be bookmarked. A league opened that way is shown even in its off-season.
 
-Each game has a badge for the best of your sources that can play it (FastChannels, HDHomeRun or IPTV), or a
-highlighted *No source* when none of them carries it. Tap or hover the badge to see every source, best first, and why
+Each game row leads with the networks carrying it (the US ones; every country's when none is US), then a
+badge per provider that has it — FastChannels, HDHomeRun, your IPTV providers — or a highlighted *No source*
+when none of them carries it. Tap or hover the badges to see every source, best first, and why
 coax thinks it carries the game. An event without two teams (a fight card, a race, a golf tournament) is found by its
 name: a stream or guide listing named for it (*UFC 335*, *Grant Thornton Invitational*) with a time during the
-event.
+event. A tuner channel whose name is a call sign (*KTVU*) counts for its
+network (FOX): coax reads the call sign to network map from your Gracenote lineup index.
 
 A game carried only on a streaming service or pay-per-view (a WWE premium live event on Netflix, a PPV fight) lands
 like any other game: on the row, with its networks named, and its sources ranked. A 4K/UHD feed is never picked
@@ -2414,8 +2417,9 @@ There are two controls, and they do different things:
   off removes those channels at the next refresh. Pins and switches are saved in coax, so every device sees the same
   page.
 
-**What a game channel shows in the guide.** Its program is titled with the league and named for the matchup, with
-an *Upcoming* program before the start. With a Gracenote guide picked under Settings > Guide > *Gracenote details*
+**What a game channel shows in the guide.** Its program is titled with the matchup (the league is its subtitle),
+with an *Upcoming* program before the start that says when the game begins ("Starts in 2h 15m · Sat Dec 13,
+3:00 PM"). With a Gracenote guide picked under Settings > Guide > *Gracenote details*
 (your Channels DVR's guide, or your Plex guide sources), a game that guide also lists (an airing that names both
 teams and starts within half an hour of the game) takes that listing's description and picture. Nothing extra is downloaded for it, and the
 listing's own program id is never written into coax's guide, so a Channels DVR pass for the original airing does not

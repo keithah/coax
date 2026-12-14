@@ -122,7 +122,8 @@ class FindTest(unittest.TestCase):
         class Reader:
             def search(self, text, channels, start, stop, limit):
                 self.asked = (text, channels)
-                return [Program("ch.one", KICKOFF, "Premier League: Bournemouth vs Arsenal"),
+                assert "CH.ONE" in channels, "the index compares channel ids case-sensitively"
+                return [Program("CH.ONE", KICKOFF, "Premier League: Bournemouth vs Arsenal"),
                         Program("ch.two", KICKOFF, "Premier League: Arsenal Women vs Bournemouth Women"),
                         Program("ch.two", KICKOFF + 3600, "Premier League: Bournemouth vs Arsenal")]
 
@@ -130,7 +131,7 @@ class FindTest(unittest.TestCase):
         cats = {3: {"streams": [stream(9, "Channel One", tvg="CH.ONE"), stream(10, "Channel Two", tvg="ch.two")]}}
         got = find([game()], cats, guide={3: reader})["g1"]
         self.assertEqual([(s["stream_id"], s["evidence"]) for s in got], [(9, True)])
-        self.assertEqual(reader.asked, ("bournemouth arsenal", ["ch.one", "ch.two"]))
+        self.assertEqual(reader.asked, ("bournemouth arsenal", ["CH.ONE", "ch.two"]))
         late = game(start=KICKOFF + 2 * 86400)
         self.assertEqual(find([late], cats, guide={3: reader})["g1"], [])
 
@@ -200,6 +201,106 @@ class FindTest(unittest.TestCase):
         self.assertEqual([s["stream_id"] for s in got], [2])
         only = {3: {"streams": [stream(1, "FOX 4K", "US Sports")]}}
         self.assertEqual(find([game(casts=[cast("Fox")])], only)["g1"], [])
+
+    def test_guide_channel_ids_are_case_sensitive(self):
+        # The guide index compares channel ids case-sensitively ("TV20WMYD.us"): a program from
+        # "CH.ONE" must attach only to the stream whose tvg-id is "CH.ONE", never to "ch.one".
+        Program = namedtuple("Program", "channel start title")
+
+        class Reader:
+            def search(self, text, channels, start, stop, limit):
+                self.asked = channels
+                return [Program("CH.ONE", KICKOFF, "Bournemouth v Arsenal"),
+                        Program("ch.one", KICKOFF, "Bournemouth v Arsenal")]
+
+        reader = Reader()
+        cats = {3: {"streams": [stream(1, "Upper", tvg="CH.ONE"), stream(2, "Lower", tvg="ch.one")]}}
+        now = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
+        got = match.find(CONFIG, [game()], catalogs=cats, now=now, guide={3: reader})["g1"]
+        self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2])   # each program to its own stream
+        self.assertEqual(reader.asked, ["CH.ONE", "ch.one"])              # asked as written, both cases
+
+    def test_tuner_callsign_matches_its_network(self):
+        # A tuner names its channels by call sign ("KTVU-HD"), and a game names the network
+        # ("FOX"). The map is the Gracenote index's: call sign -> its affiliate network.
+        stations = {"calls": {"KTVU": "FOX", "KPIX": "CBS", "KGO": "ABC", "WCBS": "CBS"}}
+        cats = {2: {"streams": [stream("2.1", "KTVU-HD", "HDHomeRun"), stream("5.1", "KPIX-TV", "HDHomeRun"),
+                                stream("7.1", "KGO-HD", "HDHomeRun")]}}
+        got = find([game(casts=[cast("Fox"), cast("CBS"), cast("ABC")])], cats, stations=stations)["g1"]
+        self.assertEqual([s["stream_id"] for s in got], ["2.1", "5.1", "7.1"])
+        self.assertEqual([s["why"] for s in got],
+                         ["broadcaster Fox (KTVU)", "broadcaster CBS (KPIX)", "broadcaster ABC (KGO)"])
+        self.assertEqual([s["provider_kind"] for s in got], ["hdhomerun"] * 3)
+        self.assertEqual(match.badge(got), "hdhomerun")
+
+    def test_numbered_tuner_name_is_bare_only_for_a_broadcast_network(self):
+        cats = {2: {"streams": [stream("703", "ESPN 3", "HDHomeRun"), stream("11.1", "FOX 11", "HDHomeRun")]}}
+        got = find([game(casts=[cast("ESPN"), cast("Fox")])], cats)["g1"]
+        self.assertEqual([s["stream_id"] for s in got], ["11.1"])
+
+    def test_tuner_callsign_needs_the_index(self):
+        # Without the station map a tuner channel is just a call sign: it never matches a network name.
+        cats = {2: {"streams": [stream("2.1", "KTVU-HD", "HDHomeRun")]}}
+        self.assertEqual(find([game(casts=[cast("Fox")])], cats)["g1"], [])
+        self.assertEqual(find([game(casts=[cast("Fox")])], cats, stations={})["g1"], [])
+
+    def test_tuner_subchannel_is_not_the_network(self):
+        # 2.2 is a diginet under the same call sign, not the FOX affiliate proper. The name
+        # carries the call sign too, so the stream-id guard (.2 and up) is what excludes it.
+        stations = {"calls": {"KTVU": "FOX"}}
+        cats = {2: {"streams": [stream("2.1", "KTVU-HD", "HDHomeRun"), stream("2.2", "KTVU 2.2", "HDHomeRun"),
+                                stream("2.3", "FOXWX", "HDHomeRun")]}}
+        got = find([game(casts=[cast("Fox")])], cats, stations=stations)["g1"]
+        self.assertEqual([s["stream_id"] for s in got], ["2.1"])
+
+    def test_tuner_callsign_spellings(self):
+        # GuideNames vary: "KTVU FOX", "WCBS-TV (CBS)", a Canadian "CBC" station, and a plain
+        # "FOX 11" is the network by name, not a call sign at all.
+        stations = {"calls": {"KTVU": "FOX", "WCBS": "CBS"}}
+        cats = {2: {"streams": [stream("2.1", "KTVU FOX", "HDHomeRun"), stream("2.1c", "WCBS-TV (CBS)", "HDHomeRun"),
+                                stream("11.1", "FOX 11", "HDHomeRun")]}}
+        got = find([game(casts=[cast("Fox"), cast("CBS")])], cats, stations=stations)["g1"]
+        self.assertEqual([(s["stream_id"], s["why"]) for s in got],
+                         [("2.1", "broadcaster Fox (KTVU)"), ("2.1c", "broadcaster CBS (WCBS)"),
+                          ("11.1", "broadcaster Fox")])
+
+    def test_callsign_tier_is_tuners_only(self):
+        # The bridge is for tuners: an IPTV stream named like a call sign never becomes the
+        # network's source, and a tuner call sign absent from the map matches nothing.
+        stations = {"calls": {"KTVU": "FOX"}}
+        iptv = {3: {"streams": [stream(9, "KTVU-HD", "HDHomeRun")]}}
+        self.assertEqual(find([game(casts=[cast("Fox")])], iptv, stations=stations)["g1"], [])
+        unmapped = {2: {"streams": [stream("22.1", "KRCB-DT", "HDHomeRun")]}}
+        self.assertEqual(find([game(casts=[cast("Fox")])], unmapped, stations=stations)["g1"], [])
+
+    def test_a_duplicate_tv_entry_keeps_a_streaming_package_match(self):
+        # Two sources report the same network in the same country, one TV and one streaming: the
+        # merged entry must still allow package matching (the streaming kind wins the merge).
+        cats = {3: {"streams": [stream(7, "Arsenal v. Bournemouth", "US| Peacock Events")]}}
+        casts = [{"country": "US", "name": "Peacock", "kind": "tv"},
+                 {"country": "US", "name": "Peacock", "kind": "streaming"}]
+        got = find([game(casts=casts)], cats)["g1"]
+        self.assertEqual([s["stream_id"] for s in got], [7])
+
+    def test_us_broadcasts_keeps_an_unknown_country_when_there_is_no_us(self):
+        # The row says who carries the game, as the README promises; matching keeps its own rule.
+        self.assertEqual([c["name"] for c in match.us_broadcasts(
+            [{"country": "Japan", "name": "Fuji TV", "kind": "tv"}])], ["Fuji TV"])
+
+    def test_same_network_in_two_countries_matches_both(self):
+        # No US cast: both countries' same-named networks match their own country's streams.
+        cats = {3: {"streams": [stream(1, "GB: Sky Sports Main Event"), stream(2, "IE: Sky Sports Main Event")]}}
+        casts = [cast("Sky Sports Main Event", country="United Kingdom"),
+                 cast("Sky Sports Main Event", country="Ireland")]
+        got = find([game(casts=casts)], cats)["g1"]
+        self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2])
+
+    def test_a_us_cast_does_not_hide_other_countries(self):
+        # Matching stays general: a US cast alongside a GB cast still matches the GB stream.
+        cats = {3: {"streams": [stream(1, "US: Peacock"), stream(2, "GB: Sky Sports Main Event")]}}
+        casts = [cast("Peacock", "streaming"), cast("Sky Sports Main Event", country="United Kingdom")]
+        got = find([game(casts=casts)], cats)["g1"]
+        self.assertEqual(sorted(s["stream_id"] for s in got), [1, 2])
 
     def test_replays_never_count(self):
         cats = {3: {"streams": [stream(1, "Arsenal v. Bournemouth (Replay)", "Peacock"),
