@@ -6,17 +6,133 @@ app.guide.output, so they cannot drift from the M3U), windowed EPG from the guid
 through the caller's lookup (the server's CatalogCache, fed from the on-disk catalogs).
 """
 
+import hashlib
+import importlib
 import logging
 
 log = logging.getLogger("coax.pvr")
 
+# Game channels keep their pool number (6000-6299); their PVR uid is 1_000_000_000 + that
+# number: a synthetic reserved range, disjoint from config channel ids (validated
+# <= 10**9) and from the sports per-game channel_id counter (900000000 up, int32-safe).
+GAME_UID_BASE = 1_000_000_000
+
+# D-A1 (maintainer, Dec 2026): Option 1 approved - hand Kodi the provider DRM manifest
+# verbatim per channel, but only with complete DRM data; honoring it costs hub accounting/
+# failover for those channels. Deferred future work: Option 2 coax-proxied short
+# manifest/license URLs, if secrets or the Omega 1024-char truncation ever demand it.
+D_A1_APPROVED = True
+
+
+def _output(output):
+    return output if output is not None else importlib.import_module("app.guide.output")
+
+
+def _base_url(cfg):
+    return (((cfg or {}).get("server") or {}).get("base_url") or "").strip().rstrip("/")
+
+
+def is_game(ch, output=None):
+    try:
+        return bool(_output(output).is_game(ch))
+    except Exception:  # noqa: BLE001 - fall back to the marker key itself
+        return isinstance(ch, dict) and "game_number" in ch
+
+
+def channel_uid(ch, output=None):
+    """The stable PVR uid: a normal channel's config id, a game channel's reserved range."""
+    if is_game(ch, output):
+        return GAME_UID_BASE + int(ch["game_number"])
+    return int(ch["id"])
+
 
 def lineups(cfg):
-    return []
+    """Every lineup, disabled included with enabled:false (the addon picks its instance)."""
+    return [{"id": str(lineup.get("id")), "name": lineup.get("name") or str(lineup.get("id")),
+             "enabled": lineup.get("enabled", True) is not False}
+            for lineup in (cfg or {}).get("lineups") or []]
+
+
+def _main_ref(cfg, ch):
+    """(ref, stream) of the channel's first non-disabled ref on an enabled provider: the same
+    resolution output._hls_main_url uses. The catalog stream is filled in by the caller."""
+    providers = {p["id"]: p for p in (cfg or {}).get("providers") or []
+                 if isinstance(p, dict) and p.get("enabled", True) is not False}
+    for ref in ch.get("streams") or []:
+        if isinstance(ref, dict) and not ref.get("disabled") and ref.get("provider") in providers:
+            return ref, providers
+    return None, providers
+
+
+def _catalog_stream(catalog_lookup, provider_id, stream_id):
+    if catalog_lookup is None:
+        return None
+    try:
+        return catalog_lookup(provider_id, str(stream_id)) or None
+    except Exception:  # noqa: BLE001 - no catalog: the TS/HLS decision below still works
+        log.warning("pvr: catalog lookup failed for %s/%s", provider_id, stream_id, exc_info=True)
+        return None
+
+
+def _direct_hls(cfg, lineup_id, output):
+    try:
+        return bool(output.lineup_direct_hls(cfg, lineup_id))
+    except Exception:  # noqa: BLE001 - a failed lookup keeps the TS registration
+        log.exception("pvr: direct-HLS lookup failed for lineup %s", lineup_id)
+        return False
+
+
+def stream_desc(cfg, lineup_id, ch, base_url, catalog_lookup=None, direct_hls=None, output=None):
+    """The typed stream object for one channel (decision order per the Kodi plan, Task 4).
+
+    The flat "stream_url" mirror is always this object's "url". Stream URLs are coax's own
+    (built from the Base URL); output.direct_url() - the tuner-direct exception in the M3U -
+    never leaks into /pvr/v1.
+    """
+    base = (base_url or "").rstrip("/")
+    uuid = ch.get("uuid") or ""
+    if direct_hls is None:
+        direct_hls = _direct_hls(cfg, lineup_id, _output(output))
+    if direct_hls:
+        return {"kind": "hls", "url": "%s/stream/%s.m3u8" % (base, uuid), "is_realtime": True}
+    return {"kind": "ts", "url": "%s/stream/%s.ts" % (base, uuid), "is_realtime": True}
 
 
 def channels(cfg, lineup_id, catalog_lookup=None, output=None):
-    return []
+    """Channel records for one lineup: output.numbered() (order, numbers, games) and
+    output.grouped() (group lists) verbatim. A disabled lineup numbers to [] here, so the
+    answer is 200 []. Unknown lineup: output.numbered raises KeyError (the handler 404s first).
+    """
+    output = _output(output)
+    base = _base_url(cfg)
+    rows = output.numbered(cfg, lineup_id)
+    try:
+        grouped_rows = output.grouped(cfg, lineup_id)
+    except Exception:  # noqa: BLE001 - groups are decoration: never empty the channel list for them
+        log.exception("pvr: groups lookup failed for lineup %s", lineup_id)
+        grouped_rows = []
+    groups_by = {}
+    for ch, groups in grouped_rows:
+        groups_by[output.tvg_id(ch)] = list(groups)
+    direct = _direct_hls(cfg, lineup_id, output)
+    out = []
+    for ch, number, name in rows:
+        groups = groups_by.get(output.tvg_id(ch))
+        if groups is None:      # game channels are absent from grouped(): their own group only
+            groups = [g for g in [ch.get("group") or ""] if g]
+        desc = stream_desc(cfg, lineup_id, ch, base, catalog_lookup=catalog_lookup,
+                           direct_hls=direct, output=output)
+        out.append({
+            "uid": channel_uid(ch, output),
+            "number": "" if number is None else str(number),
+            "name": name or ch.get("name") or "",
+            "logo": ch.get("logo") or "",
+            "group": groups[0] if groups else "",
+            "groups": groups,
+            "stream_url": desc["url"],
+            "stream": desc,
+        })
+    return out
 
 
 def epg(cfg, lineup_id, programmes, channel_uid=None, output=None):

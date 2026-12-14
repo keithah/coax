@@ -1568,8 +1568,25 @@ class Handler(BaseHTTPRequestHandler):
     def h_pvr_lineups(self):
         return lazy("app.pvr").lineups(self.app.store.get())
 
+    def _pvr_catalog_stream(self, provider_id, stream_id):
+        """One catalog stream for the PVR stream-kind decision, from the on-disk catalogs (via
+        CatalogCache): no catalog or a broken one reads as no stream, never an error here."""
+        try:
+            entry = self.app.catalogs.get(provider_id)
+        except Exception:  # noqa: BLE001 - the TS/HLS decision stands without catalog data
+            log.warning("pvr: catalog of %s unreadable", provider_id, exc_info=True)
+            return None
+        return entry["by_id"].get(str(stream_id)) if entry else None
+
     def h_pvr_channels(self, lineup_id):
-        return lazy("app.pvr").channels(self.app.store.get(), lineup_id)
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        if not (cfg["server"].get("base_url") or "").strip():
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
+            cfg = self.app.with_provider_numbers(cfg)
+        return lazy("app.pvr").channels(cfg, lineup_id, catalog_lookup=self._pvr_catalog_stream,
+                                        output=lazy("app.guide.output"))
 
     def h_pvr_epg(self, lineup_id):
         return lazy("app.pvr").epg(self.app.store.get(), lineup_id, {})
