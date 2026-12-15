@@ -157,7 +157,9 @@ export function rowBadge(entry, pending) {
 
 // What "use this provider first" would do to `channels` (deduped by String(id), so a channel in two lineups is
 // planned once): move the provider's first playable stream to the top, else add its first station match at the
-// top, else skip the channel. A channel whose first playable stream already is that stream is in neither list.
+// top, else skip the channel. A channel whose only playable stream from the provider already plays first
+// is in neither list; with alternatives it stays in the changes, the picker's default being the stream
+// that already plays first (a no-op unless another is chosen).
 // Disabled and vanished streams are never candidates; a disabled ref keeps its flag and place. `was` and
 // `streams` hold ref objects only ({provider, stream_id, disabled?}); the rest is preview wording.
 export function planUseFirst(providerId, channels, matches) {
@@ -193,9 +195,12 @@ export function planUseFirst(providerId, channels, matches) {
 
     if (live.length) {
       const pick = live[0];
+      // Already first and no alternative from this provider: nothing to offer. With alternatives the
+      // channel still reaches the picker, whose default (choices[0]) is the stream already first.
       if (first &&
           String(first.provider) === pid &&
-          String(first.stream_id) === String(pick.stream_id)) continue;
+          String(first.stream_id) === String(pick.stream_id) &&
+          live.length === 1) continue;
 
       const rest = uniq.filter((s) => s !== pick).map(refOf);
       changes.push({

@@ -183,9 +183,14 @@ async function loadView(depth = 0) {
   S.view = v;
   renderView();
 }
+// One signature for both frame paths: the frame is rebuilt only when the effective grid (mode, the
+// other-tuners tab, the switched-on providers) actually changed, never because the two formats differed.
+function frameSignature() {
+  return `${gridOn()}|${othersTab() ? "others" : ""}|${onProviders().map((p) => p.id).join(",")}`;
+}
 function renderView() {
   // Grid headings belong to the frame: when the effective grid flips (tab or width), rebuild it whole.
-  const gridSig = `${gridOn()}|${othersTab() ? "others" : ""}|${onProviders().map((p) => p.id).join(",")}`;
+  const gridSig = frameSignature();
   if (S.frameGrid !== gridSig) { S.frameGrid = gridSig; renderFrame(); return; }
   normalizeFilters();
   const keep = captureFrameFocus();
@@ -392,7 +397,16 @@ function captureFrameFocus() {
 }
 function restoreFrameFocus(sig) {
   if (!sig?.sel) return false;
-  const el = root?.querySelector(sig.sel);
+  const shown = (e) => typeof e.getClientRects !== "function" || e.getClientRects().length > 0;
+  let el = root?.querySelector(sig.sel);
+  if (el && !shown(el)) {
+    // The control exists but is hidden at this width (the desktop Select all below 600px, the phone
+    // one above it): focus its visible counterpart in the other region instead of reporting a
+    // restore that lands nowhere. The signature's region prefix names the counterpart.
+    const alt = sig.sel.replace(/^\.(phone-select-all|table-wrap) /, (m, s) => s === "phone-select-all" ? ".table-wrap " : ".phone-select-all ");
+    const other = alt !== sig.sel ? root?.querySelector(alt) : null;
+    el = other && shown(other) ? other : null;
+  }
   if (!el) {
     // Focus was inside the catalog panel and its control has no replacement (Retry while a reload is
     // in flight): land on the search, so focus (and the panel's Escape/Tab trap) stays in the dialog.
@@ -441,7 +455,7 @@ function clearFilters() {
   S.filter = "all"; S.q = ""; S.lineup = ""; S.group = ""; S.tab = "dvr";
 }
 function renderFrameInner() {
-  S.frameGrid = `${gridOn()}|${onProviders().map((p) => p.id).join(",")}`;
+  S.frameGrid = frameSignature();
   const k = counters();
   const lineupOpts = S.lineups.map((l) => `<option value="${esc(l.id)}" ${S.lineup === l.id ? "selected" : ""}>${esc(l.name)}</option>`).join("");
   // The catalog panel is modal (aria-modal, focus trapped by onCatalogKey): the page behind it is inert
@@ -964,6 +978,39 @@ async function onClick(e) {
   }
 }
 
+// One enabled save at a time per channel, whichever control asked (the row switch or the side
+// panel's): a toggle made while a save is in flight records the latest intent and shares its
+// promise, and the loop sends that intent once the in-flight save lands, so answers can never
+// resolve out of order and leave the older state on screen. Each answer is assigned into the
+// channel as it lands; a failure changes nothing and rejects every waiter.
+const enabledToggles = new Map();
+async function setChannelEnabled(id, want) {
+  const cur = enabledToggles.get(id);
+  if (cur) { cur.want = want; return cur.promise; }
+  const entry = { want, promise: null };
+  entry.promise = (async () => {
+    try {
+      for (;;) {
+        const sending = entry.want;
+        const v = await api.updateChannel(id, { enabled: sending });
+        const c = chById(id);
+        if (c) Object.assign(c, v && typeof v === "object" ? v : { enabled: sending });
+        if (entry.want === sending) break;
+      }
+      return chById(id)?.enabled !== false;
+    } finally { enabledToggles.delete(id); }
+  })();
+  enabledToggles.set(id, entry);
+  return entry.promise;
+}
+// Every switch and row of a channel set from its confirmed state: after a save lands, and to put
+// the clicked switch back when one fails (never just the clicked switch alone).
+function syncEnabled(id) {
+  const on = chById(id)?.enabled !== false;
+  for (const el of $$(`tr[data-id="${CSS.escape(id)}"] [data-enabled]`, root)) el.checked = on;
+  for (const rowEl of $$(`tr[data-id="${CSS.escape(id)}"]`, root)) rowEl.classList.toggle("disabled", !on);
+}
+
 async function onChange(e) {
   const t = e.target;
   const tr = t.closest("tr[data-id]");
@@ -977,19 +1024,14 @@ async function onChange(e) {
     ids.forEach((x) => (t.checked ? S.selected.add(x) : S.selected.delete(x)));
     renderFrame();
   } else if (t.matches("[data-enabled]")) {
-    const c = chById(id);
     try {
-      const v = await api.updateChannel(id, { enabled: t.checked });
-      Object.assign(c, v && typeof v === "object" ? v : { enabled: t.checked });
-      tr.classList.toggle("disabled", !t.checked);
+      await setChannelEnabled(id, t.checked);
       // The same channel in another lineup has its own row and switch: keep both in step at once,
       // not only when the async lineup read lands (a stale twin would re-submit the old state).
-      const on = c.enabled !== false;
-      for (const el of $$(`tr[data-id="${CSS.escape(id)}"] [data-enabled]`, root)) el.checked = on;
-      for (const rowEl of $$(`tr[data-id="${CSS.escape(id)}"]`, root)) rowEl.classList.toggle("disabled", !on);
-      if (c.lineup_match) renderFrame();   // a doubtful lineup match leaves or joins To review with its switch
+      syncEnabled(id);
+      if (chById(id)?.lineup_match) renderFrame();   // a doubtful lineup match leaves or joins To review with its switch
       loadView();   // on or off moves it between tabs
-    } catch (err) { t.checked = !t.checked; toastError("Could not update channel", err); }
+    } catch (err) { syncEnabled(id); toastError("Could not update channel", err); }
   } else if (t.matches("[data-num]")) {
     const c = chById(id);
     const v = t.value.trim();
@@ -1235,6 +1277,17 @@ function useFirstPreview(providerId, channels) {
   }).finally(() => syncApply());
 }
 
+// Why a stream that has stopped being playable will not play first, or null when it can. The
+// provider_off and missing wording is the panel's existing refusal; a stream FastChannels now
+// reports blocked (fc_state) is refused the same way instead of being saved as the head.
+function playFirstRefusal(s) {
+  if (isPlayable(s)) return null;
+  if (s.provider_off) return ["That stream will not play first while its provider is off; showing the latest.", "Provider switched off"];
+  if (s.missing) return ["That stream is no longer in its provider's list and will not play first; showing the latest.", "Stream no longer listed"];
+  if (s.fc_state) return ["That stream is blocked by FastChannels and will not play first; showing the latest.", "FastChannels blocked"];
+  return ["That stream changed since the panel opened; showing the latest. Please try the edit again.", "Streams changed elsewhere"];
+}
+
 // One grid cell click: a filled cell makes its stream first, a + adds the station match first. The plan decides
 // (the cell's own stream is display context only), saved at once like dragging, then the page reloads.
 async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "", isAdd = false) {
@@ -1309,10 +1362,33 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
   } else {
     toast("Saved", `${pname} plays first on ${c.name}.`, "ok", 2500);
   }
-  if (S !== st) return;   // left (and maybe returned) during the save: never reload or refocus another page
   await reload();
   const savedOk = !r?.stale?.length;
   restoreEither(savedOk ? postSaveSig : focusSig, savedOk ? focusSig : postSaveSig);
+}
+
+// Lineups that number by position and so send no stored numbers: from the view's read-only notes
+// when it has answered, and from the loaded lineup settings before it has (a start number numbers
+// by position either way). A TV lineup whose numbers cannot be read sends coax's own numbers, so
+// the settings alone do not make it positional (the view's note says when they could be read).
+function positionalLineups() {
+  const positional = new Set((S.view?.lineups || []).filter((l) => l.number_note).map((l) => l.id));
+  for (const l of S.lineups || []) if (typeof l.start_number === "number") positional.add(l.id);
+  for (const l of S.offLineups || []) positional.add(l);   // sends nothing: no shared number can clash there
+  return positional;
+}
+// The channels whose stored numbers a renumber must not duplicate: the targets and every other
+// channel sharing a lineup with one, plus the live game rows of those lineups (6000-6299, not
+// config channels, but in a stored-number lineup one can hold the number being assigned). Game
+// rows ride as holders in the shape numberClashes reads; positional lineups filter them out there.
+function autoNumberNear(ids) {
+  const mine = new Set(ids), lineups = new Set(S.channels.filter((c) => mine.has(c.id)).flatMap(lineupsOf));
+  const near = S.channels.filter((c) => mine.has(c.id) || lineupsOf(c).some((l) => lineups.has(l)));
+  for (const r of S.view?.rows || []) {
+    if (r.game && lineups.has(r.lineup) && r.number !== "" && r.number != null)
+      near.push({id: `game:${r.lineup}:${r.number}`, number: r.number, lineups: [r.lineup], enabled: true});
+  }
+  return near;
 }
 
 function autoNumberModal() {
@@ -1353,16 +1429,9 @@ function autoNumberModal() {
     const ids = capturedIds;
     if (!ids.length) { toast("Nothing to renumber", `No coax channels are shown${shownUnder()}.`, "warn"); return; }
     const start = Number($("#anStart", m.el).value) || 1, step = Number($("#anStep", m.el).value) || 1, only = $("#anOnly", m.el).checked;
-    // A number another channel of the same lineups already has would be sent twice to Channels DVR.
-    const mine = new Set(ids), lineups = new Set(S.channels.filter((c) => mine.has(c.id)).flatMap(lineupsOf));
-    const near = S.channels.filter((c) => mine.has(c.id) || lineupsOf(c).some((l) => lineups.has(l)));
-    // Positional lineups send no stored numbers, so none can clash there: from the view's notes when it
-    // has answered, and from the loaded lineup settings themselves before it has (a start number or a
-    // TV lineup numbers by position either way).
-    const positional = new Set((S.view?.lineups || []).filter((l) => l.number_note).map((l) => l.id));
-    for (const l of S.lineups || []) if (typeof l.start_number === "number" || l.number_lineup) positional.add(l.id);
-    for (const l of S.offLineups || []) positional.add(l);   // sends nothing: no shared number can clash there
-    const clash = numberClashes(ids, near, start, step, only, positional);
+    // A number another channel (or a live game row) of the same lineup already has would be sent twice
+    // to Channels DVR; positional lineups send no stored numbers, so none can clash there.
+    const clash = numberClashes(ids, autoNumberNear(ids), start, step, only, positionalLineups());
     if (clash.length) { toast("Numbers clash", `${clash.slice(0, 5).join(", ")}${clash.length > 5 ? "…" : ""} would be given twice, or belong to another channel in the same lineup. Start somewhere free, or use a step of 1 or more.`, "warn", 8000); return; }
     try {
       const r = await api.autonumber({ start, step, ids, only_enabled: only });
@@ -2158,13 +2227,12 @@ async function sidePanel(c) {
       refs.splice(idx, 1);
     } else if (op.type === "disable") refs[idx].disabled = !!op.disabled;
     else if (op.type === "first") {
-      if (refs[idx].provider_off || refs[idx].missing) {
-        // The button is not offered for such a stream, but its provider may have been switched off
-        // (or stopped listing it) since the panel opened: say so instead of saving an order whose
-        // head cannot play.
-        refuse(...(refs[idx].provider_off
-          ? ["That stream will not play first while its provider is off; showing the latest.", cur, "Provider switched off"]
-          : ["That stream is no longer in its provider's list and will not play first; showing the latest.", cur, "Stream no longer listed"]));
+      // The button is not offered for a stream that cannot play, but it may have stopped being one
+      // (provider switched off, no longer listed, or FastChannels-blocked) since the panel opened:
+      // say so instead of saving an order whose head cannot play.
+      const refusal = playFirstRefusal(refs[idx]);
+      if (refusal) {
+        refuse(refusal[0], cur, refusal[1]);
         return;
       }
       const [x] = refs.splice(idx, 1);
@@ -2236,12 +2304,14 @@ async function sidePanel(c) {
     const t = e.target.closest("[data-side-on]");
     if (!t) return;
     try {
-      const v = await api.updateChannel(c.id, { enabled: t.checked });
+      await setChannelEnabled(c.id, t.checked);
       if (S !== st || !S) return;   // left the page: the server took it; never touch page state
-      Object.assign(chById(c.id) || c, v && typeof v === "object" ? v : { enabled: t.checked });
       renderFrame();   // counters, To review and the row's switch
       loadView();      // on or off moves it between tabs
-    } catch (err) { if (S === st) { t.checked = !t.checked; toastError("Could not update channel", err); } }
+    } catch (err) {
+      // Back to the last confirmed state (the shared save assigned nothing on failure).
+      if (S === st) { t.checked = chById(c.id)?.enabled !== false; toastError("Could not update channel", err); }
+    }
   });
   m.el.addEventListener("click", async (e) => {
     const b = e.target.closest("[data-side]");

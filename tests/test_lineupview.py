@@ -102,8 +102,16 @@ class Rows(Case):
         self.assertEqual([(l["id"], l["number_note"]) for l in lineupview.build(cfg, {}, None)["lineups"]],
                          [("a", ""), ("b", "start number")])
         cfg["lineups"] = [{"id": "c", "channels": [1], "number_lineup": "USA-X", "number_lineup_name": "Cable Town"}]
+        # Round 12: a TV lineup that cannot be read gives no TV note, so the lineup falls back to coax's own
+        # numbers (a start number when it has one, otherwise no note). A readable TV lineup keeps its name.
         with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {}}):
+            self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "")
+        with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {"111": "10"}}):
             self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "Cable Town")
+        cfg["lineups"] = [{"id": "c", "channels": [1], "number_lineup": "USA-X", "number_lineup_name": "Cable Town",
+                           "start_number": 500}]
+        with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {}}):
+            self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "start number")
         # Round 11: under "ignore" numbering the note is "DVR numbers" even when the lineup also carries
         # a start number or a number lineup: the DVR ignores both for this source, and the row shows the
         # numbers it assigns.

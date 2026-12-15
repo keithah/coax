@@ -96,11 +96,11 @@
   --accent-grad: linear-gradient(135deg, #14B8A6 0%, #0891B2 55%, #4F46E5 100%);
   --accent-soft: rgba(8, 145, 178, .10);
   --accent-ring: rgba(8, 145, 178, .38);
-  --copper: #92400E;
+  --copper: #B45309;
   --copper-soft: rgba(217, 119, 6, .12);
   --ok: #047857;
   --ok-soft: rgba(4, 120, 87, .10);
-  --warn: #92400E;
+  --warn: #B45309;
   --warn-soft: rgba(217, 119, 6, .12);
   --bad: #C2272D;
   --bad-soft: rgba(194, 39, 45, .09);
@@ -303,6 +303,9 @@ select.input { appearance: none; padding-right: 32px; background-image: linear-g
 .badge { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--surface-3); color: var(--text-2); border: 1px solid var(--border); white-space: nowrap; }
 .badge-ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
 .badge-warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+/* The darker warn/copper text is for badge text contrast in the light theme only; the tokens and
+   everything else that uses them keep the lighter values app-wide. */
+[data-theme="light"] .badge-warn, [data-theme="light"] .badge-copper { color: #92400E; }
 .badge-bad { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
 .badge-info { background: var(--info-soft); color: var(--info); border-color: transparent; }
 .badge-accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
@@ -321,7 +324,10 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .table tbody tr { transition: background var(--t-fast); }
 .table tbody tr:hover { background: color-mix(in srgb, var(--surface-3) 60%, transparent); }
 .table tbody tr.selected { background: var(--accent-soft); }
-.table tbody tr.disabled td:not(:first-child):not(.keep) { color: var(--text-2); }
+.table tbody tr.disabled td:not(:first-child):not(.keep) { opacity: .5; }
+/* The Channels table keeps its disabled rows readable instead of faded (its switches and number
+   boxes stay usable); every other table keeps the faded rule above. */
+.ch-table tbody tr.disabled td:not(:first-child):not(.keep) { color: var(--text-2); opacity: 1; }
 .table .w-check { width: 40px; }
 .table .w-num { width: 84px; }
 .ch-table td, .ch-table th { padding-left: 8px; padding-right: 8px; }

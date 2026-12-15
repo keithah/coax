@@ -33,6 +33,7 @@ from app import auth as authmod
 from app import config as configmod
 from app import ondemand
 from app import viewers
+from app.guide.events import stream_in_event_group
 
 log = logging.getLogger("coax.server")
 
@@ -737,7 +738,7 @@ def check_base_url(url):
 
 def in_event_group(provider, stream):
     """The event-group rule lives in guide.events (stream_in_event_group); kept name for the callers here."""
-    return lazy("app.guide.events").stream_in_event_group(provider, stream)
+    return stream_in_event_group(provider, stream)
 
 
 def channel_fields_from_stream(provider_id, stream, event=False):

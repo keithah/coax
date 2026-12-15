@@ -1704,7 +1704,7 @@ with the same commands; everything coax keeps is in `data`.
    Event slot and team channels are never listed but keep their numbers, so tagging or untagging an event group
    moves nobody else. This replaces
    *Start numbering at*, and it only shows in Channels DVR while the source uses coax numbers (not
-   *Ignore playlist numbers*, step 8). On the *In Channels DVR* tab, a lineup that numbers channels itself (a start number, or a TV provider's numbers) shows the sent number in a read-only box, with *Start number* or the TV lineup's name under it; change it on the Lineups page. Other rows show and edit the channel's own number. A channel can be in several lineups, with a row in each. coax rereads the lineup's numbers weekly, so a provider renumbering reaches Channels DVR on
+   *Ignore playlist numbers*, step 8). On the *In Channels DVR* tab, a lineup that numbers channels itself (a start number, a TV provider's numbers when they can be read, or Channels DVR's own numbering) shows the sent number in a read-only box, with *Start number*, the TV lineup's name, or *DVR numbers* under it; change it on the Lineups page. Other rows show and edit the channel's own number. A channel can be in several lineups, with a row in each. coax rereads the lineup's numbers weekly, so a provider renumbering reaches Channels DVR on
    its own.
 8. **Add each lineup to Channels DVR.** On the *Lineups* page, press **Add to Channels DVR** on a lineup and
    pick:

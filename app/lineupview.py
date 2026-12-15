@@ -5,7 +5,7 @@ import logging
 import time
 
 from app import channels_dvr
-from app.guide import output
+from app.guide import gracenote, output
 from app.guide.dvrguide import _station, _text
 from app.guide.events import stream_in_event_group
 
@@ -38,9 +38,12 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         dvr_opts = lineup.get("dvr") or {}
         renumbers = dvr_opts.get("numbering") == "ignore"    # Channels DVR numbers this source itself
         note = ""
+        # The read-only note names who numbers the lineup. A TV lineup's name only when its numbers can
+        # be read: without stations output._real_numbers falls back to each channel's own number, which
+        # the page must show (and let the user edit) as coax numbers, not as the TV lineup's.
         if renumbers:
             note = "DVR numbers"   # the row shows the number Channels DVR assigns, read-only (it wins
-        elif lineup.get("number_lineup"):   # over a start number the DVR ignores for this source)
+        elif lineup.get("number_lineup") and _tv_numbers_readable(cfg, lineup):   # over a start number the DVR ignores for this source)
             note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
         elif isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
             note = "start number"
@@ -115,6 +118,13 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
     return {"checked": devices is not None, "checked_at": int(time.time()) if devices is not None else 0, "error": "",
             "lineups": lineups, "rows": rows, "extra": extra, "not_sent": _not_sent(cfg, sent), "others": others,
             "matches": _matches(cfg, catalogs)}
+
+
+def _tv_numbers_readable(cfg, lineup):
+    """Whether the TV lineup's numbers can be read (gracenote.lineup_numbers, memoized; output.numbered
+    reads the same copy). Without stations the lineup sends each channel's own number."""
+    cdvr = ((cfg.get("channels_dvr") or {}).get("url") or "").strip()
+    return bool(gracenote.lineup_numbers(cdvr, lineup["number_lineup"]).get("stations"))
 
 
 def _part_of(cfg, lineup, ch):

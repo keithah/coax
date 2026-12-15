@@ -190,6 +190,22 @@ console.log(JSON.stringify(out));
         html = self.run_js("return rowBadge(%s, new Map());" % json.dumps({"channel": badge_ch, "row": None}))
         self.assertEqual(re.sub(r"<[^>]+>", "", html).strip(), "No backup")
 
+    def test_plan_use_first_with_alternatives_keeps_the_current_first_as_a_choice(self):
+        # Round 12: the already-first skip applies only when the provider has exactly one playable stream
+        # on the channel and it already plays first; with alternatives the current first stays a choice.
+        ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p2", "22"), stream("p1", "11"))
+        got = self.run_js("return planUseFirst('p2', %s, {});" % json.dumps([ch]))
+        self.assertEqual(got["skipped"], [])
+        self.assertEqual(len(got["changes"]), 1)
+        change = got["changes"][0]
+        self.assertEqual([x["stream_id"] for x in change["choices"]], ["21", "22"])
+        self.assertEqual(change["from"], {"provider": "p2", "stream_id": "21", "name": "Stream 21"})
+        self.assertEqual(change["to"], {"provider": "p2", "stream_id": "21", "name": "Stream 21"})
+        # The provider's sole playable stream already plays first: nothing to plan.
+        sole = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"))
+        self.assertEqual(self.run_js("return planUseFirst('p2', %s, {});" % json.dumps([sole])),
+                         {"changes": [], "skipped": []})
+
     def test_a_channel_the_view_does_not_know_yet_is_on_the_dvr_tab(self):
         new = channel(9, "Mole Mysteries", stream("p1", "19"))
         got = self.run_js("return tabRows('dvr', %s, %s).slice(-1).map((e) => [e.key, e.channel.id, e.row]);"
@@ -731,7 +747,7 @@ const chById = (id) => channels.find((c) => c.id === id);
 const renderRows = () => {}, loadView = () => {};
 let S = { selected: new Set([3]), view: null, lineup: "", filter: "all", q: "",
   lineups: [{ id: "main", start_number: 500, channels: [1, 2, 3] }], channels, offLineups: new Set(), pending: new Map() };
-""" % json.dumps(chans) + grab("autoNumberModal")
+""" % json.dumps(chans) + grab("positionalLineups") + grab("autoNumberNear") + grab("autoNumberModal")
         got = self.run_js_async(setup, """
 autoNumberModal();
 await okBtn.onclick({ currentTarget: okBtn });
@@ -767,7 +783,7 @@ const chById = (id) => channels.find((c) => c.id === id);
 const renderRows = () => {}, loadView = () => {};
 let S = { selected: new Set([1, 3]), view: null, lineup: "", filter: "all", q: "",
   lineups: [{ id: "main", channels: [1, 3] }], channels, offLineups: new Set(), pending: new Map() };
-""" % json.dumps(chans) + grab("autoNumberModal")
+""" % json.dumps(chans) + grab("positionalLineups") + grab("autoNumberNear") + grab("autoNumberModal")
         got = self.run_js_async(setup, """
 autoNumberModal();
 const sharedAtOpen = stubs["#anShared"].textContent;
@@ -845,7 +861,7 @@ const onProviders = () => [];
 let S = { cat: { open: false }, config: null, lineups: [], lineup: "", q: "", mode: "list",
   narrow: { matches: false }, tab: "others", view: {}, pending: new Map(), loading: true,
   channels: [], providers: [], selected: new Set(), sort: "manual", filter: "all", group: "" };
-""" + grab("othersTab") + grab("const gridOn") + grab("renderFrameInner")
+""" + grab("othersTab") + grab("const gridOn") + grab("frameSignature") + grab("renderFrameInner")
         others_html, dvr_html = self.run_js(setup, """
 renderFrameInner();
 const othersHtml = root.innerHTML;
@@ -1545,7 +1561,7 @@ const providerName = (provs, id) => id;
 const chById = (id) => ch0;
 let S = { providers: [], channels: [ch0], pending: new Map() };
 """ + grab("const refKey") + grab("const streamTag") + grab("const streamRefs") + grab("const allDisabled") \
-            + grab("const KEEP_ONE") + grab("orderList") + grab("sidePanel")
+            + grab("const KEEP_ONE") + grab("orderList") + grab("playFirstRefusal") + grab("sidePanel")
         got = self.run_js_async(setup, """
 await sidePanel(ch0);
 // Enable the disabled copy through orderList's own change handler (its wasDisabled names that copy).
@@ -1600,7 +1616,7 @@ const refKey = (s) => s.provider + ":" + s.stream_id;
 
     def panel_setup(self, stored, update_body):
         return (self.PANEL_STUB % (json.dumps(stored), update_body)
-                + grab("const streamRefs") + grab("const allDisabled") + grab("const KEEP_ONE") + grab("sidePanel"))
+                + grab("const streamRefs") + grab("const allDisabled") + grab("const KEEP_ONE") + grab("playFirstRefusal") + grab("sidePanel"))
 
     def test_side_panel_refuses_an_op_whose_copy_changed_elsewhere(self):
         # CR4: the panel captured the enabled copy of p1/11 (occ 0, wasDisabled false); another editor
@@ -1779,7 +1795,7 @@ const chById = (id) => ch0;
 const off = (i) => ({ target: { closest: (s) => (s === "[data-boff]" ? { dataset: { boff: String(i) }, checked: true } : null) } });
 let S = { providers: [], channels: [ch0], pending: new Map() };
 """ % (json.dumps(v1), json.dumps(v2)) + grab("const refKey") + grab("const streamTag") + grab("const streamRefs") \
-            + grab("const allDisabled") + grab("const KEEP_ONE") + grab("orderList") + grab("sidePanel")
+            + grab("const allDisabled") + grab("const KEEP_ONE") + grab("orderList") + grab("playFirstRefusal") + grab("sidePanel")
         got, after409_html, _final_html = self.run_js_async(setup, """
 await sidePanel(ch0);
 elHandlers.change[0](off(0));
@@ -2544,10 +2560,11 @@ const rows = rowToggles.map((rec) => ({ dataset: { id: "1" }, classList: { toggl
 const enEls = [{ checked: true }, { checked: true }];
 const $$ = (sel) => (sel.includes("[data-enabled]") ? enEls : rows);
 const root = {};
+const enabledToggles = new Map();
 const api = { updateChannel: async (id, body) => { calls.push([id, body]); return { enabled: false }; } };
 const renderFrame = () => {}, loadView = () => {};
 const toastError = (...a) => calls.push(["toastError", ...a]);
-""" + grab("onChange")
+""" + grab("setChannelEnabled") + grab("syncEnabled") + grab("onChange")
         got = self.run_js_async(setup, """
 const t = { matches: (s) => s === "[data-enabled]", checked: false, closest: (s) => rows[0] };
 await onChange({ target: t });
@@ -2657,7 +2674,7 @@ const renderRows = () => {}, loadView = () => {};
 let S = { selected: new Set(), view: null, lineup: "", filter: "all", q: "",
   lineups: [{ id: "main", channels: [1, 2] }, { id: "kids", channels: [2, 3] }],
   channels, offLineups: new Set(), pending: new Map() };
-""" % json.dumps(chans) + grab("autoNumberModal")
+""" % json.dumps(chans) + grab("positionalLineups") + grab("autoNumberNear") + grab("autoNumberModal")
         shown = self.run_js_async(setup, """
 autoNumberModal();
 const sharedAtOpen = stubs["#anShared"].textContent;
@@ -2694,7 +2711,7 @@ const $ = () => null;
 const $$ = () => [];
 const root = {};
 let S = { tab: "dvr", view: {}, frameGrid: "false||p1", filter: "all" };
-""" + grab("othersTab") + grab("renderView")
+""" + grab("othersTab") + grab("frameSignature") + grab("renderView")
         got = self.run_js(setup, """
 renderView();
 const onDvr = [frames, S.frameGrid];
@@ -2707,7 +2724,7 @@ S.tab = "dvr";
 renderView();
 return [onDvr, onOthers, stillOthers, frames, S.frameGrid];""")
         self.assertEqual(got, [[0, "false||p1"], [1, "false|others|p1"], 1, 2, "false||p1"])
-        self.assertIn('othersTab() ? "others" : ""', grab("renderView"))
+        self.assertIn('othersTab() ? "others" : ""', grab("frameSignature"))
 
     def test_side_panel_refusals_toast_even_after_the_page_was_left(self):
         # Round 11 G: refuse() (and the keep-one / all-disabled branches) toast unconditionally — the
@@ -2777,6 +2794,178 @@ return [calls, drawCalls];""")
         src = read("pages", "channels.js")
         self.assertIn("disabling or removing the stream that is playing moves playback", src)
         self.assertIn("Reordering never switches a stream that is playing", src)
+
+    def test_frame_signature_is_shared_by_both_renders(self):
+        # Round 12: renderView and renderFrameInner build one frame signature, so a tab or provider
+        # change counts the same way in both and the frame still refocuses.
+        setup = """
+const gridOn = () => true;
+const othersTab = () => S.tab === "others";
+const onProviders = () => [{id: "p1"}, {id: "p2"}];
+let S = {tab: "dvr"};
+""" + grab("frameSignature")
+        got = self.run_js(setup, """
+const dvr = frameSignature();
+S.tab = "others";
+return [dvr, frameSignature()];""")
+        self.assertEqual(got, ["true||p1,p2", "true|others|p1,p2"])
+        self.assertGreaterEqual(read("pages", "channels.js").count("frameSignature()"), 3)
+
+    def test_restore_frame_focus_falls_back_to_the_visible_select_all_twin(self):
+        # Round 12: a captured control hidden in the new frame (no client rects) refocuses its visible
+        # twin under the other scope prefix instead of focusing a hidden box; both hidden refocuses none.
+        setup = """
+const hiddenEl = {focused: false, value: "", getClientRects: () => [], focus() { this.focused = true; }};
+const shownEl = {focused: false, value: "", getClientRects: () => [{}], focus() { this.focused = true; }};
+const els = {'.table-wrap [data-check-all=""]': hiddenEl, '.phone-select-all [data-check-all=""]': shownEl};
+const root = {querySelector: (s) => els[s] || null};
+""" + grab("restoreFrameFocus")
+        got = self.run_js(setup, """
+const sig = {sel: '.table-wrap [data-check-all=""]', value: "", typed: false, start: null, end: null};
+const a = restoreFrameFocus(sig);
+const seenA = [a, shownEl.focused, hiddenEl.focused];
+hiddenEl.focused = false; shownEl.focused = false;
+hiddenEl.getClientRects = () => [{}];
+const b = restoreFrameFocus(sig);
+const seenB = [b, hiddenEl.focused, shownEl.focused];
+hiddenEl.focused = false; shownEl.focused = false;
+hiddenEl.getClientRects = () => [];
+shownEl.getClientRects = () => [];   // both twins hidden now: nothing to refocus
+const c = restoreFrameFocus(sig);
+return [...seenA, ...seenB, c, hiddenEl.focused, shownEl.focused];""")
+        self.assertEqual(got, [True, True, False, True, True, False, False, False, False])
+
+    def test_set_channel_enabled_serializes_toggles_for_one_channel(self):
+        # Round 12: a toggle issued while one is in flight records the latest want and shares the work;
+        # the first answer lands, the changed want is sent again, and the last answer ends stored.
+        setup = """
+let S = {channels: [{id: 1, enabled: true}]};
+const chById = (id) => S.channels.find((c) => c.id === id);
+const enabledToggles = new Map();
+const calls = [];
+const resolvers = [];
+const api = {updateChannel: (id, body) => { calls.push(body.enabled); return new Promise((res, rej) => resolvers.push({res, rej})); }};
+""" + grab("setChannelEnabled")
+        got = self.run_js_async(setup, """
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const p1 = setChannelEnabled(1, false);
+const p2 = setChannelEnabled(1, true);
+await tick;
+const during = [...calls];
+resolvers[0].res({enabled: false});
+await tick; await tick;
+const afterFirst = [...calls];
+resolvers[1].res({enabled: true});
+await Promise.all([p1, p2]);
+return [during, afterFirst, calls, S.channels[0].enabled];""")
+        self.assertEqual(got, [[False], [False, True], [False, True], True])
+
+    def test_set_channel_enabled_rejects_and_clears_the_in_flight_entry(self):
+        # Round 12: an api failure rejects with the channel unchanged and clears the in-flight entry,
+        # so the next toggle issues a fresh call instead of joining the dead one.
+        setup = """
+let S = {channels: [{id: 1, enabled: true}]};
+const chById = (id) => S.channels.find((c) => c.id === id);
+const enabledToggles = new Map();
+const calls = [];
+const resolvers = [];
+const api = {updateChannel: (id, body) => { calls.push(body.enabled); return new Promise((res, rej) => resolvers.push({res, rej})); }};
+""" + grab("setChannelEnabled")
+        got = self.run_js_async(setup, """
+const tick = () => new Promise((r) => setTimeout(r, 0));
+let rejected = "";
+try {
+  const p1 = setChannelEnabled(1, false);
+  await tick;
+  resolvers[0].rej(new Error("boom"));
+  await p1;
+} catch (e) { rejected = e.message; }
+await tick;
+const cleared = enabledToggles.size;
+const afterReject = S.channels[0].enabled;
+const p2 = setChannelEnabled(1, false);
+await tick;
+const callsAfterFresh = [...calls];
+resolvers[1].res({enabled: false});
+await p2;
+await tick;
+return [rejected, afterReject, cleared, callsAfterFresh, calls, S.channels[0].enabled, enabledToggles.size];""")
+        self.assertEqual(got, ["boom", True, 0, [False, False], [False, False], False, 0])
+
+    def test_sync_enabled_sets_every_enabled_switch_and_row_class(self):
+        # Round 12: syncEnabled mirrors the stored channel onto every enabled switch and row on the
+        # page, in both directions (off adds the disabled class, on removes it).
+        setup = """
+let S = {channels: [{id: 1, enabled: false}]};
+const chById = (id) => S.channels.find((c) => c.id === id);
+const switches = [{checked: true}, {checked: true}];
+const toggles = [];
+const rows = [{classList: {toggle(c, on) { toggles.push([c, on]); }}}];
+const root = {};
+const $$ = (sel) => sel.includes("[data-enabled]") ? switches : rows;
+""" + grab("syncEnabled")
+        got = self.run_js(setup, """
+syncEnabled(1);
+const first = [switches.map((s) => s.checked), toggles.map((t) => [...t])];
+toggles.length = 0;
+S.channels[0].enabled = true;
+syncEnabled(1);
+return [...first, switches.map((s) => s.checked), toggles.map((t) => [...t])];""")
+        self.assertEqual(got, [[False, False], [["disabled", True]], [True, True], [["disabled", False]]])
+
+    def test_play_first_refusal_names_each_way_a_stream_cannot_play_first(self):
+        # Round 12: a stream that cannot play names why it will not play first (provider off, no longer
+        # listed, FastChannels blocked, or changed under the panel), and a playable one refuses nothing.
+        got = self.run_js(grab("playFirstRefusal"), """
+return [playFirstRefusal({}), playFirstRefusal({provider_off: true}), playFirstRefusal({missing: true}),
+  playFirstRefusal({fc_state: "blocked"}), playFirstRefusal({disabled: true})];""")
+        self.assertEqual(got, [None,
+                               ["That stream will not play first while its provider is off; showing the latest.",
+                                "Provider switched off"],
+                               ["That stream is no longer in its provider's list and will not play first; showing the latest.",
+                                "Stream no longer listed"],
+                               ["That stream is blocked by FastChannels and will not play first; showing the latest.",
+                                "FastChannels blocked"],
+                               ["That stream changed since the panel opened; showing the latest. Please try the edit again.",
+                                "Streams changed elsewhere"]])
+
+    def test_positional_lineups_and_auto_number_near_include_game_rows(self):
+        # Round 12: positional lineups come from a view number note, a start number, or a switched-off
+        # lineup (not a TV lineup's own numbers), and autoNumberNear holds game rows of a target's
+        # lineups beside the channels sharing them, so numbers they hold clash and other lineups do not.
+        # The clash checks run while tv's note is still empty; the note is filled in only at the end.
+        setup = """
+let S = {
+  channels: [
+    {id: 1, number: "", lineups: ["tv"], enabled: true},
+    {id: 2, number: "6000", lineups: ["tv"], enabled: true},
+    {id: 3, number: "", lineups: ["main"], enabled: true},
+    {id: 4, number: "6000", lineups: ["other"], enabled: true},
+  ],
+  lineups: [
+    {id: "tv", number_lineup: "USA-X", channels: [1, 2]},
+    {id: "main", start_number: 500, channels: [3]},
+    {id: "other", channels: [4]},
+  ],
+  offLineups: new Set(["off1"]),
+  view: {
+    lineups: [{id: "tv", number_note: ""}, {id: "main", number_note: "start number"}],
+    rows: [
+      {lineup: "tv", number: "6001", game: true, channel: null},
+      {lineup: "main", number: "6002", game: true, channel: null},
+    ],
+  },
+};
+""" + grab("positionalLineups") + grab("autoNumberNear") + grab("lineupsOf")
+        got = self.run_js(setup, """
+const before = [...positionalLineups()].sort();
+const clash6000 = numberClashes([1], autoNumberNear([1]), 6000, 1, false, positionalLineups());
+const clash6001 = numberClashes([1], autoNumberNear([1]), 6001, 1, false, positionalLineups());
+const clash6002for1 = numberClashes([1], autoNumberNear([1]), 6002, 1, false, positionalLineups());
+const clash6002for3 = numberClashes([3], autoNumberNear([3]), 6002, 1, false, positionalLineups());
+S.view.lineups.find((l) => l.id === "tv").number_note = "Cable Town";
+return [before, clash6000, clash6001, clash6002for1, clash6002for3, [...positionalLineups()].sort()];""")
+        self.assertEqual(got, [["main", "off1"], ["6000"], ["6001"], [], [], ["main", "off1", "tv"]])
 
 
 if __name__ == "__main__":
