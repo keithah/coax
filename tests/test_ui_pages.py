@@ -1354,5 +1354,24 @@ const loadDvrAdminMaintenance = () => calls.push("maintenance " + cfg.channels_d
         self.assertTrue(got["enabledKey"].endswith("|false"))      # toggling enabled also re-keys
 
 
+    def test_web_js_files_parse_and_have_no_python_comments(self):
+        # A `#` comment line in a page module is a SyntaxError that rejects the whole
+        # module before mount() runs (CodeRabbit critical on settings.js). Parse every
+        # web JS file with Node when available, and always guard the line shape.
+        web = os.path.join(os.path.dirname(__file__), "..", "app", "web")
+        files = []
+        for root, _dirs, names in os.walk(web):
+            files += [os.path.join(root, n) for n in names if n.endswith(".js")]
+        self.assertTrue(files)
+        for path in files:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    self.assertIsNone(re.match(r"^\s*#\s", line), "%s: %r" % (path, line))
+        if NODE:
+            for path in files:
+                out = subprocess.run([NODE, "--check", path], capture_output=True, text=True, timeout=30)
+                self.assertEqual(out.returncode, 0, "%s:\n%s" % (path, out.stderr))
+
+
 if __name__ == "__main__":
     unittest.main()
