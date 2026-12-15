@@ -333,6 +333,14 @@ class LiveSyncer:
             lineup_id = lineup["id"]
             if lineup_id in self.baseline:
                 continue
+            # A missing syncer state file must not baseline a re-pointed destination as
+            # already provisioned: the connector's own record says which server its ids
+            # belong to — a different current destination means owed, not first-sight.
+            _entry = ((getattr(self.connector, "state", {}) or {}).get("livetv") or {}).get(lineup_id) or {}
+            _recorded_dest = str(_entry.get("dest_url") or "").strip().rstrip("/")
+            if _recorded_dest and _recorded_dest != _dest_identity(cfg, self.dest):
+                self._owed.add(lineup_id)
+                continue
             try:
                 self.baseline[lineup_id] = self.snapshot_func(cfg, lineup_id)
             except Exception:  # noqa: BLE001 - one bad lineup must not stop the others being remembered

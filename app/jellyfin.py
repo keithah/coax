@@ -625,7 +625,7 @@ class Jellyfin:
             else:
                 before_had_block, before_blk = True, dict(expected_block)
             before_had_state = lineup_id in (self.state.get("livetv") or {})
-            if (not tuner_id or not guide_id) and (before_had_block or before_had_state):
+            if (not tuner_id or not guide_id) and (before_had_block or before_had_state or expected_block is not None):
                 # A create whose answer was lost (timeout) can have committed server-side
                 # with no recorded Id: adopt by the exact Url/Path provisioning uses, or
                 # Remove would clear the local record and orphan the server object. Only
@@ -638,7 +638,11 @@ class Jellyfin:
                 _dests = {str(d).strip().rstrip("/") for d in
                           (before_blk.get("dest_url"),
                            ((self.state.get("livetv") or {}).get(lineup_id) or {}).get("dest_url")) if d}
-                if not _dests or _dest_identity(settings) in _dests:
+                # Authorized by: the sweep (expected_block given — deleted-lineup cleanup
+                # by our Url convention), a record stamped for this destination, or a
+                # partial recorded id. A fresh unstamped {} opt-in authorizes nothing: a
+                # same-Url object manually configured there is not ours to delete.
+                if expected_block is not None or _dest_identity(settings) in _dests or tuner_id or guide_id:
                     # Search the URLs the record was actually provisioned with (saved in
                     # state/block) as well as today's computed ones: a Base URL change
                     # since the lost create moved the computed Url/Path, and searching

@@ -932,11 +932,10 @@ class JellyfinLiveTests(unittest.TestCase):
         calls = len(self.fake.calls)
         result = self.sync.remove("main")
         self.assertEqual(result, {"removed_tuner": False, "removed_guide": False, "cleared": True})
-        # One adoption read (GET livetv config, hunting an unrecorded lost-response
-        # create by Url/Path) — and no DELETEs, since nothing was ever committed.
+        # A fresh unstamped {} opt-in authorizes no discovery read at all: nothing was
+        # ever committed for it, and a same-Url object would not be ours to delete.
         new_calls = self.fake.calls[calls:]
-        self.assertEqual(len(new_calls), 1)
-        self.assertFalse([c for c in new_calls if c[0] == "DELETE"])
+        self.assertEqual(new_calls, [])
         self.assertNotIn("jellyfin", self.cfg["lineups"][0])
         self.assertNotIn("main", self.sync.state.get("livetv", {}))
 
