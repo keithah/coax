@@ -1,6 +1,6 @@
 # Plex Live spike notes (S1)
 
-Date: 2026-12-14 · Branch: `feat/dvr-hdhr-provider` · Prep: `.superpowers/sdd/2026-12-14-plex-spike-prep.md`
+Date: 2026-12-14 · Branch: `feat/dvr-hdhr-provider`
 Spike host (private LAN); spike instances only (the spike coax instance and the spike Plex sidecar).
 Production instance/sources untouched throughout (verified by container ID/StartedAt/config mtime).
 Tokens/identity values never recorded here.
@@ -48,26 +48,118 @@ ConfigStore-backed `PUT /api/config` (never direct file edit).
 
 No existing-DVR import source exists on this sidecar (S1.3 needs a throwaway DVR created first, maintainer decision B6).
 
-## S1.2–S1.5 — NOT YET RUN
+## S1.2 sidecar-direct provisioning (maintainer go-ahead given; spike only)
 
-Provisioning (S1.2 POST device/DVR, reloadGuide, channelmap PUT), import
-capturability (S1.3), facade merge + real client (S1.4), no-Pass/two-lineup/
-ordering (S1.5) remain open. They create/delete DVRs on the spike sidecar and
-need explicit maintainer go-ahead per prep §6 B5/B6. Encoder note for S1.2:
-URL-encode the WHOLE `lineup=` value (raw `#` never reaches PMS — plan fixed
-2026-12-14 in `docs/superpowers/plans/2026-12-14-plex-live-plan.md`).
+Exact call forms below were read from the sidecar's own Plex Web bundle
+(`GET /web/js/main-*`), then executed with the sidecar admin token (env only).
+
+- `POST /media/grabbers/tv.plex.grabbers.hdhomerun/devices?uri=<hdhr-base>` → 200.
+  Device element: `key=1`, `uuid=device://tv.plex.grabbers.hdhomerun/<DeviceID>`,
+  `uri` echoes the HDHR base, `tuners=10` (global-sum wart again), `status=alive`.
+- `POST /livetv/dvrs?language=eng&device=<uuid>&lineup=<ENC>` → 200 on the first
+  form tried: `device=` is the device element's `uuid` attribute (not the bare
+  DeviceID, not the numeric key). `ENC` is the WHOLE lineup value URL-encoded as
+  one query value: `lineup://tv.plex.providers.epg.xmltv/<ENC(xmltv-url)>#<ENC(name)>`
+  (raw `#` never reaches PMS). DVR element: `key=2`, `lineupTitle` arrived intact,
+  `epgIdentifier=tv.plex.providers.epg.xmltv:2`. Task 3 hardcodes this form.
+- `POST /livetv/dvrs/<key>/reloadGuide` → 200 (empty body).
+- Channelmap poll (exact query from the bundle):
+  `GET /livetv/epg/channelmap?device=<device-uuid>&lineup=<lineup-uuid>` →
+  mappings on the **first poll (~5 s)**: `channelKey` (XMLTV channel id),
+  `deviceIdentifier` (= GuideNumber), `lineupIdentifier`, `favorite`. 25 mappings
+  at first provision (30 after the spike lineup grew).
+- One complete-set PUT (the activation step), query params per the bundle:
+  `PUT /media/grabbers/devices/<deviceKey>/channelmap?channelsEnabled=<every
+  GuideNumber, comma-joined>&channelMappingByKey[<gn>]=<channelKey>&channelMapping[<gn>]=<lineupIdentifier>`
+  → 200. Re-GET shows the full set. K3 not triggered.
+- Prefs: `GET /livetv/dvrs/<key>/prefs` → **404**. The full pref set is readable as
+  `Setting` elements on `GET /livetv/dvrs/<key>` (ids: `transcodeProfile` on the DVR
+  element, then `minVideoQuality`, `replaceLowerQuality`, `recordPartials`,
+  `startOffsetMinutes`, `endOffsetMinutes`, `useUmp`, `postprocessingScript`,
+  `comskipEnabled`, `comskipMethod`, `ButlerTaskRefreshEpgGuides`,
+  `mediaProviderEpgXmltvGuideRefreshStartTime` (default 2 = 2–3 am),
+  `xmltvCustomRefreshInHours` (24), `kidsCategories`, `newsCategories`,
+  `sportsCategories`). `PUT /livetv/dvrs/<key>/prefs?<id>=<value>` (the bundle's
+  form) → PMS **400** here, as do form-body, JSON-body and nested encodings from a
+  bare token client: every key and no params alike. PUT acceptance unresolved
+  (likely needs web-client headers); reads for import are proven — Task 3 must not
+  assume the PUT works without re-verifying.
+- **Tune not attempted**: the spike instance shares the production provider
+  account/lines, and prod had live sessions during the run, so no test tune was
+  opened (one-connection-per-line rule). Guide/tune in Plex Web also not viewed
+  (no browser session). D1's tune half stays open.
+
+## S1.3 import capturability (throwaway DVR created above; spike only)
+
+- Capture before delete: prefs via `GET /livetv/dvrs/<key>` (above), device wiring
+  via `GET /media/grabbers/devices`, sections, subscriptions — all capturable.
+- `DELETE /livetv/dvrs/<key>` → 200 (empty). The grabber device **survives** DVR
+  deletion. Recreate per S1.2 → 200, new key (keys are not reused), channelmap
+  repopulates immediately, prefs back at defaults (no distinctive PUT was possible,
+  see the 400 above, so reset-vs-preserve for user-changed prefs is inferred, not
+  observed end-to-end).
+- Recordings library: `/library/sections` stayed `size=0` before, during and after
+  create/delete/recreate. No recordings section is created by DVR creation, and no
+  pref names a library — the association is **not capturable or creatable through
+  the APIs probed** (the Plex Web section-creation flow was not exercised). No
+  recordings existed on this clean-slate sidecar, so "old recording still playable"
+  was not observable. Recordings dropped-on-replace must be assumed (Task 5/6 copy).
+- Passes/schedules: `GET /media/subscriptions` → 200 `size=0` throughout. Endpoint
+  and shape exist; there were no objects to capture (D5 stays open for objects).
+
+## S1.4 facade merge prototype (spike only, reverted per B5)
+
+- Throwaway patch to `h_providers` only: fetch the sidecar's `/media/providers`
+  with the **client's** token (`Accept: application/json`), append entries after
+  coax's library provider, dedupe by `identifier`, degrade to library-only on any
+  failure. Dict merge (not XML graft): the facade's existing renderers reproduced
+  the livetv `Feature`/`Directory` nesting faithfully in both JSON and XML.
+- Verified through the facade (owner token, spike instance): `/media/providers`
+  size grew 1 → 3 (library + one `tv.plex.providers.epg.xmltv:<key>` per DVR),
+  livetv Features intact (`/grid`, `/sections`, `/collections`, `/watchnow` guide
+  directory). Existing plexserver tests stayed green unmodified.
+- Passthrough: `GET /tv.plex.providers.epg.xmltv:<key>/grid` through the facade →
+  200 empty `MediaContainer` at probe params (same before and after the prototype;
+  the route is passthrough either way). No absolute sidecar URLs seen in any
+  response captured; no livetv **playlist** was captured (needs a tune/client).
+- Reverted exactly per B5: original file restored into the spike container, spike
+  instance restarted, `/media/providers` re-verified library-only (size=1). The
+  patch was saved outside the repo and never committed. Prod untouched.
+- **Real client not run**: the plex.tv-discovery client check (Live TV tab on an
+  owner client through the facade) needs the maintainer's signed-in client. D2
+  stays UNKNOWN until then; the merge shape it depends on is verified.
+
+## S1.5 two lineups, ordering, no-Pass
+
+- Second DVR (a second test lineup, own HDHR device, own XMLTV) created **alongside**
+  the first: both listed at once, both channelmaps populate (30 each). The two
+  lineups share exactly one GuideNumber. PMS-level coexistence: YES. Client-side
+  collision behaviour (duplicate/collapsed/offset) unverified without a client.
+- Cleanup caveat (observed, spike left documented): deleting the second DVR timed
+  out client-side (>60 s), then deleting its device returned 200 — after which
+  `GET /livetv/dvrs` consistently times out (>180 s) while `/media/providers` still
+  advertises both DVRs. Order matters: delete the DVR (confirmed) before its
+  device. The spike sidecar was left in this state deliberately (both DVRs present,
+  list endpoint hanging); repair is a spike-side decision, not a prod concern.
+- XMLTV-id ordering (`coax-100` vs `coax-99`): not observable (grid probes returned
+  the empty container above) — still open.
+- TunerCount: both devices report the global sum (10) — wart confirmed again.
+- No-Pass: owner account Pass status still unstated (B4) — D7/D8 UNKNOWN.
 
 ## Decision table D1–D8 (filled from spike evidence so far)
 
 | # | Question | Verdict |
 |---|---|---|
-| D1 | Sidecar-direct provision + tune works (S1.2)? | UNKNOWN — S1.2 not run; seams + clean slate confirmed |
-| D2 | Merged provider surfaces Live TV on real client (S1.4)? | UNKNOWN — prototype not approved/run (B5) |
-| D3 | No absolute sidecar URLs beyond Location (S1.4)? | UNKNOWN — no livetv playlist captured yet |
-| D4 | Recordings library capturable/reusable (S1.3)? | UNKNOWN — sidecar has 0 sections; needs throwaway DVR first (B6) |
-| D5 | Passes/schedules capturable (S1.3)? | UNKNOWN — subscriptions empty at baseline |
-| D6 | Two lineups' GuideNumbers coexist (S1.5)? | UNKNOWN |
-| D7 | Live tune needs no Plex Pass (S1.5)? | UNKNOWN — account Pass status unstated (B4) |
+| D1 | Sidecar-direct provision + tune works (S1.2)? | PARTIAL — provision + complete-set PUT verified end-to-end (S1.2); tune not attempted (prod sessions active, shared lines) |
+| D2 | Merged provider surfaces Live TV on real client (S1.4)? | UNKNOWN — merge verified through the facade (JSON+XML, Features intact, reverted); real client not run (needs maintainer client) |
+| D3 | No absolute sidecar URLs beyond Location (S1.4)? | UNKNOWN — no livetv playlist captured; grid/provider responses carried none |
+| D4 | Recordings library capturable/reusable (S1.3)? | NO via probed APIs — no section created/associated at any lifecycle point; assume dropped-on-replace |
+| D5 | Passes/schedules capturable (S1.3)? | UNKNOWN — endpoint exists (`size=0`); no objects existed to capture |
+| D6 | Two lineups' GuideNumbers coexist (S1.5)? | PARTIAL YES — two DVRs coexisted and mapped at PMS level (1 shared number); client collision behaviour unverified |
+| D7 | Live tune needs no Plex Pass (S1.5)? | UNKNOWN — account Pass status unstated |
 | D8 | Recording needs Plex Pass (S1.5)? | UNKNOWN |
 
-Kill criteria K1–K3 unchanged from plan. GO/NO-GO: pending S1.2+.
+Kill criteria: K3 not triggered (channelmap in ~5 s, PUT 200). K1/K2 untested (no real client/playlist yet).
+GO/NO-GO: **conditional GO** for Tasks 2–4 as written (exact call forms proven), gated on the real-client
+S1.4 check (D2) and a tune (D1) before anything ships. Task 3 must treat prefs PUT as unverified (400
+observed) and recordings as dropped-on-replace (D4).
