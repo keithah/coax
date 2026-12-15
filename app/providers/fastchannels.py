@@ -436,6 +436,7 @@ def fetch_catalog(provider, save=True):
         # Display names only: the channels are what matters, so their own source names group them meanwhile.
         log.warning("FastChannels sources of provider %s failed (%s); grouping by source name", provider.get("id"), exc)
         names = {}
+    feed_down = False
     try:
         feed = feed_ids(provider)
     except ProviderError as exc:
@@ -443,6 +444,7 @@ def fetch_catalog(provider, save=True):
         log.warning("FastChannels feed of provider %s failed (%s); unresolved channels have no guide id",
                     provider.get("id"), exc)
         feed = {}
+        feed_down = True
     state = load_state(provider.get("id"))
     bridge, at_bridge, bridge_error = {}, None, ""
     if bridge_line(provider) is not None:
@@ -500,7 +502,10 @@ def fetch_catalog(provider, save=True):
             # The feed's own id wins for the guide fill: a preview-resolved id absent from
             # FC's XMLTV feed names no programme source coax holds, and writing it as the
             # guide would lose the channel's programmes (the preview id only fills a gap).
-            **({"fc_tvg": feed.get((num, name), "") or resolved.get("xmltv_id") or ""} if sid in bridge else {}),
+            # While the feed itself is unreadable the preview id is withheld too: absent
+            # and down look alike there, and saving it would poison the guide for good.
+            **({"fc_tvg": feed.get((num, name), "") or ("" if feed_down else resolved.get("xmltv_id") or "")}
+               if sid in bridge else {}),
             **({"drm": drm_block} if drm_block else {}),
         })
     pid = str(provider.get("id"))

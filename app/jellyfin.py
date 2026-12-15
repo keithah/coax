@@ -514,11 +514,12 @@ class Jellyfin:
             # it by Id/path and re-points it; Remove in the window can still delete it).
             tuner_fields = {"tuner_id": tuner_id, "name": name, "url": m3u_url, "xmltv_url": xml_url,
                             "base_url": ((cfg.get("server") or {}).get("base_url") or "")}
-            if tuner_id != recorded_tuner and \
-                    str(entry.get("dest_url") or "").strip().rstrip("/") != dest_url:
-                # The recorded guide belongs to the previous destination (this save re-stamps
-                # the entry for dest_url): clear its id here, or a later retry/Remove on this
-                # server could adopt or delete an unrelated guide carrying that id.
+            if tuner_id != recorded_tuner and (entry.get("guide_id") or "") != recorded_guide:
+                # The guide_id currently in the state entry is not the chosen record's guide
+                # (another destination's, or unstamped while this save re-stamps the entry
+                # for dest_url): clear it here, or a later retry/Remove on this server could
+                # adopt or delete an unrelated guide carrying that id. A same-destination
+                # recreate keeps the chosen guide id for adoption, above.
                 tuner_fields["guide_id"] = ""
             self._live_save(lineup_id, dest_url=dest_url, **tuner_fields)
             entry = dict(self.state["livetv"][lineup_id])
@@ -606,8 +607,16 @@ class Jellyfin:
 
             def clear(c):
                 lu = _find_live_lineup(c, lineup_id, missing_ok=True)
-                if lu is not None:
-                    lu.pop(self.DEST, None)
+                if lu is None:
+                    return
+                # Only pop the block this Remove actually deleted for: a lineup recreated
+                # (and re-opted) while the remote deletes ran carries a fresh block whose
+                # ids are not the ones just removed — popping it would strand its opt-in
+                # (its queued provision then never sees a block to act on).
+                blk = lu.get(self.DEST) or {}
+                if (blk.get("tuner_id") or "") != tuner_id or (blk.get("guide_id") or "") != guide_id:
+                    return
+                lu.pop(self.DEST, None)
             self.store.update(clear)
             self.state.get("livetv", {}).pop(lineup_id, None)
             self._save()

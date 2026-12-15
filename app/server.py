@@ -5635,6 +5635,10 @@ class Handler(BaseHTTPRequestHandler):
                            % ondemand.LABELS[dest])
         if not (((cfg.get("server") or {}).get("base_url") or "").strip()):
             raise ApiError(400, "coax's base URL must be set in Settings, General first")
+        token_of = getattr(_connector, "_token", None)
+        if token_of is not None and not token_of(cfg.get(dest) or {}):
+            raise ApiError(400, "%s live TV needs its API key set in Settings, Outputs first"
+                           % ondemand.LABELS[dest])
         # The opt-in block is what makes the lineup visible to background passes
         # (dest_lineups); queueing alone never provisions a lineup that has none,
         # because the connector only writes the block (with its recorded ids) as
@@ -5647,6 +5651,7 @@ class Handler(BaseHTTPRequestHandler):
             if lu is not None and block_key not in lu:
                 lu[block_key] = {}
         self.app.store.update(_opt_in)
+        find_lineup(self.app.store.get(), lineup_id)   # deleted again mid-Add: 404, never queued
         syncer.queue(lineup_id)
         return {"queued": True,
                 "overlap": self._live_overlap(self.app.store.get(), dest, lineup_id)}

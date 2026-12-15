@@ -1258,6 +1258,22 @@ class LiveAddDeleteAsyncRoutesTest(unittest.TestCase):
         conn.close()
         return resp.status, (self._json.loads(raw) if raw else None)
 
+    def test_add_without_a_dest_key_refuses_before_opting_in(self):
+        # No API key: Add refuses 400 before writing the opt-in block — background
+        # provisioning could only fail NO_KEY and retry owed forever.
+        def unopt(c):
+            for lu in c["lineups"]:
+                if lu["id"] == "main":
+                    lu.pop("jellyfin", None)
+
+        self.store.update(unopt)
+        self.cfg["jellyfin"]["api_key"] = ""
+        self.fake._token = lambda settings: ""
+        status, _body = self.request("POST", "/api/lineups/main/jellyfin", {})
+        self.assertEqual(status, 400)
+        lineup = next(l for l in self.store.get()["lineups"] if l["id"] == "main")
+        self.assertNotIn("jellyfin", lineup)
+
     def test_add_returns_queued_fast_and_provisions_on_sync_all(self):
         import threading as _threading
         import time as _time

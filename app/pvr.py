@@ -458,7 +458,9 @@ def capabilities(cfg, catalogs=None):
             if isinstance(lu, dict) and lu.get("enabled") is not False:
                 # The offered set channels() emits (output.listed_channels): source-only
                 # (event-group) and uuid-less channels are never offered, so a complete
-                # stream only they reference must not flip the capability.
+                # stream only they reference must not flip the capability. (A game channel
+                # derived from a source-only channel is offered with copied refs and can
+                # emit DRM this count misses — dormant while no complete DRM block exists.)
                 try:
                     listed = _output(None).listed_channels(cfg, lu.get("id"))
                 except Exception:  # noqa: BLE001 - a lineup that cannot be listed offers nothing
