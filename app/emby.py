@@ -103,10 +103,10 @@ class Emby(jellyfinmod.Jellyfin):
             return []
         return [e for e in answer if isinstance(e, dict)]
 
-    def _live_pick_type(self, settings, path, fallback):
+    def _live_pick_type(self, settings, path, fallback, needle="m3u"):
         for entry in self._live_types(settings, path):
             stamp = "%s %s %s" % (entry.get("Type") or "", entry.get("Name") or "", entry.get("Id") or "")
-            if "m3u" in stamp.lower():
+            if needle in stamp.lower():
                 return entry.get("Type") or entry.get("Id") or fallback
         return fallback
 
@@ -114,12 +114,7 @@ class Emby(jellyfinmod.Jellyfin):
         return self._live_pick_type(settings, "/LiveTv/TunerHosts/Types", "m3u")   # probe E1 fallback
 
     def _live_guide_type(self, settings):
-        types = self._live_types(settings, "/LiveTv/ListingProviders/Types")
-        for entry in types:
-            stamp = "%s %s %s" % (entry.get("Type") or "", entry.get("Name") or "", entry.get("Id") or "")
-            if "xmltv" in stamp.lower():
-                return entry.get("Type") or entry.get("Id") or "xmltv"
-        return "xmltv"   # probe E3 fallback
+        return self._live_pick_type(settings, "/LiveTv/ListingProviders/Types", "xmltv", needle="xmltv")   # probe E3 fallback
 
     def _live_guide_params(self):
         return {"ValidateListings": "true"}   # the dashboard's xmltv.js form: validate before saving

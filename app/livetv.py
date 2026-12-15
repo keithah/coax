@@ -341,13 +341,8 @@ class LiveSyncer:
             if self._stop:
                 return
             with self._state_lock:
-                self._running += 1
                 self._due = None
-            try:
-                self.sync_all()
-            finally:
-                with self._state_lock:
-                    self._running -= 1
+            self.sync_all()    # sync_all owns the _running accounting
 
     def busy(self):
         """True while a sync is due or running, so the UI knows a result is still coming."""

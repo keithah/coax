@@ -263,17 +263,12 @@ function dvrAdminTrashHtml(data, error) {
   if (error) body = dvrAdminErrorHtml("Trash", error);
   else if (!data) body = `<p class="faint small" style="margin:0">Reading Trash…</p>`;
   else {
-    const items = dvrAdminItems(data, "trash", "items", "files");
-    // The server asks the DVR for at most 100 rows (limit=100) and this renders at most
-    // those: a full Trash render would build thousands of DOM rows for a read-only list.
-    const shown = items.slice(0, 100);
-    const rows = shown.map((t) => {
+    const items = dvrAdminItems(data, "trash", "items", "files");   // server caps this at 100 rows
+    const rows = items.map((t) => {
       const date = dvrAdminField(t, "deleted", "date_deleted", "DateDeleted", "Deleted", "deleted_at", "time", "Time");
       return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><span style="min-width:0;overflow-wrap:anywhere">${esc(dvrAdminField(t, "Name", "name", "Path", "path", "Title", "title", "FileName", "filename", "file", "id", "ID") || "—")}</span><span class="faint small">${esc(date)}</span></div>`;
     }).join("");
-    const countNote = items.length > shown.length
-      ? ` <span class="faint">(showing the first ${shown.length} of ${items.length} loaded)</span>` : "";
-    body = `<p class="small" style="margin:0"><strong>${plural(items.length, "item")} in Trash</strong>${countNote}</p>`
+    body = `<p class="small" style="margin:0"><strong>${plural(items.length, "item")} in Trash</strong></p>`
       + (rows || `<p class="faint small" style="margin:0">Trash is empty.</p>`);
   }
   return `${head}<div class="card-body stack" style="gap:10px">${body}</div>`;

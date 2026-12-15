@@ -5518,7 +5518,11 @@ class Handler(BaseHTTPRequestHandler):
             # main.start_live_sync's pattern (started thread + registered listener): start=False with no
             # register() left request() waking nobody when main's start failed, so "Sync live now"
             # answered {"requested": true} and nothing ever ran.
-            syncer = lazy("app.livetv").LiveSyncer(self.app.store, dest, connector).register()
+            def _prog_sync(cfg, lineup_id):
+                lazy("app.guide.livetv").prepare_lineups(
+                    cfg, getattr(self.app, "browser", None), only={lineup_id})
+            syncer = lazy("app.livetv").LiveSyncer(
+                self.app.store, dest, connector, prog_sync=_prog_sync).register()
             setattr(self.app, dest + "_live", syncer)
         return connector, syncer
 
@@ -5602,6 +5606,18 @@ class Handler(BaseHTTPRequestHandler):
         find_lineup(cfg, lineup_id)
         if not lazy("app.livetv").live_on(cfg, dest):
             raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
+        # The opt-in block is what makes the lineup visible to background passes
+        # (dest_lineups); queueing alone never provisions a lineup that has none,
+        # because the connector only writes the block (with its recorded ids) as
+        # part of provisioning itself. Write the empty block here, through the
+        # store, so the queued pass can see and provision the lineup.
+        block_key = lazy("app.guide.livetv").DEST_BLOCKS[dest]
+
+        def _opt_in(c):
+            lu = next((l for l in c.get("lineups") or [] if l.get("id") == lineup_id), None)
+            if lu is not None and block_key not in lu:
+                lu[block_key] = {}
+        self.app.store.update(_opt_in)
         self._live_queue_add(dest, syncer, lineup_id)
         return {"queued": True,
                 "overlap": self._live_overlap(self.app.store.get(), dest, lineup_id)}

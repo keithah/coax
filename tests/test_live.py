@@ -917,11 +917,17 @@ class LiveRoutesTest(unittest.TestCase):
     def test_add_writes_block_and_echoes_overlap(self):
         # P6: the add route is async now -- it queues and answers at once (see
         # LiveAddDeleteAsyncRoutesTest at the end of this file for the queued
-        # contract); the provision itself happens in the background pass.
+        # contract); the provision itself happens in the background pass. The
+        # route must also write the opt-in block: background passes only see
+        # opted-in lineups, so queueing a block-less lineup alone would never
+        # provision it. Strip the fixture's block to pin that.
+        self.store.update(lambda c: c["lineups"][0].pop("jellyfin", None))
+        self.assertNotIn("jellyfin", self.cfg["lineups"][0])
         status, body = self.request("POST", "/api/lineups/main/jellyfin", {})
         self.assertEqual(status, 200)
         self.assertEqual(body["overlap"], [1])
         self.assertTrue(body["queued"])
+        self.assertIn("jellyfin", self.cfg["lineups"][0])
         self.syncer.sync_all()
         self.assertEqual(self.fake.provisions(), [("provision", "main")])
 

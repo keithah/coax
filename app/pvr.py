@@ -454,27 +454,17 @@ def capabilities(cfg, catalogs=None):
         for ch in (cfg or {}).get("channels") or []:
             if not isinstance(ch, dict):
                 continue
-            try:
-                merged, _ref = _merged_stream(cfg, ch, lookup)
-            except Exception:  # noqa: BLE001 - a channel whose lookup fails never flips the capability
-                log.warning("pvr: merged stream lookup failed for capabilities", exc_info=True)
-                continue
-            if _complete_drm(merged) is not None:
-                drm = True
-                break
-        # A ref-only completion on a channel with no catalog at all (catalogs.get returned no
-        # entry for its provider) is still a merged stream _merged_stream can complete from
-        # the ref alone; like stream_desc with catalog_lookup=None it counts here.
-        if not drm:
-            for ch in (cfg or {}).get("channels") or []:
-                if not isinstance(ch, dict):
-                    continue
+            # Catalog-merged first; a ref-only completion (no catalog entry for the
+            # channel's provider) still counts, like stream_desc with no lookup.
+            for lk in (lookup, None):
                 try:
-                    merged, _ref = _merged_stream(cfg, ch, catalog_lookup=None)
-                except Exception:  # noqa: BLE001 - never flips the capability on a lookup failure
-                    log.warning("pvr: ref-only merged lookup failed for capabilities", exc_info=True)
+                    merged, _ref = _merged_stream(cfg, ch, lk)
+                except Exception:  # noqa: BLE001 - a channel whose lookup fails never flips the capability
+                    log.warning("pvr: merged stream lookup failed for capabilities", exc_info=True)
                     continue
                 if _complete_drm(merged) is not None:
                     drm = True
                     break
+            if drm:
+                break
     return {"recorder": "none", "recordings": False, "timers": False, "drm": drm}
