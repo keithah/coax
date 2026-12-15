@@ -1922,6 +1922,14 @@ class PlexHandler(BaseHTTPRequestHandler):
                             value, base, (self.headers.get("Host") or "").strip(),
                             "https" if isinstance(getattr(self, "connection", None), ssl.SSLSocket) else "http")
                     self.send_header(key, value)
+            # Every other X-Plex-* answer header rides along too: the livetv tune answer's
+            # X-Plex-Activity is what a client waits on ("No activity" without it), and
+            # dropping response headers the client reads breaks passthrough calls silently.
+            sent = {key.lower() for key, _value in COMMON_HEADERS} | {key.lower() for key in RETURN_HEADERS}
+            for key, value in resp.headers.items():
+                if key.lower().startswith("x-plex-") and key.lower() not in sent:
+                    self.send_header(key, value)
+                    sent.add(key.lower())
             length = resp.headers.get("Content-Length")
             encoded = resp.headers.get("Content-Encoding") not in (None, "", "identity")
             captured = resp.content if capture_body else None   # small answers only (play queue creates)

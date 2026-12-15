@@ -176,6 +176,16 @@ class SidecarHandler(BaseHTTPRequestHandler):
             return self._redirect("https://example.com/elsewhere?x=1")
         if path == "/poster.jpg":
             return self._reply(200, b"\xff\xd8poster", "image/jpeg")
+        if path == "/activity-echo":
+            self._record(path)
+            body = json.dumps({"path": path}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("X-Plex-Activity", "act-123")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         return self._reply(200, json.dumps({"path": path, "token": bool(token)}), "application/json")
 
     def do_POST(self):
@@ -1217,6 +1227,13 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(resp.status, 200, body)
         self.assertIn(b"MediaContainer", body)
         self.assertNotIn(b'"path"', body)
+
+    def test_passthrough_forwards_x_plex_response_headers(self):
+        # The livetv tune answer's X-Plex-Activity is what Plex Web waits on ("No activity"
+        # without it): every X-Plex-* response header must survive the passthrough.
+        resp, _body = self.request("/activity-echo", accept="application/json")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.getheader("X-Plex-Activity"), "act-123")
 
     def test_passthrough_location_rewrite(self):
         resp, _body = self.request("/redirect-sidecar")
