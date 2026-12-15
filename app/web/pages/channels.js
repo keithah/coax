@@ -163,12 +163,14 @@ let viewTimer = null;
 // it would compare the new coax output with the old DVR state and leave a stale "DVR differs" until
 // the next reload. One recheck a few seconds later clears it once the push (and the server's cache
 // drop) has landed. A later save pushes the recheck out with it.
-async function loadView(recheck = false) {
+async function loadView(depth = 0) {
   if (!S) return;   // a save that lands after leaving the page must not read state that is gone
   const st = S, seq = ++viewSeq;
-  if (!recheck) {
+  // Bounded rechecks (6s apart, two of them): a push slower than the first recheck still gets a final
+  // read after it lands, without polling forever. depth comes only from this timer chain.
+  if (depth < 2) {
     clearTimeout(viewTimer);
-    viewTimer = setTimeout(() => { if (S === st) loadView(true); }, 6000);
+    viewTimer = setTimeout(() => { if (S === st) loadView(depth + 1); }, 6000);
   }
   let v = null;
   try { v = await api.lineupView(); } catch (e) {
@@ -475,11 +477,11 @@ function renderFrameInner() {
       </div>
       ${S.pending.size ? pendingBar() : ""}
       ${selectionBarVisible() ? selectionBar() : ""}
-      <div class="phone-select-all row">${checkHtml(false, 'data-check-all aria-label="Select all visible"')}<span class="small">Select all visible</span></div>
+      ${othersTab() ? "" : `<div class="phone-select-all row">${checkHtml(false, 'data-check-all aria-label="Select all visible"')}<span class="small">Select all visible</span></div>`}
       <div class="table-wrap ch-wrap">
         <table class="table ch-table${gridOn() ? " is-grid" : ""}">
           <thead><tr>
-            <th class="w-check">${checkHtml(false, 'data-check-all aria-label="Select all visible"')}</th>
+            <th class="w-check">${othersTab() ? "" : checkHtml(false, 'data-check-all aria-label="Select all visible"')}</th>
             <th style="width:28px"><span class="sr-only">Order</span></th>
             <th class="w-num">No.</th>
             <th>Channel</th>
@@ -1129,7 +1131,8 @@ async function deleteSelected() {
   if (!ok) return;
   try {
     await api.bulkDelete(ids);
-    S.channels = S.channels.filter((c) => !S.selected.has(c.id));
+    const gone = new Set(ids);   // the captured ids: a view arriving meanwhile may have pruned S.selected
+    S.channels = S.channels.filter((c) => !gone.has(c.id));
     ids.forEach((id) => S.pending.delete(id));
     S.selected.clear();
     toast("Deleted", `${ids.length} channel${ids.length === 1 ? "" : "s"}`, "ok");
@@ -1189,6 +1192,9 @@ function useFirstPreview(providerId, channels) {
     m.close();
     autoMatch(plan.skipped.map((s) => s.id));
   });
+  // syncApply runs again after busy() settles: busy re-enables the button in its own finally, and
+  // the preview (not busy) owns the final state (disabled when nothing is checked, e.g. after a
+  // failed save whose last change was unchecked while pending).
   applyBtn.onclick = (e) => busy(e.currentTarget, async () => {
     const st = S;
     applying = true;
@@ -1214,7 +1220,7 @@ function useFirstPreview(providerId, channels) {
       toast("Saved", `${pname} plays first on ${items.length} channel${items.length === 1 ? "" : "s"}.`, "ok", 2500);
     }
     await reload();
-  });
+  }).finally(() => syncApply());
 }
 
 // One grid cell click: a filled cell makes its stream first, a + adds the station match first. The plan decides
@@ -1318,8 +1324,11 @@ function autoNumberModal() {
     const order = new Map((lineup?.channels || []).map((id, i) => [id, i]));
     return S.channels.filter((c) => order.has(c.id)).sort(sorter(lineup?.sort || "manual")).map((c) => c.id);
   };
+  // The reviewed selection, captured as opened: a view arriving meanwhile may prune S.selected, and
+  // the dialog must renumber (and say it renumbers) the scope it showed, not the pruned remainder.
+  const openedSel = sel ? pickIds() : null;
   const note = () => {
-    const ids = new Set(pickIds());
+    const ids = new Set(openedSel || pickIds());
     const lid = $("#anLineup", m.el).value;
     const shared = S.channels.filter((c) => ids.has(c.id) && lineupsOf(c).some((x) => x !== lid)).length;
     $("#anShared", m.el).textContent = `${ids.size} channels.` + (lid && shared ? ` ${shared} are also in another lineup and will get these numbers there too.` : "");
@@ -1327,7 +1336,7 @@ function autoNumberModal() {
   $("#anLineup", m.el).onchange = note;
   note();
   $("[data-ok]", m.el).onclick = (e) => busy(e.currentTarget, async () => {
-    const ids = pickIds();
+    const ids = openedSel || pickIds();
     if (!ids.length) { toast("Nothing to renumber", `No coax channels are shown${shownUnder()}.`, "warn"); return; }
     const start = Number($("#anStart", m.el).value) || 1, step = Number($("#anStep", m.el).value) || 1, only = $("#anOnly", m.el).checked;
     // A number another channel of the same lineups already has would be sent twice to Channels DVR.
@@ -1755,6 +1764,9 @@ function candList(list, current) {
 
 // ---------- Streams / backups editor ----------
 const refKey = (s) => `${s.provider}:${s.stream_id}`;
+// A stream list as one comparable string (keys and disabled flags, in order): the CAS refusal logic
+// in orderList/sidePanel must all build it the same way, so it lives in this one place.
+const streamSig = (list) => list.map((s) => `${refKey(s)}${s.disabled ? "!" : ""}`).join(",");
 // A FastChannels stream is told apart by its service (DirecTV Stream), as in the search results; its id says
 // nothing. Others, and one the catalog no longer has, keep the id.
 const streamTag = (providers, s) => (providers.find((p) => p.id === s.provider)?.type === "fastchannels" && s.group) || s.stream_id;
@@ -1775,8 +1787,19 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     list.classList.remove("reordering");
     $$(".dragging", list).forEach((x) => x.classList.remove("dragging"));
   };
+  // The draft was rebuilt (an earlier edit saved): keep the gesture when the same copy (key,
+  // occurrence, disabled flag) is still there to rebind to, cancel only when it is gone.
+  const rebindDrag = () => {
+    if (!drag || !drag.s || streams.includes(drag.s)) return true;
+    const at = streams.findIndex((s, i) => refKey(s) === drag.key
+      && streams.slice(0, i).filter((x) => refKey(x) === drag.key).length === drag.occ
+      && !!s.disabled === drag.wasDisabled);
+    if (at < 0) { cancelDrag(); return false; }
+    drag.s = streams[at]; drag.i = at;
+    return true;
+  };
   const draw = () => {
-    if (drag && drag.s && !streams.includes(drag.s)) cancelDrag();
+    rebindDrag();
     // The primary row: the first stream that can play. The class and the badge name the same row.
     const primary = streams.findIndex(isPlayable);
     $("#bList", el).innerHTML = streams.length ? streams.map((s, i) => `<div class="backup-item ${i === primary ? "primary" : ""} ${s.missing ? "missing" : ""} ${s.disabled ? "off" : ""}" data-i="${i}">
@@ -1798,7 +1821,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
   const copiesOf = (k) => streams.filter((s) => refKey(s) === k).length;
   // The draft's signature (keys and disabled flags, in order) at the moment of an edit: an edit aimed at
   // a duplicated copy is refused when the stored list's signature moved (see applyOp in sidePanel).
-  const sigOf = (list) => list.map((s) => `${refKey(s)}${s.disabled ? "!" : ""}`).join(",");
+  const sigOf = streamSig;
   // The neighbor's occurrence as the panel resolves it: with the moved stream already removed, so a moved
   // copy of the neighbor's own key does not count. Also the anchor copy's disabled flag and the copies
   // count after that removal, which (with the occurrence) identify that copy on a list another editor
@@ -1813,8 +1836,8 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     }
     return { beforeKey: k, beforeOcc: occ, beforeDisabled: !!streams[neighborAt].disabled, beforeCount: count };
   };
-  const focusRef = (key, ctl) => {
-    const i = streams.findIndex((s) => refKey(s) === key);
+  // Focus by row index, not by key: with a duplicated ref, the key's first copy is not the moved row.
+  const focusRef = (i, ctl) => {
     if (i >= 0) $(`.backup-item[data-i="${i}"] [${ctl}]`, el)?.focus({ preventScroll: true });
   };
   draw();
@@ -1832,7 +1855,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
   });
   list.addEventListener("pointermove", (e) => {
     if (!drag || e.pointerId !== drag.id) return;
-    if (drag.s && !streams.includes(drag.s)) { cancelDrag(); return; }   // the draft was rebuilt under the drag
+    if (!rebindDrag()) return;   // the draft was rebuilt under the drag and the copy is gone
     if (!drag.on) {
       if (Math.abs(e.clientY - drag.y) < 4) return;
       drag.on = true;
@@ -1883,7 +1906,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     draw();
     opNow({ type: "move", key, occ, wasDisabled, baseCount, baseSig,
             ...(j + 1 < streams.length ? anchorOf(j, j + 1) : { beforeKey: null, beforeOcc: 0 }) });
-    focusRef(refKey(streams[j]), "data-bdrag");
+    focusRef(j, "data-bdrag");
   });
   el.addEventListener("click", (e) => {
     const rm = e.target.closest("[data-rm]");
@@ -1911,7 +1934,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
       // A distinct "first" op, not a move beside the old head: on a list another editor reordered, the
       // stream still goes to the head rather than beside a stream that is no longer first.
       opNow({ type: "first", key, occ, wasDisabled, baseCount, baseSig });
-      focusRef(key, "data-bdrag");
+      focusRef(0, "data-bdrag");
     }
   });
   el.addEventListener("change", (e) => {
@@ -1922,7 +1945,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     streams[i].disabled = t.checked;
     draw();
     opNow({ type: "disable", key, occ, wasDisabled, baseCount, baseSig, disabled: t.checked });
-    focusRef(key, "data-boff");
+    focusRef(i, "data-boff");
   });
   return draw;
 }
@@ -2098,7 +2121,7 @@ async function sidePanel(c) {
     // the stored list's order moved since the capture (same copies, same flags, different order),
     // the occurrence may now name another copy, so refuse rather than guess.
     if (((op.baseCount || 0) > 1 || (op.beforeCount || 0) > 1) && op.baseSig !== undefined
-        && refs.map((s) => `${refKey(s)}${s.disabled ? "!" : ""}`).join(",") !== op.baseSig) {
+        && streamSig(refs) !== op.baseSig) {
       refuse("That stream changed since the panel opened; showing the latest. Please try the edit again.");
       return;
     }
@@ -2114,6 +2137,16 @@ async function sidePanel(c) {
       refs.splice(idx, 1);
     } else if (op.type === "disable") refs[idx].disabled = !!op.disabled;
     else if (op.type === "first") {
+      if (refs[idx].provider_off) {
+        // The button is not offered for such a stream, but the provider may have been switched off
+        // since the panel opened: say so instead of saving an order that cannot play first.
+        if (mine()) {
+          toast("Provider switched off", "That stream will not play first while its provider is off; showing the latest.", "warn");
+          rebuild(cur);
+          if (!m.closed) draw();
+        }
+        return;
+      }
       const [x] = refs.splice(idx, 1);
       refs.unshift(x);
     } else if (op.type === "move") {
@@ -2167,8 +2200,7 @@ async function sidePanel(c) {
     loadView();
     // The draft predates a stream another surface added, removed or disabled: show the list as stored now
     // (queued edits behind this one still apply by identity when their turn comes).
-    const sig = (list) => list.map((s) => `${refKey(s)}${s.disabled ? "!" : ""}`).join(",");
-    if (sig(streams) !== sig(saved)) {
+    if (streamSig(streams) !== streamSig(saved)) {
       rebuild(chById(c.id) || c);
       if (!m.closed) draw();
     }
@@ -2391,7 +2423,7 @@ function renderCatalogList() {
   if (c.loading && !c.items.length) {
     list.innerHTML = Array.from({ length: 9 }, (_, i) => `<div class="cat-row"><span class="skel" style="width:18px;height:18px"></span><span class="skel" style="width:28px;height:28px;border-radius:7px"></span><span style="flex:1"><span class="skel" style="width:${50 + ((i * 23) % 40)}%"></span></span></div>`).join("");
   } else if (c.error) {
-    list.innerHTML = `<div class="empty" style="padding:32px 16px">${icon("alert", 'style="width:28px;height:28px;color:var(--bad)"')}<p>${esc(c.error)}</p><button class="btn btn-sm" onclick="this.closest('.catalog').querySelector('#catQ').dispatchEvent(new Event('input'))">Retry</button></div>`;
+    list.innerHTML = `<div class="empty" style="padding:32px 16px">${icon("alert", 'style="width:28px;height:28px;color:var(--bad)"')}<p>${esc(c.error)}</p><button class="btn btn-sm" data-act="cat-retry" onclick="this.closest('.catalog').querySelector('#catQ').dispatchEvent(new Event('input'))">Retry</button></div>`;
   } else if (!c.items.length) {
     list.innerHTML = S.providers.length
       ? `<div class="empty" style="padding:36px 16px"><h3>No streams</h3><p class="small">${c.q ? "Nothing matches this search." : "Pick groups for your providers on the Providers page, then refresh."}</p></div>`

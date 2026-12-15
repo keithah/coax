@@ -90,12 +90,20 @@ export function numberClashes(ids, channels, start, step, onlyEnabled, positiona
   const sharesStored = (a, b) => storedLineups(a).some((l) => storedLineups(b).includes(l));
   const holders = channels.filter((c) => !renumbered.has(c.id) && c.number !== "" && c.number != null);
   const clashes = [];
+  // The server saves a running sum (number += step per target), not start + i * step: the two can
+  // round differently (1.05 + 0.1 + 0.1 saved as 1.3, where 1.05 + 2 * 0.1 rounds to 1.2), so the
+  // check must accumulate exactly as the save does.
+  const givens = [], shownList = [];
+  for (let v = start, i = 0; i < targets.length; i++, v += step) {
+    givens.push(tenthsOf(v));
+    shownList.push(fmtNumber(v));
+  }
   targets.forEach((t, i) => {
-    const given = tenthsOf(start + i * step);
-    const shown = fmtNumber(start + i * step);
+    const given = givens[i];
+    const shown = shownList[i];
     const held = holders.some((h) => tenthsOf(Number(h.number)) === given && sharesStored(h, t));
     const doubled = targets.slice(0, i).some((o, j) =>
-      tenthsOf(start + j * step) === given && sharesStored(o, t));
+      givens[j] === given && sharesStored(o, t));
     if ((held || doubled) && !clashes.includes(shown)) clashes.push(shown);
   });
   return clashes;

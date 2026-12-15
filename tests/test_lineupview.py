@@ -489,6 +489,30 @@ class Route(Served):
         self.assertIsNone(self.app.dvr_devices)   # the pre-push answer was not re-cached
         self.assertEqual(result["view"]["rows"][0]["diff"], [])   # the in-flight view still answered
 
+    def test_an_edit_during_a_devices_read_shows_in_the_view(self):
+        # The read can wait seconds for Channels DVR; an edit landing meanwhile must be the config
+        # the view is built from, not the snapshot taken before the read.
+        answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+        get = self.serve("http://dvr.example:8089")
+        entered, release = threading.Event(), threading.Event()
+
+        def slow_read(_cfg):
+            entered.set()
+            release.wait(10)
+            return answer
+
+        result = {}
+        t = threading.Thread(target=lambda: result.setdefault("view", get()), daemon=True)
+        with mock.patch("app.channels_dvr.devices", side_effect=slow_read):
+            t.start()
+            self.assertTrue(entered.wait(10))     # the read is inside the DVR call
+            self.store.update(lambda cfg: cfg["channels"][0].update(name="Renamed"))
+            release.set()
+            t.join(10)
+        row = next(r for r in result["view"]["rows"] if r["channel"] == 1)
+        self.assertEqual(row["name"], "Renamed")
+        self.assertIn("name", row["diff"])   # Channels DVR still has the old name
+
     def test_a_generation_bump_invalidates_a_cached_devices_read(self):
         # A push can land between a reader's cache check and its cache assignment, leaving an entry
         # stored under the old generation: bumping the generation alone (no drop) must make the

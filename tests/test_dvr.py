@@ -288,6 +288,35 @@ class AddTests(DvrTestCase):
         self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), calls)
         self.assertIn(("PUT", "/dvr/lineups/X-coaxcablehls"), calls)
 
+    def test_a_partly_failed_split_push_still_fires_on_pushed(self):
+        # The TS part refreshed before the HLS refresh failed: that part's change reached the DVR,
+        # so the push hook must fire even though the pass reports failure.
+        self.split_config()
+        self.add(guide="xmltv")
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.mark_synced("cable")
+        self.fake.requests.clear()
+        pushed = []
+        syncer.on_pushed = lambda: pushed.append(1)
+
+        def refresh(cfg, lineup_id, part="ts"):
+            if part == "hls":
+                raise dvr.DvrError("hls reload failed")
+
+        def rename(c):
+            for ch in c["channels"]:
+                if ch["id"] == 3:
+                    ch["name"] = "Bridge Renamed"
+        self.store.update(rename)
+        with mock.patch.object(dvr, "refresh_source", side_effect=refresh):
+            syncer.sync_all(tick=True)
+        self.assertEqual(pushed, [1])
+        result = syncer.last_result("cable")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["refreshed_ts"])
+        self.assertFalse(result.get("refreshed_hls"))
+        self.assertTrue(dvr.Syncer._did_push(result))
+
     def test_tuner_count_is_always_six(self):
         # The lines allow 4 and the provider 3: coax enforces those itself, so the DVR may tune 6.
         self.add(guide="gracenote", limit="2")
@@ -441,6 +470,26 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(pushed, [1])
         self.syncer._sync_all(tick=True)     # nothing changed since
         self.assertEqual(pushed, [1])
+
+    def test_sync_now_without_a_push_does_not_fire_the_hook(self):
+        # RevEngine10: sync_now fires on_pushed only when _sync pushed (see _did_push).
+        # A {} result pushes nothing, so the hook must stay silent.
+        pushed = []
+        self.syncer.on_pushed = lambda: pushed.append(1)
+        self.syncer._sync = lambda cfg, lineup_id, force=False, **_kw: {}
+        self.syncer._force_guide = lambda cfg, renumbered: None
+        self.syncer._collections = lambda lineups: None
+        self.syncer.sync_now("cable")
+        self.assertEqual(pushed, [])
+
+    def test_did_push_reads_each_parts_verdict(self):
+        self.assertFalse(dvr.Syncer._did_push({}))
+        self.assertFalse(dvr.Syncer._did_push({"ok": False}))
+        self.assertFalse(dvr.Syncer._did_push(None))
+        self.assertTrue(dvr.Syncer._did_push({"refreshed": True}))
+        self.assertTrue(dvr.Syncer._did_push({"refreshed_ts": True}))
+        self.assertTrue(dvr.Syncer._did_push({"refreshed_hls": True}))
+        self.assertTrue(dvr.Syncer._did_push({"source_updated": True}))
 
     def test_channel_change_refreshes_source_only(self):
         def rename(cfg):
@@ -944,6 +993,16 @@ class SyncerTests(DvrTestCase):
         calls = self.fake.calls()
         self.assertLess(calls.index(("POST", "/providers/m3u/sources/coaxnews/refresh")),
                         calls.index(("PUT", "/dvr/guide?force=true")))
+
+    def test_a_failed_add_still_fires_on_pushed_when_the_lineup_is_added(self):
+        # The Add may have written the source before failing: an added lineup's cached Devices
+        # answer is stale either way, so the push hook fires and the error still propagates.
+        pushed = []
+        self.syncer.on_pushed = lambda: pushed.append(1)
+        with mock.patch.object(dvr, "add_or_update", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                self.syncer.add("cable", {"guide": "gracenote_xmltv"})
+        self.assertEqual(pushed, [1])
 
     def test_failed_add_keeps_its_own_error_when_the_lineup_is_gone(self):
         def gone(store, lineup_id, opts):

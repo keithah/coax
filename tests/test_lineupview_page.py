@@ -255,6 +255,18 @@ console.log(JSON.stringify(out));
             got = self.run_js("return numberClashes([2], %s, 10.25, 1, false);" % json.dumps([holder, target]))
             self.assertEqual(got, want)
 
+    def test_number_clashes_accumulate_the_running_sum_like_the_server(self):
+        # Round 10: the server saves number += step per target, not start + i * step. From 1.05 by
+        # 0.1 the running values are 1.05, 1.1500000000000001, 1.2500000000000002, saved as
+        # 1.1, 1.2, 1.3; start + 2 * step is exactly 1.25, which rounds half-even to 1.2, so a
+        # holder of 1.3 clashes only under the running sum (and 1.2 still clashes, at target 2).
+        targets = [dict(channel(i, chr(64 + i)), number="", lineups=["x"]) for i in (1, 2, 3)]
+        for held_number, want in (("1.3", ["1.3"]), ("1.2", ["1.2"]), ("1.1", ["1.1"])):
+            holder = dict(channel(4, "D"), number=held_number, lineups=["x"])
+            got = self.run_js("return numberClashes([1, 2, 3], %s, 1.05, 0.1, false);"
+                              % json.dumps(targets + [holder]))
+            self.assertEqual(got, want, held_number)
+
     def test_badge_priority(self):
         two = [stream("p1", "1"), stream("p2", "2")]
         held = "new Map([[9, { guide: { cands: [{ station_id: '1' }] }, backups: [] }]])"
@@ -478,15 +490,19 @@ class ChannelsPageTests(unittest.TestCase):
     """channels.js functions, taken from the file, against fake rows and a fake page state."""
 
     def run_js(self, setup, body):
+        # Round 10 fold-in: streamSig is one shared helper in channels.js (orderList's sigOf alias
+        # and sidePanel both call it), so every grabbed-channels.js harness carries it; it resolves
+        # refKey from the setup's own stub/grab at call time.
         script = """
 globalThis.CSS = { escape: (s) => String(s) };
 const document = { activeElement: null, addEventListener() {} };
 %s
 %s
 %s
+%s
 const out = (() => { %s })();
 console.log(JSON.stringify(out));
-""" % (plain(read("selection.js")), plain(read("pages", "lineupview.js")), setup, body)
+""" % (plain(read("selection.js")), plain(read("pages", "lineupview.js")), grab("const streamSig"), setup, body)
         out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
         if out.returncode:
             raise AssertionError(out.stderr)
@@ -494,15 +510,17 @@ console.log(JSON.stringify(out));
 
     def run_js_async(self, setup, body):
         """Like run_js, but the body is awaited (for an async grabbed function and a tick after it)."""
+        # streamSig rides along here too (see run_js).
         script = """
 globalThis.CSS = { escape: (s) => String(s) };
 const document = { activeElement: null, addEventListener() {} };
 %s
 %s
 %s
+%s
 (async () => { %s })().then((out) => console.log(JSON.stringify(out)),
   (e) => { console.error(e && e.stack || e); process.exitCode = 1; });
-""" % (plain(read("selection.js")), plain(read("pages", "lineupview.js")), setup, body)
+""" % (plain(read("selection.js")), plain(read("pages", "lineupview.js")), grab("const streamSig"), setup, body)
         out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
         if out.returncode:
             raise AssertionError(out.stderr)
@@ -702,6 +720,70 @@ return calls;""")
                          [["autonumber", {"start": 40, "step": 1, "ids": [3], "only_enabled": False}]])
         self.assertEqual([c for c in got if c[0] == "toast" and c[1] == "Numbers clash"], [])
 
+    def test_auto_number_renumbers_the_selection_captured_when_the_modal_opened(self):
+        # Round 10: openedSel is pickIds() at open; a view arriving meanwhile prunes S.selected
+        # (id 3 below), but note() and submit still use the captured scope [1, 3], not [1].
+        chans = [{"id": 1, "number": "", "lineups": ["main"]}, {"id": 3, "number": "", "lineups": ["main"]}]
+        setup = """
+const calls = [];
+const channels = %s;
+const okBtn = { onclick: null };
+const stubs = { "#anLineup": { value: "" }, "#anShared": { textContent: "" }, "#anStart": { value: "10" },
+  "#anStep": { value: "1" }, "#anOnly": { checked: false }, "[data-ok]": okBtn };
+const $ = (sel) => stubs[sel];
+const openModal = () => ({ el: { addEventListener() {} }, close() { this.closed = true; } });
+const switchHtml = () => "";
+const icon = () => "";
+const esc = String;
+const busy = async (b, fn) => { await fn(); };
+const shownUnder = () => "";
+const sorter = () => () => 0;
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const api = { autonumber: async (b) => { calls.push(["autonumber", b]); return { numbers: {} }; } };
+const visibleChannels = () => channels;
+const lineupsOf = (c) => c.lineups || [];
+const chById = (id) => channels.find((c) => c.id === id);
+const renderRows = () => {}, loadView = () => {};
+let S = { selected: new Set([1, 3]), view: null, lineup: "", filter: "all", q: "",
+  lineups: [{ id: "main", channels: [1, 3] }], channels, offLineups: new Set(), pending: new Map() };
+""" % json.dumps(chans) + grab("autoNumberModal")
+        got = self.run_js_async(setup, """
+autoNumberModal();
+const sharedAtOpen = stubs["#anShared"].textContent;
+S.selected.delete(3);
+stubs["#anLineup"].onchange();
+const sharedAfterPrune = stubs["#anShared"].textContent;
+await okBtn.onclick({ currentTarget: okBtn });
+return [[sharedAtOpen, sharedAfterPrune], calls];""")
+        self.assertEqual(got[0], ["2 channels.", "2 channels."])
+        self.assertEqual([c for c in got[1] if c[0] == "autonumber"],
+                         [["autonumber", {"start": 10, "step": 1, "ids": [1, 3], "only_enabled": False}]])
+        self.assertEqual([c for c in got[1] if c[0] == "toast" and c[1] == "Nothing to renumber"], [])
+
+    def test_delete_selected_removes_the_captured_ids_even_if_the_selection_was_pruned(self):
+        # Round 10: bulkDelete resolves after a view arriving meanwhile pruned S.selected (the stub
+        # deletes id 1 during the await); cleanup filters S.channels by the captured ids, so
+        # channel 1 still goes (the live-selection filter would have kept it).
+        setup = """
+const calls = [];
+const confirmDialog = async () => true;
+const api = { bulkDelete: async (ids) => { calls.push(["bulkDelete", [...ids]]); S.selected.delete(1); } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const renderFrame = () => calls.push(["renderFrame"]);
+const loadView = () => calls.push(["loadView"]);
+let S = { selected: new Set([1]), channels: [{ id: 1 }, { id: 2 }],
+          pending: new Map([[1, {}], [2, {}]]) };
+""" + grab("deleteSelected")
+        got = self.run_js_async(setup, """
+await deleteSelected();
+return [S.channels.map((c) => c.id), [...S.pending.keys()], [...S.selected], calls];""")
+        self.assertEqual(got[0], [2])
+        self.assertEqual(got[1], [2])
+        self.assertEqual(got[2], [])
+        self.assertEqual(got[3][0], ["bulkDelete", [1]])
+
     def test_selection_bar_offers_use_provider_first_and_automatch(self):
         src = read("pages", "channels.js")
         self.assertIn('id="useFirstSel" data-use-first', src)
@@ -723,6 +805,37 @@ return calls;""")
         src = read("pages", "channels.js")
         self.assertIn('<div class="toolbar" ${othersTab() ? \'style="display:none"\' : ""}>', src)
         self.assertIn('tb.style.display = othersTab() ? "none" : ""', src)
+
+    def test_other_tuners_tab_hides_both_select_all_boxes_in_the_frame(self):
+        # Round 10: real renderFrameInner (grabbed) with only its leaf html helpers and wire/render
+        # stubs; checkHtml echoes its attrs so the boxes are visible in the output. On Others the
+        # phone select-all row is absent and the header checkbox cell is empty; on DVR both show.
+        setup = """
+const root = { _html: "", set innerHTML(v) { this._html = v; }, get innerHTML() { return this._html; } };
+const esc = String;
+const icon = () => "";
+const checkHtml = (checked, attrs = "") => `<input type="checkbox" ${attrs}>`;
+const counters = () => ({});
+const countersHtml = () => "", viewHeadHtml = () => "", segBtn = () => "", sortOpts = () => "";
+const groupOpts = () => "", pendingBar = () => "", selectionBar = () => "";
+const selectionBarVisible = () => false;
+const catalogHtml = () => "", skeletonRows = () => "";
+const wireFrame = () => {}, renderRows = () => {};
+const onProviders = () => [];
+let S = { cat: { open: false }, config: null, lineups: [], lineup: "", q: "", mode: "list",
+  narrow: { matches: false }, tab: "others", view: {}, pending: new Map(), loading: true,
+  channels: [], providers: [], selected: new Set(), sort: "manual", filter: "all", group: "" };
+""" + grab("othersTab") + grab("const gridOn") + grab("renderFrameInner")
+        others_html, dvr_html = self.run_js(setup, """
+renderFrameInner();
+const othersHtml = root.innerHTML;
+S.tab = "dvr";
+renderFrameInner();
+return [othersHtml, root.innerHTML];""")
+        self.assertNotIn("data-check-all", others_html)
+        self.assertNotIn("phone-select-all", others_html)
+        self.assertIn("data-check-all", dvr_html)
+        self.assertIn("phone-select-all", dvr_html)
 
     def test_catalog_panel_focuses_search_and_traps_tab(self):
         setup = """
@@ -917,6 +1030,60 @@ try {
 return [threw, ops.length, streams.map((s) => s.provider + ":" + s.stream_id)];""")
         self.assertEqual(got, [False, 0, ["p1:11", "p1:12"]])
 
+    def test_order_list_drag_rebinds_to_the_rebuilt_copy_of_the_same_stream(self):
+        # Round 10: a rebuild replaces the draft with fresh copies mid-drag; when the dragged copy
+        # (same key, occurrence and disabled flag) is still there, draw/pointermove rebind to the
+        # copy instead of cancelling, and the drop emits C's move op. When the copy's disabled
+        # flag flipped, it is a different copy for this purpose: cancelled, no op.
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p1", stream_id: "12", name: "B" },
+  { provider: "p1", stream_id: "13", name: "C" },
+];
+const draw = orderList(el, streams, { onOp });
+let threw = false;
+try {
+  listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { dataset: { i: "2" } } : null) },
+    button: 0, clientY: 42, pointerId: 1 });
+  listHandlers.pointermove({ pointerId: 1, clientY: 47, preventDefault() {} });
+  const fresh = streams.map((s) => ({ ...s }));
+  streams.splice(0, streams.length, ...fresh);
+  draw();
+  listHandlers.pointermove({ pointerId: 1, clientY: 15, preventDefault() {} });
+  listHandlers.pointerup({ pointerId: 1 });
+} catch (e) { threw = true; }
+return [threw, ops, streams.map((s) => s.name)];""")
+        self.assertEqual(got, [False, [{"type": "move", "key": "p1:13", "occ": 0, "wasDisabled": False,
+                                        "baseCount": 1, "baseSig": "p1:11,p1:12,p1:13",
+                                        "beforeKey": "p1:12", "beforeOcc": 0, "beforeDisabled": False,
+                                        "beforeCount": 1}],
+                               ["A", "C", "B"]])
+        flipped = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p1", stream_id: "12", name: "B" },
+  { provider: "p1", stream_id: "13", name: "C" },
+];
+const draw = orderList(el, streams, { onOp });
+let threw = false;
+try {
+  listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { dataset: { i: "2" } } : null) },
+    button: 0, clientY: 42, pointerId: 1 });
+  listHandlers.pointermove({ pointerId: 1, clientY: 47, preventDefault() {} });
+  streams.splice(0, streams.length,
+    { provider: "p1", stream_id: "11", name: "A" }, { provider: "p1", stream_id: "12", name: "B" },
+    { provider: "p1", stream_id: "13", name: "C", disabled: true });
+  draw();
+  listHandlers.pointermove({ pointerId: 1, clientY: 15, preventDefault() {} });
+  listHandlers.pointerup({ pointerId: 1 });
+} catch (e) { threw = true; }
+return [threw, ops, streams.map((s) => s.provider + ":" + s.stream_id)];""")
+        self.assertEqual(flipped, [False, [], ["p1:11", "p1:12", "p1:13"]])
+
     def test_order_list_pointercancel_restores_the_pre_drag_order_and_emits_no_op(self):
         # An interrupted gesture (pointercancel) saves nothing: the draft goes back to the order it had
         # at pointerdown, no move op is emitted, and a pointerup after the cancel emits nothing either.
@@ -959,6 +1126,30 @@ return [ops, streams.map((s) => s.name)];""")
                                  "baseSig": "p1:11,p2:21,p1:11",
                                  "beforeKey": "p1:11", "beforeOcc": 0, "beforeDisabled": False, "beforeCount": 1}],
                                ["B", "A", "A2"]])
+
+    def test_order_list_alt_move_of_the_second_copy_focuses_the_moved_row_not_the_first_copy(self):
+        # Round 10 fold-in: focusRef is by row index (focusRef(j, ctl) in the Alt handler). Moving
+        # the SECOND copy of p1:11 up lands it at data-i="1"; the old key-based focus found the
+        # first copy and focused data-i="0". The $ stub records the selector handed to focus().
+        setup = ("const focused = [];\n" + self.ORDERLIST_DOM.replace(
+            'const $ = (sel) => (sel === "#bList" ? bList : { focus() {} });',
+            'const $ = (sel) => (sel === "#bList" ? bList : { focus: () => focused.push(sel) });')
+            + grab("const streamTag") + grab("orderList"))
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p2", stream_id: "21", name: "B" },
+  { provider: "p1", stream_id: "11", name: "A dup" },
+];
+orderList(el, streams, { onOp });
+elHandlers.keydown(altArrow(2, "ArrowUp"));
+return [focused, ops, streams.map((s) => s.name)];""")
+        self.assertEqual(got, [['.backup-item[data-i="1"] [data-bdrag]'],
+                               [{"type": "move", "key": "p1:11", "occ": 1, "wasDisabled": False, "baseCount": 2,
+                                 "baseSig": "p1:11,p2:21,p1:11",
+                                 "beforeKey": "p2:21", "beforeOcc": 0, "beforeDisabled": False, "beforeCount": 1}],
+                               ["A", "A dup", "B"]])
 
     def test_order_list_play_first_emits_a_first_op_with_the_draft_signature(self):
         # Round 9: Play first is its own op type (no anchor beside the old head), carrying baseSig,
@@ -1048,6 +1239,20 @@ return [
         self.assertEqual(got[9:11], ['[data-act="dvr-sync"][data-lineup="main"]', '[data-act="dvr-sync"][data-lineup="kids"]'])
         # The two Select all boxes share one attribute: each is named by its own region (CR5).
         self.assertEqual(got[11:], ['.phone-select-all [data-check-all=""]', '.table-wrap [data-check-all=""]'])
+
+    def test_frame_focus_signature_names_the_catalog_retry_button(self):
+        # Round 10: the catalog error state's Retry button carries data-act="cat-retry", the stable
+        # signature frameFocusSig names inside .cat-panel (the inline onclick is unchanged).
+        setup = """
+const el = (attrs = {}, o = {}) => ({ id: o.id || "", tagName: o.tagName || "BUTTON",
+  value: o.value || "", defaultValue: o.defaultValue || "", selectionStart: o.start ?? null, selectionEnd: o.end ?? null,
+  hasAttribute: (n) => n in attrs, getAttribute: (n) => attrs[n] ?? null,
+  closest: (s) => (o.closest || {})[s] || null });
+""" + grab("frameFocusSig") + grab("sigFor")
+        got = self.run_js(setup, """
+return frameFocusSig({ hasAttribute: (n) => n === "data-act", getAttribute: () => "cat-retry",
+  closest: (s) => (s === ".cat-panel" ? {} : null), tagName: "BUTTON" }).sel;""")
+        self.assertEqual(got, '.cat-panel [data-act="cat-retry"]')
 
     def test_frame_focus_signature_names_grid_controls(self):
         setup = """
@@ -1456,6 +1661,23 @@ return calls;""")
             "was_streams": [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"},
                             {"provider": "p1", "stream_id": "31"}]}]])
 
+    def test_side_panel_first_op_refuses_a_stream_whose_provider_was_switched_off(self):
+        # Round 10: the Play-first button is not offered for a provider_off stream, but the
+        # provider may have been switched off since the panel opened: applyOp refuses with its
+        # own toast (and a rebuild), sending no update, instead of saving it first.
+        a = {"provider": "p1", "stream_id": "11", "name": "A"}
+        off = {"provider": "p2", "stream_id": "21", "name": "B", "provider_off": True}
+        got = self.run_js_async(self.panel_setup([a, off], 'return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+opFn({ type: "first", key: "p2:21", occ: 0, wasDisabled: false, baseCount: 1,
+       baseSig: "p1:11,p2:21" });
+await new Promise((r) => setTimeout(r, 10));
+return calls;""")
+        self.assertEqual([c for c in got if c[0] == "update"], [])
+        self.assertEqual(got, [["toast", "Provider switched off",
+                                "That stream will not play first while its provider is off; showing the latest.",
+                                "warn"]])
+
     def test_side_panel_move_checks_the_anchor_copies_count(self):
         # Round 8: the move's anchor count is taken after the moved stream is removed. On [A, B, A]
         # moving B before the first A carries beforeCount 2 and saves; on a stored [B, A] (one A gone
@@ -1727,6 +1949,8 @@ wireCatalog();
 return list.innerHTML;""")
         self.assertIn("boom", html)
         self.assertIn("Retry", html)
+        # Round 10: Retry carries data-act="cat-retry" so focus restore names this button.
+        self.assertIn('data-act="cat-retry"', html)
 
     def test_catalog_filters_rerender_restores_focus_to_the_same_select(self):
         # The group load replaces the filter selects mid-tabbing: focus returns to the same select,
@@ -2036,7 +2260,11 @@ return [p.guide.checked, gTwins.map((t) => t.checked), gTwins.map((t) => t.wrap.
 
     def _use_first_apply_run(self, reject):
         # useFirstPreview with a deferred streamOrders save and a querySelector that answers
-        # "[data-uf]:checked" from the stub checkbox, like the real modal.
+        # "[data-uf]:checked" from the stub checkbox, like the real modal. Round 10: the busy stub
+        # now mimics the real ui.js busy (disable the button, re-enable it in a finally), so only
+        # the preview's own .finally(() => syncApply()) -- which runs after busy settles -- can
+        # leave Apply disabled when nothing is checked any more; the old pass-through stub let the
+        # error branch's syncApply be the last word and hid that ordering.
         ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"))
         setup = """
 const calls = [];
@@ -2050,7 +2278,8 @@ const el = { addEventListener(n, f) { handlers[n] = f; },
 let settleOrders;
 const gate = new Promise((resolve, reject) => { settleOrders = { resolve, reject }; });
 const api = { streamOrders: async (items) => { calls.push(["streamOrders", items]); return gate; } };
-const busy = async (btn, fn) => { await fn(); };
+// Round 10: mimic the real busy (ui.js) -- disable, then re-enable in a finally; see the helper note.
+const busy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
 const toast = (...a) => calls.push(["toast", ...a]);
 const toastError = (...a) => calls.push(["toastError", ...a]);
 const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
@@ -2104,8 +2333,11 @@ return [seen, calls.map((c) => c[0])];""" % (json.dumps([ch]), uf_change)
         self.assertEqual(order, ["streamOrders", "close", "toast", "reload"])
 
     def test_use_first_apply_reenables_after_a_failed_save_only_when_still_checked(self):
-        # Round 9: on error the applying flag clears and syncApply re-enables Apply only when
+        # Round 9/10: on error the applying flag clears and syncApply re-enables Apply only when
         # a change is still checked (it is not, after the uncheck above, until it is re-checked).
+        # Round 10 pins the ordering too: the stubbed busy re-enables the button in its finally,
+        # and the preview's own .finally(syncApply) runs after it, so after `await done` the
+        # unchecked Apply is disabled again (seen[2]) -- with the old code it ended enabled.
         seen, order = self._use_first_apply_run(reject=True)
         self.assertEqual(seen, [True, True, True, False])
         self.assertEqual(order, ["streamOrders", "toastError"])
@@ -2124,10 +2356,12 @@ const b = restoreFrameFocus({ sel: '[data-tab="dvr"]', typed: false });
 return [a, b, log];""")
         self.assertEqual(got, [True, False, ["q", {"preventScroll": True}]])
 
-    def test_load_view_schedules_one_recheck_and_a_recheck_schedules_none(self):
-        # Round 9: a plain loadView arms a 6 s timer that re-reads once the DVR push has landed
-        # (captured setTimeout, run by hand); the recheck itself arms nothing. Timers are stubbed
-        # only around the calls that schedule them, then the real ones come back for the ticks.
+    def test_load_view_schedules_two_rechecks_then_stops(self):
+        # Round 10 (was Round 9's one recheck): loadView(depth) arms a 6 s timer while depth < 2,
+        # each firing clearing the prior timer and calling loadView(depth + 1) -- so a plain call
+        # reads three times in all (itself plus two rechecks) and the last recheck arms nothing;
+        # loadView(2) directly arms nothing either. Timers are captured by hand (globalThis
+        # override); the real ones come back only for the 10 ms ticks that let a fired read land.
         setup = """
 let viewSeq = 0;
 let viewTimer = null;
@@ -2140,23 +2374,36 @@ const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clea
 const timers = [], clears = [];
 """ + grab("loadView")
         got = self.run_js_async(setup, """
-globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return 4242; };
-globalThis.clearTimeout = (id) => { clears.push(id); };
+const stubTimers = () => {
+  globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return 4242; };
+  globalThis.clearTimeout = (id) => { clears.push(id); };
+};
+const realTimers = () => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout; };
+const tick = () => new Promise((r) => realSetTimeout(r, 10));
+stubTimers();
 await loadView();
 const first = [viewCalls, timers.length, timers[0] && timers[0][1], clears.length, renders];
-const recheck = timers[0][0];
-globalThis.setTimeout = realSetTimeout;
-globalThis.clearTimeout = realClearTimeout;
-recheck();
-await new Promise((r) => setTimeout(r, 10));
+const recheck1 = timers[0][0];
+recheck1();
+const afterFirst = [viewCalls, timers.length, timers[1] && timers[1][1], clears.length];
+const recheck2 = timers[1][0];
+realTimers();
+await tick();
 const second = [viewCalls, renders];
 timers.length = 0;
-globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return 7; };
-await loadView(true);
-globalThis.setTimeout = realSetTimeout;
-globalThis.clearTimeout = realClearTimeout;
-return [first, second, [timers.length, viewCalls, renders]];""")
-        self.assertEqual(got, [[1, 1, 6000, 1, 1], [2, 2], [0, 3, 3]])
+stubTimers();
+recheck2();
+const afterSecond = [viewCalls, timers.length, clears.length];
+realTimers();
+await tick();
+const third = [viewCalls, renders];
+stubTimers();
+await loadView(2);
+const direct = [timers.length, viewCalls, renders];
+realTimers();
+return [first, afterFirst, second, afterSecond, third, direct];""")
+        self.assertEqual(got, [[1, 1, 6000, 1, 1], [2, 2, 6000, 2], [2, 2],
+                               [3, 0, 2], [3, 3], [0, 4, 4]])
 
     def test_side_panel_copy_says_removing_the_playing_stream_moves_playback(self):
         src = read("pages", "channels.js")

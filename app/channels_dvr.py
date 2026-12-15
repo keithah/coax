@@ -752,6 +752,14 @@ class Syncer:
         with self.lock:
             self.baseline[lineup_id] = self._settle(lineup_id, _snapshot(cfg, lineup_id, self.m3u_func))
 
+    @staticmethod
+    def _did_push(result):
+        """Whether a pass wrote to Channels DVR: a source rewrite, or any part's refresh completed
+        (a later part failing must not hide an earlier part's change from the push hook)."""
+        r = result or {}
+        return bool(r.get("refreshed") or r.get("refreshed_ts") or r.get("refreshed_hls")
+                    or r.get("source_updated"))
+
     def _settle(self, lineup_id, snap):
         """A snapshot whose playlist failed has unknown numbers: it keeps the last known ones."""
         if snap["numbers"] is None:
@@ -794,7 +802,7 @@ class Syncer:
             result = self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}
             if result.get("renumbered"):
                 renumbered.append(lineup_id)
-            if result.get("refreshed") or result.get("source_updated"):
+            if self._did_push(result):
                 pushed.append(lineup_id)   # this pass's own results, not the stored history in self.results
             if came and not result.get("guide_started"):
                 self._check_games(cfg, lineup_id, came)
@@ -995,7 +1003,7 @@ class Syncer:
             result = self._sync(cfg, lineup_id, force=True)
             self._force_guide(cfg, [lineup_id] if (result or {}).get("renumbered") else [])
             self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
-            if (result or {}).get("refreshed") or (result or {}).get("source_updated"):
+            if self._did_push(result):
                 try:
                     self.on_pushed()
                 except Exception:  # noqa: BLE001
@@ -1103,9 +1111,11 @@ class Syncer:
                                   source_payload(cfg, lineup_id, opts, part))
                             result["source_updated"] = True
                 refresh_source(cfg, lineup_id)
+                result["refreshed_ts"] = True   # recorded per part as it lands: a later part failing
                 if "hls" in parts and (part_playlist_changed.get("hls") or split_changed
                                        or settings_changed or type_changed or old_limit):
                     refresh_source(cfg, lineup_id, "hls")
+                    result["refreshed_hls"] = True   # must not hide that this part's DVR source changed
                 if old_limit:
                     # Only once the source is reloaded: a failed sync rewrites it again on the next try.
                     def mark(c):
@@ -1169,6 +1179,13 @@ class Syncer:
                 lineup = next((l for l in self.store.get().get("lineups") or [] if l.get("id") == lineup_id), {})
                 if before is None and lineup.get("dvr"):
                     self.baseline[lineup_id] = {}
+                if lineup.get("dvr"):
+                    # The Add may have written the source before failing: the lineup view's cached
+                    # Devices answer is stale either way (a spurious drop only costs one re-read).
+                    try:
+                        self.on_pushed()
+                    except Exception:  # noqa: BLE001
+                        log.exception("Channels DVR sync push hook failed")
                 raise
             self.mark_synced(lineup_id)
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,

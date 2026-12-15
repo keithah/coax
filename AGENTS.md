@@ -1112,7 +1112,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   station id; streams FastChannels marks unplayable and event-group streams never match); reads
   `channels_dvr.devices` only when the DVR output is on and keeps the answer 30 s in
   `App.dvr_devices` (a malformed `/devices` answer is an error, never an empty source; the sync drops the
-  cached answer whenever it pushes, via `Syncer(on_pushed=…)` to `App.drop_dvr_devices`, generation-guarded
+  cached answer whenever any part of a push lands (including a partial split push and a failed Add that
+  may have written, via `Syncer(on_pushed=…)` to `App.drop_dvr_devices`, generation-guarded
   so an in-flight read cannot re-cache a pre-push answer; the cached entry carries the generation it was
   read at and only counts while that generation is current, which closes the check-then-store race against
   the lock-free drop). A split lineup
