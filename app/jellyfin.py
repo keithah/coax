@@ -514,19 +514,19 @@ class Jellyfin:
             # it by Id/path and re-points it; Remove in the window can still delete it).
             tuner_fields = {"tuner_id": tuner_id, "name": name, "url": m3u_url, "xmltv_url": xml_url,
                             "base_url": ((cfg.get("server") or {}).get("base_url") or "")}
-            if tuner_id != recorded_tuner and (entry.get("guide_id") or "") != recorded_guide:
-                # The guide_id currently in the state entry is not the chosen record's guide
-                # (another destination's, or unstamped while this save re-stamps the entry
-                # for dest_url): clear it here, or a later retry/Remove on this server could
-                # adopt or delete an unrelated guide carrying that id. A same-destination
-                # recreate keeps the chosen guide id for adoption, above.
-                tuner_fields["guide_id"] = ""
-            elif recorded_guide:
-                # Seed the chosen guide id into the state entry: without it, a block-chosen
-                # record (state entry unstamped/empty) loses its guide reference the moment
-                # this save stamps the entry for the current destination, orphaning the
-                # guide for Remove if the guide update below then fails.
+            if recorded_guide:
+                # Seed the chosen guide id into the state entry whatever it held before
+                # (another destination's guide, or nothing): this save re-stamps the entry
+                # for dest_url, and without the seed the chosen guide's only reference is
+                # lost if the guide update below then fails — a later Remove would delete
+                # the replacement tuner and orphan that guide. The foreign guide this
+                # replaces keeps its own reference in its destination's block record.
                 tuner_fields["guide_id"] = recorded_guide
+            elif tuner_id != recorded_tuner and (entry.get("guide_id") or "") != recorded_guide:
+                # No chosen guide to seed and the entry's guide id is not this record's:
+                # clear it, or a later retry/Remove on this server could adopt or delete
+                # an unrelated guide carrying that id under this destination's stamp.
+                tuner_fields["guide_id"] = ""
             self._live_save(lineup_id, dest_url=dest_url, **tuner_fields)
             entry = dict(self.state["livetv"][lineup_id])
             entry.setdefault("added_at", now)

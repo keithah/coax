@@ -317,6 +317,14 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(self.streams()["&TV"]["tvg_id"], "fc.andtv")   # the guide is FC's
         self.assertEqual(self.streams()["&TV"]["fc_tvg"], "fc.andtv")
 
+    def test_a_bom_prefixed_feed_playlist_still_names_the_guide(self):
+        # A UTF-8 BOM ahead of #EXTM3U used to fail feed_ids' guard (feed-down), withholding
+        # every fc_tvg; the playlist parses fine either way.
+        self.with_bridge(self.BRIDGE_M3U)
+        self.fake.set(fastchannels.GUIDE + "/m3u", (200, {}, b'\xef\xbb\xbf#EXTM3U\n#EXTINF:-1 tvg-chno="5099" '
+                                                                b'tvg-id="fc.andtv" tvg-name="&TV",&TV\nhttp://fc/x.m3u8\n'))
+        self.assertEqual(self.streams()["&TV"]["fc_tvg"], "fc.andtv")
+
     def test_feed_outage_withholds_the_preview_guide_id_from_fc_tvg(self):
         # While FC's XMLTV feed itself is unreadable, a preview-resolved id must not be
         # saved as fc_tvg: absent-from-feed and feed-down look alike there, and saving

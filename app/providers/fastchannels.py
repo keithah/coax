@@ -353,17 +353,22 @@ def feed_ids(provider):
     feed names the guide of a channel coax has not resolved yet. The native feed (GUIDE) answers 404 while FC's
     native output is off: then the plain /m3u, and the state says so for guide_url."""
     plain = False
+
+    def _is_playlist(body):
+        # A UTF-8 BOM before the header is still a playlist (bytes.lstrip() leaves it).
+        return body.lstrip().removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"#EXTM3U")
+
     fetch = lambda: _get(provider, GUIDE + "/m3u", "FastChannels feed", stream=True)
     try:
         body = _playlist_body(fetch, "FastChannels feed")
-        if not body.lstrip().startswith(b"#EXTM3U"):
+        if not _is_playlist(body):
             raise ProviderError("FastChannels feed is not a playlist")   # a 200 error page is feed-down too
     except ProviderError as exc:
         if not str(exc).endswith("HTTP 404"):
             raise
         plain = True
         body = _playlist_body(lambda: _get(provider, "/m3u", "FastChannels feed", stream=True), "FastChannels feed")
-        if not body.lstrip().startswith(b"#EXTM3U"):
+        if not _is_playlist(body):
             raise ProviderError("FastChannels feed is not a playlist")
     entries = m3u.parse_bytes(body)["entries"]
     set_plain_guide(provider, plain)
