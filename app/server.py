@@ -896,12 +896,13 @@ def _sent_baseline(cfg, channel_id, lineup_ids, want_sent=True):
     return orig_clashes, orig_sent
 
 
-def _resulting_state_refusal(cfg, channel, orig_clashes, game_trigger):
+def _resulting_state_refusal(cfg, channel, orig_clashes, game_trigger, check_clash=True):
     """Why a save's resulting channel state must be refused, else None: ("clash", (key, other),
-    lineup) for a newly created DVR source collision in any lineup the channel now belongs to,
+    lineup) for a newly created DVR source collision in any lineup the channel now belongs to
+    (skipped when check_clash is False — bulk enable already compared clash sets batch-wide),
     or ("game", (value, lineup), lineup) when its number is held by a live game in a lineup
     game_trigger(lineup_id) selects. Callers format their own refusal (400 vs stale)."""
-    for lineup in cfg["lineups"]:
+    for lineup in cfg["lineups"] if check_clash else ():
         if channel["id"] not in lineup["channels"]:
             continue
         new = lineup_source_clashes(cfg, lineup) - orig_clashes.get(lineup["id"], set())
@@ -3452,7 +3453,7 @@ class Handler(BaseHTTPRequestHandler):
                                       "source %s with lineup %s; delete one lineup and recreate it under "
                                       "another id" % (lineup["id"], clash[0], clash[1]))
             for ch in enabling:
-                refusal = _resulting_state_refusal(cfg, ch, before, lambda lid: True)
+                refusal = _resulting_state_refusal(cfg, ch, before, lambda lid: True, check_clash=False)
                 if refusal and refusal[0] == "game":
                     raise bad_request("number %s is held by a live game channel in lineup %s"
                                       % (ch.get("number"), refusal[2]["id"]))
@@ -3725,9 +3726,7 @@ class Handler(BaseHTTPRequestHandler):
                 orig_clashes = {l["id"]: base_clashes(l) for l in containing}
                 orig_sent = set()
                 for _l in containing:
-                    if isinstance(_l.get("start_number"), int) and not isinstance(_l.get("start_number"), bool):
-                        continue
-                    if _l.get("number_lineup") or ((_l.get("dvr") or {}).get("numbering") == "ignore"):
+                    if not _sends_own_numbers(_l):
                         continue
                     listed_ids = base_listed(_l)
                     if listed_ids is None or cid in listed_ids:

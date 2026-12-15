@@ -1023,6 +1023,42 @@ await okBtn.onclick({ currentTarget: okBtn });
 return [S.lineups[0].start_number, calls.filter((c) => c[0] === "autonumber")];""")
         self.assertEqual(got, [100, [["autonumber", {"start": 20, "step": 1, "ids": [3], "only_enabled": False}]]])
 
+    def test_auto_number_uses_refreshed_lineup_settings(self):
+        # Round 40: another browser gave the lineup a start number while this dialog was open:
+        # the refreshed settings (positional) stop the stale holder at 20 blocking the save.
+        chans = [{"id": 1, "number": "20", "lineups": ["main"]}, {"id": 3, "number": "", "lineups": ["main"]}]
+        setup = """
+const calls = [];
+const channels = %s;
+const okBtn = { onclick: null };
+const stubs = { "#anLineup": { value: "" }, "#anShared": { textContent: "" }, "#anStart": { value: "20" },
+  "#anStep": { value: "1" }, "#anOnly": { checked: false }, "[data-ok]": okBtn };
+const $ = (sel) => stubs[sel];
+const openModal = () => ({ el: { addEventListener() {} }, close() { this.closed = true; } });
+const switchHtml = () => "";
+const icon = () => "";
+const esc = String;
+const busy = async (b, fn) => { await fn(); };
+const shownUnder = () => "";
+const sorter = () => () => 0;
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const api = { autonumber: async (b) => { calls.push(["autonumber", b]); return { numbers: { 3: "20" } }; },
+              listChannels: async () => channels };
+const loadLineups = async () => [{ id: "main", name: "Main", channels: [1, 3], start_number: 100, enabled: true }];
+const visibleChannels = () => channels;
+const lineupsOf = (c) => c.lineups || [];
+const chById = (id) => channels.find((c) => c.id === id);
+const renderRows = () => {}, loadView = () => {};
+let S = { selected: new Set([3]), lineup: "", filter: "all", q: "", tab: "dvr", view: null,
+  lineups: [{ id: "main", channels: [1, 3] }], channels, offLineups: new Set(), pending: new Map() };
+""" % json.dumps(chans) + grab("setLineups") + grab("positionalLineups") + grab("autoNumberNear") + grab("autoNumberModal")
+        got = self.run_js_async(setup, """
+autoNumberModal();
+await okBtn.onclick({ currentTarget: okBtn });
+return [S.lineups[0].start_number, calls.filter((c) => c[0] === "autonumber")];""")
+        self.assertEqual(got, [100, [["autonumber", {"start": 20, "step": 1, "ids": [3], "only_enabled": False}]]])
+
     def test_delete_selected_removes_the_captured_ids_even_if_the_selection_was_pruned(self):
         # Round 10: bulkDelete resolves after a view arriving meanwhile pruned S.selected (the stub
         # deletes id 1 during the await); cleanup filters S.channels by the captured ids, so
@@ -4540,8 +4576,9 @@ return [during, registrations.length, followSt === null, S === null];""")
 
 
     def test_abandoned_mount_stops_before_catalog_work(self):
-        # Round 37: leaving while mount's reload is pending (S replaced/null) stops the mount
-        # continuation before it touches catalog state for the new visit.
+        # Rounds 37/40: leaving while mount's reload is pending (S replaced/null) stops the mount
+        # continuation before it touches catalog state for the new visit — including when the
+        # abandonment lands during the catalog-groups load itself.
         mount_src = re.search(r"export async function mount\(.*?^}\n", read("pages", "channels.js"), re.S | re.M).group(0) \
             .replace("export ", "")
         sel_decl = re.search(r"^let selAnchor.*$", read("pages", "channels.js"), re.M).group(0)
@@ -4560,7 +4597,9 @@ const newDraft = () => ({loaded: false});
 const renderFrame = () => calls.push(["render"]);
 const reload = () => { calls.push(["reload"]); return new Promise((r) => resolvers.push(r)); };
 const loadDraft = async () => {}, offerUnsaved = () => {}, watchAutoMatch = () => {};
-const loadCatalogGroups = async () => calls.push(["catalogGroups"]), loadCatalog = () => {};
+const groupsResolvers = [];
+const loadCatalogGroups = () => { calls.push(["catalogGroups"]); return new Promise((r) => groupsResolvers.push(r)); },
+      loadCatalog = () => calls.push(["catalog"]);
 const mountStrict = eval('"use strict"; (' + %s + ')');
 """ % (sel_decl, json.dumps(mount_src))
         got = self.run_js_async(setup, """
@@ -4568,8 +4607,18 @@ const p = mountStrict({});
 S = null;   // unmount lands while reload is pending
 resolvers[0](false);
 await p;
-return calls;""")
-        self.assertEqual(got, [["render"], ["reload"]])
+const first = calls.slice();
+calls.length = 0;
+const tick = () => new Promise((r) => setTimeout(r, 10));
+const p2 = mountStrict({});
+resolvers[1](true);
+await tick(); await tick();   // reaches the pending catalog-groups load
+S = null;   // unmount lands during it: the continuation must not load the catalog
+groupsResolvers[0]();
+await p2;
+return [first, calls];""")
+        self.assertEqual(got, [[["render"], ["reload"]],
+                               [["render"], ["reload"], ["render"], ["catalogGroups"]]])
 
     def test_mount_runs_under_strict_mode_and_resets_the_anchor(self):
         # Round 22: mount() of the real module body under strict semantics (an assignment to an

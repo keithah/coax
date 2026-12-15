@@ -734,6 +734,7 @@ class Syncer:
         self._stop = False
         self.baseline = {}                   # lineup id -> snapshot last synced
         self._refused = {}                   # lineup id -> parts whose write a source clash refused (retried once it clears)
+        self._held_numbers = {}              # lineup id -> part -> channel id -> last applied number while refused
         self.collection_errors = {}          # lineup id -> last Channel collections error ("" when fine)
         self._running = 0                    # passes running now (background and Sync now)
         self.results = {}                    # lineup id -> last sync result for the UI
@@ -743,7 +744,7 @@ class Syncer:
         # Whole-guide refresh state, on disk so a restart keeps it: lineups owed one (it failed), and numbers a
         # channel left since the last one ({number: channel id}, every lineup: DVR numbers are one space).
         self._guide_state_path = os.path.join(os.path.dirname(store.path), GUIDE_STATE_FILE)
-        self._owed, self._freed, self._refused = self._load_guide_state()
+        self._owed, self._freed, self._refused, self._held_numbers = self._load_guide_state()
         self._saved_guide_state = self._guide_state()
         # Why the last whole-guide refresh failed; warned once per streak. One owed from before a restart keeps the card warning.
         self._refresh_error = "Not sent yet: coax restarted before Channels DVR took it." if self._owed else ""
@@ -871,6 +872,9 @@ class Syncer:
             live_ids = {l["id"] for l in cfg.get("lineups") or []}
             for lineup_id in [k for k in self._refused if k not in live_ids]:
                 del self._refused[lineup_id]
+                self._save_guide_state()
+            for lineup_id in [k for k in self._held_numbers if k not in live_ids]:
+                del self._held_numbers[lineup_id]
                 self._save_guide_state()
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
         renumbered = []
@@ -1017,7 +1021,9 @@ class Syncer:
 
     def _guide_state(self):
         return {"owed": sorted(self._owed), "freed": dict(self._freed),
-                "refused": {lid: sorted(parts) for lid, parts in self._refused.items() if parts}}
+                "refused": {lid: sorted(parts) for lid, parts in self._refused.items() if parts},
+                "held_numbers": {lid: {p: dict(nums) for p, nums in parts.items() if nums}
+                                 for lid, parts in self._held_numbers.items() if parts}}
 
     def _load_guide_state(self):
         try:
@@ -1031,12 +1037,18 @@ class Syncer:
             refused = ({str(k): {p for p in v if p in ("ts", "hls")}
                         for k, v in refused_raw.items() if isinstance(v, list)}
                        if isinstance(refused_raw, dict) else {})
-            return set(owed), dict(freed), {k: v for k, v in refused.items() if v}
+            held_raw = data.get("held_numbers") or {}
+            held = ({str(k): {p: {str(cid): str(num) for cid, num in nums.items()}
+                              for p, nums in parts.items() if isinstance(nums, dict)}
+                     for k, parts in held_raw.items() if isinstance(parts, dict)}
+                    if isinstance(held_raw, dict) else {})
+            return set(owed), dict(freed), {k: v for k, v in refused.items() if v}, \
+                {k: {p: n for p, n in parts.items() if n} for k, parts in held.items() if parts}
         except FileNotFoundError:
-            return set(), {}, {}
+            return set(), {}, {}, {}
         except (OSError, ValueError, AttributeError, TypeError):
             log.exception("could not read %s; no whole-guide refresh owed", self._guide_state_path)
-            return set(), {}, {}
+            return set(), {}, {}, {}
 
     def _save_guide_state(self):
         state = self._guide_state()
@@ -1130,6 +1142,12 @@ class Syncer:
                     self._refused[lineup_id] -= stale_refused
                     if not self._refused[lineup_id]:
                         del self._refused[lineup_id]
+                    held_now = self._held_numbers.get(lineup_id)
+                    if held_now:
+                        for stale_part in stale_refused:
+                            held_now.pop(stale_part, None)
+                        if not held_now:
+                            self._held_numbers.pop(lineup_id, None)
                     self._save_guide_state()
                 # A source added before the tuner count was fixed at TUNERS is rewritten once.
                 old_limit = bool(lineup.get("dvr")) and lineup["dvr"].get("limit") != TUNERS
@@ -1281,22 +1299,40 @@ class Syncer:
                             guide_ok.add("hls")
                             result["guide_started"] = True
                             log.info("Channels DVR guide download started for %s", source_key(lineup_id, "hls"))
-                # Keep the last applied numbers while any refusal is still owed (this pass's or a
-                # still-clashing recorded one): a refused part's renumber must not look applied,
-                # so the retry pass sees the move and force-refreshes the guide after reloading.
-                if refused_parts or {p for p in self._refused.get(lineup_id, ()) if p not in retry_parts}:
-                    new["numbers"] = dict(old.get("numbers") or {})
+                # Record the last applied numbers of every still-owed part (persisted): the
+                # baseline advances with the current snapshot, so this separate record is what
+                # makes the retry pass see the renumber and force-refresh the guide after reloading.
+                owed_parts = refused_parts | {p for p in self._refused.get(lineup_id, ()) if p not in retry_parts}
+                if owed_parts:
+                    from app.guide import output as _output
+                    by_tvg = {_output.tvg_id(ch): ch for ch in cfg.get("channels") or []}
+                    held = self._held_numbers.setdefault(lineup_id, {})
+                    for cid, num in (old.get("numbers") or {}).items():
+                        ch = by_tvg.get(cid)
+                        if ch is None:
+                            continue
+                        part = "hls" if len(parts) > 1 and _output._channel_hls_served(cfg, lineup, ch) else "ts"
+                        if part in owed_parts:
+                            held.setdefault(part, {}).setdefault(cid, num)
+                held_moved = any(new["numbers"].get(cid) != num
+                                 for nums in (self._held_numbers.get(lineup_id) or {}).values()
+                                 for cid, num in nums.items())
                 # A retried part's marker clears only now — after its PUT, reload and a guide
                 # download that actually started — so a failure anywhere keeps it owed.
                 for part in retry_parts:
                     if part not in refused_parts and (part not in guide_attempted or part in guide_ok) \
                             and lineup_id in self._refused:
                         self._refused[lineup_id].discard(part)
+                        held_now = self._held_numbers.get(lineup_id)
+                        if held_now:
+                            held_now.pop(part, None)
                 if lineup_id in self._refused and not self._refused[lineup_id]:
                     del self._refused[lineup_id]
+                if self._held_numbers.get(lineup_id) == {}:
+                    self._held_numbers.pop(lineup_id, None)
                 self._save_guide_state()
                 # Only for a pass that got this far: a failed one is retried whole, renumber included.
-                result["renumbered"] = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"])
+                result["renumbered"] = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"]) or held_moved
                 self.baseline[lineup_id] = new
             except DvrError as exc:
                 result.update(ok=False, error=exc.message)
@@ -1337,7 +1373,7 @@ class Syncer:
                 self._fire_pushed()
                 raise
             self.mark_synced(lineup_id)
-            if self._refused.pop(lineup_id, None):
+            if self._refused.pop(lineup_id, None) or self._held_numbers.pop(lineup_id, None):
                 self._save_guide_state()   # the Add just wrote every part: no retry is owed
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],

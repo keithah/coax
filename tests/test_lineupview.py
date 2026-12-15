@@ -526,6 +526,21 @@ class Split(Case):
         self.assertEqual({l["id"]: l["added"] for l in view["lineups"]}, {"news": False, "ne_ws": False})
         self.assertTrue(all(r["diff"] == [] for r in view["rows"]))
 
+    def test_a_partly_refused_lineup_missing_its_other_part_reads_not_added(self):
+        # Round 40: news's HLS part is refused (news-hls owns the key) and its TS source is
+        # absent from the DVR: not added, with the missing part named for the header.
+        cfg = config([self.hls(1, "HLS Cats", "40", "111"), self.ts(2, "TS Cats", "41", "222"),
+                      self.ts(3, "Other Dogs", "42", "333")],
+                     [{"id": "news", "name": "News", "channels": [1, 2], "direct_hls": True},
+                      {"id": "news-hls", "name": "News HLS", "channels": [3]}])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxnewshls", theirs("coax-3", "42", "Other Dogs", "333"))])
+        lineups = {l["id"]: l for l in view["lineups"]}
+        self.assertFalse(lineups["news"]["added"])
+        self.assertEqual(lineups["news"].get("missing"), ["ts"])
+        self.assertTrue(lineups["news"].get("refused"))
+        self.assertTrue(lineups["news-hls"]["added"])
+
     def test_a_source_shared_by_two_lineups_attributes_extras_once(self):
         # Round 28: split "news" and the lineup "news-hls" read the same DVR source
         # (M3U-coaxnewshls): neither reports the other's channels as extras, and a stray

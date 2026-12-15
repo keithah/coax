@@ -332,16 +332,16 @@ class AddTests(DvrTestCase):
         guide_calls = []
 
         def flaky_guide(*a, **k):
-            guide_calls.append(1)
-            if len(guide_calls) == 1:
-                raise dvr.DvrError("guide boom")
-            return True
+            guide_calls.append(k.get("stations"))
+            return "" if len(guide_calls) == 1 else True   # first retry: DVR has no lineup for it yet
 
         with mock.patch.object(dvr, "download_guide", side_effect=flaky_guide):
             syncer2.sync_all(tick=True)
-            self.assertFalse(syncer2.last_result("cable")["ok"])   # marker kept: pass failed at the guide
+            # Round 40: an empty guide answer keeps the part owed (marker + held numbers stay).
+            self.assertIn("hls", syncer2._refused.get("cable", set()))
             marker_mid = len(self.fake.calls())
             syncer2.sync_all(tick=True)
+        self.assertTrue(any(guide_calls))   # the retry downloads with stations=True
         # Round 38: the retry pass re-PUTs and re-reloads the part (not just the guide download).
         calls_second = self.fake.calls()[marker_mid:]
         self.assertIn(("PUT", "/providers/m3u/sources/coaxcablehls"), calls_second)
@@ -427,7 +427,7 @@ class AddTests(DvrTestCase):
         syncer.sync_all(tick=True)
         self.assertIn("hls", syncer._refused.get("cable", set()))
         syncer.sync_all(tick=True)   # another tick while still clashed: still not applied
-        self.assertEqual(syncer.baseline["cable"]["numbers"].get("coax-3"), "103")
+        self.assertEqual(syncer._held_numbers["cable"]["hls"].get("coax-3"), "103")   # held at last applied
         self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "cable-hls"]))
         marker = len(self.fake.calls())
         syncer.sync_all(tick=True)

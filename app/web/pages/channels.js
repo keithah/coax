@@ -335,6 +335,12 @@ function renderView() {
   const set = (el, html) => { if (el && el.lastHtml !== html) { el.innerHTML = html; el.lastHtml = html; } };
   set(head, viewHeadHtml());
   set(so, sortOpts());
+  // The frame may stay while lineups/groups change elsewhere: rebuild both pickers' options
+  // (keeping the current selection) so a new lineup or group is offered without a full reload.
+  const lineupSel = $("#lineupFilter", root);
+  if (lineupSel) lineupSel.innerHTML = `<option value="">All lineups</option>` + S.lineups.map((l) => `<option value="${esc(l.id)}" ${l.id === S.lineup ? "selected" : ""}>${esc(l.name || l.id)}</option>`).join("");
+  const groupSel = $("#groupFilter", root);
+  if (groupSel) { const want = S.group || ""; groupSel.innerHTML = groupOpts(); groupSel.value = want; }
   if (cs) {
     const html = countersHtml(counters());
     if (cs.lastHtml !== html) {
@@ -686,7 +692,7 @@ function viewHeadHtml() {
   const offExtras = [...new Set((v.extra || []).map((x) => x.lineup).filter((id) => id && !offLineups.has(id)))];
   const offCount = (v.extra || []).filter((x) => offExtras.includes(x.lineup)).length;
   const n = differing.reduce((sum, l) => sum + diffs(l), 0) + offCount;
-  const unadded = v.lineups.filter((l) => !l.added && !l.refused);
+  const unadded = v.lineups.filter((l) => !l.added && (!l.refused || l.missing?.length));
   const clean = v.checked && !v.stale && !n && !unadded.length && !(v.lineups || []).some((l) => l.refused);
   const said = v.checked && v.stale
     ? `Last checked against Channels DVR ${esc(fmtAgo(v.checked_at))}; Channels DVR is not answering now.`

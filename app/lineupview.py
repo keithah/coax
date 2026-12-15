@@ -128,8 +128,10 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         # lineup never reaches the read (stations_used stays empty), as output.numbered intends.
         if lineup.get("number_lineup") and not renumbers and stations_used and stations_used[0]:
             note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
+        missing_parts = [p for p in present if source[p] is None]
         lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added,
-                        **({"refused": True} if refused else {})})
+                        **({"refused": True} if refused else {}),
+                        **({"missing": missing_parts} if missing_parts else {})})
         ids = {part: set() for part in parts}
         for ch, number, name in numbered:
             coax_id = output.tvg_id(ch)
