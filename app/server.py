@@ -3657,12 +3657,12 @@ class Handler(BaseHTTPRequestHandler):
                                             "X-Content-Type-Options": "nosniff"})
 
     # -- Channels DVR admin reads (app.dvradmin): stateless reads over channels_dvr._call, no generic proxy
-    def _dvradm(self, method, *args):
+    def _dvradm(self, method, *args, **kw):
         fn = getattr(lazy("app.dvradmin"), method, None)
         if fn is None:
             raise ApiError(503, "%s is not available" % method)
         try:
-            return fn(self.app.store.get(), *args)
+            return fn(self.app.store.get(), *args, **kw)
         except lazy("app.channels_dvr").DvrError as exc:
             raise ApiError(exc.status, exc.message)
 
@@ -3864,6 +3864,10 @@ class Handler(BaseHTTPRequestHandler):
         the confirm field must be the string "true" before anything upstream is called. The
         file part's spool is rewound and handed to dvradmin; every spool parse_multipart
         produced is closed here."""
+        # Bind the restore to the DVR configured when the request started: the spool
+        # read below can take a while, and a concurrent save to another DVR must not
+        # retarget this upload (checked again in dvradmin against its cfg snapshot).
+        dvr_at_start = str(((self.app.store.get().get("channels_dvr") or {}).get("url") or "")).strip().rstrip("/")
         raw_length = self.headers.get("Content-Length")
         if raw_length is None:
             raise bad_request("a backup upload needs a Content-Length")
@@ -3896,7 +3900,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("a backup upload needs a file part named file")
             filename, spool = part
             spool.seek(0)
-            return self._dvradm("backup_restore_upload", spool, filename, True)
+            return self._dvradm("backup_restore_upload", spool, filename, True, expected_dvr=dvr_at_start)
         finally:
             for _name, spool in parts.values():
                 try:

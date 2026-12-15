@@ -992,7 +992,7 @@ def _upload_stream(fileobj, filename):
 
 def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
                           poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
-                          sleep=time.sleep, clock=time.monotonic):
+                          sleep=time.sleep, clock=time.monotonic, expected_dvr=None):
     """Restore from an uploaded backup zip: POST /backups/restore/upload as a streaming
     multipart body (``_upload_stream``: one ``file`` part, application/zip, timeout
     (10, 300) — not _call, which is JSON), then the same _wait_up tail as a named restore. Requires
@@ -1009,6 +1009,9 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
     bounce is in flight. Ownership: ``fileobj`` stays the caller's (the handler's spool) —
     this never closes it, though it seeks it to 0 when it can. Returns _wait_up's dict."""
     url = channels_dvr.require_on(cfg)
+    if expected_dvr is not None and str(expected_dvr).strip().rstrip("/") != str(url).strip().rstrip("/"):
+        raise channels_dvr.DvrError(
+            "the Channels DVR changed while the backup was uploading; reload and retry", 409)
     if confirm is not True:
         raise channels_dvr.DvrError("restoring a Channels DVR backup needs confirm", 400)
     if not isinstance(filename, str) or not filename or any(ord(c) < 32 or ord(c) == 127 for c in filename):

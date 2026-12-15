@@ -443,6 +443,14 @@ class Jellyfin:
             if lu is None:
                 return
             block = dict(lu.get(self.DEST) or {})
+            # Incarnation guard: never mirror this entry onto a block stamped for a
+            # different incarnation (same-id lineup deleted and recreated while a late
+            # save — programme poll, audit hook — was in flight): the recreated lineup
+            # would gain the old incarnation's ids/opt-in without ever provisioning.
+            _cur_added = str(block.get("added_at") or "")
+            _ent_added = str(entry.get("added_at") or "")
+            if _cur_added and _ent_added and _cur_added != _ent_added:
+                return
             for key in ("tuner_id", "guide_id", "name", "added_at", "dest_url"):
                 # Mirror the state entry, including an explicit "" clear (a recreated tuner
                 # clearing guide_id): copying only truthy values would leave the stale Id

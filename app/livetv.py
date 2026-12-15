@@ -620,9 +620,18 @@ class LiveSyncer:
                 new = self.snapshot_func(cfg, lineup_id)
                 old = self.baseline.get(lineup_id)
                 if old is None and not force and lineup_id not in self._owed:
-                    self.baseline[lineup_id] = new    # first sight: just remember it
-                    self._persist()
-                    return None
+                    # First sight is only "already applied" when no record says otherwise:
+                    # a connector record stamped for another destination means this
+                    # destination has nothing yet — fall through and provision (owed).
+                    _entry = ((getattr(self.connector, "state", {}) or {}).get("livetv") or {}).get(lineup_id) or {}
+                    _block = lineup.get(livetvdocs.DEST_BLOCKS[self.dest]) or {}
+                    _dests = {str(d).strip().rstrip("/") for d in (_entry.get("dest_url"), _block.get("dest_url")) if d}
+                    if _dests and _dest_identity(cfg, self.dest) not in _dests:
+                        self._owed.add(lineup_id)
+                    else:
+                        self.baseline[lineup_id] = new    # first sight: just remember it
+                        self._persist()
+                        return None
                 # Guide-only churn (the programmes stamp) never provisions: dests pull the
                 # guide from coax's live URL, so a regenerated document needs no tuner/guide
                 # rewrite and no provider XMLTV download. Absorb the new stamp silently;
