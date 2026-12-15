@@ -1132,7 +1132,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   channel whose order drops a current stream, adds one no longer in its provider catalog (a catalog it
   cannot read refuses its new streams the same way), adds one whose group became an event group since the
   preview, adds one FastChannels now marks unplayable (`fc_state`; stored streams may still reorder), adds
-  one whose station is not the channel's guide station any more or whose group stopped being picked, or
+  one whose station is not the channel's guide station any more, whose group stopped being picked, or
+  whose provider was switched off since the preview, or
   would collapse duplicates into an all-disabled list it previously played from; an all-stale
   save writes nothing. `PUT /api/channels/<id>` takes an optional `was_streams` compare-and-swap (409 when
   the stored streams moved since the caller read them), which both whole-list callers send: the side panel

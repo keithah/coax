@@ -105,15 +105,21 @@ export function tabCounts(view, channels) {
   return Object.fromEntries(TABS.map(([tab]) => [tab, tabRows(tab, view, channels).length]));
 }
 
-// One pill per stream, in failover order. The first stream that can play (not disabled, not vanished) is marked.
+// Can this stored stream actually play? Not disabled, not vanished, and its provider switched on
+// (provider_off, set by the server in the channel payload: playback skips a switched-off provider).
+export function isPlayable(s) {
+  return !s.disabled && !s.missing && !s.provider_off;
+}
+
+// One pill per stream, in failover order. The first stream that can play is marked.
 export function pillsHtml(channel, providers) {
   const name = (id) => (providers || []).find((p) => p.id === id)?.name || id || "?";
   const streams = channel?.streams || [];
-  const first = streams.findIndex((s) => !s.disabled && !s.missing);
+  const first = streams.findIndex(isPlayable);
   return streams.map((s, i) => {
     const cls = ["ppill", i === first ? "first" : "", s.disabled ? "off" : "", s.missing ? "gone" : ""].filter(Boolean).join(" ");
-    const sub = [i === first ? "Plays first" : `Stream ${i + 1}`, name(s.provider), s.disabled && "disabled", s.missing && "vanished from the provider"].filter(Boolean).join(" · ");
-    const note = [i === first ? "plays first" : "", s.disabled ? "disabled" : "", s.missing ? "vanished" : ""].filter(Boolean).join(", ");
+    const sub = [i === first ? "Plays first" : `Stream ${i + 1}`, name(s.provider), s.disabled && "disabled", s.provider_off && "provider switched off", s.missing && "vanished from the provider"].filter(Boolean).join(" · ");
+    const note = [i === first ? "plays first" : "", s.disabled ? "disabled" : "", s.provider_off ? "provider off" : "", s.missing ? "vanished" : ""].filter(Boolean).join(", ");
     return `<span class="${cls}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(sub)}" data-pop-always>${esc(name(s.provider))}${note ? ` <span class="sr-only">(${esc(note)})</span>` : ""}</span>`;
   }).join("");
 }
@@ -132,7 +138,7 @@ export function rowBadge(entry, pending) {
   if (!c) return "";
   if (c.guide_doubt) return badge("badge-warn", "Guide doubt", c.guide_doubt);
   if (c.missing_streams) return badge("badge-bad", "Stream vanished", `${c.missing_streams} stream${c.missing_streams === 1 ? "" : "s"} vanished from the provider catalog`);
-  const playable = (c.streams || []).filter((s) => !s.disabled && !s.missing).length;
+  const playable = (c.streams || []).filter(isPlayable).length;
   if (!c.event && playable < 2) return badge("", "No backup", "Nothing to fail over to when this stream stops");
   const p = pending?.get(c.id);
   const review = !!(p && (p.guide?.cands?.length || p.backups?.length)) || (!!c.lineup_match && c.enabled === false && !(c.guide || {}).reviewed);
@@ -173,9 +179,8 @@ export function planUseFirst(providerId, channels, matches) {
       if (!seenKey.has(k) || (seenKey.get(k).disabled && !s.disabled)) seenKey.set(k, s);
     }
     const uniq = streams.filter((s) => seenKey.get(`${s.provider}:${s.stream_id}`) === s);
-    const live = uniq.filter((s) =>
-      String(s.provider) === pid && !s.disabled && !s.missing);
-    const first = uniq.find((s) => !s.disabled && !s.missing) || null;
+    const live = uniq.filter((s) => String(s.provider) === pid && isPlayable(s));
+    const first = uniq.find(isPlayable) || null;
 
     if (live.length) {
       const pick = live[0];
@@ -236,13 +241,13 @@ export function planUseFirst(providerId, channels, matches) {
 export function gridRowHtml(entry, providers, matches) {
   const c = entry?.channel || null;
   const dash = `<td class="grid-cell empty"><span class="faint grid-dash">-</span></td>`;
-  const firstOf = (list) => list.find((s) => !s.disabled && !s.missing) || null;
+  const firstOf = (list) => list.find(isPlayable) || null;
 
   return (providers || []).map((p) => {
     if (!c) return dash;
     const pid = String(p.id), pname = p.name || pid;
     const mine = (c.streams || []).filter((s) => String(s.provider) === pid);
-    const liveList = mine.filter((s) => !s.disabled && !s.missing);
+    const liveList = mine.filter(isPlayable);
     const live = liveList[0] || null;
 
     if (live) {

@@ -1,12 +1,15 @@
 """The Channels page's view: what each lineup sends to Channels DVR (the playlist's own function), beside what
 Channels DVR says it has. Read-only: nothing here changes config or Channels DVR."""
 
+import logging
 import time
 
 from app import channels_dvr
 from app.guide import output
 from app.guide.dvrguide import _station, _text
 from app.guide.events import stream_in_event_group
+
+log = logging.getLogger(__name__)
 
 
 def build(cfg, catalogs, devices, numbered_cfg=None):
@@ -49,14 +52,21 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         # own part source (as channels_dvr._numbers computes it), counted per part over the playlist order.
         dvr_start = (int(first) if first.isdigit() else 0) if renumbers else None
         places = {part: 0 for part in parts}
-        if numbered_cfg and lineup.get("sort") == "provider":
-            if not pnum_done:
-                pnum_cfg, pnum_done = numbered_cfg(cfg, lineup), True
-            ncfg = pnum_cfg
-        else:
-            ncfg = cfg
+        try:
+            if numbered_cfg and lineup.get("sort") == "provider":
+                if not pnum_done:
+                    pnum_cfg, pnum_done = numbered_cfg(cfg, lineup), True
+                ncfg = pnum_cfg
+            else:
+                ncfg = cfg
+            numbered = output.numbered(ncfg, lid)
+        except Exception:  # noqa: BLE001 - one lineup that will not number must not fail the whole view
+            log.exception("could not number lineup %s for the lineup view", lid)
+            member = set(lineup.get("channels") or [])
+            numbered = [(ch, str(ch.get("number") or ""), ch.get("name") or "")
+                        for ch in cfg.get("channels") or [] if ch["id"] in member]
         ids = {part: set() for part in parts}
-        for ch, number, name in output.numbered(ncfg, lid):
+        for ch, number, name in numbered:
             coax_id = output.tvg_id(ch)
             # The source this channel is in, as output.m3u divides a split lineup; every part otherwise.
             part = (_part_of(cfg, lineup, ch) if len(parts) > 1 else parts[0])

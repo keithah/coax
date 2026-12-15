@@ -122,6 +122,54 @@ console.log(JSON.stringify(out));
         html = self.run_js("return pillsHtml(%s, %s);" % (json.dumps(ch), json.dumps(PROVIDERS)))
         self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), [" gone", " first"])
 
+    def test_is_playable_excludes_a_switched_off_provider(self):
+        # Round 9: isPlayable is exported and is the one "can play" test (not disabled, not vanished,
+        # provider on); the pills mark the first playable stream and name a provider-off stream.
+        got = self.run_js("return [isPlayable({}), isPlayable({disabled: true}), isPlayable({missing: true}),"
+                          " isPlayable({provider_off: true})];")
+        self.assertEqual(got, [True, False, False, False])
+        ch = channel(7, "Raccoon Network HD", stream("p1", "71", provider_off=True), stream("p1", "72"))
+        html = self.run_js("return pillsHtml(%s, %s);" % (json.dumps(ch), json.dumps(PROVIDERS)))
+        self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), ["", " first"])
+        text = re.sub(r"<[^>]+>", "", html)
+        self.assertIn("Alpha TV (provider off)", text)
+        self.assertIn("Alpha TV (plays first)", text)
+        self.assertIn("provider switched off", html)
+
+    def test_plan_use_first_ignores_a_switched_off_provider(self):
+        # Round 9: a provider-off stream is never the pick and never the stream that plays first.
+        # Ahead of p2's B sits A (provider off) and a playable p1 stream, so the plan is a real
+        # change (from that playable stream to B), not an already-first skip.
+        ch = channel(1, "Raccoon Network HD", stream("p1", "11", provider_off=True),
+                     stream("p1", "12"), stream("p2", "21"))
+        got = self.run_js("return planUseFirst('p2', %s, {});" % json.dumps([ch]))
+        self.assertEqual(got["skipped"], [])
+        self.assertEqual(len(got["changes"]), 1)
+        c = got["changes"][0]
+        self.assertEqual(c["from"], {"provider": "p1", "stream_id": "12", "name": "Stream 12"})
+        self.assertEqual(c["to"], {"provider": "p2", "stream_id": "21", "name": "Stream 21"})
+        self.assertEqual(c["streams"], [{"provider": "p2", "stream_id": "21"},
+                                        {"provider": "p1", "stream_id": "11"},
+                                        {"provider": "p1", "stream_id": "12"}])
+        # The provider's first playable stream is the pick: its provider-off stream is passed over.
+        ch2 = channel(1, "Raccoon Network HD", stream("p2", "21"),
+                      stream("p1", "11", provider_off=True), stream("p1", "12"))
+        got2 = self.run_js("return planUseFirst('p1', %s, {});" % json.dumps([ch2]))
+        self.assertEqual(got2["changes"][0]["to"]["stream_id"], "12")
+        self.assertEqual([x["stream_id"] for x in got2["changes"][0]["choices"]], ["12"])
+        # Only a provider-off stream from the provider: no playable pick, and no match is added
+        # (the channel already holds a stream from that provider).
+        ch3 = channel(2, "Cat Courtroom", stream("p2", "22"), stream("p1", "11", provider_off=True))
+        got3 = self.run_js("return planUseFirst('p1', %s, %s);"
+                           % (json.dumps([ch3]), json.dumps({"2": {"p1": [{"stream_id": "19", "name": "West"}]}})))
+        self.assertEqual(got3, {"changes": [], "skipped": [{"id": 2, "name": "Cat Courtroom"}]})
+
+    def test_no_backup_badge_counts_only_playable_streams(self):
+        # Round 9: rowBadge counts playable streams, so a provider-off stream is no backup.
+        ch = channel(9, "Raccoon", stream("p1", "1", provider_off=True), stream("p1", "2"))
+        html = self.run_js("return rowBadge(%s, new Map());" % json.dumps({"channel": ch, "row": None}))
+        self.assertEqual(re.sub(r"<[^>]+>", "", html).strip(), "No backup")
+
     def test_a_channel_the_view_does_not_know_yet_is_on_the_dvr_tab(self):
         new = channel(9, "Mole Mysteries", stream("p1", "19"))
         got = self.run_js("return tabRows('dvr', %s, %s).slice(-1).map((e) => [e.key, e.channel.id, e.row]);"
@@ -815,8 +863,10 @@ listHandlers.pointermove({ pointerId: 1, clientY: 35, preventDefault() {} });
 listHandlers.pointerup({ pointerId: 1 });
 return [ops, a.map((s) => s.name), b.map((s) => s.name), c.map((s) => s.name)];""")
         down = {"type": "move", "key": "p1:11", "occ": 0, "wasDisabled": False, "baseCount": 2,
+                "baseSig": "p1:11,p2:21,p1:11!",
                 "beforeKey": "p1:11", "beforeOcc": 0, "beforeDisabled": True, "beforeCount": 1}
         up = {"type": "move", "key": "p1:11", "occ": 1, "wasDisabled": True, "baseCount": 2,
+              "baseSig": "p1:11,p1:11!,p2:21",
               "beforeKey": "p1:11", "beforeOcc": 0, "beforeDisabled": False, "beforeCount": 1}
         self.assertEqual(got, [[down, up, down],
                                ["B", "A", "A dup"], ["A dup", "A", "B"], ["B", "A", "A dup"]])
@@ -906,8 +956,64 @@ orderList(el, streams, { onOp });
 elHandlers.keydown(altArrow(0, "ArrowDown"));
 return [ops, streams.map((s) => s.name)];""")
         self.assertEqual(got, [[{"type": "move", "key": "p1:11", "occ": 0, "wasDisabled": False, "baseCount": 2,
+                                 "baseSig": "p1:11,p2:21,p1:11",
                                  "beforeKey": "p1:11", "beforeOcc": 0, "beforeDisabled": False, "beforeCount": 1}],
                                ["B", "A", "A2"]])
+
+    def test_order_list_play_first_emits_a_first_op_with_the_draft_signature(self):
+        # Round 9: Play first is its own op type (no anchor beside the old head), carrying baseSig,
+        # the draft's signature at the click; the draft itself moves the stream to the head.
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p2", stream_id: "21", name: "B" },
+  { provider: "p1", stream_id: "31", name: "C" },
+];
+orderList(el, streams, { first: true, onOp });
+elHandlers.click({ target: { closest: (s) => (s === "[data-bfirst]" ? { dataset: { bfirst: "2" } } : null) } });
+return [ops, streams.map((s) => s.name)];""")
+        self.assertEqual(got, [[{"type": "first", "key": "p1:31", "occ": 0, "wasDisabled": False, "baseCount": 1,
+                                 "baseSig": "p1:11,p2:21,p1:31"}],
+                               ["C", "A", "B"]])
+        self.assertNotIn("beforeKey", got[0][0])   # a "first" op names no anchor
+
+    def test_order_list_remove_and_disable_ops_carry_the_draft_signature(self):
+        # Round 9: every op carries baseSig (the draft as captured, before the edit lands).
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const click = (sel, dataset) => elHandlers.click({ target: { closest: (s) => (s === sel ? { dataset } : null) } });
+const a = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p2", stream_id: "21", name: "B" },
+];
+orderList(el, a, { onOp });
+elHandlers.change({ target: { closest: (s) => (s === "[data-boff]" ? { dataset: { boff: "1" }, checked: true } : null) } });
+click("[data-rm]", { rm: "0" });
+return ops;""")
+        self.assertEqual(got, [
+            {"type": "disable", "key": "p2:21", "occ": 0, "wasDisabled": False, "baseCount": 1,
+             "baseSig": "p1:11,p2:21", "disabled": True},
+            {"type": "remove", "key": "p1:11", "occ": 0, "wasDisabled": False, "baseCount": 1,
+             "baseSig": "p1:11,p2:21!"}])
+
+    def test_order_list_keep_one_hides_remove_on_the_last_stream(self):
+        # Round 9 (the streams dialog passes keepOne): with one stream there is no remove button;
+        # with two there is, and without keepOne the last stream keeps its button too.
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const one = [{ provider: "p1", stream_id: "11", name: "A" }];
+const two = [{ provider: "p1", stream_id: "11", name: "A" }, { provider: "p2", stream_id: "21", name: "B" }];
+orderList(el, one, { keepOne: true, onOp: () => {} });
+const oneHtml = bList.innerHTML;
+orderList(el, two, { keepOne: true, onOp: () => {} });
+const twoHtml = bList.innerHTML;
+orderList(el, one, { onOp: () => {} });
+return [oneHtml.includes("data-rm"), twoHtml.includes("data-rm"), bList.innerHTML.includes("data-rm")];""")
+        self.assertEqual(got, [False, True, True])
+        self.assertIn("keepOne: true", grab("streamsModal"))   # the dialog itself passes it
 
     def test_frame_focus_signature_names_each_control(self):
         setup = """
@@ -1300,6 +1406,55 @@ return calls;""")
         self.assertIn(["toast", "Streams changed elsewhere",
                        "That stream changed since the panel opened; showing the latest. Please try the edit again.",
                        "warn"], got)
+
+    def test_side_panel_refuses_a_duplicate_op_when_the_stored_order_moved(self):
+        # Round 9: same copies, same flags, different order. The op was captured on [A, B, A, C]
+        # (baseCount 2, baseSig its signature); the stored list is [B, A, C, A], so occ 1 may name
+        # the other copy and the disable refuses. Unchanged, it disables that copy.
+        a = {"provider": "p1", "stream_id": "11", "name": "A"}
+        b = {"provider": "p2", "stream_id": "21", "name": "B"}
+        c = {"provider": "p1", "stream_id": "31", "name": "C"}
+        op = '{ type: "disable", key: "p1:11", occ: 1, wasDisabled: false, baseCount: 2, ' \
+             'baseSig: "p1:11,p2:21,p1:11,p1:31", disabled: true }'
+        refused = self.run_js_async(self.panel_setup([b, a, c, a], 'stored = body.streams; return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+opFn(%s);
+await new Promise((r) => setTimeout(r, 10));
+return calls;""" % op)
+        self.assertEqual([x for x in refused if x[0] == "update"], [])
+        self.assertIn(["toast", "Streams changed elsewhere",
+                       "That stream changed since the panel opened; showing the latest. Please try the edit again.",
+                       "warn"], refused)
+        saved = self.run_js_async(self.panel_setup([a, b, a, c], 'stored = body.streams; return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+opFn(%s);
+await new Promise((r) => setTimeout(r, 10));
+return [calls, stored];""" % op)
+        self.assertEqual(saved[0], [["update", {
+            "streams": [{"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "21"},
+                        {"provider": "p1", "stream_id": "11", "disabled": True},
+                        {"provider": "p1", "stream_id": "31"}],
+            "was_streams": [{"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "21"},
+                            {"provider": "p1", "stream_id": "11"}, {"provider": "p1", "stream_id": "31"}]}]])
+        self.assertEqual(saved[1][2], {"provider": "p1", "stream_id": "11", "disabled": True})
+
+    def test_side_panel_first_op_puts_the_stream_at_the_head_of_the_stored_list(self):
+        # Round 9: a "first" op captured on [A, B, C] lands C at the head of the stored [B, A, C]
+        # (baseCount 1, so the moved signature does not refuse it), not beside the old head A.
+        a = {"provider": "p1", "stream_id": "11", "name": "A"}
+        b = {"provider": "p2", "stream_id": "21", "name": "B"}
+        c = {"provider": "p1", "stream_id": "31", "name": "C"}
+        got = self.run_js_async(self.panel_setup([b, a, c], 'return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+opFn({ type: "first", key: "p1:31", occ: 0, wasDisabled: false, baseCount: 1,
+       baseSig: "p1:11,p2:21,p1:31" });
+await new Promise((r) => setTimeout(r, 10));
+return calls;""")
+        self.assertEqual(got, [["update", {
+            "streams": [{"provider": "p1", "stream_id": "31"}, {"provider": "p2", "stream_id": "21"},
+                        {"provider": "p1", "stream_id": "11"}],
+            "was_streams": [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"},
+                            {"provider": "p1", "stream_id": "31"}]}]])
 
     def test_side_panel_move_checks_the_anchor_copies_count(self):
         # Round 8: the move's anchor count is taken after the moved stream is removed. On [A, B, A]
@@ -1849,6 +2004,159 @@ return [held, gridEntryHtml(entry)];""")
         self.assertIn("data-bcheck", with_review)
         self.assertIn("KXXX", with_review)
         self.assertNotIn("grid-review", without)
+
+    def test_suggestion_check_syncs_the_twin_rows(self):
+        # Round 9: the same channel in two lineups has two rows; checking its guide/backup
+        # suggestion in one ticks the twin's box and "on" label too. Real onChange, with the
+        # target matching only the gcheck/bcheck branch and $$ returning the twin controls.
+        setup = """
+const mkWrap = () => { const w = { on: undefined, classList: { toggle: (c, v) => { w.on = v; } } }; return w; };
+const twin = () => { const wrap = mkWrap();
+  return { checked: false, wrap, closest: (s) => (s === ".sugg" || s === ".bchip" ? wrap : null) }; };
+const gTwins = [twin(), twin()], bTwins = [twin(), twin()];
+bTwins.forEach((t) => { t.checked = true; });
+const clickedG = mkWrap(), clickedB = mkWrap();
+const $$ = (sel) => (sel.includes("data-bcheck") ? bTwins : gTwins);
+const root = {};
+const refreshPendingBar = () => {};
+let S = { pending: new Map([[1, { guide: { checked: false }, backups: [{ checked: true }] }]]) };
+""" + grab("onChange")
+        got = self.run_js_async(setup, """
+const gTarget = { matches: (s) => s === "[data-gcheck]", checked: true, dataset: {},
+  closest: (s) => (s === "tr[data-id]" ? { dataset: { id: "1" } } : s === ".sugg" ? clickedG : null) };
+await onChange({ target: gTarget });
+const bTarget = { matches: (s) => s === "[data-bcheck]", checked: false, dataset: { bcheck: "0" },
+  closest: (s) => (s === "tr[data-id]" ? { dataset: { id: "1" } } : s === ".bchip" ? clickedB : null) };
+await onChange({ target: bTarget });
+const p = S.pending.get(1);
+return [p.guide.checked, gTwins.map((t) => t.checked), gTwins.map((t) => t.wrap.on), clickedG.on,
+        p.backups[0].checked, bTwins.map((t) => t.checked), bTwins.map((t) => t.wrap.on), clickedB.on];""")
+        self.assertEqual(got, [True, [True, True], [True, True], True,
+                               False, [False, False], [False, False], False])
+
+    def _use_first_apply_run(self, reject):
+        # useFirstPreview with a deferred streamOrders save and a querySelector that answers
+        # "[data-uf]:checked" from the stub checkbox, like the real modal.
+        ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"))
+        setup = """
+const calls = [];
+const handlers = {};
+const applyBtn = { disabled: false, onclick: null };
+const check = { checked: true };
+const toEl = { textContent: "" };
+const el = { addEventListener(n, f) { handlers[n] = f; },
+             querySelector: (s) => (s === "[data-uf]:checked" ? (check.checked ? check : null)
+               : s === '[data-uf="0"]' ? check : toEl) };
+let settleOrders;
+const gate = new Promise((resolve, reject) => { settleOrders = { resolve, reject }; });
+const api = { streamOrders: async (items) => { calls.push(["streamOrders", items]); return gate; } };
+const busy = async (btn, fn) => { await fn(); };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const checkHtml = () => "";
+const icon = () => "";
+const esc = String;
+const openModal = () => ({ el, close() { calls.push(["close"]); } });
+const $ = () => applyBtn;
+const reload = async () => { calls.push(["reload"]); return true; };
+const autoMatch = () => {};
+let S = { view: { matches: {} }, providers: [], channels: [] };
+""" + grab("useFirstPreview")
+        uf_change = ('handlers.change({ target: { matches: (s) => s === "[data-uf]", closest: () => null } });')
+        if reject:
+            body = """
+useFirstPreview("p1", %s);
+const seen = [];
+const done = applyBtn.onclick({ currentTarget: applyBtn });
+await new Promise((r) => setTimeout(r, 10));
+seen.push(applyBtn.disabled);
+check.checked = false;
+%s
+seen.push(applyBtn.disabled);
+settleOrders.reject(new Error("boom"));
+await done;
+seen.push(applyBtn.disabled);
+check.checked = true;
+%s
+seen.push(applyBtn.disabled);
+return [seen, calls.map((c) => c[0])];""" % (json.dumps([ch]), uf_change, uf_change)
+        else:
+            body = """
+useFirstPreview("p1", %s);
+const seen = [];
+const done = applyBtn.onclick({ currentTarget: applyBtn });
+await new Promise((r) => setTimeout(r, 10));
+seen.push(applyBtn.disabled);
+check.checked = true;
+%s
+seen.push(applyBtn.disabled);
+settleOrders.resolve({ updated: [1], stale: [] });
+await done;
+return [seen, calls.map((c) => c[0])];""" % (json.dumps([ch]), uf_change)
+        return self.run_js_async(setup, body)
+
+    def test_use_first_apply_stays_disabled_while_the_save_is_in_flight(self):
+        # Round 9: from the click until the save settles, Apply stays disabled even when a
+        # checkbox change re-runs syncApply; success then closes and reloads as before.
+        seen, order = self._use_first_apply_run(reject=False)
+        self.assertEqual(seen, [True, True])
+        self.assertEqual(order, ["streamOrders", "close", "toast", "reload"])
+
+    def test_use_first_apply_reenables_after_a_failed_save_only_when_still_checked(self):
+        # Round 9: on error the applying flag clears and syncApply re-enables Apply only when
+        # a change is still checked (it is not, after the uncheck above, until it is re-checked).
+        seen, order = self._use_first_apply_run(reject=True)
+        self.assertEqual(seen, [True, True, True, False])
+        self.assertEqual(order, ["streamOrders", "toastError"])
+
+    def test_restore_frame_focus_falls_back_to_the_catalog_search(self):
+        # Round 9: focus was in the catalog panel and its control is gone (Retry mid-reload):
+        # restore lands on #catQ instead of dropping focus; elsewhere a missing target is false.
+        setup = """
+const log = [];
+const catQ = { focus: (o) => log.push("q", o) };
+const root = { querySelector: (s) => (s === "#catQ" ? catQ : null) };
+""" + grab("restoreFrameFocus")
+        got = self.run_js(setup, """
+const a = restoreFrameFocus({ sel: '.cat-panel [data-act="cat-retry"]', typed: false });
+const b = restoreFrameFocus({ sel: '[data-tab="dvr"]', typed: false });
+return [a, b, log];""")
+        self.assertEqual(got, [True, False, ["q", {"preventScroll": True}]])
+
+    def test_load_view_schedules_one_recheck_and_a_recheck_schedules_none(self):
+        # Round 9: a plain loadView arms a 6 s timer that re-reads once the DVR push has landed
+        # (captured setTimeout, run by hand); the recheck itself arms nothing. Timers are stubbed
+        # only around the calls that schedule them, then the real ones come back for the ticks.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let viewCalls = 0, renders = 0;
+const api = { lineupView: async () => { viewCalls++; return { lineups: [], rows: [] }; } };
+const renderView = () => { renders++; };
+const toastError = () => {};
+let S = { sort: "manual", view: null };
+const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
+const timers = [], clears = [];
+""" + grab("loadView")
+        got = self.run_js_async(setup, """
+globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return 4242; };
+globalThis.clearTimeout = (id) => { clears.push(id); };
+await loadView();
+const first = [viewCalls, timers.length, timers[0] && timers[0][1], clears.length, renders];
+const recheck = timers[0][0];
+globalThis.setTimeout = realSetTimeout;
+globalThis.clearTimeout = realClearTimeout;
+recheck();
+await new Promise((r) => setTimeout(r, 10));
+const second = [viewCalls, renders];
+timers.length = 0;
+globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return 7; };
+await loadView(true);
+globalThis.setTimeout = realSetTimeout;
+globalThis.clearTimeout = realClearTimeout;
+return [first, second, [timers.length, viewCalls, renders]];""")
+        self.assertEqual(got, [[1, 1, 6000, 1, 1], [2, 2], [0, 3, 3]])
 
     def test_side_panel_copy_says_removing_the_playing_stream_moves_playback(self):
         src = read("pages", "channels.js")

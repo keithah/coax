@@ -735,15 +735,9 @@ def check_base_url(url):
     raise bad_request("%s answered, but it is not this coax" % url)
 
 
-_events_mod = None   # app.guide.events, resolved once: this predicate runs per catalog stream
-
-
 def in_event_group(provider, stream):
     """The event-group rule lives in guide.events (stream_in_event_group); kept name for the callers here."""
-    global _events_mod
-    if _events_mod is None:
-        _events_mod = lazy("app.guide.events")
-    return _events_mod.stream_in_event_group(provider, stream)
+    return lazy("app.guide.events").stream_in_event_group(provider, stream)
 
 
 def channel_fields_from_stream(provider_id, stream, event=False):
@@ -2973,7 +2967,9 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ channels
     def _channel_view(self, channel, cfg, lineup_map):
         view = copy.deepcopy(channel)
+        on = {str(p["id"]): p.get("enabled", True) is not False for p in cfg.get("providers") or []}
         for ref in view["streams"]:
+            ref["provider_off"] = on.get(str(ref["provider"]), True) is False
             entry = None
             try:
                 entry = self.app.catalogs.get(ref["provider"])
@@ -3145,7 +3141,8 @@ class Handler(BaseHTTPRequestHandler):
             # Only a compare-and-swap caller (the panel, the Streams dialog) is refused here: a replayed
             # draft or a plain save without a base keeps the route's older contract (offerUnsaved would
             # otherwise re-offer a refused entry on every visit).
-            if "was_streams" in body and any(not r.get("disabled") for r in channel["streams"]) \
+            if "streams" in body and "was_streams" in body \
+                    and any(not r.get("disabled") for r in channel["streams"]) \
                     and not any(not r.get("disabled") for r in body["streams"]):
                 raise bad_request("keep at least one stream of the channel enabled")
             for key in ("number", "name", "group", "logo", "enabled", "streams"):
@@ -3403,7 +3400,10 @@ class Handler(BaseHTTPRequestHandler):
                         and self.app.catalogs.stamp(pid) != stamp:
                     raise CatalogChanged()
             channels = {c["id"]: c for c in cfg["channels"]}
-            picked = {str(p["id"]): {str(g) for g in p.get("groups") or []} for p in cfg["providers"]}
+            # A new ref must come from a provider still switched on, in a group still picked: either can
+            # have changed since the preview (the catalogs are read for switched-off providers too).
+            picked = {str(p["id"]): {str(g) for g in p.get("groups") or []}
+                      for p in cfg["providers"] if p.get("enabled", True) is not False}
             updated, stale = [], []
             for cid, was, streams in items:
                 channel = channels.get(cid)

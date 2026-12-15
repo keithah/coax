@@ -120,6 +120,15 @@ class Rows(Case):
         self.assertEqual(lineupview.build(cfg, {}, None)["not_sent"],
                          {str(i): "no_lineup" for i in range(10, 60)})
 
+    def test_one_lineup_that_will_not_number_does_not_fail_the_view(self):
+        cfg = config([channel(1, "Raccoon News", "40"), channel(2, "Cat Court", "41")])
+        with mock.patch.object(lineupview.output, "numbered", side_effect=RuntimeError("boom")):
+            with self.assertLogs("app.lineupview", level="ERROR"):
+                view = lineupview.build(cfg, {}, None)
+        rows = [r for r in view["rows"] if not r["game"]]
+        self.assertEqual([(r["channel"], r["key"].split(":")[1], r["number"]) for r in rows],
+                         [(1, "coax-1", "40"), (2, "coax-2", "41")])
+
 
 class Dvr(Case):
     def test_dvr_differences(self):
@@ -756,6 +765,26 @@ class Orders(Served):
         self.assertEqual((code, body), (200, {"updated": [1], "stale": []}))
         self.assertEqual(self.stored(1), refs("3", "1"))
 
+    def test_a_new_stream_from_a_switched_off_provider_is_stale(self):
+        # Stream 3 was matched while p1 was switched on; p1 has since been switched off, so a new
+        # ref from it is stale for that channel alone and the stored order is unchanged.
+        self.store.update(lambda cfg: cfg["providers"][0].update(enabled=False))
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
+        self.assertEqual(self.stored(1), refs("1"))
+
+    def test_channel_payload_marks_streams_of_a_switched_off_provider(self):
+        def first_stream():
+            with urllib.request.urlopen(self.base + "/api/channels", timeout=30) as resp:
+                self.assertEqual(resp.status, 200)
+                channels = json.load(resp)["channels"]
+            return next(c for c in channels if c["id"] == 1)["streams"][0]
+
+        self.store.update(lambda cfg: cfg["providers"][0].update(enabled=False))
+        self.assertIs(first_stream()["provider_off"], True)
+        self.store.update(lambda cfg: cfg["providers"][0].update(enabled=True))
+        self.assertIs(first_stream()["provider_off"], False)
+
     def test_a_new_stream_with_fc_state_is_refused_alone(self):
         # Stream 3 was matched while it could play; FastChannels now reports it unplayable
         # (fc_state). Adding it is stale, like a vanished stream; the rest of the batch applies.
@@ -857,6 +886,19 @@ class Orders(Served):
             self.assertEqual(cm.exception.code, 400)
             self.assertIn("was_streams", json.load(cm.exception).get("error", ""))
         self.assertEqual(self.stored(1), refs("1"))
+
+    def test_was_streams_without_streams_is_not_a_500(self):
+        # A was_streams-only body (no "streams" key) must not 500 in the keep-one-enabled guard,
+        # which now requires both keys; the compare-and-swap on was_streams still applies.
+        code, _ = self.put_channel(2, {"was_streams": refs("1", "2"), "enabled": False})
+        self.assertEqual(code, 409)
+        self.assertEqual(self.stored(2), self.was2())
+        self.assertTrue(next(c["enabled"] for c in self.store.get()["channels"] if c["id"] == 2))
+        code, body = self.put_channel(2, {"was_streams": self.was2(), "enabled": False})
+        self.assertEqual(code, 200)
+        self.assertIs(body.get("enabled"), False)
+        self.assertFalse(next(c["enabled"] for c in self.store.get()["channels"] if c["id"] == 2))
+        self.assertEqual(self.stored(2), self.was2())
 
     def test_disabling_the_last_playable_stream_is_refused(self):
         # A whole-list PUT that leaves a previously playable channel with nothing enabled is
