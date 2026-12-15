@@ -408,6 +408,60 @@ class AddTests(DvrTestCase):
                 json.dump(content, f)
             self.assertEqual(dvr.Syncer(self.store, start=False)._refused, want)
 
+    def test_refused_part_renumber_is_held_until_the_retry_forces_the_guide(self):
+        # Round 39: cable starts split and synced (its HLS number 103 applied). A blocker
+        # lineup then owns its HLS source key; renumbering the HLS channel while refused does
+        # not look applied however many ticks pass; when the clash clears the retry writes and
+        # reloads the part and the renumber force-refreshes the guide.
+        self.split_config()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})   # both parts land; baseline numbers include coax-3=103
+        self.assertEqual(syncer.baseline["cable"]["numbers"].get("coax-3"), "103")
+
+        def add_lineup(c):
+            c["lineups"].append({"id": "cable-hls", "name": "Cable HLS", "guide": "per-channel",
+                                 "channels": [1], "enabled": True})
+        self.store.update(add_lineup)
+        syncer.add("cable-hls", {"guide": "xmltv"})   # TS owner may register over cable's HLS part
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 3).update(number="104"))
+        syncer.sync_all(tick=True)
+        self.assertIn("hls", syncer._refused.get("cable", set()))
+        syncer.sync_all(tick=True)   # another tick while still clashed: still not applied
+        self.assertEqual(syncer.baseline["cable"]["numbers"].get("coax-3"), "103")
+        self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "cable-hls"]))
+        marker = len(self.fake.calls())
+        syncer.sync_all(tick=True)
+        self.assertTrue(syncer.last_result("cable")["ok"])
+        self.assertEqual(syncer.baseline["cable"]["numbers"].get("coax-3"), "104")
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcablehls"), self.fake.calls()[marker:])
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[marker:])
+
+    def test_refused_records_prune_when_parts_or_lineups_go(self):
+        # Round 39: a refused part the lineup no longer serves is dropped (and persisted dropped),
+        # as is a refused record for a lineup deleted while coax was down.
+        self.split_config()
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1]))
+
+        def add_lineup(c):
+            c["lineups"].append({"id": "cable-hls", "name": "Cable HLS", "guide": "per-channel",
+                                 "channels": [1], "enabled": True})
+        self.store.update(add_lineup)
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable-hls", {"guide": "xmltv"})
+        syncer.add("cable", {"guide": "xmltv"})
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1, 3]))   # split: hls refused
+        syncer.sync_all(tick=True)
+        self.assertIn("hls", syncer._refused.get("cable", set()))
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1]))   # stops splitting
+        syncer.sync_all(tick=True)
+        self.assertNotIn("hls", syncer._refused.get("cable", set()))
+        syncer._refused["ghost"] = {"ts"}
+        syncer._save_guide_state()
+        syncer.sync_all(tick=True)
+        self.assertNotIn("ghost", syncer._refused)
+        with open(os.path.join(os.path.dirname(self.store.path), dvr.GUIDE_STATE_FILE), encoding="utf-8") as f:
+            self.assertNotIn("ghost", json.load(f).get("refused") or {})
+
     def test_split_sync_refreshes_and_downloads_the_hls_part_alone(self):
         self.split_config()
         self.add(guide="xmltv")

@@ -302,7 +302,7 @@ class App:
         self.automatch_lock = threading.Lock()
         self.testing = set()        # provider ids with a Test already running (Test is synchronous)
         self.testing_lock = threading.Lock()
-        self.dvr_devices = None     # (url, read at, devices, error, gen): the lineup view's last read of Channels DVR
+        self.dvr_devices = None     # (url, read at, devices, error, gen, monotonic): the lineup view's last Channels DVR read
         self.dvr_devices_lock = threading.Lock()   # one such read at a time; concurrent misses share its answer
         self.dvr_devices_gen = 0    # bumped by drop_dvr_devices: an in-flight read must not re-cache a pre-push answer;
                                     # a cached entry only counts while its gen is still current (see h_lineup_view)
@@ -3097,8 +3097,8 @@ class Handler(BaseHTTPRequestHandler):
                 # requests share it instead of queueing a fresh read each under the lock, and
                 # the next recheck still retries against a recovered DVR.
                 return (cached and cached[0] == url and cached[4] == app.dvr_devices_gen
-                        and ((cached[2] is not None and time.time() - cached[1] < 30)
-                             or (cached[2] is None and cached[3] and time.time() - cached[1] < 3)))
+                        and len(cached) > 5 and ((cached[2] is not None and time.monotonic() - cached[5] < 30)
+                             or (cached[2] is None and cached[3] and time.monotonic() - cached[5] < 3)))
 
             cached = app.dvr_devices
             if fresh(cached):
@@ -3123,7 +3123,7 @@ class Handler(BaseHTTPRequestHandler):
                                 error = lazy("app.guide.dvrguide")._error(exc)
                             at = time.time()
                             if app.dvr_devices_gen == gen:   # no push landed during the read: safe to cache
-                                app.dvr_devices = (url, at, devices, error, gen)
+                                app.dvr_devices = (url, at, devices, error, gen, time.monotonic())
                                 gen_used = gen
                                 break
                             if attempt == 1:

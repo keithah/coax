@@ -2,7 +2,6 @@
 Channels DVR says it has. Read-only: nothing here changes config or Channels DVR."""
 
 import logging
-import re
 import time
 
 from app import channels_dvr
@@ -47,10 +46,9 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         # The direct_hls flag alone is not evidence: a TS-only lineup with it on never created one.
         hls_device = found.get(channels_dvr.device_id(lineup["id"], "hls"))
         if "hls" in channels_dvr._parts(cfg, lineup["id"]) \
+                or (lineup.get("dvr") or {}).get("hls_key") == channels_dvr.device_id(lineup["id"], "hls") \
                 or (hls_device is not None and hls_device.get("Channels")
-                    and all(str(c.get("ID") or "") in coax_ids
-                            or re.fullmatch(r"coax-(?:\d+|game-\d+)", str(c.get("ID") or ""))
-                            for c in hls_device.get("Channels") or [])):
+                    and all(str(c.get("ID") or "") in coax_ids for c in hls_device.get("Channels") or [])):
             owners.setdefault(channels_dvr.device_id(lineup["id"], "hls"), lineup["id"])
     shared = {}                     # DeviceID -> {lid, theirs, ids}: lineups can share one source (a split
     # lineup's HLS part and a lineup named like it, e.g. "news" split and "news-hls"), so a part's extras

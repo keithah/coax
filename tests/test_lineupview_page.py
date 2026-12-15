@@ -987,6 +987,42 @@ await okBtn.onclick({ currentTarget: okBtn });
 return calls.filter((c) => c[0] === "autonumber");""")
         self.assertEqual(got, [["autonumber", {"start": 6000, "step": 1, "ids": [3], "only_enabled": False}]])
 
+    def test_auto_number_uses_refreshed_lineup_settings(self):
+        # Round 39: another browser gave the lineup a start number while this dialog was open:
+        # the refreshed settings (positional) stop the stale holder at that number blocking.
+        chans = [{"id": 1, "number": "20", "lineups": ["main"]}, {"id": 3, "number": "", "lineups": ["main"]}]
+        setup = """
+const calls = [];
+const channels = %s;
+const okBtn = { onclick: null };
+const stubs = { "#anLineup": { value: "" }, "#anShared": { textContent: "" }, "#anStart": { value: "20" },
+  "#anStep": { value: "1" }, "#anOnly": { checked: false }, "[data-ok]": okBtn };
+const $ = (sel) => stubs[sel];
+const openModal = () => ({ el: { addEventListener() {} }, close() { this.closed = true; } });
+const switchHtml = () => "";
+const icon = () => "";
+const esc = String;
+const busy = async (b, fn) => { await fn(); };
+const shownUnder = () => "";
+const sorter = () => () => 0;
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const api = { autonumber: async (b) => { calls.push(["autonumber", b]); return { numbers: { 3: "20" } }; },
+              listChannels: async () => channels };
+const loadLineups = async () => [{ id: "main", name: "Main", channels: [1, 3], start_number: 100, enabled: true }];
+const visibleChannels = () => channels;
+const lineupsOf = (c) => c.lineups || [];
+const chById = (id) => channels.find((c) => c.id === id);
+const renderRows = () => {}, loadView = () => {};
+let S = { selected: new Set([3]), lineup: "", filter: "all", q: "", tab: "dvr", view: null,
+  lineups: [{ id: "main", channels: [1, 3] }], channels, offLineups: new Set(), pending: new Map() };
+""" % json.dumps(chans) + grab("setLineups") + grab("positionalLineups") + grab("autoNumberNear") + grab("autoNumberModal")
+        got = self.run_js_async(setup, """
+autoNumberModal();
+await okBtn.onclick({ currentTarget: okBtn });
+return [S.lineups[0].start_number, calls.filter((c) => c[0] === "autonumber")];""")
+        self.assertEqual(got, [100, [["autonumber", {"start": 20, "step": 1, "ids": [3], "only_enabled": False}]]])
+
     def test_delete_selected_removes_the_captured_ids_even_if_the_selection_was_pruned(self):
         # Round 10: bulkDelete resolves after a view arriving meanwhile pruned S.selected (the stub
         # deletes id 1 during the await); cleanup filters S.channels by the captured ids, so
@@ -1278,16 +1314,20 @@ return [ops, streams.map((s) => s.name)];""")
         self.assertEqual(got, [[], ["A", "B", "C"]])
 
     def test_sort_falls_back_to_coax_order_until_the_first_check(self):
-        # Round 38: an unchecked first read (DVR unreachable) leaves Coax order in effect and
-        # hides the DVR-number option; the chosen mode resumes after a successful check.
+        # Rounds 38-39: an unchecked first read (DVR unreachable) leaves Coax order in effect
+        # (menu and rows alike) and hides the DVR-number option; the chosen mode resumes after
+        # a successful check.
         setup = """
-let S = { sort: "dvr", view: { checked: false } };
-""" + grab("effectiveSort") + grab("sortOpts")
+let S = { sort: "dvr", view: { checked: false }, channels: [{ id: 1 }, { id: 2 }] };
+""" + grab("effectiveSort") + grab("sortOpts") + grab("sortEntries")
         got = self.run_js(setup, """
-const before = [effectiveSort(), sortOpts().includes("DVR number")];
+const entries = [{ channel: { id: 1 }, row: { number: "20" } }, { channel: { id: 2 }, row: { number: "10" } }];
+const before = [effectiveSort(), sortOpts().includes("DVR number"),
+                sortEntries(entries).map((e) => e.channel.id).join(",")];
 S.view = { checked: true };
-return [...before, effectiveSort(), sortOpts().includes("DVR number")];""")
-        self.assertEqual(got, ["manual", False, "dvr", True])
+return [...before, effectiveSort(), sortOpts().includes("DVR number"),
+        sortEntries(entries).map((e) => e.channel.id).join(",")];""")
+        self.assertEqual(got, ["manual", False, "1,2", "dvr", True, "2,1"])
 
     def test_render_frame_is_deferred_while_a_row_drag_is_active(self):
         # Round 38: a frame rebuild during a row drag would strand the drag on a fresh table
@@ -1310,6 +1350,36 @@ rowDrag = false;
 if (S._frameOwed) { S._frameOwed = false; renderFrame(); }
 return [owed, calls];""")
         self.assertEqual(got, [True, [["inner"]]])
+
+    def test_order_list_redraw_keeps_focus_on_the_same_control(self):
+        # Round 39: a refusal/recovery redraw after the optimistic one must not drop keyboard
+        # focus to <body>: the same row's same control is refocused.
+        setup = """
+const focused = [];
+const handlers = {};
+const bList = { html: "", set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; },
+  addEventListener() {}, getBoundingClientRect: () => ({ top: 0, left: 0, right: 100, bottom: 60 }),
+  contains: (el) => el === document.activeElement };
+const $ = (sel) => (sel === "#bList" ? bList : { focus() { focused.push(sel); } });
+const $$ = () => [];
+const icon = () => ""; const esc = String; const providerName = () => "Beta IPTV"; const fcPill = () => "";
+const refKey = (s) => s.provider + ":" + s.stream_id;
+const confirmDialog = async () => true;
+let S = { providers: [] };
+const el = { addEventListener(n, f) { handlers[n] = f; }, contains: (x) => x === document.activeElement };
+""" + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const streams = [
+  { provider: "p2", stream_id: "1", name: "A" },
+  { provider: "p2", stream_id: "2", name: "B" },
+];
+orderList(el, streams, { keepOne: true, onOp: () => {} });
+focused.length = 0;
+document.activeElement = { dataset: { boff: "1" }, hasAttribute: (a) => a === "data-boff",
+  closest: (s) => (s === ".backup-item" ? { dataset: { i: "1" } } : null) };
+handlers.change({ target: { closest: (s) => (s === "[data-boff]" ? { dataset: { boff: "1" }, checked: true } : null) } });
+return focused;""")
+        self.assertEqual(got[-1], '.backup-item[data-i="1"] [data-boff]')
 
     def test_order_list_release_outside_the_list_cancels_the_move(self):
         # Round 37: pointer capture delivers the release outside the list too: that cancels
@@ -5417,9 +5487,10 @@ S.view.lineups[0].refused = true;
 const refusedHtml = viewHeadHtml();
 return [staleHtml.includes("not answering now"), staleHtml.includes('data-act="dvr-sync"'),
         freshHtml.includes('data-act="dvr-sync"'), matchesHtml.includes("Everything matches"),
-        refusedHtml.includes("Everything matches")];""")
-        # Round 38: a refused part blocks the "Everything matches" claim (its channels were never compared).
-        self.assertEqual(got, [True, False, True, True, False])
+        refusedHtml.includes("Everything matches"), refusedHtml.includes("shares a Channels DVR source")];""")
+        # Rounds 38-39: a refused part blocks the "Everything matches" claim (its channels were
+        # never compared) and the header names the clash instead of inviting a doomed Sync.
+        self.assertEqual(got, [True, False, True, True, False, True])
 
     def test_failed_header_sync_still_refreshes_the_comparison(self):
         # Round 25: a Sync that fails after a partial push still re-reads the lineup view (the

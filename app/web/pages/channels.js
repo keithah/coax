@@ -54,7 +54,7 @@ export async function mount(el) {
   if (S !== st) return;   // abandoned mount: the visit that owns the page now does its own catalog work
   offerUnsaved();
   watchAutoMatch();
-  loadCatalogGroups().then(() => loadCatalog());
+  loadCatalogGroups().then(() => { if (S === st) loadCatalog(); });
 }
 export function unmount() { clearTimeout(amTimer); clearTimeout(viewTimer); document.removeEventListener("visibilitychange", onFollowVisible); followSt = null; shellInert(false); S?.narrow?.removeEventListener("change", onNarrow); S = null; }
 // Crossing 900 px flips between the grid and the list (a stored grid choice still lists on a phone).
@@ -436,15 +436,16 @@ function visibleEntries() {
 }
 // DVR number sorts by the number the lineup sends, rows without one last; Coax order puts game channels last.
 function sortEntries(list) {
-  if (S.sort === "dvr") {
+  const mode = effectiveSort();
+  if (mode === "dvr") {
     const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : Infinity; };
     return list.slice().sort((a, b) => num(a.row?.number) - num(b.row?.number));
   }
-  if (S.sort === "manual") {
+  if (mode === "manual") {
     const at = new Map(S.channels.map((c, i) => [c.id, i]));
     return list.slice().sort((a, b) => (at.get(a.channel?.id) ?? 1e9) - (at.get(b.channel?.id) ?? 1e9));
   }
-  const f = sorter(S.sort), as = (e) => e.channel || { name: e.row?.name };
+  const f = sorter(mode), as = (e) => e.channel || { name: e.row?.name };
   return list.slice().sort((a, b) => f(as(a), as(b)));
 }
 // The channels on screen, once each, in order: what selection, Auto-match and the guide's "next" act on.
@@ -685,7 +686,7 @@ function viewHeadHtml() {
   const offExtras = [...new Set((v.extra || []).map((x) => x.lineup).filter((id) => id && !offLineups.has(id)))];
   const offCount = (v.extra || []).filter((x) => offExtras.includes(x.lineup)).length;
   const n = differing.reduce((sum, l) => sum + diffs(l), 0) + offCount;
-  const unadded = v.lineups.filter((l) => !l.added);
+  const unadded = v.lineups.filter((l) => !l.added && !l.refused);
   const clean = v.checked && !v.stale && !n && !unadded.length && !(v.lineups || []).some((l) => l.refused);
   const said = v.checked && v.stale
     ? `Last checked against Channels DVR ${esc(fmtAgo(v.checked_at))}; Channels DVR is not answering now.`
@@ -705,8 +706,10 @@ function viewHeadHtml() {
       const parts = [...new Set(xs.map((x) => String(x.retired).toUpperCase()))].join("/");
       return `<span>${fmtInt(xs.length)} channel${xs.length === 1 ? "" : "s"} Channels DVR still has from ${esc(name(offLineups.get(id)))}'s retired ${esc(parts)} source, which Sync cannot remove; delete that source in Channels DVR to clear it.</span>`;
     }).join("");
+  const refusedNote = (v.lineups || []).filter((l) => l.refused)
+    .map((l) => `<span>${esc(name(l))} shares a Channels DVR source with another lineup, so coax cannot write that part.</span>`).join("");
   return `<div class="seg lv-tabs" role="group" aria-label="View">${tabs}</div>
-    <div class="lv-status small ${v.checked && clean ? "" : "warn"}"><span>${icon(v.checked && clean ? "check" : "alert")} ${said}</span>${missing}${stale}${retired}${sync}</div>`;
+    <div class="lv-status small ${v.checked && clean ? "" : "warn"}"><span>${icon(v.checked && clean ? "check" : "alert")} ${said}</span>${missing}${stale}${retired}${refusedNote}${sync}</div>`;
 }
 function countersHtml(k) {
   return `<div class="counters ${k.missing ? "five" : ""}">
@@ -1681,6 +1684,7 @@ function autoNumberModal() {
     // Refresh the holder records (fast, local) but not the lineup view: that read can wait out its
     // 60 s DVR timeout while the server rechecks games and holders under its lock anyway.
     try { const chans = await api.listChannels(); if (S === st && chans) S.channels = chans; } catch { /* keep the loaded records */ }
+    try { const lus = await loadLineups(true); if (S === st && lus) setLineups(lus); } catch { /* keep the loaded lineup settings */ }
     if (!S || S !== st || m.closed) return;   // Cancel/Escape or a page change meanwhile: renumber nothing
     // Cached game rows are advisory only here (one that ended since the view loaded must not
     // block); the server rechecks live games at save time.
@@ -2176,6 +2180,12 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
   };
   const draw = () => {
     rebindDrag();
+    // Preserve keyboard focus across the rebuild (an optimistic redraw, then a refusal or
+    // recovery redraw right behind it must not drop the user back on <body> mid-edit).
+    const act = typeof el.contains === "function" && el.contains(document.activeElement) ? document.activeElement : null;
+    const actRow = act?.closest?.(".backup-item");
+    const actCtl = actRow ? ["data-boff", "data-bdrag", "data-rm", "data-bfirst"].find((x) => act.hasAttribute?.(x)) : null;
+    const actI = actRow?.dataset.i;
     // The primary row: the first stream that can play. The class and the badge name the same row.
     const primary = streams.findIndex(isPlayable);
     $("#bList", el).innerHTML = streams.length ? streams.map((s, i) => `<div class="backup-item ${i === primary ? "primary" : ""} ${s.missing ? "missing" : ""} ${s.disabled ? "off" : ""}" data-i="${i}">
@@ -2189,6 +2199,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
       <label class="f-off" title="A disabled stream is never played or used as a backup"><input type="checkbox" data-boff="${i}" aria-label="Disable ${esc(s.name || s.stream_id)} (${esc(providerName(S.providers, s.provider))})" ${s.disabled ? "checked" : ""}> Disable</label>
       ${keepOne && streams.length < 2 ? "" : `<button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rm="${i}" aria-label="Remove ${esc(s.name || s.stream_id)} (${esc(providerName(S.providers, s.provider))})">${icon("x")}</button>`}</div>`).join("") : `<div class="faint small">${esc(emptyText)}</div>`;
     onDraw?.();
+    if (actCtl && actI != null) $(`.backup-item[data-i="${actI}"] [${actCtl}]`, el)?.focus({ preventScroll: true });
   };
   const done = () => { draw(); onDone?.(); };
   const opNow = (op) => { if (onOp) { onOp(op); } else { onDone?.(); } };

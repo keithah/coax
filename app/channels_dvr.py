@@ -555,6 +555,8 @@ def add_or_update(store, lineup_id, opts):
         lineup["dvr"] = {"key": key, "name": opts["name"], "limit": opts["limit"], "numbering": opts["numbering"],
                          "start_number": opts["start_number"], "logos": opts["logos"],
                          "added_at": previous.get("added_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        if hls_payload is not None:
+            lineup["dvr"]["hls_key"] = device_id(lineup_id, "hls")   # recorded association for the view's retired-part claim
     store.update(save)
     refresh_source(cfg, lineup_id)
     if hls_payload is not None:
@@ -1192,13 +1194,15 @@ class Syncer:
                 refused_parts = set()
 
                 def refuse(part, clash, verb):
+                    fresh = part not in self._refused.get(lineup_id, ())
                     refused_parts.add(part)
                     self._refused.setdefault(lineup_id, set()).add(part)
                     self._save_guide_state()   # persisted: a restart must not strand the owed write
                     result.update(ok=False, error="lineup %s would share Channels DVR source %s with lineup %s; "
                                                   "refusing to %s it (delete one lineup and recreate it under "
                                                   "another id)" % (lineup_id, clash[0], clash[1], verb))
-                    log.warning("Channels DVR sync for lineup %s: %s", lineup_id, result["error"])
+                    if fresh:
+                        log.warning("Channels DVR sync for lineup %s: %s", lineup_id, result["error"])
 
                 if lineup.get("dvr") and (settings_changed or type_changed or old_limit or split_changed
                                           or retry_parts or any(part_type_changed.values())):
@@ -1277,9 +1281,10 @@ class Syncer:
                             guide_ok.add("hls")
                             result["guide_started"] = True
                             log.info("Channels DVR guide download started for %s", source_key(lineup_id, "hls"))
-                if refused_parts:
-                    # Keep the last applied numbers: a refused part's renumber must not look applied
-                    # (the retry pass then sees the move and force-refreshes the guide after reloading).
+                # Keep the last applied numbers while any refusal is still owed (this pass's or a
+                # still-clashing recorded one): a refused part's renumber must not look applied,
+                # so the retry pass sees the move and force-refreshes the guide after reloading.
+                if refused_parts or {p for p in self._refused.get(lineup_id, ()) if p not in retry_parts}:
                     new["numbers"] = dict(old.get("numbers") or {})
                 # A retried part's marker clears only now — after its PUT, reload and a guide
                 # download that actually started — so a failure anywhere keeps it owed.

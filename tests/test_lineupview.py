@@ -153,7 +153,9 @@ class Rows(Case):
         # counts it as a difference without offering Sync (which reloads only current parts).
         # Rounds 25/34: the evidence is coax's own channels on the source (here a deleted
         # channel's coax-9 entry), not the direct_hls flag alone.
-        cfg = config([channel(1, "Raccoon News", "40")], [{"id": "main", "channels": [1], "direct_hls": True}])
+        cfg = config([channel(1, "Raccoon News", "40")],
+                     [{"id": "main", "channels": [1], "direct_hls": True,
+                       "dvr": {"key": "coaxmain", "hls_key": "M3U-coaxmainhls"}}])
         view = lineupview.build(cfg, {}, [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News")),
                                           device("M3U-coaxmainhls", theirs("coax-9", "41", "Old Hls"))])
         self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-9", "number": "41",
@@ -290,9 +292,11 @@ class Rows(Case):
             {"lineup": "main", "id": "coax-2", "number": "41", "name": "Cat Court", "retired": "hls"}])
 
     def test_a_retired_hls_source_is_claimed_after_a_channel_is_deleted(self):
-        # Round 31: channel 1 was deleted from coax entirely; its coax-1 entry on the retired
-        # HLS source still claims the source for this lineup instead of reading as a tuner.
-        cfg = config([channel(2, "Cat Court", "41")], [{"id": "main", "channels": [2], "direct_hls": False}])
+        # Rounds 31/39: channel 1 was deleted from coax entirely; the recorded hls_key association
+        # (saved when the part was Added) claims the source for this lineup instead of a tuner.
+        cfg = config([channel(2, "Cat Court", "41")],
+                     [{"id": "main", "channels": [2], "direct_hls": False,
+                       "dvr": {"key": "coaxmain", "hls_key": "M3U-coaxmainhls"}}])
         view = lineupview.build(cfg, {}, [
             device("M3U-coaxmain", theirs("coax-2", "41", "Cat Court")),
             device("M3U-coaxmainhls", theirs("coax-1", "40", "Raccoon News"),
@@ -582,7 +586,8 @@ class Split(Case):
         # The lineup is still on, but no longer splits: Channels DVR still lists its old hls source.
         # Those channels are extras of this lineup, not another tuner's.
         cfg = config([self.ts(2, "TS Cats", "41", "222")],
-                     [{"id": "main", "name": "Main", "channels": [2], "direct_hls": True}])
+                     [{"id": "main", "name": "Main", "channels": [2], "direct_hls": True,
+                       "dvr": {"key": "coaxmain", "hls_key": "M3U-coaxmainhls"}}])
         view = lineupview.build(cfg, {}, [
             device("M3U-coaxmain", theirs("coax-2", "41", "TS Cats", "222")),
             device("M3U-coaxmainhls", theirs("coax-1", "40", "HLS Cats", "111"))])
@@ -742,7 +747,8 @@ class Route(Served):
 
         real, base, offset = time.time, [time.time()], [0.0]
         with mock.patch("app.channels_dvr.devices", side_effect=flaky), \
-                mock.patch("app.server.time.time", lambda: base[0] + offset[0]):
+                mock.patch("app.server.time.time", lambda: base[0] + offset[0]), \
+                mock.patch("app.server.time.monotonic", lambda: base[0] + offset[0]):
             first = get()
             # Round 17/18/23: the failure is cached for 3 s, half the 6 s recheck; advance the
             # controlled clock 4 s so the next request really retries (past the window, inside
@@ -828,7 +834,8 @@ class Route(Served):
 
         real, base, offset = time.time, [time.time()], [0.0]
         with mock.patch("app.channels_dvr.devices", side_effect=read), \
-                mock.patch("app.server.time.time", lambda: base[0] + offset[0]):
+                mock.patch("app.server.time.time", lambda: base[0] + offset[0]), \
+                mock.patch("app.server.time.monotonic", lambda: base[0] + offset[0]):
             first = get()
             offset[0] = 29
             at29 = get()
