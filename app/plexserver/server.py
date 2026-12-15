@@ -1165,32 +1165,34 @@ class PlexHandler(BaseHTTPRequestHandler):
             # A session coax itself owns is never registered here: a livetv-marked request naming
             # it must not reroute coax's own conversion fetches to the sidecar.
             now = time.monotonic()
-            sessions = self.service._livetv_transcodes
-            sessions.pop(sid, None)   # reinserted at the end: dict order stays least-recently-used first
-            sessions[sid] = now + LIVETV_TRANSCODE_TTL
-            if len(sessions) > 1024:   # clients that vanish without a stop: drop the expired, then the LRU
-                for old in [s for s, until in sessions.items() if until <= now] or list(sessions)[:512]:
-                    sessions.pop(old, None)
+            with self.service._livetv_lock:
+                sessions = self.service._livetv_transcodes
+                sessions.pop(sid, None)   # reinserted at the end: dict order stays least-recently-used first
+                sessions[sid] = now + LIVETV_TRANSCODE_TTL
+                if len(sessions) > 1024:   # clients that vanish without a stop: drop the expired, then the LRU
+                    for old in [s for s, until in sessions.items() if until <= now] or list(sessions)[:512]:
+                        sessions.pop(old, None)
         return self._passthrough(self.command)
 
     def _foreign_transcode(self, sid):
         """This transcode session is one the facade passed through for the sidecar (see _livetv_passthrough):
         the request is its header/segment/ping/stop traffic, still the sidecar's. A live one is renewed.
         A session coax itself owns always wins — the registry entry is dropped, never rerouted."""
-        if self.service.transcoder.get(sid) is not None:
-            self.service._livetv_transcodes.pop(sid, None)
-            return False
-        sessions = self.service._livetv_transcodes
-        until = sessions.get(sid)
-        if until is None:
-            return False
-        now = time.monotonic()
-        if until <= now:
-            sessions.pop(sid, None)
-            return False
-        sessions.pop(sid, None)   # reinserted at the end (least-recently-used first, for eviction)
-        sessions[sid] = now + LIVETV_TRANSCODE_TTL
-        return True
+        with self.service._livetv_lock:
+            if self.service.transcoder.get(sid) is not None:
+                self.service._livetv_transcodes.pop(sid, None)
+                return False
+            sessions = self.service._livetv_transcodes
+            until = sessions.get(sid)
+            if until is None:
+                return False
+            now = time.monotonic()
+            if until <= now:
+                sessions.pop(sid, None)
+                return False
+            sessions.pop(sid, None)   # reinserted at the end (least-recently-used first, for eviction)
+            sessions[sid] = now + LIVETV_TRANSCODE_TTL
+            return True
 
     def _playable(self, key):
         doc = self._item(key)
@@ -1545,7 +1547,8 @@ class PlexHandler(BaseHTTPRequestHandler):
         routing so the client's retry — and its segment fetches — still reach the session."""
         status = self._passthrough(self.command)
         if status is None or status < 400 or status == 404:
-            self.service._livetv_transcodes.pop(sid, None)
+            with self.service._livetv_lock:
+                self.service._livetv_transcodes.pop(sid, None)
         return status
 
     def h_transcode_stop(self):
@@ -1920,6 +1923,7 @@ class PlexService:
         self._paused = {}   # client (or address) -> when it last reported paused
         self._livetv_transcodes = {}   # sidecar transcode session id -> monotonic deadline: its segment,
         # header, ping and stop requests name no livetv ref, so they pass through by this registry alone
+        self._livetv_lock = threading.Lock()   # guards that registry: handler threads share it concurrently
         self._images_made = 0
         self.connector = connectmod.Connector(self.settings, data_dir, on_done=self._connected,
                                               get_config=self.get_config, on_disconnect=self._disconnected)

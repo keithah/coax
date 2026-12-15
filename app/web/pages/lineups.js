@@ -45,6 +45,7 @@ export async function mount(el) {
 export function unmount() {
   pageGen++;          // watchCols/matchLineup loops stop at their next check instead of polling a dead page
   watching.clear();
+  watchingLive.clear();   // else a stale entry makes the next mount's watchLive think its loop is running
 }
 
 async function load() {
@@ -631,6 +632,6 @@ function liveModal(l, dest) {
       invalidate("lineups");
       await load();
       watchLive(l, dest);
-    } catch (err) { toastError(`${n} did not accept the lineup`, err); }
+    } catch (err) { toastError(`Add to ${n} live TV failed`, err); }
   });
 }

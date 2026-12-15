@@ -89,7 +89,8 @@ def _live_snapshot(cfg, lineup_id, dest=None):
             return None
 
     # The rows hash covers everything the livetv M3U carries (order, numbers, names, uuids via the rows);
-    # the programmes file's stamp covers guide churn the rows cannot see.
+    # the programmes file's stamp is recorded in the baseline but guide-only churn is absorbed
+    # there, not re-provisioned (dests pull the guide from coax's live URL).
     snap = {
         "rows": hashlib.sha256(repr(rows).encode()).hexdigest(),
         "xml": stamp(livetvdocs.prog_path(lineup_id)),
