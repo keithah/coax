@@ -501,17 +501,17 @@ def _generate(lineup_id, cfg, browser, now, path):
             if needs_fallback:
                 _write_fallback(f, cfg, lineup_id, needs_fallback, window_start, window_stop)
 
-            # 4. Game channel entries verbatim.
-            try:
-                game_chans, game_progs = xmltv.game_entries(cfg, lineup_id, now=now)
-                for elem in game_chans:
-                    elem.tail = "\n"
-                    f.write("  " + ET.tostring(elem, encoding="unicode"))
-                for elem in game_progs:
-                    elem.tail = "\n"
-                    f.write("  " + ET.tostring(elem, encoding="unicode"))
-            except Exception:
-                log.exception("livetv: game_entries failed for lineup %s", lineup_id)
+            # 4. Game channel entries verbatim. A failure here propagates (generate()
+            # keeps the previous file and records no built key, so the next pass retries):
+            # installing a guide with every game listing missing as a "successful" build
+            # would cache that hole until some unrelated input changed the key.
+            game_chans, game_progs = xmltv.game_entries(cfg, lineup_id, now=now)
+            for elem in game_chans:
+                elem.tail = "\n"
+                f.write("  " + ET.tostring(elem, encoding="unicode"))
+            for elem in game_progs:
+                elem.tail = "\n"
+                f.write("  " + ET.tostring(elem, encoding="unicode"))
 
             f.write("</tv>\n")
 

@@ -981,6 +981,21 @@ class EnsureTest(LivetvCase):
             time.sleep(0.05)
         self.assertTrue(updated, "Background regen did not update the file to v2 within 5s")
 
+    def test_game_entries_failure_keeps_the_previous_file(self):
+        """game_entries raising must not install a guide with every game listing missing as a
+        successful build: generate() keeps the previous file (and records no built key, so the
+        next pass retries) instead of caching the hole."""
+        cfg, browser_v1 = self._make_browser_cfg("v1")
+        path = livetv.ensure("main", cfg, browser_v1, now=NOW)
+        with open(path, encoding="utf-8") as f:
+            before = f.read()
+        with mock.patch.object(xmltv, "game_entries", side_effect=RuntimeError("boom")), \
+                self.assertLogs("coax.guide.livetv", level="ERROR"):
+            again = livetv.generate("main", cfg, browser_v1, now=NOW)
+        self.assertEqual(again, path)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
+
     def test_ensure_no_duplicate_generation_concurrent(self):
         """While a background regen is in flight, a concurrent ensure does not start another."""
         generate_calls = []
@@ -1002,11 +1017,12 @@ class EnsureTest(LivetvCase):
 
         # Block generate inside the inflight lock (simulate slow generation)
         block_event = threading.Event()
-        done_event = threading.Event()
+        entered = threading.Event()
 
         def slow_generate(lineup_id, cfg_, browser_, now=None):
             generate_calls.append(1)
-            block_event.wait(timeout=5)
+            entered.set()
+            block_event.wait(timeout=10)
             return orig_generate(lineup_id, cfg_, browser_, now=now)
 
         prog_v2 = _prog(1, NOW, NOW + 3600, "v2")
@@ -1015,16 +1031,34 @@ class EnsureTest(LivetvCase):
         with mock.patch.object(livetv, "generate", side_effect=slow_generate):
             # First ensure triggers the background regen
             r1 = livetv.ensure("main", cfg, browser_v2, now=NOW)
-            # Give background thread a moment to acquire the inflight lock
-            time.sleep(0.1)
-            # Second concurrent ensure should NOT trigger another generate
-            r2 = livetv.ensure("main", cfg, browser_v2, now=NOW)
-            # Unblock
-            block_event.set()
+            self.assertTrue(entered.wait(5), "background regen never entered generate")
+            # A second ensure returns at once with the stale file while the rebuild is
+            # still blocked — it must neither wait for the rebuild nor start another.
+            second = {}
 
-        # Wait for background to finish
-        time.sleep(0.3)
-        # Only 1 generate call despite 2 ensures (second found lock held, returned stale)
+            def second_ensure():
+                second["r"] = livetv.ensure("main", cfg, browser_v2, now=NOW)
+
+            t2 = threading.Thread(target=second_ensure, daemon=True)
+            t2.start()
+            t2.join(timeout=2)
+            try:
+                self.assertFalse(t2.is_alive(), "second ensure blocked behind the rebuild")
+                self.assertEqual(second.get("r"), path)
+                with open(path, encoding="utf-8") as f:
+                    self.assertIn("v1", f.read())   # still the stale guide, not the rebuild's
+                self.assertEqual(len(generate_calls), 1)
+            finally:
+                block_event.set()
+            t2.join(timeout=5)
+
+        # Wait for background to finish, then: exactly 1 generate call despite 2 ensures
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            with open(path, encoding="utf-8") as f:
+                if "v2" in f.read():
+                    break
+            time.sleep(0.05)
         self.assertEqual(len(generate_calls), 1,
                          "Expected exactly 1 generate call, got %d" % len(generate_calls))
 

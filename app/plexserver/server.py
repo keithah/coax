@@ -769,6 +769,12 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(container(size=0, Metadata=[]))
 
     def h_ack(self, *_args):
+        if _args and self.route_path.startswith("/playQueues/") and self._livetv_queue(_args[0]):
+            status = self._passthrough(self.command)
+            if status is None or status < 400 or status == 404:
+                with self.service._livetv_lock:
+                    self.service._livetv_queues.discard(int(_args[0]))
+            return status
         self._answer(container())
 
     def h_empty(self, *_args):
@@ -1618,9 +1624,29 @@ class PlexHandler(BaseHTTPRequestHandler):
                          playQueueSourceURI="library://x/item/" + urllib.parse.quote("/library/metadata/" + context_key, safe=""),
                          playQueueTotalCount=len(listed), playQueueVersion=1, Metadata=listed)
 
+    def _livetv_queue(self, queue_id):
+        """This playQueue id is one the sidecar issued for a livetv create through this facade
+        (recorded by h_queue_create) and coax holds no local queue with that id: its GET/PUT/
+        DELETE follow-ups are the sidecar's. A local queue with the same numeric id wins —
+        coax's own queues keep being served by coax, collision or not."""
+        try:
+            numeric = int(queue_id)
+        except (TypeError, ValueError):
+            return False
+        with self.service._livetv_lock:
+            recorded = numeric in self.service._livetv_queues
+        return recorded and self.service.queues.get(numeric) is None
+
     def h_queue_create(self):
         if self._livetv_request():
-            return self._passthrough(self.command)
+            status, body = self._passthrough(self.command, capture_body=True)
+            if status is not None and status < 400:
+                match = re.search(rb'playQueueID["=:\s>]*"?(\d+)', body) or \
+                    re.search(rb'<PlayQueue[^>]*\bid="(\d+)"', body)
+                if match:
+                    with self.service._livetv_lock:
+                        self.service._livetv_queues.add(int(match.group(1)))
+            return status
         uri_key = _key_of(self.query.get("uri"))
         chosen = _key_of(self.query.get("key")) or uri_key or self._first_of_list(self.query.get("uri"))
         if not chosen:
@@ -1664,6 +1690,8 @@ class PlexHandler(BaseHTTPRequestHandler):
         return str(items[0].get("ratingKey") or "") if items else ""
 
     def h_queue(self, queue_id):
+        if self._livetv_queue(queue_id):
+            return self._passthrough(self.command)
         queue = self.service.queues.get(int(queue_id))
         if queue is None:
             raise Refused(404, "Not Found")
@@ -1787,7 +1815,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(container())
 
     # -- everything else: the sidecar
-    def _passthrough(self, method):
+    def _passthrough(self, method, capture_body=False):
         base = self.service.identity_url()
         if not base:
             raise Refused(503, "the Plex sidecar address is not set")
@@ -1823,7 +1851,10 @@ class PlexHandler(BaseHTTPRequestHandler):
                     self.send_header(key, value)
             length = resp.headers.get("Content-Length")
             encoded = resp.headers.get("Content-Encoding") not in (None, "", "identity")
-            if length and not encoded and method != "HEAD":
+            captured = resp.content if capture_body else None   # small answers only (play queue creates)
+            if capture_body:
+                self.send_header("Content-Length", str(len(captured)))
+            elif length and not encoded and method != "HEAD":
                 self.send_header("Content-Length", length)
             elif method == "HEAD":
                 if length:
@@ -1832,6 +1863,10 @@ class PlexHandler(BaseHTTPRequestHandler):
                 self.close_connection = True   # length unknown (or decompressed): the end of the body is the close
                 self.send_header("Connection", "close")
             self.end_headers()
+            if capture_body:
+                if method != "HEAD":
+                    self.wfile.write(captured)
+                return resp.status_code, captured
             if method != "HEAD":
                 for chunk in resp.iter_content(64 * 1024):
                     self.wfile.write(chunk)
@@ -1930,6 +1965,7 @@ class PlexService:
         self._livetv_transcodes = {}   # sidecar transcode session id -> monotonic deadline: its segment,
         # header, ping and stop requests name no livetv ref, so they pass through by this registry alone
         self._livetv_lock = threading.Lock()   # guards that registry: handler threads share it concurrently
+        self._livetv_queues = set()   # playQueue ids the sidecar issued for livetv creates through this facade
         self._images_made = 0
         self.connector = connectmod.Connector(self.settings, data_dir, on_done=self._connected,
                                               get_config=self.get_config, on_disconnect=self._disconnected)

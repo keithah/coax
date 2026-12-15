@@ -608,13 +608,30 @@ class LiveSyncer:
         """Mark a lineup owed so the next background pass provisions it, without blocking the
         caller on the guide rebuild or the dest server (the Add route). Dropping any stale
         baseline forces that pass to provision instead of taking the lineup for a first sight;
-        persisted under the lock so a restart keeps the debt."""
-        with self.lock:
-            self._owed.add(lineup_id)
-            self.baseline.pop(lineup_id, None)
-            self._gone.discard(lineup_id)
-            self._persist()
+        persisted under the lock so a restart keeps the debt. Never waits behind a running
+        pass (the lock is held across remote provision calls): a busy lock hands the marking
+        to a thread that lands it — and wakes the syncer — once the pass finishes."""
+        if self.lock.acquire(blocking=False):
+            try:
+                self._queue_locked(lineup_id)
+            finally:
+                self.lock.release()
+        else:
+            threading.Thread(target=self._queue_blocking, args=(lineup_id,), daemon=True,
+                             name="livetv-queue-%s" % lineup_id).start()
+            return
         self.request()
+
+    def _queue_blocking(self, lineup_id):
+        with self.lock:
+            self._queue_locked(lineup_id)
+        self.request()
+
+    def _queue_locked(self, lineup_id):
+        self._owed.add(lineup_id)
+        self.baseline.pop(lineup_id, None)
+        self._gone.discard(lineup_id)
+        self._persist()
 
     def seed_gone(self, lineup_id):
         """Seed owed-gone cleanup for a lineup already deleted from the config (the delete

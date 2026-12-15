@@ -179,6 +179,17 @@ class SidecarHandler(BaseHTTPRequestHandler):
         return self._reply(200, json.dumps({"path": path, "token": bool(token)}), "application/json")
 
     def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/playQueues" and "device://" in urllib.parse.unquote(self.path):
+            self._record(path)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length > 0:
+                self.rfile.read(length)
+            return self._reply(200, json.dumps({"MediaContainer": {"PlayQueue": {
+                "id": "77", "playQueueID": "77", "playQueueTotalCount": 1}}}), "application/json")
         return self._echo()
 
     def do_DELETE(self):
@@ -186,6 +197,7 @@ class SidecarHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         parsed = urllib.parse.urlsplit(self.path)
+        self._record(parsed.path)
         if parsed.path == "/:/prefs" and "allowedNetworks" in urllib.parse.parse_qs(parsed.query, True):
             self.server.prefs_put += 1
             if not self.server.stuck:
@@ -927,8 +939,6 @@ class FacadeTest(unittest.TestCase):
         self.sidecar.requests.clear()
         livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
         cases = [
-            ("POST", "/playQueues?type=video&uri="
-             + urllib.parse.quote("device://tv.plex.grabbers.hdhomerun/1A2B3C4D", safe="")),
             ("GET", "/video/:/transcode/universal/decision?path=" + livetv_path),
             ("GET", "/video/:/transcode/universal/start.m3u8?path=" + livetv_path + "&session=s1"),
             ("GET", "/video/:/transcode/universal/start.mpd?path=" + livetv_path + "&session=s1"),
@@ -942,12 +952,32 @@ class FacadeTest(unittest.TestCase):
                 echo = json.loads(body)
                 self.assertEqual(echo["path"], urllib.parse.urlsplit(path).path)
                 self.assertTrue(echo["token"])   # the client's own token, untranslated
-        self.assertIn(("POST", "/playQueues"), self.sidecar.requests)
         # Non-livetv references still go through the owned library routes.
         bogus = urllib.parse.quote("library://x/item/%2Flibrary%2Fmetadata%2F999999", safe="")
         self.assertEqual(self.request("/playQueues?type=video&uri=%s" % bogus, method="POST")[0].status, 404)
         self.assertEqual(self.request(
             "/video/:/transcode/universal/decision?path=%2Flibrary%2Fmetadata%2F999999")[0].status, 404)
+
+    def test_livetv_playqueue_followups_pass_through(self):
+        # The sidecar's queue id from a livetv create is remembered: its GET/PUT/DELETE
+        # follow-ups pass through instead of meeting coax's local queue store (404), and a
+        # DELETE forgets it. Unknown ids stay with the owned route's 404.
+        uri = urllib.parse.quote("device://tv.plex.grabbers.hdhomerun/1A2B3C4D", safe="")
+        resp, body = self.request("/playQueues?type=video&uri=" + uri, method="POST", accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        self.assertIn(b'"77"', body)
+        resp, body = self.request("/playQueues/77", accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        self.assertEqual(json.loads(body)["path"], "/playQueues/77")
+        self.sidecar.requests.clear()
+        resp, _body = self.request("/playQueues/77", method="PUT", accept="application/json")
+        self.assertEqual(resp.status, 200)
+        self.assertIn(("PUT", "/playQueues/77"), self.sidecar.requests)
+        resp, body = self.request("/playQueues/77", method="DELETE", accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        self.assertEqual(json.loads(body)["path"], "/playQueues/77")
+        self.assertEqual(self.request("/playQueues/77", accept="application/json")[0].status, 404)
+        self.assertEqual(self.request("/playQueues/78", accept="application/json")[0].status, 404)
 
     def test_livetv_transcode_session_fetches_pass_through(self):
         self.sidecar.requests.clear()

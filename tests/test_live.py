@@ -106,6 +106,37 @@ class LiveSyncerTest(unittest.TestCase):
         self.assertEqual(self.fake.calls, [])
         self.assertEqual(self.refreshes, [])
 
+    def test_queue_returns_while_a_pass_holds_the_lock(self):
+        # queue() must not wait behind a provisioning pass holding the operation lock
+        # across remote calls: it returns at once, and the owed marking lands (with a
+        # wake) from a thread once the lock frees.
+        import threading as _threading
+        import time as _time
+
+        held = _threading.Event()
+        release = _threading.Event()
+
+        def holder():
+            with self.syncer.lock:
+                held.set()
+                release.wait(10)
+
+        t = _threading.Thread(target=holder, daemon=True)
+        t.start()
+        self.assertTrue(held.wait(5))
+        started = _time.monotonic()
+        try:
+            self.syncer.queue("main")
+            self.assertLess(_time.monotonic() - started, 5)
+            self.assertNotIn("main", self.syncer._owed)   # deferred while the lock is held
+        finally:
+            release.set()
+            t.join(5)
+        deadline = _time.monotonic() + 5
+        while "main" not in self.syncer._owed and _time.monotonic() < deadline:
+            _time.sleep(0.05)
+        self.assertIn("main", self.syncer._owed)   # landed once the lock freed
+
     def test_baseline_diff_provisions_once_and_refreshes_once(self):
         self.cfg["channels"][0]["name"] = "One HD"     # row hash changes for main only
         self.syncer.sync_all()

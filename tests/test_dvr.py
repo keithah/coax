@@ -1726,7 +1726,8 @@ class DvrAdminRestoreTests(DvrTestCase):
         head = next(body)
         chunks = list(body)
         self.assertEqual(b"".join(chunks), payload + chunks[-1])
-        self.assertTrue(all(0 < s <= dvradmin._UPLOAD_CHUNK for s in fileobj.sizes[:-1]))
+        self.assertTrue(fileobj.sizes)   # nonempty: a one-shot whole-archive read fails here
+        self.assertTrue(all(0 < s <= dvradmin._UPLOAD_CHUNK for s in fileobj.sizes))
         # Single framing, always chunked: never a manual Content-Length on a generator
         # (requests would prepare BOTH Content-Length and Transfer-Encoding).
         self.assertNotIn("Content-Length", headers)
