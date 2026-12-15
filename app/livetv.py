@@ -337,8 +337,9 @@ class LiveSyncer:
             # already provisioned: the connector's own record says which server its ids
             # belong to — a different current destination means owed, not first-sight.
             _entry = ((getattr(self.connector, "state", {}) or {}).get("livetv") or {}).get(lineup_id) or {}
-            _recorded_dest = str(_entry.get("dest_url") or "").strip().rstrip("/")
-            if _recorded_dest and _recorded_dest != _dest_identity(cfg, self.dest):
+            _block = lineup.get(livetvdocs.DEST_BLOCKS[self.dest]) or {}
+            _dests = {str(d).strip().rstrip("/") for d in (_entry.get("dest_url"), _block.get("dest_url")) if d}
+            if _dests and _dest_identity(cfg, self.dest) not in _dests:
                 self._owed.add(lineup_id)
                 continue
             try:
@@ -517,7 +518,9 @@ class LiveSyncer:
                             continue   # an Add queued or a deletion seeded meanwhile: both markings stand
                         self.baseline.pop(lineup_id, None)
                         self._owed.discard(lineup_id)
-                        self._gone.discard(lineup_id)
+                        # _gone stays: the sweep below removes the old remote objects for
+                        # a present-but-not-opted-in lineup (discarding here would orphan
+                        # them — the sweep is what owns that decision now).
                         self.results.pop(lineup_id, None)
                     self._persist()
                 else:

@@ -479,6 +479,21 @@ class Jellyfin:
         dest_url = _dest_identity(settings)
         recorded_tuner, recorded_guide = self._live_recorded(cfg, lineup_id)
         entry = dict(self.state.get("livetv", {}).get(lineup_id) or {})
+        # Incarnation guard: a same-id lineup deleted and recreated while this provision
+        # runs must not receive this incarnation's tuner/guide ids (its opt-in never
+        # consented to them). Saves below re-check the block's added_at stamp against
+        # the one captured here (or the one this provision itself stamps further down;
+        # a block absent at the start is fine — its blot write creates it, and a
+        # recreation's fresh {} opt-in is exactly what the queued provision wants).
+        initial_added = str(((lineup.get(self.DEST) or {}).get("added_at") or ""))
+        stamped_added = []
+
+        def _still_same_lineup():
+            lu = _find_live_lineup(self.store.get(), lineup_id, missing_ok=True)
+            if lu is None:
+                return False
+            cur = str(((lu.get(self.DEST) or {}).get("added_at") or ""))
+            return cur == initial_added or cur in stamped_added
         created = not recorded_tuner
         try:
             conf = self._live_config(settings)
@@ -509,6 +524,8 @@ class Jellyfin:
             # _live_recorded returned (this server's, or empty): a previous server's ids
             # are never relabeled for this one, and discovery on this destination stays
             # authorized for the urls adopted from it.
+            if not _still_same_lineup():
+                raise JellyfinError("%s changed during provisioning; retrying" % lineup_id, 409)
             self._live_save(lineup_id, dest_url=dest_url, url=m3u_url, xmltv_url=xml_url,
                             tuner_id=recorded_tuner, guide_id=recorded_guide)
             answer = self._live_call(settings, "POST", "/LiveTv/TunerHosts", body=payload, timeout=LIBRARY_TIMEOUT)
@@ -543,9 +560,12 @@ class Jellyfin:
                 # this server — the entry is about to be stamped for dest_url — could
                 # adopt or delete an unrelated guide carrying that id.
                 tuner_fields["guide_id"] = ""
+            if not _still_same_lineup():
+                raise JellyfinError("%s changed during provisioning; retrying" % lineup_id, 409)
             self._live_save(lineup_id, dest_url=dest_url, **tuner_fields)
             entry = dict(self.state["livetv"][lineup_id])
             entry.setdefault("added_at", now)
+            stamped_added.append(entry["added_at"])
             self._live_save(lineup_id, dest_url=dest_url, added_at=entry["added_at"])
 
             conf = self._live_config(settings)
@@ -569,6 +589,8 @@ class Jellyfin:
             if not guide_id:
                 raise JellyfinError("%s saved the guide but gave back no Id for %s; will adopt it by path next sync"
                                     % (self.LABEL, xml_url))
+            if not _still_same_lineup():
+                raise JellyfinError("%s changed during provisioning; retrying" % lineup_id, 409)
             self._live_save(lineup_id, dest_url=dest_url, guide_id=guide_id, error="")
         except JellyfinError as exc:
             entry = dict(self.state.get("livetv", {}).get(lineup_id) or {})
@@ -641,8 +663,11 @@ class Jellyfin:
                 # Authorized by: the sweep (expected_block given — deleted-lineup cleanup
                 # by our Url convention), a record stamped for this destination, or a
                 # partial recorded id. A fresh unstamped {} opt-in authorizes nothing: a
-                # same-Url object manually configured there is not ours to delete.
-                if expected_block is not None or _dest_identity(settings) in _dests or tuner_id or guide_id:
+                # same-Url object manually configured there is not ours to delete. And a
+                # record stamped for ANOTHER destination never authorizes discovery on
+                # this one, sweep or not (the sweep's objects live on that other server).
+                if not (_dests and _dest_identity(settings) not in _dests) and \
+                        (expected_block is not None or _dest_identity(settings) in _dests or tuner_id or guide_id):
                     # Search the URLs the record was actually provisioned with (saved in
                     # state/block) as well as today's computed ones: a Base URL change
                     # since the lost create moved the computed Url/Path, and searching

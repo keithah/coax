@@ -380,7 +380,7 @@ class Browser:
         cfg = self._get_config()
         listed = {ch["id"] for ch in output.listed_channels(cfg, lineup_id)}
         ch_names = {ch.get("id"): ch.get("name") or "" for ch in cfg.get("channels") or []}
-        rows = [row for row in self._all_rows(include_dvr_hidden=include_dvr_hidden)
+        rows = [row for row in self._all_rows(include_dvr_hidden=include_dvr_hidden, config=cfg)
                 if row.kind == "coax" and row.channel_id in listed and row.source and row.channel]
         # Group coax channel_ids by their (source, channel) index key — one Reader.programs call per group.
         groups = {}
@@ -435,14 +435,14 @@ class Browser:
             self._all_rows()
             self._prepared = stamps   # only once the build landed: a failed build retries next tick
 
-    def _all_rows(self, include_dvr_hidden=False):
+    def _all_rows(self, include_dvr_hidden=False, config=None):
         slot = bool(include_dvr_hidden)
         built = self._built.get(slot)
-        config, stamps, _entries = self._inputs()
+        config, stamps, _entries = self._inputs(config)
         if built and built.same(config, stamps, include_dvr_hidden) and built.fresh(self._now()):
             return built.rows
         with self._lock:
-            config, stamps, entries = self._inputs()     # again: another request may have built them meanwhile
+            config, stamps, entries = self._inputs(config)     # again: another request may have built them meanwhile
             built, now = self._built.get(slot), self._now()
             same = built is not None and built.same(config, stamps, include_dvr_hidden)
             if same and built.fresh(now):
@@ -455,10 +455,11 @@ class Browser:
             self._built[slot] = _Built(config, stamps, now, covered, rows, include_dvr_hidden)
             return rows
 
-    def _inputs(self):
+    def _inputs(self, config=None):
         """(config, the stamp of every file the rows are read from, the catalogs of the providers switched on). Stamps
-        are taken before the files are read: one replaced during a build makes the next request build again."""
-        config = self._get_config()
+        are taken before the files are read: one replaced during a build makes the next request build again.
+        A caller with its own snapshot (programmes()) passes it so membership and rows come from one config."""
+        config = config if config is not None else self._get_config()
         entries = {pid: self._catalog(pid) for pid in _providers_on(config)}
         stamps = _index_stamps(config)
         stamps.update({("catalog", pid): entry and entry["stamp"] for pid, entry in entries.items()})
