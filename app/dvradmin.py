@@ -627,8 +627,17 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
                         "polling decides: %s", post_exc)
         remaining = deadline - clock()
         if remaining <= 0:
-            if not observed_down:           # undelivered dispatch, server never went away:
-                return {"ok": False, "state": "unconfirmed", "path": before_path}   # enabled
+            # One confirming read for the POST just sent: it may have landed at the deadline.
+            try:
+                answer = call(cfg, "GET", "/dvr")
+                if isinstance(answer, dict) and answer.get("enabled") is True:
+                    if observed_down:
+                        return {"ok": True, "state": "up", "path": before_path}
+                    return {"ok": False, "state": "unconfirmed", "path": before_path}
+            except Exception:  # noqa: BLE001 - the confirming read is best-effort at the deadline
+                pass
+            if not observed_down:           # dispatch never observed bouncing:
+                return {"ok": False, "state": "unconfirmed", "path": before_path}
             return {"ok": False, "state": "still-down", "path": before_path}        # throughout
         sleep(min(poll, remaining))
 

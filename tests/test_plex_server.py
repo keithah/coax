@@ -1057,12 +1057,12 @@ class FacadeTest(unittest.TestCase):
         resp, _body = self.request("/playQueues?type=video&uri=" + uri, method="POST", accept="application/json")
         self.assertEqual(resp.status, 200)
         with self.service._livetv_lock:
-            self.service._livetv_queues[77] = time.monotonic() + 10   # nearly expired
+            self.service._livetv_queues[77] = (time.monotonic() + 10, plexserver._token_hash("good"))
         resp, _body = self.request("/playQueues/77", accept="application/json")
         self.assertEqual(resp.status, 200)   # renewed on use
         with self.service._livetv_lock:
-            self.assertGreater(self.service._livetv_queues[77], time.monotonic() + 3600)
-            self.service._livetv_queues[77] = time.monotonic() - 1   # expired
+            self.assertGreater(self.service._livetv_queues[77][0], time.monotonic() + 3600)
+            self.service._livetv_queues[77] = (time.monotonic() - 1, plexserver._token_hash("good"))
         self.assertEqual(self.request("/playQueues/77", accept="application/json")[0].status, 404)
 
     def test_livetv_transcode_session_fetches_pass_through(self):
@@ -1113,18 +1113,21 @@ class FacadeTest(unittest.TestCase):
     def test_livetv_registry_expiry_and_eviction(self):
         livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
         registry = self.service._livetv_transcodes
-        # A registered session's segment fetch passes through tokenless too, like every
-        # passthrough (the sidecar itself refuses strangers; check_closed guards that).
+        # Registrations are bound to the creating client's token: a tokenless (or other
+        # client's) segment fetch does not route — it falls to the owned route's 404.
         resp, _body = self.request(
             "/video/:/transcode/universal/decision?path=%s&session=exp1" % livetv_path, accept="application/json")
         self.assertEqual(resp.status, 200)
         resp, body = self.request("/video/:/transcode/universal/session/exp1/0/0.m4s", token=None,
                                   accept="application/json")
-        self.assertEqual(resp.status, 200, body)
-        self.assertEqual(json.loads(body)["path"], "/video/:/transcode/universal/session/exp1/0/0.m4s")
+        self.assertEqual(resp.status, 404, body)
+        self.assertNotIn(b'"path"', body)
+        resp, body = self.request("/video/:/transcode/universal/session/exp1/0/0.m4s", token="other",
+                                  accept="application/json")
+        self.assertEqual(resp.status, 401, body)   # a wrong token is refused by the owned route's authorize
         # Expiry: past its deadline the registration no longer routes (owned 404, not the echo).
         with self.service._livetv_lock:
-            registry["exp1"] = time.monotonic() - 1
+            registry["exp1"] = (time.monotonic() - 1, plexserver._token_hash("good"))
         resp, body = self.request("/video/:/transcode/universal/session/exp1/0/0.m4s", accept="application/json")
         self.assertEqual(resp.status, 404, body)
         self.assertNotIn(b'"path"', body)
@@ -1145,7 +1148,7 @@ class FacadeTest(unittest.TestCase):
             registry.clear()
             now = time.monotonic()
             for i in range(1024):
-                registry["old%d" % i] = now + plexserver.LIVETV_TRANSCODE_TTL
+                registry["old%d" % i] = (now + plexserver.LIVETV_TRANSCODE_TTL, plexserver._token_hash("good"))
         try:
             resp, _body = self.request(
                 "/video/:/transcode/universal/decision?path=%s&session=new1" % livetv_path, accept="application/json")
@@ -1179,7 +1182,7 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(resp.status, 200, body)   # routing kept: the sidecar echo, not the owned 404
         # Backdate the registration: now a failed ping rolls it back like a new one.
         with self.service._livetv_lock:
-            self.service._livetv_transcodes["s7"] = time.monotonic() - 1
+            self.service._livetv_transcodes["s7"] = (time.monotonic() - 1, plexserver._token_hash("good"))
         try:
             self.cfg["plex"]["identity_url"] = "http://127.0.0.1:%d" % free_port()
             resp, _body = self.request(

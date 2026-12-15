@@ -359,7 +359,7 @@ def main(argv=None):
         if app.tunnel is not None:
             app.tunnel.stop()
         if app.fcsync is not None:
-            app.fcsync.stop()
+            app.fcsync.stop(timeout=30)   # bounded join: a mid-pass thread still finishes its save
         if app.guide is not None:
             app.guide.stop()
         if app.plex is not None:

@@ -37,6 +37,7 @@ import json
 import random
 import logging
 import os
+import posixpath
 import re
 import socket
 import ssl
@@ -384,9 +385,23 @@ def _rewritten_location(value, base, host, scheme):
     dispatched to the sidecar's own origin. Relative locations and foreign hosts pass through untouched."""
     if not value or not base or not host:
         return value
+    # The client's Host is unvalidated input: rebuild the authority from hostname[:port]
+    # only (a Host carrying @, path or whitespace tricks must never aim the redirect).
+    host = host.strip()
+    if not host or any(c in host for c in "@/\\ \t\r\n"):
+        return value
     try:
-        got, want = urllib.parse.urlsplit(value), urllib.parse.urlsplit(base)
-
+        host_parts = urllib.parse.urlsplit("//" + host)
+        hostname, port = host_parts.hostname, host_parts.port
+        if not hostname:
+            return value
+        authority_out = hostname + (":%d" % port if port else "")
+    except ValueError:
+        return value
+    got, want = urllib.parse.urlsplit(value), urllib.parse.urlsplit(base)
+    if value.startswith("//") and not got.scheme:
+        got = urllib.parse.urlsplit(value, scheme=want.scheme)   # protocol-relative: same authority test
+    try:
         def authority(parts):
             return (parts.scheme.lower(), parts.hostname.lower(),
                     parts.port or (443 if parts.scheme.lower() == "https" else 80))
@@ -394,7 +409,12 @@ def _rewritten_location(value, base, host, scheme):
             return value
     except ValueError:
         return value
-    return urllib.parse.urlunsplit((scheme, host, got.path, got.query, got.fragment))
+    return urllib.parse.urlunsplit((scheme, authority_out, got.path, got.query, got.fragment))
+
+
+def _token_hash(token):
+    """A registry binding's fingerprint of a client token (never the token itself)."""
+    return hashlib.sha256(token.encode()).hexdigest() if token else ""
 
 
 def _metadata(doc):
@@ -582,8 +602,14 @@ class PlexHandler(BaseHTTPRequestHandler):
                         self._authorize()
                     log.debug("Plex: %s %s", method, self.route_path)
                     return getattr(self, name)(*match.groups())
-            if not self._live_on() and self.route_path.startswith(
-                    ("/livetv/", "/tv.plex.providers.", "/media/grabbers/")):
+            # Live-off gate on the canonical path (decoded + dot-resolved): the raw form
+            # the checks above match on is still percent-encoded, and the sidecar's own
+            # routing decodes it — /%6civetv/... must not slip past the switch.
+            gate_path = posixpath.normpath(urllib.parse.unquote(self.route_path))
+            if not gate_path.startswith("/"):
+                gate_path = "/" + gate_path
+            if not self._live_on() and gate_path.startswith(
+                    ("/livetv", "/tv.plex.providers.", "/media/grabbers", "/media/subscriptions")):
                 raise Refused(404, "Not Found")   # live off: the switch stops livetv serving here too
             return self._passthrough(method)
         except Refused as exc:
@@ -772,7 +798,8 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(container(size=0, Metadata=[]))
 
     def h_ack(self, *_args):
-        if _args and self.route_path.startswith("/playQueues/") and self._livetv_queue(_args[0]):
+        if _args and self.route_path.startswith("/playQueues/") and \
+                self._livetv_queue(_args[0], _token_hash(authmod.token_of(self.headers, self.query))):
             status = self._passthrough(self.command)
             # Only a whole-queue DELETE forgets the routing; deleting one item of the
             # queue (/playQueues/<id>/items/...) leaves the queue itself live.
@@ -854,7 +881,7 @@ class PlexHandler(BaseHTTPRequestHandler):
             headers["Accept"] = accept
         try:
             resp = self.service.http.get(base + "/media/providers", headers=headers, timeout=5,
-                                         allow_redirects=False)
+                                         allow_redirects=False, stream=True)
         except Exception as exc:  # noqa: BLE001 - degraded below, never raised into the answer
             log.warning("Plex: live providers unavailable (%s)", exc.__class__.__name__)
             return []
@@ -862,9 +889,17 @@ class PlexHandler(BaseHTTPRequestHandler):
             if resp.status_code != 200:
                 log.warning("Plex: live providers unavailable (sidecar answered %d)", resp.status_code)
                 return []
+            # Bounded read: a hanging/trickling sidecar must not grow this without limit
+            # (the 5 s timeout is per-read, not total). Oversized degrades like any failure.
+            buf = bytearray()
+            for chunk in resp.iter_content(64 * 1024):
+                buf += chunk
+                if len(buf) > 2 * 1024 * 1024:
+                    log.warning("Plex: live providers unavailable (sidecar answer too large)")
+                    return []
             seen = {"com.plexapp.plugins.library"}   # coax's own entry stays first and wins
             providers = []
-            for provider in _provider_list(resp.content):
+            for provider in _provider_list(bytes(buf)):
                 identifier = provider.get("identifier")
                 if identifier:
                     if identifier in seen:
@@ -1202,16 +1237,19 @@ class PlexHandler(BaseHTTPRequestHandler):
         mine = None
         if registered:
             now = time.monotonic()
-            mine = now + LIVETV_TRANSCODE_TTL
+            # Bound to the creating client's token: follow-ups (segments/ping/stop) must
+            # present the same token — a session id alone is not a credential.
+            mine = (now + LIVETV_TRANSCODE_TTL, _token_hash(authmod.token_of(self.headers, self.query)))
             with self.service._livetv_lock:
                 sessions = self.service._livetv_transcodes
                 # An established (unexpired) session keeps its routing on a failed ping;
                 # an expired leftover does not — this call's registration is rolled back.
-                was_registered = sessions.get(sid, 0) > now
+                existing = sessions.get(sid)
+                was_registered = existing is not None and existing[0] > now
                 sessions.pop(sid, None)   # reinserted at the end: dict order stays least-recently-used first
                 sessions[sid] = mine
                 if len(sessions) > 1024:   # clients that vanish without a stop: drop the expired, then the LRU
-                    for old in [s for s, until in sessions.items() if until <= now] or list(sessions)[:512]:
+                    for old in [s for s, (until, _h) in sessions.items() if until <= now] or list(sessions)[:512]:
                         sessions.pop(old, None)
 
         def _rollback():
@@ -1231,10 +1269,11 @@ class PlexHandler(BaseHTTPRequestHandler):
             _rollback()
         return status
 
-    def _foreign_transcode(self, sid):
-        """This transcode session is one the facade passed through for the sidecar (see _livetv_passthrough):
-        the request is its header/segment/ping/stop traffic, still the sidecar's. A live one is renewed.
-        A session coax itself owns always wins — the registry entry is dropped, never rerouted."""
+    def _foreign_transcode(self, sid, token_hash=""):
+        """This transcode session is one the facade passed through for the sidecar (see _livetv_passthrough)
+        for this same client token: the request is its header/segment/ping/stop traffic, still the
+        sidecar's. A live one is renewed. A session coax itself owns always wins — the registry
+        entry is dropped, never rerouted."""
         if not self._live_on():
             return False   # live switched off: cached sessions stop being forwarded too
         with self.service._livetv_lock:
@@ -1242,15 +1281,18 @@ class PlexHandler(BaseHTTPRequestHandler):
                 self.service._livetv_transcodes.pop(sid, None)
                 return False
             sessions = self.service._livetv_transcodes
-            until = sessions.get(sid)
-            if until is None:
+            entry = sessions.get(sid)
+            if entry is None:
                 return False
+            until, bound_hash = entry
             now = time.monotonic()
             if until <= now:
                 sessions.pop(sid, None)
                 return False
+            if bound_hash != token_hash:
+                return False   # another client's session (or tokenless): not yours to fetch/renew
             sessions.pop(sid, None)   # reinserted at the end (least-recently-used first, for eviction)
-            sessions[sid] = now + LIVETV_TRANSCODE_TTL
+            sessions[sid] = (now + LIVETV_TRANSCODE_TTL, token_hash)
             return True
 
     def _playable(self, key):
@@ -1537,10 +1579,9 @@ class PlexHandler(BaseHTTPRequestHandler):
                    (("Cache-Control", "no-cache"),))
 
     def h_transcode_file(self, sid, _stream, name):
-        if self._foreign_transcode(sid):
-            # No facade token check here, like every passthrough: the sidecar itself refuses
-            # strangers (check_closed fails the listener closed if it ever accepts a canary),
-            # and the owned route likewise serves a started conversion tokenless to its owner.
+        if self._foreign_transcode(sid, _token_hash(authmod.token_of(self.headers, self.query))):
+            # The registering client's own segment traffic (token-bound at registration):
+            # forwarded to the sidecar, which serves its session.
             return self._passthrough(self.command)
         transcoder = self.service.transcoder
         token = authmod.token_of(self.headers, self.query)
@@ -1596,7 +1637,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         if self._livetv_request():
             return self._livetv_passthrough()
         sid = self._session_id()
-        if self._foreign_transcode(sid):
+        if self._foreign_transcode(sid, _token_hash(authmod.token_of(self.headers, self.query))):
             return self._passthrough(self.command)
         session = self.service.transcoder.get(sid)
         if session is not None and self._started_conversion(sid, session.viewer, session.client_id):
@@ -1617,7 +1658,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         if self._livetv_request():
             return self._livetv_stop(self._session_id())
         sid = self._session_id()
-        if self._foreign_transcode(sid):
+        if self._foreign_transcode(sid, _token_hash(authmod.token_of(self.headers, self.query))):
             return self._livetv_stop(sid)
         session = self.service.transcoder.get(sid)
         if session is None or self._started_conversion(sid, session.viewer, session.client_id):
@@ -1674,11 +1715,12 @@ class PlexHandler(BaseHTTPRequestHandler):
                          playQueueSourceURI="library://x/item/" + urllib.parse.quote("/library/metadata/" + context_key, safe=""),
                          playQueueTotalCount=len(listed), playQueueVersion=1, Metadata=listed)
 
-    def _livetv_queue(self, queue_id):
+    def _livetv_queue(self, queue_id, token_hash=""):
         """This playQueue id is one the sidecar issued for a livetv create through this facade
-        (recorded by h_queue_create) and coax holds no local queue with that id: its GET/PUT/
-        DELETE follow-ups are the sidecar's. A local queue with the same numeric id wins —
-        coax's own queues keep being served by coax, collision or not."""
+        (recorded by h_queue_create, bound to the creating client's token) and coax holds no
+        local queue with that id: its GET/PUT/DELETE follow-ups are the sidecar's. A local
+        queue with the same numeric id wins — coax's own queues keep being served by coax,
+        collision or not."""
         if not self._live_on():
             return False
         try:
@@ -1687,14 +1729,17 @@ class PlexHandler(BaseHTTPRequestHandler):
             return False
         now = time.monotonic()
         with self.service._livetv_lock:
-            until = self.service._livetv_queues.get(numeric)
-            if until is None:
+            entry = self.service._livetv_queues.get(numeric)
+            if entry is None:
                 return False
+            until, bound_hash = entry
             if until <= now:
                 self.service._livetv_queues.pop(numeric, None)
                 return False
+            if bound_hash != token_hash:
+                return False   # another client's queue (or tokenless): not yours to follow up
             self.service._livetv_queues.pop(numeric, None)   # renew: a queue in use stays routed
-            self.service._livetv_queues[numeric] = now + LIVETV_TRANSCODE_TTL
+            self.service._livetv_queues[numeric] = (now + LIVETV_TRANSCODE_TTL, token_hash)
         return self.service.queues.get(numeric) is None
 
     def h_queue_create(self):
@@ -1704,13 +1749,14 @@ class PlexHandler(BaseHTTPRequestHandler):
                     re.search(rb'<PlayQueue[^>]*\bid="(\d+)"', body)
                 if match:
                     now = time.monotonic()
+                    bound = _token_hash(authmod.token_of(self.headers, self.query))
                     with self.service._livetv_lock:
                         queues = self.service._livetv_queues
                         qid = int(match.group(1))
                         queues.pop(qid, None)
-                        queues[qid] = now + LIVETV_TRANSCODE_TTL
+                        queues[qid] = (now + LIVETV_TRANSCODE_TTL, bound)
                         if len(queues) > 1024:   # undeleted queues must not accumulate forever
-                            for old in [q for q, until in queues.items() if until <= now] or list(queues)[:512]:
+                            for old in [q for q, (until, _h) in queues.items() if until <= now] or list(queues)[:512]:
                                 queues.pop(old, None)
 
             status, _body = self._passthrough(self.command, capture_body=True, on_captured=_remember)
@@ -1758,7 +1804,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         return str(items[0].get("ratingKey") or "") if items else ""
 
     def h_queue(self, queue_id):
-        if self._livetv_queue(queue_id):
+        if self._livetv_queue(queue_id, _token_hash(authmod.token_of(self.headers, self.query))):
             return self._passthrough(self.command)
         queue = self.service.queues.get(int(queue_id))
         if queue is None:
@@ -1932,10 +1978,25 @@ class PlexHandler(BaseHTTPRequestHandler):
                     sent.add(key.lower())
             length = resp.headers.get("Content-Length")
             encoded = resp.headers.get("Content-Encoding") not in (None, "", "identity")
-            captured = resp.content if capture_body else None   # small answers only (play queue creates)
-            if on_captured is not None and resp.status_code < 400:
-                on_captured(captured)   # before anything reaches the client: no follow-up can race it
+            captured = None
             if capture_body:
+                # Bounded read (play queue creates are small): an oversized or broken
+                # sidecar answer is a clean 502 — headers are still only buffered here,
+                # so clearing them makes the dispatcher's error answer the only status line.
+                buf = bytearray()
+                try:
+                    for chunk in resp.iter_content(64 * 1024):
+                        buf += chunk
+                        if len(buf) > 1024 * 1024:
+                            self._headers_buffer = []
+                            raise Refused(502, "the Plex sidecar did not answer")
+                except requests.RequestException:
+                    self._headers_buffer = []
+                    raise Refused(502, "the Plex sidecar did not answer")
+                captured = bytes(buf)
+                if on_captured is not None and resp.status_code < 400:
+                    on_captured(captured)   # before anything reaches the client: no follow-up can race it
+            if captured is not None:
                 self.send_header("Content-Length", str(len(captured)))
             elif length and not encoded and method != "HEAD":
                 self.send_header("Content-Length", length)
@@ -1946,7 +2007,7 @@ class PlexHandler(BaseHTTPRequestHandler):
                 self.close_connection = True   # length unknown (or decompressed): the end of the body is the close
                 self.send_header("Connection", "close")
             self.end_headers()
-            if capture_body:
+            if captured is not None:
                 if method != "HEAD":
                     self.wfile.write(captured)
                 return resp.status_code, captured

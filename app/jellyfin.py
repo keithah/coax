@@ -614,6 +614,12 @@ class Jellyfin:
                 # ids are not the ones just removed — popping it would strand its opt-in
                 # (its queued provision then never sees a block to act on).
                 blk = lu.get(self.DEST) or {}
+                # A block stamped for another destination is a stale record, not a fresh
+                # incarnation: popping it is exactly the cleanup Remove was asked for.
+                if str(blk.get("dest_url") or "").strip().rstrip("/") != _dest_identity(settings) and \
+                        (blk.get("tuner_id") or "") != tuner_id:
+                    lu.pop(self.DEST, None)
+                    return
                 if (blk.get("tuner_id") or "") != tuner_id or (blk.get("guide_id") or "") != guide_id:
                     return
                 lu.pop(self.DEST, None)

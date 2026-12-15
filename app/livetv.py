@@ -110,6 +110,9 @@ def _live_snapshot(cfg, lineup_id, dest=None):
     # there, not re-provisioned (dests pull the guide from coax's live URL).
     snap = {
         "rows": hashlib.sha256(repr(rows).encode()).hexdigest(),
+        # The lineup's own name rides in the dest tuner's FriendlyName ("coax <name>"):
+        # a rename-only change must re-provision or the dest keeps the stale name forever.
+        "lineup_name": (lineup.get("name") or "") if lineup else "",
         "xml": stamp(livetvdocs.prog_path(lineup_id)),
         "base_url": ((cfg.get("server") or {}).get("base_url") or "").strip().rstrip("/"),
     }
@@ -427,6 +430,14 @@ class LiveSyncer:
                     continue
                 if str(lineup_id) in existing:
                     # Still exists but no longer opted in (block stripped): provenance unknown, hands off.
+                    # Re-read opted fresh first: an Add that landed (block + queue marking)
+                    # while this pass waited must not lose its owed debt to this stale view.
+                    try:
+                        reopted = lineup_id in {l["id"] for l in livetvdocs.dest_lineups(self.store.get(), self.dest)}
+                    except Exception:  # noqa: BLE001 - unreadable config: keep the snapshot view
+                        reopted = False
+                    if reopted:
+                        continue
                     self.baseline.pop(lineup_id, None)
                     self._owed.discard(lineup_id)
                     self._gone.discard(lineup_id)
@@ -442,7 +453,16 @@ class LiveSyncer:
                     self.results.pop(lineup_id, None)
                     self._persist()
             for lineup_id in sorted(self._gone):
-                if lineup_id in opted or str(lineup_id) in existing:
+                # Fresh recheck right before the remote call: a lineup deleted, recreated
+                # and re-Added while this pass waited (or during earlier remove calls)
+                # must not lose its new registration to this sweep's stale snapshot.
+                try:
+                    now_cfg = self.store.get()
+                    now_opted = [l["id"] for l in livetvdocs.dest_lineups(now_cfg, self.dest)]
+                    now_existing = {str(l.get("id")) for l in now_cfg.get("lineups") or []}
+                except Exception:  # noqa: BLE001 - unreadable config: keep the snapshot view
+                    now_opted, now_existing = opted, existing
+                if lineup_id in now_opted or str(lineup_id) in now_existing:
                     # Back in the config (opted in or just present): no longer a deleted lineup.
                     # A gone id that reappears opted in is a reused id, and its remote objects
                     # were queued for deletion as a deleted lineup's: force re-provisioning
@@ -450,7 +470,7 @@ class LiveSyncer:
                     # marker and assuming the old registration still matches. The sweep above
                     # already popped the baseline when the lineup disappeared; pop again for
                     # a marker restored across a restart, so nothing stale is trusted.
-                    reused = lineup_id in opted
+                    reused = lineup_id in now_opted
                     self._gone.discard(lineup_id)
                     if reused:
                         self.baseline.pop(lineup_id, None)
@@ -652,11 +672,22 @@ class LiveSyncer:
     def forget(self, lineup_id):
         """Drop local sync state for a lineup (the Remove route already deleted its server objects)."""
         with self.lock:
-            self.baseline.pop(lineup_id, None)
-            self._owed.discard(lineup_id)
-            self._gone.discard(lineup_id)
-            self.results.pop(lineup_id, None)
-            self._persist()
+            # An Add that landed while the remote delete ran (its marking takes only
+            # _state_lock) re-opted this lineup: its owed debt must survive this forget,
+            # or the recreated lineup is silently never provisioned (the first-sight
+            # branch would just remember its snapshot as applied).
+            try:
+                reopted = any(l.get("id") == lineup_id and livetvdocs.DEST_BLOCKS[self.dest] in l
+                              for l in self.store.get().get("lineups") or [])
+            except Exception:  # noqa: BLE001 - unreadable config: fall back to the remove intent
+                reopted = False
+            with self._state_lock:
+                self.baseline.pop(lineup_id, None)
+                if not reopted:
+                    self._owed.discard(lineup_id)
+                self._gone.discard(lineup_id)
+                self.results.pop(lineup_id, None)
+                self._persist_locked()
 
     def queue(self, lineup_id):
         """Mark a lineup owed so the next background pass provisions it, without blocking the

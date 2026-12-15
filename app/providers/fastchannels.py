@@ -356,11 +356,15 @@ def feed_ids(provider):
     fetch = lambda: _get(provider, GUIDE + "/m3u", "FastChannels feed", stream=True)
     try:
         body = _playlist_body(fetch, "FastChannels feed")
+        if not body.lstrip().startswith(b"#EXTM3U"):
+            raise ProviderError("FastChannels feed is not a playlist")   # a 200 error page is feed-down too
     except ProviderError as exc:
         if not str(exc).endswith("HTTP 404"):
             raise
         plain = True
         body = _playlist_body(lambda: _get(provider, "/m3u", "FastChannels feed", stream=True), "FastChannels feed")
+        if not body.lstrip().startswith(b"#EXTM3U"):
+            raise ProviderError("FastChannels feed is not a playlist")
     entries = m3u.parse_bytes(body)["entries"]
     set_plain_guide(provider, plain)
     return {(e["num"], e["tvg_name"]): e["tvg_id"] for e in entries if e["num"] and e["tvg_id"]}

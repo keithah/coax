@@ -1510,7 +1510,7 @@ class DvrAdminRestoreTests(DvrTestCase):
         posts = [s for s in seen if s[0] == "POST" and s[1] == "/dvr"]
         self.assertEqual(posts, [("POST", "/dvr", {"path": self.PATH}, "__unset__")] * 4)
         gets = [s for s in seen if s[0] == "GET"]
-        self.assertEqual(len(gets), 5)                              # 1 capture + 4 polls (t=0,2,4,5)
+        self.assertEqual(len(gets), 6)                              # 1 capture + 4 polls (t=0,2,4,5) + final confirming read
         self.assertRestoreLockFree()
 
     def test_restore_disabled_poll_reenables_and_never_reports_up_while_disabled(self):
@@ -1567,7 +1567,7 @@ class DvrAdminRestoreTests(DvrTestCase):
         self.assertEqual(result, {"ok": False, "state": "still-down", "path": self.PATH})
         self.assertEqual([(m, p) for m, p, _b, _t in seen],
                          [("GET", "/dvr"), ("PUT", "/backups/restore"),
-                          ("GET", "/dvr"), ("POST", "/dvr")])
+                          ("GET", "/dvr"), ("POST", "/dvr"), ("GET", "/dvr")])   # + final confirming read
         self.assertEqual(clock.slept, [])
 
     def test_restore_reenable_failure_is_logged_ignored_and_poll_decides(self):
@@ -1611,6 +1611,7 @@ class DvrAdminRestoreTests(DvrTestCase):
             ("PUT", "/backups/restore", {"Name": "b.zip"}),
             ("GET", "/dvr", None),
             ("POST", "/dvr", {"path": self.PATH}),
+            ("GET", "/dvr", None),   # final confirming read (raises again, swallowed)
         ])
         self.assertTrue(any("poll boom" in line for line in logs.output), logs.output)
         self.assertRestoreLockFree()
@@ -1649,7 +1650,8 @@ class DvrAdminRestoreTests(DvrTestCase):
         result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, poll=0, timeout=0)
         self.assertEqual(result, {"ok": False, "state": "still-down", "path": self.fake.path})
         self.assertEqual(self.fake.calls(), [
-            ("GET", "/dvr"), ("PUT", "/backups/restore"), ("GET", "/dvr"), ("POST", "/dvr")])
+            ("GET", "/dvr"), ("PUT", "/backups/restore"), ("GET", "/dvr"), ("POST", "/dvr"),
+            ("GET", "/dvr")])   # final confirming read after the last POST
         self.assertFalse(self.fake.up)
 
     def test_restore_dropped_put_answer_through_the_fake_still_proceeds(self):

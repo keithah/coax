@@ -154,6 +154,17 @@ def reconcile(provider, cfg, gen=None):
         # The card counts what coax has on in FC now: an owned id FC does not list (kept in case it comes back) is
         # not a channel turned on there.
         sync["owned"] = len({i for i in new_owned if i in by_id})
+        # Persist owned now, before the long resolve loop: a shutdown mid-pass must not
+        # lose the ids this pass enabled remotely (they would leak ON in FC, unowned —
+        # plan() only disables ids the persisted owned set remembers).
+        try:
+            with fastchannels.state_lock(pid):
+                if fastchannels.resets(pid) == gen:
+                    mid = fastchannels.load_state(pid)
+                    mid["owned"] = sorted(new_owned)
+                    fastchannels.save_state(pid, mid)
+        except Exception:  # noqa: BLE001 - the final save below still records it
+            log.exception("could not persist FastChannels owned ids mid-reconcile")
         missing = sorted(wanted - set(by_id))
         if missing:
             log.warning("FastChannels no longer lists channel(s) %s used by coax channels", ", ".join(missing))
@@ -303,11 +314,16 @@ def guide_ids(provider_id):
     if state["bridged"]:
         from app.providers import catalog
         for s in (catalog.load(provider_id) or {}).get("streams") or []:
-            if s.get("stream_id") in state["bridged"] and s.get("fc_tvg"):
+            if s.get("stream_id") in state["bridged"]:
                 # The catalog's FC id (feed-first) wins over a preview-resolved id: a
                 # preview id the feed never names has no programmes in any guide index,
                 # and saving it as the guide would lose the channel's listings for good.
-                ids[s["stream_id"]] = {"xmltv_id": s["fc_tvg"]}
+                # While the catalog carries no fc_tvg (feed down or absent), the preview
+                # id is withheld entirely — a later pass with the feed back fills it.
+                if s.get("fc_tvg"):
+                    ids[s["stream_id"]] = {"xmltv_id": s["fc_tvg"]}
+                else:
+                    ids.pop(s["stream_id"], None)
     return ids
 
 
