@@ -862,6 +862,14 @@ class OrderTests(ApiTestCase):
                                            "xmltv_provider": ""})
         plain = server.channel_fields_from_stream("p2", {"stream_id": "1", "name": "CNN", "tvg_id": "cnn.us"})
         self.assertEqual(plain["guide"]["xmltv_id"], "cnn.us")
+        # A bridged FC stream: the hint is fc_tvg (the feed's id), never a preview-resolved
+        # tvg-id the feed does not name — and empty fc_tvg (feed down) seeds no hint at all.
+        bridged = server.channel_fields_from_stream("p9", {"stream_id": "77", "name": "&TV",
+                                                           "tvg_id": "preview.tv", "fc_tvg": "fc.andtv"})
+        self.assertEqual(bridged["guide"]["xmltv_id"], "fc.andtv")
+        down = server.channel_fields_from_stream("p9", {"stream_id": "77", "name": "&TV",
+                                                        "tvg_id": "preview.tv", "fc_tvg": ""})
+        self.assertEqual(down["guide"]["xmltv_id"], "")
 
 
 class DrmMarkTests(unittest.TestCase):

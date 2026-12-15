@@ -159,9 +159,13 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(len(self.fake.called("/Sessions/Logout")), 1)
 
     def test_disconnect_without_an_api_key_switches_jellyfin_off(self):
-        self.store.cfg["jellyfin"].update(url=self.fake.url, token=TOKEN, enabled=True)
+        # Live-only (and combined) setups too: with no credential left, validation refuses
+        # enabled/live_enabled, so disconnect must clear both in the same save or the
+        # token survives a session Jellyfin was just told to end.
+        self.store.cfg["jellyfin"].update(url=self.fake.url, token=TOKEN, enabled=True, live_enabled=True)
         self.jelly.disconnect()
         self.assertFalse(self.settings()["enabled"])
+        self.assertFalse(self.settings()["live_enabled"])
         self.assertEqual(self.settings()["token"], "")
 
     def test_folder_check_sees_the_shared_folder_and_cleans_up(self):

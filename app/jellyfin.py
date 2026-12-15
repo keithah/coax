@@ -1368,7 +1368,11 @@ class Jellyfin:
             jellyfin = cfg.setdefault("jellyfin", {})
             jellyfin.update(token="", user="")
             if not (jellyfin.get("api_key") or "").strip():
-                jellyfin["enabled"] = False   # nothing left to call Jellyfin with: a pause, files and libraries stay
+                # Nothing left to call Jellyfin with: pause both, or validation rightly
+                # refuses a live-only setup with no credential at all (and the token
+                # would survive the failed save, pointing at a logged-out session).
+                jellyfin["enabled"] = False
+                jellyfin["live_enabled"] = False
         self.store.update(forget)
         self._reach = (0.0, None, None)
         return {"disconnected": True}

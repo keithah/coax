@@ -485,6 +485,17 @@ def fetch_catalog(provider, save=True):
         if group not in groups:
             groups.append(group)
         resolved = state["resolved"].get(sid) or {}
+        # The shown tvg-id and fc_tvg must agree for a bridged channel: channel_fields_from_stream
+        # seeds a new channel's guide hint from tvg_id, and guide_fills only replaces a hint that
+        # matches the feed id fc_tvg names — a preview-resolved tvg_id beside the feed's fc_tvg
+        # would seed an unreplaceable hint and the channel would never get its guide.
+        if sid in bridge:
+            # Feed up: the feed's id (matching fc_tvg below). Feed down: the preview-resolved
+            # id remains the channel's identity here — only the guide save (fc_tvg) waits.
+            catalog_guide = ((feed.get((num, name), "") if not feed_down else "")
+                             or resolved.get("xmltv_id") or bridge_tvg)
+        else:
+            catalog_guide = resolved.get("xmltv_id") or feed.get((num, name), "") or bridge_tvg
         play = bridge.get(sid) or resolved.get("play_url") or ""
         logo = channel.get("logo_display_url") or ""
         drm_block = _catalog_drm(root, resolved) if sid in bridge else {}
@@ -496,7 +507,7 @@ def fetch_catalog(provider, save=True):
             "num": str(channel.get("number") or ""),
             # Number and name both: a renumber between the two reads must not give a channel another one's guide.
             # FC's own id first: the channel's guide is FC's; the bridge's tvg-id only for one FC's feed leaves out.
-            "tvg_id": (resolved.get("xmltv_id") or feed.get((num, name), "") or bridge_tvg),
+            "tvg_id": catalog_guide,
             "station_id": str(channel.get("gracenote_id") or ""),
             "url": root + play if play.startswith("/") else play,
             "format": "hls",

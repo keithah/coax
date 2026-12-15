@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.parse
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -544,6 +545,20 @@ class NegotiationTest(unittest.TestCase):
         self.assertEqual(root.find("Video/Media/Part").get("key"), "/x")
         self.assertEqual(root.find("Directory").get("title"), "A & B")
 
+    def test_redirect_rewrite_keeps_ipv6_brackets(self):
+        # urlsplit().hostname drops the brackets: rebuilding the authority must restore
+        # them, with and without a port, or the Location is an invalid IPv6 authority.
+        rewrite = plexserver._rewritten_location
+        base = "http://sidecar:32400"
+        self.assertEqual(rewrite("http://sidecar:32400/livetv/redirected", base, "[fd00::1234]:32499", "https"),
+                         "https://[fd00::1234]:32499/livetv/redirected")
+        self.assertEqual(rewrite("http://sidecar:32400/livetv/redirected", base, "[fd00::1234]", "https"),
+                         "https://[fd00::1234]/livetv/redirected")
+        self.assertEqual(rewrite("http://sidecar:32400/livetv/redirected", base, "192.168.1.50:32499", "https"),
+                         "https://192.168.1.50:32499/livetv/redirected")
+        self.assertEqual(rewrite("http://sidecar:32400/livetv/redirected", base, "plex.local:32499", "https"),
+                         "https://plex.local:32499/livetv/redirected")
+
 
 class FacadeTest(unittest.TestCase):
     """The whole facade over HTTPS: a claimed fake sidecar, the stub library and a fake VOD proxy."""
@@ -1027,43 +1042,75 @@ class FacadeTest(unittest.TestCase):
             self.cfg["plex"]["live_enabled"] = saved
 
     def test_livetv_playqueue_followups_pass_through(self):
-        # The sidecar's queue id from a livetv create is remembered: its GET/PUT/DELETE
-        # follow-ups pass through instead of meeting coax's local queue store (404), and a
-        # DELETE forgets it. Unknown ids stay with the owned route's 404.
+        # The sidecar's queue id from a livetv create is translated onto a facade-visible
+        # id from coax's queue counter (the raw sidecar id is never shown: the two
+        # backends allocate independently and could collide). Its GET/PUT/DELETE
+        # follow-ups pass through to the sidecar under the raw id, and a DELETE
+        # forgets it. Unknown ids stay with the owned route's 404.
         uri = urllib.parse.quote("device://tv.plex.grabbers.hdhomerun/1A2B3C4D", safe="")
         resp, body = self.request("/playQueues?type=video&uri=" + uri, method="POST", accept="application/json")
         self.assertEqual(resp.status, 200, body)
-        self.assertIn(b'"77"', body)
-        resp, body = self.request("/playQueues/77", accept="application/json")
+        visible = json.loads(body)["MediaContainer"]["PlayQueue"]["playQueueID"]
+        self.assertNotEqual(str(visible), "77")   # the sidecar's raw id never reaches the client
+        resp, body = self.request("/playQueues/%s" % visible, accept="application/json")
         self.assertEqual(resp.status, 200, body)
-        self.assertEqual(json.loads(body)["path"], "/playQueues/77")
+        self.assertEqual(json.loads(body)["path"], "/playQueues/%s" % visible)
         self.sidecar.requests.clear()
-        resp, _body = self.request("/playQueues/77", method="PUT", accept="application/json")
+        resp, _body = self.request("/playQueues/%s" % visible, method="PUT", accept="application/json")
         self.assertEqual(resp.status, 200)
-        self.assertIn(("PUT", "/playQueues/77"), self.sidecar.requests)
-        resp, body = self.request("/playQueues/77/items/1", method="DELETE", accept="application/json")
+        self.assertIn(("PUT", "/playQueues/77"), self.sidecar.requests)   # addressed to the sidecar by its raw id
+        resp, body = self.request("/playQueues/%s/items/1" % visible, method="DELETE", accept="application/json")
         self.assertEqual(resp.status, 200, body)
-        self.assertEqual(json.loads(body)["path"], "/playQueues/77/items/1")
-        resp, body = self.request("/playQueues/77", accept="application/json")
+        self.assertEqual(json.loads(body)["path"], "/playQueues/%s/items/1" % visible)
+        resp, body = self.request("/playQueues/%s" % visible, accept="application/json")
         self.assertEqual(resp.status, 200, body)   # item delete kept the queue's routing
-        resp, body = self.request("/playQueues/77", method="DELETE", accept="application/json")
+        resp, body = self.request("/playQueues/%s" % visible, method="DELETE", accept="application/json")
         self.assertEqual(resp.status, 200, body)
-        self.assertEqual(json.loads(body)["path"], "/playQueues/77")
-        self.assertEqual(self.request("/playQueues/77", accept="application/json")[0].status, 404)
-        self.assertEqual(self.request("/playQueues/78", accept="application/json")[0].status, 404)
+        self.assertEqual(body and json.loads(body)["path"], "/playQueues/%s" % visible)
+        self.assertEqual(self.request("/playQueues/%s" % visible, accept="application/json")[0].status, 404)
+        self.assertEqual(self.request("/playQueues/999999999", accept="application/json")[0].status, 404)
+
+    def test_a_sidecar_queue_id_colliding_with_a_local_queue_stays_separate(self):
+        # Fable review: the sidecar issues the same numeric id coax already used for a
+        # local VOD queue. Translation keeps both working: the live queue's follow-ups
+        # reach the sidecar, the local queue still answers from coax.
+        local_id = self.service.queues.create("101", "101")
+        uri = urllib.parse.quote("device://tv.plex.grabbers.hdhomerun/1A2B3C4D", safe="")
+        original = SidecarHandler._reply
+
+        def overlapping_reply(handler, status, body, ctype="text/xml"):
+            if handler.command == "POST" and urllib.parse.urlsplit(handler.path).path == "/playQueues":
+                body = json.dumps({"MediaContainer": {"PlayQueue": {
+                    "id": str(local_id), "playQueueID": str(local_id), "playQueueTotalCount": 1}}})
+            return original(handler, status, body, ctype)
+
+        with mock.patch.object(SidecarHandler, "_reply", overlapping_reply):
+            resp, body = self.request("/playQueues?type=video&uri=" + uri, method="POST", accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        visible = json.loads(body)["MediaContainer"]["PlayQueue"]["playQueueID"]
+        self.assertNotEqual(int(visible), local_id)
+        self.sidecar.requests.clear()
+        resp, body = self.request("/playQueues/%s" % visible, accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        self.assertIn(("GET", "/playQueues/%d" % local_id), self.sidecar.requests)   # the live follow-up reached the sidecar
+        resp, body = self.request("/playQueues/%d" % local_id, accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        doc = json.loads(body)
+        self.assertEqual([m.get("ratingKey") for m in doc["MediaContainer"]["Metadata"]], ["101"])   # the local VOD queue, still coax's
 
     def test_livetv_playqueue_registration_expires_and_renews(self):
         uri = urllib.parse.quote("device://tv.plex.grabbers.hdhomerun/1A2B3C4D", safe="")
-        resp, _body = self.request("/playQueues?type=video&uri=" + uri, method="POST", accept="application/json")
+        resp, body = self.request("/playQueues?type=video&uri=" + uri, method="POST", accept="application/json")
         self.assertEqual(resp.status, 200)
+        visible = int(json.loads(body)["MediaContainer"]["PlayQueue"]["playQueueID"])
         with self.service._livetv_lock:
-            self.service._livetv_queues[77] = (time.monotonic() + 10, plexserver._token_hash("good"))
-        resp, _body = self.request("/playQueues/77", accept="application/json")
+            self.service._livetv_queues[visible] = (time.monotonic() + 10, plexserver._token_hash("good"), 77)
+        resp, _body = self.request("/playQueues/%d" % visible, accept="application/json")
         self.assertEqual(resp.status, 200)   # renewed on use
         with self.service._livetv_lock:
-            self.assertGreater(self.service._livetv_queues[77][0], time.monotonic() + 3600)
-            self.service._livetv_queues[77] = (time.monotonic() - 1, plexserver._token_hash("good"))
-        self.assertEqual(self.request("/playQueues/77", accept="application/json")[0].status, 404)
+            self.assertGreater(self.service._livetv_queues[visible][0], time.monotonic() + 3600)
+            self.service._livetv_queues[visible] = (time.monotonic() - 1, plexserver._token_hash("good"), 77)
+        self.assertEqual(self.request("/playQueues/%d" % visible, accept="application/json")[0].status, 404)
 
     def test_livetv_transcode_session_fetches_pass_through(self):
         self.sidecar.requests.clear()

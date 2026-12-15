@@ -347,8 +347,42 @@ class LiveSyncer:
         self.store.listeners.append(self.on_change)
         return self
 
+    def _meaningful_change(self, old_cfg, new_cfg):
+        """Did this save change anything a provisioning pass reads?
+
+        The connector's own bookkeeping writes (_live_save stamping tuner/guide ids into
+        the lineup's dest block) must not count: while a lineup is owed after a failed
+        guide refresh, each such write used to wake the worker, whose next pass wrote
+        again — a self-sustaining provisioning loop at debounce pace instead of the
+        300 s tick retry. A pass reads the live gate, the dest's address/credential, and
+        each opted lineup's snapshot (rows, Base URL, dest identity); a save touching
+        none of those needs no pass. Anything unreadable counts as meaningful."""
+        if old_cfg is None or new_cfg is None:
+            return True
+        try:
+            if live_on(old_cfg, self.dest) != live_on(new_cfg, self.dest):
+                return True
+            old_dest, new_dest = old_cfg.get(self.dest) or {}, new_cfg.get(self.dest) or {}
+            for key in ("url", "token", "api_key", "live_enabled", "enabled"):
+                if old_dest.get(key) != new_dest.get(key):
+                    return True
+            old_opted = {l["id"] for l in livetvdocs.dest_lineups(old_cfg, self.dest)}
+            new_opted = {l["id"] for l in livetvdocs.dest_lineups(new_cfg, self.dest)}
+            if old_opted != new_opted:
+                return True
+            for lineup_id in old_opted:
+                if _sans_xml(self.snapshot_func(old_cfg, lineup_id)) != \
+                        _sans_xml(self.snapshot_func(new_cfg, lineup_id)):
+                    return True
+            return False
+        except Exception:  # noqa: BLE001 - when in doubt, sync
+            log.exception("%s live: could not tell whether a config change matters", self.dest)
+            return True
+
     def on_change(self, old_cfg, new_cfg):
-        """Config listener: (re)start the debounce timer."""
+        """Config listener: (re)start the debounce timer — for a change a pass reads."""
+        if not self._meaningful_change(old_cfg, new_cfg):
+            return
         with self._state_lock:
             self._due = time.monotonic() + self.debounce
         self._wake.set()

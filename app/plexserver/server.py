@@ -395,7 +395,7 @@ def _rewritten_location(value, base, host, scheme):
         hostname, port = host_parts.hostname, host_parts.port
         if not hostname:
             return value
-        authority_out = hostname + (":%d" % port if port else "")
+        authority_out = ("[%s]" % hostname if ":" in hostname else hostname) + (":%d" % port if port else "")
     except ValueError:
         return value
     got, want = urllib.parse.urlsplit(value), urllib.parse.urlsplit(base)
@@ -410,6 +410,25 @@ def _rewritten_location(value, base, host, scheme):
     except ValueError:
         return value
     return urllib.parse.urlunsplit((scheme, authority_out, got.path, got.query, got.fragment))
+
+
+def _queue_id_rewrite(body, old_id, new_id):
+    """A sidecar playQueue body with its queue id translated to the facade-visible id:
+    the playQueueID field, the PlayQueue element's id, and any /playQueues/<id> path the
+    body carries. Only occurrences of the sidecar's own id change."""
+    if not body or old_id == new_id:
+        return body
+    def sub(pattern, src):
+        def repl(match):
+            if int(match.group(2)) != old_id:
+                return match.group(0)
+            tail = match.group(3) if len(match.groups()) > 2 else b""
+            return match.group(1) + str(new_id).encode() + tail
+        return re.sub(pattern, repl, src)
+    body = sub(rb'(playQueueID["=:\s>]*"?)(\d+)', body)
+    body = sub(rb'(<PlayQueue[^>]*\bid=")(\d+)(")', body)
+    body = sub(rb'(/playQueues/)(\d+)', body)
+    return body
 
 
 def _token_hash(token):
@@ -798,9 +817,13 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(container(size=0, Metadata=[]))
 
     def h_ack(self, *_args):
-        if _args and self.route_path.startswith("/playQueues/") and \
-                self._livetv_queue(_args[0], _token_hash(authmod.token_of(self.headers, self.query))):
-            status = self._passthrough(self.command)
+        sidecar_id = None
+        if _args and self.route_path.startswith("/playQueues/"):
+            sidecar_id = self._livetv_queue(_args[0], _token_hash(authmod.token_of(self.headers, self.query)))
+        if sidecar_id is not None:
+            status = self._queue_passthrough(int(_args[0]), sidecar_id)
+            if isinstance(status, tuple):
+                status = status[0]
             # Only a whole-queue DELETE forgets the routing; deleting one item of the
             # queue (/playQueues/<id>/items/...) leaves the queue itself live.
             if re.fullmatch(r"/playQueues/\d+", self.route_path or "") and \
@@ -1720,48 +1743,64 @@ class PlexHandler(BaseHTTPRequestHandler):
                          playQueueTotalCount=len(listed), playQueueVersion=1, Metadata=listed)
 
     def _livetv_queue(self, queue_id, token_hash=""):
-        """This playQueue id is one the sidecar issued for a livetv create through this facade
-        (recorded by h_queue_create, bound to the creating client's token) and coax holds no
-        local queue with that id: its GET/PUT/DELETE follow-ups are the sidecar's. A local
-        queue with the same numeric id wins — coax's own queues keep being served by coax,
-        collision or not."""
+        """The sidecar's own queue id for a facade-visible livetv queue id, or None.
+
+        Clients only ever see visible ids, allocated from the same counter as coax's local
+        VOD queues (h_queue_create translates the sidecar's id onto one), so the two
+        backends' queues share no namespace and neither can shadow the other. The mapping
+        is bound to the creating client's token, like the transcode sessions."""
         if not self._live_on():
-            return False
+            return None
         try:
             numeric = int(queue_id)
         except (TypeError, ValueError):
-            return False
+            return None
         now = time.monotonic()
         with self.service._livetv_lock:
             entry = self.service._livetv_queues.get(numeric)
             if entry is None:
-                return False
-            until, bound_hash = entry
+                return None
+            until, bound_hash, sidecar_id = entry
             if until <= now:
                 self.service._livetv_queues.pop(numeric, None)
-                return False
+                return None
             if bound_hash != token_hash:
-                return False   # another client's queue (or tokenless): not yours to follow up
+                return None   # another client's queue (or tokenless): not yours to follow up
             self.service._livetv_queues.pop(numeric, None)   # renew: a queue in use stays routed
-            self.service._livetv_queues[numeric] = (now + LIVETV_TRANSCODE_TTL, token_hash)
-        return self.service.queues.get(numeric) is None
+            self.service._livetv_queues[numeric] = (now + LIVETV_TRANSCODE_TTL, token_hash, sidecar_id)
+        return sidecar_id
+
+    def _queue_passthrough(self, visible_id, sidecar_id):
+        """A livetv queue follow-up: pass it through with the sidecar's own id in the path,
+        and translate the id back in the answer body (queue answers are small, so the
+        bounded capture is safe for GET/PUT/DELETE alike)."""
+        path = re.sub(r"^(/playQueues/)\d+", r"\g<1>%d" % sidecar_id, self.route_path or "", count=1)
+        return self._passthrough(self.command, capture_body=True, path=path,
+                                 on_captured=lambda body: _queue_id_rewrite(body, sidecar_id, visible_id))
 
     def h_queue_create(self):
         if self._livetv_request():
             def _remember(body):
                 match = re.search(rb'playQueueID["=:\s>]*"?(\d+)', body) or \
                     re.search(rb'<PlayQueue[^>]*\bid="(\d+)"', body)
-                if match:
-                    now = time.monotonic()
-                    bound = _token_hash(authmod.token_of(self.headers, self.query))
-                    with self.service._livetv_lock:
-                        queues = self.service._livetv_queues
-                        qid = int(match.group(1))
-                        queues.pop(qid, None)
-                        queues[qid] = (now + LIVETV_TRANSCODE_TTL, bound)
-                        if len(queues) > 1024:   # undeleted queues must not accumulate forever
-                            for old in [q for q, (until, _h) in queues.items() if until <= now] or list(queues)[:512]:
-                                queues.pop(old, None)
+                if not match:
+                    return None
+                sidecar_id = int(match.group(1))
+                # The client sees a facade-visible id from coax's own queue counter, never
+                # the sidecar's raw id: the two backends allocate independently and their
+                # raw ids can collide (a local VOD queue at the same number would shadow
+                # this live queue's follow-ups). The mapping lives only in this registry.
+                visible_id = self.service.queues.allocate()
+                now = time.monotonic()
+                bound = _token_hash(authmod.token_of(self.headers, self.query))
+                with self.service._livetv_lock:
+                    queues = self.service._livetv_queues
+                    queues.pop(visible_id, None)
+                    queues[visible_id] = (now + LIVETV_TRANSCODE_TTL, bound, sidecar_id)
+                    if len(queues) > 1024:   # undeleted queues must not accumulate forever
+                        for old in [q for q, (u, _h, _s) in queues.items() if u <= now] or list(queues)[:512]:
+                            queues.pop(old, None)
+                return _queue_id_rewrite(body, sidecar_id, visible_id)
 
             status, _body = self._passthrough(self.command, capture_body=True, on_captured=_remember)
             return status
@@ -1808,8 +1847,9 @@ class PlexHandler(BaseHTTPRequestHandler):
         return str(items[0].get("ratingKey") or "") if items else ""
 
     def h_queue(self, queue_id):
-        if self._livetv_queue(queue_id, _token_hash(authmod.token_of(self.headers, self.query))):
-            return self._passthrough(self.command)
+        sidecar_id = self._livetv_queue(queue_id, _token_hash(authmod.token_of(self.headers, self.query)))
+        if sidecar_id is not None:
+            return self._queue_passthrough(int(queue_id), sidecar_id)
         queue = self.service.queues.get(int(queue_id))
         if queue is None:
             raise Refused(404, "Not Found")
@@ -1938,11 +1978,11 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(container())
 
     # -- everything else: the sidecar
-    def _passthrough(self, method, capture_body=False, on_captured=None):
+    def _passthrough(self, method, capture_body=False, on_captured=None, path=None):
         base = self.service.identity_url()
         if not base:
             raise Refused(503, "the Plex sidecar address is not set")
-        url = base + self.route_path + ("?" + self.raw_query if self.raw_query else "")
+        url = base + (path or self.route_path) + ("?" + self.raw_query if self.raw_query else "")
         want, got = urllib3.util.parse_url(base), urllib3.util.parse_url(url)
         if (got.scheme, got.host, got.port, got.auth) != (want.scheme, want.host, want.port, None):
             raise Refused(400, "Bad Request")   # only ever the sidecar
@@ -1999,7 +2039,11 @@ class PlexHandler(BaseHTTPRequestHandler):
                     raise Refused(502, "the Plex sidecar did not answer")
                 captured = bytes(buf)
                 if on_captured is not None and resp.status_code < 400:
-                    on_captured(captured)   # before anything reaches the client: no follow-up can race it
+                    # Before anything reaches the client: no follow-up can race it. A bytes
+                    # return replaces the captured body (queue-id translation).
+                    replaced = on_captured(captured)
+                    if isinstance(replaced, (bytes, bytearray)):
+                        captured = bytes(replaced)
             if captured is not None:
                 self.send_header("Content-Length", str(len(captured)))
             elif length and not encoded and method != "HEAD":
@@ -2113,8 +2157,9 @@ class PlexService:
         self._livetv_transcodes = {}   # sidecar transcode session id -> monotonic deadline: its segment,
         # header, ping and stop requests name no livetv ref, so they pass through by this registry alone
         self._livetv_lock = threading.Lock()   # guards that registry: handler threads share it concurrently
-        self._livetv_queues = {}   # playQueue id -> monotonic deadline: ids the sidecar issued for livetv
-        # creates through this facade (bounded/TTL like transcode sessions, under _livetv_lock)
+        self._livetv_queues = {}   # facade-visible queue id -> (deadline, token hash, sidecar queue id):
+        # livetv creates through this facade, translated onto coax's queue counter so the
+        # sidecar's raw ids never collide with local VOD queues (bounded/TTL, _livetv_lock)
         self._images_made = 0
         self.connector = connectmod.Connector(self.settings, data_dir, on_done=self._connected,
                                               get_config=self.get_config, on_disconnect=self._disconnected)

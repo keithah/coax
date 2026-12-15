@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 
 from app import jellyfin as jfmod
@@ -416,6 +417,52 @@ class LiveSyncerTest(unittest.TestCase):
         self.syncer.register()
         self.assertIn(self.syncer.on_change, self.store.listeners)
         self.syncer.request()      # must not raise; due is set in the past-ish debounce window
+
+    def test_connector_bookkeeping_writes_do_not_retrigger_an_owed_lineup(self):
+        # The fable-review loop: a failed guide refresh leaves the lineup owed; the
+        # connector's own _live_save writes (dest block stamps) notify the syncer, and
+        # each wake re-provisioned at debounce pace forever. Bookkeeping-only saves must
+        # not wake a pass; a real input change (a channel rename) still does.
+        store = self.store
+
+        class WritingConnector(FakeConnector):
+            def provision(self, lineup_id):
+                answer = super().provision(lineup_id)
+
+                def stamp(cfg):
+                    for lu in cfg.get("lineups") or []:
+                        if lu.get("id") == lineup_id:
+                            lu["jellyfin"] = {"tuner_id": "t1", "guide_id": "g1",
+                                              "dest_url": "http://jf:8096", "added_at": "2026-12-15T00:00:00Z"}
+                store.update(stamp)   # the real connector's config write, listener included
+                return answer
+
+        connector = WritingConnector()
+        refreshes = []
+        syncer = livetv.LiveSyncer(
+            store, "jellyfin", connector, debounce=0.03, tick_seconds=3600, start=True,
+            xmltv_refresh=lambda cfg: (refreshes.append(1),
+                                       {"lineups": {"main": {"ok": False, "error": "provider unavailable"}}})[1])
+        syncer.register()
+        try:
+            syncer.queue("main")
+            deadline = time.monotonic() + 5
+            while not connector.provisions() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(len(connector.provisions()), 1)
+            time.sleep(0.4)   # many debounce intervals: the loop would have re-provisioned repeatedly
+            self.assertEqual(len(connector.provisions()), 1)
+            self.assertEqual(len(refreshes), 1)
+            # A genuine input change wakes the worker and retries the owed lineup at once.
+            store.update(lambda cfg: cfg["channels"][0].update({"name": "Three"}))
+            deadline = time.monotonic() + 5
+            while len(connector.provisions()) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(len(connector.provisions()), 2)
+            self.assertEqual(len(refreshes), 2)
+        finally:
+            syncer.stop()
+            syncer.thread.join(10)
 
 
 class LiveRestartTest(unittest.TestCase):

@@ -514,13 +514,21 @@ class PlayQueues:
         self._queues = collections.OrderedDict()
         self._next = 1000
 
-    def create(self, selected_key, context_key):
+    def allocate(self):
+        """The next queue id, without storing a queue: the id space for facade-visible
+        livetv queue ids, so a sidecar-issued queue (translated onto one of these) and a
+        local VOD queue can never collide — they draw from the same counter."""
         with self._lock:
             self._next += 1
-            self._queues[self._next] = (str(selected_key), str(context_key or selected_key))
+            return self._next
+
+    def create(self, selected_key, context_key):
+        queue_id = self.allocate()
+        with self._lock:
+            self._queues[queue_id] = (str(selected_key), str(context_key or selected_key))
             while len(self._queues) > QUEUE_LIMIT:
                 self._queues.popitem(last=False)
-            return self._next
+            return queue_id
 
     def get(self, queue_id):
         with self._lock:

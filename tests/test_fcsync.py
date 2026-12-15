@@ -635,10 +635,27 @@ class GuideFillTests(FcCase):
         # Captured, naming a preview guide the feed does not: the catalog's feed id wins.
         state["resolved"] = {"77": {"play_url": "/play/tv.m3u8", "xmltv_id": "preview.tv"}}
         fastchannels.save_state("p9", state)
-        self.assertEqual(fcsync.guide_ids("p9")["77"], {"xmltv_id": "fc.andtv"})
+        self.assertEqual(fcsync.guide_ids("p9")["77"], {"xmltv_id": "fc.andtv", "hints": ["preview.tv"]})
         self.assertNotIn("78", fcsync.guide_ids("p9"))                 # not bridged: only a resolve names its guide
         self.assertNotIn("79", fcsync.guide_ids("p9"))                 # a bridge id is never saved as a guide
         cid = self.add([("p9", "77", {})], {"mode": "gracenote", "station_id": "", "xmltv_id": "fc.andtv",
+                                             "xmltv_provider": "p9"})
+        self.assertEqual(fcsync.fill_guides(self.store, "p9"), 1)
+        g = self.guide(cid)
+        self.assertEqual((g["mode"], g["xmltv_id"]), ("xmltv", "fc.andtv"))
+
+    def test_a_channel_seeded_with_the_preview_id_still_gets_the_feed_guide(self):
+        # A channel created while the catalog carried the preview-resolved tvg-id as its
+        # hint: that hint is this stream's own (guide_ids names it), so the fill replaces
+        # it with the feed's fc_tvg instead of treating it as an existing guide forever.
+        from app.providers import catalog
+        state = fastchannels.load_state("p9")
+        state["bridged"] = {"77": "http://wvb.local/fc/s/tv/playlist.m3u8"}
+        state["resolved"] = {"77": {"play_url": "/play/tv.m3u8", "xmltv_id": "preview.tv"}}
+        fastchannels.save_state("p9", state)
+        catalog.atomic_write_json(catalog.cache_path("p9"), {"fetched_at": "", "groups": ["G"], "streams": [
+            {"stream_id": "77", "name": "&TV", "tvg_id": "preview.tv", "fc_tvg": "fc.andtv"}]})
+        cid = self.add([("p9", "77", {})], {"mode": "gracenote", "station_id": "", "xmltv_id": "preview.tv",
                                              "xmltv_provider": "p9"})
         self.assertEqual(fcsync.fill_guides(self.store, "p9"), 1)
         g = self.guide(cid)

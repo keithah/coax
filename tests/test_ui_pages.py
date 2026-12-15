@@ -1110,6 +1110,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
                  "const api = { putConfig: async (b) => ({ server: b.server }) };"
                  "const $ = () => null; const noop = () => {};"
                  "const invalidate = noop, drawSave = noop, toast = noop, loadPlexStatus = noop, loadJellyfinStatus = noop,"
+                 " reloadDvrAdminIfDestChanged = noop,"
                  " loadEmbyStatus = noop, tsdbClearHtml = () => '', keyHint = () => '', keySaved = () => false,"
                  " jfKeySaved = () => false, jfSignedIn = () => false;"
                  "const toastError = (t, e) => calls.push(['error', String(e)]); const warnAt = (...w) => calls.push(['warn', ...w]);"
@@ -1298,6 +1299,58 @@ const api = {
         self.assertIn("Trash could not be read.", got["trashErr"])
         self.assertIn("trash broke", got["trashErr"])
         self.assertIn("backup-2026-12-12.zip", got["backupsAfter"])
+
+    def test_dvr_admin_reads_reload_when_the_saved_dvr_destination_changes(self):
+        # Fable review: the admin panels loaded once per mount, so saving a different
+        # DVR URL left the old server's backups/clients on screen (and its download
+        # links addressing the new server). The reads are keyed by the saved
+        # destination now: a URL (or enabled) change resets and reloads them.
+        js = source("settings.js")
+        save_block = re.search(r"^async function save\(.*?^}\n", js, re.S | re.M).group(0)
+        self.assertIn("reloadDvrAdminIfDestChanged()", save_block)   # save() runs the invalidation
+        fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
+                      for n in ("dvrAdminDest", "resetDvrAdmin", "reloadDvrAdminIfDestChanged", "loadDvrAdmin"))
+        fns += re.search(r"^async function loadDvrAdminBackups\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = """
+let cfg = { channels_dvr: { url: "http://dvr-a:8089", enabled: true } };
+let tab = "outputs", root = {};
+let dvrAdminStarted = false, dvrAdminFor = "";
+let dvrAdminBackups = null, dvrAdminBackupsError = "";
+let dvrAdminFrames = null, dvrAdminFramesError = "";
+let dvrAdminMissing = null, dvrAdminMissingError = "";
+let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "";
+let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
+let dvrAdminTrash = null, dvrAdminTrashError = "";
+let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
+const calls = [];
+const api = { dvrBackups: async () => { calls.push("backups " + cfg.channels_dvr.url);
+  return { backups: [{ name: cfg.channels_dvr.url.includes("dvr-a") ? "A-only.zip" : "B-only.zip" }] }; } };
+const drawDvrAdminBackups = () => {}, drawDvrAdminMaintenance = () => {},
+  drawDvrAdminClients = () => {}, drawDvrAdminTrash = () => {};
+const loadDvrAdminMaintenance = () => calls.push("maintenance " + cfg.channels_dvr.url),
+  loadDvrAdminClients = () => calls.push("clients " + cfg.channels_dvr.url),
+  loadDvrAdminTrash = () => calls.push("trash " + cfg.channels_dvr.url);
+"""
+        got = run(stubs + fns + """
+(async () => {
+  loadDvrAdmin(); await Promise.resolve(); await Promise.resolve();
+  const first = dvrAdminBackups.backups[0].name, afterFirst = calls.length;
+  loadDvrAdmin(); await Promise.resolve();   // same destination: no reload
+  const sameDest = calls.length;
+  cfg.channels_dvr.url = "http://dvr-b:8089";   // what a save of a new DVR URL lands in cfg
+  reloadDvrAdminIfDestChanged(); await Promise.resolve(); await Promise.resolve();
+  const second = dvrAdminBackups.backups[0].name;
+  cfg.channels_dvr.enabled = false; loadDvrAdmin(); await Promise.resolve(); await Promise.resolve();
+  console.log(JSON.stringify({ first, afterFirst, sameDest, second, calls,
+    enabledKey: dvrAdminFor }));
+})();
+""")
+        self.assertEqual(got["first"], "A-only.zip")
+        self.assertEqual(got["sameDest"], got["afterFirst"])       # unchanged destination: loaded once
+        self.assertEqual(got["second"], "B-only.zip")              # new URL: old server's data replaced
+        self.assertIn("backups http://dvr-b:8089", got["calls"])
+        self.assertIn("backups http://dvr-b:8089", got["calls"])
+        self.assertTrue(got["enabledKey"].endswith("|false"))      # toggling enabled also re-keys
 
 
 if __name__ == "__main__":

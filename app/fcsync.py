@@ -291,11 +291,15 @@ def guide_fills(cfg, provider_id, resolved):
         if not ref or ref.get("provider") != provider_id or ref.get("stream_id") is None:
             continue
         g = channel.get("guide") or {}
-        xmltv_id = ((resolved or {}).get(str(ref["stream_id"])) or {}).get("xmltv_id") or ""
+        entry = (resolved or {}).get(str(ref["stream_id"])) or {}
+        xmltv_id = entry.get("xmltv_id") or ""
         hint = str(g.get("xmltv_id") or "").strip()
         # A Gracenote-mode guide whose only XMLTV id is this FC channel's own (the Auto-match hint a channel created
         # from an already resolved FC stream carries) is no guide yet: it is filled like an empty one.
-        own_hint = (hint and hint == xmltv_id and g.get("mode") == "gracenote"
+        # "hints" names this stream's other own ids (a preview-resolved id a channel was created
+        # with before the catalog aligned tvg_id with fc_tvg): those are replaceable hints too.
+        own_hints = {str(h) for h in entry.get("hints") or []}
+        own_hint = (hint and (hint == xmltv_id or hint in own_hints) and g.get("mode") == "gracenote"
                     and g.get("xmltv_provider") == provider_id)
         if str(g.get("station_id") or "").strip() or (hint and not own_hint):
             continue
@@ -323,7 +327,16 @@ def guide_ids(provider_id):
                 # While the catalog carries no fc_tvg (feed down or absent), the preview
                 # id is withheld entirely — a later pass with the feed back fills it.
                 if s.get("fc_tvg"):
-                    ids[s["stream_id"]] = {"xmltv_id": s["fc_tvg"]}
+                    entry = {"xmltv_id": s["fc_tvg"]}
+                    # Ids a channel created from this stream may already carry as its hint
+                    # (the catalog tvg-id before it aligned with fc_tvg, and the preview-
+                    # resolved id): guide_fills treats them as this stream's own replaceable
+                    # hint, so a channel seeded with one still gets the feed's guide.
+                    hints = [h for h in (s.get("tvg_id") or "", (state["resolved"].get(s["stream_id"]) or {}).get("xmltv_id") or "")
+                             if h and h != s["fc_tvg"]]
+                    if hints:
+                        entry["hints"] = sorted(set(hints))
+                    ids[s["stream_id"]] = entry
                 else:
                     ids.pop(s["stream_id"], None)
         for sid in list(state["bridged"]):

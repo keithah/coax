@@ -739,6 +739,11 @@ def in_event_group(provider, stream):
 def channel_fields_from_stream(provider_id, stream, event=False):
     from app.names import clean_name
     tvg_id = stream.get("tvg_id") or ""
+    if "fc_tvg" in stream:
+        # A bridged FC stream's own guide id is fc_tvg (the feed's, or empty while the feed
+        # is down): seeding the hint from tvg_id could carry a preview-resolved id the
+        # feed never names, which guide_fills could not replace with the real guide.
+        tvg_id = stream.get("fc_tvg") or ""
     if event:   # XMLTV mode, but the guide is coax's event entries, never the provider's XMLTV (build_plan skips it)
         return {
             "name": clean_name(stream.get("name")) or "Stream %s" % stream.get("stream_id"),

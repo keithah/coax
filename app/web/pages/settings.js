@@ -39,6 +39,7 @@ let savedPlex = "";   // the Plex fields as saved: Connect works only from saved
 // Channels DVR admin reads (Outputs tab): each section loads and fails on its own, and none of this state
 // is part of the Settings draft or save(). Read-only.
 let dvrAdminStarted = false;
+let dvrAdminFor = "";   // the saved DVR destination (url|enabled) the admin reads belong to
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
@@ -63,7 +64,7 @@ export async function mount(el) {
   root = el;
   // The last visit's guide status is old: show it as being read, and drop a read still on its way.
   guideStatus = null; guideFailed = false; guideTurn++; zapTurn++;
-  dvrAdminStarted = false; dvrAdminBackups = null; dvrAdminBackupsError = "";
+  dvrAdminStarted = false; dvrAdminFor = ""; dvrAdminBackups = null; dvrAdminBackupsError = "";
   dvrAdminFrames = null; dvrAdminFramesError = ""; dvrAdminMissing = null; dvrAdminMissingError = "";
   dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = "";
   dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
@@ -182,9 +183,32 @@ async function loadGuide() {
 // clients and their settings, and Trash. Read-only (apart from downloading a backup): every read is a GET
 // through the dvr* helpers in api.js, each section loads and fails on its own (a per-section callout, never
 // the config form), Refresh refetches only its section, and nothing here touches the draft or save().
+// The admin reads belong to the saved DVR destination: keying them by it means saving a
+// different DVR URL (or toggling the DVR on) invalidates the old server's data instead of
+// showing it — with download links and client ids that would now address the new server.
+function dvrAdminDest() {
+  return `${String(cfg?.channels_dvr?.url || "").replace(/\/+$/, "")}|${cfg?.channels_dvr?.enabled !== false}`;
+}
+function resetDvrAdmin() {
+  dvrAdminStarted = false; dvrAdminFor = "";
+  dvrAdminBackups = null; dvrAdminBackupsError = "";
+  dvrAdminFrames = null; dvrAdminFramesError = ""; dvrAdminMissing = null; dvrAdminMissingError = "";
+  dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = "";
+  dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
+  dvrAdminTrash = null; dvrAdminTrashError = "";
+  for (const k in dvrAdminTurns) dvrAdminTurns[k]++;   // an in-flight read for the old server is dropped
+  drawDvrAdminBackups(); drawDvrAdminMaintenance(); drawDvrAdminClients(); drawDvrAdminTrash();
+}
+function reloadDvrAdminIfDestChanged() {
+  if (!dvrAdminStarted || dvrAdminFor === dvrAdminDest()) return;
+  resetDvrAdmin();
+  if (tab === "outputs") loadDvrAdmin();
+}
 function loadDvrAdmin() {
-  if (dvrAdminStarted) return;
-  dvrAdminStarted = true;
+  const dest = dvrAdminDest();
+  if (dvrAdminStarted && dvrAdminFor === dest) return;
+  if (dvrAdminStarted) resetDvrAdmin();   // the saved destination changed since these reads loaded
+  dvrAdminStarted = true; dvrAdminFor = dest;
   loadDvrAdminBackups();
   loadDvrAdminMaintenance();
   loadDvrAdminClients();
@@ -1644,6 +1668,7 @@ async function save() {
       ...(tsdbKey ? { thesportsdb_key: tsdbKey } : d.thesportsdb_clear ? { thesportsdb_key: "" } : {}),
     });
     invalidate("config");
+    reloadDvrAdminIfDestChanged();   // a DVR URL/enabled change drops the old server's admin reads
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
     savedPlex = JSON.stringify(d.plex);
     // The key fields empty again: a saved key is never shown back.
