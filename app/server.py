@@ -5551,11 +5551,10 @@ class Handler(BaseHTTPRequestHandler):
                     # main.start_live_sync's pattern (started thread + registered listener): start=False with no
                     # register() left request() waking nobody when main's start failed, so "Sync live now"
                     # answered {"requested": true} and nothing ever ran.
-                    def _prog_sync(cfg, lineup_id):
-                        lazy("app.guide.livetv").prepare_lineups(
-                            cfg, getattr(self.app, "browser", None), only={lineup_id})
-                    syncer = lazy("app.livetv").LiveSyncer(
-                        self.app.store, dest, connector, prog_sync=_prog_sync).register()
+                    livetv_mod = lazy("app.livetv")
+                    syncer = livetv_mod.LiveSyncer(
+                        self.app.store, dest, connector,
+                        prog_sync=livetv_mod.make_prog_sync(lambda: getattr(self.app, "browser", None))).register()
                     setattr(self.app, dest + "_live", syncer)
         return connector, syncer
 

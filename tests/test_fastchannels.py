@@ -608,6 +608,39 @@ class ResolveTests(unittest.TestCase):
                                                            "license_type": "widevine"})
         self.assertEqual(block["manifest_url"], "https://cdn.example/a.m3u8")   # absolute: as supplied
 
+    def test_transient_same_manifest_rotated_license_takes_the_fresh_set_atomically(self):
+        # A paired capture with headers; then the same manifest with a rotated license
+        # and a transient probe failure: the fresh license set wins whole — prior
+        # headers captured for the old license must not ride beside the new license.
+        self.serve_preview(channel={"custom_headers": {"X-H": "1"}})
+        self.serve_manifest()
+        self.assertEqual(fastchannels.resolve(self.provider, "2709")["license_url"],
+                         "https://lic.example/x")
+        self.serve_preview(channel={"license_url": "https://lic.example/y"})
+        self.fake.set("/preview/drm/x.m3u8", (500, {}, b"boom"))
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["license_url"], "https://lic.example/y")
+        self.assertNotIn("custom_headers", got)
+
+    def test_transient_never_paired_prior_entry_proves_nothing(self):
+        # A prior entry carrying only a preview candidate was never paired: a transient
+        # probe must not merge the fresh license into it and manufacture a durable
+        # capture — the entry stays uncaptured (play + xmltv id only) for a retry.
+        with fastchannels.state_lock("p9"):
+            state = fastchannels.load_state("p9")
+            state["resolved"]["2709"] = {"play_url": "/play/drm/x.m3u8",
+                                          "preview_url": "/preview/drm/x.m3u8",
+                                          "xmltv_id": "drm_src.x1"}
+            fastchannels.save_state("p9", state)
+        self.serve_preview()
+        self.fake.set("/preview/drm/x.m3u8", (500, {}, b"boom"))
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual((got["play_url"], got["xmltv_id"]), ("/play/drm/x.m3u8", "drm_src.x1"))
+        self.assertNotIn("license_url", got)
+        self.assertNotIn("preview_url", got)
+        from app import fcsync
+        self.assertFalse(fcsync._captured(got))
+
     def test_resolve_records_drm_unfetchable_on_a_definite_404_and_stays_captured(self):
         # A definite HTTP 404 is a final answer: drm_unfetchable is recorded and _captured() counts the
         # entry as captured, so the next reconcile does not retry it.

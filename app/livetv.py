@@ -26,6 +26,17 @@ def live_on(cfg, dest):
     return ((cfg.get(dest) or {}).get("live_enabled")) is True
 
 
+def make_prog_sync(get_browser):
+    """The prog_sync callback a LiveSyncer settles with: prepare_lineups for just the one
+    lineup. One definition for main's started syncers and the server's lazy one, so the
+    settle-before-snapshot loop fix they share cannot drift between the two wirings.
+    get_browser is called per settle (the browser may be made lazily)."""
+    def _prog_sync(cfg, lineup_id):
+        livetvdocs.prepare_lineups(cfg, get_browser(), only={lineup_id})
+
+    return _prog_sync
+
+
 def _dest_identity(cfg, dest):
     """The destination server's identity: its normalized URL. A replaced server gets a fresh
     registration even when coax's Base URL and the lineup are unchanged."""

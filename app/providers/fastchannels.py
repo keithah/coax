@@ -628,25 +628,36 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             # retries the pairing (bounded by BRIDGED_RESOLVE_PER_RUN) instead of handing
             # Kodi a stale license beside the new manifest indefinitely.
             log.info("FastChannels channel %s: its DRM manifest check did not complete (transient); "
-                     "a capture proved against a different manifest is dropped so the next sync retries "
-                     "it (the bridge still plays it)", fc_id)
+                     "keeping only a capture proved against the same manifest, if any "
+                     "(the bridge still plays it)", fc_id)
             with state_lock(provider.get("id")):
                 prior = load_state(provider.get("id"))["resolved"].get(fc_id) or {}
             fresh_manifest = entry.get("preview_url") or entry["play_url"]
             prior_manifest = prior.get("preview_url") or prior.get("play_url")
             fresh = entry
             entry = {"play_url": entry["play_url"], "xmltv_id": entry["xmltv_id"]}
-            if prior_manifest and fresh_manifest == prior_manifest:
-                # Same manifest the prior capture was proved against: keep that capture's
-                # set, but the fresh preview's own fields win where it carries them (a
-                # rotated license for the same manifest must not be replaced by the stale
-                # proved one); prior values fill the gaps the fresh preview lacks.
-                for key in ("preview_url", "license_url", "license_type", "license_headers",
-                            "custom_headers", "drm_unfetchable"):
-                    if key in fresh:
-                        entry[key] = fresh[key]
-                    elif key in prior:
-                        entry[key] = prior[key]
+            # Proven = the prior entry actually carries a paired license (not merely a
+            # preview candidate): a never-paired prior proves nothing, so merging fresh
+            # fields into it would manufacture a durable capture nobody proved.
+            prior_proven = bool(prior.get("license_url")) and not prior.get("drm_unfetchable")
+            if prior_proven and fresh_manifest == prior_manifest:
+                if fresh.get("license_url") and fresh["license_url"] != prior.get("license_url"):
+                    # Rotated license on the same manifest: take the fresh license set
+                    # atomically — prior type/headers were captured for the old license
+                    # and were never captured together with this one.
+                    for key in ("preview_url", "license_url", "license_type", "license_headers",
+                                "custom_headers"):
+                        if key in fresh:
+                            entry[key] = fresh[key]
+                else:
+                    # Same manifest, same (or no fresh) license: keep the proved set, the
+                    # fresh preview's own fields winning where it carries them.
+                    for key in ("preview_url", "license_url", "license_type", "license_headers",
+                                "custom_headers", "drm_unfetchable"):
+                        if key in fresh:
+                            entry[key] = fresh[key]
+                        elif key in prior:
+                            entry[key] = prior[key]
             # Otherwise the fresh preview candidate goes too: a bare preview_url counts as
             # captured, and keeping an unverified one would stop the retry.
         elif outcome == _UNFETCHABLE:

@@ -271,6 +271,7 @@ class ReconcileTests(FcCase):
         self.assertEqual(sync["error"], "")
         self.assertEqual(len(self.previews()), fcsync.BRIDGED_RESOLVE_PER_RUN)
         self.assertEqual(sorted(fastchannels.load_state("p9")["resolved"]), sorted(ids)[:fcsync.BRIDGED_RESOLVE_PER_RUN])
+        self.assertEqual(fastchannels.load_state("p9").get("capture_cursor"), fcsync.BRIDGED_RESOLVE_PER_RUN)
         self.fake.requests.clear()
         sync = fcsync.reconcile(provider, cfg)
         self.assertEqual(sync["error"], "")

@@ -292,9 +292,9 @@ def main(argv=None):
         except Exception:  # noqa: BLE001 - coax works without Jellyfin and Emby
             log.exception("%s on demand failed to start", cls)
             setattr(app, dest, None)
-    def _prog_sync(cfg, lineup_id):    # settle one lineup's livetv programmes doc before its snapshot is taken
-        importlib.import_module("app.guide.livetv").prepare_lineups(
-            cfg, app.browser, only={lineup_id})
+    # Settle one lineup's livetv programmes doc before its snapshot is taken (the same
+    # settler the server's lazy syncer wires; see app.livetv.make_prog_sync).
+    _prog_sync = importlib.import_module("app.livetv").make_prog_sync(lambda: app.browser)
     app.jellyfin_live = start_live_sync(store, "jellyfin", app.jellyfin, prog_sync=_prog_sync) if app.jellyfin else None
     app.emby_live = start_live_sync(store, "emby", app.emby, prog_sync=_prog_sync) if app.emby else None
     try:
