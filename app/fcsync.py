@@ -172,6 +172,10 @@ def reconcile(provider, cfg, gen=None):
                 if fastchannels.resets(pid) == gen:
                     mid = fastchannels.load_state(pid)
                     mid["owned"] = sorted(new_owned)
+                    # The server those ids were just turned on at, saved with them: a stop
+                    # before the final save (provider removed, process stopped during the
+                    # resolve loop) must still find the address release() turns them off at.
+                    mid["provider"], mid["server"] = str(pid), fastchannels.base(provider)
                     fastchannels.save_state(pid, mid)
         except Exception:  # noqa: BLE001 - the final save below still records it
             log.exception("could not persist FastChannels owned ids mid-reconcile")

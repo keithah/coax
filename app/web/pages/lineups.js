@@ -359,9 +359,11 @@ async function watchLive(l, dest) {
     while (watchingLive.get(key) > 0) {
       await new Promise((done) => setTimeout(done, 2000));
       if (gen !== pageGen) return;
-      try { live[dest][l.id] = await api["lineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); }
-      catch (e) { live[dest][l.id] = { error: e.message }; }
-      if (gen !== pageGen) return;
+      let got;
+      try { got = await api["lineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); }
+      catch (e) { got = { error: e.message }; }
+      if (gen !== pageGen) return;   // stale: neither cache nor card (a later render reads the cache)
+      live[dest][l.id] = got;
       const slot = $(`[data-id="${CSS.escape(l.id)}"] [data-${dest}]`, root);
       if (slot) slot.innerHTML = liveBlock(l, dest);
       const badge = $(`[data-id="${CSS.escape(l.id)}"] [data-${dest}-badge]`, root);
