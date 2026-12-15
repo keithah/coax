@@ -632,7 +632,8 @@ class GuideFillTests(FcCase):
             {"stream_id": "78", "name": "X", "tvg_id": "x"},
             {"stream_id": "79", "name": "Y", "tvg_id": "s.y", "fc_tvg": ""}]})   # only the bridge names it
         state["bridged"]["79"] = "http://wvb.local/fc/s/y/playlist.m3u8"
-        state["resolved"] = {"77": {"play_url": "/play/tv.m3u8", "xmltv_id": ""}}   # captured, naming no guide
+        # Captured, naming a preview guide the feed does not: the catalog's feed id wins.
+        state["resolved"] = {"77": {"play_url": "/play/tv.m3u8", "xmltv_id": "preview.tv"}}
         fastchannels.save_state("p9", state)
         self.assertEqual(fcsync.guide_ids("p9")["77"], {"xmltv_id": "fc.andtv"})
         self.assertNotIn("78", fcsync.guide_ids("p9"))                 # not bridged: only a resolve names its guide
