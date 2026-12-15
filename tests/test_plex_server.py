@@ -1101,6 +1101,37 @@ class FacadeTest(unittest.TestCase):
                 registry.clear()
                 registry.update(saved_registry)
 
+    def test_failed_ping_keeps_an_established_session_routed(self):
+        # A session established by a successful decision keeps its routing when a later
+        # livetv-marked ping fails to reach the sidecar (rollback applies only to sessions
+        # this very call newly registered) — but an expired registration does not survive.
+        livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
+        resp, _body = self.request(
+            "/video/:/transcode/universal/decision?path=%s&session=s7" % livetv_path, accept="application/json")
+        self.assertEqual(resp.status, 200)
+        saved = self.cfg["plex"]["identity_url"]
+        try:
+            self.cfg["plex"]["identity_url"] = "http://127.0.0.1:%d" % free_port()
+            resp, _body = self.request(
+                "/video/:/transcode/universal/ping?path=%s&session=s7" % livetv_path)
+            self.assertEqual(resp.status, 502)
+        finally:
+            self.cfg["plex"]["identity_url"] = saved
+        resp, body = self.request("/video/:/transcode/universal/session/s7/0/0.m4s", accept="application/json")
+        self.assertEqual(resp.status, 200, body)   # routing kept: the sidecar echo, not the owned 404
+        # Backdate the registration: now a failed ping rolls it back like a new one.
+        with self.service._livetv_lock:
+            self.service._livetv_transcodes["s7"] = time.monotonic() - 1
+        try:
+            self.cfg["plex"]["identity_url"] = "http://127.0.0.1:%d" % free_port()
+            resp, _body = self.request(
+                "/video/:/transcode/universal/ping?path=%s&session=s7" % livetv_path)
+            self.assertEqual(resp.status, 502)
+        finally:
+            self.cfg["plex"]["identity_url"] = saved
+        resp, body = self.request("/video/:/transcode/universal/session/s7/0/0.m4s", accept="application/json")
+        self.assertEqual(resp.status, 404, body)
+
     def test_coax_owned_transcode_session_wins_over_the_livetv_registry(self):
         # A livetv-marked decision naming a session coax itself owns must not register it as the
         # sidecar's, and a session registered before coax took it over must go back to the owned

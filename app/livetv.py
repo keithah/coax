@@ -43,6 +43,12 @@ def _dest_identity(cfg, dest):
     return (str(((cfg.get(dest) or {}).get("url") or ""))).strip().rstrip("/")
 
 
+def _sans_xml(snap):
+    """A snapshot without its programmes-file stamp: guide-only churn (the stamp) never
+    counts as a change worth a refresh or a provision — dests pull the guide live."""
+    return {k: v for k, v in (snap or {}).items() if k != "xml"}
+
+
 def _live_snapshot(cfg, lineup_id, dest=None):
     """What the connector cares about: the numbered rows, the livetv documents' stamps, the Base URL,
     and (when dest is known) the destination server's identity."""
@@ -487,10 +493,7 @@ class LiveSyncer:
                 # guide from coax's live URL, so a regenerated document needs no tuner/guide
                 # rewrite and no provider XMLTV download. Absorb the new stamp silently;
                 # rows/base/dest changes still take the refresh-and-provision path below.
-                def _without_xml(snap):
-                    return {k: v for k, v in (snap or {}).items() if k != "xml"}
-
-                changed = force or lineup_id in self._owed or _without_xml(old) != _without_xml(new)
+                changed = force or lineup_id in self._owed or _sans_xml(old) != _sans_xml(new)
                 if not changed:
                     if old is not None and old.get("xml") != new.get("xml"):
                         self.baseline[lineup_id] = new
@@ -533,7 +536,7 @@ class LiveSyncer:
                 answer = self.connector.provision(lineup_id)
                 result["created"] = bool((answer or {}).get("created"))
                 self.baseline[lineup_id] = applied
-                if refresh_failed or self.snapshot_func(self.store.get(), lineup_id) != applied:
+                if refresh_failed or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
                     # The guide rebuild did not land, or the config moved while the connector
                     # was provisioning (it may have applied inputs other than `applied`):
                     # keep the lineup owed so the next pass retries whole instead of
@@ -611,7 +614,7 @@ class LiveSyncer:
                 self._persist()
                 raise
             self.baseline[lineup_id] = applied
-            if refresh_failed or self.snapshot_func(self.store.get(), lineup_id) != applied:
+            if refresh_failed or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
                 self._owed.add(lineup_id)   # as in _sync: config moved mid-provision, retry whole
             else:
                 self._owed.discard(lineup_id)

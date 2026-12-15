@@ -202,7 +202,8 @@ def maintenance(cfg, action, confirm=False, ids=None, call=None):
 
 
 # Client writes. Per-key settings URLs, not JSON: PUT …/settings/<cid>/<key>/<value> sets a
-# value (cid, key and value each quoted with safe="" — dots pass through), a bare PUT ending
+# value (cid, key and value each quoted with safe="" — dots pass through, except dot-segment
+# cid/key/value ("." or "..") which set_client_setting rejects outright), a bare PUT ending
 # at the <key> sets it empty, and DELETE …/settings/<cid>/<key>
 # restores inheritance (null in the API below). The empty-vs-delete distinction is
 # load-bearing and pinned by the URL-shape tests: "" is never a DELETE, None is never a

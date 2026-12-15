@@ -776,7 +776,7 @@ class PlexHandler(BaseHTTPRequestHandler):
             status = self._passthrough(self.command)
             if status is None or status < 400 or status == 404:
                 with self.service._livetv_lock:
-                    self.service._livetv_queues.discard(int(_args[0]))
+                    self.service._livetv_queues.pop(int(_args[0]), None)
             return status
         self._answer(container())
 
@@ -830,7 +830,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         """The sidecar's own MediaProvider entries (its Live TV providers), asked with the client's token and
         its Accept, after coax's library provider and deduped by identifier. Any failure degrades to
         library-only with a warning: /media/providers must never 503 over the sidecar's livetv list."""
-        if self.service.settings().get("live_enabled") is not True:
+        if not self._live_on():
             return []   # live TV is switched off: the sidecar's providers stay unserved, and no
             # providers answer pays a sidecar round-trip for a list nobody may see
         base = self.service.identity_url()
@@ -1195,7 +1195,9 @@ class PlexHandler(BaseHTTPRequestHandler):
             now = time.monotonic()
             with self.service._livetv_lock:
                 sessions = self.service._livetv_transcodes
-                was_registered = sid in sessions   # an established session keeps its routing
+                # An established (unexpired) session keeps its routing on a failed ping;
+                # an expired leftover does not — this call's registration is rolled back.
+                was_registered = sessions.get(sid, 0) > now
                 sessions.pop(sid, None)   # reinserted at the end: dict order stays least-recently-used first
                 sessions[sid] = now + LIVETV_TRANSCODE_TTL
                 if len(sessions) > 1024:   # clients that vanish without a stop: drop the expired, then the LRU
@@ -1661,13 +1663,20 @@ class PlexHandler(BaseHTTPRequestHandler):
         (recorded by h_queue_create) and coax holds no local queue with that id: its GET/PUT/
         DELETE follow-ups are the sidecar's. A local queue with the same numeric id wins —
         coax's own queues keep being served by coax, collision or not."""
+        if not self._live_on():
+            return False
         try:
             numeric = int(queue_id)
         except (TypeError, ValueError):
             return False
         with self.service._livetv_lock:
-            recorded = numeric in self.service._livetv_queues
-        return recorded and self.service.queues.get(numeric) is None
+            until = self.service._livetv_queues.get(numeric)
+            if until is None:
+                return False
+            if until <= time.monotonic():
+                self.service._livetv_queues.pop(numeric, None)
+                return False
+        return self.service.queues.get(numeric) is None
 
     def h_queue_create(self):
         if self._livetv_request():
@@ -1676,8 +1685,15 @@ class PlexHandler(BaseHTTPRequestHandler):
                 match = re.search(rb'playQueueID["=:\s>]*"?(\d+)', body) or \
                     re.search(rb'<PlayQueue[^>]*\bid="(\d+)"', body)
                 if match:
+                    now = time.monotonic()
                     with self.service._livetv_lock:
-                        self.service._livetv_queues.add(int(match.group(1)))
+                        queues = self.service._livetv_queues
+                        qid = int(match.group(1))
+                        queues.pop(qid, None)
+                        queues[qid] = now + LIVETV_TRANSCODE_TTL
+                        if len(queues) > 1024:   # undeleted queues must not accumulate forever
+                            for old in [q for q, until in queues.items() if until <= now] or list(queues)[:512]:
+                                queues.pop(old, None)
             return status
         uri_key = _key_of(self.query.get("uri"))
         chosen = _key_of(self.query.get("key")) or uri_key or self._first_of_list(self.query.get("uri"))
@@ -1997,7 +2013,8 @@ class PlexService:
         self._livetv_transcodes = {}   # sidecar transcode session id -> monotonic deadline: its segment,
         # header, ping and stop requests name no livetv ref, so they pass through by this registry alone
         self._livetv_lock = threading.Lock()   # guards that registry: handler threads share it concurrently
-        self._livetv_queues = set()   # playQueue ids the sidecar issued for livetv creates through this facade
+        self._livetv_queues = {}   # playQueue id -> monotonic deadline: ids the sidecar issued for livetv
+        # creates through this facade (bounded/TTL like transcode sessions, under _livetv_lock)
         self._images_made = 0
         self.connector = connectmod.Connector(self.settings, data_dir, on_done=self._connected,
                                               get_config=self.get_config, on_disconnect=self._disconnected)
