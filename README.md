@@ -1676,6 +1676,9 @@ with the same commands; everything coax keeps is in `data`.
 7. **Lineups.** A default lineup holds all channels. Add more lineups if you want separate sources in the
    DVR (for example kids or sports). The switch on a lineup's card turns it off: its playlist is served empty,
    so Channels DVR drops its channels, and they come back with the same numbers when you switch it on.
+   A lineup's id comes from its name, and coax refuses a new lineup whose id would share a Channels DVR
+   source with another lineup — ids that differ only in `-`/`_`, or a split lineup beside one named like
+   its HLS part (for example `news` and `news-hls`); rename it instead.
    To number a lineup like your cable or satellite box, edit it and pick a lineup under *Use a TV provider's
    channel numbers* (the cable, satellite and streaming lineups Gracenote lists for your Auto-match region, such as
    Xfinity or DIRECTV). Numbers are then handed out in this order:

@@ -3179,6 +3179,31 @@ class Handler(BaseHTTPRequestHandler):
                 # the read, refuse rather than overwrite another surface's edit.
                 if stream_sig(channel["streams"]) != stream_sig(stream_refs(body["was_streams"], "was_streams")):
                     raise ApiError(409, "the channel's streams changed since they were read")
+            if isinstance(body.get("number"), str) and body["number"].strip() \
+                    and body.get("enabled", channel.get("enabled", True)) is not False:
+                # A single-channel renumber must not take a live game channel's pool number in a
+                # lineup that sends this channel's own number (the auto-number guard, per channel):
+                # Channels DVR files guide data under the number, so a duplicate misfiles programs.
+                value = number_value(body["number"].strip())
+                if value is not None and value != number_value(str(channel.get("number") or "")):
+                    from app.guide import output as _output
+                    for lineup in cfg.get("lineups") or []:
+                        if isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
+                            continue
+                        if lineup.get("number_lineup") or ((lineup.get("dvr") or {}).get("numbering") == "ignore"):
+                            continue
+                        if channel_id not in lineup.get("channels") or []:
+                            continue
+                        try:
+                            if channel_id not in {ch["id"] for ch in _output.listed_channels(cfg, lineup["id"])}:
+                                continue
+                            held = {number_value(str(n)) for _ch, n, _nm in _output.games(cfg, lineup)}
+                        except Exception:  # noqa: BLE001 - a failed lookup must not fail the save
+                            log.warning("could not list game channels of lineup %s for a channel renumber", lineup["id"])
+                            continue
+                        if value in held:
+                            raise bad_request("number %s is held by a live game channel in lineup %s"
+                                              % (body["number"].strip(), lineup["id"]))
             # Only a compare-and-swap caller (the panel, the Streams dialog) is refused here: a replayed
             # draft or a plain save without a base keeps the route's older contract (offerUnsaved would
             # otherwise re-offer a refused entry on every visit).
@@ -3384,7 +3409,8 @@ class Handler(BaseHTTPRequestHandler):
             # A live game channel's pool number in a shared lineup is held: the page checks it
             # from its lineup view, but a view not yet loaded (or a game that started since it
             # loaded) must not let this save duplicate it.
-            held, sent = {}, {}
+            held, sent, holders = {}, {}, {}
+            target_ids = {c["id"] for c in targets}
             for lineup in cfg.get("lineups") or []:
                 # Only a lineup that sends the channels' own numbers can clash with a game pool
                 # number: a start number, a TV lineup or DVR numbering all number by position.
@@ -3395,14 +3421,21 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     from app.guide import output as _output
                     games = _output.games(cfg, lineup)
-                    sent[lineup["id"]] = {ch["id"] for ch in _output.listed_channels(cfg, lineup["id"])}
+                    listed = _output.listed_channels(cfg, lineup["id"])
+                    sent[lineup["id"]] = {ch["id"] for ch in listed}
+                    # Current holders, read inside the lock: the page's copy may be stale (another
+                    # editor moved a channel since the dialog opened), and the server renumbers
+                    # against the config as it stands now, not as the page last saw it.
+                    holders[lineup["id"]] = {v for v in (number_value(str(ch.get("number") or "")) for ch in listed
+                                                         if ch["id"] not in target_ids and ch.get("number"))
+                                             if v is not None}
                 except Exception:  # noqa: BLE001 - a failed lookup must not fail a renumber
                     log.warning("could not list game channels of lineup %s for auto-number", lineup["id"])
                     games = []
                 if games:
                     # By value, not spelling: a game at 6000 also holds a renumber that saves as "6000.0".
                     held[lineup["id"]] = {number_value(str(n)) for _ch, n, _nm in games}
-            if held:
+            if held or holders:
                 by_lineup = {}
                 for lineup in cfg.get("lineups") or []:
                     for cid in lineup.get("channels") or []:
@@ -3418,6 +3451,9 @@ class Handler(BaseHTTPRequestHandler):
                             continue   # not sent by this lineup (event source, providers off): no clash there
                         if number_value(formatted) in held.get(lid, set()):
                             raise bad_request("number %s is held by a live game channel in lineup %s; "
+                                              "start somewhere free" % (formatted, lid))
+                        if number_value(formatted) in holders.get(lid, set()):
+                            raise bad_request("number %s is already used by another channel in lineup %s; "
                                               "start somewhere free" % (formatted, lid))
                     number += step
             number = start
@@ -5133,6 +5169,24 @@ class Handler(BaseHTTPRequestHandler):
     def h_lineups_list(self):
         return {"lineups": copy.deepcopy(self.app.store.get()["lineups"])}
 
+    @staticmethod
+    def _lineup_source_clash(cfg, lineup):
+        """(source key, other lineup id) when this lineup's Channels DVR sources would collide with
+        another lineup's (source keys strip "-"/"_", and a split lineup's HLS part takes "<id>hls",
+        so "news-hls" beside split "news" PUTs two playlists to one source), else None. The lineup
+        must already be in cfg["lineups"]. Enforced at creation/edit only: an existing colliding
+        config still loads (validate must not refuse to start coax over it)."""
+        dvr = lazy("app.channels_dvr")
+        mine = {dvr.source_key(lineup["id"], part) for part in dvr._parts(cfg, lineup["id"])}
+        for other in cfg.get("lineups") or []:
+            if other["id"] == lineup["id"]:
+                continue
+            theirs = {dvr.source_key(other["id"], part) for part in dvr._parts(cfg, other["id"])}
+            clash = mine & theirs
+            if clash:
+                return sorted(clash)[0], other["id"]
+        return None
+
     def h_lineups_create(self):
         body = self._body_object()
         name = body.get("name")
@@ -5147,30 +5201,36 @@ class Handler(BaseHTTPRequestHandler):
 
         def mutate(cfg):
             ids = {l["id"] for l in cfg["lineups"]}
-            final = lineup_id
-            if body.get("id"):
-                if final in ids:
-                    raise ApiError(409, "lineup %s already exists" % final)
-            else:
-                n = 2
-                while final in ids:
-                    final = "%s-%d" % (lineup_id, n)
-                    n += 1
+            explicit = bool(body.get("id"))
+            if explicit and lineup_id in ids:
+                raise ApiError(409, "lineup %s already exists" % lineup_id)
             if body.get("all_channels") is True:
                 members = [c["id"] for c in cfg["channels"]]
             else:
                 members = body.get("channels", [])
-            lineup = {"id": final, "name": name.strip(), "guide": body.get("guide") or "per-channel",
-                      "sort": body.get("sort") if body.get("sort") in configmod.LINEUP_SORTS else "manual",
-                      "start_number": int(body["start_number"]) if str(body.get("start_number") or "").strip().isdigit() else None,
-                      "number_lineup": number_lineup,
-                      "number_lineup_name": self._tv_name(body) if number_lineup else "",
-                      "block_start": (int(body["block_start"]) or None) if str(body.get("block_start") or "").strip().isdigit() else None,
-                      "tuner_numbers": body.get("tuner_numbers") is not False,
-                      "direct_hls": body.get("direct_hls") is True,
-                      "channels": members}
-            cfg["lineups"].append(lineup)
-            return lineup
+            final, n = lineup_id, 2
+            while True:
+                if final in ids:
+                    final, n = "%s-%d" % (lineup_id, n), n + 1
+                    continue
+                lineup = {"id": final, "name": name.strip(), "guide": body.get("guide") or "per-channel",
+                          "sort": body.get("sort") if body.get("sort") in configmod.LINEUP_SORTS else "manual",
+                          "start_number": int(body["start_number"]) if str(body.get("start_number") or "").strip().isdigit() else None,
+                          "number_lineup": number_lineup,
+                          "number_lineup_name": self._tv_name(body) if number_lineup else "",
+                          "block_start": (int(body["block_start"]) or None) if str(body.get("block_start") or "").strip().isdigit() else None,
+                          "tuner_numbers": body.get("tuner_numbers") is not False,
+                          "direct_hls": body.get("direct_hls") is True,
+                          "channels": members}
+                cfg["lineups"].append(lineup)
+                clash = self._lineup_source_clash(cfg, lineup)
+                if not clash:
+                    return lineup
+                cfg["lineups"].pop()
+                if explicit:
+                    raise bad_request("lineup id %s would share Channels DVR source %s with lineup %s; "
+                                      "choose another id" % (final, clash[0], clash[1]))
+                final, n = "%s-%d" % (lineup_id, n), n + 1
         return self.app.store.update(mutate)
 
     @staticmethod
@@ -5252,6 +5312,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body["direct_hls"], bool):
                     raise bad_request("direct_hls must be true or false")
                 lineup["direct_hls"] = body["direct_hls"]
+            clash = self._lineup_source_clash(cfg, lineup)
+            if clash:
+                raise bad_request("lineup %s would share Channels DVR source %s with lineup %s"
+                                  % (lineup["id"], clash[0], clash[1]))
             return lineup
         return self.app.store.update(mutate)
 

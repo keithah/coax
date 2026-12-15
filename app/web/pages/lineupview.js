@@ -165,7 +165,7 @@ export function rowBadge(entry, pending, stale = false) {
   if (!c) return "";
   if (c.guide_doubt) return badge("badge-warn", "Guide doubt", c.guide_doubt);
   if (c.missing_streams) return badge("badge-bad", "Stream vanished", `${c.missing_streams} stream${c.missing_streams === 1 ? "" : "s"} vanished from the provider catalog`);
-  const playable = (c.streams || []).filter(isPlayable).length;
+  const playable = new Set((c.streams || []).filter(isPlayable).map((s) => `${s.provider}:${s.stream_id}`)).size;
   if (!c.event && playable < 2) return badge("", "No backup", "Nothing to fail over to when this stream stops");
   const p = pending?.get(c.id);
   const review = !!(p && (p.guide?.cands?.length || p.backups?.length)) || (!!c.lineup_match && c.enabled === false && !(c.guide || {}).reviewed);

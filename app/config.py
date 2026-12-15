@@ -748,7 +748,6 @@ def validate(cfg):
     lineups = cfg.get("lineups")
     _require(isinstance(lineups, list), "lineups must be a list")
     lineup_ids = set()
-    lineup_keys = {}   # Channels DVR source key -> lineup id: two lineups must never share one source
     for lineup in lineups:
         _require(isinstance(lineup, dict), "each lineup must be an object")
         lid = lineup.get("id")
@@ -756,19 +755,9 @@ def validate(cfg):
                  "lineup id %r must use letters, digits, - or _" % (lid,))
         _require(lid not in lineup_ids, "lineup id %s is used twice" % lid)
         lineup_ids.add(lid)
-        # Round 29: source keys strip "-"/"_", and a split lineup's HLS part takes "<id>hls": ids like
-        # "news-hls" vs "news_hls", or split "news" beside "news-hls", would PUT different playlists to
-        # one DVR source (last write wins, the other lineup's channels missing). Reject the collision.
-        try:
-            from app import channels_dvr as _dvr
-            keys = {_dvr.source_key(lid, part) for part in _dvr._parts(cfg, lid)}
-        except Exception:  # noqa: BLE001 - a failed split check keeps the plain TS key
-            keys = {"coax" + re.sub(r"[^A-Za-z0-9]", "", lid)}
-        for key in keys:
-            _require(key not in lineup_keys,
-                     "lineup %s and lineup %s would share Channels DVR source %s; rename one"
-                     % (lid, lineup_keys.get(key), key))
-            lineup_keys[key] = lid
+        # DVR source-key collisions between lineups are refused at creation/edit in the server
+        # (h_lineups_create/h_lineup_update), not here: validate also runs on load, and an existing
+        # config whose ids collide must still start (its lineup view reports the shared source).
         _str(lineup.get("name"), "lineup %s: name" % lid)
         sn = lineup.get("start_number")
         _require(sn in (None, "") or (isinstance(sn, int) and not isinstance(sn, bool) and 0 <= sn <= 10 ** 7),

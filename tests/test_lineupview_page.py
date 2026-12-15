@@ -177,8 +177,12 @@ console.log(JSON.stringify(out));
 
     def test_no_backup_badge_counts_only_playable_streams(self):
         # Round 9: rowBadge counts playable streams, so a provider-off stream is no backup.
+        # Round 30: two copies of the same stream are one feed, still no backup.
         ch = channel(9, "Raccoon", stream("p1", "1", provider_off=True), stream("p1", "2"))
         html = self.run_js("return rowBadge(%s, new Map());" % json.dumps({"channel": ch, "row": None}))
+        self.assertEqual(re.sub(r"<[^>]+>", "", html).strip(), "No backup")
+        dup = channel(9, "Raccoon", stream("p1", "1"), stream("p1", "1"))
+        html = self.run_js("return rowBadge(%s, new Map());" % json.dumps({"channel": dup, "row": None}))
         self.assertEqual(re.sub(r"<[^>]+>", "", html).strip(), "No backup")
 
     def test_a_fastchannels_blocked_stream_is_not_playable_or_first(self):
@@ -4569,6 +4573,20 @@ const t = { matches: (s) => s === "[data-num]", value: "42", defaultValue: "40",
 await onChange({ target: t });
 return [orig.number, repl.number, t.value];""")
         self.assertEqual(got, ["40", "42", "42"])
+
+    def test_live_backups_count_distinct_playable_feeds(self):
+        # Round 30: a duplicated copy of the playing stream is no failover backup.
+        setup = """
+const refKey = (s) => s.provider + ":" + s.stream_id;
+""" + grab("const liveBackups")
+        got = self.run_js(setup, """
+const s = (id) => ({ provider: "p1", stream_id: id });
+return [
+  liveBackups({ streams: [s("11"), s("11")] }).map((x) => x.stream_id),
+  liveBackups({ streams: [s("11"), s("11"), s("21")] }).map((x) => x.stream_id),
+  liveBackups({ streams: [s("11"), s("21")] }).map((x) => x.stream_id),
+];""")
+        self.assertEqual(got, [[], ["21"], ["21"]])
 
     def test_play_first_button_only_for_playable_streams(self):
         # Round 22: in the order list, Play first is offered only for streams that can play

@@ -346,7 +346,8 @@ function renderView() {
 // ---------- Derived ----------
 const chById = (id) => S.channels.find((c) => c.id === id);
 // Backups that can actually play: enabled streams still in the catalog, after the first one.
-const liveBackups = (c) => (c.streams || []).filter(isPlayable).slice(1);
+// Distinct playable feeds after the first: a duplicated copy of the playing stream is no failover.
+const liveBackups = (c) => (c.streams || []).filter(isPlayable).filter((s, i, a) => a.findIndex((x) => refKey(x) === refKey(s)) === i).slice(1);
 // Unsaved Auto-match suggestions on this channel (a guide station or backup streams), sure ones included.
 // So is a doubtful match of a lineup's Match button: added switched off, to review until switched on or left as is.
 const hasSuggestions = (c) => { const p = S.pending.get(c.id); return !!(p && (p.guide?.cands?.length || p.backups?.length)) || (!!c.lineup_match && c.enabled === false && !(c.guide || {}).reviewed); };
