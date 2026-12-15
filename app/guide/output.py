@@ -409,7 +409,7 @@ def m3u(config, lineup_id, part=None, livetv=False):
 
     One entry per enabled channel (see listed; none when the lineup is switched off), in lineup order:
       #EXTINF:-1 channel-id="coax-<id>" tvg-id="coax-<id>" tvg-name=".." tvg-logo=".."
-        group-title=".." channel-number=".." tvc-guide-stationid="..",<name>
+        group-title=".." channel-number=".." tvg-chno=".." tvc-guide-stationid="..",<name>
       {base_url}/stream/{uuid}.ts
     tvc-guide-stationid follows the lineup's guide: always (when the channel has a station id) for
     gracenote and both, never for xmltv, and for per-channel only when the channel's mode is gracenote or both.

@@ -624,12 +624,11 @@ class Jellyfin:
         cfg = self.store.get()
         settings = cfg.get(self.DEST) or {}
         entry = dict((self.state.get("livetv") or {}).get(lineup_id) or {})
-        block = (_find_live_lineup(cfg, lineup_id, missing_ok=True) or {}).get(self.DEST) or {}
         identity = _dest_identity(settings)
-        recorded_at = str(block.get("dest_url") or entry.get("dest_url") or "").strip().rstrip("/")
+        recorded_at = str(entry.get("dest_url") or "").strip().rstrip("/")
         stale_dest = bool(recorded_at and identity and recorded_at != identity)
-        tuner_id = "" if stale_dest else (entry.get("tuner_id") or block.get("tuner_id") or "")
-        guide_id = "" if stale_dest else (entry.get("guide_id") or block.get("guide_id") or "")
+        # One whole record (see _live_recorded): ids and their destination stay together.
+        tuner_id, guide_id = self._live_recorded(cfg, lineup_id)
         out = {"in_server": False, "tuner_id": tuner_id, "guide_id": guide_id,
                "programmes_at": entry.get("programmes_at"), "shadowed": False, "error": entry.get("error", "")}
         if not (settings.get("url") or "").strip() or not self._token(settings):

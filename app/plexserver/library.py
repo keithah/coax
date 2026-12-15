@@ -444,6 +444,9 @@ class PlexLibrary:
 
     def _changed(self, snap):
         signatures = {str(p["id"]): self._signature(p) for p in self._providers()}
+        # The VOD switch itself: flipping it empties (or repopulates) the snapshot on the
+        # next recheck instead of serving the previous switch state's titles.
+        signatures["__plex_enabled__"] = bool(((self.get_config() or {}).get("plex") or {}).get("enabled"))
         return signatures != snap.stamps
 
     def _build(self, previous):
@@ -451,7 +454,10 @@ class PlexLibrary:
         from app.providers import vod as vodcat
         snap = Snapshot()
         snap.generation = (previous.generation + 1) if previous else 1
-        providers = self._providers()
+        # VOD off (live-only mode): the snapshot is empty however the picks read — the
+        # listener runs for Live TV, but no title is published. Live TV reaches Plex
+        # through the sidecar passthrough, never through this library.
+        providers = self._providers() if ((self.get_config() or {}).get("plex") or {}).get("enabled") else []
         for provider in providers:
             pid = str(provider["id"])
             signature = self._signature(provider)

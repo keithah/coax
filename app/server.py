@@ -5603,9 +5603,12 @@ class Handler(BaseHTTPRequestHandler):
         # or down dest server can stall. (A queued-but-unprovisioned lineup — block
         # present, nothing recorded yet — reports queued/off here, as before.)
         block = lineup.get(dest) or {}
-        recorded = bool((block.get("tuner_id") or block.get("guide_id")
-                         or (getattr(connector, "state", {}) or {}).get("livetv", {}).get(lineup_id, {}).get("tuner_id")
-                         or (getattr(connector, "state", {}) or {}).get("livetv", {}).get(lineup_id, {}).get("guide_id")))
+        # The connector's own whole-record reading (ids + their destination together):
+        # mixing block/state ids here could merit a remote call for ids the current
+        # destination does not hold (or skip one it does).
+        recorded_ids = connector._live_recorded(cfg, lineup_id) \
+            if hasattr(connector, "_live_recorded") else ("", "")
+        recorded = bool(recorded_ids[0] or recorded_ids[1])
         has_block = dest in lineup
         if out["live_enabled"] and out["dest_url_set"] and (has_block or recorded) \
                 and hasattr(connector, "live_status"):

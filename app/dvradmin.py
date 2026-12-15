@@ -364,6 +364,18 @@ def remove_client(cfg, cid, confirm=False, call=None):
     return call(cfg, "DELETE", "/dvr/clients/info/" + quote(cid, safe=""))
 
 
+def _setting_string(value):
+    """A settings GET value in the string form set_client_setting puts in the path: the DVR
+    answers typed JSON (bool/number/string), the write path takes strings only. Booleans
+    become true/false; numbers their plain decimal; anything else passes through unchanged
+    for set_client_setting to reject (and copy_settings to collect as a per-key failure)."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    return value
+
+
 def copy_settings(cfg, src, dst, call=None):
     """Copy every currently-set setting from client ``src`` to ``dst`` (either may be
     "global"), in sorted key order, through set_client_setting — so "" values stay bare
@@ -381,7 +393,7 @@ def copy_settings(cfg, src, dst, call=None):
     failures = []
     for key in sorted(source):
         try:
-            set_client_setting(cfg, dst, key, source[key], call=call)
+            set_client_setting(cfg, dst, key, _setting_string(source[key]), call=call)
         except channels_dvr.DvrError as exc:
             failures.append({"key": key, "error": exc.message})
         else:

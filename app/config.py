@@ -593,11 +593,11 @@ def validate(cfg):
     if plex_available():   # without Plex nothing listens on plex.port, and Settings does not show it
         _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
     _str(plex.get("identity_dir"), "plex.identity_dir")
-    # Live TV runs on live_enabled alone, so it needs the identity URL too (identity_dir's
-    # full-path rule below stays tied to enabled: only the url-ish field is mirrored).
+    # Live TV runs on live_enabled alone, so it needs the identity URL and the identity
+    # directory (the certificate lives there) whenever either switch is on.
     _url(plex.get("identity_url", ""), "plex.identity_url",
          required=plex["enabled"] or plex.get("live_enabled", False) is True)
-    if plex["enabled"]:
+    if plex["enabled"] or plex.get("live_enabled", False) is True:
         _require(plex["identity_dir"].startswith("/"), "plex.identity_dir must be a full path, like /plex-identity")
     jellyfin = cfg.get("jellyfin")
     _require(isinstance(jellyfin, dict), "jellyfin must be an object")

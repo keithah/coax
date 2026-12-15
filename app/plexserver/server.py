@@ -2272,7 +2272,10 @@ class PlexService:
     def advertise(self):
         """Keep the sidecar's customConnections on http://<Base URL host>:<plex.port> while Plex is on and connected:
         set after Connect, at startup and whenever Base URL or the port changes; a failure is retried each round."""
-        if not self.settings().get("enabled") or not self.identity_url() or not self.connected():
+        # Live-only mode advertises too: apps must be told the facade's address to reach
+        # its Live TV providers (the library snapshot stays empty while VOD is off).
+        if not (self.settings().get("enabled") or self.settings().get("live_enabled") is True) \
+                or not self.identity_url() or not self.connected():
             return
         url = connectmod.advertised(self.get_config())["url"]
         last, ok = self._advertised

@@ -109,13 +109,18 @@ class LiveDestConfigTest(unittest.TestCase):
         self.assertIn("enter an Emby API key", str(cm.exception))
         cfg["emby"]["api_key"] = "k"
         configmod.validate(cfg)
-        # Plex: the identity URL (the url-ish field only — identity_dir's path rule stays enabled's).
+        # Plex: identity URL and a full-path identity_dir (the certificate lives there; the
+        # listener runs live-only too, so both fields are required at save time).
         cfg = self.cfg()
         cfg["plex"].update(enabled=False, live_enabled=True, identity_url="", identity_dir="")
         with self.assertRaises(configmod.ConfigError) as cm:
             configmod.validate(cfg)
         self.assertIn("plex.identity_url is required", str(cm.exception))
         cfg["plex"]["identity_url"] = "http://identity:33400"
+        with self.assertRaises(configmod.ConfigError) as cm:
+            configmod.validate(cfg)
+        self.assertIn("plex.identity_dir must be a full path", str(cm.exception))
+        cfg["plex"]["identity_dir"] = "/plex-identity"
         configmod.validate(cfg)
         # Live off and missing fields: unchanged, still fine (existing configs unaffected).
         cfg = self.cfg()

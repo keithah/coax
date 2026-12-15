@@ -850,12 +850,20 @@ class DvrAdminClientWriteTests(DvrTestCase):
             ("PUT", "/dvr/clients/settings/dst/good.key/y"),
         ])
 
-    def test_copy_settings_non_string_source_value_is_a_per_key_failure(self):
-        self.fake.client_settings["src"] = {"a.num": 1, "b.str": "x"}
+    def test_copy_settings_typed_source_values_are_copied_as_strings(self):
+        # The DVR answers typed JSON (bool/number/string); the write path takes strings,
+        # so copy converts (true/false, plain decimals) instead of failing every typed key.
+        self.fake.client_settings["src"] = {"a.num": 1, "b.str": "x", "c.bool": True, "d.float": 1.5}
         result = dvradmin.copy_settings(self.cfg(), "src", "dst")
-        self.assertEqual(result["applied"], ["b.str"])
-        self.assertEqual([f["key"] for f in result["failures"]], ["a.num"])
-        self.assertIn("string", result["failures"][0]["error"])
+        self.assertEqual(result["applied"], ["a.num", "b.str", "c.bool", "d.float"])
+        self.assertEqual(result["failures"], [])
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr/clients/settings/src"),
+            ("PUT", "/dvr/clients/settings/dst/a.num/1"),
+            ("PUT", "/dvr/clients/settings/dst/b.str/x"),
+            ("PUT", "/dvr/clients/settings/dst/c.bool/true"),
+            ("PUT", "/dvr/clients/settings/dst/d.float/1.5"),
+        ])
 
     def test_copy_settings_source_get_failure_raises_and_writes_nothing(self):
         self.fake.client_settings["src"] = {"a.first": "1"}
