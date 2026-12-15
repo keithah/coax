@@ -563,7 +563,7 @@ def _poll_says_down(exc):
 
 
 def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
-             sleep=time.sleep, clock=time.monotonic, before_enabled=True):
+             sleep=time.sleep, clock=time.monotonic, before_enabled=True, dispatched=False):
     """Poll GET /dvr until it reports the server up and recording enabled — strictly
     ``{"enabled": True}`` (missing, ``false``, ``0`` or ``"false"`` all read as not up:
     fail closed) — or ``timeout`` seconds pass (``poll`` seconds apart; ``sleep``/``clock``
@@ -610,10 +610,12 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
             if not isinstance(exc, channels_dvr.DvrError):
                 log.warning("Channels DVR restore: poll GET /dvr failed unexpectedly; "
                             "treating it as still down: %s", exc)
-        if not up and answered and before_enabled:
+        if not up and answered and (before_enabled or dispatched):
             observed_down = True            # a definite not-enabled answer: the bounce was seen
-            # (a server disabled before dispatch stays disabled without bouncing: its
-            # not-enabled answers are no evidence — only down-evidence failures count)
+            # (a server disabled before dispatch with no answered dispatch staying
+            # disabled proves no bounce — only down-evidence failures count then; an
+            # answered dispatch is itself the evidence the restore ran, so its
+            # restarted-disabled answers count, and may be re-enabled below)
         if up and observed_down:
             return {"ok": True, "state": "up", "path": before_path}
         if up:                              # enabled, but no bounce was ever observed and the
@@ -625,10 +627,12 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
             sleep(min(poll, remaining))
             continue
         # Re-enable only when there is something to recover: the server was enabled
-        # before dispatch, or a bounce was actually observed. A server disabled before
-        # dispatch whose restore never landed must not be enabled as a side effect of
-        # polling (it would end enabled while the result rightly reads unconfirmed).
-        if before_enabled or observed_down:
+        # before dispatch, a bounce was actually observed, or the dispatch itself was
+        # answered (an accepted restore leaves the server disabled until this POST —
+        # skipping it would strand an accepted pre-disabled restore disabled forever).
+        # A server disabled before dispatch whose restore never landed must not be
+        # enabled as a side effect of polling.
+        if before_enabled or observed_down or dispatched:
             try:
                 call(cfg, "POST", "/dvr", {"path": before_path})
             except Exception as post_exc:      # noqa: BLE001 - logged and ignored; the next
@@ -673,14 +677,17 @@ def backup_restore(cfg, name, confirm=False, call=None, poll=RESTORE_POLL,
     call = call or channels_dvr._call
     with _restore_lock():
         before_path, before_enabled = _before_path(cfg, call)
+        dispatched = False
         try:
             call(cfg, "PUT", "/backups/restore", {"Name": name})
+            dispatched = True   # answered: the restore was accepted
         except channels_dvr.DvrError as exc:
             if not getattr(exc, "unanswered", False):
                 raise
             # never answered: the restore may not have landed — polling decides (above)
         return _wait_up(cfg, before_path, call, poll=poll, timeout=timeout,
-                        sleep=sleep, clock=clock, before_enabled=before_enabled)
+                        sleep=sleep, clock=clock, before_enabled=before_enabled,
+                        dispatched=dispatched)
 
 
 # Multipart parsing for restore-upload. Minimal stdlib-only parser (cgi is gone in 3.13):
@@ -1029,4 +1036,5 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
                 "Channels DVR answered %s for POST /backups/restore/upload: %s"
                 % (status, detail or "upload refused"), 502)
         return _wait_up(cfg, before_path, call, poll=poll, timeout=timeout,
-                        sleep=sleep, clock=clock, before_enabled=before_enabled)
+                        sleep=sleep, clock=clock, before_enabled=before_enabled,
+                        dispatched=True)   # a 2xx upload answer: the restore was accepted

@@ -521,8 +521,14 @@ class LiveSyncer:
                     now_cfg = self.store.get()
                     now_opted = [l["id"] for l in livetvdocs.dest_lineups(now_cfg, self.dest)]
                     now_existing = {str(l.get("id")) for l in now_cfg.get("lineups") or []}
+                    now_live = live_on(now_cfg, self.dest)
                 except Exception:  # noqa: BLE001 - unreadable config: keep the snapshot view
-                    now_opted, now_existing = opted, existing
+                    now_opted, now_existing, now_live = opted, existing, True
+                if not now_live:
+                    # The gate flipped off mid-sweep: switched off is a pause — no further
+                    # remote deletions start; the owed cleanups ride the next live pass.
+                    self._persist()
+                    return
                 if lineup_id in now_opted:
                     # Back in the config opted in: no longer a deleted lineup. A gone id that
                     # reappears opted in is a reused id, and its remote objects were queued

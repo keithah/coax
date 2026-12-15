@@ -1461,10 +1461,13 @@ class PlexHandler(BaseHTTPRequestHandler):
                 return False
             until, bound_hash, identity = entry
             now = time.monotonic()
-            if until <= now or identity != self._sidecar_identity():
-                # Expired, or bound to a previous sidecar destination: never route this
-                # session's fetches to whatever sidecar answers now.
+            if until <= now:
                 sessions.pop(sid, None)
+                return False
+            if identity != self._sidecar_identity():
+                # Bound to another sidecar destination: never route to this one — and
+                # never pop: this request may be a stale in-flight one for the old
+                # destination while the entry now belongs to a newer tune on this one.
                 return False
             if bound_hash != token_hash:
                 return False   # another client's session (or tokenless): not yours to fetch/renew
@@ -1480,9 +1483,17 @@ class PlexHandler(BaseHTTPRequestHandler):
             raise Refused(404, "Not Found")
         return item, part
 
+    def _refuse_if_vod_off(self):
+        """Live-only mode (VOD off, Live TV on): local playback routes refuse outright —
+        defense in depth behind the empty library snapshot, so no cached snapshot or
+        direct part id can start local playback while the listener stays up for Live TV."""
+        if not self.service.settings().get("enabled"):
+            raise Refused(404, "Not Found")
+
     def h_decision(self):
         if self._livetv_request():
             return self._livetv_passthrough()
+        self._refuse_if_vod_off()
         key = _key_of(self.query.get("path"))
         _item, part = self._playable(key)
         # The wait is bounded (another title's probe can hold the one probe lock for a minute). Past it the
@@ -1714,6 +1725,7 @@ class PlexHandler(BaseHTTPRequestHandler):
     def h_transcode_start(self, extension):
         if self._livetv_request():
             return self._livetv_passthrough()
+        self._refuse_if_vod_off()
         key = _key_of(self.query.get("path"))
         item, part = self._playable(key)
         sid = self._session_id()
@@ -1845,9 +1857,9 @@ class PlexHandler(BaseHTTPRequestHandler):
             with self.service._livetv_lock:
                 entry = self.service._livetv_transcodes.get(sid)
                 if entry is not None and entry[0] > time.monotonic() and entry[2] != identity:
-                    # Bound to a previous sidecar: that session died with the old
-                    # destination — drop the stale routing, forward nothing.
-                    self.service._livetv_transcodes.pop(sid, None)
+                    # Bound to another sidecar: forward nothing to this one — and pop
+                    # nothing: a stale stop for the old destination must not erase a
+                    # newer binding registered under the same session id.
                     self._answer(container())
                     return 200
                 if entry is not None and entry[0] > time.monotonic() and entry[1] != mine:
@@ -1880,6 +1892,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(container())
 
     def h_part(self, part_id):
+        self._refuse_if_vod_off()
         info = self.library.part(int(part_id))
         if not info:
             raise Refused(404, "Not Found")
@@ -1948,10 +1961,13 @@ class PlexHandler(BaseHTTPRequestHandler):
             if entry is None:
                 return None
             until, bound_hash, sidecar_id, identity = entry
-            if until <= now or identity != self._sidecar_identity():
-                # Expired, or bound to a previous sidecar destination: never address the
-                # replacement sidecar with an old queue's raw id.
+            if until <= now:
                 self.service._livetv_queues.pop(numeric, None)
+                return None
+            if identity != self._sidecar_identity():
+                # Bound to another sidecar destination: never address this one with the
+                # old raw id — and never pop: a stale in-flight request for the old
+                # destination must not erase a newer binding under the same visible id.
                 return None
             if bound_hash != token_hash:
                 return None   # another client's queue (or tokenless): not yours to follow up
@@ -2680,7 +2696,14 @@ class PlexService:
             self._stop_local_viewers(viewers)
 
     def _stop_local_viewers(self, viewers=None):
-        """Stop every local VOD play/conversion for the given viewers (default: all known)."""
+        """Stop every local VOD play/conversion for the given viewers (default: all known).
+        Conversions whose client never sent a timeline report are not in _viewers, so the
+        all-viewers stop also stops every conversion outright (their provider lines go)."""
+        if viewers is None:
+            try:
+                self.transcoder.stop_all()
+            except Exception:  # noqa: BLE001
+                log.exception("Plex: stopping all conversions at shutdown/live-only switch failed")
         for viewer in (self._viewers if viewers is None else viewers):
             try:
                 self.transcoder.stop_viewer(viewer)

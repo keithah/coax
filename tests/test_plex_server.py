@@ -1311,7 +1311,7 @@ class FacadeTest(unittest.TestCase):
             starter = threading.Thread(
                 target=run, args=("start", "/video/:/transcode/universal/decision?path=%s&session=s9" % livetv_path))
             starter.start()
-            time.sleep(0.4)
+            time.sleep(2.0)
             self.assertNotIn("start", outcomes)      # the replacement start is serialized behind the stop
             release_stop.set()
             stopper.join(10)

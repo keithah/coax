@@ -93,17 +93,19 @@ def dest_lineups(cfg, dest):
 
 _requested = set()          # lineup_ids that have been ensure()'d at least once
 _built_key = {}             # lineup_id -> cache key recorded only when a generate actually wrote the file
+_published_gen = {}         # lineup_id -> count of files published: a render records its key only if no other render published after it
 _inflight = {}              # lineup_id -> threading.Lock() (held while a regen is in flight)
-_guard = threading.Lock()   # protects _requested, _built_key, _inflight
+_guard = threading.Lock()   # protects _requested, _built_key, _inflight, _published_gen
 _written_local = threading.local()   # generate() sets .written=True only when its _generate replaced the file
 
 
 def _reset_for_tests():
     """Clear all module state. Called by tests in setUp to prevent cross-test contamination."""
-    global _requested, _built_key, _inflight
+    global _requested, _built_key, _inflight, _published_gen
     with _guard:
         _requested = set()
         _built_key = {}
+        _published_gen = {}
         _inflight = {}
 
 
@@ -257,9 +259,12 @@ def ensure(lineup_id, cfg, browser, now=None, get_cfg=None):
     if action == "first_gen":
         # Synchronous under the inflight lock (already acquired above).
         try:
+            with _guard:
+                gen_before = _published_gen.get(lineup_id, 0)
             result, written = _generate_written(lineup_id, cfg, browser, now=now)
             with _guard:
-                if result and written and current_key is not None and _still_current():
+                if result and written and current_key is not None and _still_current() and \
+                        _published_gen.get(lineup_id, 0) == gen_before + 1:
                     _built_key[lineup_id] = current_key
             return result if result else (path if os.path.exists(path) else None)
         except Exception:
@@ -271,9 +276,12 @@ def ensure(lineup_id, cfg, browser, now=None, get_cfg=None):
     # action == "spawn_regen": key changed, lock acquired, spawn background thread.
     def _regen():
         try:
+            with _guard:
+                gen_before = _published_gen.get(lineup_id, 0)
             result, written = _generate_written(lineup_id, cfg, browser, now=now)
             with _guard:
-                if result and written and current_key is not None and _still_current():
+                if result and written and current_key is not None and _still_current() and \
+                        _published_gen.get(lineup_id, 0) == gen_before + 1:
                     # The captured key this regen was started for, not a recomputation at completion.
                     _built_key[lineup_id] = current_key
         except Exception:
@@ -382,9 +390,16 @@ def prepare_lineups(cfg, browser, now=None, only=None, get_cfg=None):
             fresh_key = _cache_key(lineup_id, fresh_cfg, browser)
             if fresh_key is None or built == fresh_key or fresh_key != current_key:
                 continue   # regenerated, uncomputable, or inputs moved on while waiting
+            with _guard:
+                gen_before = _published_gen.get(lineup_id, 0)
             result, written = _generate_written(lineup_id, fresh_cfg, browser, now=now)
             with _guard:
-                if result and written:
+                # Record only if this render is still the latest publish AND its inputs
+                # are still current: a config flip during generation (programmes are read
+                # from current config by the browser) must not mark the older key built
+                # over the newer file — the next tick regenerates.
+                if result and written and _published_gen.get(lineup_id, 0) == gen_before + 1 and \
+                        (get_cfg is None or _cache_key(lineup_id, get_cfg(), browser) == current_key):
                     _built_key[lineup_id] = current_key
         except Exception:
             log.exception("livetv.prepare_lineups: generate failed for lineup %s", lineup_id)
@@ -427,7 +442,11 @@ def _generate_written(lineup_id, cfg, browser, now=None):
     """
     _written_local.written = False
     result = generate(lineup_id, cfg, browser, now=now)
-    return result, bool(getattr(_written_local, "written", False))
+    written = bool(getattr(_written_local, "written", False))
+    if written:
+        with _guard:
+            _published_gen[lineup_id] = _published_gen.get(lineup_id, 0) + 1
+    return result, written
 
 
 def generate(lineup_id, cfg, browser, now=None):

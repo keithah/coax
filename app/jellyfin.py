@@ -601,17 +601,31 @@ class Jellyfin:
             if (not tuner_id or not guide_id) and (before_had_block or before_had_state):
                 # A create whose answer was lost (timeout) can have committed server-side
                 # with no recorded Id: adopt by the exact Url/Path provisioning uses, or
-                # Remove would clear the local record and orphan the server object.
-                try:
-                    m3u_url, xml_url = _live_urls(cfg, lineup_id)
-                    conf = self._live_config(settings)
-                except JellyfinError:
-                    pass
-                else:
-                    if not tuner_id:
-                        tuner_id = next((t.get("Id") or "" for t in conf["TunerHosts"] if t.get("Url") == m3u_url), "")
-                    if not guide_id:
-                        guide_id = next((p.get("Id") or "" for p in conf["ListingProviders"] if p.get("Path") == xml_url), "")
+                # Remove would clear the local record and orphan the server object. Only
+                # for this destination's own incarnation: a block/state stamped for another
+                # server never authorizes discovery deletions on this one (a same-Url
+                # tuner manually configured here is not ours to delete).
+                recorded_dest = str(before_blk.get("dest_url") or
+                                    ((self.state.get("livetv") or {}).get(lineup_id) or {}).get("dest_url") or "").strip().rstrip("/")
+                if not recorded_dest or recorded_dest == _dest_identity(settings):
+                    try:
+                        m3u_url, xml_url = _live_urls(cfg, lineup_id)
+                    except JellyfinError:
+                        pass
+                    else:
+                        try:
+                            conf = self._live_config(settings)
+                        except JellyfinError:
+                            # Partial record + failed discovery read: keep the records
+                            # for a retry instead of deleting the recorded half and
+                            # orphaning the undiscovered other half with no reference.
+                            if tuner_id or guide_id:
+                                raise
+                        else:
+                            if not tuner_id:
+                                tuner_id = next((t.get("Id") or "" for t in conf["TunerHosts"] if t.get("Url") == m3u_url), "")
+                            if not guide_id:
+                                guide_id = next((p.get("Id") or "" for p in conf["ListingProviders"] if p.get("Path") == xml_url), "")
             before_added = str((self.state.get("livetv", {}).get(lineup_id) or {}).get("added_at") or "")
             if not tuner_id and not guide_id:
                 lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True)
