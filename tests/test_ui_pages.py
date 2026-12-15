@@ -345,6 +345,8 @@ console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev), s
         act = re.search(r'class="[^"]*src-only[^"]*" data-act="([^"]+)"', ev_html)
         self.assertIsNotNone(act)
         self.assertIn('class="meta src-note"', ev_html)
+        # Round 20: the rendered button itself starts collapsed, matching its hidden note.
+        self.assertIn('aria-expanded="false"', ev_html)
         click = re.search(r"^async function onClick\(.*?^}\n", src, re.S | re.M).group(0)
         noted = run("""
 const note = { hidden: true };

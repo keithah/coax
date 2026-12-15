@@ -54,7 +54,7 @@ export async function mount(el) {
   watchAutoMatch();
   loadCatalogGroups().then(() => loadCatalog());
 }
-export function unmount() { clearTimeout(amTimer); clearTimeout(viewTimer); S?.narrow?.removeEventListener("change", onNarrow); S = null; }
+export function unmount() { clearTimeout(amTimer); clearTimeout(viewTimer); document.removeEventListener("visibilitychange", onFollowVisible); followSt = null; S?.narrow?.removeEventListener("change", onNarrow); S = null; }
 // Crossing 900 px flips between the grid and the list (a stored grid choice still lists on a phone).
 function onNarrow() { renderFrame(); }
 
@@ -221,19 +221,29 @@ async function loadView(depth = 0) {
     const nowIds = new Set();
     for (const r of v.rows || []) if (r.channel != null) nowIds.add(r.channel);
     for (const k of Object.keys(v.not_sent || {})) nowIds.add(Number(k));
-    const have = new Set(S.channels.map((c) => c.id));
-    const rowIds = new Set(v.rows.filter((r) => r.channel != null).map((r) => r.channel));
-    const mismatch = new Set([
-      ...[...nowIds].filter((id) => !have.has(id)),
-      ...[...have].filter((id) => !nowIds.has(id)),
-      ...S.channels.filter((c) => (c.enabled !== false && v.not_sent?.[String(c.id)] === "off")
-                                  || (c.enabled === false && rowIds.has(c.id))).map((c) => c.id),
-    ]);
-    const key = [...mismatch].sort((a, b) => a - b).join(",");
-    if (mismatch.size && key !== st._reconcileKey) {
+    const byId = new Map(S.channels.map((c) => [c.id, c]));
+    const rowIds = new Set((v.rows || []).filter((r) => r.channel != null).map((r) => r.channel));
+    // Tokens, not bare ids: the same channel flipping enabled state or name again must not read
+    // as the already-reconciled mismatch (its token differs), while a persistent mismatch (a
+    // channel the view never lists) keeps one key and reloads once.
+    const tokens = new Set();
+    for (const id of nowIds) if (!byId.has(id)) tokens.add(`a${id}`);
+    for (const c of S.channels) {
+      if (!nowIds.has(c.id)) tokens.add(`r${c.id}`);
+      else if (c.enabled !== false && v.not_sent?.[String(c.id)] === "off") tokens.add(`off${c.id}`);
+      else if (c.enabled === false && rowIds.has(c.id)) tokens.add(`on${c.id}`);
+    }
+    for (const r of v.rows || []) {
+      const c = r.channel != null ? byId.get(r.channel) : null;
+      if (c && c.name !== r.name) tokens.add(`n${r.channel}:${r.name}`);
+    }
+    const key = [...tokens].sort().join(",");
+    if (!tokens.size) st._reconcileKey = "";   // clean again: a later identical change reconciles afresh
+    else if (key !== st._reconcileKey) {
       const ok = await reload(true);
-      if (ok) st._reconcileKey = key;
-      return;
+      if (ok) { st._reconcileKey = key; return; }
+      if (S !== st || seq !== viewSeq) return;
+      S.view = v; renderView(); return;   // the reload failed: keep this view, retry next follow
     }
   }
   S.view = v;
@@ -1038,6 +1048,7 @@ async function onClick(e) {
       break;
     }
     case "cat-add": busy(a, addFromCatalog); break;
+    case "cat-retry": loadCatalog(); break;   // direct: a search input event would reset the page and selections
     case "cat-prev": S.cat.offset = Math.max(0, S.cat.offset - PER_PAGE); loadCatalog(); break;
     case "cat-next": S.cat.offset += PER_PAGE; loadCatalog(); break;
     case "cat-clear": S.cat.selected.clear(); renderCatalogList(); break;
@@ -2029,6 +2040,9 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
       const [x] = streams.splice(at, 1);
       if (drag.anchor === null) {
         streams.unshift(x); drag.s = x; drag.i = 0;
+      } else if (streams.filter((o) => refKey(o) === drag.anchor.key)
+                     .map((o) => o.disabled ? "1" : "0").join("") !== drag.anchor.frag) {
+        streams.splice(at, 0, x); cancelDrag(); return false;   // anchor copies removed/reordered: ambiguous
       } else {
         let seen = -1, pos = -1;
         for (let i = 0; i < streams.length; i++) {
@@ -2127,7 +2141,8 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
       const p = others[Math.min(to, others.length) - 1];
       let occ = 0;
       for (let i = 0; i < others.indexOf(p); i++) if (refKey(others[i]) === refKey(p)) occ++;
-      drag.anchor = {key: refKey(p), occ, disabled: !!p.disabled};
+      drag.anchor = {key: refKey(p), occ, disabled: !!p.disabled,
+                     frag: others.filter((o) => refKey(o) === refKey(p)).map((o) => o.disabled ? "1" : "0").join("")};
     }
     const [x] = streams.splice(drag.i, 1);
     streams.splice(to, 0, x);
@@ -2697,7 +2712,7 @@ function renderCatalogList() {
   if (c.loading && !c.items.length) {
     list.innerHTML = Array.from({ length: 9 }, (_, i) => `<div class="cat-row"><span class="skel" style="width:18px;height:18px"></span><span class="skel" style="width:28px;height:28px;border-radius:7px"></span><span style="flex:1"><span class="skel" style="width:${50 + ((i * 23) % 40)}%"></span></span></div>`).join("");
   } else if (c.error) {
-    list.innerHTML = `<div class="empty" style="padding:32px 16px">${icon("alert", 'style="width:28px;height:28px;color:var(--bad)"')}<p>${esc(c.error)}</p><button class="btn btn-sm" data-act="cat-retry" onclick="this.closest('.catalog').querySelector('#catQ').dispatchEvent(new Event('input'))">Retry</button></div>`;
+    list.innerHTML = `<div class="empty" style="padding:32px 16px">${icon("alert", 'style="width:28px;height:28px;color:var(--bad)"')}<p>${esc(c.error)}</p><button class="btn btn-sm" data-act="cat-retry">Retry</button></div>`;
   } else if (!c.items.length) {
     list.innerHTML = S.providers.length
       ? `<div class="empty" style="padding:36px 16px"><h3>No streams</h3><p class="small">${c.q ? "Nothing matches this search." : "Pick groups for your providers on the Providers page, then refresh."}</p></div>`

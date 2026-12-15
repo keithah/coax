@@ -627,14 +627,34 @@ class Route(Served):
             calls.append(1)
             if len(calls) == 1:
                 self.app.dvr_devices_gen += 1   # a push landed while this read was in flight
-                return []                        # the pre-push answer: coax-1 would read missing
+                # Round 20: a distinguishable pre-push answer (wrong number), so returning it
+                # instead of the retry fails the diff/added assertions below.
+                return [device("M3U-coaxmain", theirs("coax-1", "99", "Raccoon News"))]
             return fresh
 
         with mock.patch("app.channels_dvr.devices", side_effect=read):
             view = get()
         self.assertEqual(len(calls), 2)
         self.assertTrue(view["checked"])
+        self.assertTrue(view["lineups"][0]["added"])
         self.assertEqual(view["rows"][0]["diff"], [])
+
+    def test_route_reports_unchecked_when_a_push_lands_during_both_reads(self):
+        # Round 20: a push during the retry too leaves no current answer: the view is unchecked
+        # with no error, and nothing from either read is cached.
+        get = self.serve("http://dvr.example:8089")
+        calls = []
+
+        def read(_cfg):
+            calls.append(1)
+            self.app.dvr_devices_gen += 1   # a push lands during every read
+            return [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+
+        with mock.patch("app.channels_dvr.devices", side_effect=read):
+            view = get()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
+        self.assertIsNone(self.app.dvr_devices)
 
     def test_concurrent_reads_share_one_dvr_read(self):
         answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
@@ -688,7 +708,9 @@ class Route(Served):
             if len(calls) == 1:
                 entered.set()
                 release.wait(10)
-                return []          # the pre-push answer: coax-1 would read missing
+                # Round 20: distinguishable pre-push answer (wrong number), so returning it
+                # instead of the retry fails the assertions below.
+                return [device("M3U-coaxmain", theirs("coax-1", "99", "Raccoon News"))]
             return answer
 
         result = {}

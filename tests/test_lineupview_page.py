@@ -273,12 +273,19 @@ console.log(JSON.stringify(out));
         self.assertEqual(self.run_js("return tabWith(%s, %s, '', () => false);" % (json.dumps(VIEW), json.dumps(CHANNELS))), "")
 
     def test_shift_range_over_twin_rows_maps_row_keys_to_channels(self):
-        rows = self.run_js("return tabRows('dvr', %s, %s);" % (json.dumps(VIEW), json.dumps(CHANNELS)))
+        # Round 20: the twins are separated by other rows (Main Raccoon, Main Cat, Main Dog,
+        # Kids Raccoon), so resolving the Kids anchor to Raccoon's first row by channel id
+        # would stretch the range over Cat and select it too.
+        local_view = {"checked": True, "checked_at": 0, "error": "",
+                      "lineups": VIEW["lineups"],
+                      "rows": [view_row("main", 1, "1", "Raccoon Network HD"), view_row("main", 2, "5", "Cat Courtroom"),
+                               view_row("main", 3, "6", "Dog Days"), view_row("kids", 1, "101", "Raccoon Network HD")],
+                      "extra": [], "not_sent": {}, "others": [], "matches": {}}
+        local_channels = [RACCOON, CATS, channel(3, "Dog Days", stream("p1", "13"), lineups=["main"])]
+        rows = self.run_js("return tabRows('dvr', %s, %s);" % (json.dumps(local_view), json.dumps(local_channels)))
         rng = lambda a, b, shift=True: self.run_js("return rangeIds(%s, %s, %s, %s);" % (json.dumps(rows), json.dumps(a), json.dumps(b), json.dumps(shift)))
-        # From Cat Courtroom (first row) to Raccoon's Main row: the game row between is skipped, Raccoon taken once.
-        self.assertEqual(rng("main:coax-2", "main:coax-1"), [2, 1])
-        # From Raccoon's Kids row (last) back to its Main row: only Raccoon, never Cat Courtroom.
-        self.assertEqual(rng("kids:coax-1", "main:coax-1"), [1])
+        self.assertEqual(rng("kids:coax-1", "main:coax-3"), [3, 1])   # Dog and Raccoon only, never Cat
+        self.assertEqual(rng("main:coax-1", "kids:coax-1"), [1, 2, 3])
         self.assertEqual(rng(None, "main:coax-1"), [1])
         self.assertEqual(rng("main:coax-2", "kids:coax-1", False), [1])
 
@@ -1914,7 +1921,7 @@ await sidePanel(ch0);
 let resolveGate;
 gate = { promise: new Promise((r) => { resolveGate = r; }) };
 opFn({ type: "disable", key: "p1:11", occ: 0, wasDisabled: true, disabled: false });
-S = null;
+S = {};   // a new page state, not null: only the identity check rejects this completion (Round 20)
 resolveGate({ id: 1, name: "Raccoon", streams: [
   { provider: "p1", stream_id: "11", name: "A", disabled: true },
   { provider: "p2", stream_id: "21", name: "B" },
@@ -1938,7 +1945,7 @@ await sidePanel(ch0);
 let resolveGate;
 gate = { promise: new Promise((r) => { resolveGate = r; }) };
 opFn({ type: "disable", key: "p1:11", occ: 0, wasDisabled: true, disabled: false });
-S = null;
+S = {};   // a new page state, not null: only the identity check rejects this completion (Round 20)
 resolveGate({ id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(stored)) });
 await new Promise((r) => setTimeout(r, 20));
 return calls;""")
@@ -1961,7 +1968,8 @@ const $ = (sel) => ({ "#bQ": searchQ, "#bRes": resBox, "#bSugg": resBox, "#bProv
   "#bAll": allBox, "#bConflict": box, "[data-save]": saveBtn })[sel] || null;
 const modalEl = { addEventListener(n, f) { handlers[n] = f; }, querySelector: () => null, querySelectorAll: () => [] };
 const openModal = () => ({ el: modalEl, close() { calls.push(["close"]); } });
-const orderList = () => () => {};
+let draftStreams = null;
+const orderList = (el, streams) => { draftStreams = streams; return () => {}; };
 let updates = 0;
 const fresh = [{ provider: "p1", stream_id: "99", name: "Fresh" }];
 const api = {
@@ -1987,8 +1995,11 @@ let S = { pending: new Map(), providers: [] };
             + grab("streamsModal")
         got = self.run_js_async(setup, """
 streamsModal({ id: 1, name: "Raccoon", streams: [{ provider: "p1", stream_id: "11", name: "A" }] });
+// Round 20: an unsaved edit sits in the draft before the 409, and must still be there after it
+// (a handler that discards the draft on conflict would pass the old assertions on the pristine list).
+draftStreams.push({ provider: "p1", stream_id: "12", name: "Edited" });
 await saveBtn.onclick({ currentTarget: saveBtn });
-const after409 = [box.hidden, updates];
+const after409 = [box.hidden, updates, draftStreams.map((s) => s.stream_id)];
 await saveBtn.onclick({ currentTarget: saveBtn });   // refused while the conflict stands
 const refused = updates;
 const loadBtn = {};
@@ -1998,12 +2009,13 @@ const afterLoad = [box.hidden, calls.filter((c) => c[0] === "getChannel").length
 await saveBtn.onclick({ currentTarget: saveBtn });
 return [calls, after409, refused, afterLoad, updates];""")
         calls, after409, refused, afterLoad, updates = got
-        self.assertEqual(after409, [False, 1])     # callout shown, one attempted update
+        self.assertEqual(after409, [False, 1, ["11", "12"]])     # callout shown, one attempt, edited draft kept
         self.assertEqual(refused, 1)               # Save refused: no second update went out
         self.assertEqual(afterLoad, [True, 1])     # current loaded once, callout hidden again
         self.assertEqual(updates, 2)
         sent = [c[2] for c in calls if c[0] == "update"]
         self.assertEqual(sent[0]["was_streams"], [{"provider": "p1", "stream_id": "11"}])
+        self.assertEqual(sent[0]["streams"], [{"provider": "p1", "stream_id": "11"}, {"provider": "p1", "stream_id": "12"}])   # the edited draft was sent
         self.assertEqual(sent[1]["was_streams"], [{"provider": "p1", "stream_id": "99"}])   # the fresh base
         self.assertEqual(sent[1]["streams"], [{"provider": "p1", "stream_id": "99"}])
         self.assertIn(["toast", "Streams changed elsewhere",
@@ -2174,7 +2186,7 @@ const sig = { sel: "[data-grid-first]", value: "", typed: false, start: null, en
 """ % (json.dumps(page), json.dumps(fresh)) + grab("postSaveFocusSig") + grab("saveFirst")
         got = self.run_js_async(setup, """
 const done = saveFirst(page, "p1", sig, postSaveFocusSig(sig), "11", false);
-S = null;
+S = {};   // a new page state, not null: only the identity check rejects this completion (Round 20)
 resolveGet(JSON.parse(JSON.stringify(fresh)));
 await done;
 await new Promise((r) => setTimeout(r, 10));
@@ -2202,7 +2214,7 @@ const sig = { sel: "[data-grid-first]", value: "", typed: false, start: null, en
         got = self.run_js_async(setup, """
 const done = saveFirst(channel, "p1", sig, postSaveFocusSig(sig), "11", false);
 await new Promise((r) => setTimeout(r, 10));
-S = null;
+S = {};   // a new page state, not null: only the identity check rejects this completion (Round 20)
 resolveOrders({ updated: [1], stale: [] });
 await done;
 await new Promise((r) => setTimeout(r, 10));
@@ -2234,7 +2246,7 @@ const sig = { sel: "[data-grid-first]", value: "", typed: false, start: null, en
         return self.run_js_async(setup, """
 const done = saveFirst(channel, "p1", sig, postSaveFocusSig(sig), "11", false);
 await new Promise((r) => setTimeout(r, 10));
-S = null;
+S = {};   // a new page state, not null: only the identity check rejects this completion (Round 20)
 %s
 await done;
 await new Promise((r) => setTimeout(r, 10));
@@ -2283,7 +2295,7 @@ let S = { view: { matches: {} }, providers: [], channels: [] };
 useFirstPreview("p1", %s);
 const done = applyBtn.onclick({ currentTarget: applyBtn });
 await new Promise((r) => setTimeout(r, 10));
-S = null;
+S = {};   // a new page state, not null: only the identity check rejects this completion (Round 20)
 resolveOrders({ updated: [1], stale: [] });
 await done;
 await new Promise((r) => setTimeout(r, 10));
@@ -2832,7 +2844,7 @@ await sidePanel(ch0);
 let resolveGate;
 gate = { promise: new Promise((r) => { resolveGate = r; }) };
 opFn({ type: "remove", key: "p1:11", occ: 0, wasDisabled: false });
-S = null;
+S = {};   // a new page state, not null: only the identity check rejects this completion (Round 20)
 resolveGate({ id: 1, name: "Raccoon", streams: [{ provider: "p2", stream_id: "21", name: "B" }] });
 await new Promise((r) => setTimeout(r, 20));
 return [calls, drawCalls, draftStreams.map((s) => s.provider + ":" + s.stream_id), settleCalls];""")
@@ -2846,7 +2858,7 @@ await sidePanel(ch0);
 let resolveGate;
 gate = { promise: new Promise((r) => { resolveGate = r; }) };
 opFn({ type: "disable", key: "p1:11", occ: 0, wasDisabled: false, disabled: true });
-S = null;
+S = {};   // a new page state, not null: only the identity check rejects this completion (Round 20)
 resolveGate({ id: 1, name: "Raccoon", streams: [{ provider: "p1", stream_id: "11", name: "A" }] });
 await new Promise((r) => setTimeout(r, 20));
 return [calls, drawCalls, draftStreams.map((s) => s.provider + ":" + s.stream_id)];""")
@@ -2860,7 +2872,7 @@ await sidePanel(ch0);
 let resolveGate;
 gate = { promise: new Promise((r) => { resolveGate = r; }) };
 opFn({ type: "remove", key: "p1:11", occ: 0, wasDisabled: false });
-S = null;
+S = {};   // a new page state, not null: only the identity check rejects this completion (Round 20)
 resolveGate({ id: 1, name: "Raccoon", streams: [{ provider: "p1", stream_id: "11", name: "A" }] });
 await new Promise((r) => setTimeout(r, 20));
 return [calls, drawCalls];""")
@@ -3533,7 +3545,7 @@ let reloadCalls = 0;
 const api = {
   lineupView: async () => ({ lineups: [], rows: [{ key: "main:coax-9", lineup: "main", channel: 9, game: false, number: "40", name: "New", station: "", diff: [] }], not_sent: {"1": "no_lineup"} }),
 };
-const reload = async () => { reloadCalls++; S.channels = [{ id: 1 }, { id: 9 }]; return true; };
+const reload = async () => { reloadCalls++; S.channels = [{ id: 1 }, { id: 9, name: "New" }]; return true; };
 const renderView = () => {};
 const toastError = () => {};
 let S = { channels: [{ id: 1 }], view: null };
@@ -3699,7 +3711,7 @@ const api = { lineupView: async () => ({ lineups: [],
   rows: [{ key: "main:coax-2", lineup: "main", channel: 2, game: false, number: "42", name: "Two", station: "", diff: [] }],
   not_sent: {"1": "off", "9": "no_lineup"} }) };
 const reload = async () => { reloadCalls++;
-  S.channels = [{ id: 1, enabled: false }, { id: 2, enabled: true }, { id: 9, enabled: true }]; return true; };
+  S.channels = [{ id: 1, enabled: false }, { id: 2, enabled: true, name: "Two" }, { id: 9, enabled: true }]; return true; };
 const renderView = () => {};
 const toastError = () => {};
 let S = { channels: [{ id: 1, enabled: true }, { id: 2, enabled: false }], view: null };
@@ -3787,6 +3799,94 @@ return root.innerHTML;""")
         self.assertIsNotNone(panel)
         self.assertNotIn("inert", panel.group(0))
         self.assertIn("CATMARK", html)
+
+
+    def test_order_list_drag_cancels_when_the_anchors_copies_change(self):
+        # Round 20: dragging A after the second B (anchor copies "00"); a rebuild where another
+        # editor removed the first B leaves one copy ("0"), so the anchor no longer names the
+        # copy it meant: the drag cancels and emits no move.
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "12", name: "B" },
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p1", stream_id: "12", name: "B" },
+  { provider: "p1", stream_id: "13", name: "C" },
+];
+const draw = orderList(el, streams, { onOp });
+let threw = false;
+try {
+  listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { dataset: { i: "1" } } : null) },
+    button: 0, clientY: 30, pointerId: 1 });
+  listHandlers.pointermove({ pointerId: 1, clientY: 55, preventDefault() {} });   // A after second B
+  const fresh = [{ provider: "p1", stream_id: "12", name: "B" }, { provider: "p1", stream_id: "11", name: "A" },
+                 { provider: "p1", stream_id: "13", name: "C" }];
+  streams.splice(0, streams.length, ...fresh);
+  draw();
+  listHandlers.pointerup({ pointerId: 1 });
+} catch (e) { threw = true; }
+return [threw, ops, streams.map((s) => s.name)];""")
+        self.assertEqual(got, [False, [], ["B", "A", "C"]])
+
+    def test_load_view_follow_failed_reload_keeps_view_and_flips_reconcile_again(self):
+        # Round 20: (a) a failed quiet reload still applies the follow view and retries next
+        # follow; (b) an enabled flip back without a clean follow in between still reconciles
+        # (its token differs from the stored one); (c) after a clean follow the same flip
+        # reconciles again (the key was cleared).
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let reloadCalls = 0, failFirst = true;
+let view = { lineups: [], rows: [], not_sent: {"1": "off"} };
+const api = { lineupView: async () => view };
+const reload = async () => { reloadCalls++;
+  if (failFirst) { failFirst = false; return false; }
+  S.channels = view.rows.filter((r) => r.channel != null)
+    .map((r) => ({ id: r.channel, enabled: true, name: r.name }))
+    .concat(Object.keys(view.not_sent).map((k) => ({ id: Number(k), enabled: view.not_sent[k] !== "off", name: "Ch" + k })));
+  return true; };
+const renderView = () => {};
+const toastError = () => {};
+const row1 = { key: "main:coax-1", lineup: "main", channel: 1, game: false, number: "40", name: "Ch1", station: "", diff: [] };
+let S = { channels: [{ id: 1, enabled: true, name: "Ch1" }], view: null };
+globalThis.setTimeout = () => 4242;
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+const seen = [];
+await loadView(2); seen.push([reloadCalls, S.view.not_sent["1"], S.channels[0].enabled]);   // fail: view kept
+await loadView(2); seen.push([reloadCalls, S.channels[0].enabled]);                          // retry succeeds
+view = { lineups: [], rows: [row1], not_sent: {} };
+await loadView(2); seen.push([reloadCalls, S.channels[0].enabled]);                          // flip back: reconciles
+await loadView(2); seen.push([reloadCalls, S.channels[0].enabled]);                          // clean: key cleared
+view = { lineups: [], rows: [], not_sent: {"1": "off"} };
+await loadView(2); seen.push([reloadCalls, S.channels[0].enabled]);                          // same flip again: reconciles
+return seen;""")
+        self.assertEqual(got, [[1, "off", True], [2, False], [3, True], [3, True], [4, False]])
+
+    def test_catalog_retry_reloads_the_same_page_without_clearing_selections(self):
+        # Round 20: Retry calls loadCatalog directly (same provider/group/q/offset), so a failed
+        # page 2 load keeps page 1 selections; it does not dispatch a search input event.
+        setup = """
+const calls = [], renders = [];
+const api = { streams: async (b) => { calls.push(b); return { items: [], total: 0 }; } };
+const normalizePage = (r) => r;
+const renderCatalogList = () => renders.push(1);
+let catSeq = 0;
+const PER_PAGE = 100;
+const busy = async (btn, fn) => { await fn(); };
+const toast = () => {}, toastError = () => {};
+let S = { cat: { open: true, provider: "p1", group: "News", q: "ado", offset: 100, loading: false,
+                 error: "boom", items: [], total: 0, selected: new Map([["k1", {stream_id: "1"}]]) },
+  providers: [], view: null };
+const a = { dataset: { act: "cat-retry" }, closest: (s) => (s === "[data-act]" ? a : null) };
+""" + grab("loadCatalog") + grab("onClick")
+        got = self.run_js_async(setup, """
+await onClick({ target: { matches: () => false, closest: (s) => (s === "[data-act]" ? a : null) } });
+return [calls, S.cat.offset, S.cat.selected.size, S.cat.error];""")
+        self.assertEqual(got, [[{"provider": "p1", "group": "News", "q": "ado", "offset": 100, "limit": 100}], 100, 1, None])
 
 
 if __name__ == "__main__":
