@@ -958,6 +958,36 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(self.request(
             "/video/:/transcode/universal/decision?path=%2Flibrary%2Fmetadata%2F999999")[0].status, 404)
 
+    def test_live_switch_off_blocks_livetv_forwarding(self):
+        # Live TV off: livetv-marked playback falls through to the owned routes (404, not
+        # the sidecar echo), direct livetv passthrough paths are refused before the
+        # sidecar is asked, and providers stay library-only (covered by the merge test).
+        saved = self.cfg["plex"]["live_enabled"]
+        try:
+            self.cfg["plex"]["live_enabled"] = False
+            livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
+            resp, body = self.request(
+                "/video/:/transcode/universal/decision?path=%s&session=s9" % livetv_path,
+                accept="application/json")
+            self.assertEqual(resp.status, 404, body)
+            self.assertNotIn(b'"path"', body)
+            self.sidecar.requests.clear()
+            resp, _body = self.request("/livetv/dvrs/4/channels/coax-1/tune", method="POST")
+            self.assertEqual(resp.status, 404)
+            self.assertNotIn(("POST", "/livetv/dvrs/4/channels/coax-1/tune"), self.sidecar.requests)
+        finally:
+            self.cfg["plex"]["live_enabled"] = saved
+
+    def test_library_snapshot_is_empty_when_vod_is_off(self):
+        # Live-only mode: the listener runs, but the library snapshot publishes no titles
+        # however the picks read (Live TV arrives via the sidecar passthrough, not here).
+        import importlib
+
+        library_mod = importlib.import_module("app.plexserver.library")
+        cfg = {"plex": {"enabled": False}, "providers": [{"id": "p1", "enabled": True}]}
+        lib = library_mod.PlexLibrary(lambda: cfg, lambda: "")
+        self.assertEqual([s["count"] for s in lib.section_list()], [0, 0])
+
     def test_livetv_playqueue_followups_pass_through(self):
         # The sidecar's queue id from a livetv create is remembered: its GET/PUT/DELETE
         # follow-ups pass through instead of meeting coax's local queue store (404), and a

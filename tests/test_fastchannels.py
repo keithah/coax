@@ -608,10 +608,11 @@ class ResolveTests(unittest.TestCase):
                                                            "license_type": "widevine"})
         self.assertEqual(block["manifest_url"], "https://cdn.example/a.m3u8")   # absolute: as supplied
 
-    def test_transient_same_manifest_rotated_license_takes_the_fresh_set_atomically(self):
-        # A paired capture with headers; then the same manifest with a rotated license
-        # and a transient probe failure: the fresh license set wins whole — prior
-        # headers captured for the old license must not ride beside the new license.
+    def test_transient_same_manifest_rotated_license_is_not_promoted(self):
+        # A paired capture; then the same manifest with a rotated license and a transient
+        # probe failure: neither license set is kept — the prior was proved against the
+        # old license URL and the fresh one was never probed — so the entry is dropped
+        # to uncaptured and the next pass retries instead of promoting either unverified.
         self.serve_preview(channel={"custom_headers": {"X-H": "1"}})
         self.serve_manifest()
         self.assertEqual(fastchannels.resolve(self.provider, "2709")["license_url"],
@@ -619,8 +620,11 @@ class ResolveTests(unittest.TestCase):
         self.serve_preview(channel={"license_url": "https://lic.example/y"})
         self.fake.set("/preview/drm/x.m3u8", (500, {}, b"boom"))
         got = fastchannels.resolve(self.provider, "2709")
-        self.assertEqual(got["license_url"], "https://lic.example/y")
+        self.assertNotIn("license_url", got)
+        self.assertNotIn("preview_url", got)
         self.assertNotIn("custom_headers", got)
+        from app import fcsync
+        self.assertFalse(fcsync._captured(got))
 
     def test_transient_never_paired_prior_entry_proves_nothing(self):
         # A prior entry carrying only a preview candidate was never paired: a transient

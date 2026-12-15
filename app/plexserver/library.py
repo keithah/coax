@@ -446,7 +446,7 @@ class PlexLibrary:
         signatures = {str(p["id"]): self._signature(p) for p in self._providers()}
         # The VOD switch itself: flipping it empties (or repopulates) the snapshot on the
         # next recheck instead of serving the previous switch state's titles.
-        signatures["__plex_enabled__"] = bool(((self.get_config() or {}).get("plex") or {}).get("enabled"))
+        signatures["__plex_enabled__"] = bool(((self.get_config() or {}).get("plex") or {}).get("enabled", True))
         return signatures != snap.stamps
 
     def _build(self, previous):
@@ -456,8 +456,11 @@ class PlexLibrary:
         snap.generation = (previous.generation + 1) if previous else 1
         # VOD off (live-only mode): the snapshot is empty however the picks read — the
         # listener runs for Live TV, but no title is published. Live TV reaches Plex
-        # through the sidecar passthrough, never through this library.
-        providers = self._providers() if ((self.get_config() or {}).get("plex") or {}).get("enabled") else []
+        # through the sidecar passthrough, never through this library. A config with no
+        # plex block at all (direct library use) keeps the old trust-the-picks behaviour.
+        plex_cfg = (self.get_config() or {}).get("plex") or {}
+        providers = self._providers() if plex_cfg.get("enabled", True) else []
+        snap.stamps["__plex_enabled__"] = bool(plex_cfg.get("enabled", True))
         for provider in providers:
             pid = str(provider["id"])
             signature = self._signature(provider)

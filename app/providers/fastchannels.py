@@ -642,13 +642,11 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             prior_proven = bool(prior.get("license_url")) and not prior.get("drm_unfetchable")
             if prior_proven and fresh_manifest == prior_manifest:
                 if fresh.get("license_url") and fresh["license_url"] != prior.get("license_url"):
-                    # Rotated license on the same manifest: take the fresh license set
-                    # atomically — prior type/headers were captured for the old license
-                    # and were never captured together with this one.
-                    for key in ("preview_url", "license_url", "license_type", "license_headers",
-                                "custom_headers"):
-                        if key in fresh:
-                            entry[key] = fresh[key]
+                    # Rotated license on the same manifest: neither set is kept. The prior
+                    # license was proved against the old license URL, and the fresh one is
+                    # unverified (this probe never landed) — promoting either would mark an
+                    # unproved pair captured. The entry stays uncaptured and retries.
+                    pass
                 else:
                     # Same manifest, same (or no fresh) license: keep the proved set, the
                     # fresh preview's own fields winning where it carries them.

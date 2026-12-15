@@ -582,6 +582,9 @@ class PlexHandler(BaseHTTPRequestHandler):
                         self._authorize()
                     log.debug("Plex: %s %s", method, self.route_path)
                     return getattr(self, name)(*match.groups())
+            if self.service.settings().get("live_enabled") is not True and self.route_path.startswith(
+                    ("/livetv/", "/tv.plex.providers.", "/media/grabbers/")):
+                raise Refused(404, "Not Found")   # live off: the switch stops livetv serving here too
             return self._passthrough(method)
         except Refused as exc:
             self._send(exc.status, (exc.message + "\n").encode("utf-8"), "text/plain; charset=utf-8")
@@ -1158,21 +1161,32 @@ class PlexHandler(BaseHTTPRequestHandler):
 
     # -- playback
     def _livetv_request(self):
-        """The request names a livetv item (uri, key or path): the sidecar's own playback, passed through
-        with the client's token rather than resolved against coax's library."""
+        """The request names a livetv item (uri, key or path) while Plex Live TV is switched
+        on: the sidecar's own playback, passed through with the client's token rather than
+        resolved against coax's library. Live off, livetv refs fall through to the owned
+        routes (which cannot resolve them) — the switch stops new livetv playback here even
+        though the sidecar's own objects remain for direct clients."""
+        if self.service.settings().get("live_enabled") is not True:
+            return False
         return any(_is_livetv_ref(self.query.get(name)) for name in ("uri", "key", "path"))
 
+    def _livetv_ref_on(self, value):
+        return self.service.settings().get("live_enabled") is True and _is_livetv_ref(value)
+
     def _livetv_passthrough(self):
-        """A livetv decision/start/ping: pass it through and, only once the sidecar has accepted
-        it, remember its transcode session — so the session's header and segment fetches and its
-        session-only ping/stop — none of which name the livetv item — pass through too instead
-        of meeting coax's own (unknown-session) 404. A rejected or unreachable decision registers
-        nothing: no phantom session is routed (and renewed) for two hours."""
+        """A livetv decision/start/ping: remember its transcode session, pass the request
+        through, and roll the registration back if the sidecar rejects or never answers —
+        so the session's header and segment fetches and its session-only ping/stop — none
+        of which name the livetv item — pass through too instead of meeting coax's own
+        (unknown-session) 404, without routing a phantom session for two hours."""
         sid = self._session_id()
-        status = self._passthrough(self.command)
-        if sid and (status is None or status < 400) and self.service.transcoder.get(sid) is None:
-            # A session coax itself owns is never registered here: a livetv-marked request naming
-            # it must not reroute coax's own conversion fetches to the sidecar.
+        # Registered before the response is sent (a fast client can issue its first segment
+        # fetch on another connection before this thread records anything), and rolled back
+        # when the sidecar rejects or never answers — no phantom session is routed for 2 h.
+        # A session coax itself owns is never registered here: a livetv-marked request naming
+        # it must not reroute coax's own conversion fetches to the sidecar.
+        registered = bool(sid) and self.service.transcoder.get(sid) is None
+        if registered:
             now = time.monotonic()
             with self.service._livetv_lock:
                 sessions = self.service._livetv_transcodes
@@ -1181,12 +1195,24 @@ class PlexHandler(BaseHTTPRequestHandler):
                 if len(sessions) > 1024:   # clients that vanish without a stop: drop the expired, then the LRU
                     for old in [s for s, until in sessions.items() if until <= now] or list(sessions)[:512]:
                         sessions.pop(old, None)
+        try:
+            status = self._passthrough(self.command)
+        except Exception:
+            if registered:
+                with self.service._livetv_lock:
+                    self.service._livetv_transcodes.pop(sid, None)
+            raise
+        if registered and status is not None and status >= 400:
+            with self.service._livetv_lock:
+                self.service._livetv_transcodes.pop(sid, None)
         return status
 
     def _foreign_transcode(self, sid):
         """This transcode session is one the facade passed through for the sidecar (see _livetv_passthrough):
         the request is its header/segment/ping/stop traffic, still the sidecar's. A live one is renewed.
         A session coax itself owns always wins — the registry entry is dropped, never rerouted."""
+        if self.service.settings().get("live_enabled") is not True:
+            return False   # live switched off: cached sessions stop being forwarded too
         with self.service._livetv_lock:
             if self.service.transcoder.get(sid) is not None:
                 self.service._livetv_transcodes.pop(sid, None)
@@ -1723,7 +1749,7 @@ class PlexHandler(BaseHTTPRequestHandler):
     def h_progress(self):
         """/:/progress: an app saving where it is in a title (or 0 to start over). Only the resume point changes:
         unlike a timeline it says nothing about the player, so no conversion or connection is touched."""
-        if _is_livetv_ref(self.query.get("key")):
+        if self._livetv_ref_on(self.query.get("key")):
             return self._passthrough(self.command)
         key = self._state_key()
         if key is not None:
@@ -1742,7 +1768,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         self.h_ack()
 
     def h_timeline(self):
-        if _is_livetv_ref(self.query.get("key")):
+        if self._livetv_ref_on(self.query.get("key")):
             return self._passthrough(self.command)
         key = self._state_key()
         if key is not None:
