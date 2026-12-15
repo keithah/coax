@@ -209,14 +209,21 @@ async function loadView(depth = 0) {
     armViewFollow(st);
   }
   if (failed && depth > 0) return;   // a background recheck failing keeps the last good view, quietly
-  // A follow read can carry rows for channels added elsewhere since this page loaded: tabRows
-  // joins by channel id, so refresh the list first or the new row would drop until a reload.
-  if (!failed && v && S.channels && v.rows.some((r) => r.channel != null && !S.channels.some((c) => c.id === r.channel))) {
-    try {
-      const chans = await api.listChannels();
-      if (S !== st || seq !== viewSeq) return;
-      S.channels = chans;
-    } catch { /* keep the loaded list; the next follow read retries */ }
+  // A follow read can disagree with this page's channel list (a channel added or deleted
+  // elsewhere; tabRows joins by id, so either would drop or strand a row): refresh through
+  // reload(), which replaces the list with its held-suggestion reconciliation and reads the
+  // view again itself. Gated to the follow (depth 2) so that read cannot loop back here.
+  if (!failed && v && depth >= 2 && S.channels) {
+    const idsOf = (view) => {
+      const ids = new Set();
+      for (const r of view?.rows || []) if (r.channel != null) ids.add(r.channel);
+      for (const k of Object.keys(view?.not_sent || {})) ids.add(Number(k));
+      return ids;
+    };
+    const now = idsOf(v), before = idsOf(S.view);
+    const addedElsewhere = v.rows.some((r) => r.channel != null && !S.channels.some((c) => c.id === r.channel));
+    const removedElsewhere = [...before].some((id) => !now.has(id));
+    if (addedElsewhere || removedElsewhere) { await reload(); return; }
   }
   S.view = v;
   renderView();
@@ -1099,7 +1106,7 @@ async function onChange(e) {
     const c = chById(id);
     const v = t.value.trim();
     if (v && !/^\d+(\.\d+)?$/.test(v)) { toast("Invalid number", "Use a number like 101 or 101.1", "warn"); t.value = t.defaultValue; return; }
-    try { const r = await api.updateChannel(id, { number: v }); c.number = r?.number ?? v; t.value = c.number; loadView(); }
+    try { const r = await api.updateChannel(id, { number: v }); c.number = r?.number ?? v; t.value = c.number; t.defaultValue = c.number; loadView(); }
     catch (err) { t.value = t.defaultValue; toastError("Could not save number", err); }
   } else if (t.matches("[data-gcheck]")) {
     const p = S.pending.get(id); p.guide.checked = t.checked; t.closest(".sugg").classList.toggle("on", t.checked); refreshPendingBar();
@@ -1332,7 +1339,9 @@ function useFirstPreview(providerId, channels) {
     const verdicts = await Promise.all(snapshot.map(async (ch) => {
       let cur;
       try { cur = await api.getChannel(ch.id); }
-      catch (err) { return {ch, err}; }
+      // A channel deleted since the preview reads as stale (the rest still apply); any other
+      // read failure aborts the apply, reported as the load failure it is.
+      catch (err) { return err?.status === 404 ? {ch, stale: true} : {ch, err}; }
       const head = ch.streams[0];
       const now = (cur?.streams || []).find((s) => String(s.provider) === String(head.provider) && String(s.stream_id) === String(head.stream_id));
       if (now) return isPlayable(now) ? {ch} : {ch, stale: true};
@@ -2002,8 +2011,28 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
       && streams.slice(0, i).filter((x) => refKey(x) === drag.key).length === drag.occ
       && !!s.disabled === drag.wasDisabled);
     if (at < 0) { cancelDrag(); return false; }
-    drag.s = streams[at]; drag.i = at;
-    drag.orig = streams.slice();   // a cancel now rolls back to the refreshed list, not the stale draft
+    const refreshed = streams.slice();   // cancel and the op baseline roll back to this, not the intended placement
+    // Reapply the placement the pointer had reached before the rebuild (its anchor: the copy
+    // now before the dragged one), or cancel when that anchor no longer resolves.
+    if (drag.anchor !== undefined) {
+      const [x] = streams.splice(at, 1);
+      if (drag.anchor === null) {
+        streams.unshift(x); drag.s = x; drag.i = 0;
+      } else {
+        let seen = -1, pos = -1;
+        for (let i = 0; i < streams.length; i++) {
+          if (refKey(streams[i]) !== drag.anchor.key) continue;
+          seen++;
+          if (seen === drag.anchor.occ && !!streams[i].disabled === drag.anchor.disabled) { pos = i; break; }
+        }
+        if (pos < 0) { streams.splice(at, 0, x); cancelDrag(); return false; }
+        streams.splice(pos + 1, 0, x); drag.s = x; drag.i = pos + 1;
+      }
+      drag.moved = true;
+    } else {
+      drag.s = streams[at]; drag.i = at;
+    }
+    drag.orig = refreshed;   // a cancel now rolls back to the refreshed list, not the stale draft
     return true;
   };
   const draw = () => {
@@ -2077,6 +2106,18 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     let to = 0;
     items.forEach((it, k) => { if (k !== drag.i) { const r = it.getBoundingClientRect(); if (e.clientY > r.top + r.height / 2) to++; } });
     if (to === drag.i) return;
+    // The intended anchor (the copy before the dragged one in the list without it, by
+    // key/occurrence/flag), preserved across a rebuild that redraws under the drag. Captured
+    // before the splice: at the tail the insertion index clamps, and streams[to - 1] after it
+    // would name the dragged copy itself.
+    const others = streams.filter((_, k) => k !== drag.i);
+    if (to === 0 || !others.length) drag.anchor = null;
+    else {
+      const p = others[Math.min(to, others.length) - 1];
+      let occ = 0;
+      for (let i = 0; i < others.indexOf(p); i++) if (refKey(others[i]) === refKey(p)) occ++;
+      drag.anchor = {key: refKey(p), occ, disabled: !!p.disabled};
+    }
     const [x] = streams.splice(drag.i, 1);
     streams.splice(to, 0, x);
     drag.i = to;

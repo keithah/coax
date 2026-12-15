@@ -3351,25 +3351,27 @@ const renderView = () => {};
 const toastError = () => {};
 let S = { view: null };
 const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
-const timers = [], clears = [], listeners = {};
+const timers = [], clears = [], registrations = [];
 document.hidden = true;
-document.addEventListener = (t, f) => { listeners[t] = f; };
-document.removeEventListener = (t) => { delete listeners[t]; };
+// Round 18: record every registration (deduped by identity, as the DOM does): a fresh anonymous
+// listener per re-arm would stack visibly here.
+document.addEventListener = (t, f) => { if (!registrations.includes(f)) registrations.push(f); };
+document.removeEventListener = (t, f) => { const i = registrations.indexOf(f); if (i >= 0) registrations.splice(i, 1); };
 """ + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
         got = self.run_js_async(setup, """
 globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
 globalThis.clearTimeout = (id) => { clears.push(id); };
 const tick = () => new Promise((r) => realSetTimeout(r, 10));
 armViewFollow(S);
-const fire = timers[timers.length - 1][0];
-fire();   // hidden: no read, re-armed, visibility listener registered
-const duringHidden = [viewCalls, timers.length, typeof listeners.visibilitychange];
+timers[timers.length - 1][0]();   // hidden: no read, re-armed, one listener
+timers[timers.length - 1][0]();   // hidden again: still one listener, no stacking
+const duringHidden = [viewCalls, timers.length, registrations.length];
 document.hidden = false;
-listeners.visibilitychange();
+[...registrations].forEach((f) => f());
 await tick;
 globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout;
-return [...duringHidden, viewCalls, typeof listeners.visibilitychange];""")
-        self.assertEqual(got, [0, 2, "function", 1, "undefined"])
+return [...duringHidden, viewCalls, registrations.length];""")
+        self.assertEqual(got, [0, 3, 1, 1, 0])
 
     def test_editable_number_shows_the_lineup_rows_number(self):
         # Round 16: an editable row's box shows the number the lineup sends (the view row's), as
@@ -3518,17 +3520,17 @@ return calls;""" % json.dumps([ch_add, ch_move]))
                          {"provider": "p2", "stream_id": "22"}]}]])
 
     def test_load_view_refreshes_the_channel_list_for_new_rows(self):
-        # Round 17: a follow read carrying a row for a channel added elsewhere refreshes
-        # S.channels first (tabRows joins by id), and only once while the list is stale.
+        # Round 17, updated Round 18: a follow read (depth 2) carrying a row for a channel added
+        # elsewhere refreshes through reload() (its one reconciliation path), once per staleness.
         setup = """
 let viewSeq = 0;
 let viewTimer = null;
 let followSt = null;
-let listCalls = 0;
+let reloadCalls = 0;
 const api = {
-  lineupView: async () => ({ lineups: [], rows: [{ key: "main:coax-9", lineup: "main", channel: 9, game: false, number: "40", name: "New", station: "", diff: [] }] }),
-  listChannels: async () => { listCalls++; return [{ id: 1 }, { id: 9 }]; },
+  lineupView: async () => ({ lineups: [], rows: [{ key: "main:coax-9", lineup: "main", channel: 9, game: false, number: "40", name: "New", station: "", diff: [] }], not_sent: {} }),
 };
+const reload = async () => { reloadCalls++; S.channels = [{ id: 1 }, { id: 9 }]; };
 const renderView = () => {};
 const toastError = () => {};
 let S = { channels: [{ id: 1 }], view: null };
@@ -3536,11 +3538,148 @@ globalThis.setTimeout = () => 4242;
 globalThis.clearTimeout = () => {};
 """ + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
         got = self.run_js_async(setup, """
-await loadView();
-const first = [S.channels.map((c) => c.id), listCalls];
-await loadView();
-return [...first, listCalls, S.view.rows[0].channel];""")
+await loadView(2);
+const first = [S.channels.map((c) => c.id), reloadCalls];
+await loadView(2);
+return [...first, reloadCalls, S.view.rows[0].channel];""")
         self.assertEqual(got, [[1, 9], 1, 1, 9])
+
+    def test_load_view_follow_refreshes_when_a_channel_was_deleted_elsewhere(self):
+        # Round 18: a channel present in this page's last view but gone from the follow read
+        # (deleted in another window) also refreshes through reload(), once the new view lands.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let reloadCalls = 0;
+const api = { lineupView: async () => ({ lineups: [], rows: [], not_sent: {} }) };
+const reload = async () => { reloadCalls++; S.channels = []; S.view = { lineups: [], rows: [], not_sent: {} }; };
+const renderView = () => {};
+const toastError = () => {};
+let S = { channels: [{ id: 1 }], view: { lineups: [], rows: [{ channel: 1 }], not_sent: {} } };
+globalThis.setTimeout = () => 4242;
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+await loadView(2);
+await loadView(2);
+return [reloadCalls, S.channels.length, S.view.rows.length];""")
+        self.assertEqual(got, [1, 0, 0])
+
+
+    def test_order_list_drag_reapplies_its_anchor_after_a_rebuild(self):
+        # Round 18: C dragged before B while a save is pending; the save's rebuild restores the
+        # stored order under the drag, and rebind reapplies the intended anchor (C after A)
+        # instead of dropping C back at its stored place for the pointerup to append.
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p1", stream_id: "12", name: "B" },
+  { provider: "p1", stream_id: "13", name: "C" },
+];
+const draw = orderList(el, streams, { onOp });
+let threw = false;
+try {
+  listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { dataset: { i: "2" } } : null) },
+    button: 0, clientY: 42, pointerId: 1 });
+  listHandlers.pointermove({ pointerId: 1, clientY: 47, preventDefault() {} });
+  listHandlers.pointermove({ pointerId: 1, clientY: 15, preventDefault() {} });   // C before B
+  const fresh = [{ provider: "p1", stream_id: "11", name: "A" }, { provider: "p1", stream_id: "12", name: "B" },
+                 { provider: "p1", stream_id: "13", name: "C" }];
+  streams.splice(0, streams.length, ...fresh);   // the pending save's rebuild, stored order
+  draw();
+  listHandlers.pointerup({ pointerId: 1 });
+} catch (e) { threw = true; }
+return [threw, ops, streams.map((s) => s.name)];""")
+        self.assertEqual(got, [False, [{"type": "move", "key": "p1:13", "occ": 0, "wasDisabled": False,
+                                        "baseCount": 1, "baseSig": "p1:11,p1:12,p1:13",
+                                        "beforeKey": "p1:12", "beforeOcc": 0, "beforeDisabled": False,
+                                        "beforeCount": 1}],
+                               ["A", "C", "B"]])
+
+    def test_preview_apply_reports_a_failed_fresh_read_without_saving(self):
+        # Round 18: a fresh read that fails (not a deletion) aborts Apply with the real error:
+        # nothing is submitted, the dialog stays open and Apply is re-enabled for a retry.
+        ch = channel(1, "Raccoon Network HD", stream("p1", "11"), stream("p2", "21"))
+        setup = """
+const calls = [];
+const handlers = {};
+const applyBtn = { disabled: false, onclick: null };
+const check = { checked: true };
+const toEl = { textContent: "" };
+const el = { addEventListener(n, f) { handlers[n] = f; },
+             querySelector: (s) => (s === "[data-uf]:checked" ? (check.checked ? check : null)
+               : s === '[data-uf="0"]' ? check : toEl) };
+const api = { getChannel: async (id) => { throw new Error("boom"); },
+              streamOrders: async (items) => { calls.push(["streamOrders", items]); return {updated: [], stale: []}; } };
+const busy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (what, err) => calls.push(["toastError", what, err && err.message]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const checkHtml = () => "";
+const icon = () => "";
+const esc = String;
+const openModal = () => ({ el, close() { calls.push(["close"]); } });
+const $ = () => applyBtn;
+const reload = async () => { calls.push(["reload"]); return true; };
+const autoMatch = () => {};
+let S = { view: { matches: {} }, providers: [], channels: [] };
+""" + grab("useFirstPreview")
+        got = self.run_js_async(setup, """
+useFirstPreview("p2", %s);
+await applyBtn.onclick({ currentTarget: applyBtn });
+await new Promise((r) => setTimeout(r, 10));
+return [calls, applyBtn.disabled];""" % json.dumps([ch]))
+        self.assertEqual(got, [[["toastError", "Could not load the channel", "boom"]], False])
+
+    def test_preview_apply_skips_a_channel_deleted_since_the_preview(self):
+        # Round 18: a 404 fresh read is a deleted channel: it is reported stale and skipped,
+        # the remaining checked channels still save in the same Apply.
+        ch1 = channel(1, "Raccoon Network HD", stream("p1", "11"))
+        ch2 = channel(2, "Cat Courtroom", stream("p1", "12"), stream("p2", "22"))
+        setup = """
+const calls = [];
+const handlers = {};
+const applyBtn = { disabled: false, onclick: null };
+const check = { checked: true };
+const toEl = { textContent: "" };
+const el = { addEventListener(n, f) { handlers[n] = f; },
+             querySelector: (s) => (s === "[data-uf]:checked" ? (check.checked ? check : null)
+               : (s === '[data-uf="0"]' || s === '[data-uf="1"]') ? check : toEl) };
+const api = { getChannel: async (id) => {
+    if (id === 1) throw Object.assign(new Error("gone"), {status: 404});
+    return { id, streams: [{provider: "p1", stream_id: "12", name: "Stream 12"},
+                           {provider: "p2", stream_id: "22", name: "Stream 22"}] }; },
+  streamOrders: async (items) => { calls.push(["streamOrders", items]); return {updated: [2], stale: []}; } };
+const busy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (what, err) => calls.push(["toastError", what, err && err.message]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const checkHtml = () => "";
+const icon = () => "";
+const esc = String;
+const openModal = () => ({ el, close() { calls.push(["close"]); } });
+const $ = () => applyBtn;
+const reload = async () => { calls.push(["reload"]); return true; };
+const autoMatch = () => {};
+let S = { view: { matches: {"1": {"p2": [{"stream_id": "21", "name": "Stream 21"}]}} }, providers: [], channels: [] };
+""" + grab("useFirstPreview")
+        got = self.run_js_async(setup, """
+useFirstPreview("p2", %s);
+await applyBtn.onclick({ currentTarget: applyBtn });
+await new Promise((r) => setTimeout(r, 10));
+return calls;""" % json.dumps([ch1, ch2]))
+        self.assertEqual(got, [
+            ["streamOrders", [{"id": 2,
+                                "was": [{"provider": "p1", "stream_id": "12"}, {"provider": "p2", "stream_id": "22"}],
+                                "streams": [{"provider": "p2", "stream_id": "22"}, {"provider": "p1", "stream_id": "12"}]}]],
+            ["close"],
+            ["toast", "Some channels changed",
+             "Raccoon Network HD was not updated because the streams changed since the preview. Showing the latest.",
+             "warn", 8000],
+            ["reload"]])
 
 
 if __name__ == "__main__":

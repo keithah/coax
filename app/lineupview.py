@@ -52,6 +52,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         dvr_start = (int(first) if first.isdigit() else 0) if renumbers else None
         places = {part: 0 for part in parts}
         stations_used = []
+        ncfg = cfg
         try:
             if numbered_cfg and lineup.get("sort") == "provider":
                 if not pnum_done:
@@ -68,15 +69,21 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             if not renumbers:
                 note = ""
             stations_used.clear()
-            # Only what the playlist sends: output.listing's filters plus the source-only skip
-            # output._entries applies. Inventing rows for channels it never sends would badge
-            # them "missing" against every Sync. Unlistable: no rows.
+            # Only what the playlist sends, in its order: output.listing on the same (possibly
+            # provider-numbered) config numbering used, its filters plus the source-only skip
+            # output._entries applies, and the live game rows output.numbered appends. Inventing
+            # rows for channels it never sends would badge them "missing" against every Sync, and
+            # dropping its game rows would report them as stale extras. Unlistable: no rows.
             try:
                 numbered = [(ch, str(ch.get("number") or ""), ch.get("name") or "")
-                            for ch in output.listing(cfg, lineup) if not output.source_only(cfg, ch)]
+                            for ch in output.listing(ncfg, lineup) if not output.source_only(ncfg, ch)]
             except Exception:  # noqa: BLE001
                 log.exception("could not list lineup %s for the lineup view", lid)
                 numbered = []
+            try:
+                numbered += output.games(ncfg, lineup)
+            except Exception:  # noqa: BLE001 - the listed rows above still stand without games
+                log.exception("could not list game channels of lineup %s for the lineup view", lid)
         # The read-only note names who numbers the lineup. A TV lineup's name only when numbering
         # actually used its stations (stations_used is that very read, so note and numbers cannot
         # disagree): without stations output._real_numbers sends each channel's own number, made

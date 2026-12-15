@@ -190,6 +190,26 @@ class Rows(Case):
         self.assertEqual(view["lineups"][0]["number_note"], "")
         self.assertEqual([r["number"] for r in view["rows"] if not r["game"]], ["40"])
 
+    def test_a_numbering_fallback_keeps_provider_order_and_game_rows(self):
+        # Round 18: the fallback lists on the provider-numbered config (provider-sorted lineups
+        # keep their order, Aardvark-by-name would come first) and appends the live game rows
+        # output.numbered sends, so DVR's game channels are rows, never stale extras.
+        cfg = config([channel(1, "Aardvark", "41"), channel(2, "Zebra", "42")],
+                     [{"id": "main", "channels": [1, 2], "sort": "provider"}],
+                     [{"id": "p1", "groups": ["News"], "catalog": "p1"}])
+
+        def numbered_cfg(c, _lineup):
+            nums = {1: "2", 2: "1"}
+            return dict(c, channels=[dict(ch, _pnum=nums[ch["id"]]) for ch in c["channels"]])
+
+        devices = [device("M3U-coaxmain", theirs("coax-2", "42", "Zebra"), theirs("coax-1", "41", "Aardvark"),
+                          theirs("coax-game-6000", "6000", "Raccoons at Cats"))]
+        with mock.patch("app.lineupview.output.numbered", side_effect=RuntimeError("boom")):
+            view = lineupview.build(cfg, {}, devices, numbered_cfg)
+        self.assertEqual([(r["channel"], r["number"]) for r in view["rows"]],
+                         [(2, "42"), (1, "41"), (None, "6000")])
+        self.assertEqual(view["extra"], [])
+
     def test_not_sent_reasons(self):
         channels = [channel(1, "Sent"), channel(2, "Slot 02", enabled=False), channel(3, "Off", enabled=False),
                     channel(4, "Gone Provider", providers=("p2",)), channel(5, "Loose"), channel(6, "Parked")]
@@ -556,14 +576,31 @@ class Route(Served):
 
         with mock.patch("app.channels_dvr.devices", side_effect=flaky):
             first = get()
-            # Round 17: the failure is cached only briefly (shorter than the 6 s recheck); age it
-            # past that window so the next request really retries, as a recheck seconds later would.
+            # Round 17/18: the failure is cached for 3 s, half the 6 s recheck; age it 4 s so
+            # the next request really retries (past the window, inside one recheck interval).
             url_, at, dev, err, gen = self.app.dvr_devices
-            self.app.dvr_devices = (url_, at - 7, dev, err, gen)
+            self.app.dvr_devices = (url_, at - 4, dev, err, gen)
             second = get()
         self.assertEqual((first["checked"], first["error"] != ""), (False, True))
         self.assertEqual((second["checked"], second["error"]), (True, ""))
         self.assertEqual(len(calls), 2)
+
+    def test_route_shares_a_failed_devices_read_within_its_short_window(self):
+        # Round 18: a second request inside the 3 s failure window reuses the cached error
+        # without reading Channels DVR again (concurrent requests share one failed read).
+        get = self.serve("http://dvr.example:8089")
+        calls = []
+
+        def down(_cfg):
+            calls.append(1)
+            raise channels_dvr.DvrError("could not reach Channels DVR")
+
+        with mock.patch("app.channels_dvr.devices", side_effect=down):
+            first, second = get(), get()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual((first["checked"], second["checked"]), (False, False))
+        self.assertEqual(first["error"], second["error"])
+        self.assertNotEqual(first["error"], "")
 
     def test_concurrent_reads_share_one_dvr_read(self):
         answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
