@@ -661,6 +661,23 @@ class GuideFillTests(FcCase):
         g = self.guide(cid)
         self.assertEqual((g["mode"], g["xmltv_id"]), ("xmltv", "fc.andtv"))
 
+    def test_a_channel_seeded_with_the_bridge_id_still_gets_the_feed_guide(self):
+        # Created while only the bridge named the channel: its hint is the bridge's
+        # tvg-id. The catalog carries that id (bridge_tvg) beside fc_tvg, so guide_ids
+        # names it a replaceable own-hint and the fill lands the feed's guide.
+        from app.providers import catalog
+        state = fastchannels.load_state("p9")
+        state["bridged"] = {"77": "http://wvb.local/fc/s/tv/playlist.m3u8"}
+        fastchannels.save_state("p9", state)
+        catalog.atomic_write_json(catalog.cache_path("p9"), {"fetched_at": "", "groups": ["G"], "streams": [
+            {"stream_id": "77", "name": "&TV", "tvg_id": "fc.andtv", "fc_tvg": "fc.andtv",
+             "bridge_tvg": "s.andtv"}]})
+        cid = self.add([("p9", "77", {})], {"mode": "gracenote", "station_id": "", "xmltv_id": "s.andtv",
+                                             "xmltv_provider": "p9"})
+        self.assertEqual(fcsync.fill_guides(self.store, "p9"), 1)
+        g = self.guide(cid)
+        self.assertEqual((g["mode"], g["xmltv_id"]), ("xmltv", "fc.andtv"))
+
     def test_a_channel_with_a_station_or_an_iptv_main_is_untouched(self):
         station = self.add([("p9", COOKING, {})], {"mode": "gracenote", "station_id": "12345"})
         hint = self.add([("p9", AETV, {})], {"mode": "gracenote", "xmltv_id": "other.id", "xmltv_provider": "p9"})

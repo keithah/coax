@@ -626,15 +626,22 @@ class LiveSyncer:
                 applied = self.snapshot_func(self.store.get(), lineup_id)
                 answer = self.connector.provision(lineup_id)
                 result["created"] = bool((answer or {}).get("created"))
-                self.baseline[lineup_id] = applied
-                if refresh_failed or built_from != _sans_xml(applied) or self._queue_gen.get(lineup_id, 0) != queued_at_start or self._cfg_gen != cfg_gen_at_applied or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
-                    # The guide rebuild did not land, or the config moved while the connector
-                    # was provisioning (it may have applied inputs other than `applied`):
-                    # keep the lineup owed so the next pass retries whole instead of
-                    # marking this snapshot applied.
-                    self._owed.add(lineup_id)
-                else:
-                    self._owed.discard(lineup_id)
+                keep_owed = refresh_failed or built_from != _sans_xml(applied) or \
+                    _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied)
+                # The generation reads, the baseline write and the owed discard are one
+                # locked step against queue(): a queue() landing between the reads and the
+                # discard would otherwise be erased by it (its baseline pop restored).
+                with self._state_lock:
+                    self.baseline[lineup_id] = applied
+                    if keep_owed or self._queue_gen.get(lineup_id, 0) != queued_at_start or \
+                            self._cfg_gen != cfg_gen_at_applied:
+                        # The guide rebuild did not land, or config/a queue moved while the
+                        # connector was provisioning (it may have applied inputs other than
+                        # `applied`): keep the lineup owed so the next pass retries whole
+                        # instead of marking this snapshot applied.
+                        self._owed.add(lineup_id)
+                    else:
+                        self._owed.discard(lineup_id)
                 self._persist()
             except jellyfinmod.JellyfinError as exc:
                 result.update(ok=False, error=str(exc))
@@ -709,11 +716,15 @@ class LiveSyncer:
                     self.baseline[lineup_id] = {}    # partial provision: the next pass retries whole
                 self._persist()
                 raise
-            self.baseline[lineup_id] = applied
-            if refresh_failed or built_from != _sans_xml(applied) or self._queue_gen.get(lineup_id, 0) != queued_at_start or self._cfg_gen != cfg_gen_at_applied or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
-                self._owed.add(lineup_id)   # as in _sync: config moved mid-provision, retry whole
-            else:
-                self._owed.discard(lineup_id)
+            keep_owed = refresh_failed or built_from != _sans_xml(applied) or \
+                _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied)
+            with self._state_lock:   # one locked step against queue(), as in _sync
+                self.baseline[lineup_id] = applied
+                if keep_owed or self._queue_gen.get(lineup_id, 0) != queued_at_start or \
+                        self._cfg_gen != cfg_gen_at_applied:
+                    self._owed.add(lineup_id)   # as in _sync: config/a queue moved mid-provision, retry whole
+                else:
+                    self._owed.discard(lineup_id)
             self.results[lineup_id] = {"at": _iso_now(), "ok": True, "error": "",
                                        "created": bool((answer or {}).get("created"))}
             self._persist()

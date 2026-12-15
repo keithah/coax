@@ -405,7 +405,8 @@ class CatalogTests(unittest.TestCase):
         tv = self.streams()["&TV"]
         self.assertNotIn("drm", tv)
         self.assertEqual(set(tv), {"stream_id", "name", "group", "logo", "num", "tvg_id", "station_id",
-                                   "url", "format", "fc_state", "fc_tvg"})
+                                   "url", "format", "fc_state", "fc_tvg", "bridge_tvg"})
+        self.assertEqual(tv["bridge_tvg"], "s.andtv")   # the bridge's own id, for hint repair
 
     def test_a_capture_on_a_non_bridged_channel_is_not_carried(self):
         sid = self.id_named("A&E")

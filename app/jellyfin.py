@@ -637,6 +637,15 @@ class Jellyfin:
                     lu.pop(self.DEST, None)
                     return
                 if (blk.get("tuner_id") or "") != tuner_id or (blk.get("guide_id") or "") != guide_id:
+                    # Same incarnation (added_at matches the record Remove started with)
+                    # but a stale mirror: a failed earlier mirror save left older ids in
+                    # the block than the state record just deleted. That block is this
+                    # Remove's own opt-in, not a recreation's — pop it, or the lineup
+                    # stays opted in under ids that no longer exist remotely. (An empty
+                    # or unstamped block is a fresh opt-in and survives, per above.)
+                    if blk_added and before_added and blk_added == before_added and \
+                            (blk.get("tuner_id") or blk.get("guide_id")):
+                        lu.pop(self.DEST, None)
                     return
                 lu.pop(self.DEST, None)
             self.store.update(clear)

@@ -425,13 +425,16 @@ def _queue_id_rewrite(body, old_id, new_id):
         doc = None
     if isinstance(doc, dict):
         changed = False
-        queue = doc.get("MediaContainer", {}).get("PlayQueue") if isinstance(doc.get("MediaContainer"), dict) else None
-        if isinstance(queue, dict):
-            for key in ("id", "playQueueID"):
-                value = queue.get(key)
-                if value is not None and str(value) == str(old_id):
-                    queue[key] = str(new_id) if isinstance(value, str) else new_id
-                    changed = True
+        container = doc.get("MediaContainer") if isinstance(doc.get("MediaContainer"), dict) else {}
+        # The PlayQueue object carries id + playQueueID; the container itself can carry
+        # playQueueID too (its own "id" is not the queue's and is never touched).
+        for owner, keys in ((container.get("PlayQueue"), ("id", "playQueueID")), (container, ("playQueueID",))):
+            if isinstance(owner, dict):
+                for key in keys:
+                    value = owner.get(key)
+                    if value is not None and str(value) == str(old_id):
+                        owner[key] = str(new_id) if isinstance(value, str) else new_id
+                        changed = True
 
         def walk(node):
             nonlocal changed
@@ -1736,13 +1739,14 @@ class PlexHandler(BaseHTTPRequestHandler):
             if entry is not None and entry[0] > time.monotonic() and entry[1] != mine:
                 self._answer(container())
                 return 200
+        was_entry = entry   # the exact registration this stop belongs to
         status = self._passthrough(self.command)
         if status is None or status < 400 or status == 404:
             with self.service._livetv_lock:
-                entry = self.service._livetv_transcodes.get(sid)
-                if entry is not None and entry[1] == mine:
-                    self.service._livetv_transcodes.pop(sid, None)
-                elif entry is None:
+                # Pop only the entry this stop set out to stop: a replacement tune for the
+                # same session id (same token, newer deadline) registered while the sidecar
+                # answered must survive this delayed stop.
+                if self.service._livetv_transcodes.get(sid) == was_entry:
                     self.service._livetv_transcodes.pop(sid, None)
         return status
 

@@ -332,7 +332,8 @@ def guide_ids(provider_id):
                     # (the catalog tvg-id before it aligned with fc_tvg, and the preview-
                     # resolved id): guide_fills treats them as this stream's own replaceable
                     # hint, so a channel seeded with one still gets the feed's guide.
-                    hints = [h for h in (s.get("tvg_id") or "", (state["resolved"].get(s["stream_id"]) or {}).get("xmltv_id") or "")
+                    hints = [h for h in (s.get("tvg_id") or "", s.get("bridge_tvg") or "",
+                                         (state["resolved"].get(s["stream_id"]) or {}).get("xmltv_id") or "")
                              if h and h != s["fc_tvg"]]
                     if hints:
                         entry["hints"] = sorted(set(hints))

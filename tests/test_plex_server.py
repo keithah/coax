@@ -568,10 +568,13 @@ class NegotiationTest(unittest.TestCase):
         # by it): it translates with playQueueID, type preserved, while a Metadata id
         # that merely equals the queue id, and literal paths, are handled correctly.
         body = json.dumps({"MediaContainer": {
+            "id": "77", "playQueueID": "77",
             "PlayQueue": {"id": "77", "playQueueID": 77, "playQueueTotalCount": 1},
             "Metadata": [{"id": "77", "ratingKey": "77"}],
             "path": "/playQueues/77/items/1"}}).encode()
         out = json.loads(plexserver._queue_id_rewrite(body, 77, 1001))["MediaContainer"]
+        self.assertEqual(out["playQueueID"], "1001")   # container-level playQueueID too
+        self.assertEqual(out["id"], "77")              # the container's own id is not the queue's
         self.assertEqual(out["PlayQueue"], {"id": "1001", "playQueueID": 1001, "playQueueTotalCount": 1})
         self.assertEqual(out["Metadata"], [{"id": "77", "ratingKey": "77"}])   # untouched
         self.assertEqual(out["path"], "/playQueues/1001/items/1")

@@ -522,6 +522,10 @@ def fetch_catalog(provider, save=True):
             # the channel's tvg_id identity above; it just never becomes the saved guide.
             **({"fc_tvg": feed.get((num, name), "")}
                if sid in bridge else {}),
+            # The bridge's own tvg-id for this channel: a channel created from this stream
+            # before fc_tvg existed (or while the feed was down) carries it as its guide
+            # hint — guide_ids names it as a replaceable own-hint so the fill can repair it.
+            **({"bridge_tvg": bridge_tvg} if sid in bridge and bridge_tvg else {}),
             **({"drm": drm_block} if drm_block else {}),
         })
     pid = str(provider.get("id"))
