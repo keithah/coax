@@ -13,7 +13,9 @@ A backup is one .tar.gz in /data/backups (mode 0600, it holds provider passwords
 Caches coax rebuilds on its own (catalogs, guides, Gracenote index, Plex details and pictures) are left out, and so
 is what coax keeps about the titles it put into Channels DVR, Jellyfin and Emby: that follows what those servers
 hold now, and an older copy would make coax add titles again that are already there.
-dvr_guide.json (a Channels DVR guide refresh owed after a renumber, and the numbers channels left) is left out too:
+dvr_guide.json (Channels DVR guide refreshes owed after a renumber, the numbers channels left, parts whose
+write a source clash refused, and those parts' last applied numbers — refused parts are re-judged against the
+restored config, held numbers only decide the retry's guide refresh) is left out too:
 a restore is a config change, which the DVR sync compares with the numbers it last synced, so a restore that moves
 numbers asks for the refresh by itself (unless coax restarts before that sync runs).
 

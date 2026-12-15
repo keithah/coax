@@ -1576,6 +1576,14 @@ def main_ref(config, ch):
                  if not r.get("disabled") and str(r.get("provider")) not in off), None)
 
 
+def stream_in_event_group(provider, stream):
+    """Whether the stream's group is tagged as an event group on the provider (config dict) and selected: a tag
+    kept on a deselected group has no effect, as in event_group below."""
+    provider = provider or {}
+    group = stream.get("group")
+    return bool((provider.get("event_groups") or {}).get(group)) and group in (provider.get("groups") or [])
+
+
 def event_group(config, ch):
     """The event group the channel's main stream is in: the normalized tag (kind and zone or league) plus
     "provider" and "stream_id", or None. A group counts when the provider tags it and has it selected, and the

@@ -270,6 +270,429 @@ class AddTests(DvrTestCase):
         self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), calls)
         self.assertIn(("PUT", "/dvr/lineups/X-coaxcablehls"), calls)
 
+    def test_a_split_lineup_does_not_overwrite_a_colliding_lineup_source(self):
+        # Rounds 30-31: cable-hls (TS) already holds coaxcablehls; when cable later becomes
+        # split, its HLS part would PUT to the same key. The write is refused, source untouched.
+        self.split_config()
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1]))   # TS-only for now: not split
+
+        def add_lineup(c):
+            c["lineups"].append({"id": "cable-hls", "name": "Cable HLS", "guide": "per-channel",
+                                 "channels": [1], "enabled": True})
+        self.store.update(add_lineup)
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable-hls", {"guide": "xmltv"})
+        before = dict(self.fake.sources["coaxcablehls"])
+        self.assertIn("cable-hls", before["url"])
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1, 3]))   # cable becomes split
+        with self.assertRaises(dvr.DvrError) as raised:
+            syncer.add("cable", {"guide": "xmltv"})
+        self.assertIn("share Channels DVR source", raised.exception.message)
+        # Round 33: refused before any write: 400 (a coax setup problem), guide unchanged, no TS source.
+        self.assertEqual(raised.exception.status, 400)
+        self.assertEqual(next(l for l in self.store.get()["lineups"] if l["id"] == "cable").get("guide"),
+                         "per-channel")
+        self.assertNotIn("coaxcable", self.fake.sources)
+        self.assertEqual(self.fake.sources["coaxcablehls"]["url"], before["url"])
+
+    def test_sync_refuses_the_colliding_part_without_touching_the_other_source(self):
+        # Round 32: driven through sync_all (not Add): cable becomes split after cable-hls
+        # already owns coaxcablehls; its TS part still lands, the HLS write is refused.
+        self.split_config()
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1]))   # cable TS-only for now
+
+        def add_lineup(c):
+            c["lineups"].append({"id": "cable-hls", "name": "Cable HLS", "guide": "per-channel",
+                                 "channels": [1], "enabled": True})
+        self.store.update(add_lineup)
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable-hls", {"guide": "xmltv"})
+        syncer.add("cable", {"guide": "xmltv"})
+        before = dict(self.fake.sources["coaxcablehls"])
+        marker = len(self.fake.calls())
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1, 3]))   # cable becomes split
+        syncer.sync_all(tick=True)
+        result = syncer.last_result("cable")
+        self.assertFalse(result["ok"])
+        self.assertIn("share Channels DVR source", result["error"])
+        self.assertEqual(self.fake.sources["coaxcablehls"]["url"], before["url"])
+        calls_after = self.fake.calls()[marker:]
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcable"), calls_after)   # TS part landed...
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcable/refresh"), calls_after)   # ...and was reloaded
+        self.assertNotIn(("PUT", "/providers/m3u/sources/coaxcablehls"), calls_after)
+        marker2 = len(self.fake.calls())
+        syncer.sync_all(tick=True)   # the refusal recorded, baseline advanced: no re-PUT next pass
+        self.assertNotIn(("PUT", "/providers/m3u/sources/coaxcable"), self.fake.calls()[marker2:])
+        # Rounds 34-37: once the clash clears (owner lineup deleted), the refused part is
+        # rewritten and reloaded — even across a Syncer restart (the record persists in the
+        # guide-state file) — and a guide download that fails keeps it owed for the next pass.
+        syncer2 = dvr.Syncer(self.store, start=False)
+        self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "cable-hls"]))
+        marker3 = len(self.fake.calls())
+        guide_calls = []
+
+        def flaky_guide(*a, **k):
+            guide_calls.append(k.get("stations"))
+            return "" if len(guide_calls) == 1 else True   # first retry: DVR has no lineup for it yet
+
+        with mock.patch.object(dvr, "download_guide", side_effect=flaky_guide):
+            syncer2.sync_all(tick=True)
+            # Round 40: an empty guide answer keeps the part owed (marker + held numbers stay).
+            self.assertIn("hls", syncer2._refused.get("cable", set()))
+            marker_mid = len(self.fake.calls())
+            syncer2.sync_all(tick=True)
+        self.assertTrue(any(guide_calls))   # the retry downloads with stations=True
+        # Round 38: the retry pass re-PUTs and re-reloads the part (not just the guide download).
+        calls_second = self.fake.calls()[marker_mid:]
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcablehls"), calls_second)
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), calls_second)
+        result = syncer2.last_result("cable")
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(guide_calls), 2)
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcablehls"), self.fake.calls()[marker3:])
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), self.fake.calls()[marker3:])
+        # Rewritten as cable's HLS part (its TS url would read MPEG-TS, and is a
+        # different string only by coincidence of naming, so type is the discriminating check).
+        self.assertEqual(self.fake.sources["coaxcablehls"]["type"], "HLS")
+
+    def test_sync_refuses_a_colliding_ts_part_and_its_guide_download(self):
+        # Round 34: "cable" and "ca-ble" strip to the same TS source key. With both previously
+        # synced, a channel change on cable refuses its TS reload and guide download (no write
+        # to the shared key), and the result does not claim a reload happened.
+        self.split_config()
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1]))
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})   # cable synced before the collision existed
+
+        def add_lineup(c):
+            c["lineups"].insert(0, {"id": "ca-ble", "name": "Ca Ble", "guide": "per-channel",
+                                    "channels": [1], "enabled": True})   # earlier in cfg: it owns the shared TS key
+        self.store.update(add_lineup)
+        syncer.mark_synced("ca-ble")
+        marker = len(self.fake.calls())
+
+        def break_cable(c):
+            ch = next(x for x in c["channels"] if x["id"] == 1)
+            ch["name"] = "Cable One Renamed"
+            ch["guide"]["station_id"] = "999"
+        self.store.update(break_cable)
+        syncer.sync_all(tick=True)
+        result = syncer.last_result("cable")
+        self.assertFalse(result["ok"])
+        self.assertIn("share Channels DVR source", result["error"])
+        self.assertFalse(result.get("refreshed"))
+        calls_after = self.fake.calls()[marker:]
+        self.assertNotIn(("POST", "/providers/m3u/sources/coaxcable/refresh"), calls_after)
+        self.assertFalse(any(path.startswith("/dvr/lineups/") for _m, path in calls_after))
+        # Round 36: once the clash clears (ca-ble deleted), cable's refused TS part is written,
+        # reloaded and its skipped guide downloaded on the next pass.
+        self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "ca-ble"]))
+        marker2 = len(self.fake.calls())
+        syncer.sync_all(tick=True)
+        self.assertTrue(syncer.last_result("cable")["ok"])
+        calls2 = self.fake.calls()[marker2:]
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcable"), calls2)
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcable/refresh"), calls2)
+        self.assertTrue(any(path.startswith("/dvr/lineups/") and "coaxcable" in path
+                            for _m, path in calls2))
+
+    def test_automatic_sync_records_the_hls_key_it_writes(self):
+        # Round 43: a split lineup added before hls_key existed records it when automatic
+        # sync next writes/reloads the HLS part (the view's retired-part claim needs it).
+        self.split_config()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})
+        self.store.update(lambda c: next(l for l in c["lineups"] if l["id"] == "cable")["dvr"].pop("hls_key", None))
+        syncer.mark_synced("cable")
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 3).update(name="Bridge Renamed"))
+        syncer.sync_all(tick=True)
+        self.assertEqual(next(l for l in self.store.get()["lineups"] if l["id"] == "cable")["dvr"].get("hls_key"),
+                         "M3U-coaxcablehls")
+
+    def test_held_renumber_survives_a_part_migration_and_restart(self):
+        # Round 45: channel 3 migrates HLS->TS while renumbering 103->104, and cable's TS
+        # part is refused (earlier ca-ble owns the shared key). The held record selects the
+        # channel by its NEW part with its OLD number; after a restart, clearing the clash
+        # lands the retry and force-refreshes the guide for the held move.
+        self.split_config()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})   # split, synced: coax-3 = 103 on the HLS part
+
+        def add_lineup(c):
+            c["lineups"].insert(0, {"id": "ca-ble", "name": "Ca Ble", "guide": "per-channel",
+                                    "channels": [1], "enabled": True,
+                                    "dvr": {"key": "coaxcable", "name": "Ca Ble", "limit": "6",
+                                            "numbering": "", "start_number": "", "logos": ""}})
+        self.store.update(add_lineup)
+        syncer.mark_synced("ca-ble")
+
+        def migrate(c):
+            ch = next(x for x in c["channels"] if x["id"] == 3)
+            ch["streams"] = [{"provider": "p1", "stream_id": "3"}]   # now a TS stream
+            ch["number"] = "104"
+        self.store.update(migrate)
+        marker = len(self.fake.calls())
+        syncer.sync_all(tick=True)
+        self.assertIn("ts", syncer._refused.get("cable", set()))
+        self.assertEqual(syncer._held_numbers["cable"]["ts"].get("coax-3"), "103")
+        self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[marker:])
+        syncer2 = dvr.Syncer(self.store, start=False)   # restart: held record reloads
+        self.assertEqual(syncer2._held_numbers["cable"]["ts"].get("coax-3"), "103")
+        self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "ca-ble"]))
+        marker = len(self.fake.calls())
+        syncer2.sync_all(tick=True)
+        self.assertTrue(syncer2.last_result("cable")["ok"])
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[marker:])
+        self.assertNotIn("cable", syncer2._held_numbers)
+
+    def test_channel_migrating_into_an_already_refused_part_is_held(self):
+        # Round 46: cable's TS part is refused on one pass (held: coax-1 only); channel 3 then
+        # migrates HLS->TS and renumbers while still refused. Its old number is held on that
+        # later pass (its old part was applied), so the retry force-refreshes the guide.
+        self.split_config()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})
+
+        def add_lineup(c):
+            c["lineups"].insert(0, {"id": "ca-ble", "name": "Ca Ble", "guide": "per-channel",
+                                    "channels": [1], "enabled": True,
+                                    "dvr": {"key": "coaxcable", "name": "Ca Ble", "limit": "6",
+                                            "numbering": "", "start_number": "", "logos": ""}})
+        self.store.update(add_lineup)
+        syncer.mark_synced("ca-ble")
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 1).update(name="CNN Renamed"))
+        syncer.sync_all(tick=True)
+        self.assertEqual(syncer._held_numbers["cable"]["ts"], {"coax-1": "101"})
+
+        def migrate(c):
+            ch = next(x for x in c["channels"] if x["id"] == 3)
+            ch["streams"] = [{"provider": "p1", "stream_id": "3"}]   # HLS -> TS
+            ch["number"] = "104"
+        self.store.update(migrate)
+        syncer.sync_all(tick=True)
+        self.assertIn("ts", syncer._refused.get("cable", set()))
+        self.assertEqual(syncer._held_numbers["cable"]["ts"].get("coax-3"), "103")
+        self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "ca-ble"]))
+        marker = len(self.fake.calls())
+        syncer.sync_all(tick=True)
+        self.assertTrue(syncer.last_result("cable")["ok"])
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[marker:])
+
+    def test_refreshed_reports_a_completed_ts_refresh_when_hls_fails(self):
+        # Round 46: the public refreshed flag counts completed refreshes even when a later
+        # part fails (it is recomputed where the result is stored, after the except blocks).
+        self.split_config()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})
+        syncer.mark_synced("cable")
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 3).update(name="Bridge Renamed"))
+
+        real_refresh = dvr.refresh_source
+
+        def flaky_hls(cfg, lineup_id, part="ts"):
+            if part == "hls":
+                raise dvr.DvrError("hls refresh timed out")
+            return real_refresh(cfg, lineup_id, part)
+
+        with mock.patch.object(dvr, "refresh_source", side_effect=flaky_hls):
+            syncer.sync_all(tick=True)
+        result = syncer.last_result("cable")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result.get("refreshed"))   # the TS reload completed
+
+    def test_a_timed_out_refresh_counts_as_attempted_not_completed(self):
+        # Round 45: a refresh whose response is lost still invalidates cached DVR state
+        # (the push hook fires) but the public refreshed flag counts only completed refreshes.
+        pushed = []
+        syncer = dvr.Syncer(self.store, start=False, on_pushed=lambda: pushed.append(1))
+        syncer.add("cable", {"guide": "xmltv"})
+        syncer.mark_synced("cable")
+        pushed.clear()
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 1).update(name="CNN Renamed"))
+        with mock.patch.object(dvr, "refresh_source", side_effect=dvr.DvrError("refresh timed out")):
+            syncer.sync_all(tick=True)
+        self.assertTrue(pushed)   # attempted: the cached Devices answer is dropped
+        result = syncer.last_result("cable")
+        self.assertFalse(result["ok"])
+        self.assertFalse(result.get("refreshed"))   # not completed: not reported as refreshed
+        self.assertNotIn("_attempted_ts", result)   # internal flags never reach the stored result
+
+    def test_strip_equal_split_lineups_resolve_the_hls_key_by_config_order(self):
+        # Round 42: two split lineups whose ids strip to the same key ("ca-ble"/"cable")
+        # share both part keys; the earlier lineup keeps TS and HLS, the later is refused
+        # on both — never both refused (the HLS part must land for the owner).
+        self.split_config()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})   # cable synced split before the collision existed
+
+        def add_lineup(c):
+            c["lineups"].insert(0, {"id": "ca-ble", "name": "Ca Ble", "guide": "per-channel",
+                                    "channels": [1, 3], "enabled": True, "direct_hls": True,
+                                    "dvr": {"key": "coaxcable", "name": "Ca Ble", "limit": "6",
+                                            "numbering": "", "start_number": "", "logos": ""}})
+        self.store.update(add_lineup)
+        cfg = self.store.get()
+        ca_ble = next(l for l in cfg["lineups"] if l["id"] == "ca-ble")
+        cable = next(l for l in cfg["lineups"] if l["id"] == "cable")
+        self.assertIsNone(dvr.part_source_clash(cfg, ca_ble, "hls"))
+        self.assertIsNone(dvr.part_source_clash(cfg, ca_ble, "ts"))
+        self.assertEqual(dvr.part_source_clash(cfg, cable, "hls"), ("coaxcablehls", "ca-ble"))
+        self.assertEqual(dvr.part_source_clash(cfg, cable, "ts"), ("coaxcable", "ca-ble"))
+        syncer.mark_synced("ca-ble")
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 3).update(name="Bridge Renamed"))
+        syncer.sync_all(tick=True)
+        self.assertTrue(syncer.last_result("ca-ble")["ok"])   # the owner's HLS part lands...
+        self.assertNotIn("ca-ble", syncer._refused)
+        self.assertFalse(syncer.last_result("cable")["ok"])   # ...the later lineup is refused both parts
+        self.assertEqual(syncer._refused.get("cable"), {"ts", "hls"})
+
+    def test_refused_state_file_loads_legacy_and_malformed_forms(self):
+        # Rounds 37/40: a pre-upgrade guide-state file (no refused/held_numbers keys) loads as
+        # empty, non-list values are dropped and unknown part names filtered — never a crash.
+        path = os.path.join(os.path.dirname(self.store.path), dvr.GUIDE_STATE_FILE)
+        for content, want, want_held in (
+                ({"owed": [], "freed": {}}, {}, {}),
+                ({"owed": [], "freed": {}, "refused": {"cable": ["hls", "bogus"], "gone": "hls", "also": [1]},
+                  "held_numbers": {"cable": {"hls": {"coax-3": "103"}, "bogus": {"coax-1": "1"}},
+                                   "x": {"ts": {"coax-1": 104}}, "bad": [1]}},
+                 {"cable": {"hls"}}, {"cable": {"hls": {"coax-3": "103"}}, "x": {"ts": {"coax-1": "104"}}})):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(content, f)
+            syncer = dvr.Syncer(self.store, start=False)
+            self.assertEqual(syncer._refused, want)
+            self.assertEqual(syncer._held_numbers, want_held)
+
+    def test_refused_part_renumber_is_held_until_the_retry_forces_the_guide(self):
+        # Round 39: cable starts split and synced (its HLS number 103 applied). A blocker
+        # lineup then owns its HLS source key; renumbering the HLS channel while refused does
+        # not look applied however many ticks pass; when the clash clears the retry writes and
+        # reloads the part and the renumber force-refreshes the guide.
+        self.split_config()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})   # both parts land; baseline numbers include coax-3=103
+        self.assertEqual(syncer.baseline["cable"]["numbers"].get("coax-3"), "103")
+
+        def add_lineup(c):
+            c["lineups"].append({"id": "cable-hls", "name": "Cable HLS", "guide": "per-channel",
+                                 "channels": [1], "enabled": True})
+        self.store.update(add_lineup)
+        syncer.add("cable-hls", {"guide": "xmltv"})   # TS owner may register over cable's HLS part
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 3).update(number="104"))
+        refused_marker = len(self.fake.calls())
+        syncer.sync_all(tick=True)
+        self.assertIn("hls", syncer._refused.get("cable", set()))
+        # Round 44: a renumber inside the refused part never reached the DVR, so this pass
+        # must not force a whole-guide refresh for it.
+        self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[refused_marker:])
+        # Round 42: the held number is persisted with the refusal itself, so a restart in
+        # between cannot lose the renumber the retry must force-refresh the guide for.
+        with open(os.path.join(os.path.dirname(self.store.path), dvr.GUIDE_STATE_FILE), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["held_numbers"]["cable"]["hls"].get("coax-3"), "103")
+        marker = len(self.fake.calls())
+        syncer.sync_all(tick=True)   # another tick while still clashed: still not applied, and no writes at all
+        self.assertFalse(any(m in ("PUT", "POST", "DELETE") for m, _p in self.fake.calls()[marker:]))
+        self.assertEqual(syncer._held_numbers["cable"]["hls"].get("coax-3"), "103")   # held at last applied
+        # Round 44: a renumber in the part that DID apply (TS channel 1) still forces the
+        # refresh on a partly-refused pass.
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 1).update(number="102"))
+        applied_marker = len(self.fake.calls())
+        syncer.sync_all(tick=True)
+        self.assertIn("hls", syncer._refused.get("cable", set()))
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[applied_marker:])
+        syncer2 = dvr.Syncer(self.store, start=False)   # restart: refused + held reload from the guide-state file
+        self.assertEqual(syncer2._held_numbers["cable"]["hls"].get("coax-3"), "103")
+        self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "cable-hls"]))
+        marker = len(self.fake.calls())
+        # Round 42: an empty guide answer on the retry keeps the part owed but must not
+        # re-fire a whole-guide refresh; the pass that actually starts the download does.
+        # Round 43: the refresh is owed in the persisted state before _force_guide runs,
+        # so a restart between the recovery save and the refresh cannot drop it.
+        owed_at_force = []
+        real_force = syncer2._force_guide
+
+        def capture_force(cfg, renumbered):
+            owed_at_force.append(set(syncer2._owed))
+            return real_force(cfg, renumbered)
+
+        with mock.patch.object(dvr, "download_guide", side_effect=["", True]) as _dl, \
+                mock.patch.object(syncer2, "_force_guide", capture_force):
+            syncer2.sync_all(tick=True)
+            self.assertIn("hls", syncer2._refused.get("cable", set()))
+            self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[marker:])
+            syncer2.sync_all(tick=True)
+        self.assertTrue(any("cable" in owed for owed in owed_at_force))
+        self.assertTrue(syncer2.last_result("cable")["ok"])
+        self.assertEqual(syncer2.baseline["cable"]["numbers"].get("coax-3"), "104")
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcablehls"), self.fake.calls()[marker:])
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[marker:])
+        self.assertNotIn("cable", syncer2._held_numbers)
+
+    def test_successful_add_clears_refused_and_held_records(self):
+        # Round 42: an Add that writes every part clears both retry records (in memory and
+        # on disk), even when a refused record existed alongside the held numbers.
+        self.split_config()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})
+
+        def add_lineup(c):
+            c["lineups"].append({"id": "cable-hls", "name": "Cable HLS", "guide": "per-channel",
+                                 "channels": [1], "enabled": True})
+        self.store.update(add_lineup)
+        syncer.add("cable-hls", {"guide": "xmltv"})
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 3).update(number="104"))
+        syncer.sync_all(tick=True)
+        self.assertIn("hls", syncer._refused.get("cable", set()))
+        self.assertEqual(syncer._held_numbers["cable"]["hls"].get("coax-3"), "103")
+        self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "cable-hls"]))
+        marker = len(self.fake.calls())
+        # Round 45: the refresh obligation is in _owed (persisted) before _force_guide runs,
+        # so a restart between clearing the records and forcing cannot lose it.
+        owed_at_force = []
+        real_force = syncer._force_guide
+
+        def capture_force(cfg, renumbered):
+            owed_at_force.append(set(syncer._owed))
+            return real_force(cfg, renumbered)
+
+        with mock.patch.object(syncer, "_force_guide", capture_force):
+            syncer.add("cable", {"guide": "xmltv"})
+        self.assertTrue(any("cable" in owed for owed in owed_at_force))
+        # Round 43: the held renumber (103 applied, 104 requested while refused) still
+        # forces the whole-guide refresh, even though the baseline already shows 104.
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[marker:])
+        self.assertNotIn("cable", syncer._refused)
+        self.assertNotIn("cable", syncer._held_numbers)
+        with open(os.path.join(os.path.dirname(self.store.path), dvr.GUIDE_STATE_FILE), encoding="utf-8") as f:
+            state = json.load(f)
+        self.assertNotIn("cable", state.get("refused") or {})
+        self.assertNotIn("cable", state.get("held_numbers") or {})
+
+    def test_refused_records_prune_when_parts_or_lineups_go(self):
+        # Round 39: a refused part the lineup no longer serves is dropped (and persisted dropped),
+        # as is a refused record for a lineup deleted while coax was down.
+        self.split_config()
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1]))
+
+        def add_lineup(c):
+            c["lineups"].append({"id": "cable-hls", "name": "Cable HLS", "guide": "per-channel",
+                                 "channels": [1], "enabled": True})
+        self.store.update(add_lineup)
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable-hls", {"guide": "xmltv"})
+        syncer.add("cable", {"guide": "xmltv"})
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1, 3]))   # split: hls refused
+        syncer.sync_all(tick=True)
+        self.assertIn("hls", syncer._refused.get("cable", set()))
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1]))   # stops splitting
+        syncer.sync_all(tick=True)
+        self.assertNotIn("hls", syncer._refused.get("cable", set()))
+        syncer._refused["ghost"] = {"ts"}
+        syncer._save_guide_state()
+        syncer.sync_all(tick=True)
+        self.assertNotIn("ghost", syncer._refused)
+        with open(os.path.join(os.path.dirname(self.store.path), dvr.GUIDE_STATE_FILE), encoding="utf-8") as f:
+            self.assertNotIn("ghost", json.load(f).get("refused") or {})
+
     def test_split_sync_refreshes_and_downloads_the_hls_part_alone(self):
         self.split_config()
         self.add(guide="xmltv")
@@ -287,6 +710,82 @@ class AddTests(DvrTestCase):
         calls = self.fake.calls()
         self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), calls)
         self.assertIn(("PUT", "/dvr/lineups/X-coaxcablehls"), calls)
+
+    def test_a_partly_failed_split_push_still_fires_on_pushed(self):
+        # The TS part refreshed before the HLS refresh failed: that part's change reached the DVR,
+        # so the push hook must fire even though the pass reports failure.
+        self.split_config()
+        self.add(guide="xmltv")
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.mark_synced("cable")
+        self.fake.requests.clear()
+        pushed = []
+        syncer.on_pushed = lambda: pushed.append(1)
+
+        attempted = []
+        pushed_at_hls = []
+
+        def refresh(cfg, lineup_id, part="ts"):
+            attempted.append(part)   # Round 23: both parts attempted, TS first
+            if part == "hls":
+                pushed_at_hls.append(len(pushed))   # Round 28: the TS hook fired before HLS starts
+                err = dvr.DvrError("hls reload failed")
+                err.unanswered = True   # as _call sets it when the transport fails after sending
+                raise err
+
+        def rename(c):
+            for ch in c["channels"]:
+                if ch["id"] == 3:
+                    ch["name"] = "Bridge Renamed"
+        self.store.update(rename)
+        with mock.patch.object(dvr, "refresh_source", side_effect=refresh):
+            syncer.sync_all(tick=True)
+        self.assertEqual(attempted, ["ts", "hls"])
+        self.assertEqual(pushed_at_hls, [1])
+        self.assertEqual(pushed, [1, 1])   # Round 25: per-request (TS refresh) plus per-lineup fires
+        result = syncer.last_result("cable")
+        self.assertFalse(result["ok"])
+        # Round 15: the per-part flags that let _did_push see the partial push are internal to
+        # the pass; the stored result keeps the public shape (pushed == [1] above is the proof
+        # _did_push still saw the TS part land).
+        self.assertNotIn("refreshed_ts", result)
+        self.assertNotIn("refreshed_hls", result)
+
+    def test_a_lost_source_put_response_still_fires_on_pushed(self):
+        # Round 23: a source PUT whose response is lost may have landed at the DVR: the attempt
+        # flag is recorded before the PUT, so the push hook fires even though the pass fails.
+        self.split_config()
+        self.add(guide="xmltv")
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.mark_synced("cable")
+        self.fake.requests.clear()
+        pushed = []
+        syncer.on_pushed = lambda: pushed.append(1)
+        real_call = dvr._call
+
+        reached = []
+
+        def lost_put(cfg, method, path, body=None, timeout=None, missing_ok=False):
+            if method == "PUT" and "/providers/m3u/sources/" in path:
+                reached.append(path)   # Round 28: the request reached the DVR; only the reply was lost
+                err = dvr.DvrError("response lost", 502)
+                err.unanswered = True   # as _call sets it on a transport failure
+                raise err
+            return real_call(cfg, method, path, body,
+                             timeout=timeout if timeout else dvr.TIMEOUT, missing_ok=missing_ok)
+
+        def retag(c):
+            for lineup in c["lineups"]:
+                if lineup["id"] == "cable":
+                    lineup["guide"] = "gracenote"   # a settings change: the next pass rewrites the source
+
+        self.store.update(retag)   # a settings change: the next pass rewrites the source
+        with mock.patch.object(dvr, "_call", side_effect=lost_put):
+            syncer.sync_all(tick=True)
+        self.assertEqual(len(reached), 1)
+        self.assertEqual(pushed, [1])
+        self.assertFalse(syncer.last_result("cable")["ok"])
+        self.assertNotIn("_source_write", syncer.last_result("cable"))
 
     def test_tuner_count_is_always_six(self):
         # The lines allow 4 and the provider 3: coax enforces those itself, so the DVR may tune 6.
@@ -416,6 +915,54 @@ class SyncerTests(DvrTestCase):
     def test_add_does_not_trigger_a_second_sync(self):
         self.wait_idle()
         self.assertEqual(self.fake.calls(), [])
+
+    def test_on_pushed_fires_on_add_and_sync_now(self):
+        pushed = []
+        self.syncer.on_pushed = lambda: pushed.append(1)
+        self.syncer.add("cable", {"guide": "gracenote_xmltv"})
+        self.assertEqual(pushed, [1])          # an Add pushes a source
+        self.syncer.sync_now("cable")
+        # Round 25: per-request fire (the refresh) plus Sync now's own fire.
+        self.assertEqual(pushed, [1, 1, 1])
+
+    def test_on_pushed_fires_for_a_pushing_pass_only(self):
+        # The lineup view drops its /devices cache when the sync pushes; a pass that pushed nothing
+        # (the tick, an unrelated change) must not fire it again.
+        pushed = []
+        self.syncer.on_pushed = lambda: pushed.append(1)
+        self.store.update(lambda cfg: cfg["channels"][0].update(name="CNN HD"))
+        # wait_idle's fixed sleep can miss the debounced pass on a slow host: poll instead.
+        # busy() covers the debounce wait and the pass itself; the lock check is wait_idle's.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and (not pushed or self.syncer.busy()):
+            time.sleep(0.01)
+        with self.syncer.lock:
+            pass
+        # Round 25: the refresh fires per request, then the pass fires per lineup.
+        self.assertEqual(pushed, [1, 1])
+        self.syncer._sync_all(tick=True)     # nothing changed since
+        self.assertEqual(pushed, [1, 1])
+
+    def test_sync_now_without_a_push_does_not_fire_the_hook(self):
+        # RevEngine10: sync_now fires on_pushed only when _sync pushed (see _did_push).
+        # A {} result pushes nothing, so the hook must stay silent.
+        pushed = []
+        self.syncer.on_pushed = lambda: pushed.append(1)
+        self.syncer._sync = lambda cfg, lineup_id, force=False, **_kw: {}
+        self.syncer._force_guide = lambda cfg, renumbered: None
+        self.syncer._collections = lambda lineups: None
+        self.syncer.sync_now("cable")
+        self.assertEqual(pushed, [])
+
+    def test_did_push_reads_each_parts_verdict(self):
+        self.assertFalse(dvr.Syncer._did_push({}))
+        self.assertFalse(dvr.Syncer._did_push({"ok": False}))
+        self.assertFalse(dvr.Syncer._did_push(None))
+        self.assertTrue(dvr.Syncer._did_push({"refreshed": True}))
+        self.assertTrue(dvr.Syncer._did_push({"refreshed_ts": True}))
+        self.assertTrue(dvr.Syncer._did_push({"refreshed_hls": True}))
+        self.assertTrue(dvr.Syncer._did_push({"source_updated": True}))
+        self.assertTrue(dvr.Syncer._did_push({"_source_write": True}))   # Round 23: attempted PUT, response lost
 
     def test_channel_change_refreshes_source_only(self):
         def rename(cfg):
@@ -919,6 +1466,71 @@ class SyncerTests(DvrTestCase):
         calls = self.fake.calls()
         self.assertLess(calls.index(("POST", "/providers/m3u/sources/coaxnews/refresh")),
                         calls.index(("PUT", "/dvr/guide?force=true")))
+
+    def test_a_failed_add_still_fires_on_pushed_when_the_lineup_is_added(self):
+        # The Add may have written the source before failing: an added lineup's cached Devices
+        # answer is stale either way, so the push hook fires and the error still propagates.
+        pushed = []
+        self.syncer.on_pushed = lambda: pushed.append(1)
+        with mock.patch.object(dvr, "add_or_update", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                self.syncer.add("cable", {"guide": "gracenote_xmltv"})
+        self.assertEqual(pushed, [1])
+
+    def test_a_failed_add_fires_on_pushed_even_before_its_settings_are_saved(self):
+        # Round 13: an Add that fails before saving its dvr settings (a source PUT answered, then a
+        # later step raised) still changed Channels DVR, and the lineup has no dvr settings yet for
+        # the old guard to see: the cache drop is unconditional on the failure path.
+        def strip_dvr(cfg):
+            for lineup in cfg["lineups"]:
+                if lineup["id"] == "cable":
+                    lineup.pop("dvr", None)
+        self.store.update(strip_dvr)
+        pushed = []
+        self.syncer.on_pushed = lambda: pushed.append(1)
+        with mock.patch.object(dvr, "add_or_update", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                self.syncer.add("cable", {"guide": "gracenote_xmltv"})
+        self.assertEqual(pushed, [1])
+
+    def test_a_hook_failure_never_fails_the_add(self):
+        # Round 22: _fire_pushed swallows hook exceptions (the cache drop only), so an Add that
+        # pushed still succeeds when the hook itself raises.
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.on_pushed = lambda: (_ for _ in ()).throw(RuntimeError("hook boom"))
+        syncer.add("cable", {"guide": "gracenote_xmltv"})
+        self.assertTrue(syncer.last_result("cable")["ok"])
+
+    def test_a_failed_ts_refresh_still_fires_on_pushed(self):
+        # Round 22: the TS refresh flag is recorded before the call, so a refresh that times out
+        # (but may have landed at the DVR) still drops the devices cache via the push hook.
+        self.syncer.stop()   # Round 29: only the explicit pass below may call the refresh stub
+        AddTests.split_config(self)
+        AddTests.add(self, guide="xmltv")
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.mark_synced("cable")
+        self.fake.requests.clear()
+        pushed = []
+        syncer.on_pushed = lambda: pushed.append(1)
+
+        attempted = []
+
+        def refresh(cfg, lineup_id, part="ts"):
+            attempted.append(part)   # Round 23: only TS attempted, the failure stops the pass there
+            err = dvr.DvrError("ts reload timed out")
+            err.unanswered = True   # Round 29: the transport failure this case is about
+            raise err
+
+        def rename(c):
+            for ch in c["channels"]:
+                if ch["id"] == 3:
+                    ch["name"] = "Bridge Renamed"
+        self.store.update(rename)
+        with mock.patch.object(dvr, "refresh_source", side_effect=refresh):
+            syncer.sync_all(tick=True)
+        self.assertEqual(attempted, ["ts"])
+        self.assertEqual(pushed, [1])
+        self.assertFalse(syncer.last_result("cable")["ok"])
 
     def test_failed_add_keeps_its_own_error_when_the_lineup_is_gone(self):
         def gone(store, lineup_id, opts):

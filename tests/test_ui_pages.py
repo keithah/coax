@@ -41,6 +41,29 @@ class LoginNextTests(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class UiPageTests(unittest.TestCase):
+    def test_busy_restores_focus_dropped_by_disabling(self):
+        # Round 42: disabling the focused button drops focus to <body> (and a panel's
+        # Escape handler with it); busy gives focus back when re-enabling leaves it
+        # nowhere, but never steals it from a caller that moved focus itself.
+        with open(os.path.join(PAGES, "..", "ui.js"), encoding="utf-8") as f:
+            fn = re.search(r"^export async function busy\(.*?^}\n", f.read(), re.S | re.M).group(0).replace("export ", "", 1)
+        got = run(fn + """
+(async () => {
+  const mk = () => ({ classList: { add() {}, remove() {} }, disabled: false, isConnected: true,
+                     focused: 0, focus() { this.focused++; } });
+  const other = { tag: "other" };
+  let btn = mk();
+  globalThis.document = { activeElement: btn, body: { tag: "body" } };
+  await busy(btn, async () => { document.activeElement = document.body; });   // the browser drop
+  const restored = [btn.focused, btn.disabled];
+  btn = mk();
+  document.activeElement = btn;
+  await busy(btn, async () => { document.activeElement = other; });   // caller moved focus
+  return [...restored, btn.focused];
+})().then((out) => console.log(JSON.stringify(out)), (e) => { console.error(e.stack); process.exitCode = 1; });
+""")
+        self.assertEqual(got, [1, False, 0])
+
     def test_a_plex_conversion_card_says_converting_not_original_format(self):
         fn = re.search(r"^function vodCardInner\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
         stubs = ("const history = new Map(); const esc = (s) => String(s); const icon = () => '';"
@@ -311,15 +334,19 @@ console.log(JSON.stringify(body));""")
         pieces = "".join([grab(r"^const leftAsIs = .*?;$"), grab(r"^function guideNeed\(.*?^}\n"),
                           grab(r"^const hasGuide = .*?^};\n"), grab(r"^const unmatched = .*?;$"),
                           grab(r"^function currentGuide\(.*?^}\n"), grab(r"^const SOURCE_ONLY = .*?;$"),
-                          grab(r"^const sourceOnly = .*?;$"), grab(r"^const sourceNote = .*?;$")])
+                          grab(r"^const sourceOnly = .*?;$"), grab(r"^const sourceNote = .*?;$"),
+                          grab(r"^function nameCellHtml\(.*?^}\n")])
         script = """
 const S = { lineups: [], pending: new Map() };
 const lineupsOf = () => []; const esc = (s) => String(s); const stationLabel = () => ''; const confidenceHtml = () => '';
+const logo = () => ''; const icon = () => ''; const rowBadge = () => ''; const lineupCell = () => '';
+const lineupName = (id) => id; const REASONS = {};
 %s
 const ev = { id: 1, name: "Slot", event: true, guide: { mode: "xmltv", xmltv_id: "" } };
 const plain = { id: 2, name: "CNN", guide: { mode: "xmltv", xmltv_id: "" } };
 console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev), sourceOnly(ev), sourceOnly(plain),
-                            sourceNote(ev), sourceNote(plain)]));""" % pieces
+                            sourceNote(ev), sourceNote(plain), nameCellHtml(ev, {}, null),
+                            nameCellHtml(plain, {}, null)]));""" % pieces
         got = run(script)
         self.assertEqual(got[:2], [False, True])
         self.assertIn("XMLTV · event", got[2])
@@ -329,8 +356,47 @@ console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev), s
         self.assertIn(">%s</div>" % text, got[5])                           # a tap: the same text under the name
         self.assertIn(" hidden>", got[5])
         self.assertEqual((got[4], got[6]), ("", ""))
-        self.assertIn('<div class="name">${esc(c.name)}</div>${sourceOnly(c)}', src)      # right after the name
-        self.assertIn('case "source-note":', src)
+        # The Source only tag sits right after the name button (a button: it opens the panel), before Edit.
+        ev_html, plain_html = got[7], got[8]
+        name_close = ev_html.index(">Slot</button>") + len(">Slot</button>")
+        self.assertLess(name_close, ev_html.index("src-only"))
+        self.assertLess(ev_html.index("src-only"), ev_html.index('data-act="edit"'))
+        self.assertNotIn("src-only", plain_html)
+        # Clicking the tag toggles the note under the name (onClick's source-note case). The click
+        # target's act is read out of the rendered tag itself, and the note element is asserted
+        # present in the render, so losing either attribute fails here (Round 16).
+        act = re.search(r'class="[^"]*src-only[^"]*" data-act="([^"]+)"', ev_html)
+        self.assertIsNotNone(act)
+        self.assertIn('class="meta src-note"', ev_html)
+        # Round 20/23: the Source only button's own tag starts collapsed, matching its hidden
+        # note (not merely some aria-expanded="false" elsewhere in the row).
+        tag = re.search(r'<button[^>]*src-only[^>]*>', ev_html)
+        self.assertIsNotNone(tag)
+        self.assertIn('aria-expanded="false"', tag.group(0))
+        # Round 26: the rendered note itself starts hidden, and the click fixture starts from
+        # that rendered state rather than assuming it.
+        note_tag = re.search(r'<div class="meta src-note"([^>]*)>', ev_html)
+        self.assertIsNotNone(note_tag)
+        self.assertIn("hidden", note_tag.group(1))
+        note_initial = "hidden" in note_tag.group(1)
+        click = re.search(r"^async function onClick\(.*?^}\n", src, re.S | re.M).group(0)
+        noted = run("""
+const note = { hidden: %s };
+const expanded = [];
+const tr = { dataset: { id: "1" }, querySelector: (sel) => (sel === ".src-note" ? note : null) };
+const a = { dataset: { act: %s }, closest: (sel) => (sel === "tr[data-id]" ? tr : null),
+            setAttribute: (k, v) => expanded.push([k, v]) };
+const t = { matches: () => false, closest: (sel) => (sel === "[data-act]" ? a : null) };
+const chById = () => ({ id: 1 });
+%s
+(async () => { await onClick({ target: t });
+  const first = [note.hidden, [...expanded]];
+  await onClick({ target: t });
+  console.log(JSON.stringify([first, note.hidden, expanded])); })();
+""" % (json.dumps(note_initial), json.dumps(act.group(1)), click))
+        # Round 19: the second click closes the note again and reports aria-expanded false.
+        self.assertEqual(noted, [[False, [["aria-expanded", "true"]]], True,
+                                 [["aria-expanded", "true"], ["aria-expanded", "false"]]])
 
     GROUPS_HARNESS = """
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");

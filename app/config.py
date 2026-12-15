@@ -755,6 +755,9 @@ def validate(cfg):
                  "lineup id %r must use letters, digits, - or _" % (lid,))
         _require(lid not in lineup_ids, "lineup id %s is used twice" % lid)
         lineup_ids.add(lid)
+        # DVR source-key collisions between lineups are refused at creation/edit in the server
+        # (h_lineups_create/h_lineup_update), not here: validate also runs on load, and an existing
+        # config whose ids collide must still start (its lineup view reports the shared source).
         _str(lineup.get("name"), "lineup %s: name" % lid)
         sn = lineup.get("start_number")
         _require(sn in (None, "") or (isinstance(sn, int) and not isinstance(sn, bool) and 0 <= sn <= 10 ** 7),

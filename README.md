@@ -91,7 +91,7 @@ Channel names, providers and logos below are made up for the demo.
 | | |
 |---|---|
 | ![Channels](assets/screenshots/channels.png) | ![Status](assets/screenshots/status.png) |
-| **Channels**: pick streams, match the guide and attach backups in one pass | **Status**: live channels, transcoding, real-time and reserve, and what coax corrected |
+| **Channels**: the lineup Channels DVR has, with streams in failover order, guide matching and backups in one pass | **Status**: live channels, transcoding, real-time and reserve, and what coax corrected |
 | ![Lineups](assets/screenshots/lineups.png) | ![Providers](assets/screenshots/providers.png) |
 | **Lineups**: one Channels DVR source each, added with one click | **Providers**: Xtream or M3U, several lines, group picker |
 | ![Logs](assets/screenshots/logs.png) | ![Settings](assets/screenshots/settings.png) |
@@ -1619,16 +1619,20 @@ with the same commands; everything coax keeps is in `data`.
    lists). Only streams in these groups are offered when adding channels, and only they are suggested as
    backups by Auto-match. Optionally turn on *auto add* to
    add new streams in those groups as disabled channels at each refresh.
-5. **Channels.** Browse and filter the streams, select the ones you want, and add them as channels. Number
-   and reorder them, attach backup streams (from any provider), and enable or disable channels.
+5. **Channels.** The list opens on *In Channels DVR*: every lineup coax sends, game channels included, in DVR number order. Each channel row shows the channel's streams as provider pills in their saved order, with the stream that plays first marked (coax tries HDHomeRun tuners, then FastChannels, then IPTV, then saved order within a type, skipping disabled, vanished and blocked streams). For example, *Raccoon News* might show Alpha TV first, then Beta IPTV. Hover a pill to see its stream; a disabled or vanished stream is marked as such. Game channels are read-only rows that link to the Sports page. Tabs with counts hold the rest: *Event sources* for slot and team channels marked *Source only*, *Off / not sent* with the reason each channel is not sent (switched off, only on providers switched off, in no lineup, or only in lineups switched off), and read-only *Other tuners* for channels Channels DVR has from other sources. A channel in two lineups has two rows, one for each lineup, and selecting either selects the channel. A lineup split into an MPEG-TS and an HLS source is still one list of rows; each channel is checked against the source it is in. Press **+ Add channels** to open the catalog as a panel over the list, tick streams and press **Add selected**; new channels appear in the list at once. A plain click on a row (not its checkbox) opens its side panel: drag its streams into order, use *Play first*, disable or remove a stream, or open its guide, name and number, lineups, or Add backup dialogs. Saving a stream order never switches a stream that is playing. To reorder the channels themselves, pick *Coax order* in the sort menu; drag handles show only there.
 
-   **Auto-match** suggests a Gracenote station and backup streams for the channels shown (or the ones you
-   selected). Suggestions are only held, never applied for you: they appear under **To review**, sure ones
+   **Checked against Channels DVR.** The status line under the tabs says when the page last checked Channels DVR, or that it was not checked, with the reason when Channels DVR did not answer. Nothing is marked different until a check succeeds. If a switched-on lineup is not added to Channels DVR, the header names it. If Channels DVR differs from coax (a channel missing there, or another number, name or station, or an extra channel there), the header counts the differences and offers a **Sync** button for that lineup, the same sync as on the Lineups page. Extras left by a retired part source (a split part the lineup no longer serves) count as differences but offer no Sync on their own — Sync reloads the parts the lineup serves now and cannot remove a retired source; delete that source in Channels DVR to clear it. The page changes nothing in Channels DVR by itself. A row that needs a look carries one badge, in this order: *DVR differs*, *Guide doubt*, *Stream vanished*, *No backup*, *To review*.
+
+   **Use a provider first.** Select channels and choose *Use <provider> first* for a provider that is switched on. A preview lists every change with the old first stream and the new first stream, with a checkbox each; nothing changes until you press *Apply*. If a channel already has a playable stream from that provider, that stream moves to the top, and the preview lets you pick another when there is more than one. Otherwise, where the provider's catalog gives station ids (FastChannels today) and the channel has no stream from that provider, if its picked groups hold a stream with the channel's Gracenote station, that stream is added at the top, and the preview lets you pick another match when there is more than one. For the other providers today, whose catalogs carry no Gracenote station ids (their tvg-id is not one), *Use <provider> first* only moves streams the channel already has. Names are never used to match here. A channel with neither is left alone and listed as no match among the skipped channels, where you can run Auto-match on them. A disabled stream is never chosen to play first and is never re-enabled.
+
+   On wider screens, switch from *List* to *Grid*. The grid has one column per provider that is switched on. A filled cell shows the stream that would play first from that provider, marked when it already plays first; clicking it saves that stream first at once. An empty cell on a channel with no stream from that provider shows **+** only where the provider's catalog gives station ids (FastChannels today) and a station match exists, which adds that stream first. The column header runs *Use <provider> first* on the selection, with the same preview.
+
+   **Auto-match** suggests a Gracenote station and backup streams for the selected channels, or for every
+   channel shown in the current tab. Suggestions are only held, never applied for you: they appear under **To review**, sure ones
    already checked, and stay there through reloads, other devices and restarts until you press **Save**, which
    applies only the checked ones, or **Discard**. Unchecked suggestions stay to review after a Save. A channel
    that already has a guide, or that you marked *Left as is*, gets backup suggestions only. The filters above the
-   table (*Needs attention*, *Unmatched guide*, *No backups*, *To review*, *Left as is*) match the counters at
-   the top; *No backups* counts only backups that can play (not disabled, not vanished from the provider).
+   table (*Needs attention*, *Unmatched guide*, *No backups*, *To review*, *Left as is*) and the counters at the top count the current tab within the chosen lineup and group; *Other tuners* ignores the filters and search. If nothing to review is on this tab in the chosen lineup, pressing *To review* takes you to the tab that holds it in the chosen lineup. *No backups* counts only backups that can play (not disabled, not vanished from the provider).
 
    What Auto-match trusts, learned from real lineups:
    - **Provider guide ids are checked against the name.** Providers reuse one guide id on unrelated channels (one
@@ -1654,8 +1658,7 @@ with the same commands; everything coax keeps is in `data`.
    up and down arrows on its card). A match from a higher provider goes ahead of the channel's streams from
    lower ones, so with an HDHomeRun first, FastChannels second and IPTV last, a local channel plays from the
    antenna and fails over to FastChannels, then IPTV (failover from an HDHomeRun needs transcoding on, and the
-   picture stops for a few seconds while coax changes engines; see [HDHomeRun](#hdhomerun)). Streams you ordered by hand
-   keep their order.
+   picture stops for a few seconds while coax changes engines; see [HDHomeRun](#hdhomerun)). Streams you ordered by hand, in the side panel or the streams dialog, keep their order.
 6. **Guide.** Each channel uses one guide source, never two:
    - **Gracenote**: coax searches Channels DVR's station database and suggests the best match with a
      confidence score, stations in your *Auto-match region* first and US English feeds ahead of other
@@ -1673,6 +1676,13 @@ with the same commands; everything coax keeps is in `data`.
 7. **Lineups.** A default lineup holds all channels. Add more lineups if you want separate sources in the
    DVR (for example kids or sports). The switch on a lineup's card turns it off: its playlist is served empty,
    so Channels DVR drops its channels, and they come back with the same numbers when you switch it on.
+   A lineup's id comes from its name. Coax refuses a new lineup whose id would share a Channels DVR
+   source with another lineup (an id taken from the name gets a number appended instead), and refuses
+   edits that would newly collide. Source keys ignore every character but letters and digits, so
+   `news-hls`, `news_hls` and `newshls` are one source, as are a split lineup and one named like its
+   HLS part (`news` beside `news-hls`); delete one lineup and recreate it under another id instead
+   (a lineup's id cannot be changed). A config that already has such a pair
+   still loads; edits that do not change the collision still save.
    To number a lineup like your cable or satellite box, edit it and pick a lineup under *Use a TV provider's
    channel numbers* (the cable, satellite and streaming lineups Gracenote lists for your Auto-match region, such as
    Xfinity or DIRECTV). Numbers are then handed out in this order:
@@ -1701,8 +1711,7 @@ with the same commands; everything coax keeps is in `data`.
    Event slot and team channels are never listed but keep their numbers, so tagging or untagging an event group
    moves nobody else. This replaces
    *Start numbering at*, and it only shows in Channels DVR while the source uses coax numbers (not
-   *Ignore playlist numbers*, step 8). The Channels page keeps showing each channel's own number, with the number it has
-   in Channels DVR under it (*DVR 38*): a channel can be in several lineups. coax rereads the lineup's numbers weekly, so a provider renumbering reaches Channels DVR on
+   *Ignore playlist numbers*, step 8). On the *In Channels DVR* tab, a lineup that numbers channels itself (a start number, a TV provider's numbers when they can be read, or Channels DVR's own numbering) shows the sent number in a read-only box, with *Start number*, the TV lineup's name, or *DVR numbers* under it; change it on the Lineups page. Other rows show and edit the channel's own number. A channel can be in several lineups, with a row in each. coax rereads the lineup's numbers weekly, so a provider renumbering reaches Channels DVR on
    its own.
 8. **Add each lineup to Channels DVR.** On the *Lineups* page, press **Add to Channels DVR** on a lineup and
    pick:
@@ -2075,7 +2084,7 @@ History is kept in `data/cache/feedhealth.json` and the bell's list in `data/not
 
 FastChannels is a separate app you run yourself. It collects free TVE and FAST channels from many sources and serves them from your own machine. It has no stream limit, so put it ahead of your IPTV provider in the provider priority (the order of the Providers page) and the IPTV provider becomes the backup: a channel plays from FastChannels, and if that stream fails, coax moves to the IPTV stream the way it does for any other backup. Failing over from FastChannels to a backup stream while a channel plays needs transcoding on: in passthrough the engine plays only the one stream it was tuned to (*Switch* on the Status page still moves it by hand).
 
-**Add it.** On Providers, press *Add provider*, choose *FastChannels* and enter its address, for example `http://192.168.1.60:5523`. FastChannels must answer without a sign-in. There are no lines to set up and no stream limit. *Test connection* reports the channel count. Its sources show up as groups: tick the ones you want, then add channels from the catalog on the Channels page like any other provider's.
+**Add it.** On Providers, press *Add provider*, choose *FastChannels* and enter its address, for example `http://192.168.1.60:5523`. FastChannels must answer without a sign-in. There are no lines to set up and no stream limit. *Test connection* reports the channel count. Its sources show up as groups: tick the ones you want, then add channels with + Add channels on the Channels page like any other provider's.
 
 **What the catalog shows.** Only channels FastChannels marks as playable are listed: active, approved or still waiting for review in FastChannels, not a duplicate, HLS, and not DRM. A channel in review needs no visit to FastChannels: FastChannels keeps such a channel switched off, and adding it to coax switches it on there, which FastChannels counts as the review; removing it switches it off again. One that is already on in FastChannels plays as it is and stays in its review list. If a channel you already use stops qualifying (FastChannels marks it inactive, sends it back for review, and so on), coax keeps it on the channel and keeps tuning it. The stream shows FastChannels' reason as a warning, and normal failover and Smart Standby handle it if it really stops playing. A DRM channel is marked *DRM, no bridge* when FastChannels has no bridge for it, or *DRM via bridge* when FastChannels plays it through its bridge. coax plays FastChannels' plain route, which never goes through a bridge, so neither plays there, and coax never turns either on in FastChannels. The exception is a *DRM via bridge* channel your DRM bridge plays (below).
 
@@ -2574,8 +2583,7 @@ them. Their games reach your players from the [Sports](#sports) page instead: ad
 there, and each game gets its own game channel, played from whichever of your sources carries it, these streams
 included. A game channel does not use a stream named 4K, UHD or 2160 unless it has no other: services often refuse 4K to the device and send
 an error picture instead, which plays like any video, so nothing would fail over. What tagging a group gives you is the [Guide](#guide) page: coax reads each slot's name on the group's
-clock, looks the game up, and the Guide page lists and searches what every slot has on. The Channels page tags
-these channels *Source only*. They keep their places in a lineup's numbering, so tagging or untagging a group
+clock, looks the game up, and the Guide page lists and searches what every slot has on. The Channels page lists them on its *Event sources* tab, tagged *Source only*. They keep their places in a lineup's numbering, so tagging or untagging a group
 moves no other channel.
 
 coax also reads each group's stream names and says so when a group looks like event slots or team channels:
@@ -2640,7 +2648,7 @@ not save the group without one.
   many events (a series raced all season, with no place in the name) is left alone.
 - **Kept current.** Slot names only stay current if the provider's channel list does, so the dialog suggests a
   *Refresh every (hours)* of 4 or less on the provider.
-- **Auto-match leaves them alone.** Event channels get no station and no backups, and the Channels page shows
+- **Auto-match leaves them alone.** Event channels get no station and no backups, and the Channels page, on its *Event sources* tab, shows
   *XMLTV · event* and does not count them as unmatched.
 
 #### Team groups
