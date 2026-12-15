@@ -153,10 +153,10 @@ class Rows(Case):
         self.assertTrue(view["lineups"][0]["added"])
 
     def test_a_numbering_fallback_lists_only_what_the_playlist_sends(self):
-        # Round 15: when numbering raises, the fallback rows are output.listing's channels (enabled,
-        # provider on), not every config channel in the lineup: disabled, event-source and
-        # switched-off-provider channels the playlist never sends get no row (and no "missing" diff
-        # no Sync could clear), while a source-only channel is numbered as elsewhere.
+        # Round 15/16: when numbering raises, the fallback rows are output.listing's channels minus
+        # source-only (enabled, provider on, as output._entries sends), not every config channel
+        # in the lineup: disabled, event-source and switched-off-provider channels the playlist
+        # never sends get no row (and no "missing" diff no Sync could clear).
         cfg = config([channel(1, "Sent", "40"), channel(2, "Off", "41", enabled=False),
                       channel(3, "Slot 01", "42"), channel(4, "Gone Provider", "43", providers=("p2",))],
                      [{"id": "main", "channels": [1, 2, 3, 4], "start_number": 500}],
@@ -170,6 +170,25 @@ class Rows(Case):
                          [(1, "40", [])])
         self.assertEqual(view["not_sent"].get("3"), "event")
         self.assertEqual(view["lineups"][0]["number_note"], "")
+        # Round 17: an ignore-numbering lineup keeps its "DVR numbers" note under the fallback
+        # (its rows still take the DVR-assigned numbers), and a TV lineup whose stations were read
+        # before numbering raised still gets no note (the read is discarded with the numbering).
+        cfg["lineups"] = [{"id": "main", "channels": [1], "dvr": {"numbering": "ignore", "start_number": "700"}}]
+        with mock.patch("app.lineupview.output.numbered", side_effect=RuntimeError("boom")):
+            view = lineupview.build(cfg, {}, None)
+        self.assertEqual(view["lineups"][0]["number_note"], "DVR numbers")
+        self.assertEqual([r["number"] for r in view["rows"] if not r["game"]], ["700"])
+        cfg["lineups"] = [{"id": "main", "channels": [1], "number_lineup": "USA-X", "number_lineup_name": "Cable Town"}]
+
+        def raises_after_stations(_cfg, _lid, stations_out=None):
+            if stations_out is not None:
+                stations_out.append(True)
+            raise RuntimeError("boom")
+
+        with mock.patch("app.lineupview.output.numbered", side_effect=raises_after_stations):
+            view = lineupview.build(cfg, {}, None)
+        self.assertEqual(view["lineups"][0]["number_note"], "")
+        self.assertEqual([r["number"] for r in view["rows"] if not r["game"]], ["40"])
 
     def test_not_sent_reasons(self):
         channels = [channel(1, "Sent"), channel(2, "Slot 02", enabled=False), channel(3, "Off", enabled=False),
@@ -536,7 +555,12 @@ class Route(Served):
             return answer
 
         with mock.patch("app.channels_dvr.devices", side_effect=flaky):
-            first, second = get(), get()
+            first = get()
+            # Round 17: the failure is cached only briefly (shorter than the 6 s recheck); age it
+            # past that window so the next request really retries, as a recheck seconds later would.
+            url_, at, dev, err, gen = self.app.dvr_devices
+            self.app.dvr_devices = (url_, at - 7, dev, err, gen)
+            second = get()
         self.assertEqual((first["checked"], first["error"] != ""), (False, True))
         self.assertEqual((second["checked"], second["error"]), (True, ""))
         self.assertEqual(len(calls), 2)

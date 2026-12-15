@@ -3021,10 +3021,12 @@ class Handler(BaseHTTPRequestHandler):
                 # can land between a reader's generation check and its cache assignment. The entry
                 # carries the generation it was read at, and this comparison (cache read first, then
                 # the generation) makes such a raced entry a miss for the next reader.
-                # A failed read is never fresh: the page's 6 s rechecks must actually retry it
-                # instead of re-serving the cached error for the full 30 s.
-                return (cached and cached[0] == url and cached[2] is not None and time.time() - cached[1] < 30
-                        and cached[4] == app.dvr_devices_gen)
+                # A failed read is cached only briefly (shorter than the page's 6 s recheck):
+                # concurrent requests share it instead of queueing a fresh read each under the
+                # lock, and the next recheck still retries against a recovered DVR.
+                return (cached and cached[0] == url and cached[4] == app.dvr_devices_gen
+                        and ((cached[2] is not None and time.time() - cached[1] < 30)
+                             or (cached[2] is None and cached[3] and time.time() - cached[1] < 6)))
 
             cached = app.dvr_devices
             if fresh(cached):

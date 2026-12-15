@@ -63,8 +63,10 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         except Exception:  # noqa: BLE001 - one lineup that will not number must not fail the whole view
             log.exception("could not number lineup %s for the lineup view", lid)
             # The fallback rows carry own numbers, so no positional note may stand (a start number
-            # or TV stations read before the failure would mislabel them read-only).
-            note = ""
+            # or TV stations read before the failure would mislabel them read-only) -- except
+            # "DVR numbers": those rows still take the DVR-assigned numbers below, as shown.
+            if not renumbers:
+                note = ""
             stations_used.clear()
             # Only what the playlist sends: output.listing's filters plus the source-only skip
             # output._entries applies. Inventing rows for channels it never sends would badge

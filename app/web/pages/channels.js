@@ -165,23 +165,22 @@ let viewTimer = null;
 // (and the server's cache drop) has landed; a new read cancels a pending recheck, so an earlier
 // save's timer can never supersede a later save's read. After the rechecks, the view follows
 // live game rows on a 300 s timer (the syncer's tick): games start and end with the clock
-// while the page stays open. The timer pauses while the tab is hidden, so a background tab
-// never keeps loading the server.
-// The slow follow behind loadView's rechecks (see there): re-armed every 300 s while this page
-// is open; while the tab is hidden it re-arms without reading and refreshes the moment the tab
-// is shown again, so a background tab never keeps loading the server.
+// while the page stays open. The timer pauses while the tab is hidden (refreshing the moment
+// it is shown again), so a background tab never keeps loading the server.
+let followSt = null;
+function onFollowVisible() {
+  document.removeEventListener("visibilitychange", onFollowVisible);
+  if (S !== followSt || document.hidden) return;
+  clearTimeout(viewTimer);
+  loadView(2);
+}
 function armViewFollow(st) {
+  followSt = st;
   clearTimeout(viewTimer);
   viewTimer = setTimeout(() => {
     if (S !== st) return;
     if (document.hidden) {
-      const onVisible = () => {
-        document.removeEventListener("visibilitychange", onVisible);
-        if (S !== st || document.hidden) return;
-        clearTimeout(viewTimer);
-        loadView(2);
-      };
-      document.addEventListener("visibilitychange", onVisible);
+      document.addEventListener("visibilitychange", onFollowVisible);   // one named listener, never stacked
       armViewFollow(st);
       return;
     }
@@ -210,6 +209,15 @@ async function loadView(depth = 0) {
     armViewFollow(st);
   }
   if (failed && depth > 0) return;   // a background recheck failing keeps the last good view, quietly
+  // A follow read can carry rows for channels added elsewhere since this page loaded: tabRows
+  // joins by channel id, so refresh the list first or the new row would drop until a reload.
+  if (!failed && v && S.channels && v.rows.some((r) => r.channel != null && !S.channels.some((c) => c.id === r.channel))) {
+    try {
+      const chans = await api.listChannels();
+      if (S !== st || seq !== viewSeq) return;
+      S.channels = chans;
+    } catch { /* keep the loaded list; the next follow read retries */ }
+  }
   S.view = v;
   renderView();
 }
@@ -1055,6 +1063,8 @@ function syncEnabled(id) {
   const on = chById(id)?.enabled !== false;
   for (const el of $$(`tr[data-id="${CSS.escape(id)}"] [data-enabled]`, root)) el.checked = on;
   for (const rowEl of $$(`tr[data-id="${CSS.escape(id)}"]`, root)) rowEl.classList.toggle("disabled", !on);
+  const side = $(`[data-side-on="${CSS.escape(id)}"]`);   // the side panel's own switch for this channel, when open
+  if (side) side.checked = on;
 }
 
 async function onChange(e) {
@@ -1088,9 +1098,9 @@ async function onChange(e) {
   } else if (t.matches("[data-num]")) {
     const c = chById(id);
     const v = t.value.trim();
-    if (v && !/^\d+(\.\d+)?$/.test(v)) { toast("Invalid number", "Use a number like 101 or 101.1", "warn"); t.value = c.number ?? ""; return; }
+    if (v && !/^\d+(\.\d+)?$/.test(v)) { toast("Invalid number", "Use a number like 101 or 101.1", "warn"); t.value = t.defaultValue; return; }
     try { const r = await api.updateChannel(id, { number: v }); c.number = r?.number ?? v; t.value = c.number; loadView(); }
-    catch (err) { t.value = c.number ?? ""; toastError("Could not save number", err); }
+    catch (err) { t.value = t.defaultValue; toastError("Could not save number", err); }
   } else if (t.matches("[data-gcheck]")) {
     const p = S.pending.get(id); p.guide.checked = t.checked; t.closest(".sugg").classList.toggle("on", t.checked); refreshPendingBar();
     // The same channel in another lineup has its own row with the same suggestion: keep its box in step.
@@ -1311,20 +1321,33 @@ function useFirstPreview(providerId, channels) {
     applying = true;
     applyBtn.disabled = true;
     const checked = plan.changes.filter((ch, i) => m.el.querySelector(`[data-uf="${i}"]`)?.checked);
-    // A change still at its proposed default order is no save at all. The rest are re-read fresh:
-    // a planned first stream that stopped being playable since the preview (FastChannels blocks
-    // it, its provider switched off) is refused here, as the side panel and a grid cell refuse it.
+    // A change still at its proposed default order is no save at all. The rest are snapshotted
+    // now (the picker stays live while reads are in flight, and Apply saves what it validated)
+    // and re-read fresh, in parallel: a planned first stream that stopped being playable since
+    // the preview is refused here, as the side panel and a grid cell refuse it; a planned
+    // addition whose provider is still absent submits for the endpoint's own catalog checks.
     const wanted = checked.filter((ch) => JSON.stringify(ch.streams) !== JSON.stringify(ch.was));
-    const items = [], staleNow = [];
-    for (const ch of wanted) {
-      let cur = null;
-      try { cur = await api.getChannel(ch.id); } catch { cur = null; }
+    const snapshot = wanted.map((ch) => ({id: ch.id, name: ch.name,
+      was: ch.was.map((r) => ({...r})), streams: ch.streams.map((r) => ({...r}))}));
+    const verdicts = await Promise.all(snapshot.map(async (ch) => {
+      let cur;
+      try { cur = await api.getChannel(ch.id); }
+      catch (err) { return {ch, err}; }
       const head = ch.streams[0];
-      const now = cur?.streams?.find((s) => String(s.provider) === String(head.provider) && String(s.stream_id) === String(head.stream_id));
-      if (!now || !isPlayable(now)) staleNow.push(ch.id);
-      else items.push({id: ch.id, was: ch.was, streams: ch.streams});
-    }
+      const now = (cur?.streams || []).find((s) => String(s.provider) === String(head.provider) && String(s.stream_id) === String(head.stream_id));
+      if (now) return isPlayable(now) ? {ch} : {ch, stale: true};
+      const providerAbsent = !(cur?.streams || []).some((s) => String(s.provider) === String(head.provider));
+      return providerAbsent ? {ch} : {ch, stale: true};
+    }));
     if (S !== st) { applying = false; return; }
+    const readErr = verdicts.find((v) => v.err);
+    if (readErr) {
+      applying = false;
+      toastError("Could not load the channel", readErr.err);
+      return;
+    }
+    const staleNow = verdicts.filter((v) => v.stale).map((v) => v.ch.id);
+    const items = verdicts.filter((v) => !v.stale).map((v) => ({id: v.ch.id, was: v.ch.was, streams: v.ch.streams}));
     if (!items.length) {
       applying = false;
       m.close();
@@ -2261,7 +2284,7 @@ async function sidePanel(c) {
   const m = openModal({
     title: c.name,
     body: `<div class="row row-wrap side-acts">
-        ${switchHtml("", c.enabled !== false, "On", 'data-side-on aria-label="Channel on"')}
+        ${switchHtml("", c.enabled !== false, "On", `data-side-on="${c.id}" aria-label="Channel on"`)}
         <button class="btn btn-sm" data-side="guide">${icon("guide")}Guide</button>
         <button class="btn btn-sm" data-side="edit">${icon("edit")}Name, number, group, logo</button>
         <button class="btn btn-sm" data-side="lineups">${icon("lineups")}Lineups</button>

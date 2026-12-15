@@ -221,7 +221,9 @@ console.log(JSON.stringify(out));
     def test_number_clashes_ignore_event_source_holders(self):
         # Round 13: an event source holds no number in any output (it is never listed), so its stored
         # number cannot clash; a game row holder (no event flag) still can.
-        chans = [channel(1, "Target", "", lineups=["main"]), channel(2, "Event 01", "40", lineups=["main"], event=True)]
+        # Round 17: the holders' numbers are set with number= (the third positional is streams).
+        chans = [channel(1, "Target", number="", lineups=["main"]),
+                 channel(2, "Event 01", number="40", lineups=["main"], event=True)]
         got = self.run_js("return numberClashes([1], %s, 40, 1, false);" % json.dumps(chans))
         self.assertEqual(got, [])
         chans.append({"id": "game:main:40", "number": "40", "lineups": ["main"], "enabled": True})
@@ -229,15 +231,15 @@ console.log(JSON.stringify(out));
         self.assertEqual(got, ["40"])
         # Round 14: an event source being renumbered cannot clash either, but keeps its place in
         # the sequence, so the next target still gets the following number.
-        chans2 = [channel(1, "Event 01", "", lineups=["main"], event=True),
-                  channel(2, "Holder", "40", lineups=["main"]),
-                  channel(3, "Next", "", lineups=["main"])]
+        chans2 = [channel(1, "Event 01", number="", lineups=["main"], event=True),
+                  channel(2, "Holder", number="40", lineups=["main"]),
+                  channel(3, "Next", number="", lineups=["main"])]
         got = self.run_js("return numberClashes([1, 3], %s, 40, 1, false);" % json.dumps(chans2))
         self.assertEqual(got, [])
         # Round 15: an earlier event target assigned the same rounded number does not double the
         # next target either (40.01 and 40.02 both round to 40.0; the event source sends neither).
-        chans3 = [channel(1, "Event 01", "", lineups=["main"], event=True),
-                  channel(3, "Next", "", lineups=["main"])]
+        chans3 = [channel(1, "Event 01", number="", lineups=["main"], event=True),
+                  channel(3, "Next", number="", lineups=["main"])]
         got = self.run_js("return numberClashes([1, 3], %s, 40.01, 0.01, false);" % json.dumps(chans3))
         self.assertEqual(got, [])
 
@@ -2647,6 +2649,7 @@ const rows = rowToggles.map((rec) => ({ dataset: { id: "1" }, classList: { toggl
 const enEls = [{ checked: true }, { checked: true }];
 const $$ = (sel) => (sel.includes("[data-enabled]") ? enEls : rows);
 const root = {};
+const $ = () => null;
 const enabledToggles = new Map();
 const api = { updateChannel: async (id, body) => { calls.push([id, body]); return { enabled: false }; } };
 const renderFrame = () => {}, loadView = () => {};
@@ -2989,16 +2992,18 @@ const switches = [{checked: true}, {checked: true}];
 const toggles = [];
 const rows = [{classList: {toggle(c, on) { toggles.push([c, on]); }}}];
 const root = {};
+const side = {checked: true};
+const $ = (sel) => sel.startsWith("[data-side-on") ? side : null;
 const $$ = (sel) => sel.includes("[data-enabled]") ? switches : rows;
 """ + grab("syncEnabled")
         got = self.run_js(setup, """
 syncEnabled(1);
-const first = [switches.map((s) => s.checked), toggles.map((t) => [...t])];
+const first = [switches.map((s) => s.checked), toggles.map((t) => [...t]), side.checked];
 toggles.length = 0;
 S.channels[0].enabled = true;
 syncEnabled(1);
-return [...first, switches.map((s) => s.checked), toggles.map((t) => [...t])];""")
-        self.assertEqual(got, [[False, False], [["disabled", True]], [True, True], [["disabled", False]]])
+return [...first, switches.map((s) => s.checked), toggles.map((t) => [...t]), side.checked];""")
+        self.assertEqual(got, [[False, False], [["disabled", True]], False, [True, True], [["disabled", False]], True])
 
     def test_play_first_refusal_names_each_way_a_stream_cannot_play_first(self):
         # Round 12: a stream that cannot play names why it will not play first (provider off, no longer
@@ -3071,6 +3076,7 @@ const rows = [{ dataset: { id: "1" }, classList: { toggle: () => {} } }];
 const enEls = [{ checked: true }, { checked: true }];
 const $$ = (sel) => (sel.includes("[data-enabled]") ? enEls : rows);
 const root = {};
+const $ = () => null;
 const enabledToggles = new Map();
 const resolvers = [];
 const api = { updateChannel: (id, body) => { calls.push([id, body]); return new Promise((res, rej) => resolvers.push({res, rej})); } };
@@ -3338,6 +3344,7 @@ return [titles, openedStreams, resolvers.length];""")
         setup = """
 let viewSeq = 0;
 let viewTimer = null;
+let followSt = null;
 let viewCalls = 0;
 const api = { lineupView: async () => { viewCalls++; return { lineups: [], rows: [] }; } };
 const renderView = () => {};
@@ -3348,7 +3355,7 @@ const timers = [], clears = [], listeners = {};
 document.hidden = true;
 document.addEventListener = (t, f) => { listeners[t] = f; };
 document.removeEventListener = (t) => { delete listeners[t]; };
-""" + grab("armViewFollow") + grab("loadView")
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
         got = self.run_js_async(setup, """
 globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
 globalThis.clearTimeout = (id) => { clears.push(id); };
@@ -3455,6 +3462,85 @@ return calls;""" % json.dumps([ch]))
                                 "Raccoon Network HD was not updated because the streams changed since the preview. Showing the latest.",
                                 "warn", 8000],
                                ["reload"]])
+
+
+    def test_preview_apply_snapshots_proposals_and_allows_additions(self):
+        # Round 17 (CR major): Apply snapshots the proposed orders before its fresh reads, so a
+        # picker change mid-read cannot alter what is submitted; and a planned addition whose
+        # provider is still absent from the fresh channel submits for the endpoint to judge.
+        ch_add = channel(1, "Raccoon Network HD", stream("p1", "11"))
+        ch_move = channel(2, "Cat Courtroom", stream("p1", "12"), stream("p2", "21"), stream("p2", "22"))
+        setup = """
+const calls = [];
+const handlers = {};
+const applyBtn = { disabled: false, onclick: null };
+const check = { checked: true };
+const toEl = { textContent: "" };
+const el = { addEventListener(n, f) { handlers[n] = f; },
+             querySelector: (s) => (s === "[data-uf]:checked" ? (check.checked ? check : null)
+               : (s === '[data-uf="0"]' || s === '[data-uf="1"]') ? check : toEl) };
+let releaseReads;
+const gate = new Promise((r) => { releaseReads = r; });
+const api = { getChannel: (id) => gate.then(() => ({ id, streams: id === 1
+    ? [{provider: "p1", stream_id: "11", name: "Stream 11"}]
+    : [{provider: "p1", stream_id: "12", name: "Stream 12"}, {provider: "p2", stream_id: "21", name: "Stream 21"},
+       {provider: "p2", stream_id: "22", name: "Stream 22"}] })),
+  streamOrders: async (items) => { calls.push(["streamOrders", items]); return {updated: [1, 2], stale: []}; } };
+const busy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const checkHtml = () => "";
+const icon = () => "";
+const esc = String;
+const openModal = () => ({ el, close() { calls.push(["close"]); } });
+const $ = () => applyBtn;
+const reload = async () => { calls.push(["reload"]); return true; };
+const autoMatch = () => {};
+let S = { view: { matches: {"1": {"p2": [{"stream_id": "21", "name": "Stream 21"}]}} }, providers: [], channels: [] };
+""" + grab("useFirstPreview")
+        got = self.run_js_async(setup, """
+useFirstPreview("p2", %s);
+const done = applyBtn.onclick({ currentTarget: applyBtn });
+await new Promise((r) => setTimeout(r, 10));
+const sel = { dataset: { ufChoice: "1" }, value: "1" };
+handlers.change({ target: { matches: () => false, closest: (s) => s === "[data-uf-choice]" ? sel : null } });
+releaseReads();
+await done;
+await new Promise((r) => setTimeout(r, 10));
+return calls;""" % json.dumps([ch_add, ch_move]))
+        self.assertEqual(got[0], ["streamOrders", [
+            {"id": 1, "was": [{"provider": "p1", "stream_id": "11"}],
+             "streams": [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"}]},
+            {"id": 2, "was": [{"provider": "p1", "stream_id": "12"}, {"provider": "p2", "stream_id": "21"},
+                              {"provider": "p2", "stream_id": "22"}],
+             "streams": [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "12"},
+                         {"provider": "p2", "stream_id": "22"}]}]])
+
+    def test_load_view_refreshes_the_channel_list_for_new_rows(self):
+        # Round 17: a follow read carrying a row for a channel added elsewhere refreshes
+        # S.channels first (tabRows joins by id), and only once while the list is stale.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let listCalls = 0;
+const api = {
+  lineupView: async () => ({ lineups: [], rows: [{ key: "main:coax-9", lineup: "main", channel: 9, game: false, number: "40", name: "New", station: "", diff: [] }] }),
+  listChannels: async () => { listCalls++; return [{ id: 1 }, { id: 9 }]; },
+};
+const renderView = () => {};
+const toastError = () => {};
+let S = { channels: [{ id: 1 }], view: null };
+globalThis.setTimeout = () => 4242;
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+await loadView();
+const first = [S.channels.map((c) => c.id), listCalls];
+await loadView();
+return [...first, listCalls, S.view.rows[0].channel];""")
+        self.assertEqual(got, [[1, 9], 1, 1, 9])
 
 
 if __name__ == "__main__":
