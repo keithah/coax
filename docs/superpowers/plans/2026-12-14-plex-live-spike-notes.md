@@ -80,7 +80,7 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
   `mediaProviderEpgXmltvGuideRefreshStartTime` (default 2 = 2–3 am),
   `xmltvCustomRefreshInHours` (24), `kidsCategories`, `newsCategories`,
   `sportsCategories`). `PUT /livetv/dvrs/<key>/prefs?<id>=<value>` (the bundle's
-  form) → PMS **400** here, as do form-body, JSON-body and nested encodings from a
+  form) → PMS **400** here (with `transcodeProfile` among the keys — see the solved note below), as do form-body, JSON-body and nested encodings from a
   bare token client: every key and no params alike. **PUT solved 2026-12-15**:
   the poison was `transcodeProfile` — a DVR *attribute* (it sits on the `Dvr`
   element), not a writable pref; PMS log: `Invalid preference 'transcodeProfile'
@@ -144,7 +144,7 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
 - Passes/schedules: `GET /media/subscriptions` → 200 `size=0` throughout. Endpoint
   and shape exist; there were no objects to capture (D5 stays open for objects).
 
-## S1.3b recording schedule attempt (2026-12-15, prod-idle window)
+## S1.3b recording schedule attempt (2026-12-15, prod-idle window; write rejected as tried here — solved in S1.3c below)
 
 Call forms below are from the sidecar's Plex Web bundle (research), then executed
 on the spike sidecar only.

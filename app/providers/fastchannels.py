@@ -525,7 +525,7 @@ def _preview_text(data, channel, keys):
 # playlist, or the playlist itself read clear/empty/not-a-playlist -- retrying cannot change that, so the caller
 # records it durably as drm_unfetchable) and TRANSIENT (the check itself could not complete -- timeout, connection
 # failure, a retryable status, a deadline or a body-read failure: no answer was reached, so the caller must LEAVE
-# THE ENTRY UNCATURED, never drm_unfetchable, and the next reconcile pass retries; fcsync._captured reads that
+# THE ENTRY UNCAPTURED, never drm_unfetchable, and the next reconcile pass retries; fcsync._captured reads that
 # uncaptured entry as not-yet-captured and its per-run budget (BRIDGED_RESOLVE_PER_RUN) still bounds the retries).
 _PAIRED, _UNFETCHABLE, _TRANSIENT = "paired", "unfetchable", "transient"
 # Statuses whose answer is definite: the manifest was addressed and refused or not found. Always definite-invalid,
@@ -613,7 +613,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
         outcome = _manifest_paired(provider, entry.get("preview_url") or play, deadline)
         if outcome == _TRANSIENT:
             # No answer was reached (timeout/connection/5xx/deadline). When no earlier capture
-            # exists, leave the entry UNCATURED -- no license fields, no drm_unfetchable -- so
+            # exists, leave the entry UNCAPTURED -- no license fields, no drm_unfetchable -- so
             # fcsync's _captured() reads it as not-yet-captured and the next reconcile retries
             # the pairing (bounded by BRIDGED_RESOLVE_PER_RUN). When a capture already landed
             # (a channel re-resolved because its play address moved, after a pairing had
