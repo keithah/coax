@@ -517,11 +517,15 @@ class LiveSyncer:
                 # Fresh recheck right before the remote call: a lineup deleted, recreated
                 # and re-Added while this pass waited (or during earlier remove calls)
                 # must not lose its new registration to this sweep's stale snapshot.
+                expected_block = None
                 try:
                     now_cfg = self.store.get()
                     now_opted = [l["id"] for l in livetvdocs.dest_lineups(now_cfg, self.dest)]
                     now_existing = {str(l.get("id")) for l in now_cfg.get("lineups") or []}
                     now_live = live_on(now_cfg, self.dest)
+                    _lu_now = next((l for l in now_cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
+                    _block_key = livetvdocs.DEST_BLOCKS[self.dest]
+                    expected_block = dict(_lu_now.get(_block_key) or {}) if _lu_now is not None and _block_key in _lu_now else False
                 except Exception:  # noqa: BLE001 - unreadable config: keep the snapshot view
                     now_opted, now_existing, now_live = opted, existing, True
                 if not now_live:
@@ -547,7 +551,7 @@ class LiveSyncer:
                 # marker is dropped here — fall through and remove them below. (The remove
                 # itself rechecks incarnations before clearing any block.)
                 try:
-                    self.connector.remove(lineup_id)
+                    self.connector.remove(lineup_id, expected_block=expected_block)
                 except Exception:  # noqa: BLE001 - keep it queued for the next pass
                     log.warning("%s live: removing gone lineup %s failed; will retry",
                                 self.dest, lineup_id, exc_info=True)

@@ -587,16 +587,26 @@ class Jellyfin:
                 time.sleep(GUIDE_POLL_DELAY)
         return None
 
-    def remove(self, lineup_id):
+    def remove(self, lineup_id, expected_block=None):
         """Delete this lineup's recorded tuner+guide only. A block/state with no recorded Ids still
-        clears (zero DELETEs, cleared=True); with neither block nor state, nothing is cleared."""
+        clears (zero DELETEs, cleared=True); with neither block nor state, nothing is cleared.
+
+        expected_block (the syncer's gone-sweep passes the block it saw when it decided
+        cleanup — a dict, or False for "no block"): the block Remove may clear is that
+        snapshot, not whatever a same-id recreation wrote while this Remove waited for
+        the connector lock. None (the route's Remove) takes the current block as-is."""
         with self._lock:
             cfg = self.store.get()
             settings = cfg.get(self.DEST) or {}
             tuner_id, guide_id = self._live_recorded(cfg, lineup_id)
             _lu0 = _find_live_lineup(cfg, lineup_id, missing_ok=True)
-            before_had_block = _lu0 is not None and self.DEST in _lu0
-            before_blk = dict((_lu0 or {}).get(self.DEST) or {})
+            if expected_block is None:
+                before_had_block = _lu0 is not None and self.DEST in _lu0
+                before_blk = dict((_lu0 or {}).get(self.DEST) or {})
+            elif expected_block is False:
+                before_had_block, before_blk = False, {}
+            else:
+                before_had_block, before_blk = True, dict(expected_block)
             before_had_state = lineup_id in (self.state.get("livetv") or {})
             if (not tuner_id or not guide_id) and (before_had_block or before_had_state):
                 # A create whose answer was lost (timeout) can have committed server-side

@@ -32,7 +32,7 @@ class FakeConnector:
                 "url": "http://coax:7780/livetv/%s.m3u" % lineup_id,
                 "xmltv_url": "http://coax:7780/livetv/%s.xml" % lineup_id, "programmes_at": None}
 
-    def remove(self, lineup_id):
+    def remove(self, lineup_id, expected_block=None):
         self.calls.append(("remove", lineup_id))
         if self.fail_remove:
             raise jfmod.JellyfinError("boom-remove", 502)
@@ -1414,10 +1414,10 @@ class LiveAddDeleteAsyncRoutesTest(unittest.TestCase):
         remove_release = _threading.Event()
         orig = self.fake.remove
 
-        def blocking_remove(lineup_id):
+        def blocking_remove(lineup_id, expected_block=None):
             remove_started.set()
             remove_release.wait(10)        # a slow dest: the DELETE must not wait for this
-            return orig(lineup_id)
+            return orig(lineup_id, expected_block=expected_block)
 
         self.fake.remove = blocking_remove
         self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1", "guide_id": "g1"}
