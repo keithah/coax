@@ -339,19 +339,24 @@ console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev), s
         self.assertLess(name_close, ev_html.index("src-only"))
         self.assertLess(ev_html.index("src-only"), ev_html.index('data-act="edit"'))
         self.assertNotIn("src-only", plain_html)
-        # Clicking the tag toggles the note under the name (onClick's source-note case).
+        # Clicking the tag toggles the note under the name (onClick's source-note case). The click
+        # target's act is read out of the rendered tag itself, and the note element is asserted
+        # present in the render, so losing either attribute fails here (Round 16).
+        act = re.search(r'class="[^"]*src-only[^"]*" data-act="([^"]+)"', ev_html)
+        self.assertIsNotNone(act)
+        self.assertIn('class="meta src-note"', ev_html)
         click = re.search(r"^async function onClick\(.*?^}\n", src, re.S | re.M).group(0)
         noted = run("""
 const note = { hidden: true };
 const expanded = [];
 const tr = { dataset: { id: "1" }, querySelector: (sel) => (sel === ".src-note" ? note : null) };
-const a = { dataset: { act: "source-note" }, closest: (sel) => (sel === "tr[data-id]" ? tr : null),
+const a = { dataset: { act: %s }, closest: (sel) => (sel === "tr[data-id]" ? tr : null),
             setAttribute: (k, v) => expanded.push([k, v]) };
 const t = { matches: () => false, closest: (sel) => (sel === "[data-act]" ? a : null) };
 const chById = () => ({ id: 1 });
 %s
 (async () => { await onClick({ target: t }); console.log(JSON.stringify({ hidden: note.hidden, expanded })); })();
-""" % click)
+""" % (json.dumps(act.group(1)), click))
         self.assertEqual(noted, {"hidden": False, "expanded": [["aria-expanded", "true"]]})
 
     GROUPS_HARNESS = """

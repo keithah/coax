@@ -159,12 +159,17 @@ class Rows(Case):
         # no Sync could clear), while a source-only channel is numbered as elsewhere.
         cfg = config([channel(1, "Sent", "40"), channel(2, "Off", "41", enabled=False),
                       channel(3, "Slot 01", "42"), channel(4, "Gone Provider", "43", providers=("p2",))],
-                     [{"id": "main", "channels": [1, 2, 3, 4]}],
+                     [{"id": "main", "channels": [1, 2, 3, 4], "start_number": 500}],
                      [{"id": "p1", "groups": ["News"]}, {"id": "p2", "enabled": False}])
         with mock.patch("app.lineupview.output.numbered", side_effect=RuntimeError("boom")):
             view = lineupview.build(cfg, {}, [device("M3U-coaxmain", theirs("coax-1", "40", "Sent"))])
+        # Round 16: source-only channels are excluded too (as output._entries excludes them), so
+        # only the sent channel rows; the event source is reported not-sent as "event", and the
+        # fallback's own numbers carry no positional note despite the lineup's start number.
         self.assertEqual([(r["channel"], r["number"], r["diff"]) for r in view["rows"] if not r["game"]],
-                         [(1, "40", []), (3, "42", ["missing"])])
+                         [(1, "40", [])])
+        self.assertEqual(view["not_sent"].get("3"), "event")
+        self.assertEqual(view["lineups"][0]["number_note"], "")
 
     def test_not_sent_reasons(self):
         channels = [channel(1, "Sent"), channel(2, "Slot 02", enabled=False), channel(3, "Off", enabled=False),
@@ -892,7 +897,8 @@ class Orders(Served):
                     p["event_groups"] = {"PPV": {"kind": "slots", "zone": "Eastern"}}
         self.store.update(tag)
         catalog.atomic_write_json(catalog.cache_path("p1"),
-                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "PPV" if i == "3" else "News"}
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "station_id": "111",
+                                                "group": "PPV" if i == "3" else "News"}
                                                for i in "123"], "groups": []})
         code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
         self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
@@ -943,6 +949,7 @@ class Orders(Served):
         # (fc_state). Adding it is stale, like a vanished stream; the rest of the batch applies.
         catalog.atomic_write_json(catalog.cache_path("p1"),
                                   {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News",
+                                                "station_id": "111",
                                                 **({"fc_state": "inactive"} if i == "3" else {})} for i in "123"],
                                    "groups": []})
         code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})

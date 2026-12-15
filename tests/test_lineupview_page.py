@@ -1562,7 +1562,12 @@ const check = { checked: true };
 const toEl = { textContent: "" };
 const el = { addEventListener(n, f) { handlers[n] = f; },
              querySelector: (s) => (s === '[data-uf="0"]' ? check : toEl) };
-const api = { streamOrders: async (items) => { calls.push(items); return { updated: [1], stale: [] }; } };
+const api = { getChannel: async (id) => ({ id, streams: [
+    {provider: "p2", stream_id: "21", name: "Stream 21"},
+    {provider: "p1", stream_id: "11", name: "Stream 11"},
+    {provider: "p1", stream_id: "12", name: "Stream 12"},
+    {provider: "p1", stream_id: "11", name: "Stream 11"}] }),
+  streamOrders: async (items) => { calls.push(items); return { updated: [1], stale: [] }; } };
 const busy = async (btn, fn) => { await fn(); };
 const toast = (...a) => calls.push(["toast", ...a]);
 const toastError = (...a) => calls.push(["toastError", ...a]);
@@ -2253,7 +2258,9 @@ const applyBtn = { disabled: false, onclick: null };
 const check = { checked: true };
 const el = { addEventListener(n, f) { handlers[n] = f; },
              querySelector: (s) => (s === '[data-uf="0"]' ? check : null) };
-const api = { streamOrders: async (items) => { calls.push(["streamOrders", items]); return gate; } };
+const storedStreams = [{provider: "p2", stream_id: "21", name: "Stream 21"}, {provider: "p1", stream_id: "11", name: "Stream 11"}];
+const api = { getChannel: async (id) => ({ id, streams: JSON.parse(JSON.stringify(storedStreams)) }),
+              streamOrders: async (items) => { calls.push(["streamOrders", items]); return gate; } };
 const busy = async (btn, fn) => { await fn(); };
 const toast = (...a) => calls.push(["toast", ...a]);
 const toastError = (...a) => calls.push(["toastError", ...a]);
@@ -2335,7 +2342,9 @@ return [dvrHtml, numberCellHtml(c, e)];""")
         self.assertIn("Numbered by Channels DVR, which ignores the playlist numbers", dvr_html)
         self.assertNotIn("data-num", dvr_html)
         self.assertIn("data-num", coax_html)
-        self.assertIn('value="40"', coax_html)
+        # Round 16: the editable box shows the number the lineup sends (the row's), not the
+        # channel's own stored number when the view row carries a different one.
+        self.assertIn('value="500"', coax_html)
         self.assertNotIn("readonly", coax_html)
 
     def test_grid_row_carries_the_review_controls_under_its_name(self):
@@ -2428,7 +2437,9 @@ const el = { addEventListener(n, f) { handlers[n] = f; },
                : s === '[data-uf="0"]' ? check : toEl) };
 let settleOrders;
 const gate = new Promise((resolve, reject) => { settleOrders = { resolve, reject }; });
-const api = { streamOrders: async (items) => { calls.push(["streamOrders", items]); return gate; } };
+const storedStreams = [{provider: "p2", stream_id: "21", name: "Stream 21"}, {provider: "p1", stream_id: "11", name: "Stream 11"}];
+const api = { getChannel: async (id) => ({ id, streams: JSON.parse(JSON.stringify(storedStreams)) }),
+              streamOrders: async (items) => { calls.push(["streamOrders", items]); return gate; } };
 // Round 10: mimic the real busy (ui.js) -- disable, then re-enable in a finally; see the helper note.
 const busy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
 const toast = (...a) => calls.push(["toast", ...a]);
@@ -3228,9 +3239,10 @@ return [calls, errs];""")
 
 
     def test_preview_picker_returning_to_its_default_restores_the_original_proposal(self):
-        # Round 15: with [disabled A, B, C] and B already playing first, choosing C in the picker
-        # then switching back to B restores the initial proposal (stored order kept), instead of
-        # rebuilding it with B moved to the head.
+        # Round 15, updated Round 16: with [disabled A, B, C] and B already playing first, choosing
+        # C in the picker then switching back to B leaves the change at its proposed default order,
+        # which Apply now recognizes as no save at all (no streamOrders, "Already first") instead
+        # of submitting the stored order as a write that collapses duplicates.
         ch = channel(1, "Raccoon Network HD", stream("p2", "20", disabled=True), stream("p2", "21"),
                      stream("p2", "22"), stream("p1", "11"))
         setup = """
@@ -3242,7 +3254,12 @@ const toEl = { textContent: "" };
 const el = { addEventListener(n, f) { handlers[n] = f; },
              querySelector: (s) => (s === "[data-uf]:checked" ? (check.checked ? check : null)
                : s === '[data-uf="0"]' ? check : toEl) };
-const api = { streamOrders: async (items) => { calls.push(["streamOrders", items]); return {updated: [1], stale: []}; } };
+const api = { getChannel: async (id) => ({ id, streams: [
+    {provider: "p2", stream_id: "20", name: "Stream 20", disabled: true},
+    {provider: "p2", stream_id: "21", name: "Stream 21"},
+    {provider: "p2", stream_id: "22", name: "Stream 22"},
+    {provider: "p1", stream_id: "11", name: "Stream 11"}] }),
+  streamOrders: async (items) => { calls.push(["streamOrders", items]); return {updated: [1], stale: []}; } };
 const busy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
 const toast = (...a) => calls.push(["toast", ...a]);
 const toastError = (...a) => calls.push(["toastError", ...a]);
@@ -3266,29 +3283,27 @@ pick();
 await applyBtn.onclick({ currentTarget: applyBtn });
 await new Promise((r) => setTimeout(r, 10));
 return calls;""" % json.dumps([ch]))
-        self.assertEqual(got[0], ["streamOrders", [{
-            "id": 1,
-            "was": [{"provider": "p2", "stream_id": "20", "disabled": True},
-                    {"provider": "p2", "stream_id": "21"},
-                    {"provider": "p2", "stream_id": "22"},
-                    {"provider": "p1", "stream_id": "11"}],
-            "streams": [{"provider": "p2", "stream_id": "20", "disabled": True},
-                        {"provider": "p2", "stream_id": "21"},
-                        {"provider": "p2", "stream_id": "22"},
-                        {"provider": "p1", "stream_id": "11"}]}]])
+        self.assertEqual(got, [["close"],
+                               ["toast", "Already first", "Beta IPTV already plays first on the selected channels.", "info", 2500]])
 
     def test_overlapping_panel_reads_open_only_the_latest_panel(self):
-        # Round 15: A pending, B clicked, A clicked again: only the latest read (the second A)
-        # owns the panel token, so exactly one panel opens however the reads resolve.
+        # Round 15, strengthened Round 16: A pending, B clicked, A clicked again: only the latest
+        # read (the second A) owns the panel token, so exactly one panel opens however the reads
+        # resolve -- and it shows the latest A read's order even when the older A read resolves last.
         setup = """
 const calls = [], titles = [], resolvers = [];
+let openedStreams = null, aCalls = 0;
 const chA = { id: 1, name: "Raccoon A", streams: [] };
 const chB = { id: 2, name: "Raccoon B", streams: [] };
 const api = {
-  getChannel: (id) => new Promise((res) => resolvers.push(() => res({ id, name: id === 1 ? "Raccoon A" : "Raccoon B", streams: [{ provider: "p1", stream_id: "11" }] }))),
+  getChannel: (id) => { const streams = id === 1 ? (aCalls++ === 0
+      ? [{ provider: "p1", stream_id: "12", name: "B" }, { provider: "p1", stream_id: "11", name: "A" }]
+      : [{ provider: "p1", stream_id: "11", name: "A" }, { provider: "p1", stream_id: "12", name: "B" }])
+    : [{ provider: "p1", stream_id: "11", name: "A" }];
+    return new Promise((res) => resolvers.push(() => res({ id, name: id === 1 ? "Raccoon A" : "Raccoon B", streams }))); },
   updateChannel: async (id, body) => { calls.push(["update", body]); return { id, streams: body.streams }; },
 };
-const orderList = () => () => {};
+const orderList = (el, streams) => { openedStreams = streams.map((s) => s.name); return () => {}; };
 const openModal = (opts) => { titles.push(opts.title);
   return { el: { classList: { add() {} }, addEventListener() {}, parentElement: { classList: { add() {} } } },
            close() { this.closed = true; } }; };
@@ -3304,13 +3319,142 @@ let S = { providers: [], channels: [chA, chB], pending: new Map() };
 const refKey = (s) => s.provider + ":" + s.stream_id;
 """ + grab("const streamRefs") + grab("const allDisabled") + grab("const KEEP_ONE") + grab("playFirstRefusal") + grab("sidePanel")
         got = self.run_js_async(setup, """
+const tick = () => new Promise((r) => setTimeout(r, 0));
 const pA1 = sidePanel(chA);
 const pB = sidePanel(chB);
 const pA2 = sidePanel(chA);
-resolvers.forEach((r) => r());
+resolvers[2]();   // the latest A read lands first and opens
+await tick;
+resolvers[1]();
+resolvers[0]();   // the older A read lands last: superseded, must not overwrite or reopen
 await Promise.allSettled([pA1, pB, pA2]);
-return [titles, resolvers.length];""")
-        self.assertEqual(got, [["Raccoon A"], 3])
+return [titles, openedStreams, resolvers.length];""")
+        self.assertEqual(got, [["Raccoon A"], ["A", "B"], 3])
+
+
+    def test_view_follow_pauses_while_hidden_and_refreshes_on_visible(self):
+        # Round 16: the 300 s follow does not read while the tab is hidden (it re-arms), and
+        # becoming visible refreshes at once instead of waiting out another interval.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let viewCalls = 0;
+const api = { lineupView: async () => { viewCalls++; return { lineups: [], rows: [] }; } };
+const renderView = () => {};
+const toastError = () => {};
+let S = { view: null };
+const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
+const timers = [], clears = [], listeners = {};
+document.hidden = true;
+document.addEventListener = (t, f) => { listeners[t] = f; };
+document.removeEventListener = (t) => { delete listeners[t]; };
+""" + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
+globalThis.clearTimeout = (id) => { clears.push(id); };
+const tick = () => new Promise((r) => realSetTimeout(r, 10));
+armViewFollow(S);
+const fire = timers[timers.length - 1][0];
+fire();   // hidden: no read, re-armed, visibility listener registered
+const duringHidden = [viewCalls, timers.length, typeof listeners.visibilitychange];
+document.hidden = false;
+listeners.visibilitychange();
+await tick;
+globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout;
+return [...duringHidden, viewCalls, typeof listeners.visibilitychange];""")
+        self.assertEqual(got, [0, 2, "function", 1, "undefined"])
+
+    def test_editable_number_shows_the_lineup_rows_number(self):
+        # Round 16: an editable row's box shows the number the lineup sends (the view row's), as
+        # read-only rows already do, not the channel's own stored number when they differ.
+        setup = """
+const esc = String;
+let S = { view: { lineups: [{ id: "main", number_note: "" }] } };
+""" + grab("numberCellHtml")
+        got = self.run_js(setup, """
+return numberCellHtml({ name: "X", number: "5" }, { row: { number: "77", lineup: "main" } });""")
+        self.assertIn('value="77"', got)
+
+    def test_auto_number_defaults_to_the_channels_shown_not_the_filtered_lineup(self):
+        # Round 16 (CR major): the page's lineup filter no longer preselects that lineup in the
+        # dialog; the default scope is the channels shown, as the dialog says. Naming the lineup
+        # explicitly (the stubbed select value below) still captures all its members.
+        chans = [{"id": 1, "number": "", "lineups": ["main"]}, {"id": 3, "number": "", "lineups": ["main"]}]
+        setup = """
+const calls = [];
+const channels = %s;
+const okBtn = { onclick: null };
+const stubs = { "#anLineup": { value: "" }, "#anShared": { textContent: "" }, "#anStart": { value: "10" },
+  "#anStep": { value: "1" }, "#anOnly": { checked: false }, "[data-ok]": okBtn };
+const $ = (sel) => stubs[sel];
+const openModal = (o) => { if (o.body.includes('value="main" selected')) stubs["#anLineup"].value = "main";
+  return { el: { addEventListener() {} }, close() { this.closed = true; } }; };
+const switchHtml = () => "";
+const icon = () => "";
+const esc = String;
+const busy = async (b, fn) => { await fn(); };
+const shownUnder = () => "";
+const sorter = () => () => 0;
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const api = { autonumber: async (b) => { calls.push(["autonumber", b]); return { numbers: {} }; } };
+const visibleChannels = () => [channels[0]];
+const lineupsOf = (c) => c.lineups || [];
+const chById = (id) => channels.find((c) => c.id === id);
+const renderRows = () => {}, loadView = () => {};
+let S = { selected: new Set(), view: null, lineup: "main", filter: "all", q: "",
+  lineups: [{ id: "main", channels: [1, 3] }], channels, offLineups: new Set(), pending: new Map() };
+""" % json.dumps(chans) + grab("positionalLineups") + grab("autoNumberNear") + grab("autoNumberModal")
+        got = self.run_js_async(setup, """
+autoNumberModal();
+await okBtn.onclick({ currentTarget: okBtn });
+stubs["#anLineup"].value = "main";
+stubs["#anLineup"].onchange();
+await okBtn.onclick({ currentTarget: okBtn });
+return calls.filter((c) => c[0] === "autonumber");""")
+        self.assertEqual(got, [["autonumber", {"start": 10, "step": 1, "ids": [1], "only_enabled": False}],
+                               ["autonumber", {"start": 10, "step": 1, "ids": [1, 3], "only_enabled": False}]])
+
+    def test_preview_apply_refuses_a_first_stream_blocked_since_the_preview(self):
+        # Round 16: bulk Apply re-reads fresh; a planned first stream FastChannels has since
+        # blocked (fc_state on the fresh read) is refused, as the side panel refuses it.
+        ch = channel(1, "Raccoon Network HD", stream("p1", "11"), stream("p2", "21"))
+        setup = """
+const calls = [];
+const handlers = {};
+const applyBtn = { disabled: false, onclick: null };
+const check = { checked: true };
+const toEl = { textContent: "" };
+const el = { addEventListener(n, f) { handlers[n] = f; },
+             querySelector: (s) => (s === "[data-uf]:checked" ? (check.checked ? check : null)
+               : s === '[data-uf="0"]' ? check : toEl) };
+const api = { getChannel: async (id) => ({ id, streams: [
+    {provider: "p1", stream_id: "11", name: "Stream 11"},
+    {provider: "p2", stream_id: "21", name: "Stream 21", fc_state: "inactive"}] }),
+  streamOrders: async (items) => { calls.push(["streamOrders", items]); return {updated: [1], stale: []}; } };
+const busy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const checkHtml = () => "";
+const icon = () => "";
+const esc = String;
+const openModal = () => ({ el, close() { calls.push(["close"]); } });
+const $ = () => applyBtn;
+const reload = async () => { calls.push(["reload"]); return true; };
+const autoMatch = () => {};
+let S = { view: { matches: {} }, providers: [], channels: [] };
+""" + grab("useFirstPreview")
+        got = self.run_js_async(setup, """
+useFirstPreview("p2", %s);
+await applyBtn.onclick({ currentTarget: applyBtn });
+await new Promise((r) => setTimeout(r, 10));
+return calls;""" % json.dumps([ch]))
+        self.assertEqual(got, [["close"],
+                               ["toast", "Some channels changed",
+                                "Raccoon Network HD was not updated because the streams changed since the preview. Showing the latest.",
+                                "warn", 8000],
+                               ["reload"]])
 
 
 if __name__ == "__main__":

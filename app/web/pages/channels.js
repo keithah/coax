@@ -167,13 +167,24 @@ let viewTimer = null;
 // live game rows on a 300 s timer (the syncer's tick): games start and end with the clock
 // while the page stays open. The timer pauses while the tab is hidden, so a background tab
 // never keeps loading the server.
-// The slow follow behind loadView's rechecks: re-armed every 300 s while this page is open,
-// but a hidden tab only re-arms (no read), so it never keeps loading the server in the background.
+// The slow follow behind loadView's rechecks (see there): re-armed every 300 s while this page
+// is open; while the tab is hidden it re-arms without reading and refreshes the moment the tab
+// is shown again, so a background tab never keeps loading the server.
 function armViewFollow(st) {
   clearTimeout(viewTimer);
   viewTimer = setTimeout(() => {
     if (S !== st) return;
-    if (document.hidden) { armViewFollow(st); return; }
+    if (document.hidden) {
+      const onVisible = () => {
+        document.removeEventListener("visibilitychange", onVisible);
+        if (S !== st || document.hidden) return;
+        clearTimeout(viewTimer);
+        loadView(2);
+      };
+      document.addEventListener("visibilitychange", onVisible);
+      armViewFollow(st);
+      return;
+    }
     loadView(2);
   }, 300000);
 }
@@ -747,7 +758,7 @@ function numberCellHtml(c, e = {}) {
     : note === "DVR numbers" ? "Numbered by Channels DVR, which ignores the playlist numbers" : `Numbered by ${note}`;
   return note
     ? `<input class="input num-input" readonly value="${esc(e.row.number)}" aria-label="Channel number in Channels DVR for ${esc(c.name)}"><div class="small faint num-note" data-pop="${esc(pop)}" data-pop-sub="Change it on the Lineups page" data-pop-always>${esc(label)}</div>`
-    : `<input class="input num-input" data-num value="${esc(c.number ?? "")}" aria-label="Channel number for ${esc(c.name)}" inputmode="decimal">${!e.row && c.tv_number ? `<div class="small mono" style="margin-top:3px;white-space:nowrap;font-weight:600;text-align:right" title="${esc(`Channel ${c.tv_number} in Channels DVR: its lineup takes the numbers of ${c.tv_lineup}. The number in the box is coax's own, used by lineups without a TV provider's numbers.`)}"><span class="faint" style="font-weight:400">DVR</span> ${esc(c.tv_number)}</div>` : ""}`;
+    : `<input class="input num-input" data-num value="${esc(e.row ? e.row.number : c.number ?? "")}" aria-label="Channel number for ${esc(c.name)}" inputmode="decimal">${!e.row && c.tv_number ? `<div class="small mono" style="margin-top:3px;white-space:nowrap;font-weight:600;text-align:right" title="${esc(`Channel ${c.tv_number} in Channels DVR: its lineup takes the numbers of ${c.tv_lineup}. The number in the box is coax's own, used by lineups without a TV provider's numbers.`)}"><span class="faint" style="font-weight:400">DVR</span> ${esc(c.tv_number)}</div>` : ""}`;
 }
 function nameCellHtml(c, e, p) {
   const lineup = e.row ? `<span class="lchip">${esc(lineupName(e.row.lineup))}</span>` : "";
@@ -1300,7 +1311,32 @@ function useFirstPreview(providerId, channels) {
     applying = true;
     applyBtn.disabled = true;
     const checked = plan.changes.filter((ch, i) => m.el.querySelector(`[data-uf="${i}"]`)?.checked);
-    const items = checked.map((ch) => ({id: ch.id, was: ch.was, streams: ch.streams}));
+    // A change still at its proposed default order is no save at all. The rest are re-read fresh:
+    // a planned first stream that stopped being playable since the preview (FastChannels blocks
+    // it, its provider switched off) is refused here, as the side panel and a grid cell refuse it.
+    const wanted = checked.filter((ch) => JSON.stringify(ch.streams) !== JSON.stringify(ch.was));
+    const items = [], staleNow = [];
+    for (const ch of wanted) {
+      let cur = null;
+      try { cur = await api.getChannel(ch.id); } catch { cur = null; }
+      const head = ch.streams[0];
+      const now = cur?.streams?.find((s) => String(s.provider) === String(head.provider) && String(s.stream_id) === String(head.stream_id));
+      if (!now || !isPlayable(now)) staleNow.push(ch.id);
+      else items.push({id: ch.id, was: ch.was, streams: ch.streams});
+    }
+    if (S !== st) { applying = false; return; }
+    if (!items.length) {
+      applying = false;
+      m.close();
+      if (staleNow.length) {
+        const names = plan.changes.filter((ch) => staleNow.includes(ch.id)).map((ch) => ch.name).join(", ");
+        toast("Some channels changed", `${names} ${staleNow.length === 1 ? "was" : "were"} not updated because the streams changed since the preview. Showing the latest.`, "warn", 8000);
+        await reload();
+      } else {
+        toast("Already first", `${pname} already plays first on the selected channels.`, "info", 2500);
+      }
+      return;
+    }
     let r;
     try {
       r = await api.streamOrders(items);
@@ -1313,9 +1349,10 @@ function useFirstPreview(providerId, channels) {
     applying = false;
     if (S !== st) return;   // the page changed under the save: no close, toast or reload for another page
     m.close();
-    if (r?.stale?.length) {
-      const names = plan.changes.filter((ch) => r.stale.includes(ch.id)).map((ch) => ch.name).join(", ");
-      toast("Some channels changed", `${names} ${r.stale.length === 1 ? "was" : "were"} not updated because the streams changed since the preview. Showing the latest.`, "warn", 8000);
+    const staleIds = [...(r?.stale || []), ...staleNow];
+    if (staleIds.length) {
+      const names = plan.changes.filter((ch) => staleIds.includes(ch.id)).map((ch) => ch.name).join(", ");
+      toast("Some channels changed", `${names} ${staleIds.length === 1 ? "was" : "were"} not updated because the streams changed since the preview. Showing the latest.`, "warn", 8000);
     } else {
       toast("Saved", `${pname} plays first on ${items.length} channel${items.length === 1 ? "" : "s"}.`, "ok", 2500);
     }
@@ -1451,7 +1488,9 @@ function autoNumberNear(ids) {
 
 function autoNumberModal() {
   const sel = S.selected.size;
-  const lineupChoices = S.lineups.map((l) => `<option value="${esc(l.id)}" ${S.lineup === l.id ? "selected" : ""}>${esc(l.name)}</option>`).join("");
+  // No lineup preselected, even when the page filters by one: the default scope is the channels
+  // shown, as the dialog says; naming a lineup is the explicit full-lineup choice.
+  const lineupChoices = S.lineups.map((l) => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join("");
   const m = openModal({
     title: "Auto-number channels",
     body: `<div class="form-grid">
@@ -2212,9 +2251,11 @@ async function sidePanel(c) {
   if (st) st._panelToken = token;
   const mine = () => !!st && S === st && st._panelToken === token;
   const releasePanel = () => { if (st && st._panelToken === token) st._panelToken = null; };
-  try { Object.assign(c, await api.getChannel(c.id)); }
-  catch (err) { releasePanel(); if (!mine()) return; toastError("Could not load the channel", err); return; }
+  let freshCh;
+  try { freshCh = await api.getChannel(c.id); }
+  catch (err) { const current = mine(); releasePanel(); if (current) toastError("Could not load the channel", err); return; }
   if (!mine()) { releasePanel(); return; }
+  Object.assign(c, freshCh);
   const streams = (c.streams || []).map((s) => ({ ...s }));
   let saved = streams.map((s) => ({ ...s }));
   const m = openModal({
@@ -2252,6 +2293,7 @@ async function sidePanel(c) {
     const mine = () => S === st && !!S;
     if (mine()) Object.assign(chById(c.id) || c, cur);
     const refs = (cur.streams || []).map((s) => ({ ...s }));
+    saved = refs.map((s) => ({ ...s }));   // recovery copy: this fresh read, before the edit applies
     const refuse = (text, list = cur, title = "Streams changed elsewhere") => {
       // Reported even after leaving the page (the toast is global; the draft showed an edit that did
       // not save): only the page-state rebuild waits for the panel to still own the page.

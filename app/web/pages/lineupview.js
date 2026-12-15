@@ -185,8 +185,9 @@ export function planUseFirst(providerId, channels, matches) {
     if (!c || c.id == null || seen.has(String(c.id))) continue;
     seen.add(String(c.id));
 
-    // A stored duplicate (the same ref twice) is planned once: `was` keeps every stored ref, `streams` each key once.
-    // When one key is stored once disabled and once enabled, the enabled copy is the one that survives.
+    // A stored duplicate (the same ref twice) is planned once: `was` keeps every stored ref, `streams` each key once
+    // -- except an already-first default, whose `streams` is `was` exactly (duplicates included), so applying it
+    // untouched changes nothing. When one key is stored once disabled and once enabled, the enabled copy survives.
     const streams = c.streams || [];
     const was = streams.map(refOf);
     const seenKey = new Map();
@@ -214,7 +215,7 @@ export function planUseFirst(providerId, channels, matches) {
         id: c.id,
         name: c.name || "",
         was,
-        streams: alreadyFirst ? uniq.map(refOf) : [refOf(pick), ...rest],
+        streams: alreadyFirst ? was : [refOf(pick), ...rest],
         uniqRefs: uniq.map(refOf),   // the deduplicated refs: the preview picker rebuilds the order from these
         from: labelOf(first),
         to: labelOf(pick),

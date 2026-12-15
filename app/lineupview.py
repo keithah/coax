@@ -62,11 +62,16 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             numbered = output.numbered(ncfg, lid, stations_used)
         except Exception:  # noqa: BLE001 - one lineup that will not number must not fail the whole view
             log.exception("could not number lineup %s for the lineup view", lid)
-            # Only what the playlist sends (output.listing's filters): inventing rows for channels
-            # it never sends would badge them "missing" against every Sync. Unlistable: no rows.
+            # The fallback rows carry own numbers, so no positional note may stand (a start number
+            # or TV stations read before the failure would mislabel them read-only).
+            note = ""
+            stations_used.clear()
+            # Only what the playlist sends: output.listing's filters plus the source-only skip
+            # output._entries applies. Inventing rows for channels it never sends would badge
+            # them "missing" against every Sync. Unlistable: no rows.
             try:
                 numbered = [(ch, str(ch.get("number") or ""), ch.get("name") or "")
-                            for ch in output.listing(cfg, lineup)]
+                            for ch in output.listing(cfg, lineup) if not output.source_only(cfg, ch)]
             except Exception:  # noqa: BLE001
                 log.exception("could not list lineup %s for the lineup view", lid)
                 numbered = []
