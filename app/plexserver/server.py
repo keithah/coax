@@ -1161,18 +1161,25 @@ class PlexHandler(BaseHTTPRequestHandler):
         header and segment fetches and its session-only ping/stop — none of which name the livetv item —
         pass through too instead of meeting coax's own (unknown-session) 404."""
         sid = self._session_id()
-        if sid:
+        if sid and self.service.transcoder.get(sid) is None:
+            # A session coax itself owns is never registered here: a livetv-marked request naming
+            # it must not reroute coax's own conversion fetches to the sidecar.
             now = time.monotonic()
             sessions = self.service._livetv_transcodes
+            sessions.pop(sid, None)   # reinserted at the end: dict order stays least-recently-used first
             sessions[sid] = now + LIVETV_TRANSCODE_TTL
-            if len(sessions) > 1024:   # clients that vanish without a stop: drop the expired, then the oldest
+            if len(sessions) > 1024:   # clients that vanish without a stop: drop the expired, then the LRU
                 for old in [s for s, until in sessions.items() if until <= now] or list(sessions)[:512]:
                     sessions.pop(old, None)
         return self._passthrough(self.command)
 
     def _foreign_transcode(self, sid):
         """This transcode session is one the facade passed through for the sidecar (see _livetv_passthrough):
-        the request is its header/segment/ping/stop traffic, still the sidecar's. A live one is renewed."""
+        the request is its header/segment/ping/stop traffic, still the sidecar's. A live one is renewed.
+        A session coax itself owns always wins — the registry entry is dropped, never rerouted."""
+        if self.service.transcoder.get(sid) is not None:
+            self.service._livetv_transcodes.pop(sid, None)
+            return False
         sessions = self.service._livetv_transcodes
         until = sessions.get(sid)
         if until is None:
@@ -1181,6 +1188,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         if until <= now:
             sessions.pop(sid, None)
             return False
+        sessions.pop(sid, None)   # reinserted at the end (least-recently-used first, for eviction)
         sessions[sid] = now + LIVETV_TRANSCODE_TTL
         return True
 

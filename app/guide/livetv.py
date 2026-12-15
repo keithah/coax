@@ -429,26 +429,6 @@ def generate(lineup_id, cfg, browser, now=None):
         return path if os.path.exists(path) else None
 
 
-def _same_bytes(path, other):
-    """True when two files already on disk hold identical bytes (chunked, so a whole document is
-    never read into memory at once). A missing or unreadable file is never the same."""
-    try:
-        if os.path.getsize(path) != os.path.getsize(other):
-            return False
-    except OSError:
-        return False
-    try:
-        with open(path, "rb") as a, open(other, "rb") as b:
-            while True:
-                chunk_a, chunk_b = a.read(256 * 1024), b.read(256 * 1024)
-                if chunk_a != chunk_b:
-                    return False
-                if not chunk_a:
-                    return True
-    except OSError:
-        return False
-
-
 def _generate(lineup_id, cfg, browser, now, path):
     """Core implementation; may raise. Caller (generate) wraps in try/except.
 
@@ -542,7 +522,7 @@ def _generate(lineup_id, cfg, browser, now, path):
         with open(tmp, "rb+") as f2:
             f2.flush()
             os.fsync(f2.fileno())
-        if _same_bytes(tmp, path):
+        if xmltv._same_file(tmp, path):
             os.unlink(tmp)
             return path, True
         os.replace(tmp, path)

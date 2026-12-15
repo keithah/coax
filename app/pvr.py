@@ -473,6 +473,4 @@ def capabilities(cfg, catalogs=None):
             if _complete_drm(merged) is not None:
                 drm = True
                 break
-            if drm:
-                break
     return {"recorder": "none", "recordings": False, "timers": False, "drm": drm}

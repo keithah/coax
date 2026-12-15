@@ -3684,7 +3684,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # DVR admin writes (maintenance + client settings). MANUAL GATE: these routes existing is
     # fine (API-only), but no UI button may ship for an action until the maintainer has clicked
-    # that action once against the real DVR (.10) and seen it behave as captured (plan Task 5
+    # that action once against the real DVR and seen it behave as captured (plan Task 5
     # enables buttons individually). DELETE /dvr/guide is excluded by design: the maintenance
     # route rejects any action outside dvradmin.MAINTENANCE before dispatching.
     def h_dvradm_maintenance(self, action):
@@ -5323,12 +5323,7 @@ class Handler(BaseHTTPRequestHandler):
             if syncer is None:
                 continue    # no syncer running for this dest: nothing to seed (see _live())
             try:
-                with syncer.lock:
-                    syncer._gone.add(lineup_id)
-                    syncer.baseline.pop(lineup_id, None)
-                    syncer._owed.discard(lineup_id)
-                    syncer.results.pop(lineup_id, None)
-                    syncer._persist()
+                syncer.seed_gone(lineup_id)
             except Exception:  # noqa: BLE001 - seeding must never block (or undo) the delete
                 log.warning("could not seed the %s live cleanup for deleted lineup %s; "
                             "its next pass will still sweep it", dest, lineup_id, exc_info=True)
@@ -5580,20 +5575,6 @@ class Handler(BaseHTTPRequestHandler):
             out.update(self._live_call(connector.live_status, lineup_id))
         return out
 
-    def _live_queue_add(self, dest, syncer, lineup_id):
-        """Mark a lineup owed so the next background pass provisions it, without blocking
-        this request on the guide rebuild or the dest server. Lives on the server side
-        because the queueing primitive is the syncer's existing lock/state: the owed set
-        is what ``sync_all`` retries, and dropping any stale baseline forces the pass to
-        provision instead of taking the lineup for a first sight. Persisted under the
-        lock (the syncer's own contract for ``_persist``) so a restart keeps the debt."""
-        with syncer.lock:
-            syncer._owed.add(lineup_id)
-            syncer.baseline.pop(lineup_id, None)
-            syncer._gone.discard(lineup_id)
-            syncer._persist()
-        syncer.request()
-
     def _live_add(self, dest, lineup_id):
         """Queue this lineup for live provisioning and return at once: the background
         pass (debounced config change / ``request()`` wake) does the XMLTV rebuild and
@@ -5618,7 +5599,7 @@ class Handler(BaseHTTPRequestHandler):
             if lu is not None and block_key not in lu:
                 lu[block_key] = {}
         self.app.store.update(_opt_in)
-        self._live_queue_add(dest, syncer, lineup_id)
+        syncer.queue(lineup_id)
         return {"queued": True,
                 "overlap": self._live_overlap(self.app.store.get(), dest, lineup_id)}
 

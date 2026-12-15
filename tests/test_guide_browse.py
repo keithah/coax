@@ -1020,7 +1020,7 @@ class GridTest(GuideCase):
         self.rows()
         self.damage("xmltv-p1")
         # As when a file is replaced between building the rows and reading their programs.
-        with mock.patch.object(self.browser, "_all_rows", lambda built=self.browser._built.rows: built), \
+        with mock.patch.object(self.browser, "_all_rows", lambda built=self.browser._built[False].rows: built), \
                 self.assertLogs("coax.guide.index", "WARNING"):
             self.assertEqual([len(r["programs"]) for r in self.grid()["rows"]], [0, 1])
             self.assertEqual(self.found("cats"), ["s:p2/1"])
@@ -2284,7 +2284,8 @@ class ProgrammesCoreTest(GuideCase):
         self.assertEqual(self.browser.programmes("main", NOW - 600, NOW + 3600, include_dvr_hidden=False), {})
 
     def test_built_cache_key_separates_include_dvr_hidden(self):
-        """One cache slot, two row sets: _Built.same() must not serve export rows to the page or the reverse."""
+        """One cache slot per variant, two row sets: _Built.same() must not serve export rows to the page or the
+        reverse, and building one variant must not evict the other (the alternation would rebuild every time)."""
         self._hidden_in_dvr()
         page = browse._Built(self.config, {}, NOW, {}, [], False)
         export = browse._Built(self.config, {}, NOW, {}, [], True)
@@ -2293,10 +2294,12 @@ class ProgrammesCoreTest(GuideCase):
         self.assertFalse(export.same(self.config, {}))
         self.assertTrue(export.same(self.config, {}, True))
         self.browser.programmes("main", NOW - 600, NOW + 3600)      # builds and caches the export rows
-        self.assertTrue(self.browser._built.same(self.config, self.browser._built.stamps, True))
-        self.assertFalse(self.browser._built.same(self.config, self.browser._built.stamps))
-        self.assertEqual(self.keys(), [])       # the page rebuilds without it rather than reusing the export rows
-        self.assertFalse(self.browser._built.include_dvr_hidden)
+        export = self.browser._built[True]
+        self.assertTrue(export.same(self.config, export.stamps, True))
+        self.assertFalse(export.same(self.config, export.stamps))
+        self.assertEqual(self.keys(), [])       # the page builds its own rows without it rather than reusing the export rows
+        self.assertFalse(self.browser._built[False].include_dvr_hidden)
+        self.assertIs(self.browser._built[True], export)   # and the export rows stay cached for the next export
 
     def test_livetv_generate_includes_dvr_disabled_channel(self):
         """livetv.generate (which calls programmes() with no flag) writes <programme> for the DVR-disabled

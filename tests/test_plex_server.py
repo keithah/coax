@@ -976,6 +976,27 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(self.request("/video/:/transcode/universal/session/nope99/0/0.m4s")[0].status, 404)
         self.assertNotIn(("GET", "/video/:/transcode/universal/session/nope99/0/0.m4s"), self.sidecar.requests)
 
+    def test_coax_owned_transcode_session_wins_over_the_livetv_registry(self):
+        # A livetv-marked decision naming a session coax itself owns must not register it as the
+        # sidecar's, and a session registered before coax took it over must go back to the owned
+        # route: coax's own conversion fetches are never rerouted to the sidecar.
+        from types import SimpleNamespace
+
+        livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
+        stub = SimpleNamespace(ended=False, viewer="127.0.0.1", client_id="")
+        sessions = self.service.transcoder._sessions
+        sessions["s9"] = stub
+        try:
+            resp, _body = self.request(
+                "/video/:/transcode/universal/decision?path=%s&session=s9" % livetv_path, accept="application/json")
+            self.assertEqual(resp.status, 200)   # the decision itself still passes through
+            resp, body = self.request("/video/:/transcode/universal/session/s9/0/0.m4s", accept="application/json")
+            self.assertNotEqual(resp.status, 200, body)   # the owned route handles it (the stub session
+            # is refused downstream), never the sidecar's echo
+            self.assertNotIn(b'"path"', body)
+        finally:
+            sessions.pop("s9", None)
+
     def test_livetv_timeline_passes_through(self):
         self.sidecar.requests.clear()
         key = urllib.parse.quote("/livetv/sessions/s1", safe="")

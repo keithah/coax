@@ -98,7 +98,9 @@ class Browser:
         self._catalogs = catalogs
         self._now = now
         self._lock = threading.Lock()     # held for a build
-        self._built = None                # replaced whole, so a request never sees half of it
+        self._built = {}                  # include_dvr_hidden -> _Built, each replaced whole, so a request
+        # never sees half of one; keyed because the Guide page (False) and livetv exports (True)
+        # alternate, and one shared slot would rebuild the rows on every alternation
         self._prepared = None             # the index stamps prepare() last built for
 
     def rows(self, filters, also=""):
@@ -416,22 +418,23 @@ class Browser:
         nothing before the first request has built them: the page may never be opened. Nothing else is looked at, not
         even a failed build again: a config change and programs that ended wait for the next request. The
         index of a source that was just switched on counts as new."""
-        built = self._built
-        if built is None:
+        if not self._built:
             return
+        built = self._built.get(False) or next(iter(self._built.values()))
         stamps = _index_stamps(self._get_config())
         if stamps != self._prepared and any(built.stamps.get(source) != stamp for source, stamp in stamps.items()):
             self._prepared = stamps
             self._all_rows()
 
     def _all_rows(self, include_dvr_hidden=False):
-        built = self._built
+        slot = bool(include_dvr_hidden)
+        built = self._built.get(slot)
         config, stamps, _entries = self._inputs()
         if built and built.same(config, stamps, include_dvr_hidden) and built.fresh(self._now()):
             return built.rows
         with self._lock:
             config, stamps, entries = self._inputs()     # again: another request may have built them meanwhile
-            built, now = self._built, self._now()
+            built, now = self._built.get(slot), self._now()
             same = built is not None and built.same(config, stamps, include_dvr_hidden)
             if same and built.fresh(now):
                 return built.rows
@@ -440,7 +443,7 @@ class Browser:
                 rows = built.rows       # no channel ran out of programs since
             else:
                 rows = _build(config, entries, covered, include_dvr_hidden)
-            self._built = _Built(config, stamps, now, covered, rows, include_dvr_hidden)
+            self._built[slot] = _Built(config, stamps, now, covered, rows, include_dvr_hidden)
             return rows
 
     def _inputs(self):

@@ -593,6 +593,29 @@ class LiveSyncer:
             self.results.pop(lineup_id, None)
             self._persist()
 
+    def queue(self, lineup_id):
+        """Mark a lineup owed so the next background pass provisions it, without blocking the
+        caller on the guide rebuild or the dest server (the Add route). Dropping any stale
+        baseline forces that pass to provision instead of taking the lineup for a first sight;
+        persisted under the lock so a restart keeps the debt."""
+        with self.lock:
+            self._owed.add(lineup_id)
+            self.baseline.pop(lineup_id, None)
+            self._gone.discard(lineup_id)
+            self._persist()
+        self.request()
+
+    def seed_gone(self, lineup_id):
+        """Seed owed-gone cleanup for a lineup already deleted from the config (the delete
+        route): the next background pass rechecks under the lock, sees it gone, and removes
+        its tuner/guide (a failure stays owed and retries)."""
+        with self.lock:
+            self._gone.add(lineup_id)
+            self.baseline.pop(lineup_id, None)
+            self._owed.discard(lineup_id)
+            self.results.pop(lineup_id, None)
+            self._persist()
+
     def last_result(self, lineup_id):
         return copy.deepcopy(self.results.get(lineup_id))
 
