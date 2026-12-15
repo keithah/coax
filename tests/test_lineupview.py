@@ -141,6 +141,12 @@ class Rows(Case):
                            "dvr": {"numbering": "ignore"}}]
         with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {}}):
             self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "DVR numbers")
+        # Round 22: renumbers wins even when the TV numbers ARE readable (the note is the DVR's,
+        # never the TV name), and a boolean start_number is no start number.
+        with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {"111": "10"}}):
+            self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "DVR numbers")
+        cfg["lineups"] = [{"id": "bool", "channels": [1], "start_number": True}]
+        self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "")
 
     def test_a_retired_part_source_is_marked_retired(self):
         # Round 14: a split part the lineup no longer serves is reported retired, so the page
@@ -220,6 +226,31 @@ class Rows(Case):
             device("M3U-coaxnews", theirs("coax-2", "41", "Cat Court"))])
         self.assertEqual(view["extra"], [{"lineup": "news-hls", "id": "coax-old", "number": "42", "name": "Old Thing"}])
 
+    def test_a_switched_off_lineups_hls_part_keeps_its_owner(self):
+        # Round 22: with news-hls switched off, its source DeviceID is still its TS owner's (the
+        # HLS owner of news must not overwrite it), so its channels stay its extras.
+        cfg = config([channel(1, "Raccoon News", "40"), channel(2, "Cat Court", "41")],
+                     [{"id": "news-hls", "channels": [1], "enabled": False}, {"id": "news", "channels": [2]}])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxnewshls", theirs("coax-1", "40", "Raccoon News")),
+            device("M3U-coaxnews", theirs("coax-2", "41", "Cat Court"))])
+        self.assertEqual(view["extra"], [{"lineup": "news-hls", "id": "coax-1", "number": "40", "name": "Raccoon News"}])
+
+    def test_a_numbering_failure_logs_once_per_streak(self):
+        # Round 22: a lineup that will not number logs one traceback until it numbers again, not
+        # one per poll; a later success re-arms the log.
+        cfg = config([channel(1, "Raccoon News", "40")], [{"id": "main", "channels": [1]}])
+        with mock.patch.object(lineupview, "_numbering_failed", set()), \
+                mock.patch.object(lineupview.log, "exception") as logged:
+            with mock.patch("app.lineupview.output.numbered", side_effect=RuntimeError("boom")):
+                lineupview.build(cfg, {}, None)
+                lineupview.build(cfg, {}, None)
+                self.assertEqual(logged.call_count, 1)
+            lineupview.build(cfg, {}, None)   # numbers again: the streak clears
+            with mock.patch("app.lineupview.output.numbered", side_effect=RuntimeError("boom")):
+                lineupview.build(cfg, {}, None)
+                self.assertEqual(logged.call_count, 2)
+
     def test_not_sent_reasons(self):
         channels = [channel(1, "Sent"), channel(2, "Slot 02", enabled=False), channel(3, "Off", enabled=False),
                     channel(4, "Gone Provider", providers=("p2",)), channel(5, "Loose"), channel(6, "Parked")]
@@ -253,7 +284,7 @@ class Dvr(Case):
         view = lineupview.build(cfg, {}, [
             device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News", "111"),
                    theirs("coax-2", "99", "Cat Court", "222"), theirs("coax-3", "42", "Comedy Dogs", "999"),
-                   theirs("coax-5", "44", "The 'Best' Cats", "coax-5"),
+                   theirs("coax-5", "44", "The 'Best' Cats", "555"),   # Round 22: numeric station, channel has none: never compared
                    theirs("coax-game-6000", "6000", "Raccoons at Cats", "coax-game-6000"),
                    theirs("coax-77", "77", "Stale")),
             device("M3U-coaxgone", theirs("coax-9", "9", "Left Over")),
@@ -310,6 +341,23 @@ class Dvr(Case):
         view = lineupview.build(cfg, {}, dvr)
         self.assertEqual(view["lineups"][0]["number_note"], "DVR numbers")
         self.assertEqual([r["number"] for r in view["rows"]], ["500", "501", "502"])
+
+    def test_ignore_numbering_counts_places_per_part(self):
+        # Round 22: under "ignore" on a split lineup, each part numbers from the shared start by
+        # its own place: HLS channels 700/701 in their order, the TS channel and the game (TS
+        # part) 700/701 in theirs, never one counter across parts.
+        cfg = config([Split.hls(1, "HLS Cats", "40", "111"), Split.ts(2, "TS Cats", "41", "222"),
+                      Split.hls(3, "HLS Dogs", "42", "333")],
+                     [{"id": "main", "name": "Main", "channels": [1, 2, 3], "direct_hls": True,
+                       "dvr": {"numbering": "ignore", "start_number": "700"}}])
+        view = lineupview.build(cfg, {}, [device("M3U-coaxmain", theirs("coax-2", "700", "TS Cats", "222"),
+                                                  theirs("coax-game-6000", "701", "Raccoons at Cats")),
+                                          device("M3U-coaxmainhls", theirs("coax-1", "700", "HLS Cats", "111"),
+                                                  theirs("coax-3", "701", "HLS Dogs", "333"))])
+        self.assertEqual({r["key"]: r["number"] for r in view["rows"]},
+                         {"main:coax-1": "700", "main:coax-2": "700", "main:coax-3": "701",
+                          "main:coax-game-6000": "701"})
+        self.assertEqual([r["diff"] for r in view["rows"]], [[], [], [], []])
 
     def test_station_that_is_no_number_is_not_compared(self):
         cfg = config([channel(1, "Raccoon News", "40", "raccoon.us")])
@@ -655,6 +703,41 @@ class Route(Served):
         self.assertEqual(len(calls), 2)
         self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
         self.assertIsNone(self.app.dvr_devices)
+
+    def test_route_expires_a_cached_success_after_its_ttl(self):
+        # Round 22: a cached success is served inside 30 s (29 s: no new read) and re-read past
+        # it (31 s: Channels DVR is asked again).
+        answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+        get = self.serve("http://dvr.example:8089")
+        calls = []
+
+        def read(_cfg):
+            calls.append(1)
+            return answer
+
+        with mock.patch("app.channels_dvr.devices", side_effect=read):
+            get()
+            url_, at, dev, err, gen = self.app.dvr_devices
+            self.app.dvr_devices = (url_, at - 29, dev, err, gen)
+            self.assertTrue(get()["checked"])
+            self.assertEqual(len(calls), 1)
+            self.app.dvr_devices = (url_, at - 31, dev, err, gen)
+            self.assertTrue(get()["checked"])
+            self.assertEqual(len(calls), 2)
+
+    def test_route_discards_a_read_when_the_dvr_output_switches_off_mid_read(self):
+        # Round 22: switching the DVR output off while devices() waits discards its answer
+        # (the is_on half of the identity recheck), reported unchecked with no error.
+        answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+        get = self.serve("http://dvr.example:8089")
+
+        def switched_off(_cfg):
+            self.store.update(lambda cfg: cfg["channels_dvr"].update(url=""))
+            return answer
+
+        with mock.patch("app.channels_dvr.devices", side_effect=switched_off):
+            view = get()
+        self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
 
     def test_concurrent_reads_share_one_dvr_read(self):
         answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
@@ -1267,6 +1350,39 @@ class Orders(Served):
         self.assertEqual(code, 200)
         self.hub.feed_disabled.assert_not_called()
         self.assertEqual(self.stored(2), swapped)
+
+    def test_a_noop_order_writes_nothing_and_reports_nothing_stale(self):
+        # Round 22: posting the stored order as-is applies nothing (no config write, no stale
+        # report); mixed with a real change, only the change applies.
+        code, body = self.post({"id": 2, "was": self.was2(), "streams": self.was2()})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": []}))
+        self.assertEqual(self.stored(2), self.was2())
+        code, body = self.post({"id": 2, "was": self.was2(), "streams": self.was2()},
+                               {"id": 1, "was": refs("1"), "streams": refs("3", "1")})
+        self.assertEqual((code, body), (200, {"updated": [1], "stale": []}))
+
+    def test_a_stationless_channel_cannot_add_a_stream(self):
+        # Round 22: with no guide station on the channel, a new stream is stale even when the
+        # catalog stream carries no station either (the nonempty-station requirement).
+        def clear_station(cfg):
+            for ch in cfg["channels"]:
+                if ch["id"] == 1:
+                    ch["guide"] = {"mode": "gracenote", "station_id": ""}
+        self.store.update(clear_station)
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News"} for i in "123"],
+                                   "groups": []})
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
+        self.assertEqual(self.stored(1), refs("1"))
+
+    def test_reordering_two_enabled_streams_does_not_move_playback(self):
+        # Round 22: swapping two enabled streams (the playable head changes) tells the hub nothing.
+        self.store.update(lambda cfg: cfg["channels"].extend([
+            channel(3, "Swap Two", "43", station="111", streams=refs("1", "2"))]))
+        code, body = self.post({"id": 3, "was": refs("1", "2"), "streams": refs("2", "1")})
+        self.assertEqual((code, body), (200, {"updated": [3], "stale": []}))
+        self.assertEqual(self.hub.mock_calls, [])
 
     def test_hub_is_not_told_to_switch(self):
         # Round 14: the order actually saves (the new stream's station matches the channel's, put

@@ -3407,12 +3407,13 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     catalogs[pid] = self.app.catalogs.get(pid)
                 except ApiError:
-                    pass
+                    log.warning("could not read the catalog of provider %s; its new streams will be refused", pid)
                 if catalogs.get(pid) is not None:
                     stamps[pid] = catalogs[pid]["stamp"]
             return catalogs, stamps
 
         catalogs, stamps = read_catalogs()
+        outcome = []   # the mutate's verdict, kept when _NoChange stops the write (all no-ops)
 
         def key(ref):
             return ref["provider"], ref["stream_id"]
@@ -3462,9 +3463,10 @@ class Handler(BaseHTTPRequestHandler):
                     continue              # event group or stopped being picked, or its station is not the channel's
                                         # guide station any more (changed since the preview); existing streams may
                                         # still reorder
-                if streams:
-                    # The promoted head is checked even when it is already attached: a catalog
-                    # refresh marking it unplayable since the preview makes the promotion stale.
+                if streams and (not channel["streams"] or key(streams[0]) != key(channel["streams"][0])):
+                    # A head this order promotes (attached or new) is checked even when already
+                    # attached: a catalog refresh marking it unplayable since the preview makes
+                    # the promotion stale. An unchanged head is not re-judged by a reorder.
                     hpid, hsid = key(streams[0])
                     entry = (catalogs.get(hpid) or {}).get("by_id", {}).get(hsid)
                     if entry is not None and entry.get("fc_state"):
@@ -3472,14 +3474,13 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                 saved = [have[key(r)] if key(r) in have else {"provider": r["provider"], "stream_id": r["stream_id"]}
                          for r in streams]
-                if streams and all(r.get("disabled") for r in saved) \
-                        and any(not r.get("disabled") for r in channel["streams"]):
-                    stale.append(cid)     # collapsing duplicates must not switch the channel off for playback
-                    continue
+                if saved == channel["streams"]:
+                    continue   # the order as stored: nothing to write or announce
                 # A stored ref keeps its dict ("disabled" survives); a new one is stored clean, never disabled.
                 channel["streams"] = saved
                 updated.append(cid)
             if not updated:
+                outcome.append({"updated": updated, "stale": stale})
                 raise _NoChange    # nothing applied: no config write, no listener broadcast
             return {"updated": updated, "stale": stale}
 
@@ -3487,12 +3488,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.app.store.update(mutate)
         except CatalogChanged:      # a provider refreshed since the catalogs were read: read them again once
             catalogs, stamps = read_catalogs()
+            outcome.clear()
             try:
                 return self.app.store.update(mutate)
             except _NoChange:
-                return {"updated": [], "stale": [cid for cid, _w, _s in items]}
+                return outcome[0] if outcome else {"updated": [], "stale": [cid for cid, _w, _s in items]}
         except _NoChange:
-            return {"updated": [], "stale": [cid for cid, _w, _s in items]}
+            return outcome[0] if outcome else {"updated": [], "stale": [cid for cid, _w, _s in items]}
 
     def h_channel_feed(self, channel_id):
         """Disable or enable one stream of a channel. Disabling the stream that plays moves playback off it."""

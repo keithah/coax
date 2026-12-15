@@ -805,7 +805,6 @@ class Syncer:
                     self._freed.update(_owners((gone.get("numbers") or {}).items()))
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
         renumbered = []
-        pushed = []
         for lineup_id in lineups:
             # Taken off before the pass, and only the pass adds to it: each new game channel is checked once.
             came = self._guide_check.pop(lineup_id, None) if tick else None
@@ -813,13 +812,14 @@ class Syncer:
             if result.get("renumbered"):
                 renumbered.append(lineup_id)
             if self._did_push(result):
-                pushed.append(lineup_id)   # this pass's own results, not the stored history in self.results
+                # Drop the lineup view's cached answer as each lineup's push lands, not once at
+                # pass end: a long pass (several lineups, a guide rebuild) must not leave the
+                # page comparing against pre-push DVR state until its next 300 s follow.
+                self._fire_pushed()
             if came and not result.get("guide_started"):
                 self._check_games(cfg, lineup_id, came)
         self._force_guide(cfg, renumbered)
         self._record(cfg)
-        if pushed:
-            self._fire_pushed()
         # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
         # those passes look up new names (cached, the next 48 h only), after pushing, so a lookup that waits on
         # ESPN never holds a config change back; the next tick's fingerprint carries the answers to Channels DVR.
@@ -1114,12 +1114,14 @@ class Syncer:
                             _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id, part),
                                   source_payload(cfg, lineup_id, opts, part))
                             result["source_updated"] = True
+                # Recorded before each call: a refresh that times out here may still have been
+                # carried out at the DVR, and its change must not hide behind the failure.
+                result["refreshed_ts"] = True
                 refresh_source(cfg, lineup_id)
-                result["refreshed_ts"] = True   # recorded per part as it lands: a later part failing
                 if "hls" in parts and (part_playlist_changed.get("hls") or split_changed
                                        or settings_changed or type_changed or old_limit):
+                    result["refreshed_hls"] = True
                     refresh_source(cfg, lineup_id, "hls")
-                    result["refreshed_hls"] = True   # must not hide that this part's DVR source changed
                 if old_limit:
                     # Only once the source is reloaded: a failed sync rewrites it again on the next try.
                     def mark(c):

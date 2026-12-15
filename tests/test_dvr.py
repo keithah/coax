@@ -1022,6 +1022,38 @@ class SyncerTests(DvrTestCase):
                 self.syncer.add("cable", {"guide": "gracenote_xmltv"})
         self.assertEqual(pushed, [1])
 
+    def test_a_hook_failure_never_fails_the_add(self):
+        # Round 22: _fire_pushed swallows hook exceptions (the cache drop only), so an Add that
+        # pushed still succeeds when the hook itself raises.
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.on_pushed = lambda: (_ for _ in ()).throw(RuntimeError("hook boom"))
+        syncer.add("cable", {"guide": "gracenote_xmltv"})
+        self.assertTrue(syncer.last_result("cable")["ok"])
+
+    def test_a_failed_ts_refresh_still_fires_on_pushed(self):
+        # Round 22: the TS refresh flag is recorded before the call, so a refresh that times out
+        # (but may have landed at the DVR) still drops the devices cache via the push hook.
+        AddTests.split_config(self)
+        AddTests.add(self, guide="xmltv")
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.mark_synced("cable")
+        self.fake.requests.clear()
+        pushed = []
+        syncer.on_pushed = lambda: pushed.append(1)
+
+        def refresh(cfg, lineup_id, part="ts"):
+            raise dvr.DvrError("ts reload timed out")
+
+        def rename(c):
+            for ch in c["channels"]:
+                if ch["id"] == 3:
+                    ch["name"] = "Bridge Renamed"
+        self.store.update(rename)
+        with mock.patch.object(dvr, "refresh_source", side_effect=refresh):
+            syncer.sync_all(tick=True)
+        self.assertEqual(pushed, [1])
+        self.assertFalse(syncer.last_result("cable")["ok"])
+
     def test_failed_add_keeps_its_own_error_when_the_lineup_is_gone(self):
         def gone(store, lineup_id, opts):
             store.update(lambda cfg: cfg["lineups"].clear())

@@ -71,7 +71,18 @@ export function fmtNumber(v) {
   const n = Number(v);
   if (Number.isInteger(n)) return String(n);
   const t = tenthsOf(n);
-  return `${t < 0 ? "-" : ""}${Math.floor(Math.abs(t) / 10)}.${Math.abs(t) % 10}`;
+  return `${n < 0 ? "-" : ""}${Math.floor(Math.abs(t) / 10)}.${Math.abs(t) % 10}`;   // sign of the value, as Python formats -0.0
+}
+
+// A stored number as exact tenths, or null when it is not exactly a one-decimal value: a holder at
+// 10.25 must not clash with a given 10.2 merely because both round there (the server saves the
+// given value, not the holder's rounding).
+function heldTenths(num) {
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(num).trim());
+  if (!m) return null;
+  const frac = m[3] || "";
+  if (/[^0]/.test(frac.slice(1))) return null;
+  return (m[1] ? -1 : 1) * (Number(m[2]) * 10 + Number(frac[0] || 0));
 }
 
 // The numbers Auto-number would give `ids` (start, then step by step, in order; only enabled ones when asked) that
@@ -106,7 +117,7 @@ export function numberClashes(ids, channels, start, step, onlyEnabled, positiona
     if (t.event) return;
     const given = givens[i];
     const shown = shownList[i];
-    const held = holders.some((h) => tenthsOf(Number(h.number)) === given && sharesStored(h, t));
+    const held = holders.some((h) => heldTenths(h.number) === given && sharesStored(h, t));
     const doubled = targets.slice(0, i).some((o, j) =>
       !o.event && givens[j] === given && sharesStored(o, t));   // an event source as an earlier target sends no number either
     if ((held || doubled) && !clashes.includes(shown)) clashes.push(shown);
@@ -114,8 +125,8 @@ export function numberClashes(ids, channels, start, step, onlyEnabled, positiona
   return clashes;
 }
 
-export function tabCounts(view, channels) {
-  return Object.fromEntries(TABS.map(([tab]) => [tab, tabRows(tab, view, channels).length]));
+export function tabCounts(view, channels, lineupId = "") {
+  return Object.fromEntries(TABS.map(([tab]) => [tab, tabRows(tab, view, channels, lineupId).length]));
 }
 
 // Can this stored stream actually play? Not disabled, not vanished, its provider switched on

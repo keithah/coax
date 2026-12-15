@@ -46,7 +46,7 @@ export async function mount(el) {
   S.narrow = matchMedia("(max-width: 900px)");
   S.narrow.addEventListener("change", onNarrow);
   rowDrag = false;
-  pruneTab = null;
+  selAnchor = null;   // a Shift range anchors only within this visit
   draft = newDraft({ job: null });
   renderFrame();
   if (await reload()) { await loadDraft(); renderFrame(); }
@@ -54,7 +54,7 @@ export async function mount(el) {
   watchAutoMatch();
   loadCatalogGroups().then(() => loadCatalog());
 }
-export function unmount() { clearTimeout(amTimer); clearTimeout(viewTimer); document.removeEventListener("visibilitychange", onFollowVisible); followSt = null; S?.narrow?.removeEventListener("change", onNarrow); S = null; }
+export function unmount() { clearTimeout(amTimer); clearTimeout(viewTimer); document.removeEventListener("visibilitychange", onFollowVisible); followSt = null; shellInert(false); S?.narrow?.removeEventListener("change", onNarrow); S = null; }
 // Crossing 900 px flips between the grid and the list (a stored grid choice still lists on a phone).
 function onNarrow() { renderFrame(); }
 
@@ -130,6 +130,7 @@ const draftKey = (json, job) => JSON.stringify([json, job || null]);
 
 async function reload(quiet = false) {
   const st = S;   // a reload finishing after the page changed underneath it applies nothing
+  const seq = ++reloadSeq;   // nor does an older reload landing after a newer one
   let ok = false;
   try {
     const [channels, providers, lineups, config] = await Promise.all([
@@ -138,7 +139,7 @@ async function reload(quiet = false) {
       loadLineups(true).catch(() => []),
       loadConfig(true).catch(() => null),
     ]);
-    if (!S || S !== st) return false;
+    if (!S || S !== st || seq !== reloadSeq) return false;
     S.channels = channels;
     S.providers = providers;
     setLineups(lineups);
@@ -146,9 +147,9 @@ async function reload(quiet = false) {
     S.channelsLoaded = ok = true;
     if (draft.loaded) settleHeld(true);   // before drawing, so rows and held suggestions always match
   } catch (e) {
-    if (!quiet && S === st) toastError("Could not load channels", e);
+    if (!quiet && S === st && seq === reloadSeq) toastError("Could not load channels", e);
   }
-  if (!S || S !== st) return false;
+  if (!S || S !== st || seq !== reloadSeq) return false;
   S.loading = false;
   renderFrame();
   if (ok) loadView(0, quiet);
@@ -160,6 +161,7 @@ async function reload(quiet = false) {
 // read leaves the Coax order list.
 let viewSeq = 0;
 let viewTimer = null;
+let reloadSeq = 0;
 // A save's first view read can race the automatic Channels DVR push (debounced, then a round trip):
 // it would compare the new coax output with the old DVR state and leave a stale "DVR differs".
 // Two bounded rechecks 6 s apart, starting only once each read settles, clear it once the push
@@ -203,7 +205,8 @@ async function loadView(depth = 0, quiet = false) {
   // trip slower than the recheck interval must not supersede (and discard) its own answer before
   // the rechecks run. depth comes only from this timer chain. The last recheck instead re-arms
   // on the slow follow above, so game rows keep moving while the page is open.
-  if (depth < 2) {
+  const stillDiffers = !failed && v && ((v.rows || []).some((r) => r.diff?.length) || v.extra?.length);
+  if (depth < 2 || (depth < 10 && stillDiffers)) {
     clearTimeout(viewTimer);
     viewTimer = setTimeout(() => { if (S === st) loadView(depth + 1); }, 6000);
   } else {
@@ -249,6 +252,14 @@ async function loadView(depth = 0, quiet = false) {
       S.view = v; renderView(); return;   // the reload failed: keep this view, retry next follow
     }
   }
+  // One failed DVR read at the follow must not replace a good comparison for 300 s: arm a
+  // single 6 s recheck (the follow's own timer above is replaced), and only once per streak.
+  if (!failed && v && !v.checked && S.view?.checked && depth >= 2 && !st._uncheckedRearm) {
+    st._uncheckedRearm = true;
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(() => { if (S === st) loadView(2); }, 6000);
+  }
+  if (v?.checked) st._uncheckedRearm = false;
   S.view = v;
   renderView();
 }
@@ -446,6 +457,7 @@ function frameFocusSig(a) {
     : a.closest?.(".cat-panel") ? ".cat-panel "
     : a.closest?.(".counters") ? ".counters "
     : a.closest?.(".page-head") ? ".page-head "
+    : a.closest?.(".selection-bar") ? ".selection-bar "   // the selection bar's Auto-match is not the page head's
     : a.closest?.(".phone-select-all") ? ".phone-select-all "   // the two Select all boxes share one attribute:
     : a.closest?.(".table-wrap") ? ".table-wrap "             // name each by its own region, or restore lands on the hidden one
     : a.closest?.(".toolbar") ? ".toolbar " : "";
@@ -466,7 +478,7 @@ function captureFrameFocus() {
 }
 function restoreFrameFocus(sig) {
   if (!sig?.sel) return false;
-  const shown = (e) => typeof e.getClientRects !== "function" || e.getClientRects().length > 0;
+  const shown = (e) => !e.disabled && (typeof e.getClientRects !== "function" || e.getClientRects().length > 0);
   let el = root?.querySelector(sig.sel);
   if (el && !shown(el)) {
     // The control exists but is hidden at this width (the desktop Select all below 600px, the phone
@@ -599,7 +611,7 @@ function sortOpts() {
 function viewHeadHtml() {
   const v = S.view;
   if (!v) return "";
-  const counts = tabCounts(v, S.channels);
+  const counts = tabCounts(v, S.channels, S.lineup);
   const tabs = TABS.map(([id, label]) => `<button type="button" data-tab="${id}" aria-pressed="${S.tab === id}">${esc(label)} <span class="num faint">${fmtInt(counts[id])}</span></button>`).join("");
   const name = (l) => l.name || l.id;
   const diffs = (l) => v.rows.filter((r) => r.lineup === l.id && r.diff.length).length + v.extra.filter((x) => x.lineup === l.id).length;
@@ -915,8 +927,16 @@ function lineupCell(c) {
 }
 
 // ---------- Frame wiring ----------
+// The app shell around this page (sidebar, mobile bar) goes inert with the catalog too: the
+// panel is modal, so nothing outside it stays live, and Escape/Tab must not be stranded there.
+function shellInert(on) {
+  for (const el of [document.querySelector(".sidebar"), document.querySelector("#mobileBar")]) {
+    if (el) el.inert = on;
+  }
+}
 function setCatalog(open) {
   S.cat.open = open;
+  shellInert(open);
   renderFrame();
   if (open) {
     $("#catQ", root)?.focus({ preventScroll: true });
@@ -1112,15 +1132,18 @@ async function onChange(e) {
     ids.forEach((x) => (t.checked ? S.selected.add(x) : S.selected.delete(x)));
     renderFrame();
   } else if (t.matches("[data-enabled]")) {
+    const st = S;
     const wasOn = chById(id)?.enabled !== false;
     try {
       await setChannelEnabled(id, t.checked);
+      if (S !== st) return;   // left (and maybe returned) during the save: touch no page state
       // The same channel in another lineup has its own row and switch: keep both in step at once,
       // not only when the async lineup read lands (a stale twin would re-submit the old state).
       syncEnabled(id);
       if (S && chById(id)?.lineup_match) renderFrame();   // a doubtful lineup match leaves or joins To review with its switch
       loadView();   // on or off moves it between tabs
     } catch (err) {
+      if (S !== st) return;
       syncEnabled(id);
       // An earlier queued write may have landed before this one failed: the confirmed state (and
       // with it the view's tabs and counters) moved, so refresh it, not only the switches.
@@ -2120,6 +2143,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
   });
   list.addEventListener("pointermove", (e) => {
     if (!drag || e.pointerId !== drag.id) return;
+    if (e.buttons === 0) { endDrag(e, true); return; }   // released outside: the gesture is over, save nothing
     if (!rebindDrag()) return;   // the draft was rebuilt under the drag and the copy is gone
     if (!drag.on) {
       if (Math.abs(e.clientY - drag.y) < 4) return;
@@ -2173,6 +2197,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
   };
   list.addEventListener("pointerup", endDrag);
   list.addEventListener("pointercancel", (e) => endDrag(e, true));
+  list.addEventListener("lostpointercapture", (e) => endDrag(e, true));
   el.addEventListener("keydown", (e) => {
     const h = e.target.closest("[data-bdrag]");
     if (!h || !e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
@@ -2198,8 +2223,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
         const at = Math.min(i, streams.length - 1);
         if (at >= 0) $(`.backup-item[data-i="${at}"] [data-rm]`, el)?.focus({ preventScroll: true });
       };
-      if (streams.length > 1) go();
-      else confirmDialog({ title: "Remove the last stream?", message: "The channel then has nothing to play until you add one.", confirm: "Remove", danger: true }).then((ok) => ok && go());
+      go();   // keepOne hides Remove below two streams, so no last-stream confirmation can be reached
       return;
     }
     const top = e.target.closest("[data-bfirst]");
@@ -2225,6 +2249,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     opNow({ type: "disable", key, occ, wasDisabled, baseCount, baseSig, disabled: t.checked });
     focusRef(i, "data-boff");
   });
+  draw.cancelDrag = cancelDrag;   // the panel cancels an armed drag when it closes (Escape/backdrop)
   return draw;
 }
 const streamRefs = (streams) => streams.map((s) => ({ provider: s.provider, stream_id: String(s.stream_id), ...(s.disabled ? { disabled: true } : {}) }));
@@ -2266,6 +2291,8 @@ function streamsModal(c) {
       sg.innerHTML = left.length ? left.map((b) => resultHtml(b, `${pct(b.score)}%`)).join("") : `<div class="faint small">All suggestions added.</div>`;
     },
   });
+  const closeStreamsNow = m.close;
+  m.close = () => { draw.cancelDrag?.(); closeStreamsNow(); };   // Escape/backdrop: an armed drag saves nothing
   el.addEventListener("click", (e) => {
     if (e.target.closest("[data-bload-current]")) {
       busy(e.target.closest("[data-bload-current]"), async () => {
@@ -2368,6 +2395,7 @@ async function sidePanel(c) {
   const closePanel = m.close;
   m.close = () => { releasePanel(); closePanel(); };
   let queue = Promise.resolve();
+  let pendingOps = 0;   // edits queued or running: a landed save must not rebuild the draft under them
   // Each edit is applied by stream identity to the server's current list when its turn comes, so a stream
   // added, removed or disabled elsewhere while the panel is open is preserved, and a queued edit behind a
   // failed one still applies (or reports itself gone). The panel's draft shows the edits at once; a failed
@@ -2482,23 +2510,29 @@ async function sidePanel(c) {
     renderRows();
     loadView();
     // The draft predates a stream another surface added, removed or disabled: show the list as stored now
-    // (queued edits behind this one still apply by identity when their turn comes).
-    if (streamSig(streams) !== streamSig(saved)) {
+    // (queued edits behind this one still apply by identity when their turn comes). While later ops are
+    // pending the draft already carries their edits, so rebuilding it now would roll them back on screen
+    // (and a re-click would be refused as changed-underneath); the last queued op reconciles instead.
+    if (pendingOps <= 1 && streamSig(streams) !== streamSig(saved)) {
       rebuild(chById(c.id) || c);
       if (!m.closed) draw();
     }
   };
   const onOp = (op) => {
+    pendingOps++;
     queue = queue.then(() => applyOp(op)).catch(async (err) => {
       // Said out loud even off the page: a failed save is not a save, and the draft showed the edit.
       toastError("Could not save streams", err);
       if (S !== st || !S) return;   // left the page mid-save: the server state is the truth on return
+      if (pendingOps > 1) { if (!m.closed) draw(); return; }   // later queued edits own the draft now
       try { rebuild(await api.getChannel(c.id)); }
       catch { streams.splice(0, streams.length, ...saved.map((s) => ({ ...s }))); }   // last confirmed list
       if (!m.closed) draw();
-    });
+    }).finally(() => { pendingOps--; });
   };
   const draw = orderList(m.el, streams, { first: true, keepOne: true, onOp });
+  const closePanelNow = m.close;
+  m.close = () => { draw.cancelDrag?.(); closePanelNow(); };   // Escape/backdrop: an armed drag saves nothing
   m.el.addEventListener("change", async (e) => {
     const t = e.target.closest("[data-side-on]");
     if (!t) return;

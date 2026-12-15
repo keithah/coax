@@ -11,6 +11,15 @@ from app.guide.events import stream_in_event_group
 
 log = logging.getLogger(__name__)
 
+_numbering_failed = set()   # lineups whose numbering is failing, each logged once until it numbers again
+
+
+def _log_numbering_failure(lid, what):
+    if lid in _numbering_failed:
+        return
+    _numbering_failed.add(lid)
+    log.exception("could not %s lineup %s for the lineup view", what, lid)
+
 
 def build(cfg, catalogs, devices, numbered_cfg=None):
     """cfg: the config. catalogs: {provider id: catalog}. devices: GET /devices of Channels DVR, None when it was
@@ -64,8 +73,9 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             else:
                 ncfg = cfg
             numbered = output.numbered(ncfg, lid, stations_used)
+            _numbering_failed.discard(lid)
         except Exception:  # noqa: BLE001 - one lineup that will not number must not fail the whole view
-            log.exception("could not number lineup %s for the lineup view", lid)
+            _log_numbering_failure(lid, "number")
             # The fallback rows carry own numbers, so no positional note may stand (a start number
             # or TV stations read before the failure would mislabel them read-only) -- except
             # "DVR numbers": those rows still take the DVR-assigned numbers below, as shown.
@@ -82,12 +92,12 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
                 numbered = [(ch, str(ch.get("number") or ""), ch.get("name") or "")
                             for ch in output.listed_channels(ncfg, lid)]
             except Exception:  # noqa: BLE001
-                log.exception("could not list lineup %s for the lineup view", lid)
+                _log_numbering_failure(lid, "list")
                 numbered = []
             try:
                 numbered += output.games(ncfg, lineup)
             except Exception:  # noqa: BLE001 - the listed rows above still stand without games
-                log.exception("could not list game channels of lineup %s for the lineup view", lid)
+                _log_numbering_failure(lid, "list game channels of")
         # The read-only note names who numbers the lineup. A TV lineup's name only when numbering
         # actually used its stations (stations_used is that very read, so note and numbers cannot
         # disagree): without stations output._real_numbers sends each channel's own number, made
