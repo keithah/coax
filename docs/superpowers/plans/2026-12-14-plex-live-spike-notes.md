@@ -235,15 +235,15 @@ on the spike sidecar only.
   the discovery-bypass risk applies to any client that can see the sidecar.
 - **Manual Plex Web test (2026-12-15)**: prototype re-applied (curl-verified
   merged `/media/providers` size=2, JSON+XML, through the facade) and the
-  maintainer opened `https://192.168.42.10:32599` in Plex Web: Live TV tab
+  maintainer opened the facade's `https://<spike-host>:32599` in Plex Web: Live TV tab
   present, guide numbers right, ESPN played. **But the facade logs show the
-  client (192.168.42.130) made only `GET /` (401), `GET /favicon.ico` and
+  client made only `GET /` (401), `GET /favicon.ico` and
   `GET /web` (302) requests to the facade** — the PMS log shows that same
   client hitting the *sidecar* directly for everything else (`/media/providers`
   ×4, `/grid` ×15, channels, tune, `start.mpd` ×21, DASH session segments).
   Mechanism found and verified: the facade forwards the sidecar's `Location`
   **verbatim** (`GET /web` through the facade → `302 Location:
-  http://192.168.42.10:33400/web/index.html`), so the browser landed on the
+  http://<sidecar-address>/web/index.html`), so the browser landed on the
   sidecar origin and never used the facade again. This is exactly Task 2's
   planned `Location` rewrite; whether a client whose origin *stays* on the
   facade then also stays there (vs. picking a sidecar connection from
