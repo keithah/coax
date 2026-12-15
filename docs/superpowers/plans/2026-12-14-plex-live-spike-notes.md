@@ -84,10 +84,19 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
   bare token client: every key and no params alike. PUT acceptance unresolved
   (likely needs web-client headers); reads for import are proven — Task 3 must not
   assume the PUT works without re-verifying.
-- **Tune not attempted**: the spike instance shares the production provider
-  account/lines, and prod had live sessions during the run, so no test tune was
-  opened (one-connection-per-line rule). Guide/tune in Plex Web also not viewed
-  (no browser session). D1's tune half stays open.
+- **Tune verified (2026-12-15, prod-idle window)**: with prod at zero sessions
+  (the spike shares the prod provider account/lines, so this waited for idle),
+  `POST /livetv/dvrs/<key>/channels/coax-1/tune` with `X-Plex-Session-Identifier`
+  → 200: `MediaSubscription` (type 4, the live session) + `MediaGrabOperation`
+  `status=inprogress`, a `Video` at `/livetv/sessions/<uuid>` whose `Part` key is
+  the relative playlist path `/livetv/sessions/<uuid>/<session>/index.m3u8?...`.
+  The spike hub showed the session (`/stream/<uuid>.ts` playing through coax).
+  The playlist **body** itself was not captured (the session ended before the
+  fetch; no absolute sidecar URL appeared anywhere in the tune response — the
+  only absolute URLs were https image thumbs). Stopping works via
+  `DELETE /media/subscriptions/<session-key>` per the web bundle; in the event
+  the session had already ended on its own (idle timeout) when cleanup ran.
+  Guide/tune in Plex Web still not viewed (no browser session / client).
 
 ## S1.3 import capturability (throwaway DVR created above; spike only)
 
@@ -107,6 +116,34 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
 - Passes/schedules: `GET /media/subscriptions` → 200 `size=0` throughout. Endpoint
   and shape exist; there were no objects to capture (D5 stays open for objects).
 
+## S1.3b recording schedule attempt (2026-12-15, prod-idle window)
+
+Call forms below are from the sidecar's Plex Web bundle (research), then executed
+on the spike sidecar only.
+
+- Recordings library section **can** be created by API (D4 refinement): 
+  `POST /library/sections?type=show&name=Coax Recordings&agent=tv.plex.agents.series&scanner=Plex TV Series&language=en-US&location=<recordings-dir>`
+  → 201, section key 1. The pairing matters: agent `tv.plex.agents.series` (from
+  `GET /system/agents`), scanner display name `Plex TV Series`, language `en-US`
+  (bare `en` is invalid; the legacy agent/scanner pair is gone). Task 5 should
+  use exactly this form (with the compose recordings volume path as location).
+- Template step verified: `GET /media/subscriptions/template?guid=<airing-guid>`
+  (guid from a watchnow `Video`) → 200 with a `selected` template (`type=1`)
+  whose `Setting`s mirror the DVR prefs (`startOffsetMinutes`, `endOffsetMinutes`,
+  `minVideoQuality`, `recordPartials`, …, plus hidden `oneShot=true`) and an
+  opaque `parameters` string (1201 chars here) meant to be round-tripped verbatim.
+- Schedule write **rejected**: `POST /media/subscriptions?<prefs>&<parameters>&type=1&targetLibrarySectionID=1&includeGrabs=1`
+  → PMS 400 in every encoding tried (query bare-token, drop-empty-settings,
+  `lineupChannel` filled, full web-client headers, form body). No grab was
+  created (`/media/subscriptions/scheduled` stayed empty, no file appeared).
+  This is the same 400 pattern as the DVR prefs PUT and `GET /library/sections/prefs`
+  on this PMS build from API clients: several write/prefs endpoints reject
+  bare-token automation while reads work. Recording therefore stays **unverified**
+  as a write (D8 open below); the read/template half is proven. Cancel forms from
+  the bundle for when a schedule does exist: `DELETE /media/subscriptions/<key>`
+  (whole rule), `DELETE <grab.key>` verbatim (one grab; whether it halts an
+  in-progress grab is undetermined from the bundle).
+
 ## S1.4 facade merge prototype (spike only, reverted per B5)
 
 - Throwaway patch to `h_providers` only: fetch the sidecar's `/media/providers`
@@ -120,8 +157,14 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
   directory). Existing plexserver tests stayed green unmodified.
 - Passthrough: `GET /tv.plex.providers.epg.xmltv:<key>/grid` through the facade →
   200 empty `MediaContainer` at probe params (same before and after the prototype;
-  the route is passthrough either way). No absolute sidecar URLs seen in any
-  response captured; no livetv **playlist** was captured (needs a tune/client).
+  the route is passthrough either way). The exact grid form was later found in the
+  bundle: `GET /<provider>/grid?channelGridKey=<channel id>&date=<yyyy-MM-dd>`
+  where the key is a `Channel` id from `GET /<provider>/lineups/dvr/channels`
+  (`gridKey == id == vcn` there). Game channels return their airings that way;
+  regular channels return size 0 (the sidecar generates grid airings only for
+  game/event channels; regulars show "Unknown Airing" in watchnow). No absolute
+  sidecar URLs seen in any response captured (grid, watchnow, providers, tune);
+  the livetv playlist body itself was not captured (see S1.2 tune).
 - Reverted exactly per B5: original file restored into the spike container, spike
   instance restarted, `/media/providers` re-verified library-only (size=1). The
   patch was saved outside the repo and never committed. Prod untouched.
@@ -144,8 +187,11 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
   correct order (200), and providers returned to library + the one spiketest DVR.
   End state: clean single-DVR spike sidecar. A prefs PUT retry with full web-client
   headers still returned 400 (value unchanged), so that finding stands.
-- XMLTV-id ordering (`coax-100` vs `coax-99`): not observable (grid probes returned
-  the empty container above) — still open.
+- XMLTV-id ordering (`coax-100` vs `coax-99`): grid is per-channel (one airing
+  list per `channelGridKey`), so it encodes no cross-channel order. Document order
+  in `/lineups/dvr/channels` and `/watchnow/all` here is numeric ascending, but
+  every same-prefix group is equal-width, so numeric vs lexicographic order is
+  indistinguishable on this lineup — still open, needs a 99/100-style pair.
 - TunerCount: both devices report the global sum (10) — wart confirmed again.
 - Pass status (B4, answered 2026-12-15 by read-back): the owner account's
   subscription is active (comped plan) with livetv/dvr features present — the
@@ -157,16 +203,17 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
 
 | # | Question | Verdict |
 |---|---|---|
-| D1 | Sidecar-direct provision + tune works (S1.2)? | PARTIAL — provision + complete-set PUT verified end-to-end (S1.2); tune not attempted (prod sessions active, shared lines) |
+| D1 | Sidecar-direct provision + tune works (S1.2)? | YES — provision, channelmap PUT and tune verified (tune in a prod-idle window; spike hub session confirmed) |
 | D2 | Merged provider surfaces Live TV on real client (S1.4)? | UNKNOWN — merge verified through the facade (JSON+XML, Features intact, reverted); real client not run (needs maintainer client) |
-| D3 | No absolute sidecar URLs beyond Location (S1.4)? | UNKNOWN — no livetv playlist captured; grid/provider responses carried none |
+| D3 | No absolute sidecar URLs beyond Location (S1.4)? | PARTIAL — no sidecar admin URL in tune/grid/watchnow/provider responses (relative Part paths, https thumbs only); playlist body itself not captured |
 | D4 | Recordings library capturable/reusable (S1.3)? | NO via probed APIs — no section created/associated at any lifecycle point; assume dropped-on-replace |
 | D5 | Passes/schedules capturable (S1.3)? | UNKNOWN — endpoint exists (`size=0`); no objects existed to capture |
 | D6 | Two lineups' GuideNumbers coexist (S1.5)? | PARTIAL YES — two DVRs coexisted and mapped at PMS level (1 shared number); client collision behaviour unverified |
 | D7 | Live tune needs no Plex Pass (S1.5)? | UNKNOWN for non-Pass — owner account verified Pass (comped, active) by read-back 2026-12-15 |
-| D8 | Recording needs Plex Pass (S1.5)? | UNKNOWN for non-Pass — same read-back; recording itself not exercised |
+| D8 | Recording needs Plex Pass (S1.5)? | UNKNOWN — Pass verified on the account, but the schedule POST was rejected (400) from API clients in every encoding tried; no recording was created |
 
 Kill criteria: K3 not triggered (channelmap in ~5 s, PUT 200). K1/K2 untested (no real client/playlist yet).
-GO/NO-GO: **conditional GO** for Tasks 2–4 as written (exact call forms proven), gated on the real-client
-S1.4 check (D2) and a tune (D1) before anything ships. Task 3 must treat prefs PUT as unverified (400
-observed) and recordings as dropped-on-replace (D4).
+GO/NO-GO: **conditional GO** for Tasks 2–4 as written (exact call forms proven, tune verified), gated on the
+real-client S1.4 check (D2) before anything ships. Task 3 must treat prefs PUT and the recording schedule
+POST as unverified writes (400 observed from API clients) and recordings as dropped-on-replace (D4);
+Task 5 can create the recordings section with the proven form in S1.3b.
