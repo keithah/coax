@@ -568,7 +568,7 @@ with a start number or a TV lineup gives every other channel the number it had. 
 *Source only*. It lists on the Channels page's *Event sources* tab.
 Removed with it: `events.collapse`, `events.prefer`, `config.events.prefer` (an old
 config's `events` entry is left alone and read by nothing; a Settings PUT drops the key) and its Settings control,
-the snapshot's visibility and collapse, the Guide tab's *Event slots* row, and the slot and team part of the
+the snapshot's collapse, the Guide tab's *Event slots* row, and the slot and team part of the
 events-only XMLTV rebuild. Lending (a slot or team channel tuned by hand taking the streams of the other channels
 with its game as backups: `events.borrowed`, `lent_moved`, `channel_game`, `slot_game`, `team_game`, the hub's
 `check_lent`, `_lent_gone`, `_return_home`, `LENT_CHECK` and the Status card's *From* rows) was removed with D1

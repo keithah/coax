@@ -864,26 +864,24 @@ def lineup_source_clashes(cfg, lineup):
     return lazy("app.channels_dvr").source_clashes(cfg, lineup)
 
 
-def _sends_own_numbers(lineup, cfg=None):
-    """Whether a lineup sends channels' own stored numbers (not position numbers): no start
-    number, Channels DVR numbering is not its own ("ignore"), and no readable TV lineup.
-    With cfg, a TV lineup follows output._real_numbers' own result: its stations unread (the
-    DVR down or no cached table) fall back to each channel's own number, so the lineup sends
-    stored numbers then; without cfg a TV lineup is taken as numbering by position."""
+def _sends_own_numbers(lineup, cfg):
+    """Whether a lineup sends channels' own stored numbers (not position numbers), following
+    output.numbered's own precedence: a TV lineup first (its stations unread — the DVR down
+    or no cached table — fall back to each channel's own number, so it sends stored numbers
+    then), then a start number, and "ignore" DVR numbering sends none. The TV read is the
+    cached table only (empty DVR url): these checks run under the config lock, where
+    lineup_numbers' in-place fetch (up to 5 s) must never happen."""
+    if lineup.get("number_lineup"):
+        try:
+            from app.guide import gracenote
+            return not gracenote.lineup_numbers("", lineup["number_lineup"]).get("stations")
+        except Exception:  # noqa: BLE001 - _real_numbers falls back to own numbers on a failed read too
+            log.warning("could not read the TV numbers of lineup %s for a channel save", lineup["id"])
+            return True
     if isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
         return False
     if (lineup.get("dvr") or {}).get("numbering") == "ignore":
         return False
-    if lineup.get("number_lineup"):
-        if cfg is None:
-            return False
-        try:
-            from app.guide import gracenote
-            cdvr = ((cfg.get("channels_dvr") or {}).get("url") or "").strip()
-            return not gracenote.lineup_numbers(cdvr, lineup["number_lineup"]).get("stations")
-        except Exception:  # noqa: BLE001 - _real_numbers falls back to own numbers on a failed read too
-            log.warning("could not read the TV numbers of lineup %s for a channel save", lineup["id"])
-            return True
     return True
 
 

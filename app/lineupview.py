@@ -32,7 +32,9 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
     coax_on = set()                 # DeviceIDs of the switched-on lineups
     owners = {}                     # DeviceID -> lineup id, both parts: an extra source still belongs to its lineup
     for lineup in cfg.get("lineups") or []:
-        owners[channels_dvr.device_id(lineup["id"])] = lineup["id"]
+        # First lineup wins a shared DeviceID (strip-equal ids): the earlier lineup owns the
+        # shared part, as part_source_clash decides on the write side.
+        owners.setdefault(channels_dvr.device_id(lineup["id"]), lineup["id"])
     by_cid = {ch["id"]: ch for ch in cfg.get("channels") or []}
     coax_ids = {output.tvg_id(ch) for ch in by_cid.values()}
     for lineup in cfg.get("lineups") or []:

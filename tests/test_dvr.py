@@ -396,6 +396,19 @@ class AddTests(DvrTestCase):
         self.assertTrue(any(path.startswith("/dvr/lineups/") and "coaxcable" in path
                             for _m, path in calls2))
 
+    def test_automatic_sync_records_the_hls_key_it_writes(self):
+        # Round 43: a split lineup added before hls_key existed records it when automatic
+        # sync next writes/reloads the HLS part (the view's retired-part claim needs it).
+        self.split_config()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})
+        self.store.update(lambda c: next(l for l in c["lineups"] if l["id"] == "cable")["dvr"].pop("hls_key", None))
+        syncer.mark_synced("cable")
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 3).update(name="Bridge Renamed"))
+        syncer.sync_all(tick=True)
+        self.assertEqual(next(l for l in self.store.get()["lineups"] if l["id"] == "cable")["dvr"].get("hls_key"),
+                         "M3U-coaxcablehls")
+
     def test_strip_equal_split_lineups_resolve_the_hls_key_by_config_order(self):
         # Round 42: two split lineups whose ids strip to the same key ("ca-ble"/"cable")
         # share both part keys; the earlier lineup keeps TS and HLS, the later is refused
@@ -473,11 +486,22 @@ class AddTests(DvrTestCase):
         marker = len(self.fake.calls())
         # Round 42: an empty guide answer on the retry keeps the part owed but must not
         # re-fire a whole-guide refresh; the pass that actually starts the download does.
-        with mock.patch.object(dvr, "download_guide", side_effect=["", True]) as _dl:
+        # Round 43: the refresh is owed in the persisted state before _force_guide runs,
+        # so a restart between the recovery save and the refresh cannot drop it.
+        owed_at_force = []
+        real_force = syncer2._force_guide
+
+        def capture_force(cfg, renumbered):
+            owed_at_force.append(set(syncer2._owed))
+            return real_force(cfg, renumbered)
+
+        with mock.patch.object(dvr, "download_guide", side_effect=["", True]) as _dl, \
+                mock.patch.object(syncer2, "_force_guide", capture_force):
             syncer2.sync_all(tick=True)
             self.assertIn("hls", syncer2._refused.get("cable", set()))
             self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[marker:])
             syncer2.sync_all(tick=True)
+        self.assertTrue(any("cable" in owed for owed in owed_at_force))
         self.assertTrue(syncer2.last_result("cable")["ok"])
         self.assertEqual(syncer2.baseline["cable"]["numbers"].get("coax-3"), "104")
         self.assertIn(("PUT", "/providers/m3u/sources/coaxcablehls"), self.fake.calls()[marker:])
@@ -501,7 +525,11 @@ class AddTests(DvrTestCase):
         self.assertIn("hls", syncer._refused.get("cable", set()))
         self.assertEqual(syncer._held_numbers["cable"]["hls"].get("coax-3"), "103")
         self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "cable-hls"]))
+        marker = len(self.fake.calls())
         syncer.add("cable", {"guide": "xmltv"})
+        # Round 43: the held renumber (103 applied, 104 requested while refused) still
+        # forces the whole-guide refresh, even though the baseline already shows 104.
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[marker:])
         self.assertNotIn("cable", syncer._refused)
         self.assertNotIn("cable", syncer._held_numbers)
         with open(os.path.join(os.path.dirname(self.store.path), dvr.GUIDE_STATE_FILE), encoding="utf-8") as f:

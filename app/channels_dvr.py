@@ -1242,7 +1242,11 @@ class Syncer:
                     fresh = part not in self._refused.get(lineup_id, ())
                     refused_parts.add(part)
                     self._refused.setdefault(lineup_id, set()).add(part)
-                    record_held(part)
+                    # Only the first refusal records held numbers: the baseline advances past
+                    # unapplied numbers on every refused pass, so recording again later could
+                    # store a number the DVR never applied and force a needless guide refresh.
+                    if fresh:
+                        record_held(part)
                     self._save_guide_state()   # persisted together: a restart must not strand the owed write
                     result.update(ok=False, error="lineup %s would share Channels DVR source %s with lineup %s; "
                                                   "refusing to %s it (delete one lineup and recreate it under "
@@ -1334,21 +1338,8 @@ class Syncer:
                             guide_ok.add("hls")
                             result["guide_started"] = True
                             log.info("Channels DVR guide download started for %s", source_key(lineup_id, "hls"))
-                # Record the last applied numbers of every still-owed part (persisted): the
-                # baseline advances with the current snapshot, so this separate record is what
-                # makes the retry pass see the renumber and force-refresh the guide after reloading.
-                owed_parts = refused_parts | {p for p in self._refused.get(lineup_id, ()) if p not in retry_parts}
-                if owed_parts:
-                    from app.guide import output as _output
-                    by_tvg = {_output.tvg_id(ch): ch for ch in cfg.get("channels") or []}
-                    held = self._held_numbers.setdefault(lineup_id, {})
-                    for cid, num in (old.get("numbers") or {}).items():
-                        ch = by_tvg.get(cid)
-                        if ch is None:
-                            continue
-                        part = "hls" if len(parts) > 1 and _output._channel_hls_served(cfg, lineup, ch) else "ts"
-                        if part in owed_parts:
-                            held.setdefault(part, {}).setdefault(cid, num)
+                # Held numbers for still-owed parts were recorded by refuse() above, at the
+                # first refusal from the then-baseline (the last applied numbers).
                 # Only a part whose guide download actually started counts: an empty answer keeps
                 # the marker (and the held record) for the next retry, but must not re-fire a
                 # whole-guide refresh on every tick while the DVR keeps answering empty.
@@ -1368,9 +1359,13 @@ class Syncer:
                     del self._refused[lineup_id]
                 if self._held_numbers.get(lineup_id) == {}:
                     self._held_numbers.pop(lineup_id, None)
-                self._save_guide_state()
                 # Only for a pass that got this far: a failed one is retried whole, renumber included.
                 result["renumbered"] = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"]) or held_moved
+                if result["renumbered"]:
+                    # Owed before the save below: clearing the refused/held records must not
+                    # strand the refresh if coax restarts before _force_guide runs.
+                    self._owed.add(lineup_id)
+                self._save_guide_state()
                 self.baseline[lineup_id] = new
             except DvrError as exc:
                 result.update(ok=False, error=exc.message)
@@ -1420,7 +1415,13 @@ class Syncer:
                                        "source_updated": True}
             # A new numbering mode or start number renumbers the source in the DVR, and a new source can land on
             # numbers another lineup has or left.
-            moved = self._moved(lineup_id, (before or {}).get("numbers") or {}, self.baseline[lineup_id]["numbers"])
+            # A renumber held while a part was refused is invisible to the baseline compare
+            # (the refused pass already advanced it): the held record is the last applied
+            # numbers, so a difference from what this Add just wrote still owes the refresh.
+            held_moved = any(self.baseline[lineup_id]["numbers"].get(cid) != num
+                             for nums in (held_gone or {}).values() for cid, num in nums.items())
+            moved = held_moved or self._moved(lineup_id, (before or {}).get("numbers") or {},
+                                              self.baseline[lineup_id]["numbers"])
             self._force_guide(self.store.get(), [lineup_id] if moved else [])
             self._fire_pushed()   # an Add pushes a source too: the lineup view's cache is stale now
             return result

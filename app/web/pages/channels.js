@@ -227,10 +227,10 @@ async function loadView(depth = 0, quiet = false, follow = false) {
   } else {
     armViewFollow(st);
   }
-  if (failed && depth > 0) {
+  if (failed && (depth > 0 || S.view?.checked)) {
     if (S.view?.checked && !S.view.stale) { S.view = {...S.view, stale: true}; renderView(); }   // a dead read must not leave a "current" comparison
     await refreshRecords();   // Coax's own records stay current even when the view request itself failed
-    return;   // a background recheck failing keeps the last good view, quietly
+    return;   // a failed read (background, or foreground with a checked view to keep) keeps the last good view
   }
   // A follow read can disagree with this page's channel list (a channel added, deleted or
   // enabled/disabled elsewhere; tabRows joins by id and renders S.channels, so any of those
@@ -1228,7 +1228,13 @@ async function onChange(e) {
     const v = t.value.trim();
     if (v && !/^\d+(\.\d+)?$/.test(v)) { toast("Invalid number", "Use a number like 101 or 101.1", "warn"); t.value = t.defaultValue; return; }
     const rowKey = t.closest?.("tr[data-key]")?.dataset?.key;
-    try { const r = await api.updateChannel(id, { number: v }); const cur = chById(id) || c; cur.number = r?.number ?? v; t.value = cur.number; t.defaultValue = cur.number; loadView(); }
+    try { const r = await api.updateChannel(id, { number: v }); const cur = chById(id) || c; cur.number = r?.number ?? v; t.value = cur.number; t.defaultValue = cur.number;
+      // The row may have been repainted during the save: the visible input (still showing
+      // this request's typed text) takes the server's normalized number and reset target too.
+      const visible = (rowKey && document.querySelector?.(`tr[data-key="${CSS.escape(rowKey)}"] [data-num]`))
+        || document.querySelector?.(`tr[data-id="${CSS.escape(String(id))}"] [data-num]`);
+      if (visible && visible !== t && visible.value === v) { visible.value = cur.number; visible.defaultValue = cur.number; }
+      loadView(); }
     catch (err) {
       // A lineup refresh may have repainted the row during the save, copying the typed value
       // into the replacement input: restore the visible input (unless a newer edit replaced
@@ -2666,6 +2672,7 @@ async function sidePanel(c) {
       if (pendingOps > 1) { if (!m.closed) draw(); return; }   // later queued edits own the draft now
       let recovered = null;
       try { recovered = await api.getChannel(c.id); } catch {}
+      if (S !== st || !S) return;   // left while the recovery read was in flight: draw() would read a null page state
       if (pendingOps > 1) { if (!m.closed) draw(); return; }   // queued while the recovery read was in flight: it reconciles
       if (recovered) rebuild(recovered);
       else streams.splice(0, streams.length, ...saved.map((s) => ({ ...s })));   // last confirmed list
@@ -2951,6 +2958,10 @@ async function selectAllCatalog() {
   if (S !== st) return;
   found.forEach((s, k) => c.selected.set(k, s));
   renderCatalogList();
+  // The redraw replaced the (disabled-by-busy) button keyboard focus was on: put it on the
+  // new Select all so Escape still reaches the panel, unless focus already moved somewhere.
+  if (!document.activeElement || document.activeElement === document.body)
+    (typeof root !== "undefined" ? root : null)?.querySelector?.("[data-cat-select-all]")?.focus?.({ preventScroll: true });
 }
 async function addFromCatalog() {
   const streams = [...S.cat.selected.values()].map((s) => ({ provider: s.provider, stream_id: String(s.stream_id) }));

@@ -83,7 +83,7 @@
 
 Rules: an item is stale when the channel is gone or its current refs, in order (disabled flags included), differ from `was`. `streams` must contain every current ref exactly once; an existing ref keeps its stored dict (so `disabled` survives); a new ref must be in that provider's catalog and not in an event group, else that item alone is stale. All accepted items are saved in one `store.update`; a save where nothing applies writes nothing.
 
-- [ ] **Step 1: Failing tests:** `test_orders_apply`, `test_stale_and_deleted_channels_are_refused_the_rest_apply`, `test_disabled_flag_survives`, `test_dropping_a_stream_is_refused` (400), `test_unknown_new_stream_is_refused` (400, config unchanged), `test_hub_is_not_told_to_switch` (a fake hub records no call).
+- [ ] **Step 1: Failing tests:** `test_orders_apply`, `test_stale_and_deleted_channels_are_refused_the_rest_apply`, `test_disabled_flag_survives`, `test_dropping_a_stream_is_refused` (200 with the channel in `stale`, the rest applied), `test_unknown_new_stream_is_refused` (200 with the channel in `stale`, config unchanged for it), `test_hub_is_not_told_to_switch` (a fake hub records no call). Only malformed requests (not a list, a bad ref shape) are HTTP 400.
 - [ ] **Step 2:** Run; expected FAIL (404).
 - [ ] **Step 3:** Implement the handler and the two `api.js` calls.
 - [ ] **Step 4:** Run; expected PASS.
