@@ -135,16 +135,23 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
   the first: both listed at once, both channelmaps populate (30 each). The two
   lineups share exactly one GuideNumber. PMS-level coexistence: YES. Client-side
   collision behaviour (duplicate/collapsed/offset) unverified without a client.
-- Cleanup caveat (observed, spike left documented): deleting the second DVR timed
+- Cleanup caveat (observed, then repaired 2026-12-15): deleting the second DVR timed
   out client-side (>60 s), then deleting its device returned 200 — after which
-  `GET /livetv/dvrs` consistently times out (>180 s) while `/media/providers` still
-  advertises both DVRs. Order matters: delete the DVR (confirmed) before its
-  device. The spike sidecar was left in this state deliberately (both DVRs present,
-  list endpoint hanging); repair is a spike-side decision, not a prod concern.
+  `GET /livetv/dvrs` consistently timed out (>180 s) while `/media/providers` still
+  advertised both DVRs. Order matters: delete the DVR (confirmed) before its
+  device. Repair, with maintainer go-ahead: restart of the spike sidecar alone
+  cleared the hang (list answered instantly), the second DVR then deleted in the
+  correct order (200), and providers returned to library + the one spiketest DVR.
+  End state: clean single-DVR spike sidecar. A prefs PUT retry with full web-client
+  headers still returned 400 (value unchanged), so that finding stands.
 - XMLTV-id ordering (`coax-100` vs `coax-99`): not observable (grid probes returned
   the empty container above) — still open.
 - TunerCount: both devices report the global sum (10) — wart confirmed again.
-- No-Pass: owner account Pass status still unstated (B4) — D7/D8 UNKNOWN.
+- Pass status (B4, answered 2026-12-15 by read-back): the owner account's
+  subscription is active (comped plan) with livetv/dvr features present — the
+  account **has Plex Pass**, stated categorically. Behaviour on a non-Pass account
+  remains untested (no non-Pass account available), so D7/D8 stay UNKNOWN for
+  non-Pass users; with-Pass operation is the verified configuration.
 
 ## Decision table D1–D8 (filled from spike evidence so far)
 
@@ -156,8 +163,8 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
 | D4 | Recordings library capturable/reusable (S1.3)? | NO via probed APIs — no section created/associated at any lifecycle point; assume dropped-on-replace |
 | D5 | Passes/schedules capturable (S1.3)? | UNKNOWN — endpoint exists (`size=0`); no objects existed to capture |
 | D6 | Two lineups' GuideNumbers coexist (S1.5)? | PARTIAL YES — two DVRs coexisted and mapped at PMS level (1 shared number); client collision behaviour unverified |
-| D7 | Live tune needs no Plex Pass (S1.5)? | UNKNOWN — account Pass status unstated |
-| D8 | Recording needs Plex Pass (S1.5)? | UNKNOWN |
+| D7 | Live tune needs no Plex Pass (S1.5)? | UNKNOWN for non-Pass — owner account verified Pass (comped, active) by read-back 2026-12-15 |
+| D8 | Recording needs Plex Pass (S1.5)? | UNKNOWN for non-Pass — same read-back; recording itself not exercised |
 
 Kill criteria: K3 not triggered (channelmap in ~5 s, PUT 200). K1/K2 untested (no real client/playlist yet).
 GO/NO-GO: **conditional GO** for Tasks 2–4 as written (exact call forms proven), gated on the real-client
