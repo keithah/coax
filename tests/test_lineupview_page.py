@@ -4106,7 +4106,8 @@ S = { channels: [{ id: 7 }], view: null };
 resolvers[2]([{ id: 3 }]);
 const ok3 = await r3;
 return [...afterSeq, S.channels.map((c) => c.id), ok3, calls.filter((c) => c[0] === "loadView").length];""")
-        self.assertEqual(got, [[2], False, True, [7], False, 1])
+        # Round 25: superseded/identity-stale reloads now report null, not false.
+        self.assertEqual(got, [[2], None, True, [7], None, 1])
 
     def test_save_first_plans_from_the_fresh_copy_including_its_disabled_extra(self):
         # Round 22: saveFirst plans from the fresh read, so a stream disabled elsewhere since
@@ -4524,13 +4525,13 @@ return calls;""" % json.dumps([ch]))
 
 
     def test_save_checked_retries_once_when_a_background_reload_wins(self):
-        # Round 24: a reload superseded by a newer background reload reports false without
-        # failing; saveChecked runs it once more instead of silently canceling. A plain failure
-        # (no supersede) is not retried.
+        # Round 24/25: a reload superseded by a newer background reload returns null (not false)
+        # without failing; saveChecked runs it once more instead of silently canceling. A plain
+        # failure (false, sequence advanced by its own call as the real reload does) is not retried.
         setup = """
 let reloadSeq = 0, reloadCalls = 0, mode = "supersede";
-const reload = async () => { reloadCalls++;
-  if (mode === "supersede" && reloadCalls === 1) { reloadSeq++; return false; }
+const reload = async () => { reloadCalls++; reloadSeq++;
+  if (mode === "supersede" && reloadCalls === 1) return null;
   if (mode === "fail") return false;
   return true; };
 const api = { applyChannels: async () => {} };
@@ -4633,6 +4634,79 @@ view = {...view, extra: [{lineup: "main", id: "coax-old", number: "41", name: "O
 await loadView(2);
 return [retiredOnly, timers[timers.length - 1][1]];""")
         self.assertEqual(got, [300000, 6000])
+
+
+    def test_recheck_chain_stops_into_the_follow_when_the_difference_clears(self):
+        # Round 25: a difference that clears before the cap stops the 6 s chain into the
+        # 300 s follow at the very next read, not only at depth 10.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let viewCalls = 0;
+const rowOf = (diff) => ({ key: "main:coax-1", lineup: "main", channel: 1, game: false, number: "40", name: "Ch1", station: "", diff });
+let view = { checked: true, error: "", lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
+             rows: [rowOf(["number"])], not_sent: {}, extra: [], others: [] };
+const api = { lineupView: async () => { viewCalls++; return view; } };
+const renderView = () => {};
+const toastError = () => {};
+let S = { channels: [{ id: 1, enabled: true, name: "Ch1" }], view: null };
+const realSetTimeout = globalThis.setTimeout;
+const timers = [];
+globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+const tick = () => new Promise((r) => realSetTimeout(r, 10));
+await loadView(2);
+const first = timers[timers.length - 1][1];
+view = {...view, rows: [rowOf([])]};
+timers[timers.length - 1][0]();
+await tick();
+return [first, timers[timers.length - 1][1], viewCalls];""")
+        self.assertEqual(got, [6000, 300000, 2])
+
+    def test_stale_checked_view_is_labeled_historical_and_offers_no_sync(self):
+        # Round 25: a preserved checked view from before the DVR stopped answering is labeled
+        # historical and offers no Sync based on it.
+        setup = """
+const esc = (s) => String(s);
+const fmtInt = (n) => String(n);
+const fmtAgo = () => "just now";
+const icon = () => "";
+let S = { view: {checked: true, checked_at: 0, error: "", stale: true,
+    lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
+    rows: [{key: "main:coax-1", lineup: "main", channel: 1, game: false, number: "40", name: "Ch1", station: "", diff: ["number"]}],
+    extra: [], not_sent: {}, others: [], matches: {}},
+  channels: [], tab: "dvr", lineup: "", lineupNames: {main: "Main"}, selected: new Set(), pending: new Map()};
+""" + grab("viewHeadHtml")
+        got = self.run_js(setup, """
+const staleHtml = viewHeadHtml();
+delete S.view.stale;
+const freshHtml = viewHeadHtml();
+return [staleHtml.includes("not answering now"), staleHtml.includes('data-act="dvr-sync"'),
+        freshHtml.includes('data-act="dvr-sync"')];""")
+        self.assertEqual(got, [True, False, True])
+
+    def test_failed_header_sync_still_refreshes_the_comparison(self):
+        # Round 25: a Sync that fails after a partial push still re-reads the lineup view (the
+        # server may have landed part of it), after reporting the failure.
+        setup = """
+const calls = [];
+const api = { syncLineupDvr: async (lid) => { calls.push(["sync", lid]); throw new Error("boom"); } };
+const busy = async (btn, fn) => { await fn(); };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (what, err) => calls.push(["toastError", what, err && err.message]);
+const loadView = () => calls.push(["loadView"]);
+let S = {};
+const a = { dataset: { act: "dvr-sync", lineup: "main" },
+            closest: (s) => (s === "[data-act]" ? a : null) };
+""" + grab("onClick")
+        got = self.run_js_async(setup, """
+const t = { matches: () => false, closest: (s) => (s === "[data-act]" ? a : null), dataset: a.dataset };
+await onClick({ target: t });
+return calls;""")
+        self.assertEqual(got, [["sync", "main"], ["toastError", "Sync failed", "boom"], ["loadView"]])
 
 
 if __name__ == "__main__":

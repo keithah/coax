@@ -139,7 +139,7 @@ async function reload(quiet = false) {
       loadLineups(true).catch(() => []),
       loadConfig(true).catch(() => null),
     ]);
-    if (!S || S !== st || seq !== reloadSeq) return false;
+    if (!S || S !== st || seq !== reloadSeq) return null;   // superseded: applies nothing, not a failure
     S.channels = channels;
     S.providers = providers;
     setLineups(lineups);
@@ -149,7 +149,7 @@ async function reload(quiet = false) {
   } catch (e) {
     if (!quiet && S === st && seq === reloadSeq) toastError("Could not load channels", e);
   }
-  if (!S || S !== st || seq !== reloadSeq) return false;
+  if (!S || S !== st || seq !== reloadSeq) return null;
   S.loading = false;
   renderFrame();
   if (ok) loadView(0, quiet);
@@ -269,6 +269,7 @@ async function loadView(depth = 0, quiet = false, follow = false) {
   // keep the checked view, arm one 6 s recheck per streak, and apply the view again only
   // once a read checks out.
   if (!failed && v && !v.checked && S.view?.checked) {
+    S.view = {...S.view, stale: true};   // historical from here on: no Sync, no "Everything matches"
     if (!st._uncheckedRearm) {
       st._uncheckedRearm = true;
       clearTimeout(viewTimer);
@@ -646,7 +647,7 @@ function viewHeadHtml() {
   const syncable = (l) => v.rows.filter((r) => r.lineup === l.id && r.diff.length).length
       + v.extra.filter((x) => x.lineup === l.id && !x.retired).length;
   const differing = v.lineups.filter((l) => l.added && diffs(l));
-  const syncing = differing.filter((l) => syncable(l));
+  const syncing = v.stale ? [] : differing.filter((l) => syncable(l));   // a historical comparison offers no Sync
   // Extras of a switched-off lineup (or a part it no longer serves) still sit in Channels DVR: count them,
   // name the lineup, but offer no Sync (syncing would re-add a lineup the user switched off).
   const offLineups = new Map(v.lineups.map((l) => [l.id, l]));
@@ -654,10 +655,12 @@ function viewHeadHtml() {
   const offCount = (v.extra || []).filter((x) => offExtras.includes(x.lineup)).length;
   const n = differing.reduce((sum, l) => sum + diffs(l), 0) + offCount;
   const unadded = v.lineups.filter((l) => !l.added);
-  const clean = v.checked && !n && !unadded.length;
-  const said = v.checked
-    ? `Checked against Channels DVR ${esc(fmtAgo(v.checked_at))}.${n ? ` ${fmtInt(n)} difference${n === 1 ? "" : "s"}.` : clean ? " Everything matches." : ""}`
-    : `Not checked against Channels DVR${v.error ? `: ${esc(v.error)}` : "."}`;
+  const clean = v.checked && !v.stale && !n && !unadded.length;
+  const said = v.checked && v.stale
+    ? `Last checked against Channels DVR ${esc(fmtAgo(v.checked_at))}; Channels DVR is not answering now.`
+    : v.checked
+      ? `Checked against Channels DVR ${esc(fmtAgo(v.checked_at))}.${n ? ` ${fmtInt(n)} difference${n === 1 ? "" : "s"}.` : clean ? " Everything matches." : ""}`
+      : `Not checked against Channels DVR${v.error ? `: ${esc(v.error)}` : "."}`;
   const missing = unadded.map((l) => `<span>${esc(name(l))} is not added to Channels DVR.</span>`).join("");
   const stale = offExtras.map((id) => {
     const k = (v.extra || []).filter((x) => x.lineup === id).length;
@@ -1065,7 +1068,7 @@ async function onClick(e) {
       try {
         const r = await api.syncLineupDvr(a.dataset.lineup);
         toast("Synced with Channels DVR", r?.guide_started ? "Channels reloaded and guide download started." : "Channels reloaded.", "ok");
-      } catch (err) { toastError("Sync failed", err); return; }
+      } catch (err) { toastError("Sync failed", err); loadView(); return; }   // a partial push may have landed: refresh the comparison
       loadView();   // the server drops its cached DVR answer when a sync pushes
     }); break;
     case "autonumber": autoNumberModal(); break;
@@ -1769,10 +1772,10 @@ let accepting = false;   // one Save at a time; the page redraws during a save, 
 async function saveChecked() {
   // Fresh channel data first (reload settles the held suggestions against it), so a guide saved on another
   // device is never replaced by a held suggestion. A reload superseded by a newer one (a background
-  // follow reconcile) reports false without failing: run it once more rather than silently cancel.
-  const st0 = S, seq0 = reloadSeq;
+  // follow reconcile) returns null without failing: run it once more rather than silently cancel.
+  const st0 = S;
   let ok = await reload();
-  if (!ok && S === st0 && reloadSeq !== seq0) ok = await reload();
+  if (ok === null && S === st0) ok = await reload();
   if (!ok) return;
   const out = [];
   const sentGuide = new Map();   // channel id -> the guide candidate sent, to clear exactly what was saved

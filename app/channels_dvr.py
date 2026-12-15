@@ -268,7 +268,8 @@ def devices(cfg):
         channels = d.get("Channels")
         if channels is None:
             channels = []
-        if not isinstance(channels, list) or not all(isinstance(c, dict) for c in channels):
+        if not isinstance(channels, list) or not all(isinstance(c, dict) for c in channels) \
+                or not all(str(c.get("ID") or "").strip() for c in channels):
             # A source whose channels could not be read must not look like a source with none:
             # every expected channel would read as missing and offer a Sync that fixes nothing.
             raise DvrError("Channels DVR did not answer /devices with channel lists")
@@ -1115,14 +1116,17 @@ class Syncer:
                             _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id, part),
                                   source_payload(cfg, lineup_id, opts, part))
                             result["source_updated"] = True
+                            self._fire_pushed()   # this source may have changed: drop the cached answer now
                 # Recorded before each call: a refresh that times out here may still have been
                 # carried out at the DVR, and its change must not hide behind the failure.
                 result["refreshed_ts"] = True
                 refresh_source(cfg, lineup_id)
+                self._fire_pushed()   # per source request, not per pass: partial pushes show at once
                 if "hls" in parts and (part_playlist_changed.get("hls") or split_changed
                                        or settings_changed or type_changed or old_limit):
                     result["refreshed_hls"] = True
                     refresh_source(cfg, lineup_id, "hls")
+                    self._fire_pushed()
                 if old_limit:
                     # Only once the source is reloaded: a failed sync rewrites it again on the next try.
                     def mark(c):

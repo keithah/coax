@@ -3012,7 +3012,7 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         cfg = app.store.get()
         dvr = lazy("app.channels_dvr")
-        url, at, devices, error = "", 0, None, ""
+        url, at, devices, error, gen_used = "", 0, None, "", None
         if dvr.is_on(cfg):
             url = dvr.dvr_url(cfg)
 
@@ -3031,11 +3031,13 @@ class Handler(BaseHTTPRequestHandler):
             cached = app.dvr_devices
             if fresh(cached):
                 url, at, devices, error = cached[:4]
+                gen_used = cached[4]
             else:
                 with app.dvr_devices_lock:    # a second miss waits, then takes the first read's answer
                     cached = app.dvr_devices
                     if fresh(cached):
                         url, at, devices, error = cached[:4]
+                        gen_used = cached[4]
                     else:
                         # A push landing during the read bumps the generation: the answer may predate
                         # it, so it is neither cached nor returned as current; read once more (still
@@ -3050,6 +3052,7 @@ class Handler(BaseHTTPRequestHandler):
                             at = time.time()
                             if app.dvr_devices_gen == gen:   # no push landed during the read: safe to cache
                                 app.dvr_devices = (url, at, devices, error, gen)
+                                gen_used = gen
                                 break
                             if attempt == 1:
                                 devices, error = None, ""
@@ -3061,6 +3064,12 @@ class Handler(BaseHTTPRequestHandler):
         view = lazy("app.lineupview").build(cfg, self._picked_catalogs(cfg), devices,
                                             lambda c, _lineup: app.with_provider_numbers(c))
         view.update(checked_at=int(at) if devices is not None else 0, error=error)
+        if devices is not None and gen_used is not None and app.dvr_devices_gen != gen_used:
+            # A push landed while the rows were built: the comparison is pre-push, so report the
+            # view unchecked (no differences) rather than as a current check.
+            view = lazy("app.lineupview").build(cfg, self._picked_catalogs(cfg), None,
+                                                lambda c, _lineup: app.with_provider_numbers(c))
+            view.update(checked_at=0, error="")
         return view
 
     def h_channels_list(self):
@@ -3370,6 +3379,12 @@ class Handler(BaseHTTPRequestHandler):
             # loaded) must not let this save duplicate it.
             held = {}
             for lineup in cfg.get("lineups") or []:
+                # Only a lineup that sends the channels' own numbers can clash with a game pool
+                # number: a start number, a TV lineup or DVR numbering all number by position.
+                if isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
+                    continue
+                if lineup.get("number_lineup") or ((lineup.get("dvr") or {}).get("numbering") == "ignore"):
+                    continue
                 try:
                     from app.guide import output as _output
                     games = _output.games(cfg, lineup)
@@ -3385,6 +3400,9 @@ class Handler(BaseHTTPRequestHandler):
                         by_lineup.setdefault(cid, []).append(lineup["id"])
                 number = start
                 for channel in targets:
+                    if channel.get("enabled", True) is False:
+                        number += step
+                        continue   # a disabled member is sent by no lineup: its own number cannot clash
                     formatted = format_number(number)
                     for lid in by_lineup.get(channel["id"], []):
                         if formatted in held.get(lid, set()):
@@ -3491,12 +3509,18 @@ class Handler(BaseHTTPRequestHandler):
                                         # guide station any more (changed since the preview); existing streams may
                                         # still reorder
                 if streams and (not channel["streams"] or key(streams[0]) != key(channel["streams"][0])):
-                    # A head this order promotes (attached or new) is checked even when already
-                    # attached: a catalog refresh marking it unplayable since the preview makes
-                    # the promotion stale. An unchanged head is not re-judged by a reorder.
+                    # A head this order promotes (attached or new) must still be able to play
+                    # first: its provider switched off, the stream gone from a readable catalog,
+                    # or FastChannels blocking it since the preview all make the promotion stale.
+                    # An unchanged head is not re-judged by a reorder, and a disabled stored copy
+                    # is the user's recorded order, not drift, so it is not refused here.
                     hpid, hsid = key(streams[0])
-                    entry = (catalogs.get(hpid) or {}).get("by_id", {}).get(hsid)
-                    if entry is not None and entry.get("fc_state"):
+                    prov = next((p for p in cfg["providers"] if p["id"] == hpid), None)
+                    catalog_entry = catalogs.get(hpid)
+                    entry = (catalog_entry or {}).get("by_id", {}).get(hsid)
+                    if prov is None or prov.get("enabled", True) is False \
+                            or (catalog_entry is not None and entry is None) \
+                            or (entry is not None and entry.get("fc_state")):
                         stale.append(cid)
                         continue
                 saved = [have[key(r)] if key(r) in have else {"provider": r["provider"], "stream_id": r["stream_id"]}

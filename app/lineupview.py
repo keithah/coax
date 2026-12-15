@@ -36,7 +36,10 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
     for lineup in cfg.get("lineups") or []:
         # HLS owners second, never overwriting: an id like "news-hls" makes its TS source the same
         # DeviceID as "news"'s HLS part, and the TS owner is the lineup that created that source.
-        owners.setdefault(channels_dvr.device_id(lineup["id"], "hls"), lineup["id"])
+        # Only a lineup that serves or served an HLS part claims its DeviceID: a TS-only lineup
+        # never registered M3U-coax<id>hls, so an unrelated source with that id stays unclaimed.
+        if "hls" in channels_dvr._parts(cfg, lineup["id"]) or lineup.get("direct_hls") is True:
+            owners.setdefault(channels_dvr.device_id(lineup["id"], "hls"), lineup["id"])
     for lineup in cfg.get("lineups") or []:
         if lineup.get("enabled", True) is False:
             continue

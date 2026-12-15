@@ -314,7 +314,7 @@ class AddTests(DvrTestCase):
         with mock.patch.object(dvr, "refresh_source", side_effect=refresh):
             syncer.sync_all(tick=True)
         self.assertEqual(attempted, ["ts", "hls"])
-        self.assertEqual(pushed, [1])
+        self.assertEqual(pushed, [1, 1])   # Round 25: per-request (TS refresh) plus per-lineup fires
         result = syncer.last_result("cable")
         self.assertFalse(result["ok"])
         # Round 15: the per-part flags that let _did_push see the partial push are internal to
@@ -488,7 +488,8 @@ class SyncerTests(DvrTestCase):
         self.syncer.add("cable", {"guide": "gracenote_xmltv"})
         self.assertEqual(pushed, [1])          # an Add pushes a source
         self.syncer.sync_now("cable")
-        self.assertEqual(pushed, [1, 1])       # Sync now pushes too
+        # Round 25: per-request fire (the refresh) plus Sync now's own fire.
+        self.assertEqual(pushed, [1, 1, 1])
 
     def test_on_pushed_fires_for_a_pushing_pass_only(self):
         # The lineup view drops its /devices cache when the sync pushes; a pass that pushed nothing
@@ -503,9 +504,10 @@ class SyncerTests(DvrTestCase):
             time.sleep(0.01)
         with self.syncer.lock:
             pass
-        self.assertEqual(pushed, [1])
+        # Round 25: the refresh fires per request, then the pass fires per lineup.
+        self.assertEqual(pushed, [1, 1])
         self.syncer._sync_all(tick=True)     # nothing changed since
-        self.assertEqual(pushed, [1])
+        self.assertEqual(pushed, [1, 1])
 
     def test_sync_now_without_a_push_does_not_fire_the_hook(self):
         # RevEngine10: sync_now fires on_pushed only when _sync pushed (see _did_push).

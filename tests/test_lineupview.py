@@ -151,7 +151,8 @@ class Rows(Case):
     def test_a_retired_part_source_is_marked_retired(self):
         # Round 14: a split part the lineup no longer serves is reported retired, so the page
         # counts it as a difference without offering Sync (which reloads only current parts).
-        cfg = config([channel(1, "Raccoon News", "40")], [{"id": "main", "channels": [1]}])
+        # Round 25: direct_hls is the evidence this lineup once served an HLS part.
+        cfg = config([channel(1, "Raccoon News", "40")], [{"id": "main", "channels": [1], "direct_hls": True}])
         view = lineupview.build(cfg, {}, [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News")),
                                           device("M3U-coaxmainhls", theirs("coax-old", "41", "Old Hls"))])
         self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-old", "number": "41",
@@ -250,6 +251,16 @@ class Rows(Case):
             with mock.patch("app.lineupview.output.numbered", side_effect=RuntimeError("boom")):
                 lineupview.build(cfg, {}, None)
                 self.assertEqual(logged.call_count, 2)
+
+    def test_an_unrelated_source_with_an_hls_sounding_id_is_other_tuners(self):
+        # Round 25: a TS-only lineup never registered M3U-coax<id>hls, so a user's own source
+        # with that DeviceID is another tuner, not this lineup's retired part.
+        cfg = config([channel(1, "Raccoon News", "40")], [{"id": "main", "channels": [1]}])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News")),
+            device("M3U-coaxmainhls", theirs("coax-9", "9", "Other Thing"))])
+        self.assertEqual(view["extra"], [])
+        self.assertEqual([o["source"] for o in view["others"]], ["M3U-coaxmainhls"])
 
     def test_not_sent_reasons(self):
         channels = [channel(1, "Sent"), channel(2, "Slot 02", enabled=False), channel(3, "Off", enabled=False),
@@ -748,6 +759,27 @@ class Route(Served):
             view = get()
         self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
 
+    def test_route_reports_unchecked_when_a_push_lands_during_the_build(self):
+        # Round 25: a push landing while the view is built invalidates the checked comparison
+        # just as one landing during the read does: the answer is rebuilt unchecked.
+        answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+        get = self.serve("http://dvr.example:8089")
+        real_build = lineupview.build
+        calls = []
+
+        def bump(cfg, catalogs, devices, numbered_cfg=None):
+            calls.append(1)
+            if len(calls) == 1:
+                self.app.dvr_devices_gen += 1   # a push lands while the rows are built
+            return real_build(cfg, catalogs, devices, numbered_cfg)
+
+        with mock.patch("app.channels_dvr.devices", return_value=answer), \
+                mock.patch("app.lineupview.build", side_effect=bump):
+            view = get()
+        self.assertEqual(len(calls), 2)   # rebuilt without the device answer
+        self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
+        self.assertEqual(view["rows"][0]["diff"], [])
+
     def test_concurrent_reads_share_one_dvr_read(self):
         answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
         get = self.serve("http://dvr.example:8089")
@@ -1074,6 +1106,10 @@ class Orders(Served):
 
     def test_many_refs_reorder_and_duplicate(self):
         ids = [str(i) for i in range(1, 301)]
+        # Round 25: the promoted head (300) must be in the catalog or the head check refuses it.
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News",
+                                                "station_id": "111"} for i in ids], "groups": []})
         self.store.update(lambda cfg: cfg["channels"].extend([channel(5, "Many", streams=refs(*ids))]))
         code, body = self.post({"id": 5, "was": refs(*ids), "streams": refs(*reversed(ids))})
         self.assertEqual((code, body), (200, {"updated": [5], "stale": []}))
@@ -1414,6 +1450,40 @@ class Orders(Served):
             self.assertEqual(self.store.get()["channels"][0]["number"], "40")
             code, body = autonumber(40)
             self.assertEqual((code, body), (200, {"numbers": {"1": "40"}}))
+
+    def test_promoting_a_head_whose_provider_switched_off_is_stale(self):
+        # Round 25: an attached head promoted after its provider switched off (since the
+        # preview) is refused like a new stream from that provider would be.
+        self.store.update(lambda cfg: cfg["channels"].extend([
+            channel(3, "Head Two", "43", station="111", streams=refs("1", "2"))]))
+        self.store.update(lambda cfg: cfg["providers"][0].update(enabled=False))
+        code, body = self.post({"id": 3, "was": refs("1", "2"), "streams": refs("2", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [3]}))
+        self.assertEqual(self.stored(3), refs("1", "2"))
+
+    def test_promoting_a_head_the_catalog_no_longer_lists_is_stale(self):
+        # Round 25: a refreshed catalog that no longer lists the promoted head (with the catalog
+        # itself readable) refuses the promotion, like a vanished new stream.
+        self.store.update(lambda cfg: cfg["channels"].extend([
+            channel(3, "Head Two", "43", station="111", streams=refs("1", "2"))]))
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News",
+                                                "station_id": "111"} for i in "13"], "groups": []})
+        code, body = self.post({"id": 3, "was": refs("1", "2"), "streams": refs("2", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [3]}))
+        self.assertEqual(self.stored(3), refs("1", "2"))
+
+    def test_auto_number_positional_lineup_may_store_a_game_number(self):
+        # Round 25: a start-number lineup sends position numbers, not the channels' own, so
+        # storing a game pool number on the channel cannot clash in that lineup.
+        self.store.update(lambda cfg: cfg["lineups"][0].update(start_number=100))
+        req = urllib.request.Request(self.base + "/api/channels/auto-number", method="POST",
+                                     data=json.dumps({"start": 6000, "step": 1, "ids": [1],
+                                                      "only_enabled": False}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]), \
+                urllib.request.urlopen(req, timeout=30) as resp:
+            self.assertEqual((resp.status, json.load(resp)), (200, {"numbers": {"1": "6000"}}))
 
     def test_hub_is_not_told_to_switch(self):
         # Round 14: the order actually saves (the new stream's station matches the channel's, put
