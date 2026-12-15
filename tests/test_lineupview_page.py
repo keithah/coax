@@ -950,6 +950,43 @@ await pending;
 return calls;""")
         self.assertEqual(got, [])
 
+    def test_auto_number_expired_game_row_does_not_block_the_save(self):
+        # Round 37: a cached game row in the (stale) view is advisory only: the renumber is sent
+        # and the server, checking live games under its lock, has the final word.
+        chans = [{"id": 1, "number": "40", "lineups": ["main"]}, {"id": 3, "number": "", "lineups": ["main"]}]
+        setup = """
+const calls = [];
+const channels = %s;
+const okBtn = { onclick: null };
+const stubs = { "#anLineup": { value: "" }, "#anShared": { textContent: "" }, "#anStart": { value: "6000" },
+  "#anStep": { value: "1" }, "#anOnly": { checked: false }, "[data-ok]": okBtn };
+const $ = (sel) => stubs[sel];
+const openModal = () => ({ el: { addEventListener() {} }, close() { this.closed = true; } });
+const switchHtml = () => "";
+const icon = () => "";
+const esc = String;
+const busy = async (b, fn) => { await fn(); };
+const shownUnder = () => "";
+const sorter = () => () => 0;
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const api = { autonumber: async (b) => { calls.push(["autonumber", b]); return { numbers: { 3: "6000" } }; },
+              listChannels: async () => channels };
+const visibleChannels = () => channels;
+const lineupsOf = (c) => c.lineups || [];
+const chById = (id) => channels.find((c) => c.id === id);
+const renderRows = () => {}, loadView = () => {};
+let S = { selected: new Set([3]), lineup: "", filter: "all", q: "", tab: "dvr",
+  view: { rows: [{ key: "main:coax-game-6000", lineup: "main", channel: null, game: true,
+                   number: "6000", name: "Expired Game", station: "", diff: [] }] },
+  lineups: [{ id: "main", channels: [1, 3] }], channels, offLineups: new Set(), pending: new Map() };
+""" % json.dumps(chans) + grab("positionalLineups") + grab("autoNumberNear") + grab("autoNumberModal")
+        got = self.run_js_async(setup, """
+autoNumberModal();
+await okBtn.onclick({ currentTarget: okBtn });
+return calls.filter((c) => c[0] === "autonumber");""")
+        self.assertEqual(got, [["autonumber", {"start": 6000, "step": 1, "ids": [3], "only_enabled": False}]])
+
     def test_delete_selected_removes_the_captured_ids_even_if_the_selection_was_pruned(self):
         # Round 10: bulkDelete resolves after a view arriving meanwhile pruned S.selected (the stub
         # deletes id 1 during the await); cleanup filters S.channels by the captured ids, so
@@ -1140,6 +1177,7 @@ const itemStub = (k) => ({ getBoundingClientRect: () => ({ top: k * 20, height: 
   classList: { add() {}, remove() {} } });
 const bList = { html: "", set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; },
   addEventListener(n, f) { listHandlers[n] = f; },
+  getBoundingClientRect: () => ({ top: 0, left: 0, right: 100, bottom: 60 }),
   querySelector: () => itemStub(0), querySelectorAll: () => [0, 1, 2].map(itemStub),
   setPointerCapture() {}, releasePointerCapture() {}, classList: { add() {}, remove() {} } };
 const $ = (sel) => (sel === "#bList" ? bList : { focus() {} });
@@ -1236,6 +1274,25 @@ listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { d
   button: 0, clientY: 50, pointerId: 2 });
 listHandlers.pointercancel({ pointerId: 1 });
 listHandlers.pointerup({ pointerId: 1 });
+return [ops, streams.map((s) => s.name)];""")
+        self.assertEqual(got, [[], ["A", "B", "C"]])
+
+    def test_order_list_release_outside_the_list_cancels_the_move(self):
+        # Round 37: pointer capture delivers the release outside the list too: that cancels
+        # (pre-drag order restored, no op) instead of committing beside the last row.
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p2", stream_id: "21", name: "B" },
+  { provider: "p1", stream_id: "31", name: "C" },
+];
+orderList(el, streams, { onOp });
+listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { dataset: { i: "0" } } : null) },
+  button: 0, clientY: 10, pointerId: 1 });
+listHandlers.pointermove({ pointerId: 1, clientY: 35, preventDefault() {} });
+listHandlers.pointerup({ pointerId: 1, clientX: 500, clientY: 35 });
 return [ops, streams.map((s) => s.name)];""")
         self.assertEqual(got, [[], ["A", "B", "C"]])
 
@@ -3016,6 +3073,20 @@ await tick(); await tick(); await tick();
 return [mid, draftStreams.map((s) => s.stream_id), stored.map((s) => s.stream_id)];""")
         self.assertEqual(got, [["11", "21"], ["21", "11", "31"], ["21", "11", "31"]])
 
+    def test_side_panel_switch_starts_from_the_fetched_enabled_state(self):
+        # Round 37: with no local toggle during the read, the panel switch adopts the fetched
+        # enabled state (the table record is stale here: another browser turned it off).
+        stored = [{"provider": "p1", "stream_id": "11", "name": "A"}]
+        got = self.run_js_async(self.panel_setup(stored, 'return { id: 1, streams: body.streams };'), """
+let resolveGate;
+gate = { promise: new Promise((r) => { resolveGate = r; }) };
+const p = sidePanel(ch0);
+resolveGate({ id: 1, name: "Raccoon", enabled: false,
+              streams: [{ provider: "p1", stream_id: "11", name: "A" }] });
+await p;
+return [ch0.enabled, modalCalls];""")
+        self.assertEqual(got, [False, 1])
+
     def test_enabled_save_mirrors_the_switch_on_both_twin_rows(self):
         # Round 11 B: saving data-enabled syncs every tr[data-id] row for the channel: both [data-enabled]
         # boxes take the saved state and both rows toggle the disabled class, not only the clicked row's.
@@ -4363,6 +4434,38 @@ return [during, registrations.length, followSt === null, S === null];""")
 
 
 
+
+    def test_abandoned_mount_stops_before_catalog_work(self):
+        # Round 37: leaving while mount's reload is pending (S replaced/null) stops the mount
+        # continuation before it touches catalog state for the new visit.
+        mount_src = re.search(r"export async function mount\(.*?^}\n", read("pages", "channels.js"), re.S | re.M).group(0) \
+            .replace("export ", "")
+        sel_decl = re.search(r"^let selAnchor.*$", read("pages", "channels.js"), re.M).group(0)
+        setup = """
+let S = null;
+let root = null;
+let rowDrag = false;
+%s
+let draft = null;
+const calls = [];
+const resolvers = [];
+const freshState = () => ({cat: {open: false}});
+const matchMedia = () => ({addEventListener() {}});
+const onNarrow = () => {};
+const newDraft = () => ({loaded: false});
+const renderFrame = () => calls.push(["render"]);
+const reload = () => { calls.push(["reload"]); return new Promise((r) => resolvers.push(r)); };
+const loadDraft = async () => {}, offerUnsaved = () => {}, watchAutoMatch = () => {};
+const loadCatalogGroups = async () => calls.push(["catalogGroups"]), loadCatalog = () => {};
+const mountStrict = eval('"use strict"; (' + %s + ')');
+""" % (sel_decl, json.dumps(mount_src))
+        got = self.run_js_async(setup, """
+const p = mountStrict({});
+S = null;   // unmount lands while reload is pending
+resolvers[0](false);
+await p;
+return calls;""")
+        self.assertEqual(got, [["render"], ["reload"]])
 
     def test_mount_runs_under_strict_mode_and_resets_the_anchor(self):
         # Round 22: mount() of the real module body under strict semantics (an assignment to an

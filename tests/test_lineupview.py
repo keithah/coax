@@ -512,6 +512,16 @@ class Split(Case):
                          {"main:coax-1": ["name"], "main:coax-2": [], "main:coax-game-6000": []})
         self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-2", "number": "41", "name": "TS Cats"}])
 
+    def test_a_lineup_with_every_part_refused_reads_as_not_added(self):
+        # Round 37: strip-equal TS lineups refuse each other's only part: neither reads added
+        # (vacuous all() must not claim them), and no row carries a missing badge.
+        cfg = config([channel(1, "Raccoon News", "40")],
+                     [{"id": "news", "name": "News", "channels": [1]},
+                      {"id": "ne_ws", "name": "Ne Ws", "channels": [1]}])
+        view = lineupview.build(cfg, {}, [device("M3U-coaxnews", theirs("coax-1", "40", "Raccoon News"))])
+        self.assertEqual({l["id"]: l["added"] for l in view["lineups"]}, {"news": False, "ne_ws": False})
+        self.assertTrue(all(r["diff"] == [] for r in view["rows"]))
+
     def test_a_source_shared_by_two_lineups_attributes_extras_once(self):
         # Round 28: split "news" and the lineup "news-hls" read the same DVR source
         # (M3U-coaxnewshls): neither reports the other's channels as extras, and a stray
@@ -1775,6 +1785,22 @@ class Orders(Served):
                                                 {"provider": "p1", "stream_id": "1"}]})
         self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
         self.assertEqual(self.stored(1), refs("1"))
+
+    def test_bulk_enable_that_would_split_into_a_collision_is_refused(self):
+        # Round 37: bulk Enable applies the same clash check as the single-channel save:
+        # enabling the TS channel splits direct-HLS main into main-hls's source key.
+        def setup(cfg):
+            cfg["channels"] = [
+                channel(7, "HLS One", "47", "111", streams=[{"provider": "p1", "stream_id": "7", "format": "hls",
+                                                             "url": "https://example.invalid/7.m3u8"}]),
+                channel(8, "TS Two", "48", "111", streams=[{"provider": "p1", "stream_id": "8"}], enabled=False)]
+            cfg["lineups"] = [{"id": "main", "name": "Main", "channels": [7, 8], "direct_hls": True},
+                              {"id": "main-hls", "name": "Main HLS", "channels": [7]}]
+        self.store.update(setup)
+        code, body = self.req("POST", "/api/channels/bulk-update", {"ids": [8], "set": {"enabled": True}})
+        self.assertEqual(code, 400)
+        self.assertIn("share Channels DVR source", body.get("error", ""))
+        self.assertIs(next(c for c in self.store.get()["channels"] if c["id"] == 8).get("enabled"), False)
 
     def test_lineup_create_rejects_a_source_key_collision(self):
         # Rounds 29-30: split "news" serves M3U-coaxnewshls for its HLS part, the same source a

@@ -866,6 +866,10 @@ class Syncer:
                         self._save_guide_state()
                     # Its numbers are freed: another lineup's channel landing on one gets its old programs.
                     self._freed.update(_owners((gone.get("numbers") or {}).items()))
+            live_ids = {l["id"] for l in cfg.get("lineups") or []}
+            for lineup_id in [k for k in self._refused if k not in live_ids]:
+                del self._refused[lineup_id]
+                self._save_guide_state()
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
         renumbered = []
         for lineup_id in lineups:
@@ -1119,6 +1123,12 @@ class Syncer:
                 # them this pass even though the snapshot itself did not change.
                 retry_parts = {p for p in self._refused.get(lineup_id, ())
                                if p in parts and part_source_clash(cfg, lineup, p) is None}
+                stale_refused = {p for p in self._refused.get(lineup_id, ()) if p not in parts}
+                if stale_refused:
+                    self._refused[lineup_id] -= stale_refused
+                    if not self._refused[lineup_id]:
+                        del self._refused[lineup_id]
+                    self._save_guide_state()
                 # A source added before the tuner count was fixed at TUNERS is rewritten once.
                 old_limit = bool(lineup.get("dvr")) and lineup["dvr"].get("limit") != TUNERS
                 # New DVR numbering (an Add/Update whose reload failed) renumbers without a new playlist.
@@ -1228,14 +1238,6 @@ class Syncer:
                         result["refreshed_hls"] = True
                         refresh_source(cfg, lineup_id, "hls")
                         self._fire_pushed()
-                # A retried part's marker clears only now — after its PUT, reload and guide above
-                # all succeeded — so a failure anywhere keeps it owed for the next pass.
-                for part in retry_parts:
-                    if part not in refused_parts and lineup_id in self._refused:
-                        self._refused[lineup_id].discard(part)
-                if lineup_id in self._refused and not self._refused[lineup_id]:
-                    del self._refused[lineup_id]
-                self._save_guide_state()
                 if old_limit:
                     # Only once the source is reloaded: a failed sync rewrites it again on the next try.
                     def mark(c):
@@ -1268,6 +1270,14 @@ class Syncer:
                         if download_guide(cfg, lineup_id, stations=full_guide, part="hls"):
                             result["guide_started"] = True
                             log.info("Channels DVR guide download started for %s", source_key(lineup_id, "hls"))
+                # A retried part's marker clears only now — after its PUT, reload and guide
+                # download all succeeded — so a failure anywhere keeps it owed for the next pass.
+                for part in retry_parts:
+                    if part not in refused_parts and lineup_id in self._refused:
+                        self._refused[lineup_id].discard(part)
+                if lineup_id in self._refused and not self._refused[lineup_id]:
+                    del self._refused[lineup_id]
+                self._save_guide_state()
                 # Only for a pass that got this far: a failed one is retried whole, renumber included.
                 result["renumbered"] = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"])
                 self.baseline[lineup_id] = new

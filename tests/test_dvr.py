@@ -323,15 +323,30 @@ class AddTests(DvrTestCase):
         marker2 = len(self.fake.calls())
         syncer.sync_all(tick=True)   # the refusal recorded, baseline advanced: no re-PUT next pass
         self.assertNotIn(("PUT", "/providers/m3u/sources/coaxcable"), self.fake.calls()[marker2:])
-        # Round 34: once the clash clears (owner lineup deleted), the refused part is written.
+        # Rounds 34-37: once the clash clears (owner lineup deleted), the refused part is
+        # rewritten and reloaded — even across a Syncer restart (the record persists in the
+        # guide-state file) — and a guide download that fails keeps it owed for the next pass.
+        syncer2 = dvr.Syncer(self.store, start=False)
         self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "cable-hls"]))
         marker3 = len(self.fake.calls())
-        syncer.sync_all(tick=True)
-        result = syncer.last_result("cable")
+        guide_calls = []
+
+        def flaky_guide(*a, **k):
+            guide_calls.append(1)
+            if len(guide_calls) == 1:
+                raise dvr.DvrError("guide boom")
+            return True
+
+        with mock.patch.object(dvr, "download_guide", side_effect=flaky_guide):
+            syncer2.sync_all(tick=True)
+            self.assertFalse(syncer2.last_result("cable")["ok"])   # marker kept: pass failed at the guide
+            syncer2.sync_all(tick=True)
+        result = syncer2.last_result("cable")
         self.assertTrue(result["ok"])
+        self.assertEqual(len(guide_calls), 2)
         self.assertIn(("PUT", "/providers/m3u/sources/coaxcablehls"), self.fake.calls()[marker3:])
         self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), self.fake.calls()[marker3:])
-        # Round 35: rewritten as cable's HLS part (its TS url would read MPEG-TS, and is a
+        # Rewritten as cable's HLS part (its TS url would read MPEG-TS, and is a
         # different string only by coincidence of naming, so type is the discriminating check).
         self.assertEqual(self.fake.sources["coaxcablehls"]["type"], "HLS")
 
@@ -375,6 +390,18 @@ class AddTests(DvrTestCase):
         self.assertIn(("POST", "/providers/m3u/sources/coaxcable/refresh"), calls2)
         self.assertTrue(any(path.startswith("/dvr/lineups/") and "coaxcable" in path
                             for _m, path in calls2))
+
+    def test_refused_state_file_loads_legacy_and_malformed_forms(self):
+        # Round 37: a pre-upgrade guide-state file (no refused key) loads as empty, non-list
+        # values are dropped and unknown part names filtered — never a constructor crash.
+        path = os.path.join(os.path.dirname(self.store.path), dvr.GUIDE_STATE_FILE)
+        for content, want in (
+                ({"owed": [], "freed": {}}, {}),
+                ({"owed": [], "freed": {}, "refused": {"cable": ["hls", "bogus"], "gone": "hls", "also": [1]}},
+                 {"cable": {"hls"}})):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(content, f)
+            self.assertEqual(dvr.Syncer(self.store, start=False)._refused, want)
 
     def test_split_sync_refreshes_and_downloads_the_hls_part_alone(self):
         self.split_config()

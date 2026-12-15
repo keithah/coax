@@ -43,6 +43,7 @@ function freshState() {
 export async function mount(el) {
   root = el;
   S = freshState();
+  const st = S;
   S.narrow = matchMedia("(max-width: 900px)");
   S.narrow.addEventListener("change", onNarrow);
   rowDrag = false;
@@ -50,6 +51,7 @@ export async function mount(el) {
   draft = newDraft({ job: null });
   renderFrame();
   if (await reload()) { await loadDraft(); renderFrame(); }
+  if (S !== st) return;   // abandoned mount: the visit that owns the page now does its own catalog work
   offerUnsaved();
   watchAutoMatch();
   loadCatalogGroups().then(() => loadCatalog());
@@ -569,10 +571,10 @@ function renderFrame() {
   saveDraft();
   const keep = captureFrameFocus();
   const tw = $(".table-wrap", root);
-  const keepScroll = { table: tw ? tw.scrollTop : 0, win: window.scrollY };
+  const keepScroll = { table: tw ? tw.scrollTop : 0, left: tw ? tw.scrollLeft : 0, win: window.scrollY };
   renderFrameInner();
   const tw2 = $(".table-wrap", root);
-  if (tw2) tw2.scrollTop = keepScroll.table;
+  if (tw2) { tw2.scrollTop = keepScroll.table; tw2.scrollLeft = keepScroll.left; }
   window.scrollTo(0, keepScroll.win);
   restoreFrameFocus(keep);
 }
@@ -1678,7 +1680,10 @@ function autoNumberModal() {
     // 60 s DVR timeout while the server rechecks games and holders under its lock anyway.
     try { const chans = await api.listChannels(); if (S === st && chans) S.channels = chans; } catch { /* keep the loaded records */ }
     if (!S || S !== st || m.closed) return;   // Cancel/Escape or a page change meanwhile: renumber nothing
-    const clash = numberClashes(ids, autoNumberNear(ids), start, step, only, positionalLineups());
+    // Cached game rows are advisory only here (one that ended since the view loaded must not
+    // block); the server rechecks live games at save time.
+    const clash = numberClashes(ids, autoNumberNear(ids).filter((c) => !String(c.id).startsWith("game:")),
+                                start, step, only, positionalLineups());
     if (clash.length) { toast("Numbers clash", `${clash.slice(0, 5).join(", ")}${clash.length > 5 ? "…" : ""} would be given twice, or belong to another channel in the same lineup. Start somewhere free, or use a step of 1 or more.`, "warn", 8000); return; }
     try {
       const r = await api.autonumber({ start, step, ids, only_enabled: only });
@@ -2262,13 +2267,19 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
   });
   const endDrag = (e, cancelled = false) => {
     if (!drag || (e && e.pointerId !== drag.id)) return;
+    // Pointer capture delivers the release even outside the list: a drop outside cancels like
+    // pointercancel (the pre-drag order is restored) instead of committing beside the last row.
+    const rect = list.getBoundingClientRect?.();
+    const outside = !!(drag.on && rect && e && typeof e.clientX === "number"
+                       && (e.clientX < rect.left || e.clientX > rect.right
+                           || e.clientY < rect.top || e.clientY > rect.bottom));
     if (drag.on) { try { list.releasePointerCapture(drag.id); } catch {} }
     const moved = drag.moved, key = drag.key, occ = drag.occ, at = drag.i, wasDisabled = drag.wasDisabled, orig = drag.orig, baseCount = drag.baseCount;
     drag = null;
     list.classList.remove("reordering");
     $$(".dragging", list).forEach((x) => x.classList.remove("dragging"));
-    // An interrupted gesture (pointercancel) saves nothing: the pre-drag order is restored.
-    if (cancelled) {
+    // An interrupted gesture (pointercancel, or a release outside the list) saves nothing.
+    if (cancelled || outside) {
       if (orig) streams.splice(0, streams.length, ...orig);
       draw();
       return;
@@ -2451,6 +2462,7 @@ function streamsModal(c) {
 // promotion or a Disable from the Status card since the page loaded is not saved over.
 async function sidePanel(c) {
   const st = S;
+  const enabledAtStart = c.enabled;
   // Reserve the panel before the read with a token: only the latest click's read may open it, so
   // overlapping reads (A pending, B clicked, A clicked again) cannot open duplicate panels with
   // separate edit queues. A superseded read drops out silently.
@@ -2463,6 +2475,7 @@ async function sidePanel(c) {
   catch (err) { const current = mine(); releasePanel(); if (current) toastError("Could not load the channel", err); return; }
   if (!mine()) { releasePanel(); return; }
   if (Array.isArray(freshCh.streams)) c.streams = freshCh.streams.map((s) => ({ ...s }));   // streams only: a toggle confirmed while this read was in flight must not revert
+  if (c.enabled === enabledAtStart && typeof freshCh.enabled === "boolean") c.enabled = freshCh.enabled;   // else a local toggle landed meanwhile and stays
   const streams = (c.streams || []).map((s) => ({ ...s }));
   let saved = streams.map((s) => ({ ...s }));
   const m = openModal({

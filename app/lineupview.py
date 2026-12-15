@@ -41,9 +41,10 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         # DeviceID as "news"'s HLS part, and the TS owner is the lineup that created that source.
         # Only a lineup that serves or served an HLS part claims its DeviceID: a TS-only lineup
         # never registered M3U-coax<id>hls, so an unrelated source with that id stays unclaimed.
-        # Evidence it served one: a current HLS part, direct_hls, or a source on the DVR whose
+        # Evidence it served one: a current HLS part, or a source on the DVR whose
         # channels are all coax-registered (a current channel id, or the coax-<id> form a deleted
         # channel's entry still carries), even after the flag was turned off or channels left.
+        # The direct_hls flag alone is not evidence: a TS-only lineup with it on never created one.
         hls_device = found.get(channels_dvr.device_id(lineup["id"], "hls"))
         if "hls" in channels_dvr._parts(cfg, lineup["id"]) \
                 or (hls_device is not None and hls_device.get("Channels")
@@ -78,7 +79,8 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         elif isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
             note = "start number"
         # added is False when Channels DVR was read and lacks any of the lineup's sources (a split lineup has two).
-        added = devices is None or all(source[p] is not None for p in parts if p not in refused)
+        present = [p for p in parts if p not in refused]
+        added = devices is None or (bool(present) and all(source[p] is not None for p in present))
         first = str(dvr_opts.get("start_number") or "")
         # The number Channels DVR assigns under "ignore": its start number plus the channel's place in its
         # own part source (as channels_dvr._numbers computes it), counted per part over the playlist order.
@@ -165,8 +167,6 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
                 continue   # a refused part claims nothing: the owning lineup attributes the source's extras
             claim = shared.setdefault(channels_dvr.device_id(lid, part),
                                       {"lid": lid, "theirs": theirs[part], "ids": set()})
-            if not claim["theirs"] and theirs[part]:
-                claim["theirs"] = theirs[part]   # a refused part claimed the device first with no channels
             claim["ids"] |= ids[part]
     for claim in shared.values():
         extra += [_entry(claim["lid"], c) for cid, c in claim["theirs"].items() if cid not in claim["ids"]]
