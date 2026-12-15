@@ -80,16 +80,17 @@ function lineupHasDestBlock(l, dest) {
 }
 
 // Jellyfin/Emby live status per lineup, loaded after the cards like loadDvr (a slow server never blocks the page).
-// A dest whose gate is off needs no status at all for lineups that never opted in, and a
-// lineup with no block for a dest has nothing live to ask about: both are skipped (the
-// card slot stays empty via liveBlock), so the page makes no per-lineup live request a
-// switched-off or never-added dest would only stall on. Error isolation is per lineup.
+// A dest whose gate is off needs no status at all for lineups that never opted in (skipped,
+// the card slot stays empty via liveBlock), so the page makes no per-lineup live request a
+// switched-off dest would only stall on. With the gate on, every lineup loads its status —
+// the server answers never-added lineups from local state alone, and the card needs that
+// answer to offer Add at all (without it liveBlock can only show its skeleton).
+// Error isolation is per lineup.
 async function loadLive(gen) {
   for (const dest of ["jellyfin", "emby"]) {
     const gateOn = liveGateOn(dest);
     await Promise.all(lineups.map(async (l) => {
       if (!gateOn && !lineupHasDestBlock(l, dest)) return;
-      if (gateOn && !lineupHasDestBlock(l, dest) && !live[dest][l.id]?.in_server) return;
       try { live[dest][l.id] = await api["lineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); }
       catch (e) { live[dest][l.id] = { error: e.message }; }
       if (gen !== undefined && gen !== loadGen) return;

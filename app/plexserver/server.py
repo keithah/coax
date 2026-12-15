@@ -1157,11 +1157,14 @@ class PlexHandler(BaseHTTPRequestHandler):
         return any(_is_livetv_ref(self.query.get(name)) for name in ("uri", "key", "path"))
 
     def _livetv_passthrough(self):
-        """A livetv decision/start/ping: pass it through and remember its transcode session, so the session's
-        header and segment fetches and its session-only ping/stop — none of which name the livetv item —
-        pass through too instead of meeting coax's own (unknown-session) 404."""
+        """A livetv decision/start/ping: pass it through and, only once the sidecar has accepted
+        it, remember its transcode session — so the session's header and segment fetches and its
+        session-only ping/stop — none of which name the livetv item — pass through too instead
+        of meeting coax's own (unknown-session) 404. A rejected or unreachable decision registers
+        nothing: no phantom session is routed (and renewed) for two hours."""
         sid = self._session_id()
-        if sid and self.service.transcoder.get(sid) is None:
+        status = self._passthrough(self.command)
+        if sid and (status is None or status < 400) and self.service.transcoder.get(sid) is None:
             # A session coax itself owns is never registered here: a livetv-marked request naming
             # it must not reroute coax's own conversion fetches to the sidecar.
             now = time.monotonic()
@@ -1172,7 +1175,7 @@ class PlexHandler(BaseHTTPRequestHandler):
                 if len(sessions) > 1024:   # clients that vanish without a stop: drop the expired, then the LRU
                     for old in [s for s, until in sessions.items() if until <= now] or list(sessions)[:512]:
                         sessions.pop(old, None)
-        return self._passthrough(self.command)
+        return status
 
     def _foreign_transcode(self, sid):
         """This transcode session is one the facade passed through for the sidecar (see _livetv_passthrough):
@@ -1479,6 +1482,9 @@ class PlexHandler(BaseHTTPRequestHandler):
 
     def h_transcode_file(self, sid, _stream, name):
         if self._foreign_transcode(sid):
+            if not authmod.token_of(self.headers, self.query):
+                raise Refused(401, "Unauthorized")   # the owned route checks its token before
+                # serving a segment; a registered sidecar session gets no easier ride
             return self._passthrough(self.command)
         transcoder = self.service.transcoder
         token = authmod.token_of(self.headers, self.query)

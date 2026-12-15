@@ -994,6 +994,52 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(resp.status, 200, body)
         self.assertEqual(json.loads(body)["path"], "/video/:/transcode/universal/session/s9/0/0.m4s")
 
+    def test_livetv_registry_token_gate_expiry_and_eviction(self):
+        livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
+        registry = self.service._livetv_transcodes
+        # A registered session's segment fetch needs a token, like the owned route's.
+        resp, _body = self.request(
+            "/video/:/transcode/universal/decision?path=%s&session=exp1" % livetv_path, accept="application/json")
+        self.assertEqual(resp.status, 200)
+        resp, _body = self.request("/video/:/transcode/universal/session/exp1/0/0.m4s", token=None)
+        self.assertEqual(resp.status, 401)
+        # Expiry: past its deadline the registration no longer routes (owned 404, not the echo).
+        with self.service._livetv_lock:
+            registry["exp1"] = time.monotonic() - 1
+        resp, body = self.request("/video/:/transcode/universal/session/exp1/0/0.m4s", accept="application/json")
+        self.assertEqual(resp.status, 404, body)
+        self.assertNotIn(b'"path"', body)
+        # A decision the sidecar never accepted (unreachable) registers nothing.
+        saved = self.cfg["plex"]["identity_url"]
+        try:
+            self.cfg["plex"]["identity_url"] = "http://127.0.0.1:%d" % free_port()
+            resp, _body = self.request(
+                "/video/:/transcode/universal/decision?path=%s&session=s8" % livetv_path)
+            self.assertEqual(resp.status, 502)
+        finally:
+            self.cfg["plex"]["identity_url"] = saved
+        with self.service._livetv_lock:
+            self.assertNotIn("s8", registry)
+        # Eviction: past the cap, the least-recently-used registrations go first.
+        with self.service._livetv_lock:
+            saved_registry = dict(registry)
+            registry.clear()
+            now = time.monotonic()
+            for i in range(1024):
+                registry["old%d" % i] = now + plexserver.LIVETV_TRANSCODE_TTL
+        try:
+            resp, _body = self.request(
+                "/video/:/transcode/universal/decision?path=%s&session=new1" % livetv_path, accept="application/json")
+            self.assertEqual(resp.status, 200)
+            with self.service._livetv_lock:
+                self.assertNotIn("old0", registry)
+                self.assertIn("new1", registry)
+                self.assertLessEqual(len(registry), 1024)
+        finally:
+            with self.service._livetv_lock:
+                registry.clear()
+                registry.update(saved_registry)
+
     def test_coax_owned_transcode_session_wins_over_the_livetv_registry(self):
         # A livetv-marked decision naming a session coax itself owns must not register it as the
         # sidecar's, and a session registered before coax took it over must go back to the owned
