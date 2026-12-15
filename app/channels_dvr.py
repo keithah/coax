@@ -1223,6 +1223,10 @@ class Syncer:
                 # and the baseline still advances so the next pass does not re-PUT every tick.
                 refused_parts = set()
 
+                def channel_part(ch):
+                    from app.guide import output as _output
+                    return "hls" if len(parts) > 1 and _output._channel_hls_served(cfg, lineup, ch) else "ts"
+
                 def record_held(part):
                     # The part's last applied numbers, recorded with the refusal itself: a restart
                     # between the refusal save and the end-of-pass record would otherwise lose
@@ -1232,10 +1236,7 @@ class Syncer:
                     held = self._held_numbers.setdefault(lineup_id, {})
                     for cid, num in (old.get("numbers") or {}).items():
                         ch = by_tvg.get(cid)
-                        if ch is None:
-                            continue
-                        cpart = "hls" if len(parts) > 1 and _output._channel_hls_served(cfg, lineup, ch) else "ts"
-                        if cpart == part:
+                        if ch is not None and channel_part(ch) == part:
                             held.setdefault(part, {}).setdefault(cid, num)
 
                 def refuse(part, clash, verb):
@@ -1360,7 +1361,21 @@ class Syncer:
                 if self._held_numbers.get(lineup_id) == {}:
                     self._held_numbers.pop(lineup_id, None)
                 # Only for a pass that got this far: a failed one is retried whole, renumber included.
-                result["renumbered"] = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"]) or held_moved
+                # The baseline compare counts only parts this pass actually applied: a renumber
+                # inside a refused part never reached the DVR, so it must not force a whole-guide
+                # refresh (held_moved above catches it on the retry pass that lands the part).
+                if refused_parts:
+                    from app.guide import output as _output
+                    by_tvg = {_output.tvg_id(ch): ch for ch in cfg.get("channels") or []}
+
+                    def applied(nums):
+                        return {cid: num for cid, num in (nums or {}).items()
+                                if (ch := by_tvg.get(cid)) is not None and channel_part(ch) not in refused_parts}
+
+                    moved = self._moved(lineup_id, applied(old.get("numbers")), applied(new["numbers"]))
+                else:
+                    moved = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"])
+                result["renumbered"] = moved or held_moved
                 if result["renumbered"]:
                     # Owed before the save below: clearing the refused/held records must not
                     # strand the refresh if coax restarts before _force_guide runs.

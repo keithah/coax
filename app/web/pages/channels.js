@@ -6,7 +6,7 @@ import { newDraft, keepOnServer } from "../autosave.js";
 import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, refocus, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, confidenceHtml, fmtInt, fmtAgo } from "../ui.js";
 import { loadProviders, loadLineups, loadConfig, invalidate, normalizeGroups, normalizePage, providerName, pct, HIGH, LOW } from "../state.js";
-import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst, gridRowHtml, isPlayable, liveBackups } from "./lineupview.js";
+import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst, gridRowHtml, isPlayable, liveBackups, effectiveFirst } from "./lineupview.js";
 
 const PER_PAGE = 100;
 
@@ -1409,19 +1409,19 @@ async function deleteSelected() {
 // has several streams to choose from, the skipped with Auto-match), and nothing is sent until Apply. Apply sends
 // one streamOrders save of the checked changes, stripped to id, was and streams; a 400 keeps the dialog open.
 function useFirstPreview(providerId, channels) {
-  const plan = planUseFirst(providerId, channels, S.view?.matches || {});
+  const plan = planUseFirst(providerId, channels, S.view?.matches || {}, S.providers || []);
   // Each change's proposed default, kept so picking back to it restores the original proposal
   // exactly (a true no-op) instead of rebuilding an order with the default moved to the head.
   for (const ch of plan.changes) { ch.homeChoice = ch.to; ch.homeStreams = ch.streams; }
   const pname = providerName(S.providers, providerId);
   if (!plan.changes.length && !plan.skipped.length) {
-    toast("Already first", `${pname} already plays first on the selected channels.`, "info", 2500);
+    toast("Already first", `${pname} is already first in the stream order on the selected channels.`, "info", 2500);
     return;
   }
   const refLabel = (r) => (!r ? "Nothing plays first" : `${providerName(S.providers, r.provider)}: ${r.name || r.stream_id}`);
   const rows = plan.changes.map((ch, i) => `<div class="uf-row">
       ${checkHtml(true, `data-uf="${i}" aria-label="Use ${esc(pname)} first for ${esc(ch.name)}"`)}
-      <div class="uf-main"><span>${esc(ch.name)}</span><span class="faint small" data-uf-to="${i}">${esc(refLabel(ch.from))} → ${esc(refLabel(ch.to))}</span></div>
+      <div class="uf-main"><span>${esc(ch.name)}</span><span class="faint small" data-uf-to="${i}">${esc(refLabel(ch.from))} → ${esc(refLabel(ch.to))}</span><span class="faint small" data-uf-note="${i}">${!ch.playsFirst && ch.winnerAfter ? ` (${esc(providerName(S.providers, ch.winnerAfter.provider))} still plays first: coax tries HDHomeRun, then FastChannels, then IPTV)` : ""}</span></div>
       ${ch.choices.length > 1 ? `<select class="input input-sm" data-uf-choice="${i}" aria-label="Stream to use first for ${esc(ch.name)}">${ch.choices.map((x, j) => `<option value="${j}" ${j === 0 ? "selected" : ""}>${esc(x.name || x.stream_id)}</option>`).join("")}</select>` : ""}
     </div>`).join("");
   const skipped = plan.skipped.length ? `<div class="uf-skipped">
@@ -1454,6 +1454,12 @@ function useFirstPreview(providerId, channels) {
          ...(ch.uniqRefs || ch.was).filter((r) => !(String(r.provider) === String(choice.provider) && String(r.stream_id) === String(choice.stream_id)))];
     const toEl = m.el.querySelector(`[data-uf-to="${i}"]`);
     if (toEl) toEl.textContent = `${refLabel(ch.from)} → ${refLabel(ch.to)}`;
+    const win = effectiveFirst(ch.streams, S.providers || []);
+    ch.winnerAfter = win ? {provider: String(win.provider), stream_id: String(win.stream_id), name: win.name} : null;
+    ch.playsFirst = !!win && String(win.provider) === String(choice.provider) && String(win.stream_id) === String(choice.stream_id);
+    const noteEl = m.el.querySelector(`[data-uf-note="${i}"]`);
+    if (noteEl) noteEl.textContent = !ch.playsFirst && ch.winnerAfter
+      ? ` (${providerName(S.providers, ch.winnerAfter.provider)} still plays first: coax tries HDHomeRun, then FastChannels, then IPTV)` : "";
   });
   m.el.addEventListener("click", (e) => {
     if (!e.target.closest("[data-uf-automatch]")) return;
@@ -1506,7 +1512,7 @@ function useFirstPreview(providerId, channels) {
         toast("Some channels changed", `${names} ${staleNow.length === 1 ? "was" : "were"} not updated because the streams changed since the preview. Showing the latest.`, "warn", 8000);
         await reload();
       } else {
-        toast("Already first", `${pname} already plays first on the selected channels.`, "info", 2500);
+        toast("Already first", `${pname} is already first in the stream order on the selected channels.`, "info", 2500);
       }
       return;
     }
@@ -1526,6 +1532,8 @@ function useFirstPreview(providerId, channels) {
     if (staleIds.length) {
       const names = plan.changes.filter((ch) => staleIds.includes(ch.id)).map((ch) => ch.name).join(", ");
       toast("Some channels changed", `${names} ${staleIds.length === 1 ? "was" : "were"} not updated because the streams changed since the preview. Showing the latest.`, "warn", 8000);
+    } else if (wanted.some((ch) => !ch.playsFirst)) {
+      toast("Saved", `${pname} is first in the stream order on ${items.length} channel${items.length === 1 ? "" : "s"}, but a higher-priority provider type still plays first on some (coax tries HDHomeRun, then FastChannels, then IPTV).`, "ok", 2500);
     } else {
       toast("Saved", `${pname} plays first on ${items.length} channel${items.length === 1 ? "" : "s"}.`, "ok", 2500);
     }
@@ -1584,7 +1592,7 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
     restoreEither(focusSig, postSaveSig);   // nothing was saved: back to the clicked cell (or its filled form)
     return;
   }
-  const plan = planUseFirst(providerId, [c], S.view?.matches || {});
+  const plan = planUseFirst(providerId, [c], S.view?.matches || {}, S.providers || []);
   const ch = plan.changes[0];
   const pname = providerName(S.providers, providerId);
   // A filled cell naming the stream that already plays first (this provider's first playable, with
@@ -1593,7 +1601,7 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
   if (!isAdd && shownStreamId) {
     const playingFirst = (c.streams || []).find(isPlayable);
     if (playingFirst && String(playingFirst.provider) === String(providerId) && String(playingFirst.stream_id) === String(shownStreamId)) {
-      toast("Already first", `${c.name} already plays ${pname} first.`, "info", 2500);
+      toast("Already first", `${c.name} already has ${pname} first in its stream order.`, "info", 2500);
       restoreClicked();
       return;
     }
@@ -1608,9 +1616,9 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
   }
   if (!ch) {
     if (plan.skipped.length) {
-      toast("No match", `${c.name} has no ${pname} stream to put first.`, "info", 2500);
+      toast("No match", `${c.name} has no ${pname} stream to move first in its stream order.`, "info", 2500);
     } else {
-      toast("Already first", `${c.name} already plays ${pname} first.`, "info", 2500);
+      toast("Already first", `${c.name} already has ${pname} first in its stream order.`, "info", 2500);
     }
     restoreClicked();
     return;
@@ -1627,7 +1635,12 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
   if (r?.stale?.length) {
     toast("Channel changed", `${c.name} changed since this page was read. Showing the latest.`, "warn");
   } else {
-    toast("Saved", `${pname} plays first on ${c.name}.`, "ok", 2500);
+    const win = effectiveFirst(ch.streams, S.providers || []);
+    if (win && String(win.provider) === String(providerId)) {
+      toast("Saved", `${pname} plays first on ${c.name}.`, "ok", 2500);
+    } else {
+      toast("Saved", `${pname} is first in ${c.name}'s stream order; ${win ? providerName(S.providers, win.provider) : "another provider"} still plays first (coax tries HDHomeRun, then FastChannels, then IPTV).`, "ok", 2500);
+    }
   }
   await reload();
   const savedOk = !r?.stale?.length;
@@ -2217,8 +2230,10 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     const actRow = act?.closest?.(".backup-item");
     const actCtl = actRow ? ["data-boff", "data-bdrag", "data-rm", "data-bfirst"].find((x) => act.hasAttribute?.(x)) : null;
     const actI = actRow?.dataset.i;
-    // The primary row: the first stream that can play. The class and the badge name the same row.
-    const primary = streams.findIndex(isPlayable);
+    // The primary row: the stream that plays first (provider type, then saved order — the
+    // hub's rule, as far as the page can tell). The class and the badge name the same row.
+    const eff = effectiveFirst(streams, (typeof S !== "undefined" && S?.providers) || []);
+    const primary = eff ? streams.indexOf(eff) : streams.findIndex(isPlayable);
     $("#bList", el).innerHTML = streams.length ? streams.map((s, i) => `<div class="backup-item ${i === primary ? "primary" : ""} ${s.missing ? "missing" : ""} ${s.disabled ? "off" : ""}" data-i="${i}">
       <button class="drag-handle" data-bdrag aria-label="Move ${esc(s.name || s.stream_id)}, Alt plus arrow keys">${icon("grip")}</button>
       <span class="order">${i + 1}</span>
@@ -2960,8 +2975,11 @@ async function selectAllCatalog() {
   renderCatalogList();
   // The redraw replaced the (disabled-by-busy) button keyboard focus was on: put it on the
   // new Select all so Escape still reaches the panel, unless focus already moved somewhere.
-  if (!document.activeElement || document.activeElement === document.body)
-    (typeof root !== "undefined" ? root : null)?.querySelector?.("[data-cat-select-all]")?.focus?.({ preventScroll: true });
+  if (!document.activeElement || document.activeElement === document.body) {
+    const scope = typeof root !== "undefined" ? root : null;
+    (scope?.querySelector?.('[data-act="cat-select-all"]') || scope?.querySelector?.("#catQ"))
+      ?.focus?.({ preventScroll: true });
+  }
 }
 async function addFromCatalog() {
   const streams = [...S.cat.selected.values()].map((s) => ({ provider: s.provider, stream_id: String(s.stream_id) }));

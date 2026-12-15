@@ -149,11 +149,36 @@ export function isPlayable(s) {
   return !s.disabled && !s.missing && !s.provider_off && !s.fc_state;
 }
 
-// One pill per stream, in failover order. The first stream that can play is marked.
+// The hub's feed preference by provider type (app/hub.py _provider_rank): HDHomeRun tuners,
+// then FastChannels, then IPTV; within a type the saved order decides.
+export function providerRank(type) {
+  const t = String(type || "").toLowerCase();
+  if (t === "hdhomerun" || t === "dvrhdhr") return 0;
+  if (t === "fastchannels") return 1;
+  return 2;
+}
+
+// The stream the hub tunes first among playable ones, as far as the page can tell without
+// Smart Standby's health/block state: provider type first, then saved order. (A blocked or
+// just-failed stream can still lose; the saved first stream is not always this one.)
+export function effectiveFirst(streams, providers) {
+  const typeOf = (id) => (providers || []).find((p) => String(p.id) === String(id))?.type;
+  let best = null, bestRank = Infinity;
+  for (const s of streams || []) {
+    if (!isPlayable(s)) continue;
+    const rank = providerRank(typeOf(s.provider));
+    if (rank < bestRank) { best = s; bestRank = rank; }
+  }
+  return best;
+}
+
+// One pill per stream, in failover order. The stream that plays first (by provider type, then
+// saved order) is marked.
 export function pillsHtml(channel, providers) {
   const name = (id) => (providers || []).find((p) => p.id === id)?.name || id || "?";
   const streams = channel?.streams || [];
-  const first = streams.findIndex(isPlayable);
+  const eff = effectiveFirst(streams, providers);
+  const first = eff ? streams.indexOf(eff) : -1;
   return streams.map((s, i) => {
     const cls = ["ppill", i === first ? "first" : "", s.disabled ? "off" : "", s.missing ? "gone" : "", s.fc_state ? "blocked" : "", s.provider_off ? "prov-off" : ""].filter(Boolean).join(" ");
     const sub = [i === first ? "Plays first" : `Stream ${i + 1}`, name(s.provider), s.disabled && "disabled", s.provider_off && "provider switched off", s.missing && "vanished from the provider", s.fc_state && "blocked by FastChannels"].filter(Boolean).join(" · ");
@@ -190,7 +215,7 @@ export function rowBadge(entry, pending, stale = false) {
 // that already plays first (a no-op unless another is chosen).
 // Disabled and vanished streams are never candidates; a disabled ref keeps its flag and place. `was` and
 // `streams` hold ref objects only ({provider, stream_id, disabled?}); the rest is preview wording.
-export function planUseFirst(providerId, channels, matches) {
+export function planUseFirst(providerId, channels, matches, providers = []) {
   const pid = String(providerId ?? "");
   const changes = [], skipped = [], seen = new Set();
   const refOf = (s) => ({
@@ -222,6 +247,16 @@ export function planUseFirst(providerId, channels, matches) {
     const uniq = streams.filter((s) => seenKey.get(`${s.provider}:${s.stream_id}`) === s);
     const live = uniq.filter((s) => String(s.provider) === pid && isPlayable(s));
     const first = uniq.find(isPlayable) || null;
+    // What plays first now and after this proposal, by the hub's type-then-order rule: a
+    // cross-type proposal can put the pick first in saved order while another type still
+    // plays first — the preview and the success wording must say so.
+    const flow = effectiveFirst(uniq, providers) || first;
+    const annotate = (change, proposed) => {
+      const win = effectiveFirst(proposed, providers);
+      change.winnerAfter = labelOf(win);
+      change.playsFirst = !!win && String(win.provider) === pid && String(win.stream_id) === String(change.to.stream_id);
+      return change;
+    };
 
     if (live.length) {
       const pick = live[0];
@@ -235,16 +270,17 @@ export function planUseFirst(providerId, channels, matches) {
       if (alreadyFirst && live.length === 1) continue;
 
       const rest = uniq.filter((s) => s !== pick).map(refOf);
-      changes.push({
+      const proposed = alreadyFirst ? was : [refOf(pick), ...rest];
+      changes.push(annotate({
         id: c.id,
         name: c.name || "",
         was,
-        streams: alreadyFirst ? was : [refOf(pick), ...rest],
+        streams: proposed,
         uniqRefs: uniq.map(refOf),   // the deduplicated refs: the preview picker rebuilds the order from these
-        from: labelOf(first),
+        from: labelOf(flow),
         to: labelOf(pick),
         choices: live.map(labelOf)
-      });
+      }, proposed));
       continue;
     }
 
@@ -260,19 +296,20 @@ export function planUseFirst(providerId, channels, matches) {
         stream_id: String(m.stream_id),
         name: m.name || String(m.stream_id)
       }));
-      changes.push({
+      const proposed = [
+        {provider: pid, stream_id: choices[0].stream_id},
+        ...uniq.map(refOf)
+      ];
+      changes.push(annotate({
         id: c.id,
         name: c.name || "",
         was,
-        streams: [
-          {provider: pid, stream_id: choices[0].stream_id},
-          ...uniq.map(refOf)
-        ],
+        streams: proposed,
         uniqRefs: uniq.map(refOf),
-        from: labelOf(first),
+        from: labelOf(flow),
         to: choices[0],
         choices
-      });
+      }, proposed));
       continue;
     }
 
@@ -287,7 +324,6 @@ export function planUseFirst(providerId, channels, matches) {
 export function gridRowHtml(entry, providers, matches) {
   const c = entry?.channel || null;
   const dash = `<td class="grid-cell empty"><span class="faint grid-dash">-</span></td>`;
-  const firstOf = (list) => list.find(isPlayable) || null;
 
   return (providers || []).map((p) => {
     if (!c) return dash;
@@ -297,7 +333,7 @@ export function gridRowHtml(entry, providers, matches) {
     const live = liveList[0] || null;
 
     if (live) {
-      const isFirst = firstOf(c.streams || []) === live;
+      const isFirst = effectiveFirst(c.streams || [], providers) === live;
       const sub = pname + (liveList.length > 1 ? ` · ${liveList.length} streams` : "");
       const label = live.name || live.stream_id;
       return `<td class="grid-cell${isFirst ? " first" : ""}"><button type="button" class="grid-pick" data-grid-first data-provider="${esc(pid)}" data-stream="${esc(live.stream_id)}" data-pop="${esc(label)}" data-pop-sub="${esc(sub)}" aria-label="Use ${esc(pname)} first for ${esc(c.name || "")}"><span class="ellip">${esc(label)}</span></button></td>`;

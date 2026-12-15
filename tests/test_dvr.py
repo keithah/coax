@@ -470,8 +470,12 @@ class AddTests(DvrTestCase):
         self.store.update(add_lineup)
         syncer.add("cable-hls", {"guide": "xmltv"})   # TS owner may register over cable's HLS part
         self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 3).update(number="104"))
+        refused_marker = len(self.fake.calls())
         syncer.sync_all(tick=True)
         self.assertIn("hls", syncer._refused.get("cable", set()))
+        # Round 44: a renumber inside the refused part never reached the DVR, so this pass
+        # must not force a whole-guide refresh for it.
+        self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[refused_marker:])
         # Round 42: the held number is persisted with the refusal itself, so a restart in
         # between cannot lose the renumber the retry must force-refresh the guide for.
         with open(os.path.join(os.path.dirname(self.store.path), dvr.GUIDE_STATE_FILE), encoding="utf-8") as f:
@@ -480,6 +484,13 @@ class AddTests(DvrTestCase):
         syncer.sync_all(tick=True)   # another tick while still clashed: still not applied, and no writes at all
         self.assertFalse(any(m in ("PUT", "POST", "DELETE") for m, _p in self.fake.calls()[marker:]))
         self.assertEqual(syncer._held_numbers["cable"]["hls"].get("coax-3"), "103")   # held at last applied
+        # Round 44: a renumber in the part that DID apply (TS channel 1) still forces the
+        # refresh on a partly-refused pass.
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 1).update(number="102"))
+        applied_marker = len(self.fake.calls())
+        syncer.sync_all(tick=True)
+        self.assertIn("hls", syncer._refused.get("cable", set()))
+        self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[applied_marker:])
         syncer2 = dvr.Syncer(self.store, start=False)   # restart: refused + held reload from the guide-state file
         self.assertEqual(syncer2._held_numbers["cable"]["hls"].get("coax-3"), "103")
         self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "cable-hls"]))

@@ -122,6 +122,16 @@ console.log(JSON.stringify(out));
         html = self.run_js("return pillsHtml(%s, %s);" % (json.dumps(ch), json.dumps(PROVIDERS)))
         self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), [" gone", " first"])
 
+    def test_pill_marks_the_effective_first_by_provider_type(self):
+        # Round 44: the hub tries FastChannels before IPTV regardless of saved order, so the
+        # FastChannels pill (second saved) is the one marked plays first.
+        ch = channel(7, "Raccoon Network HD", stream("p1", "72"), stream("p9", "71"))
+        providers = [{"id": "p1", "name": "Alpha TV", "type": "xtream"},
+                     {"id": "p9", "name": "FastCo", "type": "fastchannels"}]
+        html = self.run_js("return pillsHtml(%s, %s);" % (json.dumps(ch), json.dumps(providers)))
+        self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), ["", " first"])
+        self.assertIn("FastCo (plays first)", re.sub(r"<[^>]+>", "", html))
+
     def test_is_playable_excludes_a_switched_off_provider(self):
         # Round 9: isPlayable is exported and is the one "can play" test (not disabled, not vanished,
         # provider on); the pills mark the first playable stream and name a provider-off stream.
@@ -164,6 +174,18 @@ console.log(JSON.stringify(out));
         got3 = self.run_js("return planUseFirst('p1', %s, %s);"
                            % (json.dumps([ch3]), json.dumps({"2": {"p1": [{"stream_id": "19", "name": "West"}]}})))
         self.assertEqual(got3, {"changes": [], "skipped": [{"id": 2, "name": "Cat Courtroom"}]})
+
+    def test_plan_use_first_reports_when_another_type_still_plays_first(self):
+        # Round 44: putting an IPTV stream first in saved order cannot beat a FastChannels
+        # stream at tune time (hub type precedence): the plan says so instead of promising.
+        providers = [{"id": "p1", "name": "Alpha TV", "type": "xtream"},
+                     {"id": "p9", "name": "FastCo", "type": "fastchannels"}]
+        ch = channel(1, "Raccoon Network HD", stream("p9", "91"), stream("p1", "11"), stream("p9", "92"))
+        got = self.run_js("return planUseFirst('p1', %s, {}, %s);" % (json.dumps([ch]), json.dumps(providers)))
+        c = got["changes"][0]
+        self.assertEqual((c["playsFirst"], c["winnerAfter"]["provider"], c["from"]["provider"]), (False, "p9", "p9"))
+        got2 = self.run_js("return planUseFirst('p9', %s, {}, %s);" % (json.dumps([ch]), json.dumps(providers)))
+        self.assertTrue(got2["changes"][0]["playsFirst"])   # within the winning type it does play first
 
     def test_a_stale_diff_gets_no_sync_badge(self):
         # Round 26: from a historical (stale) comparison, a row diff badges nothing (the header
@@ -1906,7 +1928,7 @@ return calls;""" % (json.dumps(provider), json.dumps(shown), json.dumps(is_add))
                                   shown="22", is_add=True)
         self.assertEqual(got, [
             ["getChannel", 2],
-            ["toast", "No match", "Cat Courtroom has no Beta IPTV stream to put first.", "info", 2500],
+            ["toast", "No match", "Cat Courtroom has no Beta IPTV stream to move first in its stream order.", "info", 2500],
             ["restore", add],
         ])
 
@@ -1916,7 +1938,7 @@ return calls;""" % (json.dumps(provider), json.dumps(shown), json.dumps(is_add))
                                   shown="11")
         self.assertEqual(got, [
             ["getChannel", 1],
-            ["toast", "Already first", "Raccoon Network HD already plays Alpha TV first.", "info", 2500],
+            ["toast", "Already first", "Raccoon Network HD already has Alpha TV first in its stream order.", "info", 2500],
             ["restore", sel],
         ])
 
@@ -3749,7 +3771,7 @@ return [...during, ...settled, ...done];""")
         got = self.save_first_run(ch, "p1", {}, sel, shown="11")
         self.assertEqual(got, [
             ["getChannel", 1],
-            ["toast", "Already first", "Raccoon Network HD already plays Alpha TV first.", "info", 2500],
+            ["toast", "Already first", "Raccoon Network HD already has Alpha TV first in its stream order.", "info", 2500],
             ["restore", sel],
         ])
 
@@ -3898,7 +3920,7 @@ await applyBtn.onclick({ currentTarget: applyBtn });
 await new Promise((r) => setTimeout(r, 10));
 return calls;""" % json.dumps([ch]))
         self.assertEqual(got, [["close"],
-                               ["toast", "Already first", "Beta IPTV already plays first on the selected channels.", "info", 2500]])
+                               ["toast", "Already first", "Beta IPTV is already first in the stream order on the selected channels.", "info", 2500]])
 
     def test_overlapping_panel_reads_open_only_the_latest_panel(self):
         # Round 15, strengthened Round 16: A pending, B clicked, A clicked again: only the latest
@@ -4924,6 +4946,25 @@ visible.value = "55";   // a newer edit in the replacement row
 await onChange({ target: t });
 return [restored, visible.value];""")
         self.assertEqual(got, ["77", "55"])
+
+    def test_select_all_catalog_restores_focus_to_the_new_button(self):
+        # Round 44: after the redraw replaces the busy-disabled button, focus goes to the new
+        # Select all (data-act="cat-select-all") so Escape still reaches the panel.
+        setup = """
+const calls = [];
+const btn = { focused: 0, focus() { this.focused++; } };
+const root = { querySelector: (sel) => { calls.push(sel); return sel.includes("cat-select-all") ? btn : null; } };
+let S = { cat: { provider: "p1", group: "News", q: "", total: 1, selected: new Map() } };
+const api = { streams: async () => ({ items: [{ provider: "p1", stream_id: "5" }], total: 1 }) };
+const normalizePage = (r) => r;
+const refKey = (s) => `${s.provider}|${s.stream_id}`;
+const renderCatalogList = () => {};
+const toastError = (what, err) => calls.push(["toastError", what, String(err && err.message || err)]);
+""" + grab("selectAllCatalog")
+        got = self.run_js_async(setup, """
+await selectAllCatalog();
+return [calls, btn.focused, S.cat.selected.size];""")
+        self.assertEqual(got, [['[data-act="cat-select-all"]'], 1, 1])
 
     def test_live_backups_count_distinct_playable_feeds(self):
         # Rounds 30-31: a duplicated copy of the playing stream is no failover backup.

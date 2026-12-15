@@ -865,12 +865,14 @@ def lineup_source_clashes(cfg, lineup):
 
 
 def _sends_own_numbers(lineup, cfg):
-    """Whether a lineup sends channels' own stored numbers (not position numbers), following
-    output.numbered's own precedence: a TV lineup first (its stations unread — the DVR down
-    or no cached table — fall back to each channel's own number, so it sends stored numbers
-    then), then a start number, and "ignore" DVR numbering sends none. The TV read is the
-    cached table only (empty DVR url): these checks run under the config lock, where
-    lineup_numbers' in-place fetch (up to 5 s) must never happen."""
+    """Whether a lineup sends channels' own stored numbers (not position numbers): DVR
+    "ignore" numbering assigns the numbers itself, so none are sent (checked first, as the
+    lineup view does); then a TV lineup (its stations unread — the DVR down or no cached
+    table — fall back to each channel's own number, so it sends stored numbers then); then
+    a start number. The TV read is the cached table only (empty DVR url): these checks run
+    under the config lock, where lineup_numbers' in-place fetch (up to 5 s) must never happen."""
+    if (lineup.get("dvr") or {}).get("numbering") == "ignore":
+        return False
     if lineup.get("number_lineup"):
         try:
             from app.guide import gracenote
@@ -879,8 +881,6 @@ def _sends_own_numbers(lineup, cfg):
             log.warning("could not read the TV numbers of lineup %s for a channel save", lineup["id"])
             return True
     if isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
-        return False
-    if (lineup.get("dvr") or {}).get("numbering") == "ignore":
         return False
     return True
 
@@ -3801,10 +3801,20 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("that stream is not on this channel")
             if off and not any(not r.get("disabled") for r in channel["streams"] if r is not ref):
                 raise bad_request("keep at least one stream of the channel enabled")
+            # Disabling the main stream can split a direct-HLS lineup into a source collision
+            # (the next enabled stream becomes main): refuse under the lock, flag unchanged.
+            lineup_ids = {l["id"] for l in cfg["lineups"] if channel_id in l["channels"]}
+            orig_clashes, _orig_sent = _sent_baseline(cfg, channel_id, lineup_ids, want_sent=False)
             if off:
                 ref["disabled"] = True
             else:
                 ref.pop("disabled", None)
+            refusal = _resulting_state_refusal(cfg, channel, orig_clashes, lambda lid: False)
+            if refusal:
+                kind, detail, lineup = refusal
+                raise bad_request("disabling this stream would make lineup %s share Channels DVR source %s "
+                                  "with lineup %s; delete one lineup and recreate it under another id"
+                                  % (lineup["id"], detail[0], detail[1]))
             return channel
         channel = self.app.store.update(mutate)
         switched = None
@@ -4091,20 +4101,39 @@ class Handler(BaseHTTPRequestHandler):
 
         def mutate(cfg):
             channel = find_channel(cfg, channel_id)
+            # Resulting-state guards like the channel PUT: appending/reordering can split a
+            # direct-HLS lineup into a source collision (or newly send the channel at a live
+            # game's number). Refused here, under the lock, so the stored streams stay put.
+            lineup_ids = {l["id"] for l in cfg["lineups"] if channel_id in l["channels"]}
+            orig_clashes, orig_sent = _sent_baseline(cfg, channel_id, lineup_ids, want_sent=True)
+            had_enabled = any(not r.get("disabled") for r in channel["streams"])
             if mode == "order":
                 # Reorder the channel's current streams (Status card drag): flags stay as saved, streams not
                 # in the list keep their order after it, and refs no longer on the channel are ignored.
                 rank = {(r["provider"], r["stream_id"]): i for i, r in enumerate(refs)}
                 channel["streams"] = sorted(channel["streams"],
                                             key=lambda r: rank.get((r["provider"], r["stream_id"]), len(rank)))
-                return channel
-            if mode == "replace":
-                channel["streams"] = []
-            have = {(r["provider"], r["stream_id"]) for r in channel["streams"]}
-            for ref in refs:
-                if (ref["provider"], ref["stream_id"]) not in have:
-                    channel["streams"].append(ref)
-                    have.add((ref["provider"], ref["stream_id"]))
+            else:
+                if mode == "replace":
+                    channel["streams"] = []
+                have = {(r["provider"], r["stream_id"]) for r in channel["streams"]}
+                for ref in refs:
+                    if (ref["provider"], ref["stream_id"]) not in have:
+                        channel["streams"].append(ref)
+                        have.add((ref["provider"], ref["stream_id"]))
+            if had_enabled and not any(not r.get("disabled") for r in channel["streams"]):
+                raise ApiError(400, "keep at least one stream of the channel enabled",
+                               {"code": "keep_one_enabled"})
+            refusal = _resulting_state_refusal(cfg, channel, orig_clashes,
+                                               lambda lid: lid not in orig_sent)
+            if refusal:
+                kind, detail, lineup = refusal
+                if kind == "clash":
+                    raise bad_request("this save would make lineup %s share Channels DVR source %s with "
+                                      "lineup %s; delete one lineup and recreate it under another id"
+                                      % (lineup["id"], detail[0], detail[1]))
+                raise bad_request("number %s is held by a live game channel in lineup %s"
+                                  % (channel.get("number"), lineup["id"]))
             return channel
         channel = self.app.store.update(mutate)
         cfg = self.app.store.get()
@@ -5327,6 +5356,16 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("a channel is listed twice")
 
         def mutate(cfg):
+            # Resulting-state guards for the whole batch (this route saves atomically): a
+            # replaced/added stream list can split a direct-HLS lineup into a source
+            # collision, newly send a channel at a live game's number, or strand it with
+            # no enabled stream. Any refusal aborts the save unchanged, like the PUT's.
+            baselines = {}
+            for cid, _guide, _streams, _add in changes:
+                channel = find_channel(cfg, cid)
+                lineup_ids = {l["id"] for l in cfg["lineups"] if cid in l["channels"]}
+                baselines[cid] = (_sent_baseline(cfg, cid, lineup_ids, want_sent=True),
+                                  any(not r.get("disabled") for r in channel["streams"]))
             for cid, guide, streams, add in changes:
                 channel = find_channel(cfg, cid)
                 if guide is not None:
@@ -5344,6 +5383,22 @@ class Handler(BaseHTTPRequestHandler):
                     rank = {p["id"]: i for i, p in enumerate(cfg["providers"])}
                     channel["streams"] = lazy("app.backups").by_priority(
                         channel["streams"] + fresh, rank, {(r["provider"], str(r["stream_id"])) for r in fresh})
+            for cid, _guide, _streams, _add in changes:
+                channel = find_channel(cfg, cid)
+                (orig_clashes, orig_sent), had_enabled = baselines[cid]
+                if had_enabled and not any(not r.get("disabled") for r in channel["streams"]):
+                    raise ApiError(400, "keep at least one stream of the channel enabled",
+                                   {"code": "keep_one_enabled"})
+                refusal = _resulting_state_refusal(cfg, channel, orig_clashes,
+                                                   lambda lid, sent=orig_sent: lid not in sent)
+                if refusal:
+                    kind, detail, lineup = refusal
+                    if kind == "clash":
+                        raise bad_request("this save would make lineup %s share Channels DVR source %s with "
+                                          "lineup %s; delete one lineup and recreate it under another id"
+                                          % (lineup["id"], detail[0], detail[1]))
+                    raise bad_request("number %s is held by a live game channel in lineup %s"
+                                      % (channel.get("number"), lineup["id"]))
             return [c[0] for c in changes]
         updated = self.app.store.update(mutate)   # validated and saved in one atomic write
         log.info("applied guide and backup choices to %d channels", len(updated))

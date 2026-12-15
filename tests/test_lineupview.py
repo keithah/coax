@@ -1831,6 +1831,74 @@ class Orders(Served):
         self.assertIn("share Channels DVR source", body.get("error", ""))
         self.assertIs(next(c for c in self.store.get()["channels"] if c["id"] == 8).get("enabled"), False)
 
+    def _split_clash_setup(self, cfg):
+        # Round 44: main is all-HLS (legacy coaxmain only) beside a main-hls lineup; making
+        # channel 8's TS backup its main stream splits main onto main-hls's source key.
+        cfg["channels"] = [
+            channel(7, "HLS One", "47", "111", streams=[{"provider": "p1", "stream_id": "7", "format": "hls",
+                                                         "url": "https://example.invalid/7.m3u8"}]),
+            channel(8, "Mixed Two", "48", "111", streams=[
+                {"provider": "p1", "stream_id": "8", "format": "hls", "url": "https://example.invalid/8.m3u8"},
+                {"provider": "p1", "stream_id": "9"}])]
+        cfg["lineups"] = [{"id": "main", "name": "Main", "channels": [7, 8], "direct_hls": True},
+                          {"id": "main-hls", "name": "Main HLS", "channels": [7]}]
+
+    def test_attach_order_that_would_split_into_a_collision_is_refused(self):
+        # Round 44: the Status-card reorder route runs the same resulting-state guard as PUT.
+        self.store.update(self._split_clash_setup)
+        code, body = self.req("POST", "/api/channels/8/streams",
+                              {"mode": "order", "streams": [{"provider": "p1", "stream_id": "9"},
+                                                            {"provider": "p1", "stream_id": "8"}]})
+        self.assertEqual(code, 400)
+        self.assertIn("share Channels DVR source", body.get("error", ""))
+        self.assertEqual([s["stream_id"] for s in self.stored(8)], ["8", "9"])   # unchanged
+        code, _body = self.req("POST", "/api/channels/8/streams",
+                               {"mode": "order", "streams": [{"provider": "p1", "stream_id": "8"},
+                                                             {"provider": "p1", "stream_id": "9"}]})
+        self.assertEqual(code, 200)   # a safe reorder still saves
+
+    def test_apply_that_would_split_into_a_collision_is_refused(self):
+        # Round 44: Auto-match apply (whole-list replacement here) is guarded like PUT, atomically.
+        self.store.update(self._split_clash_setup)
+        code, body = self.req("POST", "/api/channels/apply", {"channels": [
+            {"id": 8, "streams": [{"provider": "p1", "stream_id": "9"}, {"provider": "p1", "stream_id": "8"}]}]})
+        self.assertEqual(code, 400)
+        self.assertIn("share Channels DVR source", body.get("error", ""))
+        self.assertEqual([s["stream_id"] for s in self.stored(8)], ["8", "9"])   # unchanged
+        code, body = self.req("POST", "/api/channels/apply", {"channels": [
+            {"id": 8, "guide": {"mode": "gracenote", "station_id": "111"}}]})
+        self.assertEqual(code, 200)   # a guide-only apply still saves
+
+    def test_disabling_the_hls_main_into_a_collision_is_refused(self):
+        # Round 44: Status Disable promotes the TS backup to main, splitting the lineup: refused.
+        self.store.update(self._split_clash_setup)
+        code, body = self.req("POST", "/api/channels/8/feed",
+                              {"provider": "p1", "stream_id": "8", "disabled": True})
+        self.assertEqual(code, 400)
+        self.assertIn("share Channels DVR source", body.get("error", ""))
+        self.assertFalse(any(s.get("disabled") for s in self.stored(8)))   # flag unchanged
+        self.hub.feed_disabled.assert_not_called()
+        self.hub.feed_disabled.return_value = None   # the mock's hubs answer is not JSON-safe
+        code, _body = self.req("POST", "/api/channels/8/feed",
+                               {"provider": "p1", "stream_id": "9", "disabled": True})
+        self.assertEqual(code, 200)   # disabling the backup changes no split: saves
+
+    def test_ignore_numbering_wins_over_the_tv_cache_in_the_game_guard(self):
+        # Round 44: DVR ignore numbering assigns numbers itself, so an empty TV cache must
+        # not make the guard treat the lineup as sending stored numbers (bulk enable here).
+        def setup(cfg):
+            cfg["channels"][1]["number"] = "6000"
+            cfg["channels"][1]["enabled"] = False
+            cfg["lineups"][0]["channels"] = [1, 2]
+            cfg["lineups"][0]["number_lineup"] = "tv1"
+            cfg["lineups"][0]["start_number"] = 100
+            cfg["lineups"][0]["dvr"] = {"numbering": "ignore"}
+        self.store.update(setup)
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]), \
+                mock.patch("app.guide.gracenote.lineup_numbers", return_value={}):
+            code, _body = self.req("POST", "/api/channels/bulk-update", {"ids": [2], "set": {"enabled": True}})
+        self.assertEqual(code, 200)
+
     def test_bulk_enable_at_a_game_held_number_is_refused(self):
         # Round 38: bulk Enable runs the same live-game guard as the single-channel save.
         def setup(cfg):
