@@ -243,7 +243,14 @@ class LiveSyncer:
         return data
 
     def _persist(self):
-        """Save the applied snapshots, owed ids and pending cleanups (best effort, under self.lock)."""
+        """Save the applied snapshots, owed ids and pending cleanups (best effort, serialized
+        on _state_lock so a queue/seed marking from another thread persists a whole snapshot,
+        never an interleaved one)."""
+        with self._state_lock:
+            self._persist_locked()
+
+    def _persist_locked(self):
+        """_persist's body; _state_lock held (or the operation lock's own critical section)."""
         path = self._state_path()
         if not path:
             return
@@ -635,59 +642,37 @@ class LiveSyncer:
     def queue(self, lineup_id):
         """Mark a lineup owed so the next background pass provisions it, without blocking the
         caller on the guide rebuild or the dest server (the Add route). Dropping any stale
-        baseline forces that pass to provision instead of taking the lineup for a first sight;
-        persisted under the lock so a restart keeps the debt. Never waits behind a running
-        pass (the lock is held across remote provision calls): a busy lock hands the marking
-        to a thread that lands it — and wakes the syncer — once the pass finishes."""
-        if self.lock.acquire(blocking=False):
-            try:
-                self._queue_locked(lineup_id)
-            finally:
-                self.lock.release()
-        else:
-            threading.Thread(target=self._queue_blocking, args=(lineup_id,), daemon=True,
-                             name="livetv-queue-%s" % lineup_id).start()
-            return
-        self.request()
-
-    def _queue_blocking(self, lineup_id):
-        with self.lock:
+        baseline forces that pass to provision instead of taking the lineup for a first sight.
+        The marking and its persist run under _state_lock — never the operation lock a
+        provisioning pass holds across remote calls — so the intent is durable before this
+        returns even while a pass runs, and the wake lands with the marker already saved."""
+        with self._state_lock:
             self._queue_locked(lineup_id)
+            self._persist_locked()
         self.request()
 
     def _queue_locked(self, lineup_id):
+        """queue()'s marking; _state_lock held by the caller."""
         self._owed.add(lineup_id)
         self.baseline.pop(lineup_id, None)
         self._gone.discard(lineup_id)
-        self._persist()
 
     def seed_gone(self, lineup_id):
         """Seed owed-gone cleanup for a lineup already deleted from the config (the delete
         route): the next background pass rechecks under the lock, sees it gone, and removes
-        its tuner/guide (a failure stays owed and retries). Never waits behind a pass: the
-        lock is held across remote provision calls, so a busy lock hands the seeding to a
-        thread that seeds as soon as the pass finishes — the delete already returned."""
-        if self.lock.acquire(blocking=False):
-            try:
-                self._seed_gone_locked(lineup_id)
-            finally:
-                self.lock.release()
-        else:
-            threading.Thread(target=self._seed_gone_blocking, args=(lineup_id,), daemon=True,
-                             name="livetv-seed-gone-%s" % lineup_id).start()
-
-    def _seed_gone_blocking(self, lineup_id):
-        with self.lock:
+        its tuner/guide (a failure stays owed and retries). Marking + persist run under
+        _state_lock, never behind the operation lock a provisioning pass holds — the delete
+        returns at once with the marker already durable for the sweep (and for a restart)."""
+        with self._state_lock:
             self._seed_gone_locked(lineup_id)
-        self.request()   # the delete route already woke the syncer once; wake it again now
-        # that the marker it sweeps on actually exists
+            self._persist_locked()
 
     def _seed_gone_locked(self, lineup_id):
+        """seed_gone()'s marking; _state_lock held by the caller."""
         self._gone.add(lineup_id)
         self.baseline.pop(lineup_id, None)
         self._owed.discard(lineup_id)
         self.results.pop(lineup_id, None)
-        self._persist()
 
     def last_result(self, lineup_id):
         return copy.deepcopy(self.results.get(lineup_id))

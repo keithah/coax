@@ -497,7 +497,10 @@ def fetch_catalog(provider, save=True):
             "fc_state": reason,
             # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
             # only this (a bridge id saved as the guide would outlive FC's feed coming back).
-            **({"fc_tvg": resolved.get("xmltv_id") or feed.get((num, name), "")} if sid in bridge else {}),
+            # The feed's own id wins for the guide fill: a preview-resolved id absent from
+            # FC's XMLTV feed names no programme source coax holds, and writing it as the
+            # guide would lose the channel's programmes (the preview id only fills a gap).
+            **({"fc_tvg": feed.get((num, name), "") or resolved.get("xmltv_id") or ""} if sid in bridge else {}),
             **({"drm": drm_block} if drm_block else {}),
         })
     pid = str(provider.get("id"))

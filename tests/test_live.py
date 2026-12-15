@@ -108,8 +108,9 @@ class LiveSyncerTest(unittest.TestCase):
 
     def test_queue_returns_while_a_pass_holds_the_lock(self):
         # queue() must not wait behind a provisioning pass holding the operation lock
-        # across remote calls: it returns at once, and the owed marking lands (with a
-        # wake) from a thread once the lock frees.
+        # across remote calls: the marking runs under the separate state lock, so it
+        # returns at once with the owed intent already persisted (a restart keeps it),
+        # and the pass that wakes provisions the lineup.
         import threading as _threading
         import time as _time
 
@@ -128,14 +129,12 @@ class LiveSyncerTest(unittest.TestCase):
         try:
             self.syncer.queue("main")
             self.assertLess(_time.monotonic() - started, 5)
-            self.assertNotIn("main", self.syncer._owed)   # deferred while the lock is held
+            self.assertIn("main", self.syncer._owed)   # landed synchronously, lock held or not
         finally:
             release.set()
             t.join(5)
-        deadline = _time.monotonic() + 5
-        while "main" not in self.syncer._owed and _time.monotonic() < deadline:
-            _time.sleep(0.05)
-        self.assertIn("main", self.syncer._owed)   # landed once the lock freed
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
 
     def test_baseline_diff_provisions_once_and_refreshes_once(self):
         self.cfg["channels"][0]["name"] = "One HD"     # row hash changes for main only
@@ -1306,20 +1305,14 @@ class LiveAddDeleteAsyncRoutesTest(unittest.TestCase):
 
     def test_delete_with_syncer_lock_held_elsewhere_still_returns(self):
         # A pass provisioning holds syncer.lock across its remote calls; DELETE must not
-        # wait behind it: the config deletion lands and the answer returns at once, and
-        # the _gone seeding is deferred to a thread that seeds once the lock frees.
-        import time as _time
-
+        # wait behind it: the config deletion lands, the answer returns at once, and
+        # the _gone seeding (state lock only) is already durable when it returns.
         self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1"}
         with self.syncer.lock:
             status, body = self.request("DELETE", "/api/lineups/main", timeout=5)
             self.assertEqual((status, body), (200, {"deleted": "main"}))
             self.assertEqual([l["id"] for l in self.cfg["lineups"]], ["kids"])
-            self.assertNotIn("main", self.syncer._gone)   # seeding waits for the lock
-        deadline = _time.monotonic() + 5
-        while "main" not in self.syncer._gone and _time.monotonic() < deadline:
-            _time.sleep(0.05)
-        self.assertIn("main", self.syncer._gone)   # deferred seeding landed on release
+            self.assertIn("main", self.syncer._gone)   # seeded synchronously, lock held or not
 
 
 if __name__ == "__main__":

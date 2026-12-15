@@ -5626,6 +5626,14 @@ class Handler(BaseHTTPRequestHandler):
         find_lineup(cfg, lineup_id)
         if not lazy("app.livetv").live_on(cfg, dest):
             raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
+        # Preflight the two addresses provisioning cannot work without (the card disables
+        # Add in exactly these states): opting in first would leave the lineup queued
+        # behind a background pass that can only fail, over and over.
+        if not ((cfg.get(dest) or {}).get("url") or "").strip():
+            raise ApiError(400, "%s live TV needs its URL set in Settings, Outputs first"
+                           % ondemand.LABELS[dest])
+        if not (((cfg.get("server") or {}).get("base_url") or "").strip()):
+            raise ApiError(400, "coax's base URL must be set in Settings, General first")
         # The opt-in block is what makes the lineup visible to background passes
         # (dest_lineups); queueing alone never provisions a lineup that has none,
         # because the connector only writes the block (with its recorded ids) as

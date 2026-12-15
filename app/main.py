@@ -293,8 +293,14 @@ def main(argv=None):
             log.exception("%s on demand failed to start", cls)
             setattr(app, dest, None)
     # Settle one lineup's livetv programmes doc before its snapshot is taken (the same
-    # settler the server's lazy syncer wires; see app.livetv.make_prog_sync).
-    _prog_sync = importlib.import_module("app.livetv").make_prog_sync(lambda: app.browser)
+    # settler the server's lazy syncer wires; see app.livetv.make_prog_sync). Guarded like
+    # every other optional start here: a livetv import failure must never stop coax from
+    # binding its HTTP listener — live sync then simply settles on later passes.
+    try:
+        _prog_sync = importlib.import_module("app.livetv").make_prog_sync(lambda: app.browser)
+    except Exception:  # noqa: BLE001 - coax works without the settler
+        log.exception("the live programmes settler could not be wired; live sync proceeds unsettled")
+        _prog_sync = None
     app.jellyfin_live = start_live_sync(store, "jellyfin", app.jellyfin, prog_sync=_prog_sync) if app.jellyfin else None
     app.emby_live = start_live_sync(store, "emby", app.emby, prog_sync=_prog_sync) if app.emby else None
     try:

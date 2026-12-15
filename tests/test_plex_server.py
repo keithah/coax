@@ -1004,11 +1004,29 @@ class FacadeTest(unittest.TestCase):
         resp, _body = self.request("/playQueues/77", method="PUT", accept="application/json")
         self.assertEqual(resp.status, 200)
         self.assertIn(("PUT", "/playQueues/77"), self.sidecar.requests)
+        resp, body = self.request("/playQueues/77/items/1", method="DELETE", accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        self.assertEqual(json.loads(body)["path"], "/playQueues/77/items/1")
+        resp, body = self.request("/playQueues/77", accept="application/json")
+        self.assertEqual(resp.status, 200, body)   # item delete kept the queue's routing
         resp, body = self.request("/playQueues/77", method="DELETE", accept="application/json")
         self.assertEqual(resp.status, 200, body)
         self.assertEqual(json.loads(body)["path"], "/playQueues/77")
         self.assertEqual(self.request("/playQueues/77", accept="application/json")[0].status, 404)
         self.assertEqual(self.request("/playQueues/78", accept="application/json")[0].status, 404)
+
+    def test_livetv_playqueue_registration_expires_and_renews(self):
+        uri = urllib.parse.quote("device://tv.plex.grabbers.hdhomerun/1A2B3C4D", safe="")
+        resp, _body = self.request("/playQueues?type=video&uri=" + uri, method="POST", accept="application/json")
+        self.assertEqual(resp.status, 200)
+        with self.service._livetv_lock:
+            self.service._livetv_queues[77] = time.monotonic() + 10   # nearly expired
+        resp, _body = self.request("/playQueues/77", accept="application/json")
+        self.assertEqual(resp.status, 200)   # renewed on use
+        with self.service._livetv_lock:
+            self.assertGreater(self.service._livetv_queues[77], time.monotonic() + 3600)
+            self.service._livetv_queues[77] = time.monotonic() - 1   # expired
+        self.assertEqual(self.request("/playQueues/77", accept="application/json")[0].status, 404)
 
     def test_livetv_transcode_session_fetches_pass_through(self):
         self.sidecar.requests.clear()
@@ -1055,15 +1073,18 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(resp.status, 200, body)
         self.assertEqual(json.loads(body)["path"], "/video/:/transcode/universal/session/s9/0/0.m4s")
 
-    def test_livetv_registry_token_gate_expiry_and_eviction(self):
+    def test_livetv_registry_expiry_and_eviction(self):
         livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
         registry = self.service._livetv_transcodes
-        # A registered session's segment fetch needs a token, like the owned route's.
+        # A registered session's segment fetch passes through tokenless too, like every
+        # passthrough (the sidecar itself refuses strangers; check_closed guards that).
         resp, _body = self.request(
             "/video/:/transcode/universal/decision?path=%s&session=exp1" % livetv_path, accept="application/json")
         self.assertEqual(resp.status, 200)
-        resp, _body = self.request("/video/:/transcode/universal/session/exp1/0/0.m4s", token=None)
-        self.assertEqual(resp.status, 401)
+        resp, body = self.request("/video/:/transcode/universal/session/exp1/0/0.m4s", token=None,
+                                  accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        self.assertEqual(json.loads(body)["path"], "/video/:/transcode/universal/session/exp1/0/0.m4s")
         # Expiry: past its deadline the registration no longer routes (owned 404, not the echo).
         with self.service._livetv_lock:
             registry["exp1"] = time.monotonic() - 1

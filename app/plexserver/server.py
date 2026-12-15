@@ -774,7 +774,10 @@ class PlexHandler(BaseHTTPRequestHandler):
     def h_ack(self, *_args):
         if _args and self.route_path.startswith("/playQueues/") and self._livetv_queue(_args[0]):
             status = self._passthrough(self.command)
-            if status is None or status < 400 or status == 404:
+            # Only a whole-queue DELETE forgets the routing; deleting one item of the
+            # queue (/playQueues/<id>/items/...) leaves the queue itself live.
+            if re.fullmatch(r"/playQueues/\d+", self.route_path or "") and \
+                    (status is None or status < 400 or status == 404):
                 with self.service._livetv_lock:
                     self.service._livetv_queues.pop(int(_args[0]), None)
             return status
@@ -1522,9 +1525,9 @@ class PlexHandler(BaseHTTPRequestHandler):
 
     def h_transcode_file(self, sid, _stream, name):
         if self._foreign_transcode(sid):
-            if not authmod.token_of(self.headers, self.query):
-                raise Refused(401, "Unauthorized")   # the owned route checks its token before
-                # serving a segment; a registered sidecar session gets no easier ride
+            # No facade token check here, like every passthrough: the sidecar itself refuses
+            # strangers (check_closed fails the listener closed if it ever accepts a canary),
+            # and the owned route likewise serves a started conversion tokenless to its owner.
             return self._passthrough(self.command)
         transcoder = self.service.transcoder
         token = authmod.token_of(self.headers, self.query)
@@ -1669,13 +1672,16 @@ class PlexHandler(BaseHTTPRequestHandler):
             numeric = int(queue_id)
         except (TypeError, ValueError):
             return False
+        now = time.monotonic()
         with self.service._livetv_lock:
             until = self.service._livetv_queues.get(numeric)
             if until is None:
                 return False
-            if until <= time.monotonic():
+            if until <= now:
                 self.service._livetv_queues.pop(numeric, None)
                 return False
+            self.service._livetv_queues.pop(numeric, None)   # renew: a queue in use stays routed
+            self.service._livetv_queues[numeric] = now + LIVETV_TRANSCODE_TTL
         return self.service.queues.get(numeric) is None
 
     def h_queue_create(self):

@@ -1071,10 +1071,11 @@ class JellyfinLiveTests(unittest.TestCase):
             self.assertEqual(where["dest_url"], captured)
             self.assertNotEqual(where["dest_url"], "http://moved:8096")
 
-    def test_tuner_recreate_clears_guide_id_and_guide_failure_leaves_none(self):
-        # J3: the tuner is deleted server-side and recreated with a new Id; the old guide_id
-        # (enabled for the replaced tuner) must be cleared in the same save, so a guide
-        # failure leaves no stale guide_id in either record.
+    def test_tuner_recreate_keeps_guide_id_until_the_guide_save_lands(self):
+        # J3 revised: the tuner is deleted server-side and recreated with a new Id; the old
+        # guide_id stays recorded until the guide save repopulates it — clearing it in the
+        # tuner save would lose the only reference to the old guide if the guide update then
+        # fails (retry adopts it by Id/path; Remove in the window can still delete it).
         self.sync.provision("main")
         old = dict(self.cfg["lineups"][0]["jellyfin"])
         clears = []
@@ -1093,10 +1094,10 @@ class JellyfinLiveTests(unittest.TestCase):
             self.sync._live_save = original_save
         self.assertNotEqual(self.fake.tuners[0]["Id"], old["tuner_id"])
         tuner_save = next(f for f in clears if f.get("tuner_id"))
-        self.assertEqual(tuner_save.get("guide_id"), "")          # cleared in the tuner save itself
+        self.assertNotIn("guide_id", tuner_save)                  # retained until the guide save lands
         for where in (self.cfg["lineups"][0]["jellyfin"], self.sync.state["livetv"]["main"]):
             self.assertEqual(where["tuner_id"], self.fake.tuners[0]["Id"])
-            self.assertEqual(where.get("guide_id"), "")           # no stale guide beside the new tuner
+            self.assertEqual(where.get("guide_id"), old["guide_id"])   # still references the adoptable guide
         # the final guide save repopulates it once the guide can be saved
         self.fake.xml_ready = True
         result = self.sync.provision("main")

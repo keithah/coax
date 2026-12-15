@@ -508,14 +508,12 @@ class Jellyfin:
                                     % (self.LABEL, m3u_url))
             now = _iso(time.time())
             # J3: a tuner created (or adopted) here under a new Id is a new tuner, and the guide
-            # recorded against the previous one is not its guide: clear guide_id in the same save
-            # (the guide save below repopulates it; a guide failure leaves no stale guide_id
-            # pointing at a guide enabled for the replaced tuner).
-            fresh_tuner = bool(tuner_id) and tuner_id != recorded_tuner
+            # recorded against the previous one is not its guide — but its Id is kept until the
+            # guide save below repopulates it: clearing it here, before the guide update, would
+            # lose the only reference to the old guide if that update fails (Retry then adopts
+            # it by Id/path and re-points it; Remove in the window can still delete it).
             tuner_fields = {"tuner_id": tuner_id, "name": name, "url": m3u_url, "xmltv_url": xml_url,
                             "base_url": ((cfg.get("server") or {}).get("base_url") or "")}
-            if fresh_tuner:
-                tuner_fields["guide_id"] = ""
             self._live_save(lineup_id, dest_url=dest_url, **tuner_fields)
             entry = dict(self.state["livetv"][lineup_id])
             entry.setdefault("added_at", now)
