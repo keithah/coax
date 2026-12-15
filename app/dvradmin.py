@@ -612,9 +612,8 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
         if up and observed_down:
             return {"ok": True, "state": "up", "path": before_path}
         if up:                              # enabled, but no bounce was ever observed and the
-            log.warning("Channels DVR restore: the server answers enabled on the first poll "
-                        "after an unanswered restore dispatch; no bounce was observed, so the "
-                        "restore is unconfirmed, not up")
+            log.warning("Channels DVR restore: the server answers enabled before any bounce "
+                        "was observed; the restore is unconfirmed, not up")
             remaining = deadline - clock()  # never re-enable a server that is already up:
             if remaining <= 0:              # it never went down, so there is nothing to fix
                 return {"ok": False, "state": "unconfirmed", "path": before_path}

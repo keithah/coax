@@ -724,7 +724,19 @@ class LiveSyncer:
             if not res.get("ok") and not error:
                 error = res.get("error", "")
         shadowed = False
-        for entry in (getattr(self.connector, "state", {}) or {}).get("livetv", {}).values():
+        # Same snapshot discipline for the connector's live state (mutated under its own
+        # lock by provision/save on other threads): copy with retries, never iterate live.
+        entries = None
+        for _attempt in range(3):
+            try:
+                entries = list((getattr(self.connector, "state", {}) or {}).get("livetv", {}).values())
+                break
+            except RuntimeError:
+                continue
+        if entries is None:
+            log.warning("%s live: could not snapshot connector state for the status summary", self.dest)
+            entries = []
+        for entry in entries:
             if isinstance(entry, dict) and entry.get("shadowed"):
                 shadowed = True
         return {"enabled": live_on(cfg, self.dest), "lineups": [l["id"] for l in opted], "served": served,
