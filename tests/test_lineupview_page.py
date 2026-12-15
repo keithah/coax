@@ -234,6 +234,21 @@ console.log(JSON.stringify(out));
                   channel(3, "Next", "", lineups=["main"])]
         got = self.run_js("return numberClashes([1, 3], %s, 40, 1, false);" % json.dumps(chans2))
         self.assertEqual(got, [])
+        # Round 15: an earlier event target assigned the same rounded number does not double the
+        # next target either (40.01 and 40.02 both round to 40.0; the event source sends neither).
+        chans3 = [channel(1, "Event 01", "", lineups=["main"], event=True),
+                  channel(3, "Next", "", lineups=["main"])]
+        got = self.run_js("return numberClashes([1, 3], %s, 40.01, 0.01, false);" % json.dumps(chans3))
+        self.assertEqual(got, [])
+
+    def test_pills_name_a_fastchannels_blocked_stream(self):
+        # Round 15: a FastChannels-blocked first stream is skipped for "plays first" and its pill
+        # (tooltip and accessible text) says why it cannot play, like disabled/vanished ones.
+        ch = channel(7, "Raccoon Network HD", stream("p1", "71", fc_state="inactive"), stream("p1", "72"))
+        html = self.run_js("return pillsHtml(%s, %s);" % (json.dumps(ch), json.dumps(PROVIDERS)))
+        self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), ["", " first"])
+        self.assertIn("blocked by FastChannels", html)
+        self.assertIn("(FastChannels blocked)", html)
 
     def test_a_channel_the_view_does_not_know_yet_is_on_the_dvr_tab(self):
         new = channel(9, "Mole Mysteries", stream("p1", "19"))
@@ -2509,7 +2524,7 @@ const toastError = () => {};
 let S = { sort: "manual", view: null };
 const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
 const timers = [], clears = [];
-""" + grab("loadView")
+""" + grab("armViewFollow") + grab("loadView")
         got = self.run_js_async(setup, """
 const stubTimers = () => {
   globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return 4242; };
@@ -2585,9 +2600,10 @@ return [first, recheck, depth0];""")
                                [None, [["Could not read the lineup", "boom"]], 1]])
 
     def test_side_panel_double_click_while_opening_reads_the_channel_once(self):
-        # Round 11 A: sidePanel reserves S._panelOpening synchronously, so a second call for the same
-        # channel while the first read is pending returns at once (one getChannel, one modal); the
-        # wrapped m.close releases the reservation, so a later call reads and opens again.
+        # Round 11 A, updated Round 15: sidePanel takes a per-request token synchronously; a second
+        # call while the first read is pending supersedes it (two getChannels, still one modal --
+        # only the latest read owns the token and opens); the wrapped m.close releases the token,
+        # so a later call reads and opens again.
         stored = [{"provider": "p1", "stream_id": "11", "name": "A"},
                   {"provider": "p2", "stream_id": "21", "name": "B"}]
         got = self.run_js_async(self.panel_setup(stored, 'return { id: 1, streams: body.streams };'), """
@@ -2600,12 +2616,12 @@ resolveGate({ id: 1, name: "Raccoon", streams: [
   { provider: "p1", stream_id: "11", name: "A" },
   { provider: "p2", stream_id: "21", name: "B" }] });
 await p1; await p2;
-const opened = [getCalls, modalCalls, S._panelOpening];
+const opened = [getCalls, modalCalls, S._panelToken];
 lastModal.close();   // the wrapped close captured from openModal's return
-const afterClose = [S._panelOpening, origCloseCalls];
+const afterClose = [S._panelToken, origCloseCalls];
 await sidePanel(ch0);
-return [during, opened, afterClose, [getCalls, modalCalls, S._panelOpening]];""")
-        self.assertEqual(got, [[1, 0], [1, 1, 1], [None, 1], [2, 2, 1]])
+return [during, opened, afterClose, [getCalls, modalCalls, S._panelToken]];""")
+        self.assertEqual(got, [[2, 0], [2, 1, 2], [None, 1], [3, 2, 3]])
 
     def test_enabled_save_mirrors_the_switch_on_both_twin_rows(self):
         # Round 11 B: saving data-enabled syncs every tr[data-id] row for the channel: both [data-enabled]
@@ -3209,6 +3225,92 @@ release({enabled: false});
 await pending;
 return [calls, errs];""")
         self.assertEqual(got, [[[1, {"enabled": False}]], []])
+
+
+    def test_preview_picker_returning_to_its_default_restores_the_original_proposal(self):
+        # Round 15: with [disabled A, B, C] and B already playing first, choosing C in the picker
+        # then switching back to B restores the initial proposal (stored order kept), instead of
+        # rebuilding it with B moved to the head.
+        ch = channel(1, "Raccoon Network HD", stream("p2", "20", disabled=True), stream("p2", "21"),
+                     stream("p2", "22"), stream("p1", "11"))
+        setup = """
+const calls = [];
+const handlers = {};
+const applyBtn = { disabled: false, onclick: null };
+const check = { checked: true };
+const toEl = { textContent: "" };
+const el = { addEventListener(n, f) { handlers[n] = f; },
+             querySelector: (s) => (s === "[data-uf]:checked" ? (check.checked ? check : null)
+               : s === '[data-uf="0"]' ? check : toEl) };
+const api = { streamOrders: async (items) => { calls.push(["streamOrders", items]); return {updated: [1], stale: []}; } };
+const busy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const checkHtml = () => "";
+const icon = () => "";
+const esc = String;
+const openModal = () => ({ el, close() { calls.push(["close"]); } });
+const $ = () => applyBtn;
+const reload = async () => { calls.push(["reload"]); return true; };
+const autoMatch = () => {};
+let S = { view: { matches: {} }, providers: [], channels: [] };
+""" + grab("useFirstPreview")
+        got = self.run_js_async(setup, """
+useFirstPreview("p2", %s);
+const sel = { dataset: { ufChoice: "0" }, value: "1" };
+const pick = () => handlers.change({ target: { matches: () => false, closest: (s) => s === "[data-uf-choice]" ? sel : null } });
+pick();
+sel.value = "0";
+pick();
+await applyBtn.onclick({ currentTarget: applyBtn });
+await new Promise((r) => setTimeout(r, 10));
+return calls;""" % json.dumps([ch]))
+        self.assertEqual(got[0], ["streamOrders", [{
+            "id": 1,
+            "was": [{"provider": "p2", "stream_id": "20", "disabled": True},
+                    {"provider": "p2", "stream_id": "21"},
+                    {"provider": "p2", "stream_id": "22"},
+                    {"provider": "p1", "stream_id": "11"}],
+            "streams": [{"provider": "p2", "stream_id": "20", "disabled": True},
+                        {"provider": "p2", "stream_id": "21"},
+                        {"provider": "p2", "stream_id": "22"},
+                        {"provider": "p1", "stream_id": "11"}]}]])
+
+    def test_overlapping_panel_reads_open_only_the_latest_panel(self):
+        # Round 15: A pending, B clicked, A clicked again: only the latest read (the second A)
+        # owns the panel token, so exactly one panel opens however the reads resolve.
+        setup = """
+const calls = [], titles = [], resolvers = [];
+const chA = { id: 1, name: "Raccoon A", streams: [] };
+const chB = { id: 2, name: "Raccoon B", streams: [] };
+const api = {
+  getChannel: (id) => new Promise((res) => resolvers.push(() => res({ id, name: id === 1 ? "Raccoon A" : "Raccoon B", streams: [{ provider: "p1", stream_id: "11" }] }))),
+  updateChannel: async (id, body) => { calls.push(["update", body]); return { id, streams: body.streams }; },
+};
+const orderList = () => () => {};
+const openModal = (opts) => { titles.push(opts.title);
+  return { el: { classList: { add() {} }, addEventListener() {}, parentElement: { classList: { add() {} } } },
+           close() { this.closed = true; } }; };
+const switchHtml = () => "";
+const icon = () => "";
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (what, err) => calls.push(["toastError", what, err && err.message]);
+const settleHeld = () => {}, refreshPendingBar = () => {}, renderRows = () => {}, loadView = () => {};
+const guideModal = () => {}, editModal = () => {}, lineupModal = () => {}, streamsModal = () => {};
+const providerName = (provs, id) => id;
+const chById = (id) => (id === 1 ? chA : chB);
+let S = { providers: [], channels: [chA, chB], pending: new Map() };
+const refKey = (s) => s.provider + ":" + s.stream_id;
+""" + grab("const streamRefs") + grab("const allDisabled") + grab("const KEEP_ONE") + grab("playFirstRefusal") + grab("sidePanel")
+        got = self.run_js_async(setup, """
+const pA1 = sidePanel(chA);
+const pB = sidePanel(chB);
+const pA2 = sidePanel(chA);
+resolvers.forEach((r) => r());
+await Promise.allSettled([pA1, pB, pA2]);
+return [titles, resolvers.length];""")
+        self.assertEqual(got, [["Raccoon A"], 3])
 
 
 if __name__ == "__main__":

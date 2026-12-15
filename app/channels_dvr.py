@@ -1157,7 +1157,9 @@ class Syncer:
             except Exception as exc:  # noqa: BLE001 - the syncer must never raise
                 result.update(ok=False, error=str(exc))
                 log.exception("Channels DVR sync for lineup %s failed", lineup_id)
-            self.results[lineup_id] = result
+            # The per-part flags above exist only so _did_push can see a partial push on the dict
+            # this pass returns; the stored (and API-returned) result keeps the public shape.
+            self.results[lineup_id] = {k: v for k, v in result.items() if k not in ("refreshed_ts", "refreshed_hls")}
             return copy.deepcopy(result)
 
     def _moved(self, lineup_id, was, now):

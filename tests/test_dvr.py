@@ -313,9 +313,11 @@ class AddTests(DvrTestCase):
         self.assertEqual(pushed, [1])
         result = syncer.last_result("cable")
         self.assertFalse(result["ok"])
-        self.assertTrue(result["refreshed_ts"])
-        self.assertFalse(result.get("refreshed_hls"))
-        self.assertTrue(dvr.Syncer._did_push(result))
+        # Round 15: the per-part flags that let _did_push see the partial push are internal to
+        # the pass; the stored result keeps the public shape (pushed == [1] above is the proof
+        # _did_push still saw the TS part land).
+        self.assertNotIn("refreshed_ts", result)
+        self.assertNotIn("refreshed_hls", result)
 
     def test_tuner_count_is_always_six(self):
         # The lines allow 4 and the provider 3: coax enforces those itself, so the DVR may tune 6.

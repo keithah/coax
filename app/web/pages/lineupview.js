@@ -108,7 +108,7 @@ export function numberClashes(ids, channels, start, step, onlyEnabled, positiona
     const shown = shownList[i];
     const held = holders.some((h) => tenthsOf(Number(h.number)) === given && sharesStored(h, t));
     const doubled = targets.slice(0, i).some((o, j) =>
-      givens[j] === given && sharesStored(o, t));
+      !o.event && givens[j] === given && sharesStored(o, t));   // an event source as an earlier target sends no number either
     if ((held || doubled) && !clashes.includes(shown)) clashes.push(shown);
   });
   return clashes;
@@ -132,8 +132,8 @@ export function pillsHtml(channel, providers) {
   const first = streams.findIndex(isPlayable);
   return streams.map((s, i) => {
     const cls = ["ppill", i === first ? "first" : "", s.disabled ? "off" : "", s.missing ? "gone" : ""].filter(Boolean).join(" ");
-    const sub = [i === first ? "Plays first" : `Stream ${i + 1}`, name(s.provider), s.disabled && "disabled", s.provider_off && "provider switched off", s.missing && "vanished from the provider"].filter(Boolean).join(" · ");
-    const note = [i === first ? "plays first" : "", s.disabled ? "disabled" : "", s.provider_off ? "provider off" : "", s.missing ? "vanished" : ""].filter(Boolean).join(", ");
+    const sub = [i === first ? "Plays first" : `Stream ${i + 1}`, name(s.provider), s.disabled && "disabled", s.provider_off && "provider switched off", s.missing && "vanished from the provider", s.fc_state && "blocked by FastChannels"].filter(Boolean).join(" · ");
+    const note = [i === first ? "plays first" : "", s.disabled ? "disabled" : "", s.provider_off ? "provider off" : "", s.missing ? "vanished" : "", s.fc_state ? "FastChannels blocked" : ""].filter(Boolean).join(", ");
     return `<span class="${cls}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(sub)}" data-pop-always>${esc(name(s.provider))}${note ? ` <span class="sr-only">(${esc(note)})</span>` : ""}</span>`;
   }).join("");
 }

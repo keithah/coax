@@ -163,9 +163,20 @@ let viewTimer = null;
 // it would compare the new coax output with the old DVR state and leave a stale "DVR differs".
 // Two bounded rechecks 6 s apart, starting only once each read settles, clear it once the push
 // (and the server's cache drop) has landed; a new read cancels a pending recheck, so an earlier
-// save's timer can never supersede a later save's read. After the rechecks the view keeps
-// following live game rows on a slow timer while the page stays open (they come and go with
-// the clock, and a round trip is two of the server's own 300 s in spirit: one tick).
+// save's timer can never supersede a later save's read. After the rechecks, the view follows
+// live game rows on a 300 s timer (the syncer's tick): games start and end with the clock
+// while the page stays open. The timer pauses while the tab is hidden, so a background tab
+// never keeps loading the server.
+// The slow follow behind loadView's rechecks: re-armed every 300 s while this page is open,
+// but a hidden tab only re-arms (no read), so it never keeps loading the server in the background.
+function armViewFollow(st) {
+  clearTimeout(viewTimer);
+  viewTimer = setTimeout(() => {
+    if (S !== st) return;
+    if (document.hidden) { armViewFollow(st); return; }
+    loadView(2);
+  }, 300000);
+}
 async function loadView(depth = 0) {
   if (!S) return;   // a save that lands after leaving the page must not read state that is gone
   const st = S, seq = ++viewSeq;
@@ -185,8 +196,7 @@ async function loadView(depth = 0) {
     clearTimeout(viewTimer);
     viewTimer = setTimeout(() => { if (S === st) loadView(depth + 1); }, 6000);
   } else {
-    clearTimeout(viewTimer);
-    viewTimer = setTimeout(() => { if (S === st) loadView(2); }, 300000);
+    armViewFollow(st);
   }
   if (failed && depth > 0) return;   // a background recheck failing keeps the last good view, quietly
   S.view = v;
@@ -1232,6 +1242,9 @@ async function deleteSelected() {
 // one streamOrders save of the checked changes, stripped to id, was and streams; a 400 keeps the dialog open.
 function useFirstPreview(providerId, channels) {
   const plan = planUseFirst(providerId, channels, S.view?.matches || {});
+  // Each change's proposed default, kept so picking back to it restores the original proposal
+  // exactly (a true no-op) instead of rebuilding an order with the default moved to the head.
+  for (const ch of plan.changes) { ch.homeChoice = ch.to; ch.homeStreams = ch.streams; }
   const pname = providerName(S.providers, providerId);
   if (!plan.changes.length && !plan.skipped.length) {
     toast("Already first", `${pname} already plays first on the selected channels.`, "info", 2500);
@@ -1266,10 +1279,11 @@ function useFirstPreview(providerId, channels) {
     const ch = plan.changes[i];
     const choice = ch.choices[Number(sel.value)];
     ch.to = choice;
-    ch.streams = [
-      {provider: String(choice.provider), stream_id: String(choice.stream_id)},
-      ...(ch.uniqRefs || ch.was).filter((r) => !(String(r.provider) === String(choice.provider) && String(r.stream_id) === String(choice.stream_id)))
-    ];
+    ch.streams = ch.homeChoice && String(choice.provider) === String(ch.homeChoice.provider)
+        && String(choice.stream_id) === String(ch.homeChoice.stream_id)
+      ? ch.homeStreams
+      : [{provider: String(choice.provider), stream_id: String(choice.stream_id)},
+         ...(ch.uniqRefs || ch.was).filter((r) => !(String(r.provider) === String(choice.provider) && String(r.stream_id) === String(choice.stream_id)))];
     const toEl = m.el.querySelector(`[data-uf-to="${i}"]`);
     if (toEl) toEl.textContent = `${refLabel(ch.from)} → ${refLabel(ch.to)}`;
   });
@@ -2191,14 +2205,16 @@ function streamsModal(c) {
 // promotion or a Disable from the Status card since the page loaded is not saved over.
 async function sidePanel(c) {
   const st = S;
-  // Reserve the panel before the read: a second click while it is pending must not open a duplicate
-  // panel with its own edit queue for the same channel (the top one closing showed the stale draft).
-  if (st && st._panelOpening === c.id) return;
-  if (st) st._panelOpening = c.id;
-  const releasePanel = () => { if (st && st._panelOpening === c.id) st._panelOpening = null; };
+  // Reserve the panel before the read with a token: only the latest click's read may open it, so
+  // overlapping reads (A pending, B clicked, A clicked again) cannot open duplicate panels with
+  // separate edit queues. A superseded read drops out silently.
+  const token = st ? (st._panelSeq = (st._panelSeq || 0) + 1) : 0;
+  if (st) st._panelToken = token;
+  const mine = () => !!st && S === st && st._panelToken === token;
+  const releasePanel = () => { if (st && st._panelToken === token) st._panelToken = null; };
   try { Object.assign(c, await api.getChannel(c.id)); }
-  catch (err) { releasePanel(); toastError("Could not load the channel", err); return; }
-  if (S !== st) { releasePanel(); return; }
+  catch (err) { releasePanel(); if (!mine()) return; toastError("Could not load the channel", err); return; }
+  if (!mine()) { releasePanel(); return; }
   const streams = (c.streams || []).map((s) => ({ ...s }));
   let saved = streams.map((s) => ({ ...s }));
   const m = openModal({

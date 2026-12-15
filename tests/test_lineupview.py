@@ -120,6 +120,11 @@ class Rows(Case):
             # Round 14: the literal sent number, not output.numbered's own answer (build reads its
             # rows from that same call, so comparing the two could not catch a wrong precedence).
             self.assertEqual([r["number"] for r in view["rows"] if not r["game"]], ["40"])
+        # Round 15: the note follows the very read numbering used, even if a later read would differ
+        # (the cache can be replaced between two reads): first read empty, second readable -> no note.
+        with mock.patch("app.guide.gracenote.lineup_numbers",
+                        side_effect=[{"stations": {}}, {"stations": {"111": "10"}}]):
+            self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "")
         # Round 14: a TV-numbered lineup with nothing to number never asks the DVR for its numbers
         # (output._real_numbers returns early on an empty lineup, and the note follows suit).
         cfg["lineups"] = [{"id": "empty", "channels": [], "number_lineup": "USA-X", "number_lineup_name": "Cable Town"}]
@@ -146,6 +151,20 @@ class Rows(Case):
         self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-old", "number": "41",
                                           "name": "Old Hls", "retired": "hls"}])
         self.assertTrue(view["lineups"][0]["added"])
+
+    def test_a_numbering_fallback_lists_only_what_the_playlist_sends(self):
+        # Round 15: when numbering raises, the fallback rows are output.listing's channels (enabled,
+        # provider on), not every config channel in the lineup: disabled, event-source and
+        # switched-off-provider channels the playlist never sends get no row (and no "missing" diff
+        # no Sync could clear), while a source-only channel is numbered as elsewhere.
+        cfg = config([channel(1, "Sent", "40"), channel(2, "Off", "41", enabled=False),
+                      channel(3, "Slot 01", "42"), channel(4, "Gone Provider", "43", providers=("p2",))],
+                     [{"id": "main", "channels": [1, 2, 3, 4]}],
+                     [{"id": "p1", "groups": ["News"]}, {"id": "p2", "enabled": False}])
+        with mock.patch("app.lineupview.output.numbered", side_effect=RuntimeError("boom")):
+            view = lineupview.build(cfg, {}, [device("M3U-coaxmain", theirs("coax-1", "40", "Sent"))])
+        self.assertEqual([(r["channel"], r["number"], r["diff"]) for r in view["rows"] if not r["game"]],
+                         [(1, "40", []), (3, "42", ["missing"])])
 
     def test_not_sent_reasons(self):
         channels = [channel(1, "Sent"), channel(2, "Slot 02", enabled=False), channel(3, "Off", enabled=False),
@@ -497,6 +516,25 @@ class Route(Served):
         with mock.patch("app.channels_dvr.devices", side_effect=swapped):
             view = get()
         self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
+
+    def test_route_retries_a_failed_devices_read_instead_of_serving_its_error(self):
+        # Round 15: a failed read is never fresh, so the next request (the page's recheck seconds
+        # later) really reads again instead of re-serving the cached error for 30 s.
+        answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+        get = self.serve("http://dvr.example:8089")
+        calls = []
+
+        def flaky(_cfg):
+            calls.append(1)
+            if len(calls) == 1:
+                raise channels_dvr.DvrError("could not reach Channels DVR")
+            return answer
+
+        with mock.patch("app.channels_dvr.devices", side_effect=flaky):
+            first, second = get(), get()
+        self.assertEqual((first["checked"], first["error"] != ""), (False, True))
+        self.assertEqual((second["checked"], second["error"]), (True, ""))
+        self.assertEqual(len(calls), 2)
 
     def test_concurrent_reads_share_one_dvr_read(self):
         answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]

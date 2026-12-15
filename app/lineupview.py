@@ -5,7 +5,7 @@ import logging
 import time
 
 from app import channels_dvr
-from app.guide import gracenote, output
+from app.guide import output
 from app.guide.dvrguide import _station, _text
 from app.guide.events import stream_in_event_group
 
@@ -51,6 +51,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         # own part source (as channels_dvr._numbers computes it), counted per part over the playlist order.
         dvr_start = (int(first) if first.isdigit() else 0) if renumbers else None
         places = {part: 0 for part in parts}
+        stations_used = []
         try:
             if numbered_cfg and lineup.get("sort") == "provider":
                 if not pnum_done:
@@ -58,20 +59,25 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
                 ncfg = pnum_cfg
             else:
                 ncfg = cfg
-            numbered = output.numbered(ncfg, lid)
+            numbered = output.numbered(ncfg, lid, stations_used)
         except Exception:  # noqa: BLE001 - one lineup that will not number must not fail the whole view
             log.exception("could not number lineup %s for the lineup view", lid)
-            member = set(lineup.get("channels") or [])
-            numbered = [(ch, str(ch.get("number") or ""), ch.get("name") or "")
-                        for ch in cfg.get("channels") or [] if ch["id"] in member]
-        # The read-only note names who numbers the lineup. A TV lineup's name only when its numbers can
-        # be read: without stations output._real_numbers sends each channel's own number, made unique,
-        # which the page must show (and let the user edit) as coax numbers, not as the TV lineup's. A
-        # TV lineup takes precedence over a start number either way (output.numbered checks it first),
-        # so an unreadable one gets no note, never the start number. Asked only with entries to number:
-        # output._real_numbers returns early on an empty lineup without asking the DVR either.
-        if lineup.get("number_lineup") and not renumbers and any(not output.is_game(ch) for ch, _n, _nm in numbered) \
-                and _tv_numbers_readable(cfg, lineup):
+            # Only what the playlist sends (output.listing's filters): inventing rows for channels
+            # it never sends would badge them "missing" against every Sync. Unlistable: no rows.
+            try:
+                numbered = [(ch, str(ch.get("number") or ""), ch.get("name") or "")
+                            for ch in output.listing(cfg, lineup)]
+            except Exception:  # noqa: BLE001
+                log.exception("could not list lineup %s for the lineup view", lid)
+                numbered = []
+        # The read-only note names who numbers the lineup. A TV lineup's name only when numbering
+        # actually used its stations (stations_used is that very read, so note and numbers cannot
+        # disagree): without stations output._real_numbers sends each channel's own number, made
+        # unique, which the page must show (and let the user edit) as coax numbers, not as the TV
+        # lineup's. A TV lineup takes precedence over a start number either way (output.numbered
+        # checks it first), so an unreadable one gets no note, never the start number. An empty
+        # lineup never reaches the read (stations_used stays empty), as output.numbered intends.
+        if lineup.get("number_lineup") and not renumbers and stations_used and stations_used[0]:
             note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
         lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added})
         ids = {part: set() for part in parts}
@@ -129,13 +135,6 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
     return {"checked": devices is not None, "checked_at": int(time.time()) if devices is not None else 0, "error": "",
             "lineups": lineups, "rows": rows, "extra": extra, "not_sent": _not_sent(cfg, sent), "others": others,
             "matches": _matches(cfg, catalogs)}
-
-
-def _tv_numbers_readable(cfg, lineup):
-    """Whether the TV lineup's numbers can be read (gracenote.lineup_numbers, memoized; output.numbered
-    reads the same copy). Without stations the lineup sends each channel's own number, made unique."""
-    cdvr = ((cfg.get("channels_dvr") or {}).get("url") or "").strip()
-    return bool(gracenote.lineup_numbers(cdvr, lineup["number_lineup"]).get("stations"))
 
 
 def _part_of(cfg, lineup, ch):
