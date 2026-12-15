@@ -524,6 +524,11 @@ def _generate(lineup_id, cfg, browser, now, path):
             # Channels without browser data, for fallback copy below.
             needs_fallback = []
 
+            # Game entries computed up front (a failure propagates: see step 4), their
+            # <channel> elements written with the shells so no <programme> precedes the
+            # <channel> it references.
+            game_chans, game_progs = xmltv.game_entries(cfg, lineup_id, now=now)
+
             # 1. Shell <channel> elements for every non-game listed channel.
             for ch in listed:
                 if output.is_game(ch):
@@ -534,6 +539,9 @@ def _generate(lineup_id, cfg, browser, now, path):
                 ch_int_id = ch["id"]
                 if ch_int_id not in found:
                     needs_fallback.append(ch)
+            for elem in game_chans:
+                elem.tail = "\n"
+                f.write("  " + ET.tostring(elem, encoding="unicode"))
 
             # 2. Programme elements from browser.programmes() per channel.
             for ch in listed:
@@ -556,11 +564,9 @@ def _generate(lineup_id, cfg, browser, now, path):
             # 4. Game channel entries verbatim. A failure here propagates (generate()
             # keeps the previous file and records no built key, so the next pass retries):
             # installing a guide with every game listing missing as a "successful" build
-            # would cache that hole until some unrelated input changed the key.
-            game_chans, game_progs = xmltv.game_entries(cfg, lineup_id, now=now)
-            for elem in game_chans:
-                elem.tail = "\n"
-                f.write("  " + ET.tostring(elem, encoding="unicode"))
+            # would cache that hole until some unrelated input changed the key. Their
+            # <channel> elements were computed with the shells (step 1) and written after
+            # them, so every <programme> below references an already-declared channel.
             for elem in game_progs:
                 elem.tail = "\n"
                 f.write("  " + ET.tostring(elem, encoding="unicode"))

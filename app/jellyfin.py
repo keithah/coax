@@ -484,7 +484,12 @@ class Jellyfin:
             conf = self._live_config(settings)
             tuner = next((t for t in conf["TunerHosts"] if recorded_tuner and t.get("Id") == recorded_tuner), None)
             if tuner is None:
-                tuner = next((t for t in conf["TunerHosts"] if t.get("Url") == m3u_url), None)
+                # A partially created tuner (lost create answer) sits at the URL saved
+                # before that attempt — which a since-changed Base URL has moved away
+                # from today's computed Url. Search both before creating a duplicate.
+                _blk = (lineup.get(self.DEST) or {})
+                _urls = {u for u in (m3u_url, entry.get("url") or "", _blk.get("url") or "") if u}
+                tuner = next((t for t in conf["TunerHosts"] if t.get("Url") in _urls), None)
             # No display-name fallback: two lineups can be named News (both "coax News"), so a name
             # match is not proof of ownership and would rewrite the other lineup's tuner. Without a
             # recorded Id or the exact URL, create a tuner instead of adopting one.
@@ -500,7 +505,10 @@ class Jellyfin:
             # lost (a timeout after the server committed), Remove's adoption searches
             # these saved values even after a later Base URL change moved the computed
             # ones — otherwise the committed tuner/guide is orphaned undiscoverable.
-            self._live_save(lineup_id, dest_url=dest_url, url=m3u_url, xmltv_url=xml_url)
+            # No dest_url stamp here: the entry may still carry a previous server's ids,
+            # and stamping them for this destination before it confirms anything would
+            # make later retry/Remove trust ids this server never issued.
+            self._live_save(lineup_id, url=m3u_url, xmltv_url=xml_url)
             answer = self._live_call(settings, "POST", "/LiveTv/TunerHosts", body=payload, timeout=LIBRARY_TIMEOUT)
             tuner_id = (answer or {}).get("Id") if isinstance(answer, dict) else None
             if not tuner_id:
@@ -541,7 +549,9 @@ class Jellyfin:
             conf = self._live_config(settings)
             guide = next((p for p in conf["ListingProviders"] if recorded_guide and p.get("Id") == recorded_guide), None)
             if guide is None:
-                guide = next((p for p in conf["ListingProviders"] if p.get("Path") == xml_url), None)
+                _paths = {u for u in (xml_url, entry.get("xmltv_url") or "",
+                                      (lineup.get(self.DEST) or {}).get("xmltv_url") or "") if u}
+                guide = next((p for p in conf["ListingProviders"] if p.get("Path") in _paths), None)
             gpayload = dict(guide or {})
             # I1 twin: only a guide actually found may be updated by Id; otherwise create ("").
             gpayload.update({"Id": (guide or {}).get("Id") or "",
@@ -1397,6 +1407,9 @@ class Jellyfin:
         url = (url or "").strip().rstrip("/")
         if not url:
             raise JellyfinError("enter Jellyfin's address first, like http://192.168.1.50:8096")
+        # Baseline BEFORE the Initiate call: reading it after would adopt a key saved
+        # concurrently with the initiate as the baseline, and completion would clear it.
+        api_key_at_start = (self.store.get().get("jellyfin") or {}).get("api_key") or ""
         answer = self._call({"url": url}, "POST", "/QuickConnect/Initiate", timeout=10)
         if not isinstance(answer, dict) or not answer.get("Secret") or not answer.get("Code"):
             raise JellyfinError("Jellyfin did not start Quick Connect: turn it on in Dashboard, General")
@@ -1409,7 +1422,7 @@ class Jellyfin:
                              "started": now,
                              # What completion must not clobber: a url/key saved after this
                              # sign-in started (see keep() in quick_connect_poll).
-                             "api_key_at_start": (self.store.get().get("jellyfin") or {}).get("api_key") or ""}
+                             "api_key_at_start": api_key_at_start}
         return {"id": sid, "code": str(answer["Code"])}
 
     def quick_connect_poll(self, sid):
@@ -1540,8 +1553,10 @@ class Jellyfin:
 def token_of(settings):
     """The token coax calls Jellyfin with: the API key when one is saved (it carries the
     admin rights provisioning needs), else the Quick Connect token. Preferring the key
-    means pasting one actually replaces a saved token that lacks those rights."""
-    return (settings.get("api_key") or settings.get("token") or "").strip()
+    means pasting one actually replaces a saved token that lacks those rights. Each
+    candidate is stripped before selection: a whitespace-only key must not shadow a
+    valid saved token by selecting-then-emptying."""
+    return (settings.get("api_key") or "").strip() or (settings.get("token") or "").strip()
 
 
 def _version():

@@ -87,26 +87,31 @@ function lineupHasDestBlock(l, dest) {
 // answer to offer Add at all (without it liveBlock can only show its skeleton).
 // Error isolation is per lineup.
 async function loadLive(gen) {
-  for (const dest of ["jellyfin", "emby"]) {
+  // Both dests in parallel: a slow Jellyfin must not delay Emby's statuses behind its timeout.
+  await Promise.all(["jellyfin", "emby"].map(async (dest) => {
     const gateOn = liveGateOn(dest);
     await Promise.all(lineups.map(async (l) => {
       if (!gateOn && !lineupHasDestBlock(l, dest)) return;
-      try { live[dest][l.id] = await api["lineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); }
-      catch (e) { live[dest][l.id] = { error: e.message }; }
-      if (gen !== undefined && gen !== loadGen) return;
+      let got;
+      try { got = await api["lineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); }
+      catch (e) { got = { error: e.message }; }
+      if (gen !== undefined && gen !== loadGen) return;   // stale: neither cache nor card
+      live[dest][l.id] = got;
       const slot = $(`[data-id="${CSS.escape(l.id)}"] [data-${dest}]`, root);
       if (slot) slot.innerHTML = liveBlock(l, dest);
       const badge = $(`[data-id="${CSS.escape(l.id)}"] [data-${dest}-badge]`, root);
       if (badge) badge.innerHTML = live[dest][l.id]?.in_server ? `<span class="badge badge-ok"><span class="dot"></span>${LIVE_DESTS_UI[dest].badge}</span>` : "";
     }));
-  }
+  }));
 }
 
 // Channels DVR status per lineup, loaded after the cards so a slow DVR never blocks the page.
 async function loadDvr(gen) {
   await Promise.all(lineups.map(async (l) => {
-    try { dvr[l.id] = await api.lineupDvr(l.id); } catch (e) { dvr[l.id] = { error: e.message }; }
+    let got;
+    try { got = await api.lineupDvr(l.id); } catch (e) { got = { error: e.message }; }
     if (gen !== undefined && gen !== loadGen) return;   // a superseded load: do not annotate the new list with it
+    dvr[l.id] = got;
     const slot = $(`[data-id="${CSS.escape(l.id)}"] [data-dvr]`, root);
     if (slot) slot.innerHTML = dvrBlock(l);
     const badge = $(`[data-id="${CSS.escape(l.id)}"] [data-dvr-badge]`, root);

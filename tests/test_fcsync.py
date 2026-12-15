@@ -253,8 +253,9 @@ class ReconcileTests(FcCase):
         self.assertEqual(resolved[COOKING], captured)
         self.assertEqual(resolved[LOCAL]["play_url"], "/play/aenetworks_tve/aetv.m3u8")
         self.assertIn("preview_url", resolved[LOCAL])             # capture-aware now: left alone from here
-        fcsync.reconcile(provider, self.cfg(COOKING, LOCAL))
-        self.assertEqual(len(self.previews(LOCAL)), 1)
+        before = len(self.previews(LOCAL))
+        fcsync.reconcile(provider, self.cfg(LOCAL))   # LOCAL alone: definitely listed this pass
+        self.assertEqual(len(self.previews(LOCAL)), before)   # captured entry: no re-fetch
 
     def test_bridged_resolve_budget_bounds_one_pass_and_the_next_pass_carries_on(self):
         # No budget existed for resolves before bridged channels joined them: one pass resolves at most

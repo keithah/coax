@@ -1060,6 +1060,24 @@ class FacadeTest(unittest.TestCase):
         lib = library_mod.PlexLibrary(lambda: cfg, lambda: "")
         self.assertEqual([s["count"] for s in lib.section_list()], [0, 0])
         self.assertFalse(lib._changed(lib._current()))   # stable: no rebuild on every recheck
+        # The gate itself, detectably: with a provider that WOULD yield a title, VOD-off
+        # builds publish nothing (a regression dropping the gate fails here, not on [0,0]).
+        reads = []
+
+        def fake_read(*args):
+            reads.append(args)
+            return ([], [])
+
+        lib._providers = lambda: [{"id": "p1", "enabled": True}]
+        lib._read_provider = fake_read
+        self.assertEqual(lib._build(None).per_pid, {})
+        self.assertEqual(reads, [])   # VOD off: no provider is even read
+        cfg_on = {"plex": {"enabled": True}, "providers": [{"id": "p1", "enabled": True}]}
+        lib_on = library_mod.PlexLibrary(lambda: cfg_on, lambda: "")
+        lib_on._providers = lib._providers
+        lib_on._read_provider = fake_read
+        lib_on._build(None)
+        self.assertEqual(len(reads), 1)   # VOD on: the same provider IS read (control)
 
     def test_late_livetv_timeline_is_acknowledged_when_live_is_off(self):
         # A livetv timeline arriving after live was switched off is acked locally without
@@ -1068,11 +1086,15 @@ class FacadeTest(unittest.TestCase):
         try:
             self.cfg["plex"]["live_enabled"] = False
             key = urllib.parse.quote("/livetv/sessions/s1", safe="")
-            resp, body = self.request("/:/timeline?key=%s&state=stopped&time=1000" % key,
-                                      accept="application/json")
+            with mock.patch.object(self.service.transcoder, "stop_viewer") as stop_viewer, \
+                    mock.patch.object(self.service.plays, "stopped_title", create=True) as stopped_title:
+                resp, body = self.request("/:/timeline?key=%s&state=stopped&time=1000" % key,
+                                          accept="application/json")
             self.assertEqual(resp.status, 200, body)
             self.assertIn(b"MediaContainer", body)
             self.assertNotIn(b'"path"', body)
+            stop_viewer.assert_not_called()   # the owned stopped handling never ran on the VOD conversion
+            stopped_title.assert_not_called()
         finally:
             self.cfg["plex"]["live_enabled"] = saved
 

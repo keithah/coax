@@ -1894,8 +1894,10 @@ class LivetvRoutesTest(ApiTestCase):
                                                {"channels": [1]})
 
         from app.guide import livetv as _livetv
-        with mock.patch.object(_livetv, "ensure", return_value=None):
+        with unittest.mock.patch.object(_livetv, "ensure", return_value=None), \
+                unittest.mock.patch.object(self.app, "lineup_m3u", wraps=self.app.lineup_m3u) as m3u:
             status, body, _ = self.request("GET", "/livetv/kids-tv.m3u")
+        self.assertTrue(m3u.call_args.kwargs.get("livetv"), m3u.call_args)   # TS-only rendering selected
         self.assertEqual(status, 200)
         # Every stream line must end in /stream/<uuid>.ts
         lines = body.decode().strip().split("\n")
