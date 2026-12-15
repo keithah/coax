@@ -594,10 +594,25 @@ class Jellyfin:
             cfg = self.store.get()
             settings = cfg.get(self.DEST) or {}
             tuner_id, guide_id = self._live_recorded(cfg, lineup_id)
-            before_added = str((self.state.get("livetv", {}).get(lineup_id) or {}).get("added_at") or "")
             _lu0 = _find_live_lineup(cfg, lineup_id, missing_ok=True)
             before_had_block = _lu0 is not None and self.DEST in _lu0
             before_blk = dict((_lu0 or {}).get(self.DEST) or {})
+            before_had_state = lineup_id in (self.state.get("livetv") or {})
+            if (not tuner_id or not guide_id) and (before_had_block or before_had_state):
+                # A create whose answer was lost (timeout) can have committed server-side
+                # with no recorded Id: adopt by the exact Url/Path provisioning uses, or
+                # Remove would clear the local record and orphan the server object.
+                try:
+                    m3u_url, xml_url = _live_urls(cfg, lineup_id)
+                    conf = self._live_config(settings)
+                except JellyfinError:
+                    pass
+                else:
+                    if not tuner_id:
+                        tuner_id = next((t.get("Id") or "" for t in conf["TunerHosts"] if t.get("Url") == m3u_url), "")
+                    if not guide_id:
+                        guide_id = next((p.get("Id") or "" for p in conf["ListingProviders"] if p.get("Path") == xml_url), "")
+            before_added = str((self.state.get("livetv", {}).get(lineup_id) or {}).get("added_at") or "")
             if not tuner_id and not guide_id:
                 lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True)
                 had_block = lineup is not None and self.DEST in lineup

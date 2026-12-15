@@ -931,7 +931,11 @@ class JellyfinLiveTests(unittest.TestCase):
         calls = len(self.fake.calls)
         result = self.sync.remove("main")
         self.assertEqual(result, {"removed_tuner": False, "removed_guide": False, "cleared": True})
-        self.assertEqual(len(self.fake.calls), calls)  # zero server calls
+        # One adoption read (GET livetv config, hunting an unrecorded lost-response
+        # create by Url/Path) — and no DELETEs, since nothing was ever committed.
+        new_calls = self.fake.calls[calls:]
+        self.assertEqual(len(new_calls), 1)
+        self.assertFalse([c for c in new_calls if c[0] == "DELETE"])
         self.assertNotIn("jellyfin", self.cfg["lineups"][0])
         self.assertNotIn("main", self.sync.state.get("livetv", {}))
 
