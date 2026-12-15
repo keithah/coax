@@ -360,6 +360,16 @@ console.log(JSON.stringify(out));
         pair = [dict(channel(1, "T", number=""), lineups=["main"], enabled=False),
                 dict(channel(2, "H", number="10"), lineups=["main"])]
         self.assertEqual(self.run_js("return numberClashes([1, 2], %s, 10, 1, false);" % json.dumps(pair)), [])
+        # Round 29: a channel whose streams are all on switched-off providers is sent by no
+        # lineup either: neither as a holder nor as a clash participant (sequence still advances).
+        off_holder = [dict(channel(1, "T", number=""), lineups=["main"]),
+                      dict(channel(2, "H", number="20", streams=[stream("p1", "21", provider_off=True)]),
+                           lineups=["main"])]
+        self.assertEqual(self.run_js("return numberClashes([1], %s, 20, 1, false);" % json.dumps(off_holder)), [])
+        off_pair = [dict(channel(1, "T", number="", streams=[stream("p1", "11", provider_off=True)]),
+                         lineups=["main"]),
+                    dict(channel(2, "H", number="10"), lineups=["main"])]
+        self.assertEqual(self.run_js("return numberClashes([1, 2], %s, 10, 1, false);" % json.dumps(off_pair)), [])
         self.assertEqual(self.run_js("return [fmtNumber(-0.04), fmtNumber(0.04), fmtNumber(-0.4)];"),
                          ["-0.0", "0.0", "-0.4"])   # reported once, not per target
 
@@ -969,6 +979,28 @@ return [S.channels.map((c) => c.id), [...S.pending.keys()], [...S.selected], cal
                           + grab("clearFilters"), "clearFilters(); return [S.filter, S.q, S.lineup, S.group, S.tab, [...S.selected]];")
         self.assertEqual(got, ["all", "", "", "", "dvr", [7]])
         self.assertIn('data-act="clear-filters"', read("pages", "channels.js").split("No other tuners")[1].split("\n")[0])
+
+    def test_other_tuners_tab_shows_its_own_empty_state_with_no_coax_channels(self):
+        # Round 29: with no coax channels at all, Other tuners shows its tuner-specific empty
+        # state, not the "No channels yet" setup branch.
+        setup = """
+const root = {};
+const body = { innerHTML: "" }, empty = { innerHTML: "" };
+const $ = (sel) => sel === "#chBody" ? body : sel === "#chEmpty" ? empty : null;
+const $$ = () => [];
+const visibleEntries = () => [];
+const pruneForTab = () => {}, paintRows = () => {};
+const icon = () => "";
+const emptyState = (o) => o.title;
+let S = { channels: [], providers: [], view: { checked: true }, tab: "others", selected: new Set() };
+""" + grab("othersTab") + grab("renderRows")
+        got = self.run_js(setup, """
+renderRows();
+const onOthers = empty.innerHTML;
+S.tab = "dvr";
+renderRows();
+return [onOthers, empty.innerHTML];""")
+        self.assertEqual(got, ["No other tuners", "No channels yet"])
 
     def test_other_tuners_tab_hides_the_toolbar(self):
         got = self.run_js(grab("othersTab") + "\nlet S = { view: {}, tab: 'dvr' };", "const a = othersTab(); S.tab = 'others'; const b = othersTab(); S.view = null; return [a, b, othersTab()];")
@@ -1668,6 +1700,31 @@ return calls;""" % (json.dumps(provider), json.dumps(shown), json.dumps(is_add))
             ["toast", "Already first", "Raccoon Network HD already plays Alpha TV first.", "info", 2500],
             ["restore", sel],
         ])
+
+    def test_grid_save_read_merges_only_streams_not_enabled(self):
+        # Round 29: saveFirst plans from the fresh streams, but the fresh record's enabled state
+        # must not copy over a toggle confirmed while the read was in flight.
+        page = dict(channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11")), enabled=False)
+        fresh = dict(channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11")), enabled=True)
+        setup = """
+const calls = [];
+const api = { getChannel: async (id) => JSON.parse(JSON.stringify(%s)),
+              streamOrders: async (items) => { calls.push(["streamOrders", items]); return {}; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const reload = async () => { calls.push(["reload"]); return true; };
+const restoreFrameFocus = (sig) => { calls.push(["restore", sig && sig.sel]); return true; };
+let S = { view: { matches: {} }, providers: [] };
+const channel = %s;
+const sig = { sel: "[data-grid-first]", value: "", typed: false, start: null, end: null };
+""" % (json.dumps(fresh), json.dumps(page))
+        setup += grab("postSaveFocusSig") + grab("saveFirst")
+        got = self.run_js_async(setup, """
+await saveFirst(channel, "p1", sig, postSaveFocusSig(sig), "11", false);
+return [channel.enabled, calls];""")
+        self.assertEqual(got[0], False)
+        self.assertEqual(got[1][0][0], "streamOrders")
 
     def test_grid_save_told_stale_by_the_server_reloads_and_says_changed(self):
         # The server answers stale (flags moved after our fresh read): reload, warn, restore focus.
@@ -2815,7 +2872,7 @@ opFn({ type: "disable", key: "p1:11", occ: 0, wasDisabled: false, baseCount: 1, 
 const tick = () => new Promise((r) => setTimeout(r, 10));
 await tick(); await tick();
 const clickP = modalA.handlers.click({ target: { closest: (s) => (s === "[data-side]"
-  ? { dataset: { side: "edit" } } : null) } });
+  ? { dataset: { side: "streams" } } : null) } });   // Round 29: Add backup itself, not Edit
 await tick();
 const pB = sidePanel(ch0);
 await tick();
@@ -2870,6 +2927,36 @@ resolveGate({ id: 1, name: "Raccoon", enabled: true,
 await p;
 return [ch0.enabled, modalCalls];""")
         self.assertEqual(got, [False, 1])
+
+    def test_failed_panel_save_recovery_skips_rebuild_when_an_edit_was_queued_during_the_read(self):
+        # Round 29: the recovery read settles after a newer edit was queued: it must not rebuild
+        # the draft under that edit (the queued edit reconciles when it lands).
+        stored = [{"provider": "p1", "stream_id": "11", "name": "A"},
+                  {"provider": "p2", "stream_id": "21", "name": "B"}]
+        got = self.run_js_async(
+            self.panel_setup(stored, 'if (body.streams.some((s) => s.disabled)) throw new Error("save boom"); '
+                                     'await updGate; stored = body.streams.map((s) => ({ ...s })); '
+                                     'return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+let resolveFirst, resolveRecovery, releaseUpdate;
+updGate = new Promise((r) => { releaseUpdate = r; });
+gate = { promise: new Promise((r) => { resolveFirst = r; }) };
+opFn({ type: "disable", key: "p1:11", occ: 0, wasDisabled: false, baseCount: 1, disabled: true });
+resolveFirst({ id: 1, streams: JSON.parse(JSON.stringify(stored)) });
+gate = { promise: new Promise((r) => { resolveRecovery = r; }) };
+const tick = () => new Promise((r) => setTimeout(r, 10));
+await tick(); await tick();   // the disable failed; the recovery read is in flight
+opFn({ type: "first", key: "p2:21", occ: 0, wasDisabled: false, baseCount: 1, baseSig: "p1:11,p2:21" });
+resolveRecovery({ id: 1, streams: [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p2", stream_id: "21", name: "B" },
+  { provider: "p2", stream_id: "31", name: "C" }] });
+await tick(); await tick();
+const mid = draftStreams.map((s) => s.stream_id);
+releaseUpdate();
+await tick(); await tick(); await tick();
+return [mid, draftStreams.map((s) => s.stream_id), stored.map((s) => s.stream_id)];""")
+        self.assertEqual(got, [["11", "21"], ["21", "11", "31"], ["21", "11", "31"]])
 
     def test_enabled_save_mirrors_the_switch_on_both_twin_rows(self):
         # Round 11 B: saving data-enabled syncs every tr[data-id] row for the channel: both [data-enabled]
@@ -4717,6 +4804,44 @@ return [...plain, listCalls, S.channels[0].streams[0].provider, renders, settled
         # Rounds 26-27: the follow's record refresh also settles held suggestions, as reload()
         # does, and refreshes the pending bar (and with it the held draft) afterwards.
         self.assertEqual(got, [0, "p1", 1, "p2", 3, 1, 1])
+
+    def test_follow_unchecked_refreshes_records_and_providers(self):
+        # Round 29: a slow follow that comes back unchecked (DVR offline) still refreshes the
+        # Coax channel records and providers, so stream order and provider_off stay current
+        # while the comparison is historical.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let listCalls = 0, provCalls = 0, settled = 0, barRefreshes = 0;
+const rowNow = { key: "main:coax-1", lineup: "main", channel: 1, game: false, number: "40", name: "Ch1", station: "", diff: [] };
+const api = {
+  lineupView: async () => ({ checked: false, error: "x", checked_at: 0,
+    lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
+    rows: [rowNow], not_sent: {}, extra: [], others: [] }),
+  listChannels: async () => { listCalls++; return [{ id: 1, enabled: true, name: "Ch1",
+    streams: [{provider: "p2", stream_id: "21"}, {provider: "p1", stream_id: "11"}] }]; },
+};
+const loadProviders = async () => { provCalls++; return [{ id: "p9", enabled: true }]; };
+const renderView = () => {};
+const toastError = () => {};
+const draft = { loaded: true };
+const settleHeld = () => { settled++; };
+const refreshPendingBar = () => { barRefreshes++; };
+let S = { channels: [{ id: 1, enabled: true, name: "Ch1",
+    streams: [{provider: "p1", stream_id: "11"}, {provider: "p2", stream_id: "21"}] }],
+  providers: [{ id: "p1", enabled: true }],
+  view: { checked: true, checked_at: 5, error: "",
+          lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
+          rows: [{...rowNow, diff: ["number"]}], not_sent: {}, extra: [], others: [] } };
+globalThis.setTimeout = () => 4242;
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+await loadView(2, false, true);
+return [listCalls, S.channels[0].streams[0].provider, S.providers[0].id, provCalls,
+        settled, barRefreshes, S.view.stale === true, S.view.rows[0].diff.join(",")];""")
+        self.assertEqual(got, [1, "p2", "p9", 1, 1, 1, True, "number"])
 
     def test_refresh_pending_bar_removes_an_empty_bar_and_saves_the_draft(self):
         # Round 27: once the last held suggestion settles, the bar is removed (not repainted as

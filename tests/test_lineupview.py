@@ -853,6 +853,45 @@ class Route(Served):
         self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
         self.assertEqual(view["rows"][0]["diff"], [])
 
+    def test_route_clears_a_superseded_cached_error_after_a_push_during_the_build(self):
+        # Round 29: the generation recheck after the build covers failures too: a cached DVR
+        # error from before a push that lands during the build is not reported against the new
+        # generation (the comparison is unchecked, error cleared).
+        get = self.serve("http://dvr.example:8089")
+        with mock.patch("app.channels_dvr.devices", side_effect=channels_dvr.DvrError("dvr down")):
+            first = get()   # caches the failure at the current generation
+        self.assertIn("dvr down", first["error"])
+        real_build = lineupview.build
+
+        def bump(cfg, catalogs, devices, numbered_cfg=None):
+            self.app.dvr_devices_gen += 1   # a push lands while the (unchecked) rows are built
+            return real_build(cfg, catalogs, devices, numbered_cfg)
+
+        with mock.patch("app.lineupview.build", side_effect=bump):
+            view = get()   # serves the cached error, then sees the generation move
+        self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
+
+    def test_route_reports_unchecked_when_the_dvr_address_changes_during_the_build(self):
+        # Round 29: the DVR identity is rechecked after the build too: Settings pointing at
+        # another DVR while the rows are built must not return the old server's comparison
+        # as checked.
+        answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+        get = self.serve("http://dvr.example:8089")
+        real_build = lineupview.build
+        calls = []
+
+        def swapped(cfg, catalogs, devices, numbered_cfg=None):
+            calls.append(1)
+            if len(calls) == 1:
+                self.store.update(lambda c: c["channels_dvr"].update(url="http://other.example:8089"))
+            return real_build(cfg, catalogs, devices, numbered_cfg)
+
+        with mock.patch("app.channels_dvr.devices", return_value=answer), \
+                mock.patch("app.lineupview.build", side_effect=swapped):
+            view = get()
+        self.assertEqual(len(calls), 2)   # rebuilt unchecked against the current config
+        self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
+
     def test_concurrent_reads_share_one_dvr_read(self):
         answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
         get = self.serve("http://dvr.example:8089")
@@ -1635,6 +1674,34 @@ class Orders(Served):
         with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]), \
                 urllib.request.urlopen(req, timeout=30) as resp:
             self.assertEqual((resp.status, json.load(resp)), (200, {"numbers": {"1": "6000"}}))
+
+    def test_lineup_ids_sharing_a_dvr_source_key_are_rejected(self):
+        # Round 29: split "news" serves M3U-coaxnewshls for its HLS part, the same source a
+        # lineup "news-hls" serves as TS: one DVR source cannot hold both playlists, so config
+        # validation rejects the pair (and stripped-id collisions like news-hls/news_hls).
+        self.serve("http://dvr.example:8089")
+        mixed = [channel(7, "HLS Cats", "47", streams=[{"provider": "p1", "stream_id": "7", "format": "hls",
+                                                        "url": "https://example.invalid/7.m3u8"}]),
+                 channel(8, "TS Cats", "48", streams=[{"provider": "p1", "stream_id": "8", "format": "ts",
+                                                       "url": "https://example.invalid/8.ts"}])]
+
+        def both(cfg):
+            cfg["channels"] = list(mixed)
+            cfg["lineups"] = [{"id": "news", "name": "News", "channels": [7, 8], "direct_hls": True},
+                              {"id": "news-hls", "name": "News HLS", "channels": [8]}]
+        with self.assertRaises(configmod.ConfigError):
+            self.store.update(both)
+
+        def one(cfg):
+            cfg["channels"] = list(mixed)
+            cfg["lineups"] = [{"id": "news", "name": "News", "channels": [7, 8], "direct_hls": True}]
+        self.store.update(one)   # either lineup alone is fine
+
+        def dashed(cfg):
+            cfg["lineups"] = [{"id": "news-hls", "name": "A", "channels": [8]},
+                              {"id": "news_hls", "name": "B", "channels": [8]}]
+        with self.assertRaises(configmod.ConfigError):
+            self.store.update(dashed)
 
     def test_hub_is_not_told_to_switch(self):
         # Round 14: the order actually saves (the new stream's station matches the channel's, put

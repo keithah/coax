@@ -278,6 +278,18 @@ async function loadView(depth = 0, quiet = false, follow = false) {
   // keep the last check's diffs, take this response's current Coax rows and not_sent, label the
   // comparison historical, arm one 6 s recheck per streak, and apply a checked view again only
   // once a read checks out.
+  // The slow follow's record refresh, on either path: an outage must not freeze Coax's own rows.
+  const refreshRecords = async () => {
+    if (!follow || S !== st) return;
+    try {
+      const chans = await api.listChannels();
+      if (S !== st || seq !== viewSeq) return;
+      S.channels = chans;
+      try { S.providers = await loadProviders(true); } catch { /* keep the provider list */ }
+      if (draft.loaded) { settleHeld(true); refreshPendingBar(); }   // as reload() does, bar and draft included
+      renderView();
+    } catch { /* keep the current list; the next follow retries */ }
+  };
   if (!failed && v && !v.checked && S.view?.checked) {
     const diffByKey = new Map((S.view.rows || []).map((r) => [r.key, r.diff]));
     S.view = {...v, checked: true, checked_at: S.view.checked_at, stale: true, others: S.view.others || v.others, extra: S.view.extra || v.extra,
@@ -288,24 +300,16 @@ async function loadView(depth = 0, quiet = false, follow = false) {
       clearTimeout(viewTimer);
       viewTimer = setTimeout(() => { if (S === st) loadView(2); }, 6000);
     }
+    await refreshRecords();   // Coax's own rows stay current while the DVR comparison is historical
     return;
   }
   if (v?.checked) st._uncheckedRearm = false;
   S.view = v;
   renderView();
-  // The slow follow also refreshes the channel records themselves (stream order and playability
-  // can change elsewhere without any id, enabled state or name changing), quietly and only here,
-  // so the 6 s recheck chains never carry this extra read.
-  if (follow && S === st) {
-    try {
-      const chans = await api.listChannels();
-      if (S === st && seq === viewSeq) {
-        S.channels = chans;
-        if (draft.loaded) { settleHeld(true); refreshPendingBar(); }   // as reload() does, bar and draft included
-        renderView();
-      }
-    } catch { /* keep the current list; the next follow retries */ }
-  }
+  // The slow follow also refreshes the channel records (and providers) themselves (stream order
+  // and playability can change elsewhere without any id, enabled state or name changing),
+  // quietly and only here, so the 6 s recheck chains never carry this extra read.
+  await refreshRecords();
 }
 // One signature for both frame paths: the frame is rebuilt only when the effective grid (mode, the
 // other-tuners tab, the switched-on providers) actually changed, never because the two formats differed.
@@ -768,7 +772,7 @@ function renderRows() {
   if (!body) return;
   const entries = visibleEntries();
   const rows = [...new Set(entries.map((e) => e.channel).filter(Boolean))];   // each channel once
-  if (!S.channels.length && !entries.length) {
+  if (!S.channels.length && !entries.length && !othersTab()) {
     body.innerHTML = "";
     empty.innerHTML = emptyState({
       art: "tv",
@@ -1522,7 +1526,7 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
   try {
     const fresh = await api.getChannel(c.id);
     if (S !== st) return;
-    Object.assign(c, fresh);
+    if (Array.isArray(fresh.streams)) c.streams = fresh.streams.map((s) => ({ ...s }));   // streams only: a confirmed toggle must not revert
   } catch (err) {
     if (S === st) { toastError("Could not load the channel", err); restoreClicked(); }
     return;
@@ -2588,8 +2592,11 @@ async function sidePanel(c) {
       toastError("Could not save streams", err);
       if (S !== st || !S) return;   // left the page mid-save: the server state is the truth on return
       if (pendingOps > 1) { if (!m.closed) draw(); return; }   // later queued edits own the draft now
-      try { rebuild(await api.getChannel(c.id)); }
-      catch { streams.splice(0, streams.length, ...saved.map((s) => ({ ...s }))); }   // last confirmed list
+      let recovered = null;
+      try { recovered = await api.getChannel(c.id); } catch {}
+      if (pendingOps > 1) { if (!m.closed) draw(); return; }   // queued while the recovery read was in flight: it reconciles
+      if (recovered) rebuild(recovered);
+      else streams.splice(0, streams.length, ...saved.map((s) => ({ ...s })));   // last confirmed list
       if (!m.closed) draw();
     }).finally(() => { pendingOps--; });
   };

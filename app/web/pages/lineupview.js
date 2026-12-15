@@ -101,7 +101,9 @@ export function numberClashes(ids, channels, start, step, onlyEnabled, positiona
   const sharesStored = (a, b) => storedLineups(a).some((l) => storedLineups(b).includes(l));
   // Event sources hold no number in any output (their games are game channels, whose rows ride
   // along as holders above), so one can never be clashed with.
-  const holders = channels.filter((c) => !c.event && c.enabled !== false && !renumbered.has(c.id) && c.number !== "" && c.number != null);
+  // A channel whose streams are all on switched-off providers is sent by no lineup either.
+  const allOff = (c) => (c.streams || []).length > 0 && c.streams.every((s) => s.provider_off);
+  const holders = channels.filter((c) => !c.event && c.enabled !== false && !allOff(c) && !renumbered.has(c.id) && c.number !== "" && c.number != null);
   const clashes = [];
   // The server saves a running sum (number += step per target), not start + i * step: the two can
   // round differently (1.05 + 0.1 + 0.1 saved as 1.3, where 1.05 + 2 * 0.1 rounds to 1.2), so the
@@ -114,12 +116,12 @@ export function numberClashes(ids, channels, start, step, onlyEnabled, positiona
   targets.forEach((t, i) => {
     // An event source sends no number of its own (its games are the game-row holders), so it
     // cannot clash as a target either; its place in the givens above still counts for later targets.
-    if (t.event || t.enabled === false) return;   // a disabled channel is sent by no lineup: its given number cannot clash there
+    if (t.event || t.enabled === false || allOff(t)) return;   // unsent by any lineup (disabled, event source, providers off): its given number cannot clash there
     const given = givens[i];
     const shown = shownList[i];
     const held = holders.some((h) => heldTenths(h.number) === given && sharesStored(h, t));
     const doubled = targets.slice(0, i).some((o, j) =>
-      !o.event && o.enabled !== false && givens[j] === given && sharesStored(o, t));   // an event source (or a disabled channel) as an earlier target sends no number either
+      !o.event && o.enabled !== false && !allOff(o) && givens[j] === given && sharesStored(o, t));   // an unsent earlier target sends no number either
     if ((held || doubled) && !clashes.includes(shown)) clashes.push(shown);
   });
   return clashes;

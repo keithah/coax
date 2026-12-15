@@ -1081,6 +1081,7 @@ class SyncerTests(DvrTestCase):
     def test_a_failed_ts_refresh_still_fires_on_pushed(self):
         # Round 22: the TS refresh flag is recorded before the call, so a refresh that times out
         # (but may have landed at the DVR) still drops the devices cache via the push hook.
+        self.syncer.stop()   # Round 29: only the explicit pass below may call the refresh stub
         AddTests.split_config(self)
         AddTests.add(self, guide="xmltv")
         syncer = dvr.Syncer(self.store, start=False)
@@ -1093,7 +1094,9 @@ class SyncerTests(DvrTestCase):
 
         def refresh(cfg, lineup_id, part="ts"):
             attempted.append(part)   # Round 23: only TS attempted, the failure stops the pass there
-            raise dvr.DvrError("ts reload timed out")
+            err = dvr.DvrError("ts reload timed out")
+            err.unanswered = True   # Round 29: the transport failure this case is about
+            raise err
 
         def rename(c):
             for ch in c["channels"]:

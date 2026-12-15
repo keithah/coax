@@ -3064,9 +3064,16 @@ class Handler(BaseHTTPRequestHandler):
         view = lazy("app.lineupview").build(cfg, self._picked_catalogs(cfg), devices,
                                             lambda c, _lineup: app.with_provider_numbers(c))
         view.update(checked_at=int(at) if devices is not None else 0, error=error)
-        if devices is not None and gen_used is not None and app.dvr_devices_gen != gen_used:
-            # A push landed while the rows were built: the comparison is pre-push, so report the
-            # view unchecked (no differences) rather than as a current check.
+        if gen_used is not None and app.dvr_devices_gen != gen_used:
+            # A push landed while the rows were built: the comparison (or the cached error) is
+            # pre-push, so report the view unchecked (no differences) rather than as current.
+            view = lazy("app.lineupview").build(cfg, self._picked_catalogs(cfg), None,
+                                                lambda c, _lineup: app.with_provider_numbers(c))
+            view.update(checked_at=0, error="")
+        cfg = app.store.get()
+        if (devices is not None or error) and (not dvr.is_on(cfg) or dvr.dvr_url(cfg) != url):
+            # Settings changed while the rows were built: the view compares this config with the
+            # old DVR's channels, so report it unchecked like a read from the wrong server.
             view = lazy("app.lineupview").build(cfg, self._picked_catalogs(cfg), None,
                                                 lambda c, _lineup: app.with_provider_numbers(c))
             view.update(checked_at=0, error="")
