@@ -436,9 +436,9 @@ def capabilities(cfg, catalogs=None):
     for a real channel: true only when some channel an enabled lineup serves (a disabled
     channel, or one in no enabled lineup, is never offered) has a merged stream (the channel's main
     catalog stream with its main ref's DRM fields merged in, _merged_stream -- the same merge
-    and predicate stream_desc's step 1 runs) is complete, so a ref-only completion (a channel
-    whose ref alone carries the missing manifest/license/type) flips the capability just as
-    it emits per-channel DRM. A complete-DRM stream sitting in a provider catalog but
+    and predicate stream_desc's step 1 runs) is complete — a completion the ref carries past
+    a catalog miss flips the capability exactly when stream_desc emits it per channel.
+    A complete-DRM stream sitting in a provider catalog but
     referenced by NO channel deliberately does not count: the capability must describe what
     Kodi will actually be offered, and scanning every enabled provider's whole catalog on
     each capabilities call was unbounded work for a stream nobody can tune. FairPlay never
@@ -461,17 +461,18 @@ def capabilities(cfg, catalogs=None):
             if not isinstance(ch, dict) or ch.get("enabled") is False \
                     or str(ch.get("id")) not in served:
                 continue
-            # Catalog-merged first; a ref-only completion (no catalog entry for the
-            # channel's provider) still counts, like stream_desc with no lookup.
-            for lk in (lookup, None):
-                try:
-                    merged, _ref = _merged_stream(cfg, ch, lk)
-                except Exception:  # noqa: BLE001 - a channel whose lookup fails never flips the capability
-                    log.warning("pvr: merged stream lookup failed for capabilities", exc_info=True)
-                    continue
-                if _complete_drm(merged) is not None:
-                    drm = True
-                    break
+            # The catalog lookup alone: exactly the merge stream_desc emits with. A catalog
+            # miss merges ref-only in both; there is no extra lookup-free fallback, which
+            # would complete (wholesale ref drm) past a partial catalog drm{} that
+            # stream_desc itself cannot complete, flipping a capability nothing emits.
+            try:
+                merged, _ref = _merged_stream(cfg, ch, lookup)
+            except Exception:  # noqa: BLE001 - a channel whose lookup fails never flips the capability
+                log.warning("pvr: merged stream lookup failed for capabilities", exc_info=True)
+                continue
+            if _complete_drm(merged) is not None:
+                drm = True
+                break
             if drm:
                 break
     return {"recorder": "none", "recordings": False, "timers": False, "drm": drm}

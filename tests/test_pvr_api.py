@@ -798,6 +798,23 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
         streams[0]["license_type"] = "fairplay"
         self.assertFalse(self._channel_ref_caps(fc_on, {"fc1": streams}, ch))
 
+    def test_partial_catalog_drm_blocked_ref_completion_does_not_count(self):
+        # The merge stream_desc emits with fills a catalog stream's missing fields from
+        # the ref, but a partial catalog drm{} blocks the ref's complete drm{} wholesale
+        # copy — so that channel emits no DRM, and a lookup-free ref-only merge must not
+        # flip the capability past it. Capabilities count exactly what is emitted.
+        from app import pvr
+        fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
+        partial = [{"stream_id": "9", "drm": {"manifest_url": COMPLETE_DRM["manifest_url"]}}]
+        ch = {"id": 1, "uuid": "u1", "streams": [{"provider": "fc1", "stream_id": "9",
+                                                   "drm": dict(COMPLETE_DRM)}]}
+        cfg = {"providers": fc_on, "channels": [ch],
+               "lineups": [{"id": "main", "enabled": True, "channels": [1]}]}
+        desc = pvr.stream_desc(cfg, "main", ch, "http://coax:7780",
+                               catalog_lookup=lambda pid, sid: partial[0], direct_hls=False)
+        self.assertNotIn("drm", desc)
+        self.assertFalse(pvr.capabilities(cfg, catalogs=self.fake_catalogs({"fc1": partial}))["drm"])
+
     def test_ref_only_complete_drm_counts(self):
         # stream_desc merges the channel's main ref DRM fields over its catalog stream, so a
         # completion that exists only in the merged view (catalog incomplete, ref carries the

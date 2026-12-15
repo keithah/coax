@@ -359,7 +359,7 @@ async function watchLive(l, dest) {
       if (slot) slot.innerHTML = liveBlock(l, dest);
       const badge = $(`[data-id="${CSS.escape(l.id)}"] [data-${dest}-badge]`, root);
       if (badge) badge.innerHTML = live[dest][l.id]?.in_server ? `<span class="badge badge-ok"><span class="dot"></span>${LIVE_DESTS_UI[dest].badge}</span>` : "";
-      const provisioning = live[dest][l.id]?.in_server && !live[dest][l.id]?.programmes_at;
+      const provisioning = !live[dest][l.id]?.in_server || !live[dest][l.id]?.programmes_at;
       watchingLive.set(key, provisioning ? watchingLive.get(key) - 1 : 0);
     }
   } finally { if (gen === pageGen) watchingLive.delete(key); }
@@ -624,7 +624,8 @@ function liveModal(l, dest) {
       m.close();
       // The add is queued server-side now: provisioning runs in the background, so
       // watchLive below polls the status until the tuner/guide are reported live.
-      toast(d.in_server ? `Updated in ${n} live TV` : `Added to ${n} live TV`,
+      toast(r?.queued ? (d.in_server ? `Updating in ${n} live TV` : `Adding to ${n} live TV`)
+                      : (d.in_server ? `Updated in ${n} live TV` : `Added to ${n} live TV`),
             r?.queued ? "Provisioning in the background; the tuner and guide appear shortly."
                       : "Tuner created; guide programs usually appear within a minute or two.", "ok", 6000);
       invalidate("lineups");
