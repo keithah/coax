@@ -443,10 +443,13 @@ class PlexLibrary:
         return stamp, choice
 
     def _changed(self, snap):
-        signatures = {str(p["id"]): self._signature(p) for p in self._providers()}
         # The VOD switch itself: flipping it empties (or repopulates) the snapshot on the
-        # next recheck instead of serving the previous switch state's titles.
-        signatures["__plex_enabled__"] = bool(((self.get_config() or {}).get("plex") or {}).get("enabled", True))
+        # next recheck instead of serving the previous switch state's titles. While off,
+        # provider signatures are not part of the comparison (the build stamps none), so
+        # a live-only snapshot is stable instead of rebuilding on every recheck.
+        enabled = bool(((self.get_config() or {}).get("plex") or {}).get("enabled", True))
+        signatures = {str(p["id"]): self._signature(p) for p in self._providers()} if enabled else {}
+        signatures["__plex_enabled__"] = enabled
         return signatures != snap.stamps
 
     def _build(self, previous):

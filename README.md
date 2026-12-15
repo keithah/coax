@@ -3161,8 +3161,9 @@ one addon instance is one coax lineup):
 - `GET /pvr/v1/lineups/<id>/epg?channel=<uid>&start=<epoch>&end=<epoch>` — windowed guide programmes from coax's
   indexes. Omitted bounds default to `[now−3h, now+3d)`; the window can be at most 14 days.
 - `GET /pvr/v1/capabilities` — `{"recorder":"none","recordings":false,"timers":false,"drm":<bool>}`: no recordings
-  or timers in this version, and `drm` only reports whether any enabled provider's catalog carries a channel with complete
-  DRM data (manifest, license and an explicit license type).
+  or timers in this version, and `drm` only reports whether a channel Kodi is actually offered (in an enabled
+  lineup, listed with its merged stream complete: manifest, license and an explicit license type) would be
+  handed a DRM block — a complete stream no offered channel references does not set it.
 
 The auth model is the same as `/stream`: from your home network (or Tailscale) no sign-in is needed; from outside,
 requests need a signed-in session and unsigned ones get `401`. A channel with complete DRM data is handed to Kodi

@@ -582,7 +582,7 @@ class PlexHandler(BaseHTTPRequestHandler):
                         self._authorize()
                     log.debug("Plex: %s %s", method, self.route_path)
                     return getattr(self, name)(*match.groups())
-            if self.service.settings().get("live_enabled") is not True and self.route_path.startswith(
+            if not self._live_on() and self.route_path.startswith(
                     ("/livetv/", "/tv.plex.providers.", "/media/grabbers/")):
                 raise Refused(404, "Not Found")   # live off: the switch stops livetv serving here too
             return self._passthrough(method)
@@ -1160,18 +1160,22 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._send(200, BLANK_PNG, "image/png", (("Cache-Control", "max-age=3600"),))
 
     # -- playback
+    def _live_on(self):
+        """Plex Live TV is switched on (the one gate every livetv forwarding path shares)."""
+        return self.service.settings().get("live_enabled") is True
+
     def _livetv_request(self):
         """The request names a livetv item (uri, key or path) while Plex Live TV is switched
         on: the sidecar's own playback, passed through with the client's token rather than
         resolved against coax's library. Live off, livetv refs fall through to the owned
         routes (which cannot resolve them) — the switch stops new livetv playback here even
         though the sidecar's own objects remain for direct clients."""
-        if self.service.settings().get("live_enabled") is not True:
+        if not self._live_on():
             return False
         return any(_is_livetv_ref(self.query.get(name)) for name in ("uri", "key", "path"))
 
     def _livetv_ref_on(self, value):
-        return self.service.settings().get("live_enabled") is True and _is_livetv_ref(value)
+        return self._live_on() and _is_livetv_ref(value)
 
     def _livetv_passthrough(self):
         """A livetv decision/start/ping: remember its transcode session, pass the request
@@ -1186,10 +1190,12 @@ class PlexHandler(BaseHTTPRequestHandler):
         # A session coax itself owns is never registered here: a livetv-marked request naming
         # it must not reroute coax's own conversion fetches to the sidecar.
         registered = bool(sid) and self.service.transcoder.get(sid) is None
+        was_registered = False
         if registered:
             now = time.monotonic()
             with self.service._livetv_lock:
                 sessions = self.service._livetv_transcodes
+                was_registered = sid in sessions   # an established session keeps its routing
                 sessions.pop(sid, None)   # reinserted at the end: dict order stays least-recently-used first
                 sessions[sid] = now + LIVETV_TRANSCODE_TTL
                 if len(sessions) > 1024:   # clients that vanish without a stop: drop the expired, then the LRU
@@ -1198,11 +1204,11 @@ class PlexHandler(BaseHTTPRequestHandler):
         try:
             status = self._passthrough(self.command)
         except Exception:
-            if registered:
+            if registered and not was_registered:
                 with self.service._livetv_lock:
                     self.service._livetv_transcodes.pop(sid, None)
             raise
-        if registered and status is not None and status >= 400:
+        if registered and not was_registered and status is not None and status >= 400:
             with self.service._livetv_lock:
                 self.service._livetv_transcodes.pop(sid, None)
         return status
@@ -1211,7 +1217,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         """This transcode session is one the facade passed through for the sidecar (see _livetv_passthrough):
         the request is its header/segment/ping/stop traffic, still the sidecar's. A live one is renewed.
         A session coax itself owns always wins — the registry entry is dropped, never rerouted."""
-        if self.service.settings().get("live_enabled") is not True:
+        if not self._live_on():
             return False   # live switched off: cached sessions stop being forwarded too
         with self.service._livetv_lock:
             if self.service.transcoder.get(sid) is not None:

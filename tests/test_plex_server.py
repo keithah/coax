@@ -987,6 +987,7 @@ class FacadeTest(unittest.TestCase):
         cfg = {"plex": {"enabled": False}, "providers": [{"id": "p1", "enabled": True}]}
         lib = library_mod.PlexLibrary(lambda: cfg, lambda: "")
         self.assertEqual([s["count"] for s in lib.section_list()], [0, 0])
+        self.assertFalse(lib._changed(lib._current()))   # stable: no rebuild on every recheck
 
     def test_livetv_playqueue_followups_pass_through(self):
         # The sidecar's queue id from a livetv create is remembered: its GET/PUT/DELETE

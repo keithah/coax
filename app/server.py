@@ -5602,7 +5602,6 @@ class Handler(BaseHTTPRequestHandler):
         # UI already renders for an unprovisioned lineup, and no remote call a slow
         # or down dest server can stall. (A queued-but-unprovisioned lineup — block
         # present, nothing recorded yet — reports queued/off here, as before.)
-        block = lineup.get(dest) or {}
         # The connector's own whole-record reading (ids + their destination together):
         # mixing block/state ids here could merit a remote call for ids the current
         # destination does not hold (or skip one it does).
