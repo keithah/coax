@@ -6,7 +6,7 @@ import { newDraft, keepOnServer } from "../autosave.js";
 import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, refocus, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, confidenceHtml, fmtInt, fmtAgo } from "../ui.js";
 import { loadProviders, loadLineups, loadConfig, invalidate, normalizeGroups, normalizePage, providerName, pct, HIGH, LOW } from "../state.js";
-import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst, gridRowHtml, isPlayable } from "./lineupview.js";
+import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst, gridRowHtml, isPlayable, liveBackups } from "./lineupview.js";
 
 const PER_PAGE = 100;
 
@@ -172,18 +172,19 @@ let reloadSeq = 0;
 // it is shown again), so a background tab never keeps loading the server.
 let followSt = null;
 function onFollowVisible() {
+  if (document.hidden) return;   // still hidden: keep listening for the show (registered at arm time)
   document.removeEventListener("visibilitychange", onFollowVisible);
-  if (S !== followSt || document.hidden) return;
+  if (S !== followSt) return;
   clearTimeout(viewTimer);
   loadView(2, false, true);
 }
 function armViewFollow(st) {
   followSt = st;
+  document.addEventListener("visibilitychange", onFollowVisible);   // at arm time, so a hide/show between polls refreshes on return
   clearTimeout(viewTimer);
   viewTimer = setTimeout(() => {
     if (S !== st) return;
     if (document.hidden) {
-      document.addEventListener("visibilitychange", onFollowVisible);   // one named listener, never stacked
       armViewFollow(st);
       return;
     }
@@ -285,7 +286,10 @@ async function loadView(depth = 0, quiet = false, follow = false) {
       const chans = await api.listChannels();
       if (S !== st || seq !== viewSeq) return;
       S.channels = chans;
-      try { S.providers = await loadProviders(true); } catch { /* keep the provider list */ }
+      let provs = null;
+      try { provs = await loadProviders(true); } catch { /* keep the provider list */ }
+      if (S !== st || seq !== viewSeq) return;   // a newer read/reload owns the page now: apply nothing stale
+      if (provs) S.providers = provs;
       if (draft.loaded) { settleHeld(true); refreshPendingBar(); }   // as reload() does, bar and draft included
       renderView();
     } catch { /* keep the current list; the next follow retries */ }
@@ -345,9 +349,8 @@ function renderView() {
 
 // ---------- Derived ----------
 const chById = (id) => S.channels.find((c) => c.id === id);
-// Backups that can actually play: enabled streams still in the catalog, after the first one.
-// Distinct playable feeds after the first: a duplicated copy of the playing stream is no failover.
-const liveBackups = (c) => (c.streams || []).filter(isPlayable).filter((s, i, a) => a.findIndex((x) => refKey(x) === refKey(s)) === i).slice(1);
+// Backups that can actually play: distinct enabled streams still in the catalog, after the first
+// (liveBackups is lineupview.js's, shared with the row badge so the two counts cannot drift).
 // Unsaved Auto-match suggestions on this channel (a guide station or backup streams), sure ones included.
 // So is a doubtful match of a lineup's Match button: added switched off, to review until switched on or left as is.
 const hasSuggestions = (c) => { const p = S.pending.get(c.id); return !!(p && (p.guide?.cands?.length || p.backups?.length)) || (!!c.lineup_match && c.enabled === false && !(c.guide || {}).reviewed); };
@@ -1605,6 +1608,7 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
 function positionalLineups() {
   const positional = new Set((S.view?.lineups || []).filter((l) => l.number_note).map((l) => l.id));
   for (const l of S.lineups || []) if (typeof l.start_number === "number" && !l.number_lineup) positional.add(l.id);
+  for (const l of S.lineups || []) if ((l.dvr || {}).numbering === "ignore") positional.add(l.id);   // saved mode, even before the view reads
   for (const l of S.offLineups || []) positional.add(l);   // sends nothing: no shared number can clash there
   return positional;
 }
@@ -2400,16 +2404,18 @@ function streamsModal(c) {
   $("#bAll", el).addEventListener("change", search);
   search();
   $("[data-save]", el).onclick = (e) => busy(e.currentTarget, async () => {
+    const st = S;
     try {
       if (conflict) { toast("Streams changed elsewhere", "Load the current streams above before saving.", "warn"); return; }
       if (allDisabled(streams) && openedRefs.some((s) => !s.disabled)) { toast(...KEEP_ONE, "warn"); return; }
       // Compare-and-swap against the list as opened: a change elsewhere since then refuses (409)
       // instead of being overwritten by this dialog's whole-list save.
       const r = await api.updateChannel(c.id, { streams: streamRefs(streams), was_streams: openedRefs });
-      { const ch = chById(c.id) || c; ch.streams = (r && r.id ? r.streams : streams).map((s) => ({ ...s })); }   // merge only the streams this save owns
-      settleHeld();   // drops only the held backups the channel now has; the others stay to review
       toast("Streams saved", c.name, "ok", 2500);
       m.close();
+      if (S !== st) return;   // left and returned meanwhile: the save landed, but this response must not touch the new visit
+      { const ch = chById(c.id) || c; ch.streams = (r && r.id ? r.streams : streams).map((s) => ({ ...s })); }   // merge only the streams this save owns
+      settleHeld();   // drops only the held backups the channel now has; the others stay to review
       renderFrame();
       loadView();
     } catch (err) {
@@ -2745,7 +2751,7 @@ function wireCatalog() {
   const q = $("#catQ", root);
   if (!q) return;
   q.oninput = debounce(() => { S.cat.q = q.value; S.cat.offset = 0; catFiltersChanged(); loadCatalog(); }, 220);
-  if (S.cat.items.length || S.cat.loading || S.cat.error) renderCatalogList();
+  renderCatalogList();   // the panel was just rebuilt: paint its state even for a settled empty result
   const list = $("#catList", root);
   list.addEventListener("click", (e) => {
     const row = e.target.closest("[data-k]");

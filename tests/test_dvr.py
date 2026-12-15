@@ -270,6 +270,26 @@ class AddTests(DvrTestCase):
         self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), calls)
         self.assertIn(("PUT", "/dvr/lineups/X-coaxcablehls"), calls)
 
+    def test_a_split_lineup_does_not_overwrite_a_colliding_lineup_source(self):
+        # Rounds 30-31: cable-hls (TS) already holds coaxcablehls; when cable later becomes
+        # split, its HLS part would PUT to the same key. The write is refused, source untouched.
+        self.split_config()
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1]))   # TS-only for now: not split
+
+        def add_lineup(c):
+            c["lineups"].append({"id": "cable-hls", "name": "Cable HLS", "guide": "per-channel",
+                                 "channels": [1], "enabled": True})
+        self.store.update(add_lineup)
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable-hls", {"guide": "xmltv"})
+        before = dict(self.fake.sources["coaxcablehls"])
+        self.assertIn("cable-hls", before["url"])
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1, 3]))   # cable becomes split
+        with self.assertRaises(dvr.DvrError) as raised:
+            syncer.add("cable", {"guide": "xmltv"})
+        self.assertIn("share Channels DVR source", raised.exception.message)
+        self.assertEqual(self.fake.sources["coaxcablehls"]["url"], before["url"])
+
     def test_split_sync_refreshes_and_downloads_the_hls_part_alone(self):
         self.split_config()
         self.add(guide="xmltv")

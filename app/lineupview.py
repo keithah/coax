@@ -2,6 +2,7 @@
 Channels DVR says it has. Read-only: nothing here changes config or Channels DVR."""
 
 import logging
+import re
 import time
 
 from app import channels_dvr
@@ -34,19 +35,21 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
     for lineup in cfg.get("lineups") or []:
         owners[channels_dvr.device_id(lineup["id"])] = lineup["id"]
     by_cid = {ch["id"]: ch for ch in cfg.get("channels") or []}
+    coax_ids = {output.tvg_id(ch) for ch in by_cid.values()}
     for lineup in cfg.get("lineups") or []:
         # HLS owners second, never overwriting: an id like "news-hls" makes its TS source the same
         # DeviceID as "news"'s HLS part, and the TS owner is the lineup that created that source.
         # Only a lineup that serves or served an HLS part claims its DeviceID: a TS-only lineup
         # never registered M3U-coax<id>hls, so an unrelated source with that id stays unclaimed.
         # Evidence it served one: a current HLS part, direct_hls, or a source on the DVR whose
-        # channels are all coax-registered channels (coax registered it for them, even after the
-        # flag was turned off or a channel left the lineup).
+        # channels are all coax-registered (a current channel id, or the coax-<id> form a deleted
+        # channel's entry still carries), even after the flag was turned off or channels left.
         hls_device = found.get(channels_dvr.device_id(lineup["id"], "hls"))
-        coax_ids = {output.tvg_id(ch) for ch in by_cid.values()}
         if "hls" in channels_dvr._parts(cfg, lineup["id"]) or lineup.get("direct_hls") is True \
                 or (hls_device is not None and hls_device.get("Channels")
-                    and all(str(c.get("ID") or "") in coax_ids for c in hls_device.get("Channels") or [])):
+                    and all(str(c.get("ID") or "") in coax_ids
+                            or re.fullmatch(r"coax-(?:\d+|game-\d+)", str(c.get("ID") or ""))
+                            for c in hls_device.get("Channels") or [])):
             owners.setdefault(channels_dvr.device_id(lineup["id"], "hls"), lineup["id"])
     shared = {}                     # DeviceID -> {lid, theirs, ids}: lineups can share one source (a split
     # lineup's HLS part and a lineup named like it, e.g. "news" split and "news-hls"), so a part's extras

@@ -743,7 +743,7 @@ return after;""")
 const VIEW = %s, CHANNELS = %s;
 const S = { view: VIEW, tab: "dvr", lineup: "", group: "", filter: "all", channels: CHANNELS,
   pending: new Map([[4, { guide: { cands: [{ station_id: "1" }], checked: false }, backups: [] }]]) };
-const inScope = () => true, hasGuide = () => false, liveBackups = (c) => (c.streams || []).slice(1);
+const inScope = () => true, hasGuide = () => false;   // liveBackups is lineupview.js's own (Round 31)
 const hasSuggestions = (c) => S.pending.has(c.id);
 """ % (json.dumps(VIEW), json.dumps(CHANNELS))])
         got = self.run_js(setup, """
@@ -2146,6 +2146,58 @@ return calls;""")
         self.assertEqual([c[0] for c in got], ["update", "toastError"])
         self.assertEqual(got[1], ["toastError", "Could not save streams", "boom"])
 
+    def test_streams_modal_save_response_does_not_touch_a_later_visit(self):
+        # Round 31: leaving and returning while Save is pending: the response lands on the new
+        # visit's channel record in the old code. The save itself still completes server-side.
+        setup = """
+const calls = [];
+const handlers = {};
+const saveBtn = { onclick: null };
+const searchQ = { value: "", addEventListener() {} };
+const resBox = { innerHTML: "" };
+const provSel = { value: "", addEventListener() {} };
+const allBox = { checked: false, addEventListener() {} };
+const $ = (sel) => ({ "#bQ": searchQ, "#bRes": resBox, "#bSugg": resBox, "#bProv": provSel,
+  "#bAll": allBox, "#bConflict": { hidden: true }, "[data-save]": saveBtn })[sel] || null;
+const modalEl = { addEventListener(n, f) { handlers[n] = f; }, querySelector: () => null, querySelectorAll: () => [] };
+const openModal = () => ({ el: modalEl, close() { calls.push(["close"]); } });
+const orderList = () => () => {};
+let releaseUpdate;
+const api = {
+  streams: async () => ({ items: [] }),
+  getChannel: async (id) => ({ id: 1, streams: [{ provider: "p1", stream_id: "99" }] }),
+  updateChannel: async (id, body) => { calls.push(["update", body]);
+    return new Promise((r) => { releaseUpdate = r; }); },
+};
+const normalizePage = () => ({ items: [], total: 0 });
+const debounce = () => () => {};
+const busy = async (btn, fn) => { await fn(); };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const esc = String; const icon = () => ""; const logo = () => ""; const pct = () => 0;
+const onProviders = () => [];
+const switchHtml = () => "";
+const providerName = () => "Prov";
+const settleHeld = () => calls.push(["settleHeld"]);
+const renderFrame = () => calls.push(["renderFrame"]);
+const loadView = () => calls.push(["loadView"]);
+const chById = (id) => S.channels.find((c) => c.id === id);
+let S = { channels: [{ id: 1, streams: [{ provider: "p1", stream_id: "11" }] }], pending: new Map(), providers: [] };
+""" + grab("const refKey") + grab("const streamRefs") + grab("const allDisabled") + grab("const KEEP_ONE") \
+            + grab("streamsModal")
+        got = self.run_js_async(setup, """
+streamsModal({ id: 1, name: "Raccoon", streams: [{ provider: "p1", stream_id: "11", name: "A" }] });
+const pending = saveBtn.onclick({ currentTarget: saveBtn });
+S = { channels: [{ id: 1, streams: [{ provider: "p1", stream_id: "99" }] }], pending: new Map(), providers: [] };
+releaseUpdate({ id: 1, streams: [{ provider: "p1", stream_id: "11" }] });
+await pending;
+return [S.channels[0].streams.map((s) => s.stream_id), calls];""")
+        self.assertEqual(got, [["99"], [
+            ["update", {"streams": [{"provider": "p1", "stream_id": "11"}],
+                        "was_streams": [{"provider": "p1", "stream_id": "11"}]}],
+            ["toast", "Streams saved", "Raccoon", "ok", 2500],
+            ["close"]]])
+
     def test_streams_modal_409_keeps_the_draft_until_current_is_loaded(self):
         # CR6: a 409 shows the callout and locks Save; only loading the current streams (which resets
         # the compare-and-swap base) lets Save through, now against the fresh list.
@@ -2760,7 +2812,7 @@ const toastError = () => {};
 let S = { sort: "manual", view: null };
 const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
 const timers = [], clears = [];
-""" + grab("armViewFollow") + grab("loadView")
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
         got = self.run_js_async(setup, """
 const stubTimers = () => {
   globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return 4242; };
@@ -3699,7 +3751,8 @@ document.hidden = false;
 await tick();
 globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout;
 return [...duringHidden, viewCalls, registrations.length];""")
-        self.assertEqual(got, [0, 3, 1, 1, 0])
+        # Round 31: the listener is registered at arm time and the refreshed read re-arms it (one, deduped).
+        self.assertEqual(got, [0, 3, 1, 1, 1])
 
     def test_editable_number_shows_the_lineup_rows_number(self):
         # Round 16: an editable row's box shows the number the lineup sends (the view row's), as
@@ -4575,10 +4628,9 @@ return [orig.number, repl.number, t.value];""")
         self.assertEqual(got, ["40", "42", "42"])
 
     def test_live_backups_count_distinct_playable_feeds(self):
-        # Round 30: a duplicated copy of the playing stream is no failover backup.
-        setup = """
-const refKey = (s) => s.provider + ":" + s.stream_id;
-""" + grab("const liveBackups")
+        # Rounds 30-31: a duplicated copy of the playing stream is no failover backup.
+        # (liveBackups lives in lineupview.js, which this harness loads whole.)
+        setup = ""
         got = self.run_js(setup, """
 const s = (id) => ({ provider: "p1", stream_id: id });
 return [

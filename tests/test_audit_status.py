@@ -42,11 +42,10 @@ class StatusCardFixes(unittest.TestCase):
         self.assertEqual(tuple(self.session.cur_key), ("p1", "C"))
 
     def test_a_stream_re_enabled_before_the_notification_keeps_playing(self):
-        # Round 27: a later save re-enables the stream before an earlier disable's hub
-        # notification arrives: the session playing it is not moved.
+        # Rounds 27/31: the notification from an earlier disable arrives after a later save
+        # re-enabled the stream: feed_disabled reads the current config, sees B enabled again,
+        # and the session playing it is not moved.
         self.assertEqual(self.session.stream_id, "B")
-        self.cfg["channels"][0]["streams"][1]["disabled"] = True
-        del self.cfg["channels"][0]["streams"][1]["disabled"]
         self.assertIsNone(self.hub.feed_disabled(1, "p1", "B"))
         self.assertEqual(tuple(self.session.cur_key), ("p1", "B"))
 

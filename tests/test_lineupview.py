@@ -254,12 +254,13 @@ class Rows(Case):
 
 
     def test_an_unrelated_source_with_an_hls_sounding_id_is_other_tuners(self):
-        # Round 26: a TS-only lineup never registered M3U-coax<id>hls, so a user's own source
-        # with that DeviceID is another tuner, not this lineup's retired part.
+        # Rounds 26/31: a TS-only lineup never registered M3U-coax<id>hls, so a user's own source
+        # with that DeviceID is another tuner, not this lineup's retired part (its channels carry
+        # no coax ids).
         cfg = config([channel(1, "Raccoon News", "40")], [{"id": "main", "channels": [1]}])
         view = lineupview.build(cfg, {}, [
             device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News")),
-            device("M3U-coaxmainhls", theirs("coax-9", "9", "Other Thing"))])
+            device("M3U-coaxmainhls", theirs("9", "9", "Other Thing"))])
         self.assertEqual(view["extra"], [])
         self.assertEqual([o["source"] for o in view["others"]], ["M3U-coaxmainhls"])
 
@@ -268,6 +269,19 @@ class Rows(Case):
         # is this lineup's retired part, not another tuner.
         cfg = config([channel(1, "Raccoon News", "40"), channel(2, "Cat Court", "41")],
                      [{"id": "main", "channels": [2], "direct_hls": False}])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-2", "41", "Cat Court")),
+            device("M3U-coaxmainhls", theirs("coax-1", "40", "Raccoon News"),
+                   theirs("coax-2", "41", "Cat Court"))])
+        self.assertEqual(view["others"], [])
+        self.assertEqual(view["extra"], [
+            {"lineup": "main", "id": "coax-1", "number": "40", "name": "Raccoon News", "retired": "hls"},
+            {"lineup": "main", "id": "coax-2", "number": "41", "name": "Cat Court", "retired": "hls"}])
+
+    def test_a_retired_hls_source_is_claimed_after_a_channel_is_deleted(self):
+        # Round 31: channel 1 was deleted from coax entirely; its coax-1 entry on the retired
+        # HLS source still claims the source for this lineup instead of reading as a tuner.
+        cfg = config([channel(2, "Cat Court", "41")], [{"id": "main", "channels": [2], "direct_hls": False}])
         view = lineupview.build(cfg, {}, [
             device("M3U-coaxmain", theirs("coax-2", "41", "Cat Court")),
             device("M3U-coaxmainhls", theirs("coax-1", "40", "Raccoon News"),
@@ -839,21 +853,30 @@ class Route(Served):
         self.assertEqual(view["rows"][0]["diff"], [])
 
     def test_route_clears_a_superseded_cached_error_after_a_push_during_the_build(self):
-        # Round 29: the generation recheck after the build covers failures too: a cached DVR
+        # Rounds 29/31: the generation recheck after the build covers failures too: a cached DVR
         # error from before a push that lands during the build is not reported against the new
-        # generation (the comparison is unchecked, error cleared).
+        # generation (the comparison is unchecked, error cleared). The freshness clock is frozen
+        # so the cached failure cannot expire between the two requests.
         get = self.serve("http://dvr.example:8089")
-        with mock.patch("app.channels_dvr.devices", side_effect=channels_dvr.DvrError("dvr down")):
-            first = get()   # caches the failure at the current generation
-        self.assertIn("dvr down", first["error"])
+        calls = []
+
+        def down(_cfg):
+            calls.append(1)
+            raise channels_dvr.DvrError("dvr down")
+
         real_build = lineupview.build
 
         def bump(cfg, catalogs, devices, numbered_cfg=None):
             self.app.dvr_devices_gen += 1   # a push lands while the (unchecked) rows are built
             return real_build(cfg, catalogs, devices, numbered_cfg)
 
-        with mock.patch("app.lineupview.build", side_effect=bump):
-            view = get()   # serves the cached error, then sees the generation move
+        with mock.patch("app.server.time.time", return_value=1000.0), \
+                mock.patch("app.channels_dvr.devices", side_effect=down):
+            first = get()   # caches the failure at the current generation
+            self.assertIn("dvr down", first["error"])
+            with mock.patch("app.lineupview.build", side_effect=bump):
+                view = get()   # serves the cached error, then sees the generation move
+        self.assertEqual(len(calls), 1)   # the failure was served from cache, not re-read
         self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
 
     def test_route_reports_unchecked_when_the_dvr_address_changes_during_the_build(self):
@@ -878,6 +901,9 @@ class Route(Served):
         self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
 
     def test_concurrent_reads_share_one_dvr_read(self):
+        # Round 31: overlap is proven, not slept into: a signaling wrapper on the cache lock
+        # fires when the second request actually reaches it (and blocks), before the first
+        # read is released.
         answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
         get = self.serve("http://dvr.example:8089")
         entered, release, calls = threading.Event(), threading.Event(), []
@@ -888,24 +914,40 @@ class Route(Served):
             release.wait(10)
             return answer
 
+        class SignalingLock:
+            def __init__(self, real):
+                self.real = real
+                self.count = 0
+                self.second = threading.Event()
+
+            def __enter__(self):
+                self.count += 1
+                if self.count >= 2:
+                    self.second.set()
+                return self.real.__enter__()
+
+            def __exit__(self, *args):
+                return self.real.__exit__(*args)
+
+        real_lock = self.app.dvr_devices_lock
+        signaling = SignalingLock(real_lock)
+        self.app.dvr_devices_lock = signaling
+        self.addCleanup(lambda: setattr(self.app, "dvr_devices_lock", real_lock))
         results = {}
 
-        def fetch(name, started):
-            started.set()
+        def fetch(name):
             try:
                 results[name] = get()
             except Exception as exc:  # noqa: BLE001 - shown by the assertions below
                 results[name] = exc
 
         with mock.patch("app.channels_dvr.devices", side_effect=read):
-            first, second = threading.Event(), threading.Event()
-            t1 = threading.Thread(target=fetch, args=("one", first), daemon=True)
-            t2 = threading.Thread(target=fetch, args=("two", second), daemon=True)
+            t1 = threading.Thread(target=fetch, args=("one",), daemon=True)
+            t2 = threading.Thread(target=fetch, args=("two",), daemon=True)
             t1.start()
-            self.assertTrue(entered.wait(10))     # the first read is inside the DVR call
+            self.assertTrue(entered.wait(10))     # the first read is inside the DVR call, holding the lock
             t2.start()
-            self.assertTrue(second.wait(10))
-            time.sleep(0.3)   # let the second request reach the handler and wait on the lock
+            self.assertTrue(signaling.second.wait(10))   # the second request is at the cache lock, overlapping
             release.set()
             t1.join(10)
             t2.join(10)
@@ -1614,7 +1656,7 @@ class Orders(Served):
         # lineup "news-hls" serves as TS: one DVR source cannot hold both playlists. Creation
         # refuses the colliding id (an automatic id steps aside instead), while an existing
         # colliding config still validates and loads (validate must not refuse to start).
-        self.serve("http://dvr.example:8089")
+        # (Orders.setUp has already served the app.)
         mixed = [channel(7, "HLS Cats", "47", streams=[{"provider": "p1", "stream_id": "7", "format": "hls",
                                                         "url": "https://example.invalid/7.m3u8"}]),
                  channel(8, "TS Cats", "48", streams=[{"provider": "p1", "stream_id": "8", "format": "ts",
@@ -1649,12 +1691,65 @@ class Orders(Served):
         self.store.update(collide)   # an existing colliding config still saves and loads
         configmod.validate(self.store.get())
 
+        def put_lineup(lid, body):
+            req = urllib.request.Request(self.base + "/api/lineups/" + lid, method="PUT",
+                                         data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    return resp.status, json.load(resp)
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.load(exc)
+
+        # Round 31: edits that do not change the pre-existing clash still save (rename, switch off).
+        code, _body = put_lineup("news", {"name": "News Renamed"})
+        self.assertEqual(code, 200)
+        code, _body = put_lineup("news-hls", {"enabled": False})
+        self.assertEqual(code, 200)
+
+        # Round 31: an edit that newly creates the clash is refused (direct_hls flip, membership).
+        def unsplit(cfg):
+            cfg["lineups"] = [{"id": "news", "name": "News", "channels": [7, 8], "direct_hls": False},
+                              {"id": "news-hls", "name": "News HLS", "channels": [8], "enabled": True}]
+        self.store.update(unsplit)
+        code, body = put_lineup("news", {"direct_hls": True})
+        self.assertEqual(code, 400)
+        self.assertIn("share Channels DVR source", body.get("error", ""))
+        self.assertIs(self.store.get()["lineups"][0].get("direct_hls"), False)
+        # Membership: news is direct_hls again but holds only the TS channel; adding the HLS
+        # channel 7 through its channel edit would split it into the collision.
+        def ts_only(cfg):
+            cfg["lineups"] = [{"id": "news", "name": "News", "channels": [8], "direct_hls": True},
+                              {"id": "news-hls", "name": "News HLS", "channels": [8], "enabled": True}]
+            for ch in cfg["channels"]:
+                if ch["id"] == 7:
+                    ch["lineups"] = []
+        self.store.update(ts_only)
+        code, body = self.put_channel(7, {"lineups": ["news"]})
+        self.assertEqual(code, 400)
+        self.assertIn("share Channels DVR source", body.get("error", ""))
+
+    def test_auto_number_rejects_duplicate_numbers_within_the_batch(self):
+        # Round 31: step 0.01 rounds two targets onto one saved number ("10" and "10.0"):
+        # the second is refused inside the lock, nothing saved (the page blocks this too).
+        self.store.update(lambda cfg: cfg["lineups"][0].update(channels=[1, 2]))
+        req = urllib.request.Request(self.base + "/api/channels/auto-number", method="POST",
+                                     data=json.dumps({"start": 10, "step": 0.01, "ids": [1, 2],
+                                                      "only_enabled": False}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                code, body = resp.status, json.load(resp)
+        except urllib.error.HTTPError as exc:
+            code, body = exc.code, json.load(exc)
+        self.assertEqual(code, 400)
+        self.assertIn("given twice", body.get("error", ""))
+        self.assertEqual(self.store.get()["channels"][0]["number"], "40")
+
     def test_auto_number_refuses_a_number_another_channel_currently_holds(self):
         # Round 30: the holder check runs inside the lock against current numbers, so a holder
         # moved since the page read it still blocks (and the channel's own number stays free).
-        self.serve("http://dvr.example:8089")
-        self.store.update(lambda cfg: (cfg["channels"].extend([channel(2, "Cat Court", "41")]),
-                                       cfg["lineups"][0].update(channels=[1, 2])))
+        self.store.update(lambda cfg: cfg["lineups"][0].update(channels=[1, 2]))
 
         def autonumber(start):
             req = urllib.request.Request(self.base + "/api/channels/auto-number", method="POST",
@@ -1675,15 +1770,38 @@ class Orders(Served):
         self.assertEqual((code, body), (200, {"numbers": {"1": "40"}}))
 
     def test_setting_a_number_a_live_game_holds_is_refused(self):
-        # Round 30: the single-channel number edit runs the same live-game guard as auto-number.
+        # Rounds 30-31: the single-channel edit runs the same live-game guard as auto-number, by
+        # value, on the resulting state: renumbering, re-enabling at 6000, and moving into the
+        # lineup are refused; the unchanged own number still saves.
         with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]):
             code, body = self.put_channel(1, {"number": "6000"})
             self.assertEqual(code, 400)
             self.assertIn("live game", body.get("error", ""))
             self.assertEqual(self.store.get()["channels"][0]["number"], "40")
+            code, body = self.put_channel(1, {"number": "6000.0"})   # same value, other spelling
+            self.assertEqual(code, 400)
+            code, body = self.put_channel(1, {"number": "40"})   # unchanged own number: allowed
+            self.assertEqual(code, 200)
             code, body = self.put_channel(1, {"number": "6001"})
             self.assertEqual(code, 200)
             self.assertEqual(self.store.get()["channels"][0]["number"], "6001")
+            # Moving into the lineup at a game-held number in the same save is refused too.
+            def park_two(cfg):
+                next(c for c in cfg["channels"] if c["id"] == 2)["number"] = "6000"
+                cfg["lineups"][0].update(channels=[1])
+            self.store.update(park_two)
+            code, body = self.put_channel(2, {"lineups": ["main"]})
+            self.assertEqual(code, 400)
+            self.assertIn("live game", body.get("error", ""))
+            # Re-enabling a disabled channel already numbered 6000 is refused too.
+            def disable_at_6000(cfg):
+                ch = cfg["channels"][0]
+                ch["number"], ch["enabled"] = "6000", False
+            self.store.update(disable_at_6000)
+            code, body = self.put_channel(1, {"enabled": True})
+            self.assertEqual(code, 400)
+            self.assertIn("live game", body.get("error", ""))
+            self.assertIs(self.store.get()["channels"][0].get("enabled"), False)
 
     def test_hub_is_not_told_to_switch(self):
         # Round 14: the order actually saves (the new stream's station matches the channel's, put

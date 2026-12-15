@@ -127,6 +127,17 @@ export function numberClashes(ids, channels, start, step, onlyEnabled, positiona
   return clashes;
 }
 
+// Distinct playable feeds after the first: a duplicated copy of the playing stream is no failover.
+export function liveBackups(c) {
+  const seen = new Set();
+  return (c.streams || []).filter(isPlayable).filter((s) => {
+    const k = `${s.provider}:${s.stream_id}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  }).slice(1);
+}
+
 export function tabCounts(view, channels, lineupId = "") {
   return Object.fromEntries(TABS.map(([tab]) => [tab, tabRows(tab, view, channels, lineupId).length]));
 }
@@ -165,8 +176,7 @@ export function rowBadge(entry, pending, stale = false) {
   if (!c) return "";
   if (c.guide_doubt) return badge("badge-warn", "Guide doubt", c.guide_doubt);
   if (c.missing_streams) return badge("badge-bad", "Stream vanished", `${c.missing_streams} stream${c.missing_streams === 1 ? "" : "s"} vanished from the provider catalog`);
-  const playable = new Set((c.streams || []).filter(isPlayable).map((s) => `${s.provider}:${s.stream_id}`)).size;
-  if (!c.event && playable < 2) return badge("", "No backup", "Nothing to fail over to when this stream stops");
+  if (!c.event && liveBackups(c).length === 0) return badge("", "No backup", "Nothing to fail over to when this stream stops");
   const p = pending?.get(c.id);
   const review = !!(p && (p.guide?.cands?.length || p.backups?.length)) || (!!c.lineup_match && c.enabled === false && !(c.guide || {}).reviewed);
   if (review) return badge("badge-copper", "To review", "Auto-match suggestions wait for Save or Discard");
