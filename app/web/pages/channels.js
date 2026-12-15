@@ -373,12 +373,13 @@ function captureFrameFocus() {
   return a && root?.contains?.(a) ? frameFocusSig(a) : null;
 }
 function restoreFrameFocus(sig) {
-  if (!sig?.sel) return;
+  if (!sig?.sel) return false;
   const el = root?.querySelector(sig.sel);
-  if (!el) return;
+  if (!el) return false;
   if (sig.typed) el.value = sig.value;
   el.focus({ preventScroll: true });
   if (sig.typed && sig.start != null) { try { el.setSelectionRange(sig.start, sig.end); } catch {} }
+  return true;
 }
 // The signature to restore after a grid-cell save and reload: a "+" cell is now the filled cell it became
 // (same provider and stream extras), a filled cell's signature is unchanged.
@@ -402,7 +403,10 @@ function renderFrame() {
 // A filter whose rows are all gone falls back to All, and a group that no longer exists is cleared, so the page
 // never sits on an empty, unhighlighted filter.
 function normalizeFilters() {
-  if (S.filter === "review" && !scope().some(hasSuggestions)) S.filter = "all";
+  if (S.filter === "review" && !scope().some(hasSuggestions)) {
+    showReview();   // a view refresh may have moved the last suggestion to another tab: follow it there
+    if (!scope().some(hasSuggestions)) S.filter = "all";
+  }
   if (S.filter === "missing" && !scope().some((c) => c.missing_streams)) S.filter = "all";
   if (S.group && !S.channels.some((c) => (c.group || "") === S.group)) S.group = "";
   if (S.lineup && !S.lineups.some((l) => l.id === S.lineup)) S.lineup = "";
@@ -429,7 +433,7 @@ function renderFrameInner() {
       <button class="btn btn-primary" data-act="automatch" title="Suggests a guide match (Gracenote) and backup streams (similar channels from your providers) for the selected rows, or all those shown in this tab">${icon("wand")}Auto-match</button>
     </div>
   </div>
-  ${S.config && !(S.config.server?.base_url || "").trim() ? `<div class="callout" style="margin-bottom:14px">${icon("alert")}<div><b>Set the Base URL first.</b> Channels DVR needs it to reach coax. <a href="#/settings/general">Open Settings</a></div></div>` : ""}
+  ${S.config && !(S.config.server?.base_url || "").trim() ? `<div class="callout" style="margin-bottom:14px" ${S.cat.open ? "inert" : ""}>${icon("alert")}<div><b>Set the Base URL first.</b> Channels DVR needs it to reach coax. <a href="#/settings/general">Open Settings</a></div></div>` : ""}
   ${S.cat.open ? `<div inert>${countersHtml(k)}</div>` : countersHtml(k)}
   <div class="setup">
     ${S.cat.open ? `<section class="card catalog cat-panel" role="dialog" aria-modal="true" aria-label="Add channels">${catalogHtml()}</section>` : ""}
@@ -1137,15 +1141,17 @@ function useFirstPreview(providerId, channels) {
     autoMatch(plan.skipped.map((s) => s.id));
   });
   applyBtn.onclick = (e) => busy(e.currentTarget, async () => {
+    const st = S;
     const checked = plan.changes.filter((ch, i) => m.el.querySelector(`[data-uf="${i}"]`)?.checked);
     const items = checked.map((ch) => ({id: ch.id, was: ch.was, streams: ch.streams}));
     let r;
     try {
       r = await api.streamOrders(items);
     } catch (err) {
-      toastError("Could not save the new stream orders", err);
+      if (S === st) toastError("Could not save the new stream orders", err);
       return;
     }
+    if (S !== st) return;   // the page changed under the save: no close, toast or reload for another page
     m.close();
     if (r?.stale?.length) {
       const names = plan.changes.filter((ch) => r.stale.includes(ch.id)).map((ch) => ch.name).join(", ");
@@ -1161,10 +1167,27 @@ function useFirstPreview(providerId, channels) {
 // (the cell's own stream is display context only), saved at once like dragging, then the page reloads.
 async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "", isAdd = false) {
   const st = S;
+  // busy() holds the clicked cell disabled until this returns, and a disabled button takes no focus:
+  // putting focus back waits a tick, when busy has re-enabled the cell. After a reload the restored
+  // cell is enabled already, so the signatures are tried at once (the saved cell first on a confirmed
+  // save, the clicked cell first when nothing was saved, either as the other's fallback).
+  const restoreClicked = () => setTimeout(() => { if (S === st) restoreFrameFocus(focusSig); }, 0);
+  const restoreEither = (first, second) => {
+    if (S !== st) return;
+    if (first && restoreFrameFocus(first)) return;
+    if (second) restoreFrameFocus(second);
+  };
   // Plan from the channel as stored now, not the page's copy (a Disable elsewhere since the read).
-  // If that read fails, plan from the page copy no longer: the cell's stream may have moved.
-  try { Object.assign(c, await api.getChannel(c.id)); }
-  catch { toastError("Could not load the channel", new Error("the channel could not be re-read")); return; }
+  // If that read fails, plan from the page copy no longer: the cell's stream may have moved. The fresh
+  // copy lands in page state only once this page still owns it, and the real error is the one shown.
+  try {
+    const fresh = await api.getChannel(c.id);
+    if (S !== st) return;
+    Object.assign(c, fresh);
+  } catch (err) {
+    if (S === st) { toastError("Could not load the channel", err); restoreClicked(); }
+    return;
+  }
   if (S !== st) return;
   // The cell the user clicked names a stream: a filled cell must still be that provider's first playable
   // stream, a "+" cell's stream must still be addable (the channel gained no stream from that provider,
@@ -1172,12 +1195,12 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
   const mine = (c.streams || []).filter((s) => String(s.provider) === String(providerId));
   const live = mine.filter((s) => !s.disabled && !s.missing);
   const staleCell = shownStreamId && (isAdd
-    ? live.length > 0 || mine.some((s) => String(s.stream_id) === String(shownStreamId))
+    ? mine.length > 0   // any stream from this provider (disabled or vanished included) ends the "+" cell
     : !live.length || String(live[0].stream_id) !== String(shownStreamId));
   if (staleCell) {
     toast("Streams changed", `${c.name} changed since this page was read. Showing the latest.`, "warn");
     await reload();
-    if (S === st) restoreFrameFocus(focusSig);   // nothing was saved: back to the clicked cell
+    restoreEither(focusSig, postSaveSig);   // nothing was saved: back to the clicked cell (or its filled form)
     return;
   }
   const plan = planUseFirst(providerId, [c], S.view?.matches || {});
@@ -1188,13 +1211,9 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
   if (isAdd && shownStreamId && ch && (!ch.streams.length || String(ch.streams[0].stream_id) !== String(shownStreamId))) {
     toast("Streams changed", `${c.name} changed since this page was read. Showing the latest.`, "warn");
     await reload();
-    if (S === st) restoreFrameFocus(focusSig);
+    restoreEither(focusSig, postSaveSig);
     return;
   }
-  // busy() holds the clicked cell disabled until this returns, and a disabled button takes no focus:
-  // putting focus back waits a tick, when busy has re-enabled the cell. After a reload the new cell is
-  // enabled already, so postSaveSig is restored at once below.
-  const restoreClicked = () => setTimeout(() => restoreFrameFocus(focusSig), 0);
   if (!ch) {
     if (plan.skipped.length) {
       toast("No match", `${c.name} has no ${pname} stream to put first.`, "info", 2500);
@@ -1217,8 +1236,10 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
   } else {
     toast("Saved", `${pname} plays first on ${c.name}.`, "ok", 2500);
   }
+  if (S !== st) return;   // left (and maybe returned) during the save: never reload or refocus another page
   await reload();
-  restoreFrameFocus(postSaveSig);
+  const savedOk = !r?.stale?.length;
+  restoreEither(savedOk ? postSaveSig : focusSig, savedOk ? focusSig : postSaveSig);
 }
 
 function autoNumberModal() {
@@ -1258,7 +1279,11 @@ function autoNumberModal() {
     // A number another channel of the same lineups already has would be sent twice to Channels DVR.
     const mine = new Set(ids), lineups = new Set(S.channels.filter((c) => mine.has(c.id)).flatMap(lineupsOf));
     const near = S.channels.filter((c) => mine.has(c.id) || lineupsOf(c).some((l) => lineups.has(l)));
+    // Positional lineups send no stored numbers, so none can clash there: from the view's notes when it
+    // has answered, and from the loaded lineup settings themselves before it has (a start number or a
+    // TV lineup numbers by position either way).
     const positional = new Set((S.view?.lineups || []).filter((l) => l.number_note).map((l) => l.id));
+    for (const l of S.lineups || []) if (typeof l.start_number === "number" || l.number_lineup) positional.add(l.id);
     for (const l of S.offLineups || []) positional.add(l);   // sends nothing: no shared number can clash there
     const clash = numberClashes(ids, near, start, step, only, positional);
     if (clash.length) { toast("Numbers clash", `${clash.slice(0, 5).join(", ")}${clash.length > 5 ? "…" : ""} would be given twice, or belong to another channel in the same lineup. Start somewhere free, or use a step of 1 or more.`, "warn", 8000); return; }
@@ -1686,7 +1711,18 @@ const streamTag = (providers, s) => (providers.find((p) => p.id === s.provider)?
 // `wasDisabled` (and a move's `beforeDisabled`) is the edited copy's flag as captured: with the occurrence it
 // identifies that copy when the stored list changed since, so the edit is refused instead of landing on another copy.
 function orderList(el, streams, { first = false, keepOne = false, onDraw = null, onDone = null, onOp = null, emptyText = "No streams yet." } = {}) {
+  let drag = null;   // declared here, before draw() first runs: draw checks it after a rebuild
+  // A rebuild from the server replaces the draft with fresh copies: a drag holding an index (or the old
+  // object) into the replaced list would splice at a stale place, so it is cancelled instead.
+  const cancelDrag = () => {
+    if (!drag) return;
+    try { list.releasePointerCapture(drag.id); } catch {}
+    drag = null;
+    list.classList.remove("reordering");
+    $$(".dragging", list).forEach((x) => x.classList.remove("dragging"));
+  };
   const draw = () => {
+    if (drag && drag.s && !streams.includes(drag.s)) cancelDrag();
     // The primary row: the first stream that can play. The class and the badge name the same row.
     const primary = streams.findIndex((x) => !x.disabled && !x.missing);
     $("#bList", el).innerHTML = streams.length ? streams.map((s, i) => `<div class="backup-item ${i === primary ? "primary" : ""} ${s.missing ? "missing" : ""} ${s.disabled ? "off" : ""}" data-i="${i}">
@@ -1722,16 +1758,17 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
   // Reorder with pointer events instead of HTML drag-and-drop: the list reorders live as you move,
   // gaps between items and dropping outside an item still count, and it works the same in every browser.
   const list = $("#bList", el);
-  let drag = null;
   list.addEventListener("pointerdown", (e) => {
     const it = e.target.closest(".backup-item");
     if (!it || e.button !== 0 || e.target.closest("[data-rm], [data-bfirst]")) return;
     drag = { i: Number(it.dataset.i), y: e.clientY, on: false, id: e.pointerId, moved: false,
+             s: streams[Number(it.dataset.i)],
              key: refKey(streams[Number(it.dataset.i)]), occ: occOf(Number(it.dataset.i)),
              wasDisabled: !!streams[Number(it.dataset.i)].disabled };
   });
   list.addEventListener("pointermove", (e) => {
     if (!drag || e.pointerId !== drag.id) return;
+    if (drag.s && !streams.includes(drag.s)) { cancelDrag(); return; }   // the draft was rebuilt under the drag
     if (!drag.on) {
       if (Math.abs(e.clientY - drag.y) < 4) return;
       drag.on = true;
@@ -2165,7 +2202,17 @@ function catalogFiltersHtml() {
   return `<select class="input input-sm" data-cat-provider aria-label="Provider"><option value="">All providers</option>${onProviders().map((p) => `<option value="${esc(p.id)}" ${S.cat.provider === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
     <select class="input input-sm" data-cat-group aria-label="Group"><option value="">Selected groups</option>${groups.map((g) => `<option value="${esc(g.name)}" ${S.cat.group === g.name ? "selected" : ""}>${esc(g.name)}${g.count != null ? ` (${g.count})` : ""}</option>`).join("")}</select>`;
 }
-function renderCatalogFilters() { const f = $("#catFilters", root); if (f) f.innerHTML = catalogFiltersHtml(); }
+function renderCatalogFilters() {
+  const f = $("#catFilters", root);
+  if (!f) return;
+  // Replacing the selects drops focus out of the dialog when the group load lands mid-tabbing: put it
+  // back on the same select (or the search when it is gone), and never move focus that is elsewhere.
+  const active = document.activeElement;
+  const attr = active && f.contains(active)
+    ? ["data-cat-provider", "data-cat-group"].find((n) => active.hasAttribute?.(n)) : null;
+  f.innerHTML = catalogFiltersHtml();
+  if (attr) (f.querySelector(`[${attr}]`) || $("#catQ", root))?.focus({ preventScroll: true });
+}
 function wireCatalog() {
   const q = $("#catQ", root);
   if (!q) return;

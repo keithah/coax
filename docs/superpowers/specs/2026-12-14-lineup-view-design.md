@@ -133,7 +133,11 @@ The filters apply to every tab except *Other tuners*.
   per-channel station matches by provider, the DVR comparison, other sources' channels).
 - One new write: apply a list of per-channel stream orders in one save, refusing a channel whose streams changed
   since the preview.
-- Existing endpoints for everything else.
+- Existing endpoints for everything else, with two changes to the channel update endpoint
+  (`PUT /api/channels/<id>`): an optional `was_streams` compare-and-swap (409 when the stored streams moved
+  since the caller read them, disabled flags included), and playback moves off a stream whose last enabled
+  copy the save disables or removes (as the dedicated Disable route already did); a whole-list save leaving
+  a previously playable channel with no enabled stream is refused.
 
 ## Testing
 

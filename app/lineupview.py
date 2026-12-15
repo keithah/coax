@@ -150,12 +150,6 @@ def _not_sent(cfg, sent):
     return out
 
 
-def _in_event_group(provider, stream):
-    """Whether the stream's group is tagged as an event group on the provider and selected (the one rule,
-    guide.events.stream_in_event_group, shared with the TV-lineup matcher)."""
-    return stream_in_event_group(provider, stream)
-
-
 def _matches(cfg, catalogs):
     """{channel id: {provider id: [streams with its station]}, only providers the channel has no stream from."""
     off = output.off_providers(cfg)
@@ -168,7 +162,7 @@ def _matches(cfg, catalogs):
         for s in (catalogs.get(provider.get("id")) or {}).get("streams") or []:
             # Never a stream that cannot play (FastChannels says so) nor one in an event group: the TV-lineup
             # matcher leaves both out (server.py), and offering one here would save an unusable first stream.
-            if s.get("fc_state") or _in_event_group(provider, s):
+            if s.get("fc_state") or stream_in_event_group(provider, s):
                 continue
             station = str(s.get("station_id") or "").strip()
             if station and (s.get("group") or "") in picked:

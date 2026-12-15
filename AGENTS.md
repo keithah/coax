@@ -1131,7 +1131,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   keeps the stored ref so `disabled` survives, and refuses alone (stale, never a batch-wide failure) a
   channel whose order drops a current stream, adds one no longer in its provider catalog (a catalog it
   cannot read refuses its new streams the same way), adds one whose group became an event group since the
-  preview, adds one FastChannels now marks unplayable (`fc_state`; stored streams may still reorder), or
+  preview, adds one FastChannels now marks unplayable (`fc_state`; stored streams may still reorder), adds
+  one whose station is not the channel's guide station any more, or
   would collapse duplicates into an all-disabled list it previously played from; an all-stale
   save writes nothing. `PUT /api/channels/<id>` takes an optional `was_streams` compare-and-swap (409 when
   the stored streams moved since the caller read them), which both whole-list callers send: the side panel
@@ -1140,7 +1141,9 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   panel itself applies each edit by stream identity (with its duplicate occurrence and captured disabled
   flag, refused when the occurrence now names a different copy) to a fresh read, and a reorder never tells
   the hub to switch; disabling or removing a stream's last enabled copy through this route does move a
-  session playing it (`hub.feed_disabled`, as the dedicated Disable route does). The Use provider first preview and the grid cells
+  session playing it (`hub.feed_disabled`, as the dedicated Disable route does), and a whole-list save
+  that would leave a previously playable channel with no enabled stream is refused (400, as Disable does).
+  The Use provider first preview and the grid cells
   call it now (`api.streamOrders`); see below.
 - Use provider first (`planUseFirst` in pages/lineupview.js) and the provider grid (`gridRowHtml`):
   selection bar select over switched-on providers, options *Use provider first* and *Use <provider> first*,

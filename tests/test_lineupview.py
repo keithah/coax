@@ -528,14 +528,34 @@ class Orders(Served):
         req = urllib.request.Request(self.base + "/api/channels/%d" % cid, method="PUT",
                                      data=json.dumps(payload).encode(),
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.status, json.load(resp)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.status, json.load(resp)
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.load(exc)
 
     def stored(self, cid):
         return next(c["streams"] for c in self.store.get()["channels"] if c["id"] == cid)
 
     def was2(self):
         return [refs("1")[0], refs("2", disabled=True)[0]]    # channel 2 as stored
+
+    def write_catalog_stations(self, stations):
+        # stations: {stream_id: station_id}; a stream_id mapped to None carries no station_id.
+        streams = []
+        for sid in "123":
+            entry = {"stream_id": sid, "name": "Raccoon %s" % sid}
+            if stations.get(sid) is not None:
+                entry["station_id"] = stations[sid]
+            streams.append(entry)
+        catalog.atomic_write_json(catalog.cache_path("p1"), {"streams": streams, "groups": []})
+
+    def set_channel_station(self, cid, station):
+        def mutate(cfg):
+            for ch in cfg["channels"]:
+                if ch["id"] == cid:
+                    ch["guide"] = {"mode": "gracenote", "station_id": station}
+        self.store.update(mutate)
 
     def test_orders_apply(self):
         code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")},
@@ -720,6 +740,30 @@ class Orders(Served):
         self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
         self.assertEqual(self.stored(1), refs("1"))
 
+    def test_a_new_stream_for_another_station_is_stale(self):
+        # A new stream whose catalog station is not the channel's guide station was matched
+        # for a different station: stale for that channel alone, stored unchanged.
+        self.write_catalog_stations({"1": "999", "2": "999", "3": "111"})
+        self.set_channel_station(1, "222")
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
+        self.assertEqual(self.stored(1), refs("1"))
+
+    def test_a_new_stream_for_the_channels_station_saves(self):
+        self.write_catalog_stations({"1": "999", "2": "999", "3": "111"})
+        self.set_channel_station(1, "111")
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
+        self.assertEqual((code, body), (200, {"updated": [1], "stale": []}))
+        self.assertEqual(self.stored(1), refs("3", "1"))
+
+    def test_a_new_stream_without_a_station_is_stale_for_a_stationed_channel(self):
+        # No catalog station_id reads as "" and "" != the channel's station "111": stale.
+        self.write_catalog_stations({"1": "111", "2": "111", "3": None})
+        self.set_channel_station(1, "111")
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
+        self.assertEqual(self.stored(1), refs("1"))
+
     def test_an_existing_stream_with_fc_state_may_still_reorder(self):
         # fc_state refuses only a new stream: a stream already on the channel may still reorder.
         catalog.atomic_write_json(catalog.cache_path("p1"),
@@ -762,6 +806,18 @@ class Orders(Served):
             self.assertEqual(resp.status, 200)
         self.assertEqual(self.stored(1), refs("2", "1"))
 
+    def test_was_streams_compare_and_swap_sees_a_disabled_flag_change(self):
+        # Same keys, same order, one disabled flag different: the panel read the channel before a
+        # Disable on the Status card, so its base no longer matches and the write is refused (409)
+        # rather than overwriting that disable. The current base (flag included) saves.
+        code, _ = self.put_channel(2, {"streams": refs("2", "1"), "was_streams": refs("1", "2")})
+        self.assertEqual(code, 409)
+        self.assertEqual(self.stored(2), self.was2())
+        code, _ = self.put_channel(2, {"streams": [refs("2", disabled=True)[0], refs("1")[0]],
+                                       "was_streams": self.was2()})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.stored(2), [refs("2", disabled=True)[0], refs("1")[0]])
+
     def test_malformed_was_streams_is_a_400_naming_was_streams(self):
         # A malformed compare-and-swap list is a client error naming was_streams, not a 409
         # (a well-formed list that merely differs is the 409 above) and not a crash.
@@ -775,20 +831,56 @@ class Orders(Served):
             self.assertIn("was_streams", json.load(cm.exception).get("error", ""))
         self.assertEqual(self.stored(1), refs("1"))
 
-    def test_disabling_the_last_playable_stream_moves_playback(self):
-        # PUT streams (the side panel / Streams dialog), not only the dedicated Disable route:
-        # a stream playable before the save with no enabled copy after it moves playback at once.
+    def test_disabling_the_last_playable_stream_is_refused(self):
+        # A whole-list PUT that leaves a previously playable channel with nothing enabled is
+        # refused (400), stored unchanged, and playback is not moved.
         self.hub.reset_mock()
-        code, _ = self.put_channel(2, {"streams": [refs("1", disabled=True)[0], refs("2", disabled=True)[0]],
-                                       "was_streams": self.was2()})
-        self.assertEqual(code, 200)
-        self.hub.feed_disabled.assert_called_once_with(2, "p1", "1")
+        code, body = self.put_channel(2, {"streams": [refs("1", disabled=True)[0], refs("2", disabled=True)[0]],
+                                         "was_streams": self.was2()})
+        self.assertEqual(code, 400)
+        self.assertIn("enabled", body.get("error", ""))
+        self.assertEqual(self.stored(2), self.was2())
+        self.hub.feed_disabled.assert_not_called()
 
-    def test_removing_the_last_playable_stream_moves_playback(self):
+    def test_removing_every_stream_is_refused(self):
         self.hub.reset_mock()
-        code, _ = self.put_channel(1, {"streams": [], "was_streams": refs("1")})
+        code, body = self.put_channel(1, {"streams": [], "was_streams": refs("1")})
+        self.assertEqual(code, 400)
+        self.assertIn("enabled", body.get("error", ""))
+        self.assertEqual(self.stored(1), refs("1"))
+        self.hub.feed_disabled.assert_not_called()
+
+    def test_disabling_the_playing_stream_moves_playback(self):
+        # Disabling one stream while another stays enabled still moves playback off it at once.
+        self.store.update(lambda cfg: cfg["channels"].extend([
+            channel(3, "Dog Days", streams=refs("1", "2"))]))
+        self.hub.reset_mock()
+        code, _ = self.put_channel(3, {"streams": [refs("1", disabled=True)[0], refs("2")[0]],
+                                       "was_streams": refs("1", "2")})
         self.assertEqual(code, 200)
-        self.hub.feed_disabled.assert_called_once_with(1, "p1", "1")
+        self.hub.feed_disabled.assert_called_once_with(3, "p1", "1")
+        self.assertEqual(self.stored(3), [refs("1", disabled=True)[0], refs("2")[0]])
+
+    def test_removing_the_playing_stream_moves_playback(self):
+        self.store.update(lambda cfg: cfg["channels"].extend([
+            channel(3, "Dog Days", streams=refs("1", "2"))]))
+        self.hub.reset_mock()
+        code, _ = self.put_channel(3, {"streams": refs("2"), "was_streams": refs("1", "2")})
+        self.assertEqual(code, 200)
+        self.hub.feed_disabled.assert_called_once_with(3, "p1", "1")
+        self.assertEqual(self.stored(3), refs("2"))
+
+    def test_an_all_disabled_channel_may_still_be_replaced(self):
+        # Nothing was playable before the save, so the "keep at least one enabled" guard does
+        # not fire: an already all-disabled channel may still reorder/replace its streams.
+        off1, off2 = refs("1", disabled=True)[0], refs("2", disabled=True)[0]
+        self.store.update(lambda cfg: cfg["channels"].extend([
+            channel(3, "All Off", streams=[off1, off2])]))
+        self.hub.reset_mock()
+        code, _ = self.put_channel(3, {"streams": [off2, off1], "was_streams": [off1, off2]})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.stored(3), [off2, off1])
+        self.hub.feed_disabled.assert_not_called()
 
     def test_reordering_streams_does_not_move_playback(self):
         # A plain reorder loses no playable stream, so the hub is told nothing.

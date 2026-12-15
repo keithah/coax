@@ -195,6 +195,18 @@ console.log(JSON.stringify(out));
         three = same + [dict(channel(3, "C"), number="3", lineups=["x"])]
         self.assertEqual(clash([1, 2, 3], three), ["10.0"])   # reported once, not per target
 
+    def test_number_formatting_rounds_half_even_like_the_server(self):
+        # server.format_number ("%.1f") is round-half-even on the exact binary value: 10.25 ties to 10.2,
+        # 10.75 ties to 10.8, and 10.35/10.15 follow their binary values rather than the decimal tie.
+        got = self.run_js("return [10.25, 10.75, 10.35, 10.15, 10.04, 10].map(fmtNumber);")
+        self.assertEqual(got, ["10.2", "10.8", "10.3", "10.2", "10.0", "10"])
+        # A start of 10.25 saves as 10.2: it clashes with a holder of 10.2, not with one of 10.3.
+        target = dict(channel(2, "B"), number="", lineups=["x"])
+        for held_number, want in (("10.2", ["10.2"]), ("10.3", [])):
+            holder = dict(channel(1, "A"), number=held_number, lineups=["x"])
+            got = self.run_js("return numberClashes([2], %s, 10.25, 1, false);" % json.dumps([holder, target]))
+            self.assertEqual(got, want)
+
     def test_badge_priority(self):
         two = [stream("p1", "1"), stream("p2", "2")]
         held = "new Map([[9, { guide: { cands: [{ station_id: '1' }] }, backups: [] }]])"
@@ -398,6 +410,13 @@ console.log(JSON.stringify(out));
         self.assertIn("overflow-wrap: anywhere", rule)
         self.assertNotIn("white-space: nowrap", rule)
 
+    def test_open_catalog_makes_the_page_behind_it_inert(self):
+        # While the catalog panel is modal the page head, the Base URL callout, the counters and the
+        # channels card are inert; only the panel itself stays live.
+        src = read("pages", "channels.js")
+        self.assertGreaterEqual(src.count("inert"), 5)
+        self.assertGreaterEqual(src.count('S.cat.open ? "inert" : ""'), 3)
+
 
 def grab(name):
     """One top-level function or const of channels.js, as written."""
@@ -521,6 +540,28 @@ return [dvr.total, dvr.review, S.tab, S.filter, off.total, off.review];""")
         # The DVR tab has Cat Courtroom and Raccoon (twice, counted once), nothing to review; the review is on Off.
         self.assertEqual(got, [2, 0, "off", "review", 2, 1])
 
+    def test_normalize_filters_follows_a_review_suggestion_to_its_tab(self):
+        # The view refresh moved the last suggestion to the Off tab: normalizeFilters asks showReview,
+        # which switches tab, instead of dropping the review filter to All on the empty DVR tab.
+        # Real scope/showReview/normalizeFilters (tabChannels/tabWith come from lineupview.js); only the
+        # leaf offOnly is stubbed (grab cannot take its multi-line const arrow whole).
+        setup = "\n".join([grab("const hasSuggestions"), grab("const inScope"), grab("lineupsOf"),
+                           grab("scope"), grab("showReview"), grab("normalizeFilters")]) + """
+const offOnly = () => false;
+const ch4 = { id: 4, name: "Llama Weather", number: "4", group: "", lineups: ["main"], streams: [{ provider: "p1", stream_id: "14" }] };
+const view = { rows: [], not_sent: { "4": "off" }, others: [], lineups: [] };
+let S = { view, channels: [ch4], lineups: [{ id: "main" }], providers: [], offLineups: new Set(),
+  pending: new Map([[4, { guide: { cands: [{ station_id: "1" }] }, backups: [] }]]),
+  filter: "review", tab: "dvr", lineup: "", group: "", q: "", sort: "manual" };
+"""
+        got = self.run_js(setup, """
+normalizeFilters();
+const followed = [S.tab, S.filter];
+S.pending = new Map(); S.tab = "dvr"; S.filter = "review";
+normalizeFilters();
+return [...followed, S.tab, S.filter];""")
+        self.assertEqual(got, ["off", "review", "dvr", "all"])
+
     def test_selection_is_pruned_to_the_tab_on_screen(self):
         setup = "\n".join([grab(n) for n in ("othersTab", "pruneForTab", "pruneSelection", "syncSelectionBar",
                                              "selectionBarVisible", "selectionBar")]) + """
@@ -576,6 +617,42 @@ S.selected.clear(); autoMatch();
 S.tab = "others"; autoMatch([5]);   // the Other tuners guard still comes first, explicit ids or not
 return calls;""")
         self.assertEqual(got, [[3, 4], [9], [7]])
+
+    def test_auto_number_before_the_view_loads_treats_a_start_number_lineup_as_positional(self):
+        # No view yet (S.view is null): the lineup's own start_number marks it positional from the loaded
+        # lineup settings, so a stored number in it (channel 1's 40) cannot clash with the 40 being given.
+        chans = [{"id": 1, "number": "40", "lineups": ["main"]}, {"id": 3, "number": "", "lineups": ["main"]}]
+        setup = """
+const calls = [];
+const channels = %s;
+const okBtn = { onclick: null };
+const stubs = { "#anLineup": { value: "" }, "#anShared": { textContent: "" }, "#anStart": { value: "40" },
+  "#anStep": { value: "1" }, "#anOnly": { checked: false }, "[data-ok]": okBtn };
+const $ = (sel) => stubs[sel];
+const openModal = () => ({ el: { addEventListener() {} }, close() { this.closed = true; } });
+const switchHtml = () => "";
+const icon = () => "";
+const esc = String;
+const busy = async (b, fn) => { await fn(); };
+const shownUnder = () => "";
+const sorter = () => () => 0;
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const api = { autonumber: async (b) => { calls.push(["autonumber", b]); return { numbers: { 3: "40" } }; } };
+const visibleChannels = () => channels;
+const lineupsOf = (c) => c.lineups || [];
+const chById = (id) => channels.find((c) => c.id === id);
+const renderRows = () => {}, loadView = () => {};
+let S = { selected: new Set([3]), view: null, lineup: "", filter: "all", q: "",
+  lineups: [{ id: "main", start_number: 500, channels: [1, 2, 3] }], channels, offLineups: new Set(), pending: new Map() };
+""" % json.dumps(chans) + grab("autoNumberModal")
+        got = self.run_js_async(setup, """
+autoNumberModal();
+await okBtn.onclick({ currentTarget: okBtn });
+return calls;""")
+        self.assertEqual([c for c in got if c[0] == "autonumber"],
+                         [["autonumber", {"start": 40, "step": 1, "ids": [3], "only_enabled": False}]])
+        self.assertEqual([c for c in got if c[0] == "toast" and c[1] == "Numbers clash"], [])
 
     def test_selection_bar_offers_use_provider_first_and_automatch(self):
         src = read("pages", "channels.js")
@@ -764,6 +841,32 @@ return bList.innerHTML;""")
         self.assertEqual(["primary" in c.split() for c in classes], [False, False, True])
         self.assertEqual(["Primary" in r for r in rows], [False, False, True])
 
+    def test_order_list_drag_is_cancelled_when_the_draft_is_rebuilt_under_it(self):
+        # A rebuild from the server replaces the draft with fresh copies mid-drag: the drag holds the old
+        # object for row C, so draw and the stray pointermove cancel it instead of splicing at a stale
+        # index, and its pointerup emits no move op.
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p1", stream_id: "12", name: "B" },
+  { provider: "p1", stream_id: "13", name: "C" },
+];
+const draw = orderList(el, streams, { onOp });
+let threw = false;
+try {
+  listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { dataset: { i: "2" } } : null) },
+    button: 0, clientY: 42, pointerId: 1 });
+  listHandlers.pointermove({ pointerId: 1, clientY: 47, preventDefault() {} });
+  streams.splice(0, streams.length, { provider: "p1", stream_id: "11", name: "A" }, { provider: "p1", stream_id: "12", name: "B" });
+  draw();
+  listHandlers.pointermove({ pointerId: 1, clientY: 30, preventDefault() {} });
+  listHandlers.pointerup({ pointerId: 1 });
+} catch (e) { threw = true; }
+return [threw, ops.length, streams.map((s) => s.provider + ":" + s.stream_id)];""")
+        self.assertEqual(got, [False, 0, ["p1:11", "p1:12"]])
+
     def test_frame_focus_signature_names_each_control(self):
         setup = """
 const el = (attrs = {}, o = {}) => ({ id: o.id || "", tagName: o.tagName || "BUTTON",
@@ -856,24 +959,29 @@ return [postSaveFocusSig(%s), postSaveFocusSig(%s), postSaveFocusSig(null)];"""
         # a filled cell's signature is already the post-save one, and there is no signature to derive from none.
         self.assertEqual(got, [first, first, None])
 
-    def save_first_run(self, ch, provider, matches, sig_sel, fail=False, fresh=None, shown="", is_add=False):
+    def save_first_run(self, ch, provider, matches, sig_sel, fail=False, fresh=None, shown="", is_add=False,
+                       getfail=False, stale=False):
         """saveFirst on one channel/provider against stubbed api, toast, reload and focus restore (real planUseFirst).
-        `fresh` is what api.getChannel returns (the channel as stored now); `shown`/`is_add` name the clicked cell."""
+        `fresh` is what api.getChannel returns (the channel as stored now); `shown`/`is_add` name the clicked cell.
+        `getfail` makes the re-read throw "reread boom"; `stale` makes the server answer stale for this channel.
+        The restore stub reports found (true), as restoreFrameFocus now does when the cell is there."""
+        orders_tail = ('throw new Error("boom");' if fail
+                       else 'return { updated: [], stale: [%d] };' % ch["id"] if stale else 'return {};')
         setup = """
 const calls = [];
 const fresh = %s;
-const api = { getChannel: async (id) => { calls.push(["getChannel", id]); return JSON.parse(JSON.stringify(fresh)); },
-              streamOrders: async (items) => { calls.push(["streamOrders", items]); %s return {}; } };
+const api = { getChannel: async (id) => { calls.push(["getChannel", id]); %s return JSON.parse(JSON.stringify(fresh)); },
+              streamOrders: async (items) => { calls.push(["streamOrders", items]); %s } };
 const toast = (...a) => calls.push(["toast", ...a]);
 const toastError = (what, err) => calls.push(["toastError", what, err && err.message]);
 const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
 const reload = async () => { calls.push(["reload"]); return true; };
-const restoreFrameFocus = (sig) => calls.push(["restore", sig && sig.sel]);
+const restoreFrameFocus = (sig) => { calls.push(["restore", sig && sig.sel]); return true; };
 let S = { view: { matches: %s }, providers: [] };
 const channel = %s;
 const sig = { sel: %s, value: "", typed: false, start: null, end: null };
-""" % (json.dumps(ch if fresh is None else fresh), "throw new Error(\"boom\");" if fail else "",
-       json.dumps(matches), json.dumps(ch), json.dumps(sig_sel))
+""" % (json.dumps(ch if fresh is None else fresh), 'throw new Error("reread boom");' if getfail else "",
+       orders_tail, json.dumps(matches), json.dumps(ch), json.dumps(sig_sel))
         setup += grab("postSaveFocusSig") + grab("saveFirst")
         return self.run_js_async(setup, """
 await saveFirst(channel, %s, sig, postSaveFocusSig(sig), %s, %s);
@@ -968,7 +1076,7 @@ const toast = (...a) => calls.push(["toast", ...a]);
 const toastError = (...a) => calls.push(["toastError", ...a]);
 const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
 const reload = async () => { calls.push(["reload"]); return true; };
-const restoreFrameFocus = (sig) => calls.push(["restore", sig && sig.sel]);
+const restoreFrameFocus = (sig) => { calls.push(["restore", sig && sig.sel]); return true; };
 let S = { view: { matches: {} }, providers: [] };
 const channel = %s;
 const sig = { sel: "[data-grid-first]", value: "", typed: false, start: null, end: null };
@@ -1270,6 +1378,32 @@ renderCatalogList();
 return [newBox.focused, catQ.focused];""")
         self.assertEqual(got, [True, False])
 
+    def test_catalog_filters_rerender_restores_focus_to_the_same_select(self):
+        # The group load replaces the filter selects mid-tabbing: focus returns to the same select,
+        # and when focus was elsewhere nothing is moved (never yanked to the search box).
+        setup = """
+const log = [];
+let inside = true;
+const activeSel = { hasAttribute: (n) => n === "data-cat-provider" };
+const newSel = { focus() { log.push("provider"); } };
+const f = { html: "", set innerHTML(v) { this.html = v; }, contains: (x) => inside && x === activeSel,
+  querySelector: (s) => (s === "[data-cat-provider]" ? newSel : null) };
+const catQ = { focus() { log.push("search"); } };
+const $ = (sel) => (sel === "#catFilters" ? f : sel === "#catQ" ? catQ : null);
+const root = {};
+const esc = String;
+const onProviders = () => [];
+let S = { cat: { provider: "p1", group: "", groups: [] }, providers: [] };
+document.activeElement = activeSel;
+""" + grab("catalogFiltersHtml") + grab("renderCatalogFilters")
+        got = self.run_js(setup, """
+renderCatalogFilters();
+const first = [...log];
+log.length = 0; inside = false;
+renderCatalogFilters();
+return [first, log];""")
+        self.assertEqual(got, [["provider"], []])
+
     def test_grid_save_failure_restores_the_clicked_cell_and_reloads_nothing(self):
         sel = 'tr[data-id="1"] [data-grid-first=""][data-provider="p1"][data-stream="11"]'
         got = self.save_first_run(channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11")), "p1", {}, sel,
@@ -1282,6 +1416,142 @@ return [newBox.focused, catQ.focused];""")
             ["toastError", "Could not save the new first stream", "boom"],
             ["restore", sel],
         ])
+
+    def test_grid_save_channel_reread_failure_toasts_the_real_error_and_restores_the_cell(self):
+        # The re-read fails: toastError gets the original error (not a generic wrapper), focus returns
+        # to the clicked cell after a tick, and nothing is sent or reloaded.
+        sel = 'tr[data-id="1"] [data-grid-first=""][data-provider="p1"][data-stream="11"]'
+        got = self.save_first_run(channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11")), "p1", {}, sel,
+                                  shown="11", getfail=True)
+        self.assertEqual(got[0], ["getChannel", 1])
+        errors = [c for c in got if c[0] == "toastError"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0][2], "reread boom")
+        self.assertEqual([c for c in got if c[0] == "streamOrders"], [])
+        self.assertEqual(got[-1], ["restore", sel])
+
+    def test_grid_save_told_stale_restores_the_clicked_plus_cell_first(self):
+        # The server answers stale after our read: nothing was saved, so focus goes back to the clicked
+        # "+" cell first (after the reload), not to the filled cell it would have become.
+        add = 'tr[data-id="2"] [data-grid-add=""][data-provider="p2"][data-stream="22"]'
+        got = self.save_first_run(channel(2, "Cat Courtroom", stream("p1", "11")), "p2",
+                                  {"2": {"p2": [{"stream_id": "22", "name": "Cat West"}]}}, add,
+                                  shown="22", is_add=True, stale=True)
+        self.assertEqual([c[0] for c in got], ["getChannel", "streamOrders", "toast", "reload", "restore"])
+        self.assertEqual(got[2], ["toast", "Channel changed",
+                                  "Cat Courtroom changed since this page was read. Showing the latest.", "warn"])
+        self.assertEqual(got[-1], ["restore", add])
+
+    def test_grid_plus_cell_is_stale_when_the_channel_gained_any_stream_from_that_provider(self):
+        # The "+" offered p1/28; since the page was read the channel gained a disabled p1/99. Adding 28
+        # would bury it unseen, so: nothing sent, refresh, focus back on the clicked cell.
+        add = 'tr[data-id="1"] [data-grid-add=""][data-provider="p1"][data-stream="28"]'
+        page = channel(1, "Raccoon Network HD", stream("p2", "21"))
+        fresh = channel(1, "Raccoon Network HD", stream("p1", "99", disabled=True), stream("p2", "21"))
+        got = self.save_first_run(page, "p1", {"1": {"p1": [{"stream_id": "28", "name": "West"}]}}, add,
+                                  fresh=fresh, shown="28", is_add=True)
+        self.assertEqual(got, [
+            ["getChannel", 1],
+            ["toast", "Streams changed", "Raccoon Network HD changed since this page was read. Showing the latest.", "warn"],
+            ["reload"],
+            ["restore", add],
+        ])
+
+    def test_grid_save_left_the_page_during_reread_does_not_assign_the_page_copy(self):
+        # The user leaves while the re-read is in flight: the fresh copy is not assigned into the page's
+        # channel, and nothing is toasted or sent.
+        page = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"))
+        fresh = channel(1, "Raccoon Network HD", stream("p1", "99"))
+        setup = """
+const calls = [];
+const page = %s;
+const fresh = %s;
+let resolveGet;
+const gate = new Promise((r) => { resolveGet = r; });
+const api = { getChannel: async (id) => { calls.push(["getChannel", id]); return gate; },
+              streamOrders: async (items) => { calls.push(["streamOrders", items]); return {}; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const reload = async () => { calls.push(["reload"]); return true; };
+const restoreFrameFocus = (sig) => { calls.push(["restore", sig && sig.sel]); return true; };
+let S = { view: { matches: {} }, providers: [] };
+const sig = { sel: "[data-grid-first]", value: "", typed: false, start: null, end: null };
+""" % (json.dumps(page), json.dumps(fresh)) + grab("postSaveFocusSig") + grab("saveFirst")
+        got = self.run_js_async(setup, """
+const done = saveFirst(page, "p1", sig, postSaveFocusSig(sig), "11", false);
+S = null;
+resolveGet(JSON.parse(JSON.stringify(fresh)));
+await done;
+await new Promise((r) => setTimeout(r, 10));
+return [calls, page.streams.map((s) => s.stream_id)];""")
+        self.assertEqual(got, [[["getChannel", 1]], ["21", "11"]])
+
+    def test_grid_save_left_the_page_during_the_save_does_not_reload(self):
+        # Leaving during the save: when the save resolves the page state is gone, so no reload follows it.
+        ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"))
+        setup = """
+const calls = [];
+let resolveOrders;
+const gate = new Promise((r) => { resolveOrders = r; });
+const api = { getChannel: async (id) => JSON.parse(JSON.stringify(%s)),
+              streamOrders: async (items) => { calls.push(["streamOrders", items]); return gate; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const reload = async () => { calls.push(["reload"]); return true; };
+const restoreFrameFocus = (sig) => { calls.push(["restore", sig && sig.sel]); return true; };
+let S = { view: { matches: {} }, providers: [] };
+const channel = %s;
+const sig = { sel: "[data-grid-first]", value: "", typed: false, start: null, end: null };
+""" % (json.dumps(ch), json.dumps(ch)) + grab("postSaveFocusSig") + grab("saveFirst")
+        got = self.run_js_async(setup, """
+const done = saveFirst(channel, "p1", sig, postSaveFocusSig(sig), "11", false);
+await new Promise((r) => setTimeout(r, 10));
+S = null;
+resolveOrders({ updated: [1], stale: [] });
+await done;
+await new Promise((r) => setTimeout(r, 10));
+return calls.map((c) => c[0]);""")
+        self.assertEqual(got[0], "streamOrders")
+        self.assertNotIn("reload", got)
+
+    def test_use_first_preview_left_the_page_during_apply_does_not_reload(self):
+        # Apply is in flight when the user leaves: the save resolving must not close, toast or reload.
+        ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"))
+        setup = """
+const calls = [];
+let resolveOrders;
+const gate = new Promise((r) => { resolveOrders = r; });
+const handlers = {};
+const applyBtn = { disabled: false, onclick: null };
+const check = { checked: true };
+const el = { addEventListener(n, f) { handlers[n] = f; },
+             querySelector: (s) => (s === '[data-uf="0"]' ? check : null) };
+const api = { streamOrders: async (items) => { calls.push(["streamOrders", items]); return gate; } };
+const busy = async (btn, fn) => { await fn(); };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const checkHtml = () => "";
+const icon = () => "";
+const esc = String;
+const openModal = () => ({ el, close() { calls.push(["close"]); } });
+const $ = () => applyBtn;
+const reload = async () => { calls.push(["reload"]); return true; };
+const autoMatch = () => {};
+let S = { view: { matches: {} }, providers: [], channels: [] };
+""" + grab("useFirstPreview")
+        got = self.run_js_async(setup, """
+useFirstPreview("p1", %s);
+const done = applyBtn.onclick({ currentTarget: applyBtn });
+await new Promise((r) => setTimeout(r, 10));
+S = null;
+resolveOrders({ updated: [1], stale: [] });
+await done;
+await new Promise((r) => setTimeout(r, 10));
+return calls.map((c) => c[0]);""" % json.dumps([ch]))
+        self.assertEqual(got, ["streamOrders"])
 
 
 if __name__ == "__main__":

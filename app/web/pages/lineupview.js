@@ -50,10 +50,28 @@ export function rangeIds(entries, anchorKey, key, shift) {
   return [...new Set(entries.filter((e) => keys.includes(e.key)).map((e) => e.channel?.id).filter((id) => id != null))];
 }
 
-// A channel number as the server saves it (server.format_number): whole numbers plain, else one decimal.
+// Enough digits of the exact binary value to decide one-decimal rounding the server's way
+// (server.format_number uses Python's "%.1f": round-half-even on the exact binary value, so 10.25
+// saves as 10.2 while Math.round would tie up to 10.3). toFixed(20) exposes the exact value far past
+// the rounding digit: the remaining digits compare against a half cleanly (a non-tie double is never
+// within 1e-20 of the tie at these magnitudes, and an exact tie terminates well inside 20 digits).
+function tenthsOf(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || Math.abs(n) >= 1e15) return Math.round(n * 10);
+  const [whole, frac = ""] = Math.abs(n).toFixed(20).split(".");
+  let tenths = Number(whole) * 10 + Number(frac[0] || 0);
+  const rest = frac.slice(1);
+  const half = "5" + "0".repeat(Math.max(0, rest.length - 1));
+  if (rest > half || (rest === half && tenths % 2 === 1)) tenths++;
+  return n < 0 ? -tenths : tenths;
+}
+
+// A channel number as the server saves it (server.format_number): an integer value plain, else one decimal.
 export function fmtNumber(v) {
   const n = Number(v);
-  return Number.isInteger(n) ? String(n) : (Math.round(n * 10) / 10).toFixed(1);
+  if (Number.isInteger(n)) return String(n);
+  const t = tenthsOf(n);
+  return `${t < 0 ? "-" : ""}${Math.floor(Math.abs(t) / 10)}.${Math.abs(t) % 10}`;
 }
 
 // The numbers Auto-number would give `ids` (start, then step by step, in order; only enabled ones when asked) that
@@ -73,11 +91,11 @@ export function numberClashes(ids, channels, start, step, onlyEnabled, positiona
   const holders = channels.filter((c) => !renumbered.has(c.id) && c.number !== "" && c.number != null);
   const clashes = [];
   targets.forEach((t, i) => {
-    const given = Math.round((start + i * step) * 10);
+    const given = tenthsOf(start + i * step);
     const shown = fmtNumber(start + i * step);
-    const held = holders.some((h) => Math.round(Number(h.number) * 10) === given && sharesStored(h, t));
+    const held = holders.some((h) => tenthsOf(Number(h.number)) === given && sharesStored(h, t));
     const doubled = targets.slice(0, i).some((o, j) =>
-      Math.round((start + j * step) * 10) === given && sharesStored(o, t));
+      tenthsOf(start + j * step) === given && sharesStored(o, t));
     if ((held || doubled) && !clashes.includes(shown)) clashes.push(shown);
   });
   return clashes;
@@ -180,12 +198,11 @@ export function planUseFirst(providerId, channels, matches) {
     }
 
     // A match is added only when the channel has no stream from that provider at all: a disabled or
-    // vanished ref counts as having one (the design), and a match it already holds is never added again.
+    // vanished ref counts as having one (the design). That check above is also what keeps a match the
+    // channel already holds from being added again, so no per-match held check is needed here.
     if (uniq.some((s) => String(s.provider) === pid)) { skipped.push({id: c.id, name: c.name || ""}); continue; }
-    const heldKeys = new Set(uniq.map((s) => `${String(s.provider)}:${String(s.stream_id)}`));
     const found = ((matches || {})[String(c.id)] || {})[pid] || [];
-    const usable = found.filter((m) =>
-      m && m.stream_id != null && m.stream_id !== "" && !heldKeys.has(`${pid}:${String(m.stream_id)}`));
+    const usable = found.filter((m) => m && m.stream_id != null && m.stream_id !== "");
     if (usable.length) {
       const choices = usable.map((m) => ({
         provider: pid,

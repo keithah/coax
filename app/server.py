@@ -492,11 +492,13 @@ class App:
         return cfg
 
     def drop_dvr_devices(self):
-        """The DVR sync pushed: the lineup view's cached /devices answer is pre-push now. Lock-free
-        (the GIL makes the assignments atomic): never queue the sync thread behind a slow DVR read
-        holding dvr_devices_lock. The generation bump stops a read already in flight from re-caching
-        the answer it started before the push, and invalidates a stale entry a racing reader stored
-        between its check and its assignment (its stored gen is no longer current)."""
+        """The DVR sync pushed: the lineup view's cached /devices answer is pre-push now. Lock-free:
+        never queue the sync thread behind a slow DVR read holding dvr_devices_lock. The generation
+        bump is a read-modify-write, so two concurrent drops may bump it once between them; that is
+        enough, because readers only compare equality with the generation they read at. The bump stops
+        a read already in flight from re-caching the answer it started before the push, and invalidates
+        a stale entry a racing reader stored between its check and its assignment (its stored gen is
+        no longer current)."""
         self.dvr_devices_gen += 1
         self.dvr_devices = None
 
@@ -733,9 +735,15 @@ def check_base_url(url):
     raise bad_request("%s answered, but it is not this coax" % url)
 
 
+_events_mod = None   # app.guide.events, resolved once: this predicate runs per catalog stream
+
+
 def in_event_group(provider, stream):
     """The event-group rule lives in guide.events (stream_in_event_group); kept name for the callers here."""
-    return lazy("app.guide.events").stream_in_event_group(provider, stream)
+    global _events_mod
+    if _events_mod is None:
+        _events_mod = lazy("app.guide.events")
+    return _events_mod.stream_in_event_group(provider, stream)
 
 
 def channel_fields_from_stream(provider_id, stream, event=False):
@@ -3119,20 +3127,24 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body_object()
         if "streams" in body:
             body["streams"] = stream_refs(body["streams"])
-        # Streams playable before this save, by key: a key with none left after it (newly disabled, or
-        # removed) must move any session playing it, as the dedicated Disable route does.
-        before = self.app.store.get()
-        was_playable = {(str(r.get("provider")), str(r.get("stream_id")))
-                        for r in find_channel(before, channel_id)["streams"] if not r.get("disabled")}
+        # Streams playable before this save, by key, captured inside mutate under the config lock: a key
+        # with none left after it (newly disabled, or removed) must move any session playing it, as the
+        # dedicated Disable route does. Read outside the lock, a concurrent enable would be missed.
+        was_playable = set()
 
         def mutate(cfg):
             channel = find_channel(cfg, channel_id)
+            was_playable.update((str(r.get("provider")), str(r.get("stream_id")))
+                                for r in channel["streams"] if not r.get("disabled"))
             if "was_streams" in body:
                 # Compare-and-swap for a caller that read the streams it is replacing (the side panel
                 # with each edit, the Streams dialog against the list as opened): if they moved since
                 # the read, refuse rather than overwrite another surface's edit.
                 if stream_sig(channel["streams"]) != stream_sig(stream_refs(body["was_streams"], "was_streams")):
                     raise ApiError(409, "the channel's streams changed since they were read")
+            if "streams" in body and any(not r.get("disabled") for r in channel["streams"]) \
+                    and not any(not r.get("disabled") for r in body["streams"]):
+                raise bad_request("keep at least one stream of the channel enabled")
             for key in ("number", "name", "group", "logo", "enabled", "streams"):
                 if key in body:
                     channel[key] = body[key]
@@ -3405,13 +3417,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not set(have) <= set(wanted):
                     stale.append(cid)     # a current stream is missing from the order: changed since the preview
                     continue
+                station = str((channel.get("guide") or {}).get("station_id") or "").strip()
                 if any(not catalogs.get(pid) or sid not in catalogs[pid]["by_id"]
                        or catalogs[pid]["by_id"][sid].get("fc_state")
+                       or str(catalogs[pid]["by_id"][sid].get("station_id") or "").strip() != station
                        or in_event_group(next((p for p in cfg["providers"] if p["id"] == pid), {}),
                                          catalogs[pid]["by_id"][sid])
                        for pid, sid in set(wanted) - set(have)):
-                    stale.append(cid)     # a new stream vanished, became unplayable (fc_state), or its group became
-                    continue              # an event group, since the preview; existing streams may still reorder
+                    stale.append(cid)     # a new stream vanished, became unplayable (fc_state), its group became an
+                    continue              # event group, or its station is not the channel's guide station any more
+                                        # (changed since the preview); existing streams may still reorder
                 saved = [have[key(r)] if key(r) in have else {"provider": r["provider"], "stream_id": r["stream_id"]}
                          for r in streams]
                 if streams and all(r.get("disabled") for r in saved) \
