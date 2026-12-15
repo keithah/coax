@@ -1899,6 +1899,58 @@ class Orders(Served):
             code, _body = self.req("POST", "/api/channels/bulk-update", {"ids": [2], "set": {"enabled": True}})
         self.assertEqual(code, 200)
 
+    def test_edit_making_a_lineup_send_games_checks_every_listed_channel(self):
+        # Round 47: promoting channel 8's TS stream splits all-HLS main, making it send the
+        # live game at 6000 — channel 7 already sits at 6000 and is not the edited channel.
+        def setup(cfg):
+            self._split_clash_setup(cfg)
+            cfg["lineups"] = [l for l in cfg["lineups"] if l["id"] == "main"]
+            next(c for c in cfg["channels"] if c["id"] == 7).update(number="6000")
+        self.store.update(setup)
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]):
+            code, body = self.req("PUT", "/api/channels/8",
+                                  {"streams": [{"provider": "p1", "stream_id": "9"},
+                                               {"provider": "p1", "stream_id": "8"}]})
+        self.assertEqual(code, 400)
+        self.assertIn("live game", body.get("error", ""))
+        self.assertEqual([s["stream_id"] for s in self.stored(8)], ["8", "9"])   # unchanged
+        # Control: with channel 7 off the game number the same edit saves and splits the lineup.
+        self.store.update(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 7).update(number="47"))
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]):
+            code, _body = self.req("PUT", "/api/channels/8",
+                                   {"streams": [{"provider": "p1", "stream_id": "9"},
+                                                {"provider": "p1", "stream_id": "8"}]})
+        self.assertEqual(code, 200)
+
+    def test_bulk_enable_making_a_lineup_send_games_checks_every_listed_channel(self):
+        # Round 47: enabling the TS channel splits all-HLS main into game-sending; channel 7's
+        # stored 6000 is then held by the live game and the bulk enable is refused.
+        def setup(cfg):
+            self._split_clash_setup(cfg)
+            cfg["lineups"] = [l for l in cfg["lineups"] if l["id"] == "main"]
+            next(c for c in cfg["channels"] if c["id"] == 7).update(number="6000")
+            next(c for c in cfg["channels"] if c["id"] == 8).update(enabled=False)
+            next(c for c in cfg["channels"] if c["id"] == 8)["streams"] = [{"provider": "p1", "stream_id": "9"}]
+        self.store.update(setup)
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]):
+            code, body = self.req("POST", "/api/channels/bulk-update", {"ids": [8], "set": {"enabled": True}})
+        self.assertEqual(code, 400)
+        self.assertIn("live game", body.get("error", ""))
+        self.assertIs(next(c for c in self.store.get()["channels"] if c["id"] == 8).get("enabled"), False)
+        with mock.patch("app.sports.channels.channels", return_value=[]):
+            code, _body = self.req("POST", "/api/channels/bulk-update", {"ids": [8], "set": {"enabled": True}})
+        self.assertEqual(code, 200)   # no live games: the same enable saves
+
+    def test_numbering_failure_is_flagged_and_carries_no_diffs(self):
+        # Round 47: when numbering raises, fallback rows stay editable but the lineup is not
+        # certified: numbering_failed is set and no row diffs are computed from stored numbers.
+        cfg = config([channel(1, "Raccoon News", "40", "111")])
+        devices = [device("M3U-coaxmain", theirs("coax-1", "99", "Raccoon News"))]
+        with mock.patch("app.guide.output.numbered", side_effect=RuntimeError("boom")):
+            view = lineupview.build(cfg, {}, devices)
+        self.assertTrue(view["lineups"][0].get("numbering_failed"))
+        self.assertEqual(view["rows"][0]["diff"], [])
+
     def test_bulk_enable_at_a_game_held_number_is_refused(self):
         # Round 38: bulk Enable runs the same live-game guard as the single-channel save.
         def setup(cfg):

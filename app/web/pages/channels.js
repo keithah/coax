@@ -359,7 +359,7 @@ function renderView() {
 }
 
 // ---------- Derived ----------
-const chById = (id) => S.channels.find((c) => c.id === id);
+const chById = (id) => S?.channels?.find((c) => c.id === id);   // null-safe: a save completing after unmount must not throw (the server already committed)
 // Backups that can actually play: distinct enabled streams still in the catalog, after the first
 // (liveBackups is lineupview.js's, shared with the row badge so the two counts cannot drift).
 // Unsaved Auto-match suggestions on this channel (a guide station or backup streams), sure ones included.
@@ -693,7 +693,7 @@ function viewHeadHtml() {
   const offCount = (v.extra || []).filter((x) => offExtras.includes(x.lineup)).length;
   const n = differing.reduce((sum, l) => sum + diffs(l), 0) + offCount;
   const unadded = v.lineups.filter((l) => !l.added && (!l.refused || l.missing?.length));
-  const clean = v.checked && !v.stale && !n && !unadded.length && !(v.lineups || []).some((l) => l.refused);
+  const clean = v.checked && !v.stale && !n && !unadded.length && !(v.lineups || []).some((l) => l.refused || l.numbering_failed);
   const said = v.checked && v.stale
     ? `Last checked against Channels DVR ${esc(fmtAgo(v.checked_at))}; Channels DVR is not answering now.`
     : v.checked
@@ -714,8 +714,10 @@ function viewHeadHtml() {
     }).join("");
   const refusedNote = (v.lineups || []).filter((l) => l.refused)
     .map((l) => `<span>${esc(name(l))} shares a Channels DVR source with another lineup, so coax cannot write that part.</span>`).join("");
+  const numberingNote = (v.lineups || []).filter((l) => l.numbering_failed)
+    .map((l) => `<span>${esc(name(l))}'s channel numbers could not be determined, so its comparison is unavailable.</span>`).join("");
   return `<div class="seg lv-tabs" role="group" aria-label="View">${tabs}</div>
-    <div class="lv-status small ${v.checked && clean ? "" : "warn"}"><span>${icon(v.checked && clean ? "check" : "alert")} ${said}</span>${missing}${stale}${retired}${refusedNote}${sync}</div>`;
+    <div class="lv-status small ${v.checked && clean ? "" : "warn"}"><span>${icon(v.checked && clean ? "check" : "alert")} ${said}</span>${missing}${stale}${retired}${refusedNote}${numberingNote}${sync}</div>`;
 }
 function countersHtml(k) {
   return `<div class="counters ${k.missing ? "five" : ""}">
@@ -968,7 +970,7 @@ function pendHtml(p) {
 }
 // Provider pills in failover order, the name of the stream that plays first, and held Auto-match backups to check.
 function streamsCell(c, p) {
-  const first = (c.streams || []).find(isPlayable);
+  const first = effectiveFirst(c.streams || [], S.providers);
   const pend = pendHtml(p);
   return `<div class="ppills">${pillsHtml(c, S.providers) || `<span class="faint">No streams</span>`}</div>${first ? `<div class="faint small ellip first-name">${esc(first.name || first.stream_id)}</div>` : ""}${pend ? `<div class="bchips">${pend}</div>` : ""}`;
 }
@@ -1170,6 +1172,7 @@ async function setChannelEnabled(id, want) {
           // Only the confirmed enabled state merges: the response is a full channel snapshot that
           // may predate a guide or stream save made while this toggle was in flight.
           if (c && entry.confirmed && "enabled" in entry.confirmed) c.enabled = entry.confirmed.enabled;
+          (entry.st._enabledSeq ||= new Map()).set(id, (entry.st._enabledSeq.get(id) || 0) + 1);   // a panel read landing later must not overwrite this confirmed state
         } else if (S) {
           reload(true);   // a later visit owns the page now: refresh its records instead of merging stale state into it
         }
@@ -2532,6 +2535,7 @@ async function sidePanel(c) {
   // separate edit queues. A superseded read drops out silently.
   const token = st ? (st._panelSeq = (st._panelSeq || 0) + 1) : 0;
   if (st) st._panelToken = token;
+  const enabledSeqAtStart = st?._enabledSeq?.get(c.id) || 0;   // any enabled write confirmed after this predates the panel read below
   const mine = () => !!st && S === st && st._panelToken === token;
   const releasePanel = () => { if (st && st._panelToken === token) st._panelToken = null; };
   let freshCh;
@@ -2539,7 +2543,7 @@ async function sidePanel(c) {
   catch (err) { const current = mine(); releasePanel(); if (current) toastError("Could not load the channel", err); return; }
   if (!mine()) { releasePanel(); return; }
   if (Array.isArray(freshCh.streams)) c.streams = freshCh.streams.map((s) => ({ ...s }));   // streams only: a toggle confirmed while this read was in flight must not revert
-  if (c.enabled === enabledAtStart && typeof freshCh.enabled === "boolean") c.enabled = freshCh.enabled;   // else a local toggle landed meanwhile and stays
+  if ((st?._enabledSeq?.get(c.id) || 0) === enabledSeqAtStart && c.enabled === enabledAtStart && typeof freshCh.enabled === "boolean") c.enabled = freshCh.enabled;   // a confirmed toggle since the read started wins, even one that restored the start value
   const streams = (c.streams || []).map((s) => ({ ...s }));
   let saved = streams.map((s) => ({ ...s }));
   const m = openModal({
@@ -2966,6 +2970,7 @@ function renderCatalogList() {
 async function selectAllCatalog() {
   const st = S, c = S.cat;
   const stamp = JSON.stringify([c.provider, c.group, c.q.trim()]);
+  document.querySelector?.("#catQ")?.focus?.({ preventScroll: true });   // as Add selected: Escape must reach the panel while busy holds the button disabled
   const found = new Map();
   try {
     for (let offset = 0; offset < c.total; offset += 1000) {
@@ -2996,6 +3001,9 @@ async function addFromCatalog() {
   try {
     const body = { streams };
     if (S.lineup) body.lineups = [S.lineup];
+    // busy() disables the clicked button and focus falls to <body>, where Escape never reaches
+    // the panel: park focus on the search box (stays enabled) for the wait.
+    document.querySelector?.("#catQ")?.focus?.({ preventScroll: true });
     const r = await api.bulkAdd(body);
     const created = r?.created?.length ?? streams.length;
     const skipped = r?.skipped?.length || 0;

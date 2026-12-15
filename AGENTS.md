@@ -436,11 +436,12 @@ calls `on_change`), debounces 3 s, and refreshes every added lineup's source whe
 guide when enabled channels or guide ids changed). The M3U it compares is `App.lineup_m3u`, the same text the
 DVR downloads, so a provider renumbering a lineup sorted by provider number is pushed too. Disabled channels
 are not in the M3U and do not count as members. Sources must never need a manual Refresh in Channels DVR.
-Lineup source keys are unique across lineups (`channels_dvr.source_clash`/`source_clashes`/`part_source_clash`):
-a new clash is refused at lineup creation (an automatic id takes the next suffix), at lineup edit and at
-membership changes, and before each sync part write — per part, so a lineup's TS part owns a shared key
-against another's HLS part and only the HLS writer is refused; a refused part is recorded in the sync result
-(its other parts still land) and retried — rewritten, reloaded, guide downloaded — once the clash clears.
+Lineup source keys are unique across lineups (`channels_dvr.source_clash`/`source_clashes`/`part_source_clash`),
+with two scopes: lineup creation (an automatic id takes the next suffix), lineup edit and membership changes
+refuse any clash in the all-part set that `source_clashes` finds; the per-part rule applies only to sync
+part writes and the lineup view — a lineup's TS part owns a shared key against another's HLS part and only
+the HLS writer is refused. A refused part is recorded in the sync result (its other parts still land) and
+retried — rewritten, reloaded, guide downloaded — once the clash clears.
 `config.validate` deliberately does not check,
 so an existing colliding config still loads and its edits save unless they create a new clash.
 `devices()` is read only for the Channels page lineup view (`GET /api/lineupview`); the page's Sync button

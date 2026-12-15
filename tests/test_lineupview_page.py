@@ -3235,6 +3235,23 @@ await p;
 return [ch0.enabled, modalCalls];""")
         self.assertEqual(got, [False, 1])
 
+    def test_side_panel_read_does_not_revert_a_toggle_pair_confirmed_while_in_flight(self):
+        # Round 47: off confirmed then on confirmed during the read (the value is back at its
+        # start value, which the old compare could not tell from no toggle): the stale fetched
+        # Off must not overwrite the confirmed On. The sequence map stands in for the two
+        # setChannelEnabled confirmations that landed meanwhile.
+        stored = [{"provider": "p1", "stream_id": "11", "name": "A"}]
+        got = self.run_js_async(self.panel_setup(stored, 'return { id: 1, streams: body.streams };'), """
+let resolveGate;
+gate = { promise: new Promise((r) => { resolveGate = r; }) };
+const p = sidePanel(ch0);
+S._enabledSeq = new Map([[1, 2]]);   // off confirmed, then on confirmed, while the read flew
+resolveGate({ id: 1, name: "Raccoon", enabled: false,
+              streams: [{ provider: "p1", "stream_id": "11", name: "A" }] });
+await p;
+return ch0.enabled !== false;""")
+        self.assertTrue(got)
+
     def test_failed_panel_save_recovery_skips_rebuild_when_an_edit_was_queued_during_the_read(self):
         # Round 29: the recovery read settles after a newer edit was queued: it must not rebuild
         # the draft under that edit (the queued edit reconciles when it lands).
@@ -4961,12 +4978,37 @@ await onChange({ target: t });
 return [restored, visible.value];""")
         self.assertEqual(got, ["77", "55"])
 
+    def test_streams_cell_names_the_effective_first_stream(self):
+        # Round 47: the name under the pills is the stream pillsHtml marks first (provider
+        # type, then saved order), not the first saved playable stream.
+        setup = """
+let S = { providers: [{ id: "p1", name: "Alpha TV", type: "xtream" }, { id: "p9", name: "FastCo", type: "fastchannels" }] };
+const esc = String;
+const pendHtml = () => "";
+""" + grab("streamsCell")
+        ch = channel(7, "Raccoon Network HD", stream("p1", "72"), stream("p9", "71"))
+        got = self.run_js(setup, "return streamsCell(%s, null);" % json.dumps(ch))
+        name_part = got.split("first-name")[1] if "first-name" in got else ""
+        self.assertIn("Stream 71", name_part)
+        self.assertNotIn("Stream 72", name_part)
+
+    def test_ch_by_id_is_safe_after_unmount(self):
+        # Round 47: a save completing after the page closed (S null) must not throw and be
+        # reported as a failure: chById reads nothing and callers fall back to their record.
+        setup = """
+let S = null;
+""" + grab("const chById")
+        got = self.run_js(setup, "return chById(1) === undefined;")
+        self.assertEqual(got, True)
+
     def test_select_all_catalog_restores_focus_to_the_new_button(self):
         # Round 44: after the redraw replaces the busy-disabled button, focus goes to the new
         # Select all (data-act="cat-select-all") so Escape still reaches the panel.
         setup = """
 const calls = [];
 const btn = { focused: 0, focus() { this.focused++; } };
+const catQ = { focused: 0, focus() { this.focused++; } };
+document.querySelector = () => catQ;   // the pending-action focus parking spot
 const root = { querySelector: (sel) => { calls.push(sel); return sel.includes("cat-select-all") ? btn : null; } };
 let S = { cat: { provider: "p1", group: "News", q: "", total: 1, selected: new Map() } };
 const api = { streams: async () => ({ items: [{ provider: "p1", stream_id: "5" }], total: 1 }) };
@@ -4977,8 +5019,8 @@ const toastError = (what, err) => calls.push(["toastError", what, String(err && 
 """ + grab("selectAllCatalog")
         got = self.run_js_async(setup, """
 await selectAllCatalog();
-return [calls, btn.focused, S.cat.selected.size];""")
-        self.assertEqual(got, [['[data-act="cat-select-all"]'], 1, 1])
+return [calls, btn.focused, S.cat.selected.size, catQ.focused];""")
+        self.assertEqual(got, [['[data-act="cat-select-all"]'], 1, 1, 1])
 
     def test_live_backups_count_distinct_playable_feeds(self):
         # Rounds 30-31: a duplicated copy of the playing stream is no failover backup.

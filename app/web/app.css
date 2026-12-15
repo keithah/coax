@@ -433,8 +433,9 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
      guide under the name. No sideways scrolling. */
   .ch-table thead { display: none; }
   .ch-table, .ch-table tbody { display: block; }
-  .ch-table tbody tr { display: grid; grid-template-columns: 40px 66px minmax(0, 1fr); column-gap: 8px; row-gap: 6px; align-items: start;
-    grid-template-areas: "sel num name" "on streams streams" "drag guide guide"; padding: 10px 10px 12px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+  .ch-table tbody tr { display: grid; grid-template-columns: 40px 28px 66px minmax(0, 1fr); column-gap: 8px; row-gap: 6px; align-items: start;
+    grid-template-areas: "sel drag num name" "on guide guide guide" "streams streams streams streams"; padding: 10px 10px 12px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+  /* Visual order matches DOM (tab) order: select, drag, number, name, on switch, guide, streams. */
   .ch-table tbody td { display: block; padding: 0; border: 0; min-width: 0; }
   .ch-table tbody td:nth-child(1) { grid-area: sel; padding-top: 6px; }
   .ch-table tbody td:nth-child(2) { grid-area: drag; }

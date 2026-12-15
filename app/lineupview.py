@@ -2,6 +2,7 @@
 Channels DVR says it has. Read-only: nothing here changes config or Channels DVR."""
 
 import logging
+import re
 import time
 
 from app import channels_dvr
@@ -51,10 +52,12 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
                 or (lineup.get("dvr") or {}).get("hls_key") == channels_dvr.device_id(lineup["id"], "hls") \
                 or (hls_device is not None and hls_device.get("Channels")
                     and all(str(c.get("ID") or "") in coax_ids
-                            or str(c.get("ID") or "").startswith("coax-")
+                            or re.fullmatch(r"coax-\d+", str(c.get("ID") or ""))
                             for c in hls_device.get("Channels") or [])):
-            # The coax- form also covers a deleted channel's entry (coax-9 after channel 9 went),
-            # which no current channel id matches: the DeviceID naming the lineup is the claim.
+            # The coax-<id> form also covers a deleted channel's entry (coax-9 after channel 9
+            # went), which no current channel id matches: the DeviceID naming the lineup plus
+            # entries in coax's own id form is the claim. A user source that merely carries
+            # coax- channel names is not claimed on that evidence alone.
             owners.setdefault(channels_dvr.device_id(lineup["id"], "hls"), lineup["id"])
     shared = {}                     # DeviceID -> {lid, theirs, ids}: lineups can share one source (a split
     # lineup's HLS part and a lineup named like it, e.g. "news" split and "news-hls"), so a part's extras
@@ -93,6 +96,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         dvr_start = (int(first) if first.isdigit() else 0) if renumbers else None
         places = {part: 0 for part in parts}
         stations_used = []
+        numbering_failed = False
         ncfg = cfg
         try:
             if numbered_cfg and lineup.get("sort") == "provider":
@@ -104,6 +108,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             numbered = output.numbered(ncfg, lid, stations_used)
             _numbering_failed.discard(lid)
         except Exception:  # noqa: BLE001 - one lineup that will not number must not fail the whole view
+            numbering_failed = True
             _log_numbering_failure(lid, "number")
             # The fallback rows carry own numbers, so no positional note may stand (a start number
             # or TV stations read before the failure would mislabel them read-only) -- except
@@ -139,6 +144,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         missing_parts = [p for p in present if source[p] is None]
         lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added,
                         **({"refused": True} if refused else {}),
+                        **({"numbering_failed": True} if numbering_failed else {}),
                         **({"missing": missing_parts} if missing_parts else {})})
         ids = {part: set() for part in parts}
         for ch, number, name in numbered:
@@ -157,7 +163,10 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             diff = []
             # A lineup Channels DVR does not have (a part source missing too) shows no per-row badges:
             # the header says it is not added, and badges nobody counts or can Sync would only confuse.
-            if added and source[part] is not None:
+            # A numbering-failed lineup's fallback rows likewise carry no diffs: coax did not
+            # determine what it would send, so nothing here certifies a match (its lineup entry
+            # says numbering_failed and the header excludes it from "Everything matches").
+            if added and source[part] is not None and not numbering_failed:
                 their = theirs[part].get(coax_id)
                 if their is None:
                     diff = ["missing"]
