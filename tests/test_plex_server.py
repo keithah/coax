@@ -81,11 +81,78 @@ class SidecarHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):
-        path = urllib.parse.urlsplit(self.path).path
+    def _redirect(self, location):
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _record(self, path):
         token = self.headers.get("X-Plex-Token") or ""
         if not token.startswith("coax-canary-"):
             self.server.hits.append((path, hashlib.sha256(token.encode()).hexdigest()[:8]))
+            self.server.requests.append((self.command, path))
+        return token
+
+    def _echo(self):
+        path = urllib.parse.urlsplit(self.path).path
+        token = self._record(path)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > 0:
+            self.rfile.read(length)
+        return self._reply(200, json.dumps({"path": path, "token": bool(token)}), "application/json")
+
+    def _providers(self):
+        self.server.provider_accepts.append(self.headers.get("Accept") or "")
+        mode = getattr(self.server, "providers_mode", "ok")
+        if mode == "drop":
+            self.connection.close()
+            return
+        if mode == "401":
+            return self._reply(401, "<html>Unauthorized</html>", "text/html")
+        if mode == "500":
+            return self._reply(500, "no")
+        if mode == "garbage":
+            return self._reply(200, "not a provider list {{{", "text/plain")
+        if "application/json" in (self.headers.get("Accept") or "").lower():
+            body = {"MediaContainer": {"size": 4, "friendlyName": "Coax", "MediaProvider": [
+                {"identifier": "com.plexapp.plugins.library", "title": "Sidecar Library Copy",
+                 "types": "video", "Feature": [{"key": "/sidecar-library-copy", "type": "content"}]},
+                {"identifier": "tv.plex.providers.epg.xmltv:2", "title": "Live TV", "types": "video",
+                 "protocols": "stream", "customUnknown": "keep-me", "Feature": [
+                     {"key": "/tv.plex.providers.epg.xmltv:2/grid", "type": "grid", "Directory": [
+                         {"key": "/tv.plex.providers.epg.xmltv:2/grid", "title": "Guide", "customDir": "dir-1"}]},
+                     {"key": "/tv.plex.providers.epg.xmltv:2/sections", "type": "content", "Directory": [
+                         {"key": "/livetv/sections", "title": "Live", "liveOnly": "yes"}]},
+                     {"key": "/tv.plex.providers.epg.xmltv:2/watchnow", "type": "watchnow", "flavor": "guide"}]},
+                {"identifier": "tv.plex.grabbers.hdhomerun", "title": "HDHomeRun", "types": "video",
+                 "Feature": [{"key": "/media/grabbers/devices", "type": "devices"}]},
+                {"identifier": "com.plexapp.plugins.library", "title": "Duplicate Library",
+                 "types": "video", "Feature": [{"key": "/duplicate", "type": "content"}]}]}}
+            return self._reply(200, json.dumps(body), "application/json")
+        xml = ('<MediaContainer size="4">'
+               '<MediaProvider identifier="com.plexapp.plugins.library" title="Sidecar Library Copy" types="video">'
+               '<Feature key="/sidecar-library-copy" type="content"/></MediaProvider>'
+               '<MediaProvider identifier="tv.plex.providers.epg.xmltv:2" title="Live TV" types="video" '
+               'protocols="stream" customUnknown="keep-me">'
+               '<Feature key="/tv.plex.providers.epg.xmltv:2/grid" type="grid">'
+               '<Directory key="/tv.plex.providers.epg.xmltv:2/grid" title="Guide" customDir="dir-1"/></Feature>'
+               '<Feature key="/tv.plex.providers.epg.xmltv:2/sections" type="content">'
+               '<Directory key="/livetv/sections" title="Live" liveOnly="yes"/></Feature>'
+               '<Feature key="/tv.plex.providers.epg.xmltv:2/watchnow" type="watchnow" flavor="guide"/>'
+               '</MediaProvider>'
+               '<MediaProvider identifier="tv.plex.grabbers.hdhomerun" title="HDHomeRun" types="video">'
+               '<Feature key="/media/grabbers/devices" type="devices"/></MediaProvider>'
+               '<MediaProvider identifier="com.plexapp.plugins.library" title="Duplicate Library" types="video">'
+               '<Feature key="/duplicate" type="content"/></MediaProvider></MediaContainer>')
+        return self._reply(200, xml)
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        token = self._record(path)
         if path == "/library/sections":
             if token in ("good", "servertoken") or self.server.open:   # open: Plex's allowed networks
                 dirs = '<Directory key="1" title="Coax Movies"/><Directory key="2" title="Coax TV Shows"/>'
@@ -98,9 +165,24 @@ class SidecarHandler(BaseHTTPRequestHandler):
             return self._reply(200, '<MediaContainer size="1">%s</MediaContainer>' % dirs)
         if path == "/identity":
             return self._reply(200, '<MediaContainer claimed="1" machineIdentifier="%s" version="1.42.1.1"/>' % MACHINE)
+        if path == "/media/providers":
+            return self._providers()
+        if path == "/redirect-sidecar":
+            return self._redirect("http://127.0.0.1:%d/livetv/redirected?x=1&y=2"
+                                  % self.server.server_address[1])
+        if path == "/redirect-relative":
+            return self._redirect("/web/index.html?x=1")
+        if path == "/redirect-foreign":
+            return self._redirect("https://example.com/elsewhere?x=1")
         if path == "/poster.jpg":
             return self._reply(200, b"\xff\xd8poster", "image/jpeg")
         return self._reply(200, json.dumps({"path": path, "token": bool(token)}), "application/json")
+
+    def do_POST(self):
+        return self._echo()
+
+    def do_DELETE(self):
+        return self._echo()
 
     def do_PUT(self):
         parsed = urllib.parse.urlsplit(self.path)
@@ -117,6 +199,9 @@ class Sidecar(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), SidecarHandler)
         self.hits = []
+        self.requests = []
+        self.provider_accepts = []
+        self.providers_mode = "ok"
         self.open = False      # lets any token in, as Plex does on an allowed network
         self.stuck = False     # clearing the allowed networks does not take
         self.prefs_put = 0
@@ -757,6 +842,165 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(json.loads(body), {"path": "/myplex/account", "token": True})
         for route in ("/:/prefs", "/clients", "/status/sessions"):
             self.assertEqual(self.request(route)[0].status, 200, route)
+
+    def test_providers_merge_sidecar_livetv_after_library_json(self):
+        self.sidecar.hits.clear()
+        self.sidecar.provider_accepts.clear()
+        box = self.json("/media/providers", token="movies")
+        providers = box["MediaProvider"]
+        self.assertEqual(box["size"], 3)
+        self.assertEqual([p["identifier"] for p in providers],
+                         ["com.plexapp.plugins.library", "tv.plex.providers.epg.xmltv:2",
+                          "tv.plex.grabbers.hdhomerun"])   # library first, sidecar copies deduped away
+        self.assertEqual(providers[0]["title"], "Library")   # coax's own, not the sidecar copy's
+        self.assertNotIn("Duplicate Library", [p["title"] for p in providers])
+        self.assertIn("/playQueues", [f["key"] for f in providers[0]["Feature"]])
+        livetv = providers[1]
+        self.assertEqual(livetv["customUnknown"], "keep-me")   # unknown attributes preserved
+        self.assertEqual(livetv["protocols"], "stream")
+        self.assertEqual([f["key"] for f in livetv["Feature"]],
+                         ["/tv.plex.providers.epg.xmltv:2/grid", "/tv.plex.providers.epg.xmltv:2/sections",
+                          "/tv.plex.providers.epg.xmltv:2/watchnow"])
+        self.assertEqual(livetv["Feature"][0]["Directory"][0],
+                         {"key": "/tv.plex.providers.epg.xmltv:2/grid", "title": "Guide", "customDir": "dir-1"})
+        self.assertEqual(livetv["Feature"][1]["Directory"][0]["liveOnly"], "yes")
+        self.assertEqual(livetv["Feature"][2]["flavor"], "guide")
+        # The sidecar was asked with the client's token (never a translated/server token) and the client's Accept.
+        asked = [h for path, h in self.sidecar.hits if path == "/media/providers"]
+        self.assertEqual(asked, [hashlib.sha256(b"movies").hexdigest()[:8]])
+        self.assertEqual(self.sidecar.provider_accepts, ["application/json"])
+
+    def test_providers_merge_sidecar_livetv_after_library_xml(self):
+        self.sidecar.provider_accepts.clear()
+        resp, body = self.request("/media/providers", accept="application/xml")
+        self.assertEqual(resp.status, 200, body)
+        root = ET.fromstring(body)
+        providers = root.findall("MediaProvider")
+        self.assertEqual([p.get("identifier") for p in providers],
+                         ["com.plexapp.plugins.library", "tv.plex.providers.epg.xmltv:2",
+                          "tv.plex.grabbers.hdhomerun"])
+        livetv = providers[1]
+        self.assertEqual(livetv.get("customUnknown"), "keep-me")
+        features = livetv.findall("Feature")
+        self.assertEqual([f.get("key") for f in features],
+                         ["/tv.plex.providers.epg.xmltv:2/grid", "/tv.plex.providers.epg.xmltv:2/sections",
+                          "/tv.plex.providers.epg.xmltv:2/watchnow"])
+        self.assertEqual(features[0].find("Directory").get("customDir"), "dir-1")   # nested children preserved
+        self.assertEqual(features[1].find("Directory").get("liveOnly"), "yes")
+        self.assertEqual(self.sidecar.provider_accepts, ["application/xml"])
+
+    def test_providers_degrade_to_library_only_when_the_sidecar_cannot_answer(self):
+        for mode in ("401", "500", "garbage", "drop"):
+            self.sidecar.providers_mode = mode
+            try:
+                with self.subTest(mode=mode):
+                    with self.assertLogs("coax.plex", level="WARNING") as logs:
+                        box = self.json("/media/providers")
+                    self.assertEqual(box["size"], 1)
+                    self.assertEqual([p["identifier"] for p in box["MediaProvider"]],
+                                     ["com.plexapp.plugins.library"])
+                    self.assertTrue(any("providers" in line for line in logs.output), logs.output)
+            finally:
+                self.sidecar.providers_mode = "ok"
+
+    def test_livetv_ref_helper(self):
+        for value in ("device://tv.plex.grabbers.hdhomerun/1A2B3C4D", "/livetv/sessions/abc/index.m3u8",
+                      "tv.plex.providers.epg.xmltv:2/grid", "livetv://x",
+                      urllib.parse.quote("/livetv/sessions/abc/index.m3u8", safe="")):
+            self.assertTrue(plexserver._is_livetv_ref(value), value)
+        for value in ("/library/metadata/101", "library://x/item/%2Flibrary%2Fmetadata%2F101", "", None):
+            self.assertFalse(plexserver._is_livetv_ref(value), value)
+
+    def test_livetv_refs_pass_through_to_the_sidecar(self):
+        self.sidecar.requests.clear()
+        livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
+        cases = [
+            ("POST", "/playQueues?type=video&uri="
+             + urllib.parse.quote("device://tv.plex.grabbers.hdhomerun/1A2B3C4D", safe="")),
+            ("GET", "/video/:/transcode/universal/decision?path=" + livetv_path),
+            ("GET", "/video/:/transcode/universal/start.m3u8?path=" + livetv_path + "&session=s1"),
+            ("GET", "/video/:/transcode/universal/start.mpd?path=" + livetv_path + "&session=s1"),
+            ("GET", "/video/:/transcode/universal/ping?path=" + livetv_path + "&session=s1"),
+            ("GET", "/video/:/transcode/universal/stop?path=" + livetv_path + "&session=s1"),
+        ]
+        for method, path in cases:
+            with self.subTest(path=path):
+                resp, body = self.request(path, method=method, accept="application/json")
+                self.assertEqual(resp.status, 200, body)   # the sidecar's echo, not a 404 from the library
+                echo = json.loads(body)
+                self.assertEqual(echo["path"], urllib.parse.urlsplit(path).path)
+                self.assertTrue(echo["token"])   # the client's own token, untranslated
+        self.assertIn(("POST", "/playQueues"), self.sidecar.requests)
+        # Non-livetv references still go through the owned library routes.
+        bogus = urllib.parse.quote("library://x/item/%2Flibrary%2Fmetadata%2F999999", safe="")
+        self.assertEqual(self.request("/playQueues?type=video&uri=%s" % bogus, method="POST")[0].status, 404)
+        self.assertEqual(self.request(
+            "/video/:/transcode/universal/decision?path=%2Flibrary%2Fmetadata%2F999999")[0].status, 404)
+
+    def test_livetv_transcode_session_fetches_pass_through(self):
+        self.sidecar.requests.clear()
+        livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
+        # The client's decision for a livetv item passes through and registers its transcode session.
+        resp, body = self.request(
+            "/video/:/transcode/universal/decision?path=%s&session=s9" % livetv_path, accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        self.assertEqual(json.loads(body)["path"], "/video/:/transcode/universal/decision")
+        # Its header and DASH segment fetches (session in the path, no livetv ref in the query) pass through too,
+        # instead of the owned route's 404 for a session coax never started.
+        for name in ("header", "0.m4s", "1.m4s"):
+            path = "/video/:/transcode/universal/session/s9/0/%s" % name
+            resp, body = self.request(path, accept="application/json")
+            self.assertEqual(resp.status, 200, (path, body))
+            self.assertEqual(json.loads(body)["path"], path)
+        # Ping and stop by session alone pass through; stop forgets the session.
+        for route in ("ping", "stop"):
+            resp, body = self.request(
+                "/video/:/transcode/universal/%s?session=s9" % route, accept="application/json")
+            self.assertEqual(resp.status, 200, (route, body))
+            self.assertEqual(json.loads(body)["path"], "/video/:/transcode/universal/%s" % route)
+        self.assertEqual(self.request("/video/:/transcode/universal/session/s9/0/2.m4s")[0].status, 404)
+        # A session the facade never passed a decision for stays with the owned route (and its 404), unasked.
+        self.sidecar.requests.clear()
+        self.assertEqual(self.request("/video/:/transcode/universal/session/nope99/0/0.m4s")[0].status, 404)
+        self.assertNotIn(("GET", "/video/:/transcode/universal/session/nope99/0/0.m4s"), self.sidecar.requests)
+
+    def test_livetv_timeline_passes_through(self):
+        self.sidecar.requests.clear()
+        key = urllib.parse.quote("/livetv/sessions/s1", safe="")
+        resp, body = self.request("/:/timeline?key=%s&state=playing&time=1000&duration=2000" % key,
+                                  accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        echo = json.loads(body)
+        self.assertEqual(echo["path"], "/:/timeline")
+        self.assertTrue(echo["token"])
+        self.assertIn(("GET", "/:/timeline"), self.sidecar.requests)
+        # A library title's timeline is still the owned route's answer, not the sidecar's echo.
+        resp, body = self.request("/:/timeline?key=%2Flibrary%2Fmetadata%2F101&state=playing&time=1000",
+                                  accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        self.assertIn(b"MediaContainer", body)
+        self.assertNotIn(b'"path"', body)
+
+    def test_passthrough_location_rewrite(self):
+        resp, _body = self.request("/redirect-sidecar")
+        self.assertEqual(resp.status, 302)
+        self.assertEqual(resp.getheader("Location"),
+                         "https://127.0.0.1:%d/livetv/redirected?x=1&y=2" % self.port)
+        resp, _body = self.request("/redirect-relative")
+        self.assertEqual(resp.getheader("Location"), "/web/index.html?x=1")   # relative: untouched
+        resp, _body = self.request("/redirect-foreign")
+        self.assertEqual(resp.getheader("Location"), "https://example.com/elsewhere?x=1")   # foreign: untouched
+        # The request's own Host authority is substituted, not the facade's socket address.
+        conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.client_ctx, timeout=10)
+        conn.putrequest("GET", "/redirect-sidecar", skip_host=True, skip_accept_encoding=True)
+        conn.putheader("Host", "coax.example:32499")
+        conn.putheader("X-Plex-Token", "good")
+        conn.endheaders()
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.getheader("Location"),
+                         "https://coax.example:32499/livetv/redirected?x=1&y=2")
 
     def test_sidecar_down_is_503_not_401(self):
         saved = self.cfg["plex"]["identity_url"]
