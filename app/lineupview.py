@@ -161,6 +161,8 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             rows.append({"key": "%s:%s" % (lid, coax_id), "lineup": lid, "channel": None if game else ch["id"],
                          "game": game, "number": number, "name": name, "station": station, "diff": diff})
         for part in parts:
+            if part in refused:
+                continue   # a refused part claims nothing: the owning lineup attributes the source's extras
             claim = shared.setdefault(channels_dvr.device_id(lid, part),
                                       {"lid": lid, "theirs": theirs[part], "ids": set()})
             if not claim["theirs"] and theirs[part]:

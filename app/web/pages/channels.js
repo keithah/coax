@@ -1159,7 +1159,7 @@ async function setChannelEnabled(id, want) {
           // may predate a guide or stream save made while this toggle was in flight.
           if (c && entry.confirmed && "enabled" in entry.confirmed) c.enabled = entry.confirmed.enabled;
         } else if (S) {
-          loadView();   // a later visit owns the page now: refresh it instead of merging stale state into it
+          reload(true);   // a later visit owns the page now: refresh its records instead of merging stale state into it
         }
         if (entry.want === sending) break;
       }
@@ -1892,7 +1892,7 @@ async function offerUnsaved() {
       if (x.add_streams || x.guide) await api.applyChannels([x]);
       else if (x.streams) await api.updateChannel(x.id, { streams: x.streams });
       n++;
-    } catch (err) { if (err?.status !== 404) left.push(x); }
+    } catch (err) { if (err?.status !== 404 && err?.status !== 400) left.push(x); }   // 400 (e.g. keep-one) will never succeed: drop it instead of re-offering forever
   }
   try { left.length ? localStorage.setItem("coax.unsaved", JSON.stringify({ at: saved.at, entries: left })) : localStorage.removeItem("coax.unsaved"); } catch {}
   toast(left.length ? `${n} saved, ${left.length} still not saved` : "Saved", left.length ? "They will be offered again next time." : `${n} channel${n === 1 ? "" : "s"} restored`, left.length ? "warn" : "ok");

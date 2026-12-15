@@ -330,7 +330,10 @@ class AddTests(DvrTestCase):
         result = syncer.last_result("cable")
         self.assertTrue(result["ok"])
         self.assertIn(("PUT", "/providers/m3u/sources/coaxcablehls"), self.fake.calls()[marker3:])
-        self.assertIn("cable-hls", self.fake.sources["coaxcablehls"]["url"])   # cable's HLS playlist
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), self.fake.calls()[marker3:])
+        # Round 35: rewritten as cable's HLS part (its TS url would read MPEG-TS, and is a
+        # different string only by coincidence of naming, so type is the discriminating check).
+        self.assertEqual(self.fake.sources["coaxcablehls"]["type"], "HLS")
 
     def test_sync_refuses_a_colliding_ts_part_and_its_guide_download(self):
         # Round 34: "cable" and "ca-ble" strip to the same TS source key. With both previously

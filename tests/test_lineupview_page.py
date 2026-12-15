@@ -5100,6 +5100,7 @@ const enabledToggles = new Map();
 const calls = [];
 const resolvers = [];
 const loadView = () => calls.push(["loadView"]);
+const reload = async () => calls.push(["reload"]);
 const api = {updateChannel: (id, body) => { calls.push(body.enabled); return new Promise((res, rej) => resolvers.push({res, rej})); }};
 """ + grab("setChannelEnabled")
         got = self.run_js_async(setup, """
@@ -5109,7 +5110,28 @@ S = visit2;
 resolvers[0].res({id: 1, enabled: false, guide: {station_id: "stale"}});
 await p;
 return [visit2.channels[0].enabled, visit2.channels[0].guide.station_id, calls];""")
-        self.assertEqual(got, [True, "new", [False, ["loadView"]]])
+        # Round 35: the later visit reloads its records instead of taking the stale merge.
+        self.assertEqual(got, [True, "new", [False, ["reload"]]])
+
+    def test_offer_unsaved_drops_an_entry_the_server_refuses(self):
+        # Round 35: a replayed entry the server permanently refuses (400, e.g. keep-one-enabled)
+        # is dropped from storage instead of being re-offered on every visit.
+        setup = """
+const calls = [];
+const store = { v: JSON.stringify({ at: 1, entries: [{ id: 2, streams: [{ provider: "p1", stream_id: "1", disabled: true }] }] }) };
+const localStorage = { getItem: () => store.v,
+  setItem: (k, v) => { store.v = v; calls.push(["setItem", v]); },
+  removeItem: () => { store.v = null; calls.push(["removeItem"]); } };
+const confirmDialog = async () => true;
+const api = { updateChannel: async () => { const e = new Error("keep one"); e.status = 400; throw e; },
+              applyChannels: async () => {} };
+const toast = (...a) => calls.push(["toast", ...a]);
+let S = null;
+""" + grab("offerUnsaved")
+        got = self.run_js_async(setup, """
+await offerUnsaved();
+return [store.v, calls];""")
+        self.assertEqual(got, [None, [["removeItem"], ["toast", "Saved", "0 channels restored", "ok"]]])
 
     def test_follow_reconcile_failure_never_replaces_a_checked_view_with_an_unchecked_one(self):
         # Rounds 24-27: a depth-2 read that is both mismatched and unchecked, whose quiet reload

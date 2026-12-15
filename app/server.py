@@ -3212,9 +3212,10 @@ class Handler(BaseHTTPRequestHandler):
                     from app.guide import output as _o
                     if channel_id in {ch["id"] for ch in _o.listed_channels(cfg, _l["id"])}:
                         orig_sent.add(_l["id"])
-                except Exception:  # noqa: BLE001 - treated as unsent below (fails closed, like the guard)
+                except Exception:  # noqa: BLE001 - treated as sent, like the guard's own failed lookup below
                     log.warning("could not tell whether lineup %s sends channel %s for a channel save",
                                 _l["id"], channel_id)
+                    orig_sent.add(_l["id"])
             was_playable.update((str(r.get("provider")), str(r.get("stream_id")))
                                 for r in channel["streams"] if not r.get("disabled"))
             if "was_streams" in body:

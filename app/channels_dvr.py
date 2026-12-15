@@ -1213,7 +1213,7 @@ class Syncer:
                     result["refreshed_ts"] = True
                     refresh_source(cfg, lineup_id)
                     self._fire_pushed()   # per source request, not per pass: partial pushes show at once
-                if "hls" in parts and (part_playlist_changed.get("hls") or split_changed
+                if "hls" in parts and (part_playlist_changed.get("hls") or split_changed or "hls" in retry_parts
                                        or settings_changed or type_changed or old_limit):
                     if "hls" not in refused_parts:
                         hls_clash = part_source_clash(cfg, lineup, "hls")
@@ -1232,8 +1232,8 @@ class Syncer:
                 if result["refreshed"]:
                     log.info("Channels DVR source %s reloaded", source_key(lineup_id))
                 hls_guide = "hls" in parts and "hls" not in refused_parts and (
-                    full_guide or part_playlist_changed.get("hls") or split_changed)
-                if guide_changed or hls_guide:
+                    full_guide or "hls" in retry_parts or part_playlist_changed.get("hls") or split_changed)
+                if guide_changed or hls_guide or "ts" in retry_parts:
                     if full_guide:
                         rebuild()    # downloads every source: only once the reload worked (a failed pass is retried)
                     if came:
@@ -1246,7 +1246,7 @@ class Syncer:
                                         source_key(lineup_id), exc.message)
                         self._guide_check.setdefault(lineup_id, set()).update(came)
                         self._check_later(lineup_id)
-                    if guide_changed and "ts" not in refused_parts:
+                    if (guide_changed or "ts" in retry_parts) and "ts" not in refused_parts:
                         result["guide_lineup"] = download_guide(cfg, lineup_id, stations=full_guide)
                         result["guide_started"] = bool(result["guide_lineup"])
                         if result["guide_started"]:
@@ -1297,6 +1297,7 @@ class Syncer:
                 self._fire_pushed()
                 raise
             self.mark_synced(lineup_id)
+            self._refused.pop(lineup_id, None)   # the Add just wrote every part: no retry is owed
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],
                                        "source_updated": True}

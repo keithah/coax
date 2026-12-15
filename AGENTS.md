@@ -440,7 +440,8 @@ Lineup source keys are unique across lineups (`channels_dvr.source_clash`/`sourc
 a new clash is refused at lineup creation (an automatic id takes the next suffix), at lineup edit and at
 membership changes, and before each sync part write — per part, so a lineup's TS part owns a shared key
 against another's HLS part and only the HLS writer is refused; a refused part is recorded in the sync result
-(its other parts still land) and retried once the clash clears. `config.validate` deliberately does not check,
+(its other parts still land) and retried — rewritten, reloaded, guide downloaded — once the clash clears.
+`config.validate` deliberately does not check,
 so an existing colliding config still loads and its edits save unless they create a new clash.
 `devices()` is read only for the Channels page lineup view (`GET /api/lineupview`); the page's Sync button
 reuses the existing per-lineup sync and changes nothing in Channels DVR by itself.

@@ -528,8 +528,11 @@ class Split(Case):
         self.assertEqual({r["key"]: r["diff"] for r in view["rows"]},
                          {"news:coax-1": [], "news:coax-2": [], "news:coax-game-6000": [],
                           "news-hls:coax-3": [], "news-hls:coax-game-6000": []})
-        self.assertEqual(view["extra"], [{"lineup": "news", "id": "coax-9", "number": "99",
-                                          "name": "Stray Thing"}])
+        # Round 35: the refused part claims nothing, so entries in the shared source that the
+        # owner does not send are the owner's extras (its Sync can clear them).
+        self.assertEqual(view["extra"], [
+            {"lineup": "news-hls", "id": "coax-1", "number": "40", "name": "HLS Cats"},
+            {"lineup": "news-hls", "id": "coax-9", "number": "99", "name": "Stray Thing"}])
         self.assertEqual(view["others"], [])
         # Round 34: news's refused HLS part reads as not in the DVR (never diffed against the
         # other lineup's channels); the owning lineup reads added.
