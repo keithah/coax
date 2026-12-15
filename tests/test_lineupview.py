@@ -408,17 +408,20 @@ class Dvr(Case):
     def test_malformed_devices_are_an_error_not_an_empty_source(self):
         # A source whose channel list could not be read must fail the check, not read as a source
         # with no channels (which would mark every expected channel missing and offer a Sync).
-        ok = [{"DeviceID": "A", "Channels": [{"ID": "1"}]}, {"DeviceID": "C"}]
+        ok = [{"DeviceID": "A", "Channels": [{"ID": "1"}]}, {"DeviceID": "C"},
+              # Round 28: an HDHomeRun tuner's channels carry no ID; GuideNumber is their identity.
+              {"DeviceID": "H", "Channels": [{"GuideNumber": "2.1", "GuideName": "KTVU-HD"}]}]
         with mock.patch("app.channels_dvr._call", return_value=ok):
             got = channels_dvr.devices({})
-        self.assertEqual([d["Channels"] for d in got], [[{"ID": "1"}], []])
+        self.assertEqual([d["Channels"] for d in got],
+                         [[{"ID": "1"}], [], [{"GuideNumber": "2.1", "GuideName": "KTVU-HD"}]])
         lineupview.build(config([channel(1, "Raccoon News")]), {}, got)
         # Round 19: a record without a usable DeviceID is malformed too (it would index under
         # "None"); an identified source with no channels (above, {"DeviceID": "C"}) stays valid.
         for bad in ([{"DeviceID": "B", "Channels": "x"}], [{"DeviceID": "B", "Channels": ["x"]}], ["x"],
                     [{"Channels": []}], [{"DeviceID": "  ", "Channels": []}],
-                    # Round 26: a channel record without a usable ID would index under "None".
-                    [{"DeviceID": "B", "Channels": [{"GuideNumber": "1", "GuideName": "X"}]}]):
+                    # Round 28: a channel record with neither an ID nor a GuideNumber has no identity.
+                    [{"DeviceID": "B", "Channels": [{"GuideName": "X"}]}]):
             with mock.patch("app.channels_dvr._call", return_value=bad):
                 with self.assertRaises(channels_dvr.DvrError):
                     channels_dvr.devices({})
@@ -478,6 +481,26 @@ class Split(Case):
         self.assertEqual({r["key"]: r["diff"] for r in view["rows"]},
                          {"main:coax-1": ["name"], "main:coax-2": [], "main:coax-game-6000": []})
         self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-2", "number": "41", "name": "TS Cats"}])
+
+    def test_a_source_shared_by_two_lineups_attributes_extras_once(self):
+        # Round 28: split "news" and the lineup "news-hls" read the same DVR source
+        # (M3U-coaxnewshls): neither reports the other's channels as extras, and a stray
+        # channel in the shared source is attributed once, to the first claiming lineup.
+        cfg = config([self.hls(1, "HLS Cats", "40", "111"), self.ts(2, "TS Cats", "41", "222"),
+                      self.ts(3, "Other Dogs", "42", "333")],
+                     [{"id": "news", "name": "News", "channels": [1, 2], "direct_hls": True},
+                      {"id": "news-hls", "name": "News HLS", "channels": [3]}])
+        game = theirs("coax-game-6000", "6000", "Raccoons at Cats")
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxnews", theirs("coax-2", "41", "TS Cats", "222"), game),
+            device("M3U-coaxnewshls", theirs("coax-1", "40", "HLS Cats", "111"),
+                   theirs("coax-3", "42", "Other Dogs", "333"), theirs("coax-9", "99", "Stray Thing"), game)])
+        self.assertEqual({r["key"]: r["diff"] for r in view["rows"]},
+                         {"news:coax-1": [], "news:coax-2": [], "news:coax-game-6000": [],
+                          "news-hls:coax-3": [], "news-hls:coax-game-6000": []})
+        self.assertEqual(view["extra"], [{"lineup": "news", "id": "coax-9", "number": "99",
+                                          "name": "Stray Thing"}])
+        self.assertEqual(view["others"], [])
 
     def test_split_missing_part_is_not_added(self):
         cfg = config([self.hls(1, "HLS Cats", "40", "111"), self.ts(2, "TS Cats", "41", "222")],
@@ -759,13 +782,18 @@ class Route(Served):
         real, base, offset = time.time, [time.time()], [0.0]
         with mock.patch("app.channels_dvr.devices", side_effect=read), \
                 mock.patch("app.server.time.time", lambda: base[0] + offset[0]):
-            get()
+            first = get()
             offset[0] = 29
-            self.assertTrue(get()["checked"])
+            at29 = get()
+            self.assertTrue(at29["checked"])
             self.assertEqual(len(calls), 1)
+            # Round 28: the cached answer keeps the first read's timestamp, not the serving time.
+            self.assertEqual(at29["checked_at"], first["checked_at"])
             offset[0] = 31
-            self.assertTrue(get()["checked"])
+            at31 = get()
+            self.assertTrue(at31["checked"])
             self.assertEqual(len(calls), 2)
+            self.assertGreater(at31["checked_at"], first["checked_at"])
 
     def test_route_discards_a_read_when_the_dvr_output_switches_off_mid_read(self):
         # Round 22: switching the DVR output off while devices() waits discards its answer
@@ -1496,6 +1524,13 @@ class Orders(Served):
             self.assertEqual(code, 400)
             self.assertIn("live game", body.get("error", ""))
             self.assertEqual(self.store.get()["channels"][0]["number"], "40")
+            # Round 28: by value, not spelling: 5999.99 saves as "6000.0" (the game's number),
+            # while 6000.1 is a different number and saves.
+            code, body = autonumber(5999.99)
+            self.assertEqual(code, 400)
+            self.assertEqual(self.store.get()["channels"][0]["number"], "40")
+            code, body = autonumber(6000.1)
+            self.assertEqual((code, body), (200, {"numbers": {"1": "6000.1"}}))
             code, body = autonumber(40)
             self.assertEqual((code, body), (200, {"numbers": {"1": "40"}}))
 

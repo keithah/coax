@@ -3393,7 +3393,8 @@ class Handler(BaseHTTPRequestHandler):
                     log.warning("could not list game channels of lineup %s for auto-number", lineup["id"])
                     games = []
                 if games:
-                    held[lineup["id"]] = {str(n) for _ch, n, _nm in games}
+                    # By value, not spelling: a game at 6000 also holds a renumber that saves as "6000.0".
+                    held[lineup["id"]] = {number_value(str(n)) for _ch, n, _nm in games}
             if held:
                 by_lineup = {}
                 for lineup in cfg.get("lineups") or []:
@@ -3408,7 +3409,7 @@ class Handler(BaseHTTPRequestHandler):
                     for lid in by_lineup.get(channel["id"], []):
                         if channel["id"] not in sent.get(lid, set()):
                             continue   # not sent by this lineup (event source, providers off): no clash there
-                        if formatted in held.get(lid, set()):
+                        if number_value(formatted) in held.get(lid, set()):
                             raise bad_request("number %s is held by a live game channel in lineup %s; "
                                               "start somewhere free" % (formatted, lid))
                     number += step

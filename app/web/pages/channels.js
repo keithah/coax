@@ -267,7 +267,7 @@ async function loadView(depth = 0, quiet = false, follow = false) {
       if (v.checked || !S.view?.checked) { S.view = v; renderView(); }   // never replace a checked view with an unchecked one
       else {
         const diffByKey = new Map((S.view.rows || []).map((r) => [r.key, r.diff]));
-        S.view = {...v, checked: true, stale: true, others: S.view.others || v.others, extra: S.view.extra || v.extra,
+        S.view = {...v, checked: true, checked_at: S.view.checked_at, stale: true, others: S.view.others || v.others, extra: S.view.extra || v.extra,
                   rows: (v.rows || []).map((r) => diffByKey.has(r.key) ? {...r, diff: diffByKey.get(r.key)} : r)};
         renderView();
       }
@@ -280,7 +280,7 @@ async function loadView(depth = 0, quiet = false, follow = false) {
   // once a read checks out.
   if (!failed && v && !v.checked && S.view?.checked) {
     const diffByKey = new Map((S.view.rows || []).map((r) => [r.key, r.diff]));
-    S.view = {...v, checked: true, stale: true, others: S.view.others || v.others, extra: S.view.extra || v.extra,
+    S.view = {...v, checked: true, checked_at: S.view.checked_at, stale: true, others: S.view.others || v.others, extra: S.view.extra || v.extra,
               rows: (v.rows || []).map((r) => diffByKey.has(r.key) ? {...r, diff: diffByKey.get(r.key)} : r)};
     renderView();   // repaint the header now (stale label, no Sync) over the current Coax rows
     if (!st._uncheckedRearm) {
@@ -1202,7 +1202,7 @@ async function onChange(e) {
     const c = chById(id);
     const v = t.value.trim();
     if (v && !/^\d+(\.\d+)?$/.test(v)) { toast("Invalid number", "Use a number like 101 or 101.1", "warn"); t.value = t.defaultValue; return; }
-    try { const r = await api.updateChannel(id, { number: v }); c.number = r?.number ?? v; t.value = c.number; t.defaultValue = c.number; loadView(); }
+    try { const r = await api.updateChannel(id, { number: v }); const cur = chById(id) || c; cur.number = r?.number ?? v; t.value = cur.number; t.defaultValue = cur.number; loadView(); }
     catch (err) { t.value = t.defaultValue; toastError("Could not save number", err); }
   } else if (t.matches("[data-gcheck]")) {
     const p = S.pending.get(id); p.guide.checked = t.checked; t.closest(".sugg").classList.toggle("on", t.checked); refreshPendingBar();
@@ -2193,6 +2193,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
   list.addEventListener("pointerdown", (e) => {
     const it = e.target.closest(".backup-item");
     if (!it || e.button !== 0 || e.target.closest("[data-rm], [data-bfirst]")) return;
+    if (drag) return;   // a second pointer cannot take over: its cancel would snapshot the reordered draft
     drag = { i: Number(it.dataset.i), y: e.clientY, on: false, id: e.pointerId, moved: false,
              s: streams[Number(it.dataset.i)], orig: streams.slice(),
              key: refKey(streams[Number(it.dataset.i)]), occ: occOf(Number(it.dataset.i)),
@@ -2279,7 +2280,10 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
         draw();
         opNow({ type: "remove", key, occ, wasDisabled, baseCount, baseSig });
         const at = Math.min(i, streams.length - 1);
-        if (at >= 0) $(`.backup-item[data-i="${at}"] [data-rm]`, el)?.focus({ preventScroll: true });
+        if (at >= 0) {   // Remove may be gone (keepOne on the last stream): land on its drag handle
+          const ctl = $(`.backup-item[data-i="${at}"] [data-rm]`, el) || $(`.backup-item[data-i="${at}"] [data-bdrag]`, el);
+          ctl?.focus({ preventScroll: true });
+        }
       };
       go();   // keepOne hides Remove below two streams, so no last-stream confirmation can be reached
       return;
@@ -2433,7 +2437,7 @@ async function sidePanel(c) {
   try { freshCh = await api.getChannel(c.id); }
   catch (err) { const current = mine(); releasePanel(); if (current) toastError("Could not load the channel", err); return; }
   if (!mine()) { releasePanel(); return; }
-  Object.assign(c, freshCh);
+  if (Array.isArray(freshCh.streams)) c.streams = freshCh.streams.map((s) => ({ ...s }));   // streams only: a toggle confirmed while this read was in flight must not revert
   const streams = (c.streams || []).map((s) => ({ ...s }));
   let saved = streams.map((s) => ({ ...s }));
   const m = openModal({
@@ -2649,7 +2653,8 @@ function lineupModal(ids) {
         const cur = new Set(lineupsOf(c));
         for (const [lid, v] of state) { if (v === true) cur.add(lid); else if (v === false) cur.delete(lid); }
         const r = await api.updateChannel(c.id, { lineups: [...cur] });
-        c.lineups = r?.lineups || [...cur];
+        const now = chById(c.id) || c;   // the current record: a follow may have replaced it mid-save
+        now.lineups = r?.lineups || [...cur];
         saved++;
       }
       invalidate("lineups");
@@ -2689,7 +2694,9 @@ function editModal(c) {
   $("[data-save]", m.el).onclick = (e) => busy(e.currentTarget, async () => {
     const body = { name: $("#eName", m.el).value.trim(), number: $("#eNum", m.el).value.trim(), group: $("#eGroup", m.el).value.trim(), logo: $("#eLogo", m.el).value.trim() };
     if (!body.name) { toast("Name is required", "", "warn"); return; }
-    try { const r = await api.updateChannel(c.id, body); Object.assign(c, r && r.id ? r : body); m.close(); renderFrame(); loadView(); toast("Saved", c.name, "ok", 2000); }
+    try { const r = await api.updateChannel(c.id, body); const cur = chById(c.id) || c; const vals = r && r.id ? r : body;
+      for (const k of ["name", "number", "group", "logo"]) if (k in vals) cur[k] = vals[k];   // only this dialog's fields, on the current record
+      m.close(); renderFrame(); loadView(); toast("Saved", c.name, "ok", 2000); }
     catch (err) { toastError("Could not save channel", err); }
   });
   $("[data-del]", m.el).onclick = async () => {

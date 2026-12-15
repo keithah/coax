@@ -462,8 +462,7 @@ channel a new event does the full `xmltv.refresh` (once per pass, whatever the n
 guide, except on a tick whose only difference is such an entry (a dated name aging out): that waits for the next
 config change. The syncer ticks every 300 s (`TICK_SECONDS`) with no change, so game channels that start or end
 move in and out of the M3U. A change of the game channels alone (`games`) rewrites just their part of the XMLTV
-(`xmltv.refresh_events`, once per pass, no provider download) and then downloads the guide. The snapshot has no
-per-channel visibility: its members (`listed`) are the listed channels outside an event group.
+(`xmltv.refresh_events`, once per pass, no provider download) and then downloads the guide. The snapshot keeps both sets: `listed`, every listed channel outside an event group, and `channels`, the visible subset (`events.visible`, so a slot or team channel becoming visible or hidden is a change the syncer sees).
 
 Channel collections (app/dvr_collections.py): `lineup["collections"]` lists the groups a lineup switches on;
 `cfg["dvr_collections"]` maps each group name to `{"mode": "mine"|"shared", "slug", "separate"?, "name"}` (`name`: the DVR collection's name when coax linked it). After every
@@ -555,7 +554,7 @@ drops its `<channel>` and programs, and `channels_dvr._snapshot` leaves it out o
 with a start number or a TV lineup gives every other channel the number it had. A tune of its uuid still plays
 (`hub.channel_of` reads config) and so does an Xtream play of its id (`xcapi.find`). The Channels page tags it
 *Source only*. It lists on the Channels page's *Event sources* tab.
-Removed with it: `events.collapse`, `events.prefer`, `events.visible`, `config.events.prefer` (an old
+Removed with it: `events.collapse`, `events.prefer`, `config.events.prefer` (an old
 config's `events` entry is left alone and read by nothing; a Settings PUT drops the key) and its Settings control,
 the snapshot's visibility and collapse, the Guide tab's *Event slots* row, and the slot and team part of the
 events-only XMLTV rebuild. Lending (a slot or team channel tuned by hand taking the streams of the other channels

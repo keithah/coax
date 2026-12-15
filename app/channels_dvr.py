@@ -268,8 +268,9 @@ def devices(cfg):
         channels = d.get("Channels")
         if channels is None:
             channels = []
+        # An HDHomeRun tuner's channels carry no ID: their GuideNumber is their identity, so either counts.
         if not isinstance(channels, list) or not all(isinstance(c, dict) for c in channels) \
-                or not all(str(c.get("ID") or "").strip() for c in channels):
+                or not all(str(c.get("ID") or c.get("GuideNumber") or "").strip() for c in channels):
             # A source whose channels could not be read must not look like a source with none:
             # every expected channel would read as missing and offer a Sync that fixes nothing.
             raise DvrError("Channels DVR did not answer /devices with channel lists")

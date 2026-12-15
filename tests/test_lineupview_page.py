@@ -306,7 +306,8 @@ console.log(JSON.stringify(out));
                  dict(channel(4, "D"), number="10")]
         clash = lambda ids, start, step=1, only=False: self.run_js("return numberClashes(%s, %s, %s, %s, %s);" % (
             json.dumps(ids), json.dumps(chans), start, step, json.dumps(only)))
-        self.assertEqual(clash([3, 4], 1), ["1", "2"])          # 3 and 4 would take 1 and 2, held by A and B
+        # Round 28: disabled C is sent by no lineup, so its given 1 cannot clash; D takes 2, held by B.
+        self.assertEqual(clash([3, 4], 1), ["2"])
         self.assertEqual(clash([3, 4], 3), [])                   # their own numbers are free to reuse
         self.assertEqual(clash([3, 4], 2, 1, True), ["2"])      # only D (enabled) is numbered
         self.assertEqual(clash([1, 2], 9.5, 0.5), ["10"])
@@ -319,14 +320,14 @@ console.log(JSON.stringify(out));
         clash = lambda ids, start, step=1, only=False: self.run_js(
             "return numberClashes(%s, %s, %s, %s, %s);" % (json.dumps(ids), json.dumps(chans), start, step, json.dumps(only)))
         self.assertEqual(clash([2], 10), [])          # B is only in Y; A's 10 in X does not clash
-        self.assertEqual(clash([1], 30), ["30"])      # C (not a target here) keeps 30 in the shared lineup X
+        self.assertEqual(clash([1], 30), [])          # Round 28: C is disabled, so its 30 is sent by no lineup and holds nothing
         self.assertEqual(clash([1], 10.04), [])   # 10.04 saves as 10.0; nobody outside the renumbered holds it
         d = dict(channel(4, "D"), number="10.0", lineups=["x"])
         chans2 = chans + [d]
         clash2 = lambda ids, start: self.run_js("return numberClashes(%s, %s, %s, 1, false);" % (json.dumps(ids), json.dumps(chans2), start))
         self.assertEqual(clash2([1], 10.04), ["10.0"])   # 10.04 saves as 10.0, which D holds
-        # A disabled selected channel is not renumbered (onlyEnabled) but keeps its number: still a holder.
-        self.assertEqual(self.run_js("return numberClashes([3, 1], %s, 30, 1, true);" % json.dumps(chans)), ["30"])
+        # Round 28: a disabled channel is neither renumbered (onlyEnabled) nor a holder: no clash.
+        self.assertEqual(self.run_js("return numberClashes([3, 1], %s, 30, 1, true);" % json.dumps(chans)), [])
         # Holders are checked per target: A (X) takes 10, B (Y) takes 11; an X-only holder of 11 is no clash for B.
         chans3 = [dict(channel(1, "A"), number="1", lineups=["x"]), dict(channel(2, "B"), number="2", lineups=["y"]),
                   dict(channel(3, "H"), number="11", lineups=["x"])]
@@ -352,6 +353,13 @@ console.log(JSON.stringify(out));
         self.assertEqual(self.run_js("return numberClashes([1], %s, 10.2, 1, false);" % json.dumps(holder)), [])
         holder[1]["number"] = "10.20"
         self.assertEqual(self.run_js("return numberClashes([1], %s, 10.2, 1, false);" % json.dumps(holder)), ["10.2"])
+        # Round 28: a disabled holder is sent by no lineup, and a disabled target's given number
+        # cannot clash either (its place in the sequence still counts for the next target).
+        holder[1]["enabled"] = False
+        self.assertEqual(self.run_js("return numberClashes([1], %s, 10.2, 1, false);" % json.dumps(holder)), [])
+        pair = [dict(channel(1, "T", number=""), lineups=["main"], enabled=False),
+                dict(channel(2, "H", number="10"), lineups=["main"])]
+        self.assertEqual(self.run_js("return numberClashes([1, 2], %s, 10, 1, false);" % json.dumps(pair)), [])
         self.assertEqual(self.run_js("return [fmtNumber(-0.04), fmtNumber(0.04), fmtNumber(-0.4)];"),
                          ["-0.0", "0.0", "-0.4"])   # reported once, not per target
 
@@ -1170,6 +1178,54 @@ return bList.innerHTML;""")
         classes = [re.match(r'([^"]*)"', r).group(1) for r in rows]
         self.assertEqual(["primary" in c.split() for c in classes], [False, False, True])
         self.assertEqual(["Primary" in r for r in rows], [False, False, True])
+
+    def test_order_list_second_pointer_cannot_take_over_a_drag(self):
+        # Round 28: a second finger's pointerdown mid-drag is ignored (it would snapshot the
+        # already-reordered draft); the first pointer's cancel restores the pre-drag order.
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p2", stream_id: "21", name: "B" },
+  { provider: "p1", stream_id: "31", name: "C" },
+];
+orderList(el, streams, { onOp });
+listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { dataset: { i: "0" } } : null) },
+  button: 0, clientY: 10, pointerId: 1 });
+listHandlers.pointermove({ pointerId: 1, clientY: 35, preventDefault() {} });
+listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { dataset: { i: "2" } } : null) },
+  button: 0, clientY: 50, pointerId: 2 });
+listHandlers.pointercancel({ pointerId: 1 });
+listHandlers.pointerup({ pointerId: 1 });
+return [ops, streams.map((s) => s.name)];""")
+        self.assertEqual(got, [[], ["A", "B", "C"]])
+
+    def test_order_list_remove_focus_falls_back_to_the_drag_handle_on_the_last_stream(self):
+        # Round 28: removing the second-to-last stream hides Remove (keepOne): focus lands on
+        # the remaining row's drag handle instead of falling to <body>.
+        setup = """
+const focused = [];
+const handlers = {};
+const bList = { html: "", set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; }, addEventListener() {} };
+const $ = (sel) => (sel === "#bList" ? bList : sel.includes("data-bdrag") ? { focus() { focused.push(sel); } } : null);
+const $$ = () => [];
+const icon = () => ""; const esc = String; const providerName = () => "Beta IPTV"; const fcPill = () => "";
+const refKey = (s) => s.provider + ":" + s.stream_id;
+const confirmDialog = async () => true;
+let S = { providers: [] };
+const el = { addEventListener(n, f) { handlers[n] = f; } };
+""" + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const ops = [];
+const streams = [
+  { provider: "p2", stream_id: "1", name: "A" },
+  { provider: "p2", stream_id: "2", name: "B" },
+];
+orderList(el, streams, { keepOne: true, onOp: (op) => ops.push(op) });
+handlers.click({ target: { closest: (s) => (s === "[data-rm]" ? { dataset: { rm: "1" } } : null) } });
+return [focused, ops.map((o) => o.type), streams.map((s) => s.name)];""")
+        self.assertEqual(got, [['.backup-item[data-i="0"] [data-bdrag]'], ["remove"], ["A"]])
 
     def test_order_list_drag_is_cancelled_when_the_draft_is_rebuilt_under_it(self):
         # A rebuild from the server replaces the draft with fresh copies mid-drag: the drag holds the old
@@ -2772,6 +2828,49 @@ return [modalCalls, calls];""")
             "was_streams": [{"provider": "p1", "stream_id": "11"},
                             {"provider": "p2", "stream_id": "21"}]}]]])
 
+    def test_add_backup_opens_the_streams_editor_when_no_newer_panel_takes_over(self):
+        # Round 28 (control for the newer-panel race above): with no second panel, the queued
+        # save settles and the streams editor opens once, after the save.
+        stored = [{"provider": "p1", "stream_id": "11", "name": "A"},
+                  {"provider": "p2", "stream_id": "21", "name": "B"}]
+        got = self.run_js_async(
+            self.panel_setup(stored, 'await updGate; stored = body.streams.map((s) => ({ ...s })); '
+                                     'return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+const modalA = lastModal;
+let releaseUpdate;
+updGate = new Promise((r) => { releaseUpdate = r; });
+opFn({ type: "disable", key: "p1:11", occ: 0, wasDisabled: false, baseCount: 1, disabled: true });
+const tick = () => new Promise((r) => setTimeout(r, 10));
+await tick(); await tick();
+const clickP = modalA.handlers.click({ target: { closest: (s) => (s === "[data-side]"
+  ? { dataset: { side: "streams" } } : null) } });
+await tick();
+releaseUpdate();
+await clickP;
+return [modalCalls, calls];""")
+        self.assertEqual(got, [1, [["update", {
+            "streams": [{"provider": "p1", "stream_id": "11", "disabled": True},
+                        {"provider": "p2", "stream_id": "21"}],
+            "was_streams": [{"provider": "p1", "stream_id": "11"},
+                            {"provider": "p2", "stream_id": "21"}]}],
+            ["streamsModal", 1]]])
+
+    def test_side_panel_read_does_not_revert_a_toggle_confirmed_while_it_was_in_flight(self):
+        # Round 28: the panel's fresh read merges only streams: a channel switched off and
+        # confirmed while the delayed read was in flight stays off in the page record.
+        stored = [{"provider": "p1", "stream_id": "11", "name": "A"}]
+        got = self.run_js_async(self.panel_setup(stored, 'return { id: 1, streams: body.streams };'), """
+let resolveGate;
+gate = { promise: new Promise((r) => { resolveGate = r; }) };
+const p = sidePanel(ch0);
+ch0.enabled = false;   // the row toggle confirms meanwhile
+resolveGate({ id: 1, name: "Raccoon", enabled: true,
+              streams: [{ provider: "p1", stream_id: "11", name: "A" }] });
+await p;
+return [ch0.enabled, modalCalls];""")
+        self.assertEqual(got, [False, 1])
+
     def test_enabled_save_mirrors_the_switch_on_both_twin_rows(self):
         # Round 11 B: saving data-enabled syncs every tr[data-id] row for the channel: both [data-enabled]
         # boxes take the saved state and both rows toggle the disabled class, not only the clicked row's.
@@ -4364,6 +4463,26 @@ return [calls, failedFirst, saved, t.value];""")
              ["toast", "Invalid number", "Use a number like 101 or 101.1", "warn"]],
             ["77", "77", "40"], ["42", "42", "42"], "42"])
 
+    def test_number_save_merges_into_the_current_record_after_a_follow_replaced_it(self):
+        # Round 28: a follow replaces S.channels while the number save is in flight; the
+        # confirmed number lands on the replacement record, not the captured object.
+        setup = """
+const orig = { id: 1, number: "40", streams: [] };
+let repl = null;
+const chById = (id) => S.channels.find((c) => c.id === id);
+const rows = [{ dataset: { id: "1" } }];
+const api = { updateChannel: async (id, body) => { repl = { id: 1, number: "40", streams: [] };
+  S.channels = [repl]; return { number: body.number }; } };
+const toast = () => {}, toastError = () => {};
+const loadView = () => {};
+let S = { channels: [orig] };
+""" + grab("onChange")
+        got = self.run_js_async(setup, """
+const t = { matches: (s) => s === "[data-num]", value: "42", defaultValue: "40", closest: () => rows[0] };
+await onChange({ target: t });
+return [orig.number, repl.number, t.value];""")
+        self.assertEqual(got, ["40", "42", "42"])
+
     def test_play_first_button_only_for_playable_streams(self):
         # Round 22: in the order list, Play first is offered only for streams that can play
         # (not provider_off, not fc_state-blocked), at their row indexes.
@@ -4495,7 +4614,7 @@ const renderView = () => { renders++; };
 const toastError = () => {};
 const esc = String, fmtInt = String, fmtAgo = () => "just now", icon = () => "";
 let S = { channels: [{ id: 1, enabled: true, name: "Current" }], tab: "dvr", lineup: "",
-          view: { checked: true, checked_at: 0, error: "",
+          view: { checked: true, checked_at: 12345, error: "",
                   lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
                   rows: [{...rowNow, name: "Good", diff: ["number"]}], not_sent: {}, extra: [],
                   others: [{source: "Antenna", number: "4.1", name: "WXYZ", station: ""}] } };
@@ -4507,7 +4626,7 @@ globalThis.clearTimeout = () => {};
         got = self.run_js_async(setup, """
 const tick = () => new Promise((r) => realSetTimeout(r, 10));
 const snap = () => [S.view.rows[0].name, S.view.rows[0].diff.join(","), S.view.stale === true,
-                    S.view.others.length, viewHeadHtml().includes('data-act="dvr-sync"')];
+                    S.view.others.length, S.view.checked_at, viewHeadHtml().includes('data-act="dvr-sync"')];
 await loadView(2);
 const first = [viewCalls, timers[timers.length - 1][1], ...snap()];
 timers[timers.length - 1][0]();
@@ -4520,8 +4639,10 @@ return [...first, ...second, viewCalls, S.view.rows[0].name, renders, S.view.sta
         viewHeadHtml().includes('data-act="dvr-sync"')];""")
         # Each unchecked read repaints at once over the current rows (Sync hidden, diff kept);
         # the checked read restores Sync.
-        self.assertEqual(got, [1, 6000, "Current", "number", True, 1, False,
-                               2, 300000, "Current", "number", True, 1, False,
+        # Round 28: the preserved comparison keeps the last successful check's timestamp (12345),
+        # not the unchecked response's 0.
+        self.assertEqual(got, [1, 6000, "Current", "number", True, 1, 12345, False,
+                               2, 300000, "Current", "number", True, 1, 12345, False,
                                3, "Current", 3, False, True])
 
 
@@ -4722,7 +4843,7 @@ const reload = async () => { reloadCalls++; if (reloadCalls === 1) return false;
 const renderView = () => {};
 const toastError = () => {};
 let S = { channels: [{ id: 1, enabled: true, name: "Ch1" }],
-          view: { checked: true, checked_at: 0, error: "",
+          view: { checked: true, checked_at: 777, error: "",
                   rows: [{...rowNow, name: "Good", diff: ["number"]}], not_sent: {}, extra: [], others: [] } };
 globalThis.setTimeout = () => 4242;
 globalThis.clearTimeout = () => {};
@@ -4730,10 +4851,10 @@ globalThis.clearTimeout = () => {};
         got = self.run_js_async(setup, """
 await loadView(2);
 const afterFail = [reloadCalls, S.view.checked, S.view.rows[0].name, S.view.rows[0].diff.join(","),
-                   S.view.not_sent["1"], S.view.stale === true];
+                   S.view.not_sent["1"], S.view.stale === true, S.view.checked_at];
 await loadView(2);
 return [...afterFail, reloadCalls, S.channels[0].enabled];""")
-        self.assertEqual(got, [1, True, "Current", "number", "off", True, 2, False])
+        self.assertEqual(got, [1, True, "Current", "number", "off", True, 777, 2, False])
 
     def test_canceling_the_large_catalog_add_refocuses_inside_the_panel(self):
         # Round 24: canceling the >500 confirmation returns focus to the catalog search inside

@@ -48,6 +48,9 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
                 or (hls_device is not None and hls_device.get("Channels")
                     and all(str(c.get("ID") or "") in own_ids for c in hls_device.get("Channels") or [])):
             owners.setdefault(channels_dvr.device_id(lineup["id"], "hls"), lineup["id"])
+    shared = {}                     # DeviceID -> {lid, theirs, ids}: lineups can share one source (a split
+    # lineup's HLS part and a lineup named like it, e.g. "news" split and "news-hls"), so a part's extras
+    # are the source's channels no claiming lineup sends, attributed once to the first claimer.
     for lineup in cfg.get("lineups") or []:
         if lineup.get("enabled", True) is False:
             continue
@@ -151,7 +154,11 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             rows.append({"key": "%s:%s" % (lid, coax_id), "lineup": lid, "channel": None if game else ch["id"],
                          "game": game, "number": number, "name": name, "station": station, "diff": diff})
         for part in parts:
-            extra += [_entry(lid, c) for cid, c in theirs[part].items() if cid not in ids[part]]
+            claim = shared.setdefault(channels_dvr.device_id(lid, part),
+                                      {"lid": lid, "theirs": theirs[part], "ids": set()})
+            claim["ids"] |= ids[part]
+    for claim in shared.values():
+        extra += [_entry(claim["lid"], c) for cid, c in claim["theirs"].items() if cid not in claim["ids"]]
 
     others = []
     for did, device in found.items():

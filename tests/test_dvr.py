@@ -300,11 +300,15 @@ class AddTests(DvrTestCase):
         syncer.on_pushed = lambda: pushed.append(1)
 
         attempted = []
+        pushed_at_hls = []
 
         def refresh(cfg, lineup_id, part="ts"):
             attempted.append(part)   # Round 23: both parts attempted, TS first
             if part == "hls":
-                raise dvr.DvrError("hls reload failed")
+                pushed_at_hls.append(len(pushed))   # Round 28: the TS hook fired before HLS starts
+                err = dvr.DvrError("hls reload failed")
+                err.unanswered = True   # as _call sets it when the transport fails after sending
+                raise err
 
         def rename(c):
             for ch in c["channels"]:
@@ -314,6 +318,7 @@ class AddTests(DvrTestCase):
         with mock.patch.object(dvr, "refresh_source", side_effect=refresh):
             syncer.sync_all(tick=True)
         self.assertEqual(attempted, ["ts", "hls"])
+        self.assertEqual(pushed_at_hls, [1])
         self.assertEqual(pushed, [1, 1])   # Round 25: per-request (TS refresh) plus per-lineup fires
         result = syncer.last_result("cable")
         self.assertFalse(result["ok"])
@@ -335,9 +340,14 @@ class AddTests(DvrTestCase):
         syncer.on_pushed = lambda: pushed.append(1)
         real_call = dvr._call
 
+        reached = []
+
         def lost_put(cfg, method, path, body=None, timeout=None, missing_ok=False):
             if method == "PUT" and "/providers/m3u/sources/" in path:
-                raise dvr.DvrError("response lost", 502)
+                reached.append(path)   # Round 28: the request reached the DVR; only the reply was lost
+                err = dvr.DvrError("response lost", 502)
+                err.unanswered = True   # as _call sets it on a transport failure
+                raise err
             return real_call(cfg, method, path, body,
                              timeout=timeout if timeout else dvr.TIMEOUT, missing_ok=missing_ok)
 
@@ -349,6 +359,7 @@ class AddTests(DvrTestCase):
         self.store.update(retag)   # a settings change: the next pass rewrites the source
         with mock.patch.object(dvr, "_call", side_effect=lost_put):
             syncer.sync_all(tick=True)
+        self.assertEqual(len(reached), 1)
         self.assertEqual(pushed, [1])
         self.assertFalse(syncer.last_result("cable")["ok"])
         self.assertNotIn("_source_write", syncer.last_result("cable"))
