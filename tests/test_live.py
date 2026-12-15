@@ -807,9 +807,14 @@ class LiveLoopTest(unittest.TestCase):
         self.assertEqual(self.refreshes, [])
         self.assertEqual(self.syncer.baseline["main"]["xml"], settled_stamp)
 
+        import time as _clock
+
+        _fmt = "%Y%m%d%H%M%S +0000"   # inside the generation window (now-3h .. horizon) at any run date
+        _start = _clock.strftime(_fmt, _clock.gmtime(_clock.time() + 3600))
+        _stop = _clock.strftime(_fmt, _clock.gmtime(_clock.time() + 7200))
         self._write_guide('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">'
-                          '<programme channel="coax-1" start="20261201000000 +0000" '
-                          'stop="20261201010000 +0000"><title>Later Show</title></programme></tv>\n')
+                          '<programme channel="coax-1" start="%s" '
+                          'stop="%s"><title>Later Show</title></programme></tv>\n' % (_start, _stop))
         from app.guide import livetv as livetvdocs
         livetvdocs.prepare_lineups(self.cfg, self.browser)   # the Timer settles between passes
         self.syncer.sync_all()
@@ -834,6 +839,31 @@ class LiveLoopTest(unittest.TestCase):
         self.syncer.sync_all()
         self.assertEqual(self.fake.calls, [])
         self.assertEqual(self.refreshes, [])
+
+    def test_settle_generates_for_a_lineup_never_requested(self):
+        """First provision (and any lineup after a restart): no request has ensure()'d the lineup,
+        so _requested is empty — the settle must still generate the document, or the dest's first
+        fetch does it and the stamp change provisions a second time."""
+        from app.guide import livetv as livetvdocs
+
+        livetvdocs._reset_for_tests()
+        if os.path.exists(self.prog_path):
+            os.unlink(self.prog_path)
+        livetvdocs.prepare_lineups(self.cfg, self.browser, only={"main"})
+        self.assertTrue(os.path.exists(self.prog_path))
+
+    def test_identical_regeneration_keeps_the_file_in_place(self):
+        """A regeneration whose bytes are already on disk must not replace the file: its mtime is
+        the live syncer's snapshot stamp, and bumping it churns a refresh and a provisioning out
+        of a change that changed nothing (mirrors xmltv _Writer.finish for the guide)."""
+        from app.guide import livetv as livetvdocs
+
+        now = 1700000000.0
+        path = livetvdocs.generate("main", self.cfg, self.browser, now=now)
+        self.assertEqual(path, self.prog_path)
+        stamp = os.stat(path).st_mtime_ns
+        self.assertEqual(livetvdocs.generate("main", self.cfg, self.browser, now=now), path)
+        self.assertEqual(os.stat(path).st_mtime_ns, stamp)
 
     def test_without_a_settler_a_regen_between_passes_provisions_once(self):
         """Control: with no prog_sync the settled-stamp fix is off, so a guide rewrite that

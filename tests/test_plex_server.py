@@ -534,7 +534,7 @@ class FacadeTest(unittest.TestCase):
         cls.port = free_port()
         cls.cfg = {"server": {"port": 7780},
                    "plex": {"enabled": True, "port": cls.port, "identity_dir": os.path.join(cls.root, "identity"),
-                            "identity_url": cls.sidecar.url}}
+                            "identity_url": cls.sidecar.url, "live_enabled": True}}
         cls.probes = []
 
         def prober(url, timeout):
@@ -902,6 +902,18 @@ class FacadeTest(unittest.TestCase):
                     self.assertTrue(any("providers" in line for line in logs.output), logs.output)
             finally:
                 self.sidecar.providers_mode = "ok"
+
+    def test_providers_stay_library_only_when_live_is_off(self):
+        self.sidecar.provider_accepts.clear()
+        saved = self.cfg["plex"]["live_enabled"]
+        try:
+            self.cfg["plex"]["live_enabled"] = False
+            box = self.json("/media/providers", token="movies")
+        finally:
+            self.cfg["plex"]["live_enabled"] = saved
+        self.assertEqual(box["size"], 1)
+        self.assertEqual([p["identifier"] for p in box["MediaProvider"]], ["com.plexapp.plugins.library"])
+        self.assertEqual(self.sidecar.provider_accepts, [])   # the sidecar is not even asked
 
     def test_livetv_ref_helper(self):
         for value in ("device://tv.plex.grabbers.hdhomerun/1A2B3C4D", "/livetv/sessions/abc/index.m3u8",

@@ -303,11 +303,14 @@ def prepare_lineups(cfg, browser, now=None, only=None):
     so the Timer thread may wait; request threads only ever take the non-blocking path in ensure().
 
     only, when given, settles just those lineups: the live syncer settles its own lineup after a
-    refresh, before it snapshots (a lineup it must settle was by construction ensure()'d by a
-    request or a previous pass, so the ever-requested gate below still applies). Lineups the
-    `only` set names that are not requested are left alone, exactly as without it.
+    refresh, before it snapshots. A lineup named by `only` that was never ensure()'d — its first
+    provision, or any lineup after a restart, when the dest has not fetched the document yet — is
+    marked requested here and settled too: the syncer's snapshot must carry the settled document's
+    stamp, or the dest's first fetch generating it looks like a change and provisions a second time.
     """
     with _guard:
+        if only is not None:
+            _requested.update(only)
         requested = set(_requested) if only is None else set(_requested) & set(only)
 
     for lineup_id in requested:
@@ -388,9 +391,10 @@ def prog_path(lineup_id):
 def _generate_written(lineup_id, cfg, browser, now=None):
     """(path, written) for one generation attempt, via public generate().
 
-    `written` is True only when this call's _generate reached os.replace — the disk guard
-    and failure paths return the existing path with written=False, so callers must not
-    record a built key for them. Routed through generate() to keep it the one entry point.
+    `written` is True only when this call's _generate put the new file in place, or found it
+    already there byte-identical — the disk guard and failure paths return the existing path
+    with written=False, so callers must not record a built key for them. Routed through
+    generate() to keep it the one entry point.
     """
     _written_local.written = False
     result = generate(lineup_id, cfg, browser, now=now)
@@ -425,11 +429,32 @@ def generate(lineup_id, cfg, browser, now=None):
         return path if os.path.exists(path) else None
 
 
+def _same_bytes(path, other):
+    """True when two files already on disk hold identical bytes (chunked, so a whole document is
+    never read into memory at once). A missing or unreadable file is never the same."""
+    try:
+        if os.path.getsize(path) != os.path.getsize(other):
+            return False
+    except OSError:
+        return False
+    try:
+        with open(path, "rb") as a, open(other, "rb") as b:
+            while True:
+                chunk_a, chunk_b = a.read(256 * 1024), b.read(256 * 1024)
+                if chunk_a != chunk_b:
+                    return False
+                if not chunk_a:
+                    return True
+    except OSError:
+        return False
+
+
 def _generate(lineup_id, cfg, browser, now, path):
     """Core implementation; may raise. Caller (generate) wraps in try/except.
 
-    Returns (path_or_None, written): written is True only after os.replace put the new file
-    in place; the disk-guard path returns (existing_or_None, False).
+    Returns (path_or_None, written): written is True when this call put the new file in place, or
+    found it already there byte for byte (unchanged); the disk-guard path returns
+    (existing_or_None, False).
     """
     cache = guide.cache_dir()
 
@@ -510,10 +535,16 @@ def _generate(lineup_id, cfg, browser, now, path):
 
             f.write("</tv>\n")
 
-        # fsync + atomic replace.
+        # fsync + atomic replace — unless the file already there is byte-identical: replacing it
+        # anyway would bump its mtime, the stamp the live syncer's snapshot keys on, and churn a
+        # refresh and a provisioning out of a regeneration that changed nothing (the same reason
+        # xmltv's _Writer.finish keeps an identical guide in place).
         with open(tmp, "rb+") as f2:
             f2.flush()
             os.fsync(f2.fileno())
+        if _same_bytes(tmp, path):
+            os.unlink(tmp)
+            return path, True
         os.replace(tmp, path)
         return path, True
 

@@ -821,6 +821,9 @@ class PlexHandler(BaseHTTPRequestHandler):
         """The sidecar's own MediaProvider entries (its Live TV providers), asked with the client's token and
         its Accept, after coax's library provider and deduped by identifier. Any failure degrades to
         library-only with a warning: /media/providers must never 503 over the sidecar's livetv list."""
+        if self.service.settings().get("live_enabled") is not True:
+            return []   # live TV is switched off: the sidecar's providers stay unserved, and no
+            # providers answer pays a sidecar round-trip for a list nobody may see
         base = self.service.identity_url()
         if not base:
             log.warning("Plex: live providers unavailable (no sidecar address)")
