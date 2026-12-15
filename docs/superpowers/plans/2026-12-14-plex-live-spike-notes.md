@@ -171,6 +171,15 @@ on the spike sidecar only.
 - **Real client not run**: the plex.tv-discovery client check (Live TV tab on an
   owner client through the facade) needs the maintainer's signed-in client. D2
   stays UNKNOWN until then; the merge shape it depends on is verified.
+- Re-applied for a manual-connection client test (2026-12-15), then reverted again:
+  the maintainer's client found the **sidecar directly via LAN discovery** (the
+  facade logs show no client requests, and the sidecar does not appear in the
+  account's plex.tv server list), so the manual-connection route through the
+  facade was never exercised — the app/device and whether it allows a manual
+  server address are still unanswered. Prototype restored out again afterwards:
+  file hash matches the saved original, merge fetch absent, spike healthy, and
+  `/media/providers` through the facade re-verified at size=1. D2 stays UNKNOWN;
+  the discovery-bypass risk applies to any client that can see the sidecar.
 
 ## S1.5 two lineups, ordering, no-Pass
 
@@ -204,7 +213,7 @@ on the spike sidecar only.
 | # | Question | Verdict |
 |---|---|---|
 | D1 | Sidecar-direct provision + tune works (S1.2)? | YES — provision, channelmap PUT and tune verified (tune in a prod-idle window; spike hub session confirmed) |
-| D2 | Merged provider surfaces Live TV on real client (S1.4)? | UNKNOWN — merge verified through the facade (JSON+XML, Features intact, reverted); real client not run (needs maintainer client) |
+| D2 | Merged provider surfaces Live TV on real client (S1.4)? | UNKNOWN — merge verified through the facade (JSON+XML, Features intact, reverted); maintainer's client later reached the sidecar directly via LAN discovery (facade saw no client requests), so the manual facade route is untested |
 | D3 | No absolute sidecar URLs beyond Location (S1.4)? | PARTIAL — no sidecar admin URL in tune/grid/watchnow/provider responses (relative Part paths, https thumbs only); playlist body itself not captured |
 | D4 | Recordings library capturable/reusable (S1.3)? | NO via probed APIs — no section created/associated at any lifecycle point; assume dropped-on-replace |
 | D5 | Passes/schedules capturable (S1.3)? | UNKNOWN — endpoint exists (`size=0`); no objects existed to capture |
