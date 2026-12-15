@@ -186,7 +186,7 @@ def _fallback_stamp(lineup_id):
     return (st.st_mtime_ns, st.st_size)
 
 
-def ensure(lineup_id, cfg, browser, now=None):
+def ensure(lineup_id, cfg, browser, now=None, get_cfg=None):
     """Return the programmes XMLTV path for lineup_id, generating if needed.
 
     - Marks lineup_id as ever-requested.
@@ -243,12 +243,23 @@ def ensure(lineup_id, cfg, browser, now=None):
     if action == "return_stale":
         return path if os.path.exists(path) else None
 
+    def _still_current():
+        # The key this generation was started for, rechecked against CURRENT config at
+        # completion (when a getter was wired): a save landing mid-generation must not
+        # let the captured key be recorded as built over the newer config.
+        if get_cfg is None:
+            return current_key is not None
+        try:
+            return _cache_key(lineup_id, get_cfg(), browser) == current_key
+        except Exception:  # noqa: BLE001 - uncomputable now: do not record, retry next time
+            return False
+
     if action == "first_gen":
         # Synchronous under the inflight lock (already acquired above).
         try:
             result, written = _generate_written(lineup_id, cfg, browser, now=now)
             with _guard:
-                if result and written and current_key is not None:
+                if result and written and current_key is not None and _still_current():
                     _built_key[lineup_id] = current_key
             return result if result else (path if os.path.exists(path) else None)
         except Exception:
@@ -262,7 +273,7 @@ def ensure(lineup_id, cfg, browser, now=None):
         try:
             result, written = _generate_written(lineup_id, cfg, browser, now=now)
             with _guard:
-                if result and written and current_key is not None:
+                if result and written and current_key is not None and _still_current():
                     # The captured key this regen was started for, not a recomputation at completion.
                     _built_key[lineup_id] = current_key
         except Exception:

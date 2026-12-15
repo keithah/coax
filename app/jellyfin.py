@@ -616,10 +616,17 @@ class Jellyfin:
                 self._live_delete(settings, "/LiveTv/TunerHosts", tuner_id)
                 removed_tuner = True
 
+            outcome = {}
+
             def clear(c):
+                # Records (popped, block_still_present) in outcome: the caller derives
+                # `cleared` from what actually happened — a kept block (recreated
+                # mid-Remove, or an ids guard) must not report cleared. (Not via
+                # store.update's return: not every store double returns it.)
                 lu = _find_live_lineup(c, lineup_id, missing_ok=True)
                 if lu is None:
-                    return
+                    outcome["r"] = (True, False)
+                    return True, False
                 # Only pop the block this Remove actually deleted for: a lineup recreated
                 # (and re-opted) while the remote deletes ran carries a fresh block whose
                 # ids are not the ones just removed — popping it would strand its opt-in
@@ -631,12 +638,14 @@ class Jellyfin:
                 # guards the no-recorded-ids path too, where the ids tests below would
                 # otherwise pop a fresh empty opt-in that happens to match "" == "".
                 if (self.DEST in lu) != before_had_block or dict(blk) != before_blk:
-                    return
+                    outcome["r"] = (False, self.DEST in lu)
+                    return False, self.DEST in lu
                 # A newer incarnation (added_at past the one Remove started with, e.g.
                 # recreated and re-provisioned while deletes ran) keeps its block.
                 blk_added = str(blk.get("added_at") or "")
                 if blk_added and before_added and blk_added != before_added:
-                    return
+                    outcome["r"] = (False, True)
+                    return False, True
                 # A block stamped for another destination is a stale record, not a fresh
                 # incarnation: popping it is exactly the cleanup Remove was asked for.
                 # (An unstamped block is not stale by this test: a recreated lineup's fresh
@@ -646,23 +655,30 @@ class Jellyfin:
                 if blk_dest and blk_dest != _dest_identity(settings) and \
                         (blk.get("tuner_id") or "") != tuner_id:
                     lu.pop(self.DEST, None)
-                    return
+                    outcome["r"] = (True, False)
+                    return True, False
                 if (blk.get("tuner_id") or "") != tuner_id or (blk.get("guide_id") or "") != guide_id:
-                    # Same incarnation (added_at matches the record Remove started with)
-                    # but a stale mirror: a failed earlier mirror save left older ids in
-                    # the block than the state record just deleted. That block is this
-                    # Remove's own opt-in, not a recreation's — pop it, or the lineup
-                    # stays opted in under ids that no longer exist remotely. (An empty
-                    # or unstamped block is a fresh opt-in and survives, per above.)
-                    if blk_added and before_added and blk_added == before_added and \
-                            (blk.get("tuner_id") or blk.get("guide_id")):
-                        lu.pop(self.DEST, None)
-                    return
+                    # This Remove's own opt-in, not a recreation's (the changed-block and
+                    # added_at guards above already returned for those): pop it, or the
+                    # lineup stays opted in — under a stale mirror's older ids, under an
+                    # empty {} block whose ids were never mirrored (only the state record
+                    # just deleted carried them), or under a legacy unstamped record this
+                    # destination distrusts (no DELETEs were sent for it, by design).
+                    lu.pop(self.DEST, None)
+                    outcome["r"] = (True, False)
+                    return True, False
                 lu.pop(self.DEST, None)
+                outcome["r"] = (True, False)
+                return True, False
             self.store.update(clear)
+            popped, block_present = outcome.get("r", (False, before_had_block))
+            # The state record described the objects just deleted: pop it even when a
+            # recreated block survives (its provision re-records fresh ids); but report
+            # cleared only when no block remains opted in under the removed ids.
             self.state.get("livetv", {}).pop(lineup_id, None)
             self._save()
-            return {"removed_tuner": removed_tuner, "removed_guide": removed_guide, "cleared": True}
+            return {"removed_tuner": removed_tuner, "removed_guide": removed_guide,
+                    "cleared": bool(popped or not block_present)}
 
     def _live_delete(self, settings, path, record_id):
         try:
@@ -1303,6 +1319,15 @@ class Jellyfin:
     @staticmethod
     def _token(settings):
         return token_of(settings)
+
+    @staticmethod
+    def access_token(settings):
+        """Public token accessor for routes (the credential provisioning would use)."""
+        return token_of(settings)
+
+    def live_recorded_ids(self, cfg, lineup_id):
+        """Public whole-record (tuner_id, guide_id) accessor for routes (see _live_recorded)."""
+        return self._live_recorded(cfg, lineup_id)
 
     def device_id(self):
         """This install's DeviceId for Jellyfin, made once and kept in the state file."""

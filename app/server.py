@@ -1580,7 +1580,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 path = None
         else:
-            path = _livetv.ensure(lineup_id, cfg, self.app.browser)
+            path = _livetv.ensure(lineup_id, cfg, self.app.browser, get_cfg=self.app.store.get)
         handle = None
         if path:
             try:
@@ -1611,7 +1611,7 @@ class Handler(BaseHTTPRequestHandler):
         if not (cfg["server"].get("base_url") or "").strip():
             raise ApiError(409, "Set the Base URL in coax Settings first")
         if self.command != "HEAD":   # M2: a HEAD must not trigger generation (see h_livetv_xmltv)
-            lazy("app.guide.livetv").ensure(lineup_id, cfg, self.app.browser)
+            lazy("app.guide.livetv").ensure(lineup_id, cfg, self.app.browser, get_cfg=self.app.store.get)
         text = self.app.lineup_m3u(cfg, lineup_id, livetv=True)
         self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
 
@@ -5620,8 +5620,8 @@ class Handler(BaseHTTPRequestHandler):
         # The connector's own whole-record reading (ids + their destination together):
         # mixing block/state ids here could merit a remote call for ids the current
         # destination does not hold (or skip one it does).
-        recorded_ids = connector._live_recorded(cfg, lineup_id) \
-            if hasattr(connector, "_live_recorded") else ("", "")
+        recorded_ids = connector.live_recorded_ids(cfg, lineup_id) \
+            if hasattr(connector, "live_recorded_ids") else ("", "")
         recorded = bool(recorded_ids[0] or recorded_ids[1])
         has_block = dest in lineup
         if out["live_enabled"] and out["dest_url_set"] and (has_block or recorded) \
@@ -5649,7 +5649,7 @@ class Handler(BaseHTTPRequestHandler):
                            % ondemand.LABELS[dest])
         if not (((cfg.get("server") or {}).get("base_url") or "").strip()):
             raise ApiError(400, "coax's base URL must be set in Settings, General first")
-        token_of = getattr(_connector, "_token", None)
+        token_of = getattr(_connector, "access_token", None)
         if token_of is not None and not token_of(cfg.get(dest) or {}):
             raise ApiError(400, "%s live TV needs its API key set in Settings, Outputs first"
                            % ondemand.LABELS[dest])

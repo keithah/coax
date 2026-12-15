@@ -1363,7 +1363,7 @@ class LiveAddDeleteAsyncRoutesTest(unittest.TestCase):
 
         self.store.update(unopt)
         self.cfg["jellyfin"]["api_key"] = ""
-        self.fake._token = lambda settings: ""
+        self.fake.access_token = lambda settings: ""
         status, _body = self.request("POST", "/api/lineups/main/jellyfin", {})
         self.assertEqual(status, 400)
         lineup = next(l for l in self.store.get()["lineups"] if l["id"] == "main")

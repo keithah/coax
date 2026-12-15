@@ -372,6 +372,22 @@ class LiveSyncer:
             new_opted = {l["id"] for l in livetvdocs.dest_lineups(new_cfg, self.dest)}
             if old_opted != new_opted:
                 return True
+            # Cheap slice first: snapshot_func runs output.numbered per lineup (and, for
+            # provider-sorted lineups, deep-copies the config and loads provider catalogs
+            # from disk) — far too much to run synchronously inside every save, on both
+            # dest syncers. The snapshot reads only these inputs (plus the dest settings
+            # compared above): Base URL, lineups sans dest blocks, channels, provider
+            # identity/enabled/type. Equal slices cannot change any snapshot.
+            def _slice(cfg):
+                blocks = set(livetvdocs.DEST_BLOCKS.values())
+                return (
+                    ((cfg.get("server") or {}).get("base_url") or ""),
+                    [{k: v for k, v in lu.items() if k not in blocks} for lu in cfg.get("lineups") or []],
+                    cfg.get("channels") or [],
+                    [(p.get("id"), p.get("enabled"), p.get("type")) for p in cfg.get("providers") or []],
+                )
+            if _slice(old_cfg) == _slice(new_cfg):
+                return False
             for lineup_id in old_opted:
                 if _sans_xml(self.snapshot_func(old_cfg, lineup_id)) != \
                         _sans_xml(self.snapshot_func(new_cfg, lineup_id)):
@@ -469,16 +485,24 @@ class LiveSyncer:
                     # Still exists but no longer opted in (block stripped): provenance unknown, hands off.
                     # Re-read opted fresh first: an Add that landed (block + queue marking)
                     # while this pass waited must not lose its owed debt to this stale view.
+                    # The generation compare under _state_lock closes the remaining window:
+                    # a queue() landing between the recheck and the discard below (its
+                    # marking takes only _state_lock) must keep its debt.
+                    with self._state_lock:
+                        queued_at_check = self._queue_gen.get(lineup_id, 0)
                     try:
                         reopted = lineup_id in {l["id"] for l in livetvdocs.dest_lineups(self.store.get(), self.dest)}
                     except Exception:  # noqa: BLE001 - unreadable config: keep the snapshot view
                         reopted = False
                     if reopted:
                         continue
-                    self.baseline.pop(lineup_id, None)
-                    self._owed.discard(lineup_id)
-                    self._gone.discard(lineup_id)
-                    self.results.pop(lineup_id, None)
+                    with self._state_lock:
+                        if self._queue_gen.get(lineup_id, 0) != queued_at_check:
+                            continue   # an Add queued meanwhile: its debt and baseline stand
+                        self.baseline.pop(lineup_id, None)
+                        self._owed.discard(lineup_id)
+                        self._gone.discard(lineup_id)
+                        self.results.pop(lineup_id, None)
                     self._persist()
                 else:
                     # The lineup is gone from config: queue its remote cleanup. The sweep below
@@ -736,7 +760,10 @@ class LiveSyncer:
             # An Add that landed while the remote delete ran (its marking takes only
             # _state_lock) re-opted this lineup: its owed debt must survive this forget,
             # or the recreated lineup is silently never provisioned (the first-sight
-            # branch would just remember its snapshot as applied).
+            # branch would just remember its snapshot as applied). The generation compare
+            # inside the lock also covers an Add queued after the recheck below.
+            with self._state_lock:
+                queued_at_check = self._queue_gen.get(lineup_id, 0)
             try:
                 reopted = any(l.get("id") == lineup_id and livetvdocs.DEST_BLOCKS[self.dest] in l
                               for l in self.store.get().get("lineups") or [])
@@ -744,7 +771,7 @@ class LiveSyncer:
                 reopted = False
             with self._state_lock:
                 self.baseline.pop(lineup_id, None)
-                if not reopted:
+                if not reopted and self._queue_gen.get(lineup_id, 0) == queued_at_check:
                     self._owed.discard(lineup_id)
                 self._gone.discard(lineup_id)
                 self.results.pop(lineup_id, None)
