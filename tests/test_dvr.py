@@ -1288,6 +1288,43 @@ class DvrAdminRestoreTests(DvrTestCase):
             ("GET", "/dvr"), ("PUT", "/backups/restore"), ("GET", "/dvr"),
             ("POST", "/dvr"), ("GET", "/dvr")])
 
+    def test_restore_unanswered_put_timed_out_poll_then_up_is_unconfirmed(self):
+        # An unanswered PUT, then a poll that times out (transport hiccup, no answer),
+        # then enabled polls: the timeout proves no bounce — a hiccup before any
+        # transition is not evidence the server went down — so the restore stays
+        # unconfirmed to the deadline, never up. (An answered HTTP-error poll or a
+        # refused connection would say down; see the bounce test above.)
+        lost = dvr.DvrError("could not reach Channels DVR")
+        lost.unanswered = True
+        clock = _FakeClock()
+        seen = []
+        polls = {"n": 0}
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path))
+            if method == "GET" and path == "/dvr":
+                polls["n"] += 1
+                if polls["n"] == 1:
+                    return {"path": self.PATH}          # path capture, before the PUT
+                if polls["n"] == 2:
+                    timed_out = dvr.DvrError("could not reach Channels DVR at http://dvr: "
+                                             "Read timed out. (read timeout=10)")
+                    timed_out.unanswered = True
+                    raise timed_out
+                return {"path": self.PATH, "enabled": True}
+            if method == "PUT" and path == "/backups/restore":
+                raise lost
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                         poll=1, timeout=3, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
+        self.assertEqual(seen[:4], [("GET", "/dvr"), ("PUT", "/backups/restore"), ("GET", "/dvr"),
+                                    ("POST", "/dvr")])   # the failed poll still tries the re-enable
+        self.assertRestoreLockFree()
+
     def test_restore_unanswered_put_first_poll_up_never_reports_up(self):
         # The PUT's answer was lost: the server may never have gone down (the
         # restore may not have landed at all). An enabled first poll then proves

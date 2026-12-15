@@ -3798,14 +3798,18 @@ class Handler(BaseHTTPRequestHandler):
             ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip() or "application/zip"
             length = resp.headers.get("Content-Length")
             framed = bool(length and not resp.headers.get("Content-Encoding"))
-            self.protocol_version = "HTTP/1.1"   # chunked framing needs it; a fixed length frames correctly too
+            # Chunked needs an HTTP/1.1 client; an HTTP/1.0 client gets the old
+            # close-delimited body (framing it cannot read would corrupt the zip).
+            chunked = not framed and self.request_version == "HTTP/1.1"
+            if chunked or framed:
+                self.protocol_version = "HTTP/1.1"
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Disposition", disposition)
             self.send_header("Cache-Control", "no-store")
             if framed:
                 self.send_header("Content-Length", length)
-            else:
+            elif chunked:
                 self.send_header("Transfer-Encoding", "chunked")
                 self.send_header("Connection", "close")
                 self.close_connection = True
@@ -3815,10 +3819,10 @@ class Handler(BaseHTTPRequestHandler):
                 for chunk in resp.iter_content(256 * 1024):
                     if not chunk:
                         continue
-                    if framed:
-                        self.wfile.write(chunk)
-                    else:
+                    if chunked:
                         self.wfile.write(("%x\r\n" % len(chunk)).encode("ascii") + chunk + b"\r\n")
+                    else:
+                        self.wfile.write(chunk)
                     self.wfile.flush()
                 complete = True
             except (BrokenPipeError, ConnectionResetError):
@@ -3829,7 +3833,7 @@ class Handler(BaseHTTPRequestHandler):
                 # or short of the promised length) is what tells the client the
                 # download is incomplete, instead of a short body that looks whole.
                 log.warning("backup download: the upstream stream broke mid-download: %s", exc)
-            if complete and not framed:
+            if complete and chunked:
                 try:
                     self.wfile.write(b"0\r\n\r\n")
                     self.wfile.flush()

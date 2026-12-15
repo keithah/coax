@@ -532,6 +532,20 @@ def _before_path(cfg, call):
     return path
 
 
+def _poll_says_down(exc):
+    """Whether a failed restore poll is evidence the server went down. The server
+    answered (any HTTP-error DvrError — not the unanswered transport wrapper _call
+    raises) or refused/reset the connection (the process is gone, right after a
+    dispatch that may have bounced it): both say down. A timed-out or otherwise
+    unanswered poll says nothing — a hiccup before any transition is not a bounce."""
+    if not isinstance(exc, channels_dvr.DvrError):
+        return False
+    if not getattr(exc, "unanswered", False):
+        return True
+    text = str(exc).lower()
+    return "connection refused" in text or "connection reset" in text or "could not connect" in text
+
+
 def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
              sleep=time.sleep, clock=time.monotonic, delivered=True):
     """Poll GET /dvr until it reports the server up and recording enabled — strictly
@@ -552,9 +566,10 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
     enabled poll is not reported up — polling continues for an observed
     down/disabled -> enabled transition, and if the server never goes down the result is
     {"ok": False, "state": "unconfirmed", "path": …} (never a false "up"). A poll that
-    answers disabled/not-enabled before the first enabled one confirms the bounce
-    happened, so the enabled poll after it reports up normally; a failed poll confirms
-    nothing (a transport hiccup is not a down transition).
+    answers disabled/not-enabled, answers any HTTP error, or fails with a refused/reset
+    connection (the server process is gone right after dispatch) before the first enabled
+    one confirms the bounce happened, so the enabled poll after it reports up normally;
+    a timed-out poll confirms nothing (a transport hiccup is not a down transition).
 
     Returns {"ok": True, "state": "up", "path": …} once an enabled poll is accepted (which
     may be the first, if the restore was delivered and the server never went away), else
@@ -564,19 +579,23 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
     observed_down = delivered                     # a delivered restore is taken to have bounced
     while True:
         up = False
+        answered = False
         try:
             answer = call(cfg, "GET", "/dvr")
+            answered = True
             up = isinstance(answer, dict) and answer.get("enabled") is True
         except Exception as exc:            # noqa: BLE001 - a failed poll is a failed poll,
             # whatever raised it; still-down (never a crash) is the only safe shape here.
-            # It is NOT an observed outage: a transport hiccup before any bounce proves
-            # nothing, so it never sets observed_down — only a poll that answers
-            # disabled/not-enabled (below) is evidence the server went down.
+            # Only some failures are bounce evidence (see _poll_says_down): an answered
+            # HTTP error, or a refused/reset connection right after dispatch. A timeout
+            # is a hiccup, not a transition, and proves nothing.
+            if _poll_says_down(exc):
+                observed_down = True
             if not isinstance(exc, channels_dvr.DvrError):
                 log.warning("Channels DVR restore: poll GET /dvr failed unexpectedly; "
                             "treating it as still down: %s", exc)
-        if not up:
-            observed_down = True            # disabled / unusable answer: the bounce was seen
+        if not up and answered:
+            observed_down = True            # a definite not-enabled answer: the bounce was seen
         if up and observed_down:
             return {"ok": True, "state": "up", "path": before_path}
         if up:                              # enabled, but no bounce was ever observed and the

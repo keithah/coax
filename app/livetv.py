@@ -634,6 +634,8 @@ class LiveSyncer:
     def _seed_gone_blocking(self, lineup_id):
         with self.lock:
             self._seed_gone_locked(lineup_id)
+        self.request()   # the delete route already woke the syncer once; wake it again now
+        # that the marker it sweeps on actually exists
 
     def _seed_gone_locked(self, lineup_id):
         self._gone.add(lineup_id)
