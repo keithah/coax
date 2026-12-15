@@ -92,21 +92,52 @@ def _parts(cfg, lineup_id):
 HDHR_PROVIDER_ID = "dvr-hdhr"   # the managed provider id for Channels DVR's own HDHomeRun tuners
 
 
-def source_clash(cfg, lineup):
-    """(source key, other lineup id) when this lineup's Channels DVR sources would collide with
-    another lineup's, else None. Source keys strip "-"/"_", and a split lineup's HLS part takes
-    "<id>hls", so "news-hls" beside split "news" would PUT two playlists to one DVR source
-    (last write wins). The lineup must already be in cfg["lineups"]. Point-in-time: split status
-    follows catalogs and channels, so callers recheck at each write."""
-    dvr_id = lineup["id"]
-    mine = {source_key(dvr_id, part) for part in _parts(cfg, dvr_id)}
+def _clash_candidates(cfg, lineup):
+    """Other lineups whose source keys could ever meet this one's: source keys strip every
+    non-alphanumeric from the id and a split part appends "hls", so only strip-equal ids or an
+    id + the "hls" suffix can collide. Checking just those keeps _parts (catalog reads) rare."""
+    mine = re.sub(r"[^A-Za-z0-9]", "", str(lineup["id"]))
     for other in cfg.get("lineups") or []:
-        if other["id"] == dvr_id:
+        if other["id"] == lineup["id"]:
             continue
-        theirs = {source_key(other["id"], part) for part in _parts(cfg, other["id"])}
-        clash = mine & theirs
-        if clash:
-            return sorted(clash)[0], other["id"]
+        theirs = re.sub(r"[^A-Za-z0-9]", "", str(other["id"]))
+        if theirs == mine or theirs == mine + "hls" or mine == theirs + "hls":
+            yield other
+
+
+def source_clashes(cfg, lineup):
+    """All (source key, other lineup id) collisions for this lineup: "news-hls" beside split
+    "news" would PUT two playlists to one DVR source (last write wins). The lineup must already
+    be in cfg["lineups"]. Point-in-time: split status follows catalogs and channels, so callers
+    recheck at each write."""
+    mine = {source_key(lineup["id"], part) for part in _parts(cfg, lineup["id"])}
+    out = set()
+    for other in _clash_candidates(cfg, lineup):
+        for part in _parts(cfg, other["id"]):
+            key = source_key(other["id"], part)
+            if key in mine:
+                out.add((key, other["id"]))
+    return out
+
+
+def source_clash(cfg, lineup):
+    """The first source_clashes entry (sorted), or None."""
+    clashes = source_clashes(cfg, lineup)
+    return sorted(clashes)[0] if clashes else None
+
+
+def part_source_clash(cfg, lineup, part):
+    """(key, other id) when writing this part's source would overwrite another lineup's part.
+    This lineup's TS part owns the key against another lineup's HLS part (the HLS writer is
+    refused on its side); every other collision refuses."""
+    key = source_key(lineup["id"], part)
+    for other in _clash_candidates(cfg, lineup):
+        for opart in _parts(cfg, other["id"]):
+            if source_key(other["id"], opart) != key:
+                continue
+            if part == "ts" and opart == "hls":
+                continue
+            return key, other["id"]
     return None
 
 
@@ -484,6 +515,12 @@ def add_or_update(store, lineup_id, opts):
     opts = clean_opts(cfg, lineup_id, opts)
     require_on(cfg)
     base_url(cfg)
+    for part in _parts(cfg, lineup_id):
+        clash = part_source_clash(cfg, _find_lineup(cfg, lineup_id), part)
+        if clash:
+            raise DvrError("lineup %s would share Channels DVR source %s with lineup %s; "
+                           "delete one lineup and recreate it under another id" % (lineup_id, clash[0], clash[1]),
+                           status=400)
 
     # Save the guide choice first so the playlist the DVR is about to read matches it.
     wanted_guide = GUIDE_TO_LINEUP[opts["guide"]]
@@ -493,10 +530,6 @@ def add_or_update(store, lineup_id, opts):
         store.update(set_guide)
         cfg = store.get()
 
-    clash = source_clash(cfg, _find_lineup(cfg, lineup_id))
-    if clash:
-        raise DvrError("lineup %s would share Channels DVR source %s with lineup %s; rename one lineup"
-                       % (lineup_id, clash[0], clash[1]))
     key = source_key(lineup_id)
     existed = status(cfg, lineup_id)["in_dvr"]
     parts = _parts(cfg, lineup_id)
@@ -1129,15 +1162,18 @@ class Syncer:
                     rebuild()    # local and cheap, so first: the file is ready whenever the DVR reads it
                 if lineup.get("dvr") and (settings_changed or type_changed or old_limit or split_changed
                                           or any(part_type_changed.values())):
-                    clash = source_clash(cfg, lineup)
-                    if clash:
-                        raise DvrError("lineup %s would share Channels DVR source %s with lineup %s; "
-                                       "refusing to write it (rename one lineup)" % (lineup_id, clash[0], clash[1]))
                     stored = dict(lineup["dvr"], guide=LINEUP_TO_GUIDE.get(lineup.get("guide"), "gracenote_xmltv"))
                     opts = clean_opts(cfg, lineup_id, stored)
                     for part in parts:
                         # Guide mode, URLs, source type, split shape or the tuner count changed: rewrite
-                        # this part's source with the stored options.
+                        # this part's source with the stored options. A part whose key another lineup
+                        # owns is refused (its TS part already landed above when part is hls).
+                        part_clash = part_source_clash(cfg, lineup, part)
+                        if part_clash and (settings_changed or type_changed or old_limit or split_changed
+                                           or part_type_changed.get(part)):
+                            raise DvrError("lineup %s would share Channels DVR source %s with lineup %s; "
+                                           "refusing to write it (delete one lineup and recreate it under "
+                                           "another id)" % (lineup_id, part_clash[0], part_clash[1]))
                         if settings_changed or type_changed or old_limit or split_changed or part_type_changed.get(part):
                             result["_source_write"] = True   # before the PUT: a lost response may still have landed
                             _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id, part),
@@ -1146,11 +1182,21 @@ class Syncer:
                             self._fire_pushed()   # this source may have changed: drop the cached answer now
                 # Recorded before each call: a refresh that times out here may still have been
                 # carried out at the DVR, and its change must not hide behind the failure.
+                ts_clash = part_source_clash(cfg, lineup, "ts")
+                if ts_clash:
+                    raise DvrError("lineup %s would share Channels DVR source %s with lineup %s; "
+                                   "refusing to reload it (delete one lineup and recreate it under "
+                                   "another id)" % (lineup_id, ts_clash[0], ts_clash[1]))
                 result["refreshed_ts"] = True
                 refresh_source(cfg, lineup_id)
                 self._fire_pushed()   # per source request, not per pass: partial pushes show at once
                 if "hls" in parts and (part_playlist_changed.get("hls") or split_changed
                                        or settings_changed or type_changed or old_limit):
+                    hls_clash = part_source_clash(cfg, lineup, "hls")
+                    if hls_clash:
+                        raise DvrError("lineup %s would share Channels DVR source %s with lineup %s; "
+                                       "refusing to reload it (delete one lineup and recreate it under "
+                                       "another id)" % (lineup_id, hls_clash[0], hls_clash[1]))
                     result["refreshed_hls"] = True
                     refresh_source(cfg, lineup_id, "hls")
                     self._fire_pushed()

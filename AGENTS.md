@@ -436,6 +436,10 @@ calls `on_change`), debounces 3 s, and refreshes every added lineup's source whe
 guide when enabled channels or guide ids changed). The M3U it compares is `App.lineup_m3u`, the same text the
 DVR downloads, so a provider renumbering a lineup sorted by provider number is pushed too. Disabled channels
 are not in the M3U and do not count as members. Sources must never need a manual Refresh in Channels DVR.
+Lineup source keys are unique across lineups (`channels_dvr.source_clash`/`source_clashes`/`part_source_clash`):
+a new clash is refused at lineup creation (an automatic id takes the next suffix), at lineup edit and at
+membership changes, and before each sync part write; `config.validate` deliberately does not check, so an
+existing colliding config still loads and its edits save unless they create a new clash.
 `devices()` is read only for the Channels page lineup view (`GET /api/lineupview`); the page's Sync button
 reuses the existing per-lineup sync and changes nothing in Channels DVR by itself.
 Channels DVR files guide programs under the channel number: after a renumber a Gracenote channel shows nothing
@@ -1095,7 +1099,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   `/data/automatch.json` across restarts. There is no autosave that applies anything (checks are a
   holding pattern, not approval); `autosave_minutes` in old configs is ignored.
 - Channels page lineup view (`pages/lineupview.js`: `tabRows`, `tabCounts`, `tabChannels`, `tabWith`,
-  `rangeIds`, `numberClashes`, `pillsHtml`, `rowBadge`; pure, no DOM): tabs *In Channels DVR* (default),
+  `rangeIds`, `numberClashes`, `pillsHtml`, `rowBadge`, `liveBackups` (distinct playable feeds after
+  the first, shared by the badge, the *No backups* filter and the counter); pure, no DOM): tabs *In Channels DVR* (default),
   *Event sources*, *Off / not sent*, *Other tuners*; a channel in two lineups is two rows (`data-key`
   `lineup:coax-id`, `data-id` stays the channel id) counted once by `tabChannels` and bulk actions.
   `S.view` (`undefined` until read, `null` when the read failed), `S.tab`, and default sort `dvr` live in
@@ -1172,8 +1177,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   column header runs the same preview on the selection. A grid row under *To review* carries its guide
   suggestion and backup checks under the name cell (`reviewControlsHtml`), so review works in Grid too.
 - Filters: *To review* = channels with unsaved suggestions (guide or backups), the counter counts the same;
-  *Unmatched guide* = no saved guide and not left as is; *No backups* = no playable backup (disabled and
-  vanished streams do not count). Counters and scope use the current tab plus lineup and group (Other
+  *Unmatched guide* = no saved guide and not left as is; *No backups* = no playable backup (disabled,
+  vanished, provider-off and duplicate-copy streams do not count: `liveBackups` counts distinct feeds). Counters and scope use the current tab plus lineup and group (Other
   tuners holds no coax channel and ignores filters and search); a *To review* click jumps, when the
   current tab has none in scope, to the tab that holds the suggestions in the chosen lineup. Filters whose
   rows are gone fall back to All; the

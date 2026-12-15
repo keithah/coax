@@ -227,6 +227,7 @@ async function loadView(depth = 0, quiet = false, follow = false) {
   }
   if (failed && depth > 0) {
     if (S.view?.checked && !S.view.stale) { S.view = {...S.view, stale: true}; renderView(); }   // a dead read must not leave a "current" comparison
+    await refreshRecords();   // Coax's own records stay current even when the view request itself failed
     return;   // a background recheck failing keeps the last good view, quietly
   }
   // A follow read can disagree with this page's channel list (a channel added, deleted or
@@ -265,7 +266,7 @@ async function loadView(depth = 0, quiet = false, follow = false) {
       const ok = await reload(true);
       if (ok) { st._reconcileKey = key; return; }
       if (S !== st || seq !== viewSeq) return;
-      if (v.checked || !S.view?.checked) { S.view = v; renderView(); }   // never replace a checked view with an unchecked one
+      if (v.checked || v.dvr_off || !S.view?.checked) { S.view = v; renderView(); }   // never replace a checked view with an unchecked one (DVR off clears it)
       else {
         const diffByKey = new Map((S.view.rows || []).map((r) => [r.key, r.diff]));
         S.view = {...v, checked: true, checked_at: S.view.checked_at, stale: true, others: S.view.others || v.others, extra: S.view.extra || v.extra,
@@ -280,21 +281,23 @@ async function loadView(depth = 0, quiet = false, follow = false) {
   // comparison historical, arm one 6 s recheck per streak, and apply a checked view again only
   // once a read checks out.
   // The slow follow's record refresh, on either path: an outage must not freeze Coax's own rows.
-  const refreshRecords = async () => {
+  // Everything loads first and applies together, so a superseded refresh leaves nothing half-applied.
+  async function refreshRecords() {
     if (!follow || S !== st) return;
     try {
       const chans = await api.listChannels();
-      if (S !== st || seq !== viewSeq) return;
-      S.channels = chans;
-      let provs = null;
+      let provs = null, lus = null;
       try { provs = await loadProviders(true); } catch { /* keep the provider list */ }
+      try { lus = await loadLineups(true); } catch { /* keep the lineup list */ }
       if (S !== st || seq !== viewSeq) return;   // a newer read/reload owns the page now: apply nothing stale
+      S.channels = chans;
       if (provs) S.providers = provs;
+      if (lus) setLineups(lus);
       if (draft.loaded) { settleHeld(true); refreshPendingBar(); }   // as reload() does, bar and draft included
       renderView();
     } catch { /* keep the current list; the next follow retries */ }
-  };
-  if (!failed && v && !v.checked && S.view?.checked) {
+  }
+  if (!failed && v && !v.checked && S.view?.checked && !v.dvr_off) {
     const diffByKey = new Map((S.view.rows || []).map((r) => [r.key, r.diff]));
     S.view = {...v, checked: true, checked_at: S.view.checked_at, stale: true, others: S.view.others || v.others, extra: S.view.extra || v.extra,
               rows: (v.rows || []).map((r) => diffByKey.has(r.key) ? {...r, diff: diffByKey.get(r.key)} : r)};
@@ -1143,18 +1146,20 @@ const enabledToggles = new Map();
 async function setChannelEnabled(id, want) {
   const cur = enabledToggles.get(id);
   if (cur) { cur.want = want; return cur.promise; }
-  const entry = { want, confirmed: null, promise: null };
+  const entry = { want, confirmed: null, promise: null, st: S };
   entry.promise = (async () => {
     try {
       for (;;) {
         const sending = entry.want;
         const v = await api.updateChannel(id, { enabled: sending });
         entry.confirmed = v && typeof v === "object" ? v : { enabled: sending };
-        if (S) {
+        if (entry.st && S === entry.st) {
           const c = chById(id);
           // Only the confirmed enabled state merges: the response is a full channel snapshot that
           // may predate a guide or stream save made while this toggle was in flight.
           if (c && entry.confirmed && "enabled" in entry.confirmed) c.enabled = entry.confirmed.enabled;
+        } else if (S) {
+          loadView();   // a later visit owns the page now: refresh it instead of merging stale state into it
         }
         if (entry.want === sending) break;
       }

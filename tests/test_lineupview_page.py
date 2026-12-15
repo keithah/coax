@@ -4893,6 +4893,11 @@ const api = {
     streams: [{provider: "p2", stream_id: "21"}, {provider: "p1", stream_id: "11"}] }]; },
 };
 const loadProviders = async () => { provCalls++; return [{ id: "p9", enabled: true }]; };
+const loadLineups = async () => [{ id: "main", name: "Main", channels: [1], enabled: true },
+                                 { id: "kids", name: "Kids", channels: [], enabled: true }];
+const setLineups = (ls) => { S.lineups = ls.filter((l) => l.enabled !== false);
+  S.offLineups = new Set(ls.filter((l) => l.enabled === false).map((l) => l.id));
+  S.lineupNames = Object.fromEntries(ls.map((l) => [l.id, l.name || l.id])); };
 const renderView = () => {};
 const toastError = () => {};
 const draft = { loaded: true };
@@ -4901,6 +4906,7 @@ const refreshPendingBar = () => { barRefreshes++; };
 let S = { channels: [{ id: 1, enabled: true, name: "Ch1",
     streams: [{provider: "p1", stream_id: "11"}, {provider: "p2", stream_id: "21"}] }],
   providers: [{ id: "p1", enabled: true }],
+  lineups: [{ id: "main", name: "Main", channels: [1], enabled: true }], offLineups: new Set(), lineupNames: {},
   view: { checked: true, checked_at: 5, error: "",
           lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
           rows: [{...rowNow, diff: ["number"]}], not_sent: {}, extra: [], others: [] } };
@@ -4910,8 +4916,69 @@ globalThis.clearTimeout = () => {};
         got = self.run_js_async(setup, """
 await loadView(2, false, true);
 return [listCalls, S.channels[0].streams[0].provider, S.providers[0].id, provCalls,
-        settled, barRefreshes, S.view.stale === true, S.view.rows[0].diff.join(",")];""")
-        self.assertEqual(got, [1, "p2", "p9", 1, 1, 1, True, "number"])
+        settled, barRefreshes, S.view.stale === true, S.view.rows[0].diff.join(","),
+        S.lineups.map((l) => l.id).join(",")];""")
+        # Round 32: lineup records refresh with the follow too (a new empty lineup is selectable).
+        self.assertEqual(got, [1, "p2", "p9", 1, 1, 1, True, "number", "main,kids"])
+
+    def test_follow_dvr_off_clears_the_comparison(self):
+        # Round 32: integration switched off (dvr_off) clears the historical comparison instead
+        # of preserving it as stale; a temporary failure on the same DVR keeps it (round 29).
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let listCalls = 0;
+const rowNow = { key: "main:coax-1", lineup: "main", channel: 1, game: false, number: "40", name: "Current", station: "", diff: [] };
+const api = {
+  lineupView: async () => ({ checked: false, dvr_off: true, error: "", checked_at: 0,
+    lineups: [{id: "main", name: "Main", added: false, number_note: ""}],
+    rows: [rowNow], not_sent: {}, extra: [], others: [{source: "Antenna", number: "4.1", name: "WXYZ", station: ""}] }),
+  listChannels: async () => { listCalls++; return [{ id: 1, enabled: true, name: "Current", streams: [] }]; },
+};
+const renderView = () => {};
+const toastError = () => {};
+const draft = { loaded: false };
+const settleHeld = () => {}, refreshPendingBar = () => {};
+let S = { channels: [{ id: 1, enabled: true, name: "Current", streams: [] }], view: null,
+          tab: "dvr", lineup: "" };
+S.view = { checked: true, checked_at: 42, error: "", stale: true,
+           lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
+           rows: [{...rowNow, name: "Good", diff: ["number"]}], not_sent: {}, extra: [], others: [] };
+globalThis.setTimeout = () => 4242;
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+await loadView(2, false, true);
+return [S.view.checked, S.view.stale === true, S.view.rows[0].name, S.view.others.length, listCalls];""")
+        self.assertEqual(got, [False, False, "Current", 1, 1])
+
+    def test_failed_follow_still_refreshes_records(self):
+        # Round 32: the lineup request itself failed (not merely unchecked): the independent
+        # record refresh still runs on a follow, keeping Coax rows current.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let listCalls = 0;
+const api = {
+  lineupView: async () => { throw new Error("boom"); },
+  listChannels: async () => { listCalls++; return [{ id: 1, enabled: true, name: "Ch1",
+    streams: [{provider: "p2", stream_id: "21"}] }]; },
+};
+const renderView = () => {};
+const toastError = () => {};
+const draft = { loaded: false };
+const settleHeld = () => {}, refreshPendingBar = () => {};
+let S = { channels: [{ id: 1, enabled: true, name: "Ch1", streams: [{provider: "p1", stream_id: "11"}] }],
+          view: { checked: true, checked_at: 7, error: "", rows: [{ name: "Good" }], not_sent: {}, extra: [], others: [] } };
+globalThis.setTimeout = () => 4242;
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+await loadView(2, false, true);
+return [listCalls, S.channels[0].streams[0].provider, S.view.stale === true];""")
+        self.assertEqual(got, [1, "p2", True])
 
     def test_refresh_pending_bar_removes_an_empty_bar_and_saves_the_draft(self):
         # Round 27: once the last held suggestion settles, the bar is removed (not repainted as
@@ -5020,6 +5087,27 @@ resolvers[0].res({id: 1, enabled: false, guide: {station_id: "old"}});
 await p;
 return [S.channels[0].enabled, S.channels[0].guide.station_id];""")
         self.assertEqual(got, [False, "new"])
+
+    def test_toggle_response_does_not_merge_into_a_later_visit(self):
+        # Round 32: the toggle's response arrives after a new visit loaded: it must not merge
+        # into the new visit's record; the new visit refreshes instead.
+        setup = """
+let S = {channels: [{id: 1, enabled: true, guide: {station_id: "old"}}]};
+const chById = (id) => S?.channels.find((c) => c.id === id);
+const enabledToggles = new Map();
+const calls = [];
+const resolvers = [];
+const loadView = () => calls.push(["loadView"]);
+const api = {updateChannel: (id, body) => { calls.push(body.enabled); return new Promise((res, rej) => resolvers.push({res, rej})); }};
+""" + grab("setChannelEnabled")
+        got = self.run_js_async(setup, """
+const p = setChannelEnabled(1, false);
+const visit2 = {channels: [{id: 1, enabled: true, guide: {station_id: "new"}}]};
+S = visit2;
+resolvers[0].res({id: 1, enabled: false, guide: {station_id: "stale"}});
+await p;
+return [visit2.channels[0].enabled, visit2.channels[0].guide.station_id, calls];""")
+        self.assertEqual(got, [True, "new", [False, ["loadView"]]])
 
     def test_follow_reconcile_failure_never_replaces_a_checked_view_with_an_unchecked_one(self):
         # Rounds 24-27: a depth-2 read that is both mismatched and unchecked, whose quiet reload

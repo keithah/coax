@@ -1069,6 +1069,17 @@ class Orders(Served):
         except urllib.error.HTTPError as exc:
             return exc.code, json.load(exc)
 
+    def req(self, method, path, body=None):
+        """One JSON request against the served app: (status, parsed body), errors included."""
+        req = urllib.request.Request(self.base + path, method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.status, json.load(resp)
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.load(exc)
+
     def put_channel(self, cid, payload):
         req = urllib.request.Request(self.base + "/api/channels/%d" % cid, method="PUT",
                                      data=json.dumps(payload).encode(),
@@ -1651,6 +1662,41 @@ class Orders(Served):
                 urllib.request.urlopen(req, timeout=30) as resp:
             self.assertEqual((resp.status, json.load(resp)), (200, {"numbers": {"1": "6000"}}))
 
+    def test_becoming_sent_through_a_stream_edit_at_a_game_number_is_refused(self):
+        # Round 32: numbered 6000 while its only provider is off (so unsent); giving it a stream
+        # on a switched-on provider sends it beside the live game: refused on the resulting state.
+        def setup(cfg):
+            cfg["providers"].append({"id": "p2", "name": "Two", "type": "xtream",
+                                     "server": "http://host2.example", "groups": ["News"],
+                                     "lines": [{"id": "l1", "name": "Line", "username": "u", "password": "p"}]})
+            cfg["providers"][0]["enabled"] = False
+            cfg["channels"][0]["number"] = "6000"
+            cfg["channels"][0]["streams"] = refs("1")
+        self.store.update(setup)
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]):
+            code, body = self.put_channel(1, {"streams": [{"provider": "p2", "stream_id": "1"}]})
+            self.assertEqual(code, 400)
+            self.assertIn("live game", body.get("error", ""))
+            self.assertEqual(self.stored(1), refs("1"))
+
+    def test_a_stream_edit_splitting_a_lineup_into_a_collision_is_refused(self):
+        # Round 32: main is all-HLS (legacy single source at coaxmain); replacing one channel's
+        # stream with a TS one splits main, and its HLS part would take main-hls's source.
+        def setup(cfg):
+            cfg["channels"] = [
+                channel(7, "HLS One", "47", streams=[{"provider": "p1", "stream_id": "7", "format": "hls",
+                                                      "url": "https://example.invalid/7.m3u8"}]),
+                channel(8, "HLS Two", "48", streams=[{"provider": "p1", "stream_id": "8", "format": "hls",
+                                                      "url": "https://example.invalid/8.m3u8"}])]
+            cfg["lineups"] = [{"id": "main", "name": "Main", "channels": [7, 8], "direct_hls": True},
+                              {"id": "main-hls", "name": "Main HLS", "channels": [7]}]
+        self.store.update(setup)
+        code, body = self.put_channel(8, {"streams": [{"provider": "p1", "stream_id": "8"}]})
+        self.assertEqual(code, 400)
+        self.assertIn("share Channels DVR source", body.get("error", ""))
+        self.assertEqual(self.stored(8), [{"provider": "p1", "stream_id": "8", "format": "hls",
+                                          "url": "https://example.invalid/8.m3u8"}])
+
     def test_lineup_create_rejects_a_source_key_collision(self):
         # Rounds 29-30: split "news" serves M3U-coaxnewshls for its HLS part, the same source a
         # lineup "news-hls" serves as TS: one DVR source cannot hold both playlists. Creation
@@ -1667,15 +1713,7 @@ class Orders(Served):
             cfg["lineups"] = [{"id": "news", "name": "News", "channels": [7, 8], "direct_hls": True}]
         self.store.update(set_up)
 
-        def create(body):
-            req = urllib.request.Request(self.base + "/api/lineups", method="POST",
-                                         data=json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json"})
-            try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    return resp.status, json.load(resp)
-            except urllib.error.HTTPError as exc:
-                return exc.code, json.load(exc)
+        create = lambda body: self.req("POST", "/api/lineups", body)   # noqa: E731
 
         code, body = create({"id": "news-hls", "name": "News HLS"})
         self.assertEqual(code, 400)
@@ -1691,15 +1729,7 @@ class Orders(Served):
         self.store.update(collide)   # an existing colliding config still saves and loads
         configmod.validate(self.store.get())
 
-        def put_lineup(lid, body):
-            req = urllib.request.Request(self.base + "/api/lineups/" + lid, method="PUT",
-                                         data=json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json"})
-            try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    return resp.status, json.load(resp)
-            except urllib.error.HTTPError as exc:
-                return exc.code, json.load(exc)
+        put_lineup = lambda lid, body: self.req("PUT", "/api/lineups/" + lid, body)   # noqa: E731
 
         # Round 31: edits that do not change the pre-existing clash still save (rename, switch off).
         code, _body = put_lineup("news", {"name": "News Renamed"})
@@ -1721,27 +1751,35 @@ class Orders(Served):
         def ts_only(cfg):
             cfg["lineups"] = [{"id": "news", "name": "News", "channels": [8], "direct_hls": True},
                               {"id": "news-hls", "name": "News HLS", "channels": [8], "enabled": True}]
-            for ch in cfg["channels"]:
-                if ch["id"] == 7:
-                    ch["lineups"] = []
         self.store.update(ts_only)
         code, body = self.put_channel(7, {"lineups": ["news"]})
         self.assertEqual(code, 400)
         self.assertIn("share Channels DVR source", body.get("error", ""))
+        news = next(l for l in self.store.get()["lineups"] if l["id"] == "news")
+        self.assertNotIn(7, news["channels"])   # the refused save left membership unchanged
+
+        # Round 32: switching a disabled direct_hls lineup back on can newly split it into a
+        # clash, and is refused; removing the last TS channel out of a clash is allowed.
+        def disabled_split(cfg):
+            cfg["lineups"] = [{"id": "news", "name": "News", "channels": [7, 8], "direct_hls": True,
+                               "enabled": False},
+                              {"id": "news-hls", "name": "News HLS", "channels": [8], "enabled": True}]
+        self.store.update(disabled_split)
+        code, body = put_lineup("news", {"enabled": True})
+        self.assertEqual(code, 400)
+        self.assertIn("share Channels DVR source", body.get("error", ""))
+        self.assertIs(next(l for l in self.store.get()["lineups"] if l["id"] == "news").get("enabled"), False)
+        self.store.update(collide)
+        code, body = self.put_channel(8, {"lineups": ["news-hls"]})   # news loses its TS channel: clash clears
+        self.assertEqual(code, 200)
+        self.assertEqual(next(l for l in self.store.get()["lineups"] if l["id"] == "news")["channels"], [7])
 
     def test_auto_number_rejects_duplicate_numbers_within_the_batch(self):
         # Round 31: step 0.01 rounds two targets onto one saved number ("10" and "10.0"):
         # the second is refused inside the lock, nothing saved (the page blocks this too).
         self.store.update(lambda cfg: cfg["lineups"][0].update(channels=[1, 2]))
-        req = urllib.request.Request(self.base + "/api/channels/auto-number", method="POST",
-                                     data=json.dumps({"start": 10, "step": 0.01, "ids": [1, 2],
-                                                      "only_enabled": False}).encode(),
-                                     headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                code, body = resp.status, json.load(resp)
-        except urllib.error.HTTPError as exc:
-            code, body = exc.code, json.load(exc)
+        code, body = self.req("POST", "/api/channels/auto-number",
+                              {"start": 10, "step": 0.01, "ids": [1, 2], "only_enabled": False})
         self.assertEqual(code, 400)
         self.assertIn("given twice", body.get("error", ""))
         self.assertEqual(self.store.get()["channels"][0]["number"], "40")
@@ -1751,16 +1789,9 @@ class Orders(Served):
         # moved since the page read it still blocks (and the channel's own number stays free).
         self.store.update(lambda cfg: cfg["lineups"][0].update(channels=[1, 2]))
 
-        def autonumber(start):
-            req = urllib.request.Request(self.base + "/api/channels/auto-number", method="POST",
-                                         data=json.dumps({"start": start, "step": 1, "ids": [1],
-                                                          "only_enabled": False}).encode(),
-                                         headers={"Content-Type": "application/json"})
-            try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    return resp.status, json.load(resp)
-            except urllib.error.HTTPError as exc:
-                return exc.code, json.load(exc)
+        autonumber = lambda start: self.req(   # noqa: E731
+            "POST", "/api/channels/auto-number",
+            {"start": start, "step": 1, "ids": [1], "only_enabled": False})
 
         code, body = autonumber(41)
         self.assertEqual(code, 400)
