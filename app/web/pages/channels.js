@@ -262,6 +262,7 @@ async function loadView(depth = 0, quiet = false, follow = false) {
       if (ok) { st._reconcileKey = key; return; }
       if (S !== st || seq !== viewSeq) return;
       if (v.checked || !S.view?.checked) { S.view = v; renderView(); }   // never replace a checked view with an unchecked one
+      else { S.view = {...S.view, stale: true}; renderView(); }
       return;   // the reload failed: keep this view, retry next follow
     }
   }
@@ -270,6 +271,7 @@ async function loadView(depth = 0, quiet = false, follow = false) {
   // once a read checks out.
   if (!failed && v && !v.checked && S.view?.checked) {
     S.view = {...S.view, stale: true};   // historical from here on: no Sync, no "Everything matches"
+    renderView();   // repaint the header now (stale label, no Sync), rows stay the preserved comparison
     if (!st._uncheckedRearm) {
       st._uncheckedRearm = true;
       clearTimeout(viewTimer);
@@ -286,7 +288,11 @@ async function loadView(depth = 0, quiet = false, follow = false) {
   if (follow && S === st) {
     try {
       const chans = await api.listChannels();
-      if (S === st && seq === viewSeq) { S.channels = chans; renderView(); }
+      if (S === st && seq === viewSeq) {
+        S.channels = chans;
+        if (draft.loaded) settleHeld(true);   // as reload() does: rows and held suggestions match again
+        renderView();
+      }
     } catch { /* keep the current list; the next follow retries */ }
   }
 }
@@ -825,7 +831,7 @@ function entryHtml(e) {
       <td colspan="4"><div class="cell-name"><div style="min-width:0"><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.source)}${r.station ? ` · station <span class="num">${esc(r.station)}</span>` : ""}</div></div></div></td><td></td></tr>`;
   }
   return `<tr data-game="${esc(e.key)}" class="game-row"><td></td><td></td><td class="mono num-cell">${esc(r.number)}</td>
-    <td colspan="4"><div class="cell-name"><div style="min-width:0"><div class="row name-row" style="gap:6px"><div class="name">${esc(r.name)}</div>${rowBadge(e, S.pending)}</div>
+    <td colspan="4"><div class="cell-name"><div style="min-width:0"><div class="row name-row" style="gap:6px"><div class="name">${esc(r.name)}</div>${rowBadge(e, S.pending, S.view?.stale)}</div>
       <div class="meta"><span class="lchip">${esc(lineupName(r.lineup))}</span><a href="#/sports">Game channel, from the Sports page</a></div></div></div></td><td></td></tr>`;
 }
 const lineupName = (id) => S.view?.lineups.find((l) => l.id === id)?.name || S.lineups.find((l) => l.id === id)?.name || id;
@@ -843,7 +849,7 @@ function numberCellHtml(c, e = {}) {
 function nameCellHtml(c, e, p) {
   const lineup = e.row ? `<span class="lchip">${esc(lineupName(e.row.lineup))}</span>` : "";
   const why = e.reason && e.reason !== "event" ? `<span class="faint">${esc(REASONS[e.reason] || "")}</span>` : "";
-  return `<div class="cell-name">${logo(c.logo, c.name)}<div style="min-width:0"><div class="row name-row" style="gap:4px"><button type="button" class="name name-btn" data-act="panel" aria-label="Streams and settings of ${esc(c.name)}">${esc(c.name)}</button>${sourceOnly(c)}<button class="btn btn-ghost btn-sm btn-icon edit-ch" data-act="edit" aria-label="Edit name, number, group and logo of ${esc(c.name)}" data-pop="Edit channel" data-pop-sub="Name, number, group and logo" data-pop-always>${icon("edit")}</button></div><div class="meta">${rowBadge(e.channel ? e : { channel: c }, S.pending)}${lineup || lineupCell(c)}${why}</div>${sourceNote(c)}</div></div>`;
+  return `<div class="cell-name">${logo(c.logo, c.name)}<div style="min-width:0"><div class="row name-row" style="gap:4px"><button type="button" class="name name-btn" data-act="panel" aria-label="Streams and settings of ${esc(c.name)}">${esc(c.name)}</button>${sourceOnly(c)}<button class="btn btn-ghost btn-sm btn-icon edit-ch" data-act="edit" aria-label="Edit name, number, group and logo of ${esc(c.name)}" data-pop="Edit channel" data-pop-sub="Name, number, group and logo" data-pop-always>${icon("edit")}</button></div><div class="meta">${rowBadge(e.channel ? e : { channel: c }, S.pending, S.view?.stale)}${lineup || lineupCell(c)}${why}</div>${sourceNote(c)}</div></div>`;
 }
 function rowHtml(c, e = {}) {
   const sel = S.selected.has(c.id);
@@ -867,7 +873,7 @@ function gridEntryHtml(e) {
   if (!e.channel) {
     const r = e.row;
     return `<tr data-game="${esc(e.key)}" class="game-row"><td></td><td></td><td class="mono num-cell">${esc(r.number)}</td>
-      <td><div class="cell-name"><div style="min-width:0"><div class="row name-row" style="gap:6px"><div class="name">${esc(r.name)}</div>${rowBadge(e, S.pending)}</div>
+      <td><div class="cell-name"><div style="min-width:0"><div class="row name-row" style="gap:6px"><div class="name">${esc(r.name)}</div>${rowBadge(e, S.pending, S.view?.stale)}</div>
       <div class="meta"><span class="lchip">${esc(lineupName(r.lineup))}</span><a href="#/sports">Game channel, from the Sports page</a></div></div></div></td>${tail}</tr>`;
   }
   const c = e.channel, sel = S.selected.has(c.id), p = S.pending.get(c.id);
@@ -1301,8 +1307,10 @@ async function moveChannel(fromId, toId, before, refocus = false) {
   if (fromId === toId) return;
   const prev = S.channels.slice();
   const from = S.channels.findIndex((c) => c.id === fromId);
+  if (from < 0) return;   // the dragged channel was removed by a refresh meanwhile: save nothing
   const [item] = S.channels.splice(from, 1);
   let to = S.channels.findIndex((c) => c.id === toId);
+  if (to < 0) { S.channels.splice(from, 0, item); renderRows(); return; }
   if (!before) to += 1;
   S.channels.splice(to, 0, item);
   renderRows();
@@ -1640,6 +1648,8 @@ function autoNumberModal() {
     const start = Number($("#anStart", m.el).value) || 1, step = Number($("#anStep", m.el).value) || 1, only = $("#anOnly", m.el).checked;
     // A number another channel (or a live game row) of the same lineup already has would be sent twice
     // to Channels DVR; positional lineups send no stored numbers, so none can clash there.
+    await loadView();   // fresh game rows: a game that started since the last poll must clash, one that ended must not block
+    if (!S) return;
     const clash = numberClashes(ids, autoNumberNear(ids), start, step, only, positionalLineups());
     if (clash.length) { toast("Numbers clash", `${clash.slice(0, 5).join(", ")}${clash.length > 5 ? "…" : ""} would be given twice, or belong to another channel in the same lineup. Start somewhere free, or use a step of 1 or more.`, "warn", 8000); return; }
     try {
@@ -2019,7 +2029,7 @@ function guideModal(c) {
       g.mode = g.station_id ? "gracenote" : g.mode === "xmltv" && g.xmltv_id ? "xmltv" : g.mode === "gracenote" ? "gracenote" : "none";
       if (g.station_id) { g.xmltv_id = ""; g.xmltv_provider = ""; }
       const r = await api.updateChannel(c.id, { guide: g });
-      Object.assign(chById(c.id) || c, r && typeof r === "object" && r.id ? r : { guide: g });
+      { const ch = chById(c.id) || c; ch.guide = r && typeof r === "object" && r.id ? r.guide : g; }   // merge only the guide this save owns
       settleHeld();   // drops the held guide suggestion only when a guide was saved or the channel was left as is
       toast("Guide saved", c.name, "ok", 1500);
       m.close();
@@ -2375,7 +2385,7 @@ function streamsModal(c) {
       // Compare-and-swap against the list as opened: a change elsewhere since then refuses (409)
       // instead of being overwritten by this dialog's whole-list save.
       const r = await api.updateChannel(c.id, { streams: streamRefs(streams), was_streams: openedRefs });
-      Object.assign(chById(c.id) || c, r && r.id ? r : { streams });
+      { const ch = chById(c.id) || c; ch.streams = (r && r.id ? r.streams : streams).map((s) => ({ ...s })); }   // merge only the streams this save owns
       settleHeld();   // drops only the held backups the channel now has; the others stay to review
       toast("Streams saved", c.name, "ok", 2500);
       m.close();
@@ -2440,7 +2450,7 @@ async function sidePanel(c) {
     const fresh = (cur && Array.isArray(cur.streams) ? cur.streams : []).map((s) => ({ ...s }));
     streams.splice(0, streams.length, ...fresh);
     saved = fresh.map((s) => ({ ...s }));
-    if (cur && S === st && S) Object.assign(chById(c.id) || c, cur);
+    if (cur && S === st && S) { const ch = chById(c.id) || c; ch.streams = fresh.map((s) => ({ ...s })); }   // streams only: a confirmed toggle must not be overwritten
   };
   const applyOp = async (op) => {
     // The edit still saves when the user has left the page (it needs no page state, and the draft already
@@ -2448,7 +2458,7 @@ async function sidePanel(c) {
     // after every await, before anything is assigned into it.
     const cur = await api.getChannel(c.id);
     const mine = () => S === st && !!S;
-    if (mine()) Object.assign(chById(c.id) || c, cur);
+    if (mine()) { const ch = chById(c.id) || c; ch.streams = (cur.streams || []).map((s) => ({ ...s })); }
     const refs = (cur.streams || []).map((s) => ({ ...s }));
     saved = refs.map((s) => ({ ...s }));   // recovery copy: this fresh read, before the edit applies
     const refuse = (text, list = cur, title = "Streams changed elsewhere") => {
@@ -2456,6 +2466,7 @@ async function sidePanel(c) {
       // not save): only the page-state rebuild waits for the panel to still own the page.
       toast(title, text, "warn");
       if (!mine()) return;
+      if (pendingOps > 1) return;   // later queued edits own the draft now; the last one reconciles
       rebuild(list);
       if (!m.closed) draw();
     };
@@ -2540,7 +2551,7 @@ async function sidePanel(c) {
     }
     saved = (r && r.id ? r.streams : refs).map((s) => ({ ...s }));
     if (!mine()) return;   // the save landed; never touch page state that no longer belongs to this panel
-    Object.assign(chById(c.id) || c, r && r.id ? r : { streams: saved.map((s) => ({ ...s })) });
+    { const ch = chById(c.id) || c; ch.streams = saved.map((s) => ({ ...s })); }   // streams only: never revert a confirmed toggle
     settleHeld();
     refreshPendingBar();   // a settled suggestion must leave the bar (and the held draft) too
     renderRows();

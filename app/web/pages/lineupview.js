@@ -152,10 +152,10 @@ export function pillsHtml(channel, providers) {
 // One badge when a row needs a look, the first that applies: DVR differs, guide doubt, stream vanished, no backup,
 // suggestions to review. `pending`: the page's held Auto-match suggestions, a Map by channel id.
 const DIFFS = { number: "number", name: "name", station: "station" };
-export function rowBadge(entry, pending) {
+export function rowBadge(entry, pending, stale = false) {
   const badge = (tone, label, sub) => `<span class="badge ${tone} row-badge" data-pop="${esc(label)}" data-pop-sub="${esc(sub)}" data-pop-always>${esc(label)}</span>`;
   const diff = entry.row?.diff || [];
-  if (diff.length) {
+  if (diff.length && !stale) {   // a historical diff must not tell the user to Sync against a comparison that is gone
     return badge("badge-bad", "DVR differs", diff.includes("missing") ? "Channels DVR does not have this channel yet. Sync the lineup."
       : `Channels DVR has another ${diff.map((d) => DIFFS[d] || d).join(" and ")}. Sync the lineup.`);
   }

@@ -165,6 +165,16 @@ console.log(JSON.stringify(out));
                            % (json.dumps([ch3]), json.dumps({"2": {"p1": [{"stream_id": "19", "name": "West"}]}})))
         self.assertEqual(got3, {"changes": [], "skipped": [{"id": 2, "name": "Cat Courtroom"}]})
 
+    def test_a_stale_diff_gets_no_sync_badge(self):
+        # Round 26: from a historical (stale) comparison, a row diff badges nothing (the header
+        # already says the DVR is not answering); a current diff still says DVR differs.
+        entry = {"channel": channel(1, "Raccoon", stream("p1", "1"), stream("p1", "2")),
+                 "row": {"diff": ["number"]}}
+        stale = self.run_js("return rowBadge(%s, new Map(), true);" % json.dumps(entry))
+        fresh = self.run_js("return rowBadge(%s, new Map(), false);" % json.dumps(entry))
+        self.assertNotIn("DVR differs", stale)
+        self.assertIn("DVR differs", fresh)
+
     def test_no_backup_badge_counts_only_playable_streams(self):
         # Round 9: rowBadge counts playable streams, so a provider-off stream is no backup.
         ch = channel(9, "Raccoon", stream("p1", "1", provider_off=True), stream("p1", "2"))
@@ -4391,7 +4401,8 @@ let followSt = null;
 let viewCalls = 0;
 let view = { checked: false, error: "x", lineups: [], rows: [], not_sent: {}, extra: [], others: [] };
 const api = { lineupView: async () => { viewCalls++; return view; } };
-const renderView = () => {};
+let renders = 0;
+const renderView = () => { renders++; };
 const toastError = () => {};
 let S = { channels: [], view: { checked: true, rows: [{ name: "Good" }] } };
 const realSetTimeout = globalThis.setTimeout;
@@ -4409,8 +4420,9 @@ const second = [viewCalls, timers[timers.length - 1][1], S.view.rows[0].name];
 view = { checked: true, error: "", lineups: [], rows: [{ name: "New" }], not_sent: {}, extra: [], others: [] };
 timers[timers.length - 1][0]();
 await tick();
-return [...first, ...second, viewCalls, S.view.rows[0].name];""")
-        self.assertEqual(got, [1, 6000, "Good", 2, 300000, "Good", 3, "New"])
+return [...first, ...second, viewCalls, S.view.rows[0].name, renders, S.view.stale === true];""")
+        # Round 26: each unchecked read repaints at once (the header loses Sync and "matches").
+        self.assertEqual(got, [1, 6000, "Good", 2, 300000, "Good", 3, "New", 3, False])
 
 
     def test_load_view_recheck_chain_continues_while_differences_remain_then_follows(self):
@@ -4467,6 +4479,9 @@ const api = {
 };
 const renderView = () => { renders++; };
 const toastError = () => {};
+let settled = 0;
+const draft = { loaded: true };
+const settleHeld = () => { settled++; };
 let S = { channels: [{ id: 1, enabled: true, name: "Ch1",
   streams: [{provider: "p1", stream_id: "11"}, {provider: "p2", stream_id: "21"}] }], view: null };
 globalThis.setTimeout = () => 4242;
@@ -4476,8 +4491,9 @@ globalThis.clearTimeout = () => {};
 await loadView(2);
 const plain = [listCalls, S.channels[0].streams[0].provider];
 await loadView(2, false, true);
-return [...plain, listCalls, S.channels[0].streams[0].provider, renders];""")
-        self.assertEqual(got, [0, "p1", 1, "p2", 3])
+return [...plain, listCalls, S.channels[0].streams[0].provider, renders, settled];""")
+        # Round 26: the follow's record refresh also settles held suggestions, as reload() does.
+        self.assertEqual(got, [0, "p1", 1, "p2", 3, 1])
 
     def test_preview_apply_submits_nothing_after_cancel_during_the_reads(self):
         # Round 23: Cancel during the fresh reads closes the modal; Apply then submits nothing
@@ -4707,6 +4723,57 @@ const t = { matches: () => false, closest: (s) => (s === "[data-act]" ? a : null
 await onClick({ target: t });
 return calls;""")
         self.assertEqual(got, [["sync", "main"], ["toastError", "Sync failed", "boom"], ["loadView"]])
+
+
+    def test_recheck_chain_stops_at_the_follow_when_the_difference_clears(self):
+        # Round 26: clearing the difference before the cap stops the chain into the follow at
+        # the next read, not only at depth 10.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let viewCalls = 0;
+const rowOf = (diff) => ({ key: "main:coax-1", lineup: "main", channel: 1, game: false, number: "40", name: "Ch1", station: "", diff });
+let view = { checked: true, error: "", lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
+             rows: [rowOf(["number"])], not_sent: {}, extra: [], others: [] };
+const api = { lineupView: async () => { viewCalls++; return view; } };
+const renderView = () => {};
+const toastError = () => {};
+let S = { channels: [{ id: 1, enabled: true, name: "Ch1" }], view: null };
+const realSetTimeout = globalThis.setTimeout;
+const timers = [];
+globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+const tick = () => new Promise((r) => realSetTimeout(r, 10));
+await loadView(2);
+const first = timers[timers.length - 1][1];
+view = {...view, rows: [rowOf([])]};
+timers[timers.length - 1][0]();
+await tick();
+return [first, timers[timers.length - 1][1], viewCalls];""")
+        self.assertEqual(got, [6000, 300000, 2])
+
+    def test_move_channel_with_a_missing_id_saves_nothing(self):
+        # Round 26: a row refresh removing the dragged (or target) channel mid-drag cancels the
+        # move instead of splicing at index -1 (the last channel) and saving that wrong order.
+        setup = """
+const calls = [];
+const api = { reorder: async (ids) => { calls.push(ids); } };
+const renderRows = () => {};
+const toastError = () => {};
+const loadView = () => {};
+const $ = () => null;
+const root = {};
+let S = { channels: [{id: 1}, {id: 2}, {id: 3}] };
+""" + grab("moveChannel")
+        got = self.run_js_async(setup, """
+await moveChannel(99, 2, true);
+const afterFrom = [S.channels.map((c) => c.id), calls];
+await moveChannel(1, 99, true);
+return [...afterFrom, S.channels.map((c) => c.id), calls];""")
+        self.assertEqual(got, [[1, 2, 3], [], [1, 2, 3], []])
 
 
 if __name__ == "__main__":
