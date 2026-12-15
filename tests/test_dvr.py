@@ -431,7 +431,13 @@ class SyncerTests(DvrTestCase):
         pushed = []
         self.syncer.on_pushed = lambda: pushed.append(1)
         self.store.update(lambda cfg: cfg["channels"][0].update(name="CNN HD"))
-        self.wait_idle()
+        # wait_idle's fixed sleep can miss the debounced pass on a slow host: poll instead.
+        # busy() covers the debounce wait and the pass itself; the lock check is wait_idle's.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and (not pushed or self.syncer.busy()):
+            time.sleep(0.01)
+        with self.syncer.lock:
+            pass
         self.assertEqual(pushed, [1])
         self.syncer._sync_all(tick=True)     # nothing changed since
         self.assertEqual(pushed, [1])

@@ -814,10 +814,10 @@ listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { d
 listHandlers.pointermove({ pointerId: 1, clientY: 35, preventDefault() {} });
 listHandlers.pointerup({ pointerId: 1 });
 return [ops, a.map((s) => s.name), b.map((s) => s.name), c.map((s) => s.name)];""")
-        down = {"type": "move", "key": "p1:11", "occ": 0, "wasDisabled": False,
-                "beforeKey": "p1:11", "beforeOcc": 0, "beforeDisabled": True}
-        up = {"type": "move", "key": "p1:11", "occ": 1, "wasDisabled": True,
-              "beforeKey": "p1:11", "beforeOcc": 0, "beforeDisabled": False}
+        down = {"type": "move", "key": "p1:11", "occ": 0, "wasDisabled": False, "baseCount": 2,
+                "beforeKey": "p1:11", "beforeOcc": 0, "beforeDisabled": True, "beforeCount": 1}
+        up = {"type": "move", "key": "p1:11", "occ": 1, "wasDisabled": True, "baseCount": 2,
+              "beforeKey": "p1:11", "beforeOcc": 0, "beforeDisabled": False, "beforeCount": 1}
         self.assertEqual(got, [[down, up, down],
                                ["B", "A", "A dup"], ["A dup", "A", "B"], ["B", "A", "A dup"]])
 
@@ -866,6 +866,48 @@ try {
 } catch (e) { threw = true; }
 return [threw, ops.length, streams.map((s) => s.provider + ":" + s.stream_id)];""")
         self.assertEqual(got, [False, 0, ["p1:11", "p1:12"]])
+
+    def test_order_list_pointercancel_restores_the_pre_drag_order_and_emits_no_op(self):
+        # An interrupted gesture (pointercancel) saves nothing: the draft goes back to the order it had
+        # at pointerdown, no move op is emitted, and a pointerup after the cancel emits nothing either.
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p2", stream_id: "21", name: "B" },
+  { provider: "p1", stream_id: "12", name: "C" },
+];
+orderList(el, streams, { onOp });
+let threw = false;
+try {
+  listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { dataset: { i: "0" } } : null) },
+    button: 0, clientY: 10, pointerId: 1 });
+  listHandlers.pointermove({ pointerId: 1, clientY: 35, preventDefault() {} });
+  var mid = streams.map((s) => s.provider + ":" + s.stream_id);
+  listHandlers.pointercancel({ pointerId: 1 });
+  listHandlers.pointerup({ pointerId: 1 });
+} catch (e) { threw = true; }
+return [threw, mid, streams.map((s) => s.provider + ":" + s.stream_id), ops];""")
+        self.assertEqual(got, [False, ["p2:21", "p1:11", "p1:12"], ["p1:11", "p2:21", "p1:12"], []])
+
+    def test_order_list_alt_move_carries_the_copies_baseline_counts(self):
+        # Round 8: a move on [A, B, A] occ 0 carries baseCount 2 (both copies of the moved key at
+        # capture) and beforeCount 1 (copies of the anchor key excluding the moved copy).
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p2", stream_id: "21", name: "B" },
+  { provider: "p1", stream_id: "11", name: "A2" },
+];
+orderList(el, streams, { onOp });
+elHandlers.keydown(altArrow(0, "ArrowDown"));
+return [ops, streams.map((s) => s.name)];""")
+        self.assertEqual(got, [[{"type": "move", "key": "p1:11", "occ": 0, "wasDisabled": False, "baseCount": 2,
+                                 "beforeKey": "p1:11", "beforeOcc": 0, "beforeDisabled": False, "beforeCount": 1}],
+                               ["B", "A", "A2"]])
 
     def test_frame_focus_signature_names_each_control(self):
         setup = """
@@ -1242,6 +1284,129 @@ return calls;""")
                        "That stream changed since the panel opened; showing the latest. Please try the edit again.",
                        "warn"], got)
 
+    def test_side_panel_refuses_an_op_when_a_copy_was_removed_elsewhere(self):
+        # Round 8: the remove captured baseCount 2 for p1/11 on a draft [A, B, A] (both A enabled, so
+        # the flag alone cannot tell them apart); another editor removed one A meanwhile, so the stored
+        # list has one copy and the op refuses instead of landing on the remaining copy.
+        a = {"provider": "p1", "stream_id": "11", "name": "A"}
+        b = {"provider": "p2", "stream_id": "21", "name": "B"}
+        got = self.run_js_async(self.panel_setup([a, b, a], 'return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+stored = [{ provider: "p2", stream_id: "21", name: "B" }, { provider: "p1", stream_id: "11", name: "A" }];
+opFn({ type: "remove", key: "p1:11", occ: 0, wasDisabled: false, baseCount: 2 });
+await new Promise((r) => setTimeout(r, 10));
+return calls;""")
+        self.assertEqual([c for c in got if c[0] == "update"], [])
+        self.assertIn(["toast", "Streams changed elsewhere",
+                       "That stream changed since the panel opened; showing the latest. Please try the edit again.",
+                       "warn"], got)
+
+    def test_side_panel_move_checks_the_anchor_copies_count(self):
+        # Round 8: the move's anchor count is taken after the moved stream is removed. On [A, B, A]
+        # moving B before the first A carries beforeCount 2 and saves; on a stored [B, A] (one A gone
+        # elsewhere) the count is 1, so the same op refuses and sends nothing.
+        a = {"provider": "p1", "stream_id": "11", "name": "A"}
+        b = {"provider": "p2", "stream_id": "21", "name": "B"}
+        op = '{ type: "move", key: "p2:21", occ: 0, wasDisabled: false, baseCount: 1, ' \
+             'beforeKey: "p1:11", beforeOcc: 0, beforeCount: 2 }'
+        saved = self.run_js_async(self.panel_setup([a, b, a], 'return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+opFn(%s);
+await new Promise((r) => setTimeout(r, 10));
+return calls;""" % op)
+        self.assertEqual(saved, [["update", {
+            "streams": [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"},
+                        {"provider": "p1", "stream_id": "11"}],
+            "was_streams": [{"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "21"},
+                            {"provider": "p1", "stream_id": "11"}]}]])
+        refused = self.run_js_async(self.panel_setup([b, a], 'return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+opFn(%s);
+await new Promise((r) => setTimeout(r, 10));
+return calls;""" % op)
+        self.assertEqual([c for c in refused if c[0] == "update"], [])
+        self.assertIn(["toast", "Streams changed elsewhere",
+                       "The stream this one was moving beside changed since the panel opened; showing the latest. "
+                       "Please try the edit again.", "warn"], refused)
+
+    def test_side_panel_409_from_the_save_refuses_and_rebuilds_from_the_fresh_read(self):
+        # RevEngine8: the list moves between applyOp's read and its save, so updateChannel answers 409.
+        # The panel re-reads, refuses with the changed-elsewhere toast (never the generic save-error
+        # toast) and rebuilds its draft from the fresh list V2; a following edit then applies on V2,
+        # whose refs are its was_streams base. Real orderList: its change handler makes the edits and
+        # its redraw (bList.innerHTML) shows the rebuilt draft.
+        v1 = [{"provider": "p1", "stream_id": "11", "name": "A"},
+              {"provider": "p2", "stream_id": "21", "name": "B"}]
+        v2 = [{"provider": "p1", "stream_id": "11", "name": "A"},
+              {"provider": "p2", "stream_id": "21", "name": "B"},
+              {"provider": "p2", "stream_id": "22", "name": "Cextra"}]
+        setup = """
+const calls = [];
+let gets = 0;
+const v1 = %s, v2 = %s;
+const ch0 = { id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(v1)) };
+const elHandlers = {};
+const itemStub = (k) => ({ getBoundingClientRect: () => ({ top: k * 20, height: 20 }),
+  classList: { add() {}, remove() {} } });
+const bList = { html: "", set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; },
+  addEventListener() {}, querySelector: () => itemStub(0), querySelectorAll: () => [0, 1, 2].map(itemStub),
+  setPointerCapture() {}, releasePointerCapture() {}, classList: { add() {}, remove() {} } };
+const $ = (sel) => (sel === "#bList" ? bList : { focus() {} });
+const $$ = () => [];
+const api = {
+  getChannel: async (id) => { gets++; const list = gets >= 3 ? v2 : v1;
+    return { id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(list)) }; },
+  updateChannel: async (id, body) => { calls.push(["update", body]);
+    if (calls.filter((c) => c[0] === "update").length === 1) { const e = new Error("conflict"); e.status = 409; throw e; }
+    return { id: 1, streams: body.streams }; },
+};
+const modalEl = { classList: { add() {} }, parentElement: { classList: { add() {} } },
+  addEventListener(n, f) { (elHandlers[n] ||= []).push(f); } };
+const openModal = () => ({ el: modalEl, close() {} });
+const switchHtml = () => "";
+const icon = () => "";
+const esc = String;
+const fcPill = () => "";
+const confirmDialog = async () => true;
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (what, err) => calls.push(["toastError", what, err && err.message]);
+const settleHeld = () => {};
+const refreshPendingBar = () => {};
+const renderRows = () => {};
+const loadView = () => {};
+const guideModal = () => {}, editModal = () => {}, lineupModal = () => {}, streamsModal = () => {};
+const providerName = (provs, id) => id;
+const chById = (id) => ch0;
+const off = (i) => ({ target: { closest: (s) => (s === "[data-boff]" ? { dataset: { boff: String(i) }, checked: true } : null) } });
+let S = { providers: [], channels: [ch0], pending: new Map() };
+""" % (json.dumps(v1), json.dumps(v2)) + grab("const refKey") + grab("const streamTag") + grab("const streamRefs") \
+            + grab("const allDisabled") + grab("const KEEP_ONE") + grab("orderList") + grab("sidePanel")
+        got, after409_html, _final_html = self.run_js_async(setup, """
+await sidePanel(ch0);
+elHandlers.change[0](off(0));
+await new Promise((r) => setTimeout(r, 20));
+const after409 = bList.innerHTML;
+elHandlers.change[0](off(1));
+await new Promise((r) => setTimeout(r, 20));
+return [calls, after409, bList.innerHTML];""")
+        self.assertIn("Cextra", after409_html)   # the rebuild drew V2, with the stream added elsewhere
+        self.assertIn(["toast", "Streams changed elsewhere",
+                       "That stream changed since the panel opened; showing the latest. Please try the edit again.",
+                       "warn"], got)
+        self.assertEqual([c for c in got if c[0] == "toastError" and c[1] == "Could not save streams"], [])
+        updates = [c[1] for c in got if c[0] == "update"]
+        self.assertEqual(len(updates), 2)
+        self.assertEqual(updates[0], {"streams": [{"provider": "p1", "stream_id": "11", "disabled": True},
+                                                  {"provider": "p2", "stream_id": "21"}],
+                                      "was_streams": [{"provider": "p1", "stream_id": "11"},
+                                                      {"provider": "p2", "stream_id": "21"}]})
+        self.assertEqual(updates[1], {"streams": [{"provider": "p1", "stream_id": "11"},
+                                                  {"provider": "p2", "stream_id": "21", "disabled": True},
+                                                  {"provider": "p2", "stream_id": "22"}],
+                                      "was_streams": [{"provider": "p1", "stream_id": "11"},
+                                                      {"provider": "p2", "stream_id": "21"},
+                                                      {"provider": "p2", "stream_id": "22"}]})
+
     def test_side_panel_saves_an_edit_after_the_page_was_left(self):
         # REV7: the queued edit still saves when the user left the page while it waited; only the
         # page-state touches are skipped (chById never consulted, nothing settled, ch0 untouched).
@@ -1377,6 +1542,36 @@ document.activeElement = activeBox;
 renderCatalogList();
 return [newBox.focused, catQ.focused];""")
         self.assertEqual(got, [True, False])
+
+    def test_wire_catalog_renders_an_error_state_with_no_items(self):
+        # Round 8: with no items and nothing loading, an error alone still renders the list (its
+        # message and Retry button), instead of leaving the panel blank until the next search.
+        setup = """
+const list = { html: "", set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; },
+  contains: () => false, querySelector: () => null, addEventListener() {},
+  classList: { toggle() {} } };
+const foot = { html: "", set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; },
+  contains: () => false, querySelector: () => null };
+const tot = { textContent: "" };
+const catQ = { value: "" };
+const $ = (sel) => ({ "#catList": list, "#catFoot": foot, "#catTotal": tot, "#catQ": catQ })[sel] || null;
+const root = {};
+const debounce = () => () => {};
+const checkHtml = () => "";
+const logo = () => "";
+const icon = () => "";
+const esc = String;
+const fmtInt = String;
+const PER_PAGE = 100;
+const providerName = () => "Prov";
+let S = { cat: { open: true, error: "boom", items: [], loading: false, total: 0, offset: 0, q: "",
+                 selected: new Map() }, providers: [] };
+""" + grab("const refKey") + grab("const fcPill") + grab("wireCatalog") + grab("renderCatalogList")
+        html = self.run_js(setup, """
+wireCatalog();
+return list.innerHTML;""")
+        self.assertIn("boom", html)
+        self.assertIn("Retry", html)
 
     def test_catalog_filters_rerender_restores_focus_to_the_same_select(self):
         # The group load replaces the filter selects mid-tabbing: focus returns to the same select,
@@ -1552,6 +1747,113 @@ await done;
 await new Promise((r) => setTimeout(r, 10));
 return calls.map((c) => c[0]);""" % json.dumps([ch]))
         self.assertEqual(got, ["streamOrders"])
+
+    def test_explicit_tab_click_keeps_the_clicked_tab(self):
+        # Round 8: onClick is real, with real scope/hasSuggestions (tabChannels comes from the plain
+        # lineupview.js the harness includes). Only the branches the click path never takes are
+        # stubbed (renderView records instead of rendering; the rest are noops for names onClick
+        # references only on other paths). Clicking Other tuners with the review filter on and the
+        # only suggestion on the DVR tab: the tab stays clicked and the filter clears, rather than
+        # normalizeFilters following the suggestion. Clicking back to DVR then keeps review, because
+        # that tab does hold the suggestion.
+        setup = """
+const calls = [];
+const renderView = () => calls.push([S.tab, S.filter]);
+const selectRange = () => {}, chById = () => null, sidePanel = () => {};
+const renderFrame = () => {}, frameFocusSig = () => null, busy = () => {}, saveFirst = () => {};
+const postSaveFocusSig = (s) => s, showReview = () => {}, setCatalog = () => {}, clearFilters = () => {};
+const autoNumberModal = () => {}, autoMatch = () => {}, acceptChecked = () => {}, checkHigh = () => {};
+const downloadUnsaved = () => {}, discardPending = () => {}, guideModal = () => {}, editModal = () => {};
+const lineupModal = () => {}, streamsModal = () => {}, bulkSet = () => {}, deleteSelected = () => {};
+const useFirstPreview = () => {}, visibleChannels = () => [], providerName = () => "Prov";
+const loadCatalog = () => {}, renderCatalogList = () => {}, selectAllCatalog = () => {}, addFromCatalog = () => {};
+const toast = () => {}, toastError = () => {};
+const PER_PAGE = 100;
+const ch1 = { id: 1, name: "Raccoon", group: "", lineups: ["main"], streams: [{ provider: "p1", stream_id: "11" }] };
+const view = { rows: [{ key: "main:coax-1", lineup: "main", channel: 1, number: "9", name: "Raccoon" }],
+  not_sent: {}, others: [], lineups: [] };
+let S = { tab: "dvr", filter: "review", view, channels: [ch1], lineup: "", group: "",
+  pending: new Map([[1, { guide: { cands: [{ station_id: "9" }], checked: false }, backups: [] }]]) };
+const ev = (tab) => ({ target: { matches: () => false,
+  closest: (s) => (s === "[data-tab]" ? { dataset: { tab } } : null) } });
+""" + grab("const hasSuggestions") + grab("scope") + grab("onClick")
+        got = self.run_js_async(setup, """
+await onClick(ev("others"));
+const first = [S.tab, S.filter, [...calls]];
+calls.length = 0;
+S.filter = "review";
+await onClick(ev("dvr"));
+return [first, [S.tab, S.filter], calls];""")
+        self.assertEqual(got, [["others", "all", [["others", "all"]]], ["dvr", "review"], [["dvr", "review"]]])
+
+    def test_number_cell_shows_dvr_numbers_readonly(self):
+        # Round 8: where Channels DVR ignores the playlist numbers, the row number is the DVR number,
+        # read-only and labelled, with no data-num input to edit. A coax-numbered lineup keeps its input.
+        setup = """
+const esc = String;
+let S = { view: { lineups: [{ id: "main", number_note: "DVR numbers" }] }, lineups: [] };
+""" + grab("numberCellHtml")
+        dvr_html, coax_html = self.run_js(setup, """
+const c = { name: "X", number: "40" };
+const e = { row: { lineup: "main", number: "500" } };
+const dvrHtml = numberCellHtml(c, e);
+S.view.lineups[0].number_note = "";
+return [dvrHtml, numberCellHtml(c, e)];""")
+        self.assertIn("readonly", dvr_html)
+        self.assertIn('value="500"', dvr_html)
+        self.assertIn("DVR numbers", dvr_html)
+        self.assertIn("Numbered by Channels DVR, which ignores the playlist numbers", dvr_html)
+        self.assertNotIn("data-num", dvr_html)
+        self.assertIn("data-num", coax_html)
+        self.assertIn('value="40"', coax_html)
+        self.assertNotIn("readonly", coax_html)
+
+    def test_grid_row_carries_the_review_controls_under_its_name(self):
+        # Round 8: in Grid the guide suggestion and the backup checks ride under the name cell, so
+        # To review works there as in List; with nothing held, no review block renders. Real
+        # gridEntryHtml/reviewControlsHtml/pendHtml/guideCell/nameCellHtml/numberCellHtml/
+        # stationLabel/currentGuide (gridRowHtml and rowBadge come from the plain lineupview.js);
+        # only the ui.js leaves (logo/icon/checkHtml/confidenceHtml) and small name helpers are
+        # stubbed. The held guide carries idx as Auto-match stores it.
+        setup = """
+const esc = String;
+const icon = () => "";
+const logo = () => "";
+const checkHtml = (checked, attrs = "") => `<input type="checkbox" ${checked ? "checked" : ""} ${attrs}>`;
+const confidenceHtml = () => "";
+const providerName = (provs, id) => ({ p1: "Alpha TV" })[id] || id;
+const pct = (v) => v;
+const hasGuide = () => false;
+const lineupCell = () => "";
+const sourceOnly = () => "", sourceNote = () => "";
+let S = { pending: new Map([[1, { guide: { checked: true, idx: 0, cands: [{ station_id: "9", call_sign: "KXXX", score: 0.9 }] },
+    backups: [{ provider: "p1", stream_id: "21", name: "B", score: 80, checked: true }] }]]),
+  view: { lineups: [{ id: "main", number_note: "", name: "Main" }], matches: {} },
+  providers: [{ id: "p1", name: "Alpha TV" }], lineups: [], selected: new Set(), mode: "grid",
+  filter: "review", tab: "dvr", sort: "manual", narrow: { matches: false },
+  channels: [{ id: 1, name: "Raccoon Network HD", number: "5", streams: [{ provider: "p1", stream_id: "11", name: "A" }] }] };
+""" + "\n".join([grab("const onProviders"), grab("const dragging"), grab("const lineupName"),
+                       grab("numberCellHtml"), grab("nameCellHtml"), grab("stationLabel"),
+                       grab("guideCell"), grab("currentGuide"), grab("pendHtml"),
+                       grab("reviewControlsHtml"), grab("gridEntryHtml")])
+        with_review, without = self.run_js(setup, """
+const entry = { key: "main:coax-1",
+  channel: { id: 1, name: "Raccoon Network HD", number: "5", group: "", lineups: ["main"],
+    streams: [{ provider: "p1", stream_id: "11", name: "A" }] },
+  row: { key: "main:coax-1", lineup: "main", number: "5", name: "Raccoon Network HD", diff: [] }, reason: "" };
+const held = gridEntryHtml(entry);
+S.pending = new Map();
+return [held, gridEntryHtml(entry)];""")
+        self.assertIn("grid-review", with_review)
+        self.assertIn("data-gcheck", with_review)
+        self.assertIn("data-bcheck", with_review)
+        self.assertIn("KXXX", with_review)
+        self.assertNotIn("grid-review", without)
+
+    def test_side_panel_copy_says_removing_the_playing_stream_moves_playback(self):
+        src = read("pages", "channels.js")
+        self.assertIn("disabling or removing the stream that is playing moves playback", src)
+        self.assertIn("Reordering never switches a stream that is playing", src)
 
 
 if __name__ == "__main__":

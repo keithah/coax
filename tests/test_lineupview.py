@@ -178,6 +178,14 @@ class Dvr(Case):
         self.assertEqual([r["number"] for r in rows], ["500", "501", "502"])
         self.assertEqual([r["diff"] for r in rows], [[], [], []])
 
+    def test_ignore_numbering_lineup_note(self):
+        cfg = config([channel(1, "Raccoon News", "40"), channel(2, "Cat Court")])
+        dvr = [device("M3U-coaxmain", theirs("coax-1", "1", "Raccoon News"), theirs("coax-2", "2", "Cat Court"),
+                      theirs("coax-game-6000", "3", "Raccoons at Cats"))]
+        cfg["lineups"][0]["dvr"] = {"numbering": "ignore", "start_number": "500"}
+        view = lineupview.build(cfg, {}, dvr)
+        self.assertEqual(view["lineups"][0]["number_note"], "DVR numbers")
+        self.assertEqual([r["number"] for r in view["rows"]], ["500", "501", "502"])
 
     def test_station_that_is_no_number_is_not_compared(self):
         cfg = config([channel(1, "Raccoon News", "40", "raccoon.us")])
@@ -369,7 +377,7 @@ class Served(unittest.TestCase):
         store.load()
         store.update(lambda cfg: cfg.update(
             channels_dvr={"url": dvr_url},
-            providers=[{"id": "p1", "name": "One", "type": "xtream", "server": "http://host.example",
+            providers=[{"id": "p1", "name": "One", "type": "xtream", "server": "http://host.example", "groups": ["News"],
                         "lines": [{"id": "l1", "name": "Line", "username": "u", "password": "p"}]}],
             channels=[channel(1, "Raccoon News", "40")],
             lineups=[{"id": "main", "name": "Main", "channels": [1]}]))
@@ -507,7 +515,7 @@ class Orders(Served):
         self.hub = mock.MagicMock()
         self.serve("", self.hub)
         catalog.atomic_write_json(catalog.cache_path("p1"),
-                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i} for i in "123"],
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News"} for i in "123"],
                                    "groups": []})
         self.store.update(lambda cfg: cfg["channels"].extend([
             channel(2, "Cat Court", "41", streams=refs("1") + refs("2", disabled=True))]))
@@ -544,7 +552,7 @@ class Orders(Served):
         # stations: {stream_id: station_id}; a stream_id mapped to None carries no station_id.
         streams = []
         for sid in "123":
-            entry = {"stream_id": sid, "name": "Raccoon %s" % sid}
+            entry = {"stream_id": sid, "name": "Raccoon %s" % sid, "group": "News"}
             if stations.get(sid) is not None:
                 entry["station_id"] = stations[sid]
             streams.append(entry)
@@ -729,11 +737,30 @@ class Orders(Served):
         self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
         self.assertEqual(self.stored(1), refs("1"))
 
+    def test_a_new_stream_from_a_group_no_longer_picked_is_stale(self):
+        # Stream 3 was matched while its group was picked; Sports is no longer among the provider's
+        # picked groups (["News"] in the fixture), so adding it is stale for that channel alone.
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i,
+                                                "group": "Sports" if i == "3" else "News"} for i in "123"],
+                                   "groups": []})
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
+        self.assertEqual(self.stored(1), refs("1"))
+        # The same stream in a picked group saves.
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News"}
+                                               for i in "123"],
+                                   "groups": []})
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
+        self.assertEqual((code, body), (200, {"updated": [1], "stale": []}))
+        self.assertEqual(self.stored(1), refs("3", "1"))
+
     def test_a_new_stream_with_fc_state_is_refused_alone(self):
         # Stream 3 was matched while it could play; FastChannels now reports it unplayable
         # (fc_state). Adding it is stale, like a vanished stream; the rest of the batch applies.
         catalog.atomic_write_json(catalog.cache_path("p1"),
-                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i,
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News",
                                                 **({"fc_state": "inactive"} if i == "3" else {})} for i in "123"],
                                    "groups": []})
         code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
@@ -767,7 +794,7 @@ class Orders(Served):
     def test_an_existing_stream_with_fc_state_may_still_reorder(self):
         # fc_state refuses only a new stream: a stream already on the channel may still reorder.
         catalog.atomic_write_json(catalog.cache_path("p1"),
-                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i,
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News",
                                                 **({"fc_state": "inactive"} if i == "1" else {})} for i in "123"],
                                    "groups": []})
         swapped = [refs("2", disabled=True)[0], refs("1")[0]]
@@ -841,6 +868,15 @@ class Orders(Served):
         self.assertIn("enabled", body.get("error", ""))
         self.assertEqual(self.stored(2), self.was2())
         self.hub.feed_disabled.assert_not_called()
+
+    def test_disabling_every_stream_without_a_base_still_saves(self):
+        # The keep-one-enabled guard scopes to compare-and-swap callers (was_streams sent): a legacy
+        # whole-list PUT with no base (the offerUnsaved replay path) still saves, disabling both.
+        self.hub.reset_mock()
+        code, _ = self.put_channel(2, {"streams": [refs("1", disabled=True)[0], refs("2", disabled=True)[0]]})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.stored(2), [refs("1", disabled=True)[0], refs("2", disabled=True)[0]])
+        self.hub.feed_disabled.assert_called_once_with(2, "p1", "1")
 
     def test_removing_every_stream_is_refused(self):
         self.hub.reset_mock()

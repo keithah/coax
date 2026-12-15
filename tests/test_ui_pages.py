@@ -311,15 +311,19 @@ console.log(JSON.stringify(body));""")
         pieces = "".join([grab(r"^const leftAsIs = .*?;$"), grab(r"^function guideNeed\(.*?^}\n"),
                           grab(r"^const hasGuide = .*?^};\n"), grab(r"^const unmatched = .*?;$"),
                           grab(r"^function currentGuide\(.*?^}\n"), grab(r"^const SOURCE_ONLY = .*?;$"),
-                          grab(r"^const sourceOnly = .*?;$"), grab(r"^const sourceNote = .*?;$")])
+                          grab(r"^const sourceOnly = .*?;$"), grab(r"^const sourceNote = .*?;$"),
+                          grab(r"^function nameCellHtml\(.*?^}\n")])
         script = """
 const S = { lineups: [], pending: new Map() };
 const lineupsOf = () => []; const esc = (s) => String(s); const stationLabel = () => ''; const confidenceHtml = () => '';
+const logo = () => ''; const icon = () => ''; const rowBadge = () => ''; const lineupCell = () => '';
+const lineupName = (id) => id; const REASONS = {};
 %s
 const ev = { id: 1, name: "Slot", event: true, guide: { mode: "xmltv", xmltv_id: "" } };
 const plain = { id: 2, name: "CNN", guide: { mode: "xmltv", xmltv_id: "" } };
 console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev), sourceOnly(ev), sourceOnly(plain),
-                            sourceNote(ev), sourceNote(plain)]));""" % pieces
+                            sourceNote(ev), sourceNote(plain), nameCellHtml(ev, {}, null),
+                            nameCellHtml(plain, {}, null)]));""" % pieces
         got = run(script)
         self.assertEqual(got[:2], [False, True])
         self.assertIn("XMLTV · event", got[2])
@@ -329,8 +333,26 @@ console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev), s
         self.assertIn(">%s</div>" % text, got[5])                           # a tap: the same text under the name
         self.assertIn(" hidden>", got[5])
         self.assertEqual((got[4], got[6]), ("", ""))
-        self.assertIn('>${esc(c.name)}</button>${sourceOnly(c)}', src)      # right after the name (a button: it opens the panel)
-        self.assertIn('case "source-note":', src)
+        # The Source only tag sits right after the name button (a button: it opens the panel), before Edit.
+        ev_html, plain_html = got[7], got[8]
+        name_close = ev_html.index(">Slot</button>") + len(">Slot</button>")
+        self.assertLess(name_close, ev_html.index("src-only"))
+        self.assertLess(ev_html.index("src-only"), ev_html.index('data-act="edit"'))
+        self.assertNotIn("src-only", plain_html)
+        # Clicking the tag toggles the note under the name (onClick's source-note case).
+        click = re.search(r"^async function onClick\(.*?^}\n", src, re.S | re.M).group(0)
+        noted = run("""
+const note = { hidden: true };
+const expanded = [];
+const tr = { dataset: { id: "1" }, querySelector: (sel) => (sel === ".src-note" ? note : null) };
+const a = { dataset: { act: "source-note" }, closest: (sel) => (sel === "tr[data-id]" ? tr : null),
+            setAttribute: (k, v) => expanded.push([k, v]) };
+const t = { matches: () => false, closest: (sel) => (sel === "[data-act]" ? a : null) };
+const chById = () => ({ id: 1 });
+%s
+(async () => { await onClick({ target: t }); console.log(JSON.stringify({ hidden: note.hidden, expanded })); })();
+""" % click)
+        self.assertEqual(noted, {"hidden": False, "expanded": [["aria-expanded", "true"]]})
 
     GROUPS_HARNESS = """
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");

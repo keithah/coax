@@ -3142,7 +3142,10 @@ class Handler(BaseHTTPRequestHandler):
                 # the read, refuse rather than overwrite another surface's edit.
                 if stream_sig(channel["streams"]) != stream_sig(stream_refs(body["was_streams"], "was_streams")):
                     raise ApiError(409, "the channel's streams changed since they were read")
-            if "streams" in body and any(not r.get("disabled") for r in channel["streams"]) \
+            # Only a compare-and-swap caller (the panel, the Streams dialog) is refused here: a replayed
+            # draft or a plain save without a base keeps the route's older contract (offerUnsaved would
+            # otherwise re-offer a refused entry on every visit).
+            if "was_streams" in body and any(not r.get("disabled") for r in channel["streams"]) \
                     and not any(not r.get("disabled") for r in body["streams"]):
                 raise bad_request("keep at least one stream of the channel enabled")
             for key in ("number", "name", "group", "logo", "enabled", "streams"):
@@ -3400,6 +3403,7 @@ class Handler(BaseHTTPRequestHandler):
                         and self.app.catalogs.stamp(pid) != stamp:
                     raise CatalogChanged()
             channels = {c["id"]: c for c in cfg["channels"]}
+            picked = {str(p["id"]): {str(g) for g in p.get("groups") or []} for p in cfg["providers"]}
             updated, stale = [], []
             for cid, was, streams in items:
                 channel = channels.get(cid)
@@ -3421,12 +3425,14 @@ class Handler(BaseHTTPRequestHandler):
                 if any(not catalogs.get(pid) or sid not in catalogs[pid]["by_id"]
                        or catalogs[pid]["by_id"][sid].get("fc_state")
                        or str(catalogs[pid]["by_id"][sid].get("station_id") or "").strip() != station
+                       or str(catalogs[pid]["by_id"][sid].get("group") or "") not in picked.get(pid, set())
                        or in_event_group(next((p for p in cfg["providers"] if p["id"] == pid), {}),
                                          catalogs[pid]["by_id"][sid])
                        for pid, sid in set(wanted) - set(have)):
                     stale.append(cid)     # a new stream vanished, became unplayable (fc_state), its group became an
-                    continue              # event group, or its station is not the channel's guide station any more
-                                        # (changed since the preview); existing streams may still reorder
+                    continue              # event group or stopped being picked, or its station is not the channel's
+                                        # guide station any more (changed since the preview); existing streams may
+                                        # still reorder
                 saved = [have[key(r)] if key(r) in have else {"provider": r["provider"], "stream_id": r["stream_id"]}
                          for r in streams]
                 if streams and all(r.get("disabled") for r in saved) \

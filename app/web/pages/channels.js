@@ -669,10 +669,14 @@ function entryHtml(e) {
 }
 const lineupName = (id) => S.view?.lineups.find((l) => l.id === id)?.name || S.lineups.find((l) => l.id === id)?.name || id;
 function numberCellHtml(c, e = {}) {
-  // Where a lineup sets numbers itself (a start number, a TV provider's numbers), its row shows what it sends.
+  // Where numbers are set elsewhere (a start number, a TV provider's numbers, or Channels DVR itself
+  // ignoring the playlist's), the row shows what Channels DVR gets, read-only.
   const note = e.row ? S.view?.lineups.find((l) => l.id === e.row.lineup)?.number_note : "";
+  const label = note === "start number" ? "Start number" : note;
+  const pop = note === "start number" ? "Numbered by the lineup's start number"
+    : note === "DVR numbers" ? "Numbered by Channels DVR, which ignores the playlist numbers" : `Numbered by ${note}`;
   return note
-    ? `<input class="input num-input" readonly value="${esc(e.row.number)}" aria-label="Channel number in Channels DVR for ${esc(c.name)}"><div class="small faint num-note" data-pop="${esc(note === "start number" ? "Numbered by the lineup's start number" : `Numbered by ${note}`)}" data-pop-sub="Change it on the Lineups page" data-pop-always>${esc(note === "start number" ? "Start number" : note)}</div>`
+    ? `<input class="input num-input" readonly value="${esc(e.row.number)}" aria-label="Channel number in Channels DVR for ${esc(c.name)}"><div class="small faint num-note" data-pop="${esc(pop)}" data-pop-sub="Change it on the Lineups page" data-pop-always>${esc(label)}</div>`
     : `<input class="input num-input" data-num value="${esc(c.number ?? "")}" aria-label="Channel number for ${esc(c.name)}" inputmode="decimal">${!e.row && c.tv_number ? `<div class="small mono" style="margin-top:3px;white-space:nowrap;font-weight:600;text-align:right" title="${esc(`Channel ${c.tv_number} in Channels DVR: its lineup takes the numbers of ${c.tv_lineup}. The number in the box is coax's own, used by lineups without a TV provider's numbers.`)}"><span class="faint" style="font-weight:400">DVR</span> ${esc(c.tv_number)}</div>` : ""}`;
 }
 function nameCellHtml(c, e, p) {
@@ -710,7 +714,7 @@ function gridEntryHtml(e) {
     <td class="keep">${checkHtml(sel, `data-sel aria-label="Select ${esc(c.name)}"`)}</td>
     <td class="keep">${!dragging() ? "" : `<button class="drag-handle" draggable="true" data-drag aria-label="Reorder ${esc(c.name)}, Alt plus arrow keys" title="Drag to reorder (Alt+↑/↓)">${icon("grip")}</button>`}</td>
     <td>${numberCellHtml(c, e)}</td>
-    <td>${nameCellHtml(c, e, p)}</td>
+    <td>${nameCellHtml(c, e, p)}${reviewControlsHtml(c, p)}</td>
     ${tail}
   </tr>`;
 }
@@ -757,11 +761,24 @@ function currentGuide(c) {
   }
   return `<button class="cell-btn" data-act="guide" aria-label="Edit guide for ${esc(c.name)}">${inner}</button>`;
 }
+// Held Auto-match backups to check (the list's Streams cell and, under To review, a grid row's name cell).
+function pendHtml(p) {
+  return (p?.backups || []).map((s, i) => `<label class="bchip pending ${s.checked ? "on" : ""}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(`Suggested · ${providerName(S.providers, s.provider)} · ${pct(s.score)}%${s.reason ? " · " + s.reason : ""}`)}" data-pop-always>${checkHtml(s.checked, `data-bcheck="${i}" aria-label="Accept backup ${esc(s.name)}"`)}<span class="ellip">${esc(s.name || s.stream_id)}</span><span class="prov">${esc(providerName(S.providers, s.provider))}</span><span class="num small">${pct(s.score)}%</span></label>`).join("");
+}
 // Provider pills in failover order, the name of the stream that plays first, and held Auto-match backups to check.
 function streamsCell(c, p) {
   const first = (c.streams || []).find((s) => !s.disabled && !s.missing);
-  const pend = (p?.backups || []).map((s, i) => `<label class="bchip pending ${s.checked ? "on" : ""}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(`Suggested · ${providerName(S.providers, s.provider)} · ${pct(s.score)}%${s.reason ? " · " + s.reason : ""}`)}" data-pop-always>${checkHtml(s.checked, `data-bcheck="${i}" aria-label="Accept backup ${esc(s.name)}"`)}<span class="ellip">${esc(s.name || s.stream_id)}</span><span class="prov">${esc(providerName(S.providers, s.provider))}</span><span class="num small">${pct(s.score)}%</span></label>`).join("");
+  const pend = pendHtml(p);
   return `<div class="ppills">${pillsHtml(c, S.providers) || `<span class="faint">No streams</span>`}</div>${first ? `<div class="faint small ellip first-name">${esc(first.name || first.stream_id)}</div>` : ""}${pend ? `<div class="bchips">${pend}</div>` : ""}`;
+}
+// The review controls a grid row would otherwise hide: with suggestions held, the guide suggestion and
+// the backup checks ride under the name, so To review works the same in Grid as in List.
+function reviewControlsHtml(c, p) {
+  if (!p) return "";
+  const guide = p.guide?.cands?.length ? guideCell(c, p) : "";
+  const pend = pendHtml(p);
+  if (!guide && !pend) return "";
+  return `<div class="grid-review">${guide}${pend ? `<div class="bchips">${pend}</div>` : ""}</div>`;
 }
 // Drag and Alt+arrows reorder channels only in Coax order, where the list is coax's own order.
 const dragging = () => S.sort === "manual" && !(S.view && S.tab === "others");
@@ -834,7 +851,14 @@ async function onClick(e) {
     return;
   }
   const tab = t.closest("[data-tab]");
-  if (tab) { S.tab = tab.dataset.tab; renderView(); return; }
+  if (tab) {
+    S.tab = tab.dataset.tab;
+    // An explicit click keeps the tab it picked: a review filter with nothing left on it clears here
+    // rather than normalizeFilters following a suggestion to another tab (that stays for refreshes).
+    if (S.filter === "review" && !scope().some(hasSuggestions)) S.filter = "all";
+    renderView();
+    return;
+  }
   const md = t.closest("[data-mode]");
   if (md) {
     S.mode = md.dataset.mode;
@@ -1741,14 +1765,20 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
   const opNow = (op) => { if (onOp) { onOp(op); } else { onDone?.(); } };
   // Which copy of its key a row is (0-based): a stored duplicate pair must not resolve to the wrong copy.
   const occOf = (i) => streams.slice(0, i).filter((s) => refKey(s) === refKey(streams[i])).length;
+  const copiesOf = (k) => streams.filter((s) => refKey(s) === k).length;
   // The neighbor's occurrence as the panel resolves it: with the moved stream already removed, so a moved
-  // copy of the neighbor's own key does not count. Also the anchor copy's disabled flag, which (with the
-  // occurrence) identifies that copy on a list another editor changed since.
+  // copy of the neighbor's own key does not count. Also the anchor copy's disabled flag and the copies
+  // count after that removal, which (with the occurrence) identify that copy on a list another editor
+  // changed since: identical duplicates are told apart by nothing else, so a changed count refuses.
   const anchorOf = (movedAt, neighborAt) => {
     const k = refKey(streams[neighborAt]);
-    let occ = 0;
-    for (let i = 0; i < neighborAt; i++) if (i !== movedAt && refKey(streams[i]) === k) occ++;
-    return { beforeKey: k, beforeOcc: occ, beforeDisabled: !!streams[neighborAt].disabled };
+    let occ = 0, count = 0;
+    for (let i = 0; i < streams.length; i++) {
+      if (i === movedAt || refKey(streams[i]) !== k) continue;
+      count++;
+      if (i < neighborAt) occ++;
+    }
+    return { beforeKey: k, beforeOcc: occ, beforeDisabled: !!streams[neighborAt].disabled, beforeCount: count };
   };
   const focusRef = (key, ctl) => {
     const i = streams.findIndex((s) => refKey(s) === key);
@@ -1762,8 +1792,9 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     const it = e.target.closest(".backup-item");
     if (!it || e.button !== 0 || e.target.closest("[data-rm], [data-bfirst]")) return;
     drag = { i: Number(it.dataset.i), y: e.clientY, on: false, id: e.pointerId, moved: false,
-             s: streams[Number(it.dataset.i)],
+             s: streams[Number(it.dataset.i)], orig: streams.slice(),
              key: refKey(streams[Number(it.dataset.i)]), occ: occOf(Number(it.dataset.i)),
+             baseCount: copiesOf(refKey(streams[Number(it.dataset.i)])),
              wasDisabled: !!streams[Number(it.dataset.i)].disabled };
   });
   list.addEventListener("pointermove", (e) => {
@@ -1789,29 +1820,35 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     draw();
     list.querySelector(`.backup-item[data-i="${to}"]`)?.classList.add("dragging");
   });
-  const endDrag = (e) => {
+  const endDrag = (e, cancelled = false) => {
     if (!drag || (e && e.pointerId !== drag.id)) return;
     if (drag.on) { try { list.releasePointerCapture(drag.id); } catch {} }
-    const moved = drag.moved, key = drag.key, occ = drag.occ, at = drag.i, wasDisabled = drag.wasDisabled;
+    const moved = drag.moved, key = drag.key, occ = drag.occ, at = drag.i, wasDisabled = drag.wasDisabled, orig = drag.orig, baseCount = drag.baseCount;
     drag = null;
     list.classList.remove("reordering");
     $$(".dragging", list).forEach((x) => x.classList.remove("dragging"));
+    // An interrupted gesture (pointercancel) saves nothing: the pre-drag order is restored.
+    if (cancelled) {
+      if (orig) streams.splice(0, streams.length, ...orig);
+      draw();
+      return;
+    }
     // The neighbor now after it, by identity: an index from this draft means nothing on a changed list.
-    if (moved) opNow({ type: "move", key, occ, wasDisabled,
+    if (moved) opNow({ type: "move", key, occ, wasDisabled, baseCount,
                        ...(at + 1 < streams.length ? anchorOf(at, at + 1) : { beforeKey: null, beforeOcc: 0 }) });
   };
   list.addEventListener("pointerup", endDrag);
-  list.addEventListener("pointercancel", endDrag);
+  list.addEventListener("pointercancel", (e) => endDrag(e, true));
   el.addEventListener("keydown", (e) => {
     const h = e.target.closest("[data-bdrag]");
     if (!h || !e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
     e.preventDefault();
     const i = Number(h.closest(".backup-item").dataset.i), j = e.key === "ArrowUp" ? i - 1 : i + 1;
     if (j < 0 || j >= streams.length) return;
-    const key = refKey(streams[i]), occ = occOf(i), wasDisabled = !!streams[i].disabled;
+    const key = refKey(streams[i]), occ = occOf(i), wasDisabled = !!streams[i].disabled, baseCount = copiesOf(key);
     [streams[i], streams[j]] = [streams[j], streams[i]];
     draw();
-    opNow({ type: "move", key, occ, wasDisabled,
+    opNow({ type: "move", key, occ, wasDisabled, baseCount,
             ...(j + 1 < streams.length ? anchorOf(j, j + 1) : { beforeKey: null, beforeOcc: 0 }) });
     focusRef(refKey(streams[j]), "data-bdrag");
   });
@@ -1820,10 +1857,10 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     if (rm) {
       const i = Number(rm.dataset.rm);
       const go = () => {
-        const key = refKey(streams[i]), occ = occOf(i), wasDisabled = !!streams[i].disabled;
+        const key = refKey(streams[i]), occ = occOf(i), wasDisabled = !!streams[i].disabled, baseCount = copiesOf(key);
         streams.splice(i, 1);
         draw();
-        opNow({ type: "remove", key, occ, wasDisabled });
+        opNow({ type: "remove", key, occ, wasDisabled, baseCount });
         const at = Math.min(i, streams.length - 1);
         if (at >= 0) $(`.backup-item[data-i="${at}"] [data-rm]`, el)?.focus({ preventScroll: true });
       };
@@ -1835,13 +1872,15 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     if (top) {
       const s = streams[Number(top.dataset.bfirst)];
       if (!s || s.disabled || s.missing) return;   // a stream that cannot play is never promoted to first
-      const key = refKey(s), occ = occOf(Number(top.dataset.bfirst)), wasDisabled = !!s.disabled;
+      const key = refKey(s), occ = occOf(Number(top.dataset.bfirst)), wasDisabled = !!s.disabled, baseCount = copiesOf(key);
       const wasFirst = streams[0] ? refKey(streams[0]) : null;
       const wasOcc = streams[0] ? occOf(0) : 0;
       const beforeDisabled = streams[0] ? !!streams[0].disabled : null;
+      const beforeCount = wasFirst == null ? null
+        : streams.filter((x, xi) => xi !== Number(top.dataset.bfirst) && refKey(x) === wasFirst).length;
       const [x] = streams.splice(Number(top.dataset.bfirst), 1); streams.unshift(x);
       draw();
-      opNow({ type: "move", key, occ, wasDisabled, beforeKey: wasFirst, beforeOcc: wasOcc, beforeDisabled });
+      opNow({ type: "move", key, occ, wasDisabled, baseCount, beforeKey: wasFirst, beforeOcc: wasOcc, beforeDisabled, beforeCount });
       focusRef(key, "data-bdrag");
     }
   });
@@ -1849,10 +1888,10 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     const t = e.target.closest("[data-boff]");
     if (!t) return;
     const i = Number(t.dataset.boff);
-    const key = refKey(streams[i]), occ = occOf(i), wasDisabled = !!streams[i].disabled;
+    const key = refKey(streams[i]), occ = occOf(i), wasDisabled = !!streams[i].disabled, baseCount = copiesOf(key);
     streams[i].disabled = t.checked;
     draw();
-    opNow({ type: "disable", key, occ, wasDisabled, disabled: t.checked });
+    opNow({ type: "disable", key, occ, wasDisabled, baseCount, disabled: t.checked });
     focusRef(key, "data-boff");
   });
   return draw;
@@ -1979,7 +2018,7 @@ async function sidePanel(c) {
         <button class="btn btn-sm" data-side="lineups">${icon("lineups")}Lineups</button>
         <button class="btn btn-sm" data-side="streams">${icon("plus")}Add backup</button></div>
       <div class="label" style="margin:16px 0 6px">Streams</div>
-      <p class="faint small" style="margin-bottom:10px">The first plays first; the others are backups. Changes save at once and never switch a stream that is playing.</p>
+      <p class="faint small" style="margin-bottom:10px">The first plays first; the others are backups. Changes save at once. Reordering never switches a stream that is playing, but disabling or removing the stream that is playing moves playback to the next enabled stream.</p>
       <div class="backup-list" id="bList"></div>`,
   });
   m.el.classList.add("side");
@@ -2003,23 +2042,24 @@ async function sidePanel(c) {
     const mine = () => S === st && !!S;
     if (mine()) Object.assign(chById(c.id) || c, cur);
     const refs = (cur.streams || []).map((s) => ({ ...s }));
-    const refuse = (text) => {
+    const refuse = (text, list = cur) => {
       if (!mine()) return;
       toast("Streams changed elsewhere", text, "warn");
-      rebuild(cur);
+      rebuild(list);
       if (!m.closed) draw();
     };
     // The exact copy the user edited (a stored duplicate pair resolves to its own occurrence). When the
-    // occurrence now lands on a copy whose disabled flag differs from the captured one, the stored list
-    // changed underneath: that copy is a different stream, so refuse rather than edit the wrong one.
-    // (Copies sharing a flag are indistinguishable in the config, so landing on one is the same save.)
+    // copies count changed since the capture, or the occurrence now lands on a copy whose disabled flag
+    // differs from the captured one, the stored list changed underneath: that copy may be a different
+    // stream (identical duplicates are told apart by nothing else), so refuse rather than edit it.
     const copies = refs.map((s, i) => (refKey(s) === op.key ? i : -1)).filter((i) => i >= 0);
     const idx = copies[op.occ || 0] ?? -1;
     if (idx < 0) {
       refuse("That stream is no longer on this channel; showing the latest.");
       return;
     }
-    if (op.wasDisabled !== undefined && !!refs[idx].disabled !== op.wasDisabled) {
+    if ((op.baseCount !== undefined && copies.length !== op.baseCount)
+        || (op.wasDisabled !== undefined && !!refs[idx].disabled !== op.wasDisabled)) {
       refuse("That stream changed since the panel opened; showing the latest. Please try the edit again.");
       return;
     }
@@ -2045,7 +2085,9 @@ async function sidePanel(c) {
         for (let i = 0; i < refs.length; i++) {
           if (refKey(refs[i]) === op.beforeKey) { if (seen === (op.beforeOcc || 0)) { at = i; break; } seen++; }
         }
-        if (at < 0 || (op.beforeDisabled !== undefined && op.beforeDisabled !== null
+        const anchorCount = refs.filter((s) => refKey(s) === op.beforeKey).length;
+        if (at < 0 || (op.beforeCount !== undefined && op.beforeCount !== null && anchorCount !== op.beforeCount)
+            || (op.beforeDisabled !== undefined && op.beforeDisabled !== null
             && !!refs[at].disabled !== op.beforeDisabled)) {
           refuse(at < 0 ? "The stream this one was moving beside is gone; showing the latest."
                         : "The stream this one was moving beside changed since the panel opened; showing the latest. Please try the edit again.");
@@ -2062,7 +2104,18 @@ async function sidePanel(c) {
       }
       return;
     }
-    const r = await api.updateChannel(c.id, { streams: streamRefs(refs), was_streams: streamRefs(cur.streams || []) });
+    let r;
+    try {
+      r = await api.updateChannel(c.id, { streams: streamRefs(refs), was_streams: streamRefs(cur.streams || []) });
+    } catch (err) {
+      if (err.status !== 409) throw err;
+      // The list moved between our read and this save (the compare-and-swap base no longer matches):
+      // refuse like the other changed-elsewhere paths, rebuilt from a fresh read.
+      let latest = cur;
+      try { latest = await api.getChannel(c.id); } catch {}
+      refuse("That stream changed since the panel opened; showing the latest. Please try the edit again.", latest);
+      return;
+    }
     saved = (r && r.id ? r.streams : refs).map((s) => ({ ...s }));
     if (!mine()) return;   // the save landed; never touch page state that no longer belongs to this panel
     Object.assign(chById(c.id) || c, r && r.id ? r : { streams: saved.map((s) => ({ ...s })) });
@@ -2217,7 +2270,7 @@ function wireCatalog() {
   const q = $("#catQ", root);
   if (!q) return;
   q.oninput = debounce(() => { S.cat.q = q.value; S.cat.offset = 0; catFiltersChanged(); loadCatalog(); }, 220);
-  if (S.cat.items.length || S.cat.loading) renderCatalogList();
+  if (S.cat.items.length || S.cat.loading || S.cat.error) renderCatalogList();
   const list = $("#catList", root);
   list.addEventListener("click", (e) => {
     const row = e.target.closest("[data-k]");

@@ -350,6 +350,7 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
   .ch-table .cell-name .src-note[hidden] { display: none; }
 }
 .bchips { flex-wrap: wrap; max-width: 250px; }
+.grid-review { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; max-width: 280px; }
 .bchips .bchip .prov { max-width: 70px; overflow: hidden; text-overflow: ellipsis; flex: none; }
 .bchip .ellip { min-width: 0; }
 .lchip.none { background: var(--surface-3); color: var(--text-3); font-weight: 500; }

@@ -32,16 +32,18 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         coax_on.update(channels_dvr.device_id(lid, part) for part in parts)
         theirs = {part: {str(c.get("ID")): c for c in (device or {}).get("Channels") or []}
                   for part, device in source.items()}
+        dvr_opts = lineup.get("dvr") or {}
+        renumbers = dvr_opts.get("numbering") == "ignore"    # Channels DVR numbers this source itself
         note = ""
         if lineup.get("number_lineup"):
             note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
-        elif isinstance(lineup.get("start_number"), int):
+        elif isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
             note = "start number"
+        elif renumbers:
+            note = "DVR numbers"   # the row shows the number Channels DVR assigns, read-only
         # added is False when Channels DVR was read and lacks any of the lineup's sources (a split lineup has two).
         added = devices is None or all(device is not None for device in source.values())
         lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added})
-        dvr_opts = lineup.get("dvr") or {}
-        renumbers = dvr_opts.get("numbering") == "ignore"    # Channels DVR numbers this source itself
         first = str(dvr_opts.get("start_number") or "")
         # The number Channels DVR assigns under "ignore": its start number plus the channel's place in its
         # own part source (as channels_dvr._numbers computes it), counted per part over the playlist order.

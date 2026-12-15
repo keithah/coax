@@ -1132,17 +1132,18 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   channel whose order drops a current stream, adds one no longer in its provider catalog (a catalog it
   cannot read refuses its new streams the same way), adds one whose group became an event group since the
   preview, adds one FastChannels now marks unplayable (`fc_state`; stored streams may still reorder), adds
-  one whose station is not the channel's guide station any more, or
+  one whose station is not the channel's guide station any more or whose group stopped being picked, or
   would collapse duplicates into an all-disabled list it previously played from; an all-stale
   save writes nothing. `PUT /api/channels/<id>` takes an optional `was_streams` compare-and-swap (409 when
   the stored streams moved since the caller read them), which both whole-list callers send: the side panel
   with each edit, and the Streams dialog against the list as opened (its 409 keeps the draft, refuses Save,
   and offers Load current streams, which alone resets the base). The
-  panel itself applies each edit by stream identity (with its duplicate occurrence and captured disabled
-  flag, refused when the occurrence now names a different copy) to a fresh read, and a reorder never tells
+  panel itself applies each edit by stream identity (with its duplicate occurrence, captured disabled
+  flag and copies count, refused when they no longer name the same copy) to a fresh read, and a reorder never tells
   the hub to switch; disabling or removing a stream's last enabled copy through this route does move a
-  session playing it (`hub.feed_disabled`, as the dedicated Disable route does), and a whole-list save
-  that would leave a previously playable channel with no enabled stream is refused (400, as Disable does).
+  session playing it (`hub.feed_disabled`, as the dedicated Disable route does), and a compare-and-swap
+  whole-list save that would leave a previously playable channel with no enabled stream is refused (400,
+  as Disable does; a save without a base keeps the older contract, so replayed drafts still apply).
   The Use provider first preview and the grid cells
   call it now (`api.streamOrders`); see below.
 - Use provider first (`planUseFirst` in pages/lineupview.js) and the provider grid (`gridRowHtml`):
@@ -1158,7 +1159,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   its flag. Grid toggle hidden at 900 px and below (the list shows there whatever was last chosen); a filled
   cell click makes that stream first at once (an already-first cell reports it and saves nothing), **+** adds
   the station match first where one exists (so only for a provider whose catalog gives station ids), and the
-  column header runs the same preview on the selection.
+  column header runs the same preview on the selection. A grid row under *To review* carries its guide
+  suggestion and backup checks under the name cell (`reviewControlsHtml`), so review works in Grid too.
 - Filters: *To review* = channels with unsaved suggestions (guide or backups), the counter counts the same;
   *Unmatched guide* = no saved guide and not left as is; *No backups* = no playable backup (disabled and
   vanished streams do not count). Counters and scope use the current tab plus lineup and group (Other
