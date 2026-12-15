@@ -350,9 +350,15 @@ console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev), s
         tag = re.search(r'<button[^>]*src-only[^>]*>', ev_html)
         self.assertIsNotNone(tag)
         self.assertIn('aria-expanded="false"', tag.group(0))
+        # Round 26: the rendered note itself starts hidden, and the click fixture starts from
+        # that rendered state rather than assuming it.
+        note_tag = re.search(r'<div class="meta src-note"([^>]*)>', ev_html)
+        self.assertIsNotNone(note_tag)
+        self.assertIn("hidden", note_tag.group(1))
+        note_initial = "hidden" in note_tag.group(1)
         click = re.search(r"^async function onClick\(.*?^}\n", src, re.S | re.M).group(0)
         noted = run("""
-const note = { hidden: true };
+const note = { hidden: %s };
 const expanded = [];
 const tr = { dataset: { id: "1" }, querySelector: (sel) => (sel === ".src-note" ? note : null) };
 const a = { dataset: { act: %s }, closest: (sel) => (sel === "tr[data-id]" ? tr : null),
@@ -364,7 +370,7 @@ const chById = () => ({ id: 1 });
   const first = [note.hidden, [...expanded]];
   await onClick({ target: t });
   console.log(JSON.stringify([first, note.hidden, expanded])); })();
-""" % (json.dumps(act.group(1)), click))
+""" % (json.dumps(note_initial), json.dumps(act.group(1)), click))
         # Round 19: the second click closes the note again and reports aria-expanded false.
         self.assertEqual(noted, [[False, [["aria-expanded", "true"]]], True,
                                  [["aria-expanded", "true"], ["aria-expanded", "false"]]])

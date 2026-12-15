@@ -2308,6 +2308,10 @@ class Hub:
         by_id = {str(c.get("id")): c for c in cfg.get("channels") or []}
         if str(channel_id) not in by_id:
             return None
+        channel = by_id[str(channel_id)]
+        if any((str(r.get("provider")), str(r.get("stream_id"))) == key
+               for r in channel.get("streams") or [] if not r.get("disabled")):
+            return None   # enabled again since the save that queued this: playback stays where it is
         providers = self._providers(cfg)
 
         def cur_of(x):

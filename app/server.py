@@ -3377,7 +3377,7 @@ class Handler(BaseHTTPRequestHandler):
             # A live game channel's pool number in a shared lineup is held: the page checks it
             # from its lineup view, but a view not yet loaded (or a game that started since it
             # loaded) must not let this save duplicate it.
-            held = {}
+            held, sent = {}, {}
             for lineup in cfg.get("lineups") or []:
                 # Only a lineup that sends the channels' own numbers can clash with a game pool
                 # number: a start number, a TV lineup or DVR numbering all number by position.
@@ -3388,6 +3388,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     from app.guide import output as _output
                     games = _output.games(cfg, lineup)
+                    sent[lineup["id"]] = {ch["id"] for ch in _output.listed_channels(cfg, lineup["id"])}
                 except Exception:  # noqa: BLE001 - a failed lookup must not fail a renumber
                     log.warning("could not list game channels of lineup %s for auto-number", lineup["id"])
                     games = []
@@ -3405,6 +3406,8 @@ class Handler(BaseHTTPRequestHandler):
                         continue   # a disabled member is sent by no lineup: its own number cannot clash
                     formatted = format_number(number)
                     for lid in by_lineup.get(channel["id"], []):
+                        if channel["id"] not in sent.get(lid, set()):
+                            continue   # not sent by this lineup (event source, providers off): no clash there
                         if formatted in held.get(lid, set()):
                             raise bad_request("number %s is held by a live game channel in lineup %s; "
                                               "start somewhere free" % (formatted, lid))
@@ -3484,8 +3487,9 @@ class Handler(BaseHTTPRequestHandler):
                 if channel is None or stream_sig(channel["streams"]) != stream_sig(was):
                     stale.append(cid)     # changed since the preview, a stream disabled among them included
                     continue
-                have = {}
+                have, copies = {}, {}
                 for r in channel["streams"]:
+                    copies.setdefault(key(r), []).append(r)
                     if key(r) not in have or not r.get("disabled"):
                         have[key(r)] = r    # a stored duplicate: the enabled copy wins, so the channel keeps playing
                 wanted = [key(r) for r in streams]
@@ -3523,8 +3527,14 @@ class Handler(BaseHTTPRequestHandler):
                             or (entry is not None and entry.get("fc_state")):
                         stale.append(cid)
                         continue
-                saved = [have[key(r)] if key(r) in have else {"provider": r["provider"], "stream_id": r["stream_id"]}
-                         for r in streams]
+                # Every stored copy survives the reorder: a duplicated key expands to all its copies,
+                # enabled first (a promoted head still plays) and disabled ones kept behind them.
+                saved = []
+                for r in streams:
+                    if key(r) in copies:
+                        saved.extend(sorted(copies[key(r)], key=lambda x: bool(x.get("disabled"))))
+                    else:
+                        saved.append({"provider": r["provider"], "stream_id": r["stream_id"]})
                 if saved == channel["streams"]:
                     continue   # the order as stored: nothing to write or announce
                 # A stored ref keeps its dict ("disabled" survives); a new one is stored clean, never disabled.

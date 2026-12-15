@@ -272,6 +272,18 @@ class Rows(Case):
         self.assertEqual(view["extra"], [])
         self.assertEqual([o["source"] for o in view["others"]], ["M3U-coaxmainhls"])
 
+    def test_a_retired_hls_source_is_claimed_by_its_own_channels_evidence(self):
+        # Round 26: direct_hls turned off, but the HLS source on the DVR carries only this
+        # lineup's own channels (coax registered it for them): still its retired part, not
+        # another tuner's.
+        cfg = config([channel(1, "Raccoon News", "40")], [{"id": "main", "channels": [1], "direct_hls": False}])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News")),
+            device("M3U-coaxmainhls", theirs("coax-1", "40", "Raccoon News"))])
+        self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-1", "number": "40",
+                                          "name": "Raccoon News", "retired": "hls"}])
+        self.assertEqual(view["others"], [])
+
     def test_not_sent_reasons(self):
         channels = [channel(1, "Sent"), channel(2, "Slot 02", enabled=False), channel(3, "Off", enabled=False),
                     channel(4, "Gone Provider", providers=("p2",)), channel(5, "Loose"), channel(6, "Parked")]
@@ -1031,24 +1043,27 @@ class Orders(Served):
         self.assertEqual(code, 200)
         self.assertEqual(self.stored(2), refs("2", disabled=True) + refs("1"))
 
-    def test_enabled_duplicate_wins_over_disabled_copy(self):
-        # Collapsing a stored duplicate must not switch the channel off: the enabled copy wins,
-        # whichever order the copies are stored in.
+    def test_enabled_duplicate_wins_over_disabled_copy_and_both_survive(self):
+        # Round 27: a stored duplicate pair is never deleted by a reorder: the enabled copy
+        # plays first (whichever order the copies were stored in) and the disabled copy is
+        # kept behind it.
         on, off = refs("1")[0], refs("1", disabled=True)[0]
         self.store.update(lambda cfg: cfg["channels"].extend([
             channel(3, "Dup One", streams=[off, on]), channel(4, "Dup Two", streams=[on, off])]))
-        for cid, was in ((3, [off, on]), (4, [on, off])):
+        for cid, was, updated in ((3, [off, on], [3]), (4, [on, off], [])):
             code, body = self.post({"id": cid, "was": was, "streams": refs("1")})
-            self.assertEqual((code, body), (200, {"updated": [cid], "stale": []}))
-            self.assertEqual(self.stored(cid), [on])
+            # Channel 4's expansion is exactly its stored order: a no-op save, reported as such.
+            self.assertEqual((code, body), (200, {"updated": updated, "stale": []}))
+            self.assertEqual(self.stored(cid), [on, off])
 
-    def test_all_disabled_duplicate_collapse_applies_when_nothing_was_playable(self):
-        # Every copy disabled and the channel had nothing playable: collapsing loses nothing.
+    def test_all_disabled_duplicate_copies_survive_when_nothing_was_playable(self):
+        # Every copy disabled and the channel had nothing playable: both copies are kept.
         off = refs("1", disabled=True)[0]
         self.store.update(lambda cfg: cfg["channels"].extend([channel(3, "Dup Off", streams=[off, off])]))
         code, body = self.post({"id": 3, "was": [off, off], "streams": refs("1")})
-        self.assertEqual((code, body), (200, {"updated": [3], "stale": []}))
-        self.assertEqual(self.stored(3), [off])
+        # The expansion is the stored order itself: nothing to write, both copies kept.
+        self.assertEqual((code, body), (200, {"updated": [], "stale": []}))
+        self.assertEqual(self.stored(3), [off, off])
 
     def test_a_stream_disabled_after_the_preview_is_stale(self):
         # The keys in "was" still match, but a stream was disabled since the preview: the reviewed
@@ -1544,6 +1559,40 @@ class Orders(Served):
         # Round 26: a start-number lineup sends position numbers, not the channels' own, so
         # storing a game pool number on the channel cannot clash in that lineup.
         self.store.update(lambda cfg: cfg["lineups"][0].update(start_number=100))
+        req = urllib.request.Request(self.base + "/api/channels/auto-number", method="POST",
+                                     data=json.dumps({"start": 6000, "step": 1, "ids": [1],
+                                                      "only_enabled": False}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]), \
+                urllib.request.urlopen(req, timeout=30) as resp:
+            self.assertEqual((resp.status, json.load(resp)), (200, {"numbers": {"1": "6000"}}))
+
+    def test_promoting_a_head_whose_provider_switched_off_is_stale(self):
+        # Round 26: an attached head promoted after its provider switched off (since the
+        # preview) is refused like a new stream from that provider would be.
+        self.store.update(lambda cfg: cfg["channels"].extend([
+            channel(3, "Head Two", "43", station="111", streams=refs("1", "2"))]))
+        self.store.update(lambda cfg: cfg["providers"][0].update(enabled=False))
+        code, body = self.post({"id": 3, "was": refs("1", "2"), "streams": refs("2", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [3]}))
+        self.assertEqual(self.stored(3), refs("1", "2"))
+
+    def test_promoting_a_head_the_catalog_no_longer_lists_is_stale(self):
+        # Round 26: a refreshed catalog that no longer lists the promoted head (with the catalog
+        # itself readable) refuses the promotion, like a vanished new stream.
+        self.store.update(lambda cfg: cfg["channels"].extend([
+            channel(3, "Head Two", "43", station="111", streams=refs("1", "2"))]))
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News",
+                                                "station_id": "111"} for i in "13"], "groups": []})
+        code, body = self.post({"id": 3, "was": refs("1", "2"), "streams": refs("2", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [3]}))
+        self.assertEqual(self.stored(3), refs("1", "2"))
+
+    def test_auto_number_skips_a_lineup_that_does_not_send_the_channel(self):
+        # Round 26: with the channel's only provider switched off the lineup sends nothing, so
+        # a game pool number cannot clash there and the renumber stands.
+        self.store.update(lambda cfg: cfg["providers"][0].update(enabled=False))
         req = urllib.request.Request(self.base + "/api/channels/auto-number", method="POST",
                                      data=json.dumps({"start": 6000, "step": 1, "ids": [1],
                                                       "only_enabled": False}).encode(),

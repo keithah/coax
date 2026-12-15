@@ -33,12 +33,20 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
     owners = {}                     # DeviceID -> lineup id, both parts: an extra source still belongs to its lineup
     for lineup in cfg.get("lineups") or []:
         owners[channels_dvr.device_id(lineup["id"])] = lineup["id"]
+    by_cid = {ch["id"]: ch for ch in cfg.get("channels") or []}
     for lineup in cfg.get("lineups") or []:
         # HLS owners second, never overwriting: an id like "news-hls" makes its TS source the same
         # DeviceID as "news"'s HLS part, and the TS owner is the lineup that created that source.
         # Only a lineup that serves or served an HLS part claims its DeviceID: a TS-only lineup
         # never registered M3U-coax<id>hls, so an unrelated source with that id stays unclaimed.
-        if "hls" in channels_dvr._parts(cfg, lineup["id"]) or lineup.get("direct_hls") is True:
+        # Evidence it served one: a current HLS part, direct_hls, or a source on the DVR whose
+        # channels are all this lineup's own (coax registered it for them, even after the flag
+        # was turned off).
+        hls_device = found.get(channels_dvr.device_id(lineup["id"], "hls"))
+        own_ids = {output.tvg_id(by_cid[cid]) for cid in lineup.get("channels") or [] if cid in by_cid}
+        if "hls" in channels_dvr._parts(cfg, lineup["id"]) or lineup.get("direct_hls") is True \
+                or (hls_device is not None and hls_device.get("Channels")
+                    and all(str(c.get("ID") or "") in own_ids for c in hls_device.get("Channels") or [])):
             owners.setdefault(channels_dvr.device_id(lineup["id"], "hls"), lineup["id"])
     for lineup in cfg.get("lineups") or []:
         if lineup.get("enabled", True) is False:

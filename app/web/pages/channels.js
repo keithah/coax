@@ -224,7 +224,10 @@ async function loadView(depth = 0, quiet = false, follow = false) {
   } else {
     armViewFollow(st);
   }
-  if (failed && depth > 0) return;   // a background recheck failing keeps the last good view, quietly
+  if (failed && depth > 0) {
+    if (S.view?.checked && !S.view.stale) { S.view = {...S.view, stale: true}; renderView(); }   // a dead read must not leave a "current" comparison
+    return;   // a background recheck failing keeps the last good view, quietly
+  }
   // A follow read can disagree with this page's channel list (a channel added, deleted or
   // enabled/disabled elsewhere; tabRows joins by id and renders S.channels, so any of those
   // would drop, strand or misstate a row): refresh through reload(), which replaces the list
@@ -262,16 +265,24 @@ async function loadView(depth = 0, quiet = false, follow = false) {
       if (ok) { st._reconcileKey = key; return; }
       if (S !== st || seq !== viewSeq) return;
       if (v.checked || !S.view?.checked) { S.view = v; renderView(); }   // never replace a checked view with an unchecked one
-      else { S.view = {...S.view, stale: true}; renderView(); }
+      else {
+        const diffByKey = new Map((S.view.rows || []).map((r) => [r.key, r.diff]));
+        S.view = {...v, checked: true, stale: true, others: S.view.others || v.others, extra: S.view.extra || v.extra,
+                  rows: (v.rows || []).map((r) => diffByKey.has(r.key) ? {...r, diff: diffByKey.get(r.key)} : r)};
+        renderView();
+      }
       return;   // the reload failed: keep this view, retry next follow
     }
   }
   // An unchecked read (the DVR read failed server-side) must not replace a good comparison:
-  // keep the checked view, arm one 6 s recheck per streak, and apply the view again only
+  // keep the last check's diffs, take this response's current Coax rows and not_sent, label the
+  // comparison historical, arm one 6 s recheck per streak, and apply a checked view again only
   // once a read checks out.
   if (!failed && v && !v.checked && S.view?.checked) {
-    S.view = {...S.view, stale: true};   // historical from here on: no Sync, no "Everything matches"
-    renderView();   // repaint the header now (stale label, no Sync), rows stay the preserved comparison
+    const diffByKey = new Map((S.view.rows || []).map((r) => [r.key, r.diff]));
+    S.view = {...v, checked: true, stale: true, others: S.view.others || v.others, extra: S.view.extra || v.extra,
+              rows: (v.rows || []).map((r) => diffByKey.has(r.key) ? {...r, diff: diffByKey.get(r.key)} : r)};
+    renderView();   // repaint the header now (stale label, no Sync) over the current Coax rows
     if (!st._uncheckedRearm) {
       st._uncheckedRearm = true;
       clearTimeout(viewTimer);
@@ -290,7 +301,7 @@ async function loadView(depth = 0, quiet = false, follow = false) {
       const chans = await api.listChannels();
       if (S === st && seq === viewSeq) {
         S.channels = chans;
-        if (draft.loaded) settleHeld(true);   // as reload() does: rows and held suggestions match again
+        if (draft.loaded) { settleHeld(true); refreshPendingBar(); }   // as reload() does, bar and draft included
         renderView();
       }
     } catch { /* keep the current list; the next follow retries */ }
@@ -1239,7 +1250,7 @@ function selectRange(t, shift) {
 }
 function refreshPendingBar() {
   const bar = $(".pending-bar", root);
-  if (bar) bar.outerHTML = pendingBar();
+  if (bar) { if (S.pending.size) bar.outerHTML = pendingBar(); else bar.remove(); }
   const cs = $(".counters", root);
   if (cs) {
     const html = countersHtml(counters());
@@ -1643,13 +1654,14 @@ function autoNumberModal() {
   $("#anLineup", m.el).onchange = () => { if (!sel) capturedIds = pickIds(); note(); };
   note();
   $("[data-ok]", m.el).onclick = (e) => busy(e.currentTarget, async () => {
+    const st = S;
     const ids = capturedIds;
     if (!ids.length) { toast("Nothing to renumber", `No coax channels are shown${shownUnder()}.`, "warn"); return; }
     const start = Number($("#anStart", m.el).value) || 1, step = Number($("#anStep", m.el).value) || 1, only = $("#anOnly", m.el).checked;
     // A number another channel (or a live game row) of the same lineup already has would be sent twice
     // to Channels DVR; positional lineups send no stored numbers, so none can clash there.
     await loadView();   // fresh game rows: a game that started since the last poll must clash, one that ended must not block
-    if (!S) return;
+    if (!S || S !== st || m.closed) return;   // Cancel/Escape or a page change meanwhile: renumber nothing
     const clash = numberClashes(ids, autoNumberNear(ids), start, step, only, positionalLineups());
     if (clash.length) { toast("Numbers clash", `${clash.slice(0, 5).join(", ")}${clash.length > 5 ? "…" : ""} would be given twice, or belong to another channel in the same lineup. Start somewhere free, or use a step of 1 or more.`, "warn", 8000); return; }
     try {
@@ -2603,9 +2615,10 @@ async function sidePanel(c) {
   m.el.addEventListener("click", async (e) => {
     const b = e.target.closest("[data-side]");
     if (!b) return;
+    const panelSeq = st?._panelSeq || 0;
     m.close();
     await queue;   // a dialog opens on the streams the panel saved
-    if (S !== st) return;
+    if (S !== st || !S || (st._panelSeq || 0) !== panelSeq) return;   // a newer panel owns the page now
     const ch = chById(c.id) || c;
     if (b.dataset.side === "guide") guideModal(ch);
     else if (b.dataset.side === "edit") editModal(ch);
@@ -2869,6 +2882,7 @@ async function addFromCatalog() {
     toast(`Added ${created} channel${created === 1 ? "" : "s"}`, skipped ? `${skipped} already in use and skipped.` : "Run Auto-match to fill guide and backups.", "ok");
     S.cat.selected.clear();
     await reload();
-    loadCatalog();
+    await loadCatalog();
+    $("#catQ", root)?.focus({ preventScroll: true });   // the clicked button is rebuilt (and disabled): focus stays in the panel
   } catch (e) { toastError("Could not add channels", e); }
 }

@@ -1009,10 +1009,10 @@ class Syncer:
             self._running += 1
         try:
             result = self._sync(cfg, lineup_id, force=True)
+            if self._did_push(result):
+                self._fire_pushed()   # right after the sync, before the slow guide/collections work
             self._force_guide(cfg, [lineup_id] if (result or {}).get("renumbered") else [])
             self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
-            if self._did_push(result):
-                self._fire_pushed()
         finally:
             with self._state_lock:
                 self._running -= 1

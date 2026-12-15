@@ -198,7 +198,8 @@ export function planUseFirst(providerId, channels, matches) {
 
     // A stored duplicate (the same ref twice) is planned once: `was` keeps every stored ref, `streams` each key once
     // -- except an already-first default, whose `streams` is `was` exactly (duplicates included), so applying it
-    // untouched changes nothing. When one key is stored once disabled and once enabled, the enabled copy survives.
+    // untouched changes nothing. When one key is stored once disabled and once enabled, the endpoint keeps the
+    // enabled copy first and the disabled copy behind it: a reorder never deletes a stored stream.
     const streams = c.streams || [];
     const was = streams.map(refOf);
     const seenKey = new Map();

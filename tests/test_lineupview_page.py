@@ -887,6 +887,45 @@ return [[sharedAtOpen, sharedAfterPrune], calls];""")
                          [["autonumber", {"start": 10, "step": 1, "ids": [1, 3], "only_enabled": False}]])
         self.assertEqual([c for c in got[1] if c[0] == "toast" and c[1] == "Nothing to renumber"], [])
 
+    def test_auto_number_cancel_during_the_fresh_read_sends_nothing(self):
+        # Round 27: Renumber awaits a fresh lineup view before its clash check. Cancel/Escape
+        # closing the dialog during that wait (m.closed) stops the write entirely.
+        chans = [{"id": 1, "number": "40", "lineups": ["main"]}, {"id": 3, "number": "", "lineups": ["main"]}]
+        setup = """
+const calls = [];
+const channels = %s;
+const okBtn = { onclick: null };
+let modal = null, releaseView = null;
+const stubs = { "#anLineup": { value: "" }, "#anShared": { textContent: "" }, "#anStart": { value: "50" },
+  "#anStep": { value: "1" }, "#anOnly": { checked: false }, "[data-ok]": okBtn };
+const $ = (sel) => stubs[sel];
+const openModal = () => { modal = { el: { addEventListener() {} }, close() { this.closed = true; } }; return modal; };
+const switchHtml = () => "";
+const icon = () => "";
+const esc = String;
+const busy = async (b, fn) => { await fn(); };
+const shownUnder = () => "";
+const sorter = () => () => 0;
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const api = { autonumber: async (b) => { calls.push(["autonumber", b]); return { numbers: {} }; } };
+const visibleChannels = () => channels;
+const lineupsOf = (c) => c.lineups || [];
+const chById = (id) => channels.find((c) => c.id === id);
+const renderRows = () => {};
+const loadView = () => new Promise((r) => { releaseView = r; });
+let S = { selected: new Set([3]), view: null, lineup: "", filter: "all", q: "",
+  lineups: [{ id: "main", channels: [1, 3] }], channels, offLineups: new Set(), pending: new Map() };
+""" % json.dumps(chans) + grab("positionalLineups") + grab("autoNumberNear") + grab("autoNumberModal")
+        got = self.run_js_async(setup, """
+autoNumberModal();
+const pending = okBtn.onclick({ currentTarget: okBtn });
+modal.close();
+releaseView();
+await pending;
+return calls;""")
+        self.assertEqual(got, [])
+
     def test_delete_selected_removes_the_captured_ids_even_if_the_selection_was_pruned(self):
         # Round 10: bulkDelete resolves after a view arriving meanwhile pruned S.selected (the stub
         # deletes id 1 during the await); cleanup filters S.channels by the captured ids, so
@@ -1714,7 +1753,7 @@ const calls = [];
 let stored = %s;
 const ch0 = { id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(stored)) };
 let opFn = null;
-let gate = null, chByIdCalls = 0, settleCalls = 0;
+let gate = null, updGate = null, chByIdCalls = 0, settleCalls = 0;
 let draftStreams = null, drawCalls = 0, modalCalls = 0, getCalls = 0, origCloseCalls = 0, lastModal = null;
 const api = {
   getChannel: async (id) => { getCalls++; return gate ? gate.promise
@@ -1722,7 +1761,8 @@ const api = {
   updateChannel: async (id, body) => { calls.push(["update", body]); %s },
 };
 const orderList = (el, streams, opts) => { opFn = opts.onOp; draftStreams = streams; return () => { drawCalls++; }; };
-const openModal = () => { modalCalls++; lastModal = { el: { classList: { add() {} }, addEventListener() {}, parentElement: { classList: { add() {} } } },
+const openModal = () => { modalCalls++; const handlers = {};
+  lastModal = { handlers, el: { classList: { add() {} }, addEventListener(n, f) { handlers[n] = f; }, parentElement: { classList: { add() {} } } },
   close() { origCloseCalls++; this.closed = true; } }; return lastModal; };
 const switchHtml = () => "";
 const icon = () => "";
@@ -1732,7 +1772,8 @@ const settleHeld = () => { settleCalls++; };
 const refreshPendingBar = () => {};
 const renderRows = () => {};
 const loadView = () => {};
-const guideModal = () => {}, editModal = () => {}, lineupModal = () => {}, streamsModal = () => {};
+const guideModal = (c) => calls.push(["guideModal", c && c.id]), editModal = (c) => calls.push(["editModal", c && c.id]),
+      lineupModal = (ids) => calls.push(["lineupModal", ids]), streamsModal = (c) => calls.push(["streamsModal", c && c.id]);
 const providerName = (provs, id) => id;
 const chById = (id) => { chByIdCalls++; return ch0; };
 let S = { providers: [], channels: [ch0], pending: new Map() };
@@ -2443,33 +2484,47 @@ return [held, gridEntryHtml(entry)];""")
         self.assertNotIn("grid-review", without)
 
     def test_suggestion_check_syncs_the_twin_rows(self):
-        # Round 9: the same channel in two lineups has two rows; checking its guide/backup
-        # suggestion in one ticks the twin's box and "on" label too. Real onChange, with the
-        # target matching only the gcheck/bcheck branch and $$ returning the twin controls.
+        # Round 9, sharpened Round 26: the same channel in two lineups has two rows; checking its
+        # guide/backup suggestion in one ticks only that channel's twin box for that suggestion
+        # (the $$ stub honors the selector's channel id and backup index, so a dropped scope in
+        # onChange would tick other channels' boxes too and fail here).
         setup = """
 const mkWrap = () => { const w = { on: undefined, classList: { toggle: (c, v) => { w.on = v; } } }; return w; };
-const twin = () => { const wrap = mkWrap();
-  return { checked: false, wrap, closest: (s) => (s === ".sugg" || s === ".bchip" ? wrap : null) }; };
-const gTwins = [twin(), twin()], bTwins = [twin(), twin()];
-bTwins.forEach((t) => { t.checked = true; });
+const controls = [];
+const ctl = (ch, kind, idx, checked) => { const wrap = mkWrap();
+  const c = { ch, kind, idx, checked, wrap, dataset: kind === "g" ? {} : { bcheck: String(idx) },
+              closest: (s) => (s === ".sugg" || s === ".bchip" ? wrap : null) };
+  controls.push(c); return c; };
+const g1 = [ctl(1, "g", null, false), ctl(1, "g", null, false)], g2 = ctl(2, "g", null, false);
+const b10 = [ctl(1, "b", 0, true), ctl(1, "b", 0, true)], b11 = [ctl(1, "b", 1, true), ctl(1, "b", 1, true)];
+const b20 = ctl(2, "b", 0, true);
 const clickedG = mkWrap(), clickedB = mkWrap();
-const $$ = (sel) => (sel.includes("data-bcheck") ? bTwins : gTwins);
+const $$ = (sel) => controls.filter((c) => {
+  const mid = /\\[data-id="(\\d+)"\\]/.exec(sel), mb = /\\[data-bcheck="(\\d+)"\\]/.exec(sel);
+  if (mid && c.ch !== Number(mid[1])) return false;
+  if (mb) return c.kind === "b" && c.idx === Number(mb[1]);
+  if (sel.includes("[data-gcheck]")) return c.kind === "g";
+  return false; });
 const root = {};
 const refreshPendingBar = () => {};
-let S = { pending: new Map([[1, { guide: { checked: false }, backups: [{ checked: true }] }]]) };
+let S = { pending: new Map([
+  [1, { guide: { checked: false }, backups: [{ checked: true }, { checked: true }] }],
+  [2, { backups: [{ checked: true }] }]]) };
 """ + grab("onChange")
         got = self.run_js_async(setup, """
-const gTarget = { matches: (s) => s === "[data-gcheck]", checked: true, dataset: {},
-  closest: (s) => (s === "tr[data-id]" ? { dataset: { id: "1" } } : s === ".sugg" ? clickedG : null) };
-await onChange({ target: gTarget });
+const rowOf = (id) => ({ dataset: { id: String(id) } });
 const bTarget = { matches: (s) => s === "[data-bcheck]", checked: false, dataset: { bcheck: "0" },
-  closest: (s) => (s === "tr[data-id]" ? { dataset: { id: "1" } } : s === ".bchip" ? clickedB : null) };
+  closest: (s) => (s === "tr[data-id]" ? rowOf(1) : s === ".bchip" ? clickedB : null) };
 await onChange({ target: bTarget });
-const p = S.pending.get(1);
-return [p.guide.checked, gTwins.map((t) => t.checked), gTwins.map((t) => t.wrap.on), clickedG.on,
-        p.backups[0].checked, bTwins.map((t) => t.checked), bTwins.map((t) => t.wrap.on), clickedB.on];""")
-        self.assertEqual(got, [True, [True, True], [True, True], True,
-                               False, [False, False], [False, False], False])
+const gTarget = { matches: (s) => s === "[data-gcheck]", checked: true, dataset: {},
+  closest: (s) => (s === "tr[data-id]" ? rowOf(1) : s === ".sugg" ? clickedG : null) };
+await onChange({ target: gTarget });
+const p1 = S.pending.get(1), p2 = S.pending.get(2);
+return [p1.backups[0].checked, b10.map((t) => t.checked), b10.map((t) => t.wrap.on),
+        b11.map((t) => t.checked), b20.checked, clickedB.on,
+        p1.guide.checked, g1.map((t) => t.checked), g2.checked, p2.backups[0].checked];""")
+        self.assertEqual(got, [False, [False, False], [False, False], [True, True], True, False,
+                               True, [True, True], False, True])
 
     def _use_first_apply_run(self, reject):
         # useFirstPreview with a deferred streamOrders save and a querySelector that answers
@@ -2686,6 +2741,36 @@ const afterClose = [S._panelToken, origCloseCalls];
 await sidePanel(ch0);
 return [during, opened, afterClose, [getCalls, modalCalls, S._panelToken]];""")
         self.assertEqual(got, [[2, 0], [2, 1, 2], [None, 1], [3, 2, 3]])
+
+    def test_add_backup_dialog_waiting_on_the_queue_does_not_open_over_a_newer_panel(self):
+        # Round 27: Add backup closes panel A and waits for its save queue. Opening panel B in
+        # that wait reserves a newer panel sequence, so when A's queue settles A's editor must
+        # not open over B (A's save itself still lands).
+        stored = [{"provider": "p1", "stream_id": "11", "name": "A"},
+                  {"provider": "p2", "stream_id": "21", "name": "B"}]
+        got = self.run_js_async(
+            self.panel_setup(stored, 'await updGate; stored = body.streams.map((s) => ({ ...s })); '
+                                     'return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+const modalA = lastModal;
+let releaseUpdate;
+updGate = new Promise((r) => { releaseUpdate = r; });
+opFn({ type: "disable", key: "p1:11", occ: 0, wasDisabled: false, baseCount: 1, disabled: true });
+const tick = () => new Promise((r) => setTimeout(r, 10));
+await tick(); await tick();
+const clickP = modalA.handlers.click({ target: { closest: (s) => (s === "[data-side]"
+  ? { dataset: { side: "edit" } } : null) } });
+await tick();
+const pB = sidePanel(ch0);
+await tick();
+releaseUpdate();
+await clickP; await pB;
+return [modalCalls, calls];""")
+        self.assertEqual(got, [2, [["update", {
+            "streams": [{"provider": "p1", "stream_id": "11", "disabled": True},
+                        {"provider": "p2", "stream_id": "21"}],
+            "was_streams": [{"provider": "p1", "stream_id": "11"},
+                            {"provider": "p2", "stream_id": "21"}]}]]])
 
     def test_enabled_save_mirrors_the_switch_on_both_twin_rows(self):
         # Round 11 B: saving data-enabled syncs every tr[data-id] row for the channel: both [data-enabled]
@@ -3450,7 +3535,7 @@ const stubs = { "#anLineup": { value: "" }, "#anShared": { textContent: "" }, "#
   "#anStep": { value: "1" }, "#anOnly": { checked: false }, "[data-ok]": okBtn };
 const $ = (sel) => stubs[sel];
 const openModal = (o) => { if (o.body.includes('value="main" selected')) stubs["#anLineup"].value = "main";
-  return { el: { addEventListener() {} }, close() { this.closed = true; } }; };
+  return { el: { addEventListener() {} }, close() {} }; };
 const switchHtml = () => "";
 const icon = () => "";
 const esc = String;
@@ -4390,39 +4475,54 @@ return [
 
 
     def test_follow_unchecked_view_rearms_one_recheck_then_follows(self):
-        # Round 22, strengthened Round 23: a follow read that comes back unchecked (DVR read
-        # failed server-side) while the page held a checked view preserves that checked view
-        # (badges stay), arms exactly one 6 s recheck, and a still-unchecked retry falls back
-        # to the 300 s follow still preserving it; a checked follow then replaces it.
+        # Rounds 22-27: a follow read that comes back unchecked (DVR read failed server-side)
+        # while the page held a checked view keeps the last check's diffs over this response's
+        # current Coax rows, labeled historical (the header offers no Sync while it stands),
+        # arms exactly one 6 s recheck, and a still-unchecked retry falls back to the 300 s
+        # follow on the same terms; a checked follow then replaces it and Sync returns.
         setup = """
 let viewSeq = 0;
 let viewTimer = null;
 let followSt = null;
 let viewCalls = 0;
-let view = { checked: false, error: "x", lineups: [], rows: [], not_sent: {}, extra: [], others: [] };
+const rowNow = { key: "main:coax-1", lineup: "main", channel: 1, game: false, number: "40", name: "Current", station: "", diff: [] };
+let view = { checked: false, error: "x", checked_at: 0,
+             lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
+             rows: [rowNow], not_sent: {}, extra: [], others: [] };
 const api = { lineupView: async () => { viewCalls++; return view; } };
 let renders = 0;
 const renderView = () => { renders++; };
 const toastError = () => {};
-let S = { channels: [], view: { checked: true, rows: [{ name: "Good" }] } };
+const esc = String, fmtInt = String, fmtAgo = () => "just now", icon = () => "";
+let S = { channels: [{ id: 1, enabled: true, name: "Current" }], tab: "dvr", lineup: "",
+          view: { checked: true, checked_at: 0, error: "",
+                  lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
+                  rows: [{...rowNow, name: "Good", diff: ["number"]}], not_sent: {}, extra: [],
+                  others: [{source: "Antenna", number: "4.1", name: "WXYZ", station: ""}] } };
 const realSetTimeout = globalThis.setTimeout;
 const timers = [];
 globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
 globalThis.clearTimeout = () => {};
-""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("viewHeadHtml") + grab("loadView")
         got = self.run_js_async(setup, """
 const tick = () => new Promise((r) => realSetTimeout(r, 10));
+const snap = () => [S.view.rows[0].name, S.view.rows[0].diff.join(","), S.view.stale === true,
+                    S.view.others.length, viewHeadHtml().includes('data-act="dvr-sync"')];
 await loadView(2);
-const first = [viewCalls, timers[timers.length - 1][1], S.view.rows[0].name];
+const first = [viewCalls, timers[timers.length - 1][1], ...snap()];
 timers[timers.length - 1][0]();
 await tick();
-const second = [viewCalls, timers[timers.length - 1][1], S.view.rows[0].name];
-view = { checked: true, error: "", lineups: [], rows: [{ name: "New" }], not_sent: {}, extra: [], others: [] };
+const second = [viewCalls, timers[timers.length - 1][1], ...snap()];
+view = {...view, checked: true, error: "", rows: [{...rowNow, diff: ["number"]}], others: []};
 timers[timers.length - 1][0]();
 await tick();
-return [...first, ...second, viewCalls, S.view.rows[0].name, renders, S.view.stale === true];""")
-        # Round 26: each unchecked read repaints at once (the header loses Sync and "matches").
-        self.assertEqual(got, [1, 6000, "Good", 2, 300000, "Good", 3, "New", 3, False])
+return [...first, ...second, viewCalls, S.view.rows[0].name, renders, S.view.stale === true,
+        viewHeadHtml().includes('data-act="dvr-sync"')];""")
+        # Each unchecked read repaints at once over the current rows (Sync hidden, diff kept);
+        # the checked read restores Sync.
+        self.assertEqual(got, [1, 6000, "Current", "number", True, 1, False,
+                               2, 300000, "Current", "number", True, 1, False,
+                               3, "Current", 3, False, True])
 
 
     def test_load_view_recheck_chain_continues_while_differences_remain_then_follows(self):
@@ -4479,9 +4579,10 @@ const api = {
 };
 const renderView = () => { renders++; };
 const toastError = () => {};
-let settled = 0;
+let settled = 0, barRefreshes = 0;
 const draft = { loaded: true };
 const settleHeld = () => { settled++; };
+const refreshPendingBar = () => { barRefreshes++; };
 let S = { channels: [{ id: 1, enabled: true, name: "Ch1",
   streams: [{provider: "p1", stream_id: "11"}, {provider: "p2", stream_id: "21"}] }], view: null };
 globalThis.setTimeout = () => 4242;
@@ -4491,9 +4592,33 @@ globalThis.clearTimeout = () => {};
 await loadView(2);
 const plain = [listCalls, S.channels[0].streams[0].provider];
 await loadView(2, false, true);
-return [...plain, listCalls, S.channels[0].streams[0].provider, renders, settled];""")
-        # Round 26: the follow's record refresh also settles held suggestions, as reload() does.
-        self.assertEqual(got, [0, "p1", 1, "p2", 3, 1])
+return [...plain, listCalls, S.channels[0].streams[0].provider, renders, settled, barRefreshes];""")
+        # Rounds 26-27: the follow's record refresh also settles held suggestions, as reload()
+        # does, and refreshes the pending bar (and with it the held draft) afterwards.
+        self.assertEqual(got, [0, "p1", 1, "p2", 3, 1, 1])
+
+    def test_refresh_pending_bar_removes_an_empty_bar_and_saves_the_draft(self):
+        # Round 27: once the last held suggestion settles, the bar is removed (not repainted as
+        # "Save 0 checked") and the draft save runs either way.
+        setup = """
+let saves = 0;
+const bar = { removed: false, html: "",
+              set outerHTML(v) { this.html = v; }, get outerHTML() { return this.html; },
+              remove() { this.removed = true; } };
+const $ = (sel) => sel === ".pending-bar" ? bar : null;
+const root = {};
+const pendingBar = () => "BAR";
+const countersHtml = () => "", counters = () => ({});
+const saveDraft = () => { saves++; };
+let S = { pending: new Map() };
+""" + grab("refreshPendingBar")
+        got = self.run_js(setup, """
+refreshPendingBar();
+const first = [bar.removed, bar.html, saves];
+S.pending.set(1, {});
+refreshPendingBar();
+return [first, [bar.removed, bar.html, saves]];""")
+        self.assertEqual(got, [[True, "", 1], [True, "BAR", 2]])
 
     def test_preview_apply_submits_nothing_after_cancel_during_the_reads(self):
         # Round 23: Cancel during the fresh reads closes the modal; Apply then submits nothing
@@ -4581,29 +4706,34 @@ return [S.channels[0].enabled, S.channels[0].guide.station_id];""")
         self.assertEqual(got, [False, "new"])
 
     def test_follow_reconcile_failure_never_replaces_a_checked_view_with_an_unchecked_one(self):
-        # Round 24: a depth-2 read that is both mismatched and unchecked, whose quiet reload
-        # fails, keeps the last checked view on screen (and retries next follow).
+        # Rounds 24-27: a depth-2 read that is both mismatched and unchecked, whose quiet reload
+        # fails, keeps the last check's diffs over the response's current Coax rows (historical,
+        # not current) and retries next follow.
         setup = """
 let viewSeq = 0;
 let viewTimer = null;
 let followSt = null;
 let reloadCalls = 0;
-const api = { lineupView: async () => ({ checked: false, error: "x", lineups: [], rows: [], not_sent: {"1": "off"}, extra: [], others: [] }) };
+const rowNow = { key: "main:coax-1", lineup: "main", channel: 1, game: false, number: "40", name: "Current", station: "", diff: [] };
+const api = { lineupView: async () => ({ checked: false, error: "x", checked_at: 0, lineups: [],
+  rows: [rowNow], not_sent: {"1": "off"}, extra: [], others: [] }) };
 const reload = async () => { reloadCalls++; if (reloadCalls === 1) return false;
   S.channels = [{ id: 1, enabled: false, name: "Ch1" }]; return true; };
 const renderView = () => {};
 const toastError = () => {};
 let S = { channels: [{ id: 1, enabled: true, name: "Ch1" }],
-          view: { checked: true, rows: [{ name: "Good" }], not_sent: {} } };
+          view: { checked: true, checked_at: 0, error: "",
+                  rows: [{...rowNow, name: "Good", diff: ["number"]}], not_sent: {}, extra: [], others: [] } };
 globalThis.setTimeout = () => 4242;
 globalThis.clearTimeout = () => {};
 """ + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
         got = self.run_js_async(setup, """
 await loadView(2);
-const afterFail = [reloadCalls, S.view.checked, S.view.rows[0].name];
+const afterFail = [reloadCalls, S.view.checked, S.view.rows[0].name, S.view.rows[0].diff.join(","),
+                   S.view.not_sent["1"], S.view.stale === true];
 await loadView(2);
 return [...afterFail, reloadCalls, S.channels[0].enabled];""")
-        self.assertEqual(got, [1, True, "Good", 2, False])
+        self.assertEqual(got, [1, True, "Current", "number", "off", True, 2, False])
 
     def test_canceling_the_large_catalog_add_refocuses_inside_the_panel(self):
         # Round 24: canceling the >500 confirmation returns focus to the catalog search inside
@@ -4774,6 +4904,31 @@ const afterFrom = [S.channels.map((c) => c.id), calls];
 await moveChannel(1, 99, true);
 return [...afterFrom, S.channels.map((c) => c.id), calls];""")
         self.assertEqual(got, [[1, 2, 3], [], [1, 2, 3], []])
+
+
+    def test_successful_catalog_add_keeps_focus_in_the_panel(self):
+        # Round 26: after a successful add (reload + catalog reload rebuild the frame), focus is
+        # put back on the catalog search inside the panel, not lost to <body> where the catalog
+        # Escape/Tab handling cannot see it.
+        setup = """
+const calls = [];
+const catQ = { focused: false, focus() { this.focused = true; } };
+const $ = (sel) => sel === "#catQ" ? catQ : null;
+const root = {};
+const confirmDialog = async () => true;
+const fmtInt = (n) => String(n);
+const api = { bulkAdd: async (b) => { calls.push(["bulkAdd", b.streams.length]); return { created: [{}, {}], skipped: [] }; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const reload = async () => { calls.push(["reload"]); };
+const loadCatalog = async () => { calls.push(["loadCatalog"]); };
+let S = { lineup: "", cat: { selected: new Map([["a", {provider: "p1", stream_id: "11"}], ["b", {provider: "p1", stream_id: "12"}]]) } };
+""" + grab("addFromCatalog")
+        got = self.run_js_async(setup, """
+await addFromCatalog();
+return [calls, catQ.focused];""")
+        self.assertEqual(got, [[["bulkAdd", 2], ["toast", "Added 2 channels", "Run Auto-match to fill guide and backups.", "ok"],
+                                ["reload"], ["loadCatalog"]], True])
 
 
 if __name__ == "__main__":
