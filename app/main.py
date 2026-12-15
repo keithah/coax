@@ -272,7 +272,7 @@ def main(argv=None):
         except Exception:     # noqa: BLE001 - a failed warm-up must not skip the livetv documents this tick
             log.exception("guide browser warm-up failed; preparing livetv guides anyway")
         try:
-            importlib.import_module("app.guide.livetv").prepare_lineups(store.get(), app.browser)
+            importlib.import_module("app.guide.livetv").prepare_lineups(store.get(), app.browser, get_cfg=store.get)
         except Exception:     # noqa: BLE001 - livetv preparation failure stays this tick's problem only
             log.exception("livetv guide preparation failed")
     app.guide = start_guide(store, _guide_prepare)
@@ -303,7 +303,7 @@ def main(argv=None):
     # every other optional start here: a livetv import failure must never stop coax from
     # binding its HTTP listener — live sync then simply settles on later passes.
     try:
-        _prog_sync = importlib.import_module("app.livetv").make_prog_sync(lambda: app.browser)
+        _prog_sync = importlib.import_module("app.livetv").make_prog_sync(lambda: app.browser, store.get)
     except Exception:  # noqa: BLE001 - coax works without the settler
         log.exception("the live programmes settler could not be wired; live sync proceeds unsettled")
         _prog_sync = None

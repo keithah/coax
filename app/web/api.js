@@ -268,7 +268,7 @@ export const api = {
   // the DVR and polls until it answers (core up to 300 s), hence the long timeouts. Download
   // is a plain href for an <a download>, not a fetch.
   dvrBackupCreate: () => post("/api/dvr/backups/create", {}, { timeout: 150000 }),
-  dvrBackupDownloadURL: (name) => `/api/dvr/backups/download?name=${enc(name)}`,
+  dvrBackupDownloadURL: (name, dvr) => `/api/dvr/backups/download?name=${enc(name)}${dvr ? `&dvr=${enc(dvr)}` : ""}`,
   dvrBackupDelete: (name) => post("/api/dvr/backups/delete", { name, confirm: true }, { timeout: 15000 }),
   dvrBackupRestore: (name) => post("/api/dvr/backups/restore", { name, confirm: true }, { timeout: 330000 }),
   dvrBackupUpload: (formData) => postFormData("/api/dvr/backups/restore/upload", formData),

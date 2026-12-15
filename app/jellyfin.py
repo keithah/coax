@@ -522,10 +522,11 @@ class Jellyfin:
                 # the replacement tuner and orphan that guide. The foreign guide this
                 # replaces keeps its own reference in its destination's block record.
                 tuner_fields["guide_id"] = recorded_guide
-            elif tuner_id != recorded_tuner and (entry.get("guide_id") or "") != recorded_guide:
-                # No chosen guide to seed and the entry's guide id is not this record's:
-                # clear it, or a later retry/Remove on this server could adopt or delete
-                # an unrelated guide carrying that id under this destination's stamp.
+            elif (entry.get("guide_id") or "") != recorded_guide:
+                # No chosen guide to seed and the entry's guide id is not this record's
+                # (even when the tuner id is unchanged): clear it, or a later Remove on
+                # this server — the entry is about to be stamped for dest_url — could
+                # adopt or delete an unrelated guide carrying that id.
                 tuner_fields["guide_id"] = ""
             self._live_save(lineup_id, dest_url=dest_url, **tuner_fields)
             entry = dict(self.state["livetv"][lineup_id])
@@ -594,6 +595,9 @@ class Jellyfin:
             settings = cfg.get(self.DEST) or {}
             tuner_id, guide_id = self._live_recorded(cfg, lineup_id)
             before_added = str((self.state.get("livetv", {}).get(lineup_id) or {}).get("added_at") or "")
+            _lu0 = _find_live_lineup(cfg, lineup_id, missing_ok=True)
+            before_had_block = _lu0 is not None and self.DEST in _lu0
+            before_blk = dict((_lu0 or {}).get(self.DEST) or {})
             if not tuner_id and not guide_id:
                 lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True)
                 had_block = lineup is not None and self.DEST in lineup
@@ -621,6 +625,13 @@ class Jellyfin:
                 # ids are not the ones just removed — popping it would strand its opt-in
                 # (its queued provision then never sees a block to act on).
                 blk = lu.get(self.DEST) or {}
+                # The block changed while the deletes ran (a lineup recreated and re-opted
+                # under the same id, its fresh {} opt-in included): it is not the block
+                # this Remove set out to clear, whatever its stamps say — keep it. This
+                # guards the no-recorded-ids path too, where the ids tests below would
+                # otherwise pop a fresh empty opt-in that happens to match "" == "".
+                if (self.DEST in lu) != before_had_block or dict(blk) != before_blk:
+                    return
                 # A newer incarnation (added_at past the one Remove started with, e.g.
                 # recreated and re-provisioned while deletes ran) keeps its block.
                 blk_added = str(blk.get("added_at") or "")

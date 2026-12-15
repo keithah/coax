@@ -1194,6 +1194,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
 const esc = (s) => String(s ?? "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const icon = () => ""; const fmtAgo = (v) => "ago(" + v + ")";
 let root = {}; const els = {};
+let cfg = { channels_dvr: { url: "http://dvr-a:8089" } };   // the list's DVR, bound into download links
 const $ = (sel) => (els[sel] ??= { innerHTML: "" });
 let dvrAdminStarted = false;
 let dvrAdminBackups = null, dvrAdminBackupsError = "";

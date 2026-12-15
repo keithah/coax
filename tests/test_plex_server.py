@@ -980,7 +980,9 @@ class FacadeTest(unittest.TestCase):
                       "tv.plex.providers.epg.xmltv:2/grid", "livetv://x",
                       urllib.parse.quote("/livetv/sessions/abc/index.m3u8", safe="")):
             self.assertTrue(plexserver._is_livetv_ref(value), value)
-        for value in ("/library/metadata/101", "library://x/item/%2Flibrary%2Fmetadata%2F101", "", None):
+        for value in ("/library/metadata/101", "library://x/item/%2Flibrary%2Fmetadata%2F101", "", None,
+                      "http://livetv.example.com/movie/123",   # hostname contains livetv: a VOD title, not Live TV
+                      "https://cdn.example.com/a/livetv-notes/123"):
             self.assertFalse(plexserver._is_livetv_ref(value), value)
 
     def test_livetv_refs_pass_through_to_the_sidecar(self):

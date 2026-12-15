@@ -3757,6 +3757,14 @@ class Handler(BaseHTTPRequestHandler):
         missing backup, and forwards the length when the DVR sends one. Returns None: the
         answer is already on the wire."""
         self._stream_socket()
+        # The list that linked here was read from one DVR; if the configured DVR has
+        # since changed (another tab saved a new URL), refuse rather than fetch a
+        # same-named backup from the wrong server. No dest param = unbound (older links).
+        listed_dvr = self.query.get("dvr")
+        if listed_dvr:
+            current = str(((self.app.store.get().get("channels_dvr") or {}).get("url") or "")).strip().rstrip("/")
+            if listed_dvr.strip().rstrip("/") != current:
+                raise ApiError(409, "the Channels DVR changed since this backup was listed; reload the list")
         url, filename = self._dvradm("backup_download_request", self.query.get("name"))
         # RFC 5987: the fallback filename is header-safe (non-latin-1/control
         # chars become _, \ and " escaped), the real name rides pct-encoded in
@@ -5560,7 +5568,8 @@ class Handler(BaseHTTPRequestHandler):
                     livetv_mod = lazy("app.livetv")
                     syncer = livetv_mod.LiveSyncer(
                         self.app.store, dest, connector,
-                        prog_sync=livetv_mod.make_prog_sync(lambda: getattr(self.app, "browser", None))).register()
+                        prog_sync=livetv_mod.make_prog_sync(lambda: getattr(self.app, "browser", None),
+                                                            self.app.store.get)).register()
                     setattr(self.app, dest + "_live", syncer)
         return connector, syncer
 

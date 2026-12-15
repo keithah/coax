@@ -341,7 +341,7 @@ def _key_of(value):
     return text[at + len(marker):].strip("/").split("/")[0].split("?")[0]
 
 
-LIVETV_REF_MARKERS = ("livetv", "device://", "tv.plex.providers.epg.", "tv.plex.grabbers.hdhomerun")
+LIVETV_REF_MARKERS = ("/livetv/", "device://", "tv.plex.providers.epg.", "tv.plex.grabbers.hdhomerun")
 LIVETV_TRANSCODE_TTL = 7200.0   # a passed-through sidecar transcode session is live this long past its last request
 
 
@@ -351,7 +351,9 @@ def _is_livetv_ref(value):
     if not value:
         return False
     text = urllib.parse.unquote(str(value)).lower()
-    return any(marker in text for marker in LIVETV_REF_MARKERS)
+    # Path-segment match, not a bare substring: a VOD address whose hostname merely
+    # contains "livetv" (livetv.example.com) is a library title, not a Live TV ref.
+    return text.startswith("livetv://") or any(marker in text for marker in LIVETV_REF_MARKERS)
 
 
 def _xml_dict(element):

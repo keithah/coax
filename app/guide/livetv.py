@@ -296,7 +296,7 @@ def _prune_inflight(lineup_id):
             _inflight.pop(lineup_id, None)
 
 
-def prepare_lineups(cfg, browser, now=None, only=None):
+def prepare_lineups(cfg, browser, now=None, only=None, get_cfg=None):
     """Synchronously regenerate every ever-requested lineup whose cache key has changed.
 
     Called from the Timer thread (every CHECK_SECONDS). Blocks on the per-lineup inflight lock
@@ -360,14 +360,18 @@ def prepare_lineups(cfg, browser, now=None, only=None):
 
         # Recheck the key AFTER acquiring the lock (another thread may have just regenerated),
         # and recompute it fresh: inputs that changed while we waited make this pass's cfg
-        # stale — skip rather than overwrite the newer build with last-pass content.
+        # stale — skip rather than overwrite the newer build with last-pass content. With a
+        # get_cfg the recheck reads the CURRENT config, not this pass's snapshot: two keys
+        # derived from the same stale cfg would agree with each other while a newer config
+        # B already built the guide this render is about to overwrite.
         try:
             with _guard:
                 built = _built_key.get(lineup_id)
-            fresh_key = _cache_key(lineup_id, cfg, browser)
+            fresh_cfg = get_cfg() if get_cfg is not None else cfg
+            fresh_key = _cache_key(lineup_id, fresh_cfg, browser)
             if fresh_key is None or built == fresh_key or fresh_key != current_key:
                 continue   # regenerated, uncomputable, or inputs moved on while waiting
-            result, written = _generate_written(lineup_id, cfg, browser, now=now)
+            result, written = _generate_written(lineup_id, fresh_cfg, browser, now=now)
             with _guard:
                 if result and written:
                     _built_key[lineup_id] = current_key

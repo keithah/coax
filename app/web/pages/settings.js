@@ -246,7 +246,7 @@ function dvrAdminBackupsHtml(data, error) {
     const last = dvrAdminText(data.last_backup);
     const rows = dvrAdminItems(data, "backups", "items").map((b) => {
       const name = dvrAdminField(b, "name", "Name");
-      const download = name ? `<a href="${esc(api.dvrBackupDownloadURL(name))}" download>Download</a>` : "—";
+      const download = name ? `<a href="${esc(api.dvrBackupDownloadURL(name, cfg?.channels_dvr?.url || ""))}" download>Download</a>` : "—";
       return `<tr><td>${esc(name || "—")}</td><td>${esc(dvrAdminField(b, "time", "Time") || "—")}</td><td>${download}</td></tr>`;
     }).join("");
     body = `<p class="small" style="margin:0">Last backup: <strong>${last ? esc(last) : "not reported"}</strong></p>`
