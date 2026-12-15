@@ -741,7 +741,7 @@ class Syncer:
         # Whole-guide refresh state, on disk so a restart keeps it: lineups owed one (it failed), and numbers a
         # channel left since the last one ({number: channel id}, every lineup: DVR numbers are one space).
         self._guide_state_path = os.path.join(os.path.dirname(store.path), GUIDE_STATE_FILE)
-        self._owed, self._freed = self._load_guide_state()
+        self._owed, self._freed, self._refused = self._load_guide_state()
         self._saved_guide_state = self._guide_state()
         # Why the last whole-guide refresh failed; warned once per streak. One owed from before a restart keeps the card warning.
         self._refresh_error = "Not sent yet: coax restarted before Channels DVR took it." if self._owed else ""
@@ -862,7 +862,8 @@ class Syncer:
             for lineup_id in list(self.baseline):
                 if lineup_id not in lineups:
                     gone = self.baseline.pop(lineup_id, None) or {}
-                    self._refused.pop(lineup_id, None)
+                    if self._refused.pop(lineup_id, None):
+                        self._save_guide_state()
                     # Its numbers are freed: another lineup's channel landing on one gets its old programs.
                     self._freed.update(_owners((gone.get("numbers") or {}).items()))
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
@@ -1009,7 +1010,8 @@ class Syncer:
             log.exception("held recordings could not be scheduled")
 
     def _guide_state(self):
-        return {"owed": sorted(self._owed), "freed": dict(self._freed)}
+        return {"owed": sorted(self._owed), "freed": dict(self._freed),
+                "refused": {lid: sorted(parts) for lid, parts in self._refused.items() if parts}}
 
     def _load_guide_state(self):
         try:
@@ -1019,12 +1021,16 @@ class Syncer:
             if not (isinstance(owed, list) and all(isinstance(x, str) for x in owed) and isinstance(freed, dict)
                     and all(isinstance(v, str) for v in freed.values())):
                 raise ValueError("not a guide state")
-            return set(owed), dict(freed)
+            refused_raw = data.get("refused") or {}
+            refused = ({str(k): {p for p in v if p in ("ts", "hls")}
+                        for k, v in refused_raw.items() if isinstance(v, list)}
+                       if isinstance(refused_raw, dict) else {})
+            return set(owed), dict(freed), {k: v for k, v in refused.items() if v}
         except FileNotFoundError:
-            return set(), {}
+            return set(), {}, {}
         except (OSError, ValueError, AttributeError, TypeError):
             log.exception("could not read %s; no whole-guide refresh owed", self._guide_state_path)
-            return set(), {}
+            return set(), {}, {}
 
     def _save_guide_state(self):
         state = self._guide_state()
@@ -1178,6 +1184,7 @@ class Syncer:
                 def refuse(part, clash, verb):
                     refused_parts.add(part)
                     self._refused.setdefault(lineup_id, set()).add(part)
+                    self._save_guide_state()   # persisted: a restart must not strand the owed write
                     result.update(ok=False, error="lineup %s would share Channels DVR source %s with lineup %s; "
                                                   "refusing to %s it (delete one lineup and recreate it under "
                                                   "another id)" % (lineup_id, clash[0], clash[1], verb))
@@ -1201,8 +1208,6 @@ class Syncer:
                         _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id, part),
                               source_payload(cfg, lineup_id, opts, part))
                         result["source_updated"] = True
-                        if lineup_id in self._refused:
-                            self._refused[lineup_id].discard(part)
                         self._fire_pushed()   # this source may have changed: drop the cached answer now
                 # Recorded before each call: a refresh that times out here may still have been
                 # carried out at the DVR, and its change must not hide behind the failure.
@@ -1223,6 +1228,14 @@ class Syncer:
                         result["refreshed_hls"] = True
                         refresh_source(cfg, lineup_id, "hls")
                         self._fire_pushed()
+                # A retried part's marker clears only now — after its PUT, reload and guide above
+                # all succeeded — so a failure anywhere keeps it owed for the next pass.
+                for part in retry_parts:
+                    if part not in refused_parts and lineup_id in self._refused:
+                        self._refused[lineup_id].discard(part)
+                if lineup_id in self._refused and not self._refused[lineup_id]:
+                    del self._refused[lineup_id]
+                self._save_guide_state()
                 if old_limit:
                     # Only once the source is reloaded: a failed sync rewrites it again on the next try.
                     def mark(c):
@@ -1297,7 +1310,8 @@ class Syncer:
                 self._fire_pushed()
                 raise
             self.mark_synced(lineup_id)
-            self._refused.pop(lineup_id, None)   # the Add just wrote every part: no retry is owed
+            if self._refused.pop(lineup_id, None):
+                self._save_guide_state()   # the Add just wrote every part: no retry is owed
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],
                                        "source_updated": True}

@@ -1674,7 +1674,9 @@ function autoNumberModal() {
     const start = Number($("#anStart", m.el).value) || 1, step = Number($("#anStep", m.el).value) || 1, only = $("#anOnly", m.el).checked;
     // A number another channel (or a live game row) of the same lineup already has would be sent twice
     // to Channels DVR; positional lineups send no stored numbers, so none can clash there.
-    await loadView();   // fresh game rows: a game that started since the last poll must clash, one that ended must not block
+    // Refresh the holder records (fast, local) but not the lineup view: that read can wait out its
+    // 60 s DVR timeout while the server rechecks games and holders under its lock anyway.
+    try { const chans = await api.listChannels(); if (S === st && chans) S.channels = chans; } catch { /* keep the loaded records */ }
     if (!S || S !== st || m.closed) return;   // Cancel/Escape or a page change meanwhile: renumber nothing
     const clash = numberClashes(ids, autoNumberNear(ids), start, step, only, positionalLineups());
     if (clash.length) { toast("Numbers clash", `${clash.slice(0, 5).join(", ")}${clash.length > 5 ? "…" : ""} would be given twice, or belong to another channel in the same lineup. Start somewhere free, or use a step of 1 or more.`, "warn", 8000); return; }
@@ -1885,17 +1887,24 @@ async function offerUnsaved() {
     confirm: "Save them",
   });
   if (!ok) { try { localStorage.removeItem("coax.unsaved"); } catch {} return; }
-  let n = 0;
+  let n = 0, dropped = 0;
   const left = [];
   for (const x of saved.entries) {
     try {
       if (x.add_streams || x.guide) await api.applyChannels([x]);
       else if (x.streams) await api.updateChannel(x.id, { streams: x.streams });
       n++;
-    } catch (err) { if (err?.status !== 404 && err?.status !== 400) left.push(x); }   // 400 (e.g. keep-one) will never succeed: drop it instead of re-offering forever
+    } catch (err) {
+      // Only the permanent keep-one refusal drops its entry; other 400s (a game-held number, a
+      // source clash) can clear later, so those stay saved for the next visit's replay.
+      if (err?.status === 400 && err?.body?.code === "keep_one_enabled") dropped++;
+      else if (err?.status !== 404) left.push(x);
+    }
   }
   try { left.length ? localStorage.setItem("coax.unsaved", JSON.stringify({ at: saved.at, entries: left })) : localStorage.removeItem("coax.unsaved"); } catch {}
-  toast(left.length ? `${n} saved, ${left.length} still not saved` : "Saved", left.length ? "They will be offered again next time." : `${n} channel${n === 1 ? "" : "s"} restored`, left.length ? "warn" : "ok");
+  toast(left.length ? `${n} saved, ${left.length} still not saved` : dropped ? "Some changes discarded" : "Saved",
+        left.length ? "They will be offered again next time." : dropped ? `${dropped} saved change${dropped === 1 ? "" : "s"} can no longer be applied and ${dropped === 1 ? "was" : "were"} dropped.` : `${n} channel${n === 1 ? "" : "s"} restored`,
+        left.length || dropped ? "warn" : "ok");
   if (S) await reload();
 }
 function downloadUnsaved() {

@@ -356,7 +356,6 @@ class AddTests(DvrTestCase):
             ch["name"] = "Cable One Renamed"
             ch["guide"]["station_id"] = "999"
         self.store.update(break_cable)
-        # ca-ble needs a dvr block for sync_all to consider it at all; cable is the pass under test.
         syncer.sync_all(tick=True)
         result = syncer.last_result("cable")
         self.assertFalse(result["ok"])
@@ -365,6 +364,17 @@ class AddTests(DvrTestCase):
         calls_after = self.fake.calls()[marker:]
         self.assertNotIn(("POST", "/providers/m3u/sources/coaxcable/refresh"), calls_after)
         self.assertFalse(any(path.startswith("/dvr/lineups/") for _m, path in calls_after))
+        # Round 36: once the clash clears (ca-ble deleted), cable's refused TS part is written,
+        # reloaded and its skipped guide downloaded on the next pass.
+        self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "ca-ble"]))
+        marker2 = len(self.fake.calls())
+        syncer.sync_all(tick=True)
+        self.assertTrue(syncer.last_result("cable")["ok"])
+        calls2 = self.fake.calls()[marker2:]
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcable"), calls2)
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcable/refresh"), calls2)
+        self.assertTrue(any(path.startswith("/dvr/lineups/") and "coaxcable" in path
+                            for _m, path in calls2))
 
     def test_split_sync_refreshes_and_downloads_the_hls_part_alone(self):
         self.split_config()

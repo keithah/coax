@@ -534,10 +534,10 @@ class Split(Case):
             {"lineup": "news-hls", "id": "coax-1", "number": "40", "name": "HLS Cats"},
             {"lineup": "news-hls", "id": "coax-9", "number": "99", "name": "Stray Thing"}])
         self.assertEqual(view["others"], [])
-        # Round 34: news's refused HLS part reads as not in the DVR (never diffed against the
-        # other lineup's channels); the owning lineup reads added.
+        # Round 36: a refused part no longer hides the lineup's real part: news reads added via
+        # its TS source (its HLS rows simply carry no diffs), and so does the owner.
         self.assertEqual({l["id"]: l["added"] for l in view["lineups"]},
-                         {"news": False, "news-hls": True})
+                         {"news": True, "news-hls": True})
 
     def test_split_missing_part_is_not_added(self):
         cfg = config([self.hls(1, "HLS Cats", "40", "111"), self.ts(2, "TS Cats", "41", "222")],
@@ -1728,6 +1728,53 @@ class Orders(Served):
         with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]):
             code, body = self.put_channel(1, {"lineups": ["main", "kids"]})
             self.assertEqual(code, 200)
+
+    def test_promoting_a_ts_stream_into_a_split_collision_is_stale(self):
+        # Round 36: main is all-HLS (legacy single source at coaxmain); promoting a TS backup
+        # on channel 8 splits main, and its HLS part would take main-hls's source: stale.
+        def setup(cfg):
+            cfg["channels"] = [
+                channel(7, "HLS One", "47", "111", streams=[{"provider": "p1", "stream_id": "7", "format": "hls",
+                                                             "url": "https://example.invalid/7.m3u8"}]),
+                channel(8, "HLS Two", "48", "111", streams=[{"provider": "p1", "stream_id": "8", "format": "hls",
+                                                             "url": "https://example.invalid/8.m3u8"}])]
+            cfg["lineups"] = [{"id": "main", "name": "Main", "channels": [7, 8], "direct_hls": True},
+                              {"id": "main-hls", "name": "Main HLS", "channels": [7]}]
+        catalog.atomic_write_json(catalog.cache_path("p1"), {"streams": [
+            {"stream_id": "7", "name": "Raccoon 7", "group": "News", "station_id": "111",
+             "format": "hls", "url": "https://example.invalid/7.m3u8"},
+            {"stream_id": "8", "name": "Raccoon 8", "group": "News", "station_id": "111",
+             "format": "hls", "url": "https://example.invalid/8.m3u8"},
+            {"stream_id": "9", "name": "Raccoon 9", "group": "News", "station_id": "111",
+             "format": "ts", "url": "https://example.invalid/9.ts"}], "groups": []})
+        self.store.update(setup)
+        code, body = self.post({"id": 8, "was": [{"provider": "p1", "stream_id": "8"}],
+                                "streams": [{"provider": "p1", "stream_id": "9"},
+                                            {"provider": "p1", "stream_id": "8"}]})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [8]}))
+        self.assertEqual(self.stored(8), [{"provider": "p1", "stream_id": "8", "format": "hls",
+                                           "url": "https://example.invalid/8.m3u8"}])
+
+    def test_adding_a_stream_that_sends_the_channel_at_a_game_number_is_stale(self):
+        # Round 36: channel 1 sits at 6000 while its only provider is off (unsent); adding a
+        # stream from a switched-on provider sends it beside the live game: stale.
+        def setup(cfg):
+            cfg["providers"].append({"id": "p2", "name": "Two", "type": "xtream",
+                                     "server": "http://host2.example", "groups": ["News"],
+                                     "lines": [{"id": "l1", "name": "Line", "username": "u", "password": "p"}]})
+            cfg["providers"][0]["enabled"] = False
+            cfg["channels"][0]["number"] = "6000"
+            cfg["channels"][0]["streams"] = refs("1")
+        catalog.atomic_write_json(catalog.cache_path("p2"),
+                                  {"streams": [{"stream_id": "1", "name": "Raccoon 1", "group": "News",
+                                                "station_id": "111"}], "groups": []})
+        self.store.update(setup)
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]):
+            code, body = self.post({"id": 1, "was": refs("1"),
+                                    "streams": [{"provider": "p2", "stream_id": "1"},
+                                                {"provider": "p1", "stream_id": "1"}]})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
+        self.assertEqual(self.stored(1), refs("1"))
 
     def test_lineup_create_rejects_a_source_key_collision(self):
         # Rounds 29-30: split "news" serves M3U-coaxnewshls for its HLS part, the same source a

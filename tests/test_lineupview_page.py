@@ -910,14 +910,15 @@ return [[sharedAtOpen, sharedAfterPrune], calls];""")
         self.assertEqual([c for c in got[1] if c[0] == "toast" and c[1] == "Nothing to renumber"], [])
 
     def test_auto_number_cancel_during_the_fresh_read_sends_nothing(self):
-        # Round 27: Renumber awaits a fresh lineup view before its clash check. Cancel/Escape
-        # closing the dialog during that wait (m.closed) stops the write entirely.
+        # Rounds 27/36: Renumber refreshes the channel records before its clash check (the slow
+        # lineup-view read is no longer awaited). Cancel/Escape closing the dialog during that
+        # wait (m.closed) stops the write entirely.
         chans = [{"id": 1, "number": "40", "lineups": ["main"]}, {"id": 3, "number": "", "lineups": ["main"]}]
         setup = """
 const calls = [];
 const channels = %s;
 const okBtn = { onclick: null };
-let modal = null, releaseView = null;
+let modal = null, releaseChannels = null;
 const stubs = { "#anLineup": { value: "" }, "#anShared": { textContent: "" }, "#anStart": { value: "50" },
   "#anStep": { value: "1" }, "#anOnly": { checked: false }, "[data-ok]": okBtn };
 const $ = (sel) => stubs[sel];
@@ -930,12 +931,13 @@ const shownUnder = () => "";
 const sorter = () => () => 0;
 const toast = (...a) => calls.push(["toast", ...a]);
 const toastError = (...a) => calls.push(["toastError", ...a]);
-const api = { autonumber: async (b) => { calls.push(["autonumber", b]); return { numbers: {} }; } };
+const api = { autonumber: async (b) => { calls.push(["autonumber", b]); return { numbers: {} }; },
+  listChannels: () => new Promise((r) => { releaseChannels = r; }) };
 const visibleChannels = () => channels;
 const lineupsOf = (c) => c.lineups || [];
 const chById = (id) => channels.find((c) => c.id === id);
 const renderRows = () => {};
-const loadView = () => new Promise((r) => { releaseView = r; });
+const loadView = () => {};
 let S = { selected: new Set([3]), view: null, lineup: "", filter: "all", q: "",
   lineups: [{ id: "main", channels: [1, 3] }], channels, offLineups: new Set(), pending: new Map() };
 """ % json.dumps(chans) + grab("positionalLineups") + grab("autoNumberNear") + grab("autoNumberModal")
@@ -943,7 +945,7 @@ let S = { selected: new Set([3]), view: null, lineup: "", filter: "all", q: "",
 autoNumberModal();
 const pending = okBtn.onclick({ currentTarget: okBtn });
 modal.close();
-releaseView();
+releaseChannels(channels);
 await pending;
 return calls;""")
         self.assertEqual(got, [])
@@ -5113,25 +5115,39 @@ return [visit2.channels[0].enabled, visit2.channels[0].guide.station_id, calls];
         # Round 35: the later visit reloads its records instead of taking the stale merge.
         self.assertEqual(got, [True, "new", [False, ["reload"]]])
 
-    def test_offer_unsaved_drops_an_entry_the_server_refuses(self):
-        # Round 35: a replayed entry the server permanently refuses (400, e.g. keep-one-enabled)
-        # is dropped from storage instead of being re-offered on every visit.
+    def test_offer_unsaved_drops_only_permanent_refusals(self):
+        # Rounds 35-36: a keep-one refusal (400 with code keep_one_enabled) drops its entry with a
+        # discard toast; any other 400 (a game-held number, a clash) is recoverable and stays saved.
         setup = """
 const calls = [];
-const store = { v: JSON.stringify({ at: 1, entries: [{ id: 2, streams: [{ provider: "p1", stream_id: "1", disabled: true }] }] }) };
+const entry = { id: 2, streams: [{ provider: "p1", stream_id: "1", disabled: true }] };
+const store = { v: JSON.stringify({ at: 1, entries: [entry] }) };
 const localStorage = { getItem: () => store.v,
   setItem: (k, v) => { store.v = v; calls.push(["setItem", v]); },
   removeItem: () => { store.v = null; calls.push(["removeItem"]); } };
 const confirmDialog = async () => true;
-const api = { updateChannel: async () => { const e = new Error("keep one"); e.status = 400; throw e; },
+let errCode = "keep_one_enabled";
+const api = { updateChannel: async () => { const e = new Error("refused"); e.status = 400; e.body = errCode ? { code: errCode } : {}; throw e; },
               applyChannels: async () => {} };
 const toast = (...a) => calls.push(["toast", ...a]);
 let S = null;
 """ + grab("offerUnsaved")
         got = self.run_js_async(setup, """
 await offerUnsaved();
-return [store.v, calls];""")
-        self.assertEqual(got, [None, [["removeItem"], ["toast", "Saved", "0 channels restored", "ok"]]])
+const first = [store.v, calls.slice()];
+calls.length = 0;
+errCode = null;
+store.v = JSON.stringify({ at: 1, entries: [entry] });
+await offerUnsaved();
+return [...first, store.v !== null, calls];""")
+        self.assertEqual(got, [None, [["removeItem"],
+                                      ["toast", "Some changes discarded",
+                                       "1 saved change can no longer be applied and was dropped.", "warn"]],
+                               True,
+                               [["setItem", json.dumps({"at": 1, "entries": [
+                                   {"id": 2, "streams": [{"provider": "p1", "stream_id": "1", "disabled": True}]}]},
+                                   separators=(",", ":"))],
+                                ["toast", "0 saved, 1 still not saved", "They will be offered again next time.", "warn"]]])
 
     def test_follow_reconcile_failure_never_replaces_a_checked_view_with_an_unchecked_one(self):
         # Rounds 24-27: a depth-2 read that is both mismatched and unchecked, whose quiet reload

@@ -3231,7 +3231,8 @@ class Handler(BaseHTTPRequestHandler):
             if "streams" in body \
                     and any(not r.get("disabled") for r in channel["streams"]) \
                     and not any(not r.get("disabled") for r in body["streams"]):
-                raise bad_request("keep at least one stream of the channel enabled")
+                raise ApiError(400, "keep at least one stream of the channel enabled",
+                               {"code": "keep_one_enabled"})
             for key in ("number", "name", "group", "logo", "enabled", "streams"):
                 if key in body:
                     channel[key] = body[key]
@@ -3592,6 +3593,7 @@ class Handler(BaseHTTPRequestHandler):
             # have changed since the preview (the catalogs are read for switched-off providers too).
             picked = {str(p["id"]): {str(g) for g in p.get("groups") or []}
                       for p in cfg["providers"] if p.get("enabled", True) is not False}
+            from app.guide import output as _output
             updated, stale = [], []
             for cid, was, streams in items:
                 channel = channels.get(cid)
@@ -3648,8 +3650,53 @@ class Handler(BaseHTTPRequestHandler):
                         saved.append({"provider": r["provider"], "stream_id": r["stream_id"]})
                 if saved == channel["streams"]:
                     continue   # the order as stored: nothing to write or announce
+                # Resulting-state guards (the channel PUT's): promoting/adding a stream can split a
+                # direct-HLS lineup into a source collision, or newly send the channel at a live
+                # game's number. Either makes this channel stale, never a batch failure.
+                containing = [l for l in cfg["lineups"] if cid in l["channels"]]
+                orig_clashes = {l["id"]: lineup_source_clashes(cfg, l) for l in containing}
+                orig_sent = set()
+                for _l in containing:
+                    if isinstance(_l.get("start_number"), int) and not isinstance(_l.get("start_number"), bool):
+                        continue
+                    if _l.get("number_lineup") or ((_l.get("dvr") or {}).get("numbering") == "ignore"):
+                        continue
+                    try:
+                        if cid in {ch["id"] for ch in _output.listed_channels(cfg, _l["id"])}:
+                            orig_sent.add(_l["id"])
+                    except Exception:  # noqa: BLE001 - treated as sent, like the PUT guard's baseline
+                        log.warning("could not tell whether lineup %s sends channel %s for a stream order",
+                                    _l["id"], cid)
+                        orig_sent.add(_l["id"])
+                before_streams = channel["streams"]
                 # A stored ref keeps its dict ("disabled" survives); a new one is stored clean, never disabled.
                 channel["streams"] = saved
+                bad = any(lineup_source_clashes(cfg, l) - orig_clashes.get(l["id"], set())
+                          for l in containing if cid in l["channels"])
+                if not bad and channel.get("enabled", True) is not False:
+                    value = number_value(str(channel.get("number") or ""))
+                    if value is not None:
+                        for lineup in containing:
+                            if isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
+                                continue
+                            if lineup.get("number_lineup") or ((lineup.get("dvr") or {}).get("numbering") == "ignore"):
+                                continue
+                            if lineup["id"] in orig_sent:
+                                continue
+                            try:
+                                if cid not in {ch["id"] for ch in _output.listed_channels(cfg, lineup["id"])}:
+                                    continue
+                                held = {number_value(str(n)) for _ch, n, _nm in _output.games(cfg, lineup)}
+                            except Exception:  # noqa: BLE001 - a failed lookup must not fail the order
+                                log.warning("could not list game channels of lineup %s for a stream order", lineup["id"])
+                                continue
+                            if value in held:
+                                bad = True
+                                break
+                if bad:
+                    channel["streams"] = before_streams
+                    stale.append(cid)
+                    continue
                 updated.append(cid)
             if not updated:
                 outcome.append({"updated": updated, "stale": stale})

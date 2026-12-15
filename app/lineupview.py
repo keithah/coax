@@ -78,7 +78,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         elif isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
             note = "start number"
         # added is False when Channels DVR was read and lacks any of the lineup's sources (a split lineup has two).
-        added = devices is None or all(device is not None for device in source.values())
+        added = devices is None or all(source[p] is not None for p in parts if p not in refused)
         first = str(dvr_opts.get("start_number") or "")
         # The number Channels DVR assigns under "ignore": its start number plus the channel's place in its
         # own part source (as channels_dvr._numbers computes it), counted per part over the playlist order.
