@@ -168,6 +168,20 @@ class ConnectTests(unittest.TestCase):
         self.assertFalse(self.settings()["live_enabled"])
         self.assertEqual(self.settings()["token"], "")
 
+    def test_disconnect_does_not_undo_a_sign_in_landing_during_logout(self):
+        # A Quick Connect sign-in completing while the logout call runs writes a newer
+        # token; disconnect must clear only the session it logged out, not that one.
+        self.store.cfg["jellyfin"].update(url=self.fake.url, token=TOKEN, enabled=True, live_enabled=True)
+
+        def logout(url, token):
+            self.store.update(lambda c: c["jellyfin"].update(token="fresh-token", user="amy"))
+
+        self.jelly._logout = logout
+        self.jelly.disconnect()
+        self.assertEqual(self.settings()["token"], "fresh-token")
+        self.assertTrue(self.settings()["enabled"])
+        self.assertTrue(self.settings()["live_enabled"])
+
     def test_folder_check_sees_the_shared_folder_and_cleans_up(self):
         self.store.cfg["jellyfin"].update(url=self.fake.url, token=TOKEN)
         answer = self.jelly.check_folder()

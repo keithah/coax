@@ -1366,8 +1366,12 @@ class Jellyfin:
 
         def forget(cfg):
             jellyfin = cfg.setdefault("jellyfin", {})
-            jellyfin.update(token="", user="")
-            if not (jellyfin.get("api_key") or "").strip():
+            # Clear only the session that was logged out: a Quick Connect sign-in landing
+            # during the logout call writes a newer token, and blindly clearing here
+            # would silently undo it (and force both outputs off under it).
+            if (jellyfin.get("token") or "") == (settings.get("token") or ""):
+                jellyfin.update(token="", user="")
+            if not (jellyfin.get("token") or "").strip() and not (jellyfin.get("api_key") or "").strip():
                 # Nothing left to call Jellyfin with: pause both, or validation rightly
                 # refuses a live-only setup with no credential at all (and the token
                 # would survive the failed save, pointing at a logged-out session).

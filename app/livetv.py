@@ -183,6 +183,8 @@ class LiveSyncer:
         self.baseline = {}                   # lineup id -> snapshot last applied to the dest
         self.results = {}                    # lineup id -> last sync result for the UI
         self._owed = set()                   # lineup ids whose last provision or refresh failed (retried every pass)
+        self._queue_gen = {}                 # lineup id -> queue() count: a queue landing mid-provision must survive that provision's settle
+        self._cfg_gen = 0                    # meaningful config saves: an A->B->A save during provisioning is invisible to snapshot compares
         self._gone = set()                   # deleted lineup ids whose remote cleanup is still owed
         self._state_corrupt = False          # the saved state was unreadable: nothing is known applied
         self._running = 0
@@ -384,6 +386,7 @@ class LiveSyncer:
         if not self._meaningful_change(old_cfg, new_cfg):
             return
         with self._state_lock:
+            self._cfg_gen += 1
             self._due = time.monotonic() + self.debounce
         self._wake.set()
 
@@ -496,21 +499,23 @@ class LiveSyncer:
                     now_existing = {str(l.get("id")) for l in now_cfg.get("lineups") or []}
                 except Exception:  # noqa: BLE001 - unreadable config: keep the snapshot view
                     now_opted, now_existing = opted, existing
-                if lineup_id in now_opted or str(lineup_id) in now_existing:
-                    # Back in the config (opted in or just present): no longer a deleted lineup.
-                    # A gone id that reappears opted in is a reused id, and its remote objects
-                    # were queued for deletion as a deleted lineup's: force re-provisioning
-                    # (pop the stale baseline, mark owed) instead of silently discarding the
-                    # marker and assuming the old registration still matches. The sweep above
-                    # already popped the baseline when the lineup disappeared; pop again for
-                    # a marker restored across a restart, so nothing stale is trusted.
-                    reused = lineup_id in now_opted
+                if lineup_id in now_opted:
+                    # Back in the config opted in: no longer a deleted lineup. A gone id that
+                    # reappears opted in is a reused id, and its remote objects were queued
+                    # for deletion as a deleted lineup's: force re-provisioning (pop the stale
+                    # baseline, mark owed) instead of silently discarding the marker and
+                    # assuming the old registration still matches. The sweep above already
+                    # popped the baseline when the lineup disappeared; pop again for a marker
+                    # restored across a restart, so nothing stale is trusted.
                     self._gone.discard(lineup_id)
-                    if reused:
-                        self.baseline.pop(lineup_id, None)
-                        self._owed.add(lineup_id)
+                    self.baseline.pop(lineup_id, None)
+                    self._owed.add(lineup_id)
                     self._persist()
                     continue
+                # Present again but NOT opted in (recreated without the dest block): the old
+                # remote tuner/guide still exist and nothing will ever clean them up if the
+                # marker is dropped here — fall through and remove them below. (The remove
+                # itself rechecks incarnations before clearing any block.)
                 try:
                     self.connector.remove(lineup_id)
                 except Exception:  # noqa: BLE001 - keep it queued for the next pass
@@ -556,6 +561,7 @@ class LiveSyncer:
             if lineup is None or livetvdocs.DEST_BLOCKS[self.dest] not in lineup \
                     or not live_on(cfg, self.dest):
                 return None
+            queued_at_start = self._queue_gen.get(lineup_id, 0)
             result = {"at": _iso_now(), "ok": True, "error": "", "created": False}
             try:
                 new = self.snapshot_func(cfg, lineup_id)
@@ -615,11 +621,13 @@ class LiveSyncer:
                 # pass instead. The programmes document is settled first (see _settle_prog), so the
                 # baseline carries the stamp the provisioned guide actually serves.
                 self._settle_prog(lineup_id)
+                with self._state_lock:
+                    cfg_gen_at_applied = self._cfg_gen
                 applied = self.snapshot_func(self.store.get(), lineup_id)
                 answer = self.connector.provision(lineup_id)
                 result["created"] = bool((answer or {}).get("created"))
                 self.baseline[lineup_id] = applied
-                if refresh_failed or built_from != _sans_xml(applied) or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
+                if refresh_failed or built_from != _sans_xml(applied) or self._queue_gen.get(lineup_id, 0) != queued_at_start or self._cfg_gen != cfg_gen_at_applied or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
                     # The guide rebuild did not land, or the config moved while the connector
                     # was provisioning (it may have applied inputs other than `applied`):
                     # keep the lineup owed so the next pass retries whole instead of
@@ -658,6 +666,7 @@ class LiveSyncer:
         """Provision under the sync lock and remember the applied state, so the next pass does not repeat it."""
         with self.lock:
             before = self.baseline.get(lineup_id)
+            queued_at_start = self._queue_gen.get(lineup_id, 0)
             refresh_failed = False
             refresh_cfg = self.store.get()
             built_from = _sans_xml(self.snapshot_func(refresh_cfg, lineup_id))   # as in _sync
@@ -687,6 +696,8 @@ class LiveSyncer:
             # remote writes (a Base URL change mid-flight must stay owed for the next pass).
             # The programmes document is settled first, as in _sync (see _settle_prog).
             self._settle_prog(lineup_id)
+            with self._state_lock:
+                cfg_gen_at_applied = self._cfg_gen
             applied = self.snapshot_func(self.store.get(), lineup_id)
             try:
                 answer = self.connector.provision(lineup_id)
@@ -699,7 +710,7 @@ class LiveSyncer:
                 self._persist()
                 raise
             self.baseline[lineup_id] = applied
-            if refresh_failed or built_from != _sans_xml(applied) or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
+            if refresh_failed or built_from != _sans_xml(applied) or self._queue_gen.get(lineup_id, 0) != queued_at_start or self._cfg_gen != cfg_gen_at_applied or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
                 self._owed.add(lineup_id)   # as in _sync: config moved mid-provision, retry whole
             else:
                 self._owed.discard(lineup_id)
@@ -745,6 +756,7 @@ class LiveSyncer:
         self._owed.add(lineup_id)
         self.baseline.pop(lineup_id, None)
         self._gone.discard(lineup_id)
+        self._queue_gen[lineup_id] = self._queue_gen.get(lineup_id, 0) + 1
 
     def seed_gone(self, lineup_id):
         """Seed owed-gone cleanup for a lineup already deleted from the config (the delete

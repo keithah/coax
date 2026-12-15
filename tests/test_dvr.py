@@ -1226,13 +1226,13 @@ class DvrAdminRestoreTests(DvrTestCase):
         seen = []
         state = {"restored": False, "fails_left": fail_polls}
 
-        # Real GET /dvr answers carry enabled (the shape _wait_up requires strictly);
-        # the capture answer keeps the bare {"path": …} shape for the path tests.
+        # Real GET /dvr answers carry enabled (the shape _wait_up requires strictly,
+        # and _before_path reads for its bounce evidence).
         def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
             seen.append((method, path, body, timeout))
             if method == "GET" and path == "/dvr":
                 if not state["restored"]:
-                    return {} if missing_path else {"path": self.PATH}
+                    return {} if missing_path else {"path": self.PATH, "enabled": True}
                 if state["fails_left"] > 0:
                     state["fails_left"] -= 1
                     raise dvr.DvrError("dvr is down", 503)
@@ -1455,6 +1455,34 @@ class DvrAdminRestoreTests(DvrTestCase):
         self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
         self.assertNotIn(("POST", "/dvr"), seen)
 
+    def test_wait_up_pre_disabled_server_needs_real_bounce_evidence(self):
+        # Disabled before dispatch: staying disabled proves no bounce, so the re-enable
+        # POST's own enabled answer afterwards is unconfirmed, never a false up. Real
+        # down evidence (a refused connection) still accepts normally.
+        for bounce, expected in ((False, "unconfirmed"), (True, "up")):
+            with self.subTest(bounce=bounce):
+                clock = _FakeClock()
+                state = {"enabled": False, "bounced": False}
+
+                def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False,
+                         state=state, bounce=bounce):
+                    if method == "GET" and path == "/dvr":
+                        if bounce and not state["bounced"]:
+                            state["bounced"] = True
+                            exc = dvr.DvrError("Connection refused", 503)
+                            exc.unanswered = True
+                            raise exc
+                        return {"path": self.PATH, "enabled": state["enabled"]}
+                    if method == "POST" and path == "/dvr":
+                        state["enabled"] = True
+                        return True
+                    raise AssertionError("unexpected call %s %s" % (method, path))
+
+                result = dvradmin._wait_up(self.cfg(), self.PATH, call, poll=1, timeout=3,
+                                           sleep=clock.sleep, clock=clock, before_enabled=False)
+                self.assertEqual(result["state"], expected)
+                self.assertEqual(result["path"], self.PATH)
+
     def test_restore_other_put_errors_propagate_with_no_poll_or_reenable(self):
         for exc in (dvr.DvrError("refused", 502),
                     dvr.DvrError("bad name", 400)):
@@ -1546,11 +1574,16 @@ class DvrAdminRestoreTests(DvrTestCase):
 
     def test_restore_disabled_through_deadline_is_still_down(self):
         clock = _FakeClock()
+        state = {"restored": False}
 
         def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
             if method == "GET" and path == "/dvr":
-                return {"path": self.PATH, "enabled": False}
-            if method in ("PUT", "POST"):
+                # Enabled at capture; after the restore PUT it stays disabled to the deadline.
+                return {"path": self.PATH, "enabled": not state["restored"]}
+            if method == "PUT":
+                state["restored"] = True
+                return True
+            if method == "POST":
                 return True
             raise AssertionError("unexpected call %s %s" % (method, path))
 

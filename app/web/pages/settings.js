@@ -68,7 +68,8 @@ export async function mount(el) {
   dvrAdminFrames = null; dvrAdminFramesError = ""; dvrAdminMissing = null; dvrAdminMissingError = "";
   dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = "";
   dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
-  dvrAdminTrash = null; dvrAdminTrashError = ""; dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
+  dvrAdminTrash = null; dvrAdminTrashError = "";
+  for (const k in dvrAdminTurns) dvrAdminTurns[k]++;   // never zero: a pre-remount read must not alias the new load's turn
   const asked = askedTab();
   if (asked) setTab(asked);
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>.</p></div></div>
@@ -443,9 +444,11 @@ function drawDvrAdminTrash() {
 async function loadDvrAdminBackups() {
   const mine = root, turn = ++dvrAdminTurns.backups;
   dvrAdminBackupsError = ""; drawDvrAdminBackups();
-  try { dvrAdminBackups = await api.dvrBackups(); }
+  let got;
+  try { got = await api.dvrBackups(); }
   catch (e) { if (turn === dvrAdminTurns.backups) dvrAdminBackupsError = e?.message || String(e); }
-  if (turn !== dvrAdminTurns.backups) return;
+  if (turn !== dvrAdminTurns.backups) return;   // stale answers never land in the cache variables
+  if (got !== undefined) dvrAdminBackups = got;
   if (root === mine) drawDvrAdminBackups();
 }
 async function loadDvrAdminMaintenance() {
@@ -463,17 +466,21 @@ async function loadDvrAdminMaintenance() {
 async function loadDvrAdminClients() {
   const mine = root, turn = ++dvrAdminTurns.clients;
   dvrAdminClientsError = ""; drawDvrAdminClients();
-  try { dvrAdminClients = await api.dvrClients(); }
+  let got;
+  try { got = await api.dvrClients(); }
   catch (e) { if (turn === dvrAdminTurns.clients) dvrAdminClientsError = e?.message || String(e); }
   if (turn !== dvrAdminTurns.clients) return;
+  if (got !== undefined) dvrAdminClients = got;
   if (root === mine) drawDvrAdminClients();
 }
 async function loadDvrAdminTrash() {
   const mine = root, turn = ++dvrAdminTurns.trash;
   dvrAdminTrashError = ""; drawDvrAdminTrash();
-  try { dvrAdminTrash = await api.dvrTrash(); }
+  let got;
+  try { got = await api.dvrTrash(); }
   catch (e) { if (turn === dvrAdminTurns.trash) dvrAdminTrashError = e?.message || String(e); }
   if (turn !== dvrAdminTurns.trash) return;
+  if (got !== undefined) dvrAdminTrash = got;
   if (root === mine) drawDvrAdminTrash();
 }
 async function openDvrAdminClient(cid) {

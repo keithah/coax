@@ -388,7 +388,7 @@ def _rewritten_location(value, base, host, scheme):
     # The client's Host is unvalidated input: rebuild the authority from hostname[:port]
     # only (a Host carrying @, path or whitespace tricks must never aim the redirect).
     host = host.strip()
-    if not host or any(c in host for c in "@/\\ \t\r\n"):
+    if not host or any(c in host for c in "@/\\") or any(ord(c) <= 32 or ord(c) == 127 for c in host):
         return value
     try:
         host_parts = urllib.parse.urlsplit("//" + host)
@@ -414,9 +414,40 @@ def _rewritten_location(value, base, host, scheme):
 
 def _queue_id_rewrite(body, old_id, new_id):
     """A sidecar playQueue body with its queue id translated to the facade-visible id:
-    the playQueueID field, the PlayQueue element's id, and any /playQueues/<id> path the
-    body carries. Only occurrences of the sidecar's own id change."""
+    the PlayQueue's id and playQueueID (JSON or XML attribute), and any /playQueues/<id>
+    path the body carries. Only occurrences of the sidecar's own id change — a Metadata
+    item's id that happens to equal it is never touched."""
     if not body or old_id == new_id:
+        return body
+    try:
+        doc = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        doc = None
+    if isinstance(doc, dict):
+        changed = False
+        queue = doc.get("MediaContainer", {}).get("PlayQueue") if isinstance(doc.get("MediaContainer"), dict) else None
+        if isinstance(queue, dict):
+            for key in ("id", "playQueueID"):
+                value = queue.get(key)
+                if value is not None and str(value) == str(old_id):
+                    queue[key] = str(new_id) if isinstance(value, str) else new_id
+                    changed = True
+
+        def walk(node):
+            nonlocal changed
+            if isinstance(node, str):
+                swapped = re.sub(r"(/playQueues/)(\d+)", lambda m: m.group(1) + (str(new_id) if int(m.group(2)) == old_id else m.group(2)), node)
+                changed = changed or swapped != node
+                return swapped
+            if isinstance(node, list):
+                return [walk(item) for item in node]
+            if isinstance(node, dict):
+                return {key: walk(value) for key, value in node.items()}
+            return node
+
+        doc = walk(doc)
+        if changed:
+            return json.dumps(doc, ensure_ascii=False).encode()
         return body
     def sub(pattern, src):
         def repl(match):
@@ -425,8 +456,9 @@ def _queue_id_rewrite(body, old_id, new_id):
             tail = match.group(3) if len(match.groups()) > 2 else b""
             return match.group(1) + str(new_id).encode() + tail
         return re.sub(pattern, repl, src)
-    body = sub(rb'(playQueueID["=:\s>]*"?)(\d+)', body)
+    body = sub(rb"(playQueueID[\"'=:\s>]*\"?)(\d+)", body)
     body = sub(rb'(<PlayQueue[^>]*\bid=")(\d+)(")', body)
+    body = sub(rb"(<PlayQueue[^>]*\bid=')(\d+)(')", body)
     body = sub(rb'(/playQueues/)(\d+)', body)
     return body
 
@@ -627,8 +659,13 @@ class PlexHandler(BaseHTTPRequestHandler):
             gate_path = posixpath.normpath(urllib.parse.unquote(self.route_path))
             if not gate_path.startswith("/"):
                 gate_path = "/" + gate_path
-            if not self._live_on() and gate_path.startswith(
-                    ("/livetv", "/tv.plex.providers.", "/media/grabbers", "/media/subscriptions")):
+            # An owned route spelled with escapes (/video/%3A/transcode/...) matches no
+            # pattern above and would fall through to the sidecar passthrough: with live
+            # off, a livetv-referencing transcode/queue request is gated here too.
+            livetv_ref = any(_is_livetv_ref(self.query.get(name)) for name in ("uri", "key", "path"))
+            if not self._live_on() and (gate_path.startswith(
+                    ("/livetv", "/tv.plex.providers.", "/media/grabbers", "/media/subscriptions")) or
+                    (livetv_ref and gate_path.startswith(("/video/:/transcode", "/playQueues")))):
                 raise Refused(404, "Not Found")   # live off: the switch stops livetv serving here too
             return self._passthrough(method)
         except Refused as exc:
@@ -826,11 +863,18 @@ class PlexHandler(BaseHTTPRequestHandler):
                 status = status[0]
             # Only a whole-queue DELETE forgets the routing; deleting one item of the
             # queue (/playQueues/<id>/items/...) leaves the queue itself live.
-            if re.fullmatch(r"/playQueues/\d+", self.route_path or "") and \
+            if re.fullmatch(r"/playQueues/\d+/?", self.route_path or "") and \
                     (status is None or status < 400 or status == 404):
                 with self.service._livetv_lock:
                     self.service._livetv_queues.pop(int(_args[0]), None)
             return status
+        if _args and re.fullmatch(r"/playQueues/\d+/?", self.route_path or ""):
+            # A known livetv queue addressed with another client's token (or none): the
+            # generic parts-ack would fake a delete that never happened — 404 instead.
+            with self.service._livetv_lock:
+                entry = self.service._livetv_queues.get(int(_args[0]))
+            if entry is not None and entry[0] > time.monotonic():
+                raise Refused(404, "Not Found")
         self._answer(container())
 
     def h_empty(self, *_args):
@@ -1267,13 +1311,19 @@ class PlexHandler(BaseHTTPRequestHandler):
                 sessions = self.service._livetv_transcodes
                 # An established (unexpired) session keeps its routing on a failed ping;
                 # an expired leftover does not — this call's registration is rolled back.
+                # Another client's live binding is never overwritten: session ids are
+                # client-chosen, and rebinding would hand their segments to this token
+                # (and was_registered would then block the rollback restore).
                 existing = sessions.get(sid)
-                was_registered = existing is not None and existing[0] > now
-                sessions.pop(sid, None)   # reinserted at the end: dict order stays least-recently-used first
-                sessions[sid] = mine
-                if len(sessions) > 1024:   # clients that vanish without a stop: drop the expired, then the LRU
-                    for old in [s for s, (until, _h) in sessions.items() if until <= now] or list(sessions)[:512]:
-                        sessions.pop(old, None)
+                if existing is not None and existing[0] > now and existing[1] != mine[1]:
+                    registered = False
+                else:
+                    was_registered = existing is not None and existing[0] > now
+                    sessions.pop(sid, None)   # reinserted at the end: dict order stays least-recently-used first
+                    sessions[sid] = mine
+                    if len(sessions) > 1024:   # clients that vanish without a stop: drop the expired, then the LRU
+                        for old in [s for s, (until, _h) in sessions.items() if until <= now] or list(sessions)[:512]:
+                            sessions.pop(old, None)
 
         def _rollback():
             # Only this call's own registration is undone: an overlapping start that
@@ -1667,18 +1717,33 @@ class PlexHandler(BaseHTTPRequestHandler):
         if self._foreign_transcode(sid, _token_hash(authmod.token_of(self.headers, self.query))):
             return self._passthrough(self.command)
         session = self.service.transcoder.get(sid)
-        if session is not None and self._started_conversion(sid, session.viewer, session.client_id):
+        # VOD off (live-only listener): a local conversion's segments are already refused,
+        # and its ping must not keep renewing the idle clock either — it winds down unused.
+        if session is not None and self.service.settings().get("enabled") and \
+                self._started_conversion(sid, session.viewer, session.client_id):
             session.touch()
         self._answer(container())
 
     def _livetv_stop(self, sid):
         """Forward a livetv transcode stop; forget the session only once the sidecar confirms
         it stopped (or is already gone). A transport failure raises before that, keeping the
-        routing so the client's retry — and its segment fetches — still reach the session."""
+        routing so the client's retry — and its segment fetches — still reach the session.
+        Another client's live session is neither forwarded-to nor forgotten: the stop is
+        acknowledged locally and the owner's routing stands."""
+        mine = _token_hash(authmod.token_of(self.headers, self.query))
+        with self.service._livetv_lock:
+            entry = self.service._livetv_transcodes.get(sid)
+            if entry is not None and entry[0] > time.monotonic() and entry[1] != mine:
+                self._answer(container())
+                return 200
         status = self._passthrough(self.command)
         if status is None or status < 400 or status == 404:
             with self.service._livetv_lock:
-                self.service._livetv_transcodes.pop(sid, None)
+                entry = self.service._livetv_transcodes.get(sid)
+                if entry is not None and entry[1] == mine:
+                    self.service._livetv_transcodes.pop(sid, None)
+                elif entry is None:
+                    self.service._livetv_transcodes.pop(sid, None)
         return status
 
     def h_transcode_stop(self):

@@ -558,6 +558,26 @@ class NegotiationTest(unittest.TestCase):
                          "https://192.168.1.50:32499/livetv/redirected")
         self.assertEqual(rewrite("http://sidecar:32400/livetv/redirected", base, "plex.local:32499", "https"),
                          "https://plex.local:32499/livetv/redirected")
+        # Control characters in Host (VT/FF/DEL included) are never emitted into a Location.
+        dirty = "http://sidecar:32400/livetv/redirected"
+        self.assertEqual(rewrite(dirty, base, "a.com\x0bX-Injected:1", "https"), dirty)
+        self.assertEqual(rewrite(dirty, base, "a.com\x7f", "https"), dirty)
+
+    def test_queue_id_rewrite_covers_the_json_id_field(self):
+        # The JSON PlayQueue object's own "id" is a queue id too (clients address queues
+        # by it): it translates with playQueueID, type preserved, while a Metadata id
+        # that merely equals the queue id, and literal paths, are handled correctly.
+        body = json.dumps({"MediaContainer": {
+            "PlayQueue": {"id": "77", "playQueueID": 77, "playQueueTotalCount": 1},
+            "Metadata": [{"id": "77", "ratingKey": "77"}],
+            "path": "/playQueues/77/items/1"}}).encode()
+        out = json.loads(plexserver._queue_id_rewrite(body, 77, 1001))["MediaContainer"]
+        self.assertEqual(out["PlayQueue"], {"id": "1001", "playQueueID": 1001, "playQueueTotalCount": 1})
+        self.assertEqual(out["Metadata"], [{"id": "77", "ratingKey": "77"}])   # untouched
+        self.assertEqual(out["path"], "/playQueues/1001/items/1")
+        xml = b"<MediaContainer><PlayQueue id='77' playQueueID='77'/></MediaContainer>"
+        self.assertEqual(plexserver._queue_id_rewrite(xml, 77, 1001),
+                         b"<MediaContainer><PlayQueue id='1001' playQueueID='1001'/></MediaContainer>")
 
 
 class FacadeTest(unittest.TestCase):
@@ -1008,6 +1028,16 @@ class FacadeTest(unittest.TestCase):
                 accept="application/json")
             self.assertEqual(resp.status, 404, body)
             self.assertNotIn(b'"path"', body)
+            # The same decision spelled with an encoded colon matches no owned route
+            # pattern (%3A for the ':' in /video/:/transcode): it must still be gated
+            # here, not forwarded to the sidecar's own routing.
+            self.sidecar.requests.clear()
+            resp, body = self.request(
+                "/video/%%3A/transcode/universal/decision?path=%s&session=enc1" % livetv_path,
+                accept="application/json")
+            self.assertEqual(resp.status, 404, body)
+            self.assertNotIn(b'"path"', body)
+            self.assertFalse([p for _m, p in self.sidecar.requests if "decision" in p])
             self.sidecar.requests.clear()
             resp, _body = self.request("/livetv/dvrs/4/channels/coax-1/tune", method="POST")
             self.assertEqual(resp.status, 404)
@@ -1064,9 +1094,18 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(json.loads(body)["path"], "/playQueues/%s/items/1" % visible)
         resp, body = self.request("/playQueues/%s" % visible, accept="application/json")
         self.assertEqual(resp.status, 200, body)   # item delete kept the queue's routing
-        resp, body = self.request("/playQueues/%s" % visible, method="DELETE", accept="application/json")
+        # Another client's whole-queue DELETE is a 404, not the generic parts-ack: the
+        # queue and its routing survive, and the sidecar is never asked.
+        self.sidecar.requests.clear()
+        resp, _body = self.request("/playQueues/%s" % visible, method="DELETE", token="movies",
+                                   accept="application/json")
+        self.assertEqual(resp.status, 404)
+        self.assertNotIn(("DELETE", "/playQueues/77"), self.sidecar.requests)
+        resp, _body = self.request("/playQueues/%s" % visible, accept="application/json")
+        self.assertEqual(resp.status, 200, _body)
+        # The owner's DELETE with a trailing slash is a whole-queue delete all the same.
+        resp, body = self.request("/playQueues/%s/" % visible, method="DELETE", accept="application/json")
         self.assertEqual(resp.status, 200, body)
-        self.assertEqual(body and json.loads(body)["path"], "/playQueues/%s" % visible)
         self.assertEqual(self.request("/playQueues/%s" % visible, accept="application/json")[0].status, 404)
         self.assertEqual(self.request("/playQueues/999999999", accept="application/json")[0].status, 404)
 
@@ -1156,6 +1195,35 @@ class FacadeTest(unittest.TestCase):
         resp, body = self.request("/video/:/transcode/universal/session/s9/0/0.m4s", accept="application/json")
         self.assertEqual(resp.status, 200, body)
         self.assertEqual(json.loads(body)["path"], "/video/:/transcode/universal/session/s9/0/0.m4s")
+
+    def test_another_clients_decision_or_stop_cannot_steal_a_livetv_session(self):
+        # Session ids are client-chosen: a second client's livetv decision for the same
+        # session must not rebind the owner's routing to its token, and its livetv stop
+        # must neither reach the sidecar session nor forget the owner's routing.
+        livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
+        segment = "/video/:/transcode/universal/session/s9/0/0.m4s"
+        resp, _body = self.request(
+            "/video/:/transcode/universal/decision?path=%s&session=s9" % livetv_path, accept="application/json")
+        self.assertEqual(resp.status, 200)
+        resp, _body = self.request(
+            "/video/:/transcode/universal/decision?path=%s&session=s9" % livetv_path, token="movies",
+            accept="application/json")
+        self.assertEqual(resp.status, 200)   # forwarded, but the binding stays the owner's
+        resp, body = self.request(segment, accept="application/json")
+        self.assertEqual(resp.status, 200, body)                    # owner still routed
+        resp, _body = self.request(segment, token="movies", accept="application/json")
+        self.assertEqual(resp.status, 404)                          # the other client is not routed
+        self.sidecar.requests.clear()
+        resp, _body = self.request(
+            "/video/:/transcode/universal/stop?path=%s&session=s9" % livetv_path, token="movies",
+            accept="application/json")
+        self.assertEqual(resp.status, 200)   # acked locally, not forwarded
+        self.assertFalse([p for _m, p in self.sidecar.requests if p.endswith("/stop")])
+        resp, body = self.request(segment, accept="application/json")
+        self.assertEqual(resp.status, 200, body)                    # owner's session untouched
+        resp, _body = self.request("/video/:/transcode/universal/stop?session=s9")
+        self.assertEqual(resp.status, 200)                          # the owner's own stop forgets it
+        self.assertEqual(self.request(segment)[0].status, 404)
 
     def test_livetv_registry_expiry_and_eviction(self):
         livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")

@@ -130,6 +130,36 @@ class LiveSyncerTest(unittest.TestCase):
         self.assertEqual(self.fake.provisions(), [("provision", "main"), ("provision", "main")])
         self.assertNotIn("main", self.syncer._owed)
 
+    def test_save_reverting_during_provision_stays_owed(self):
+        # A->B->A during provisioning: the connector read B (applied it remotely), then
+        # the config reverted to the applied snapshot A before settle compared anything.
+        # Snapshot compares all read A, so only the meaningful-save generation tells —
+        # the lineup must stay owed and reprovision once from A.
+        store = self.store
+
+        class FlippingConnector(FakeConnector):
+            def __init__(self):
+                super().__init__()
+                self.flipped = False
+
+            def provision(self, lineup_id):
+                if not self.flipped:
+                    self.flipped = True
+                    store.update(lambda cfg: cfg["channels"][0].update(name="Three-B"))
+                    store.update(lambda cfg: cfg["channels"][0].update(name="Two"))
+                return super().provision(lineup_id)
+
+        fake = FlippingConnector()
+        syncer = livetv.LiveSyncer(store, "jellyfin", fake, start=False,
+                                   xmltv_refresh=lambda cfg: self.refreshes.append(cfg)).register()
+        store.update(lambda cfg: cfg["channels"][0].update(name="Two"))   # the triggering change
+        syncer.sync_all()
+        self.assertEqual(fake.provisions(), [("provision", "main")])
+        self.assertIn("main", syncer._owed)
+        syncer.sync_all()
+        self.assertEqual(len(fake.provisions()), 2)
+        self.assertNotIn("main", syncer._owed)
+
     def test_queue_returns_while_a_pass_holds_the_lock(self):
         # queue() must not wait behind a provisioning pass holding the operation lock
         # across remote calls: the marking runs under the separate state lock, so it
@@ -769,6 +799,24 @@ class LiveRestartTest(unittest.TestCase):
         self.assertEqual(self.fake.provisions(), [("provision", "kids")])
         self.assertIn("kids", self.syncer.baseline)
         self.assertNotIn("kids", self.syncer._owed)
+
+    def test_gone_lineup_recreated_without_opt_in_still_gets_cleaned_up(self):
+        # The id comes back present but NOT opted in: its old remote tuner/guide must
+        # still be removed (dropping the gone marker here would orphan them forever).
+        self.fake.fail_remove = True
+        kids = self.cfg["lineups"][1]
+        self.cfg["lineups"] = [l for l in self.cfg["lineups"] if l["id"] != "kids"]
+        with self.assertLogs("coax.livetv", level="WARNING"):
+            self.syncer.sync_all()
+        self.assertIn("kids", self.syncer._gone)
+        recreated = {k: v for k, v in kids.items() if k != "jellyfin"}
+        self.cfg["lineups"].append(recreated)
+        self.fake.fail_remove = False
+        self.fake.calls.clear()
+        self.syncer.sync_all()
+        self.assertNotIn("kids", self.syncer._gone)
+        self.assertEqual(self.fake.removes(), [("remove", "kids")])
+        self.assertEqual(self.fake.provisions(), [])
 
 
 class LiveSnapshotProviderSortTest(unittest.TestCase):

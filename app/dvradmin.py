@@ -535,14 +535,17 @@ def _restore_lock():
 
 
 def _before_path(cfg, call):
-    """The DVR's storage path from GET /dvr, captured before any restore PUT. A missing or
-    empty path is a DvrError 502 — never PUT blind, because the re-enable POST needs it."""
+    """The DVR's storage path from GET /dvr, captured before any restore PUT, with whether
+    recording was enabled then. A missing or empty path is a DvrError 502 — never PUT
+    blind, because the re-enable POST needs it. ``before_enabled`` matters to _wait_up:
+    a server already disabled before dispatch proves no bounce when it merely stays
+    disabled, so its later enabled answer can only count after real down evidence."""
     before = call(cfg, "GET", "/dvr")
     path = before.get("path") if isinstance(before, dict) else None
     if not isinstance(path, str) or not path:
         raise channels_dvr.DvrError(
             "Channels DVR did not report its storage path; refusing to restore blind", 502)
-    return path
+    return path, isinstance(before, dict) and before.get("enabled") is True
 
 
 def _poll_says_down(exc):
@@ -560,7 +563,7 @@ def _poll_says_down(exc):
 
 
 def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
-             sleep=time.sleep, clock=time.monotonic):
+             sleep=time.sleep, clock=time.monotonic, before_enabled=True):
     """Poll GET /dvr until it reports the server up and recording enabled — strictly
     ``{"enabled": True}`` (missing, ``false``, ``0`` or ``"false"`` all read as not up:
     fail closed) — or ``timeout`` seconds pass (``poll`` seconds apart; ``sleep``/``clock``
@@ -607,8 +610,10 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
             if not isinstance(exc, channels_dvr.DvrError):
                 log.warning("Channels DVR restore: poll GET /dvr failed unexpectedly; "
                             "treating it as still down: %s", exc)
-        if not up and answered:
+        if not up and answered and before_enabled:
             observed_down = True            # a definite not-enabled answer: the bounce was seen
+            # (a server disabled before dispatch stays disabled without bouncing: its
+            # not-enabled answers are no evidence — only down-evidence failures count)
         if up and observed_down:
             return {"ok": True, "state": "up", "path": before_path}
         if up:                              # enabled, but no bounce was ever observed and the
@@ -662,7 +667,7 @@ def backup_restore(cfg, name, confirm=False, call=None, poll=RESTORE_POLL,
         raise channels_dvr.DvrError("restoring a Channels DVR backup needs confirm", 400)
     call = call or channels_dvr._call
     with _restore_lock():
-        before_path = _before_path(cfg, call)
+        before_path, before_enabled = _before_path(cfg, call)
         try:
             call(cfg, "PUT", "/backups/restore", {"Name": name})
         except channels_dvr.DvrError as exc:
@@ -670,7 +675,7 @@ def backup_restore(cfg, name, confirm=False, call=None, poll=RESTORE_POLL,
                 raise
             # never answered: the restore may not have landed — polling decides (above)
         return _wait_up(cfg, before_path, call, poll=poll, timeout=timeout,
-                        sleep=sleep, clock=clock)
+                        sleep=sleep, clock=clock, before_enabled=before_enabled)
 
 
 # Multipart parsing for restore-upload. Minimal stdlib-only parser (cgi is gone in 3.13):
@@ -990,7 +995,7 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
         raise channels_dvr.DvrError("invalid Channels DVR backup filename %r" % (filename,), 400)
     call = call or channels_dvr._call
     with _restore_lock():
-        before_path = _before_path(cfg, call)
+        before_path, before_enabled = _before_path(cfg, call)
         try:
             fileobj.seek(0)
         except Exception:                         # noqa: BLE001 - a non-seekable file uploads as-is
@@ -1008,7 +1013,7 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
             log.warning("Channels DVR restore upload to %s did not answer; "
                         "polling whether the restore landed: %s", url, str(exc)[:300])
             return _wait_up(cfg, before_path, call, poll=poll, timeout=timeout,
-                            sleep=sleep, clock=clock)
+                            sleep=sleep, clock=clock, before_enabled=before_enabled)
         status = getattr(resp, "status_code", None)
         if status is None or not 200 <= status < 300:
             text = getattr(resp, "text", "") or ""
@@ -1019,4 +1024,4 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
                 "Channels DVR answered %s for POST /backups/restore/upload: %s"
                 % (status, detail or "upload refused"), 502)
         return _wait_up(cfg, before_path, call, poll=poll, timeout=timeout,
-                        sleep=sleep, clock=clock)
+                        sleep=sleep, clock=clock, before_enabled=before_enabled)
