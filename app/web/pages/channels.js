@@ -151,7 +151,7 @@ async function reload(quiet = false) {
   if (!S || S !== st) return false;
   S.loading = false;
   renderFrame();
-  if (ok) loadView();
+  if (ok) loadView(0, quiet);
   return ok;
 }
 
@@ -188,7 +188,7 @@ function armViewFollow(st) {
     loadView(2);
   }, 300000);
 }
-async function loadView(depth = 0) {
+async function loadView(depth = 0, quiet = false) {
   if (!S) return;   // a save that lands after leaving the page must not read state that is gone
   const st = S, seq = ++viewSeq;
   clearTimeout(viewTimer);   // a pending recheck from an earlier read must not supersede this one
@@ -196,7 +196,7 @@ async function loadView(depth = 0) {
   try { v = await api.lineupView(); } catch (e) {
     if (S !== st || seq !== viewSeq) return;
     failed = true;
-    if (depth === 0 && S.view !== null) toastError("Could not read the lineup", e);
+    if (depth === 0 && S.view !== null && !quiet) toastError("Could not read the lineup", e);
   }
   if (S !== st || seq !== viewSeq) return;
   // Bounded rechecks (6s apart, two of them) start only now that this read has settled: a round
@@ -222,16 +222,19 @@ async function loadView(depth = 0) {
     for (const r of v.rows || []) if (r.channel != null) nowIds.add(r.channel);
     for (const k of Object.keys(v.not_sent || {})) nowIds.add(Number(k));
     const byId = new Map(S.channels.map((c) => [c.id, c]));
-    const rowIds = new Set((v.rows || []).filter((r) => r.channel != null).map((r) => r.channel));
     // Tokens, not bare ids: the same channel flipping enabled state or name again must not read
     // as the already-reconciled mismatch (its token differs), while a persistent mismatch (a
-    // channel the view never lists) keeps one key and reloads once.
+    // channel the view never lists) keeps one key and reloads once. Enabled state is read from
+    // the view's reason: "off" is reached only for a channel the server has disabled, and every
+    // other listed state (a row, no_lineup, lineups_off, providers_off) only for an enabled one;
+    // "event" masks it (source-only channels keep the local copy's state).
     const tokens = new Set();
     for (const id of nowIds) if (!byId.has(id)) tokens.add(`a${id}`);
     for (const c of S.channels) {
+      const reason = v.not_sent?.[String(c.id)];
       if (!nowIds.has(c.id)) tokens.add(`r${c.id}`);
-      else if (c.enabled !== false && v.not_sent?.[String(c.id)] === "off") tokens.add(`off${c.id}`);
-      else if (c.enabled === false && rowIds.has(c.id)) tokens.add(`on${c.id}`);
+      else if (c.enabled !== false && reason === "off") tokens.add(`off${c.id}`);
+      else if (c.enabled === false && reason !== "off" && reason !== "event") tokens.add(`on${c.id}`);
     }
     for (const r of v.rows || []) {
       const c = r.channel != null ? byId.get(r.channel) : null;

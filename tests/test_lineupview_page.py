@@ -3889,5 +3889,97 @@ return [calls, S.cat.offset, S.cat.selected.size, S.cat.error];""")
         self.assertEqual(got, [[{"provider": "p1", "group": "News", "q": "ado", "offset": 100, "limit": 100}], 100, 1, None])
 
 
+    def test_load_view_follow_notices_a_rename_and_an_enable_reported_only_as_not_sent(self):
+        # Round 21: the follow detects (a) a channel switched on elsewhere that the view lists
+        # only in not_sent (no_lineup, not a row), and (b) a rename elsewhere (row name differs),
+        # each reconciling exactly once.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let reloadCalls = 0;
+let view = { lineups: [], rows: [], not_sent: {"1": "no_lineup"} };
+const api = { lineupView: async () => view };
+const reload = async () => { reloadCalls++;
+  S.channels = view.rows.filter((r) => r.channel != null)
+    .map((r) => ({ id: r.channel, enabled: true, name: r.name }))
+    .concat(Object.keys(view.not_sent).map((k) => ({ id: Number(k), enabled: true, name: "Ch" + k })));
+  return true; };
+const renderView = () => {};
+const toastError = () => {};
+let S = { channels: [{ id: 1, enabled: false, name: "Old" }], view: null };
+globalThis.setTimeout = () => 4242;
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+const seen = [];
+await loadView(2); seen.push(reloadCalls);   // enabled elsewhere, listed only as not_sent
+view = { lineups: [], rows: [{ key: "main:coax-1", lineup: "main", channel: 1, game: false, number: "40", name: "New", station: "", diff: [] }], not_sent: {} };
+await loadView(2); seen.push(reloadCalls);   // renamed elsewhere
+await loadView(2); seen.push(reloadCalls);   // clean now
+return [...seen, S.channels[0].name, S.channels[0].enabled];""")
+        self.assertEqual(got, [1, 2, 2, "New", True])
+
+    def test_quiet_reload_does_not_toast_for_its_own_view_read(self):
+        # Round 21: reload(true) passes quiet into its loadView(0), so a failed view read there
+        # stays silent; a plain reload() still reports it.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+const toasts = [];
+const api = {
+  listChannels: async () => [],
+  lineupView: async () => { throw new Error("boom"); },
+};
+const loadProviders = async () => [], loadLineups = async () => [], loadConfig = async () => null;
+const setLineups = () => {}, settleHeld = () => {}, renderFrame = () => {}, renderView = () => {};
+const toastError = (what, err) => toasts.push([what, err && err.message]);
+const draft = { loaded: false };
+let S = { channels: [], view: { rows: [] } };
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = () => 4242;
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView") + grab("reload")
+        got = self.run_js_async(setup, """
+const tick = () => new Promise((r) => realSetTimeout(r, 10));
+await reload(true);
+await tick();
+const quietToasts = toasts.length;
+S.view = { rows: [] };
+await reload(false);
+await tick();
+return [quietToasts, toasts];""")
+        self.assertEqual(got, [0, [["Could not read the lineup", "boom"]]])
+
+    def test_unmount_removes_the_follow_visibility_listener(self):
+        # Round 21: leaving the page removes the hidden-tab listener and clears followSt, so it
+        # cannot fire a view read against a later page state. (unmount is a one-liner, so grab()
+        # cannot take it; the line is lifted whole.)
+        unmount_src = re.search(r"^export function unmount\(.*$", read("pages", "channels.js"), re.M).group(0) \
+            .replace("export function", "function")
+        setup = """
+let viewTimer = null;
+let amTimer = null;
+let followSt = null;
+const registrations = [];
+document.hidden = true;
+document.addEventListener = (t, f) => { if (!registrations.includes(f)) registrations.push(f); };
+document.removeEventListener = (t, f) => { const i = registrations.indexOf(f); if (i >= 0) registrations.splice(i, 1); };
+const timers = [];
+globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
+globalThis.clearTimeout = () => {};
+let S = { narrow: { removeEventListener() {} } };
+const onNarrow = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + unmount_src
+        got = self.run_js(setup, """
+armViewFollow(S);
+timers[timers.length - 1][0]();   // hidden: listener registered, timer re-armed
+const during = registrations.length;
+unmount();
+return [during, registrations.length, followSt === null, S === null];""")
+        self.assertEqual(got, [1, 0, True, True])
+
+
 if __name__ == "__main__":
     unittest.main()
