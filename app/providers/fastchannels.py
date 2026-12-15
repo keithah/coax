@@ -514,12 +514,13 @@ def fetch_catalog(provider, save=True):
             "fc_state": reason,
             # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
             # only this (a bridge id saved as the guide would outlive FC's feed coming back).
-            # The feed's own id wins for the guide fill: a preview-resolved id absent from
-            # FC's XMLTV feed names no programme source coax holds, and writing it as the
-            # guide would lose the channel's programmes (the preview id only fills a gap).
-            # While the feed itself is unreadable the preview id is withheld too: absent
-            # and down look alike there, and saving it would poison the guide for good.
-            **({"fc_tvg": feed.get((num, name), "") or ("" if feed_down else resolved.get("xmltv_id") or "")}
+            # Only the feed's id is ever saved: a preview-resolved id ("<source>.<id>", built
+            # from the preview's channel fields) is absent from FC's XMLTV feed when the
+            # readable feed omits this channel, so saving it would name no programme source
+            # coax holds and poison the guide for good. While the feed itself is unreadable
+            # it is withheld too — absent and down look alike there. The preview id remains
+            # the channel's tvg_id identity above; it just never becomes the saved guide.
+            **({"fc_tvg": feed.get((num, name), "")}
                if sid in bridge else {}),
             **({"drm": drm_block} if drm_block else {}),
         })

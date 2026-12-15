@@ -330,6 +330,20 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(tv["fc_tvg"], "")
         self.assertEqual(tv["tvg_id"], "preview.tv")   # identity still resolves; only the guide save waits
 
+    def test_a_readable_feed_omitting_a_bridged_channel_withholds_the_preview_id(self):
+        # The feed answers but does not list this channel: the preview-built id names no
+        # programme source in FC's XMLTV, so it stays the identity (tvg_id) and is never
+        # saved as the guide (fc_tvg) — a later feed listing fills the real id instead.
+        self.with_bridge(self.BRIDGE_M3U)
+        sid = self.id_named("&TV")
+        fastchannels.save_state("p9", {"resolved": {sid: {"play_url": "/play/tv.m3u8",
+                                                           "xmltv_id": "preview.tv"}}})
+        self.fake.set(fastchannels.GUIDE + "/m3u", (200, {}, b'#EXTM3U\n#EXTINF:-1 tvg-chno="1" '
+                                                                b'tvg-id="fc.other" tvg-name="Other",Other\nhttp://fc/y.m3u8\n'))
+        tv = self.streams()["&TV"]
+        self.assertEqual(tv["fc_tvg"], "")
+        self.assertEqual(tv["tvg_id"], "preview.tv")
+
     def test_a_bridged_channel_only_the_bridge_names_has_no_fc_guide_id(self):
         self.with_bridge(self.BRIDGE_M3U)
         tv = self.streams()["&TV"]

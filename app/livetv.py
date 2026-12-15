@@ -578,6 +578,7 @@ class LiveSyncer:
                     refreshed = {}
                 if not refreshed.get("attempted"):
                     refreshed["attempted"] = True
+                    refreshed["cfg"] = cfg   # the inputs the rebuild actually ran on (see built_from below)
                     # Refresh runs once per pass, but the verdict is PER LINEUP: the summary
                     # reports each lineup rebuilt or not, so the first lineup provisioned
                     # must not settle the debt of every later one (its failure used to mark
@@ -601,11 +602,13 @@ class LiveSyncer:
                                 entry.get("error") or "not rebuilt")
                 else:
                     refresh_failed = False
-                # A save landing during the rebuild leaves the guide file built from the
-                # pass-start config while the connector provisions the current one: keep
-                # the lineup owed so the next pass rebuilds the guide from current config.
-                guide_stale = _sans_xml(self.snapshot_func(cfg, lineup_id)) != _sans_xml(
-                    self.snapshot_func(self.store.get(), lineup_id))
+                # The inputs the rebuild ran on, for this lineup. A save landing during the
+                # rebuild (or between the rebuild and the applied snapshot below) leaves the
+                # guide file built from older inputs than the ones provisioned: comparing
+                # the applied snapshot against built_from — not against a fresh re-read of
+                # config at settle time, which can agree with applied by construction —
+                # keeps the lineup owed so the next pass rebuilds from current config.
+                built_from = _sans_xml(self.snapshot_func(refreshed.get("cfg") or cfg, lineup_id))
                 # Record only the snapshot provisioning is about to apply. Re-reading the config
                 # after the remote writes could mark a Base URL (or row) change that arrived
                 # mid-flight as already pushed; taking it before the call leaves it for the next
@@ -616,7 +619,7 @@ class LiveSyncer:
                 answer = self.connector.provision(lineup_id)
                 result["created"] = bool((answer or {}).get("created"))
                 self.baseline[lineup_id] = applied
-                if refresh_failed or guide_stale or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
+                if refresh_failed or built_from != _sans_xml(applied) or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
                     # The guide rebuild did not land, or the config moved while the connector
                     # was provisioning (it may have applied inputs other than `applied`):
                     # keep the lineup owed so the next pass retries whole instead of
@@ -656,8 +659,10 @@ class LiveSyncer:
         with self.lock:
             before = self.baseline.get(lineup_id)
             refresh_failed = False
+            refresh_cfg = self.store.get()
+            built_from = _sans_xml(self.snapshot_func(refresh_cfg, lineup_id))   # as in _sync
             try:
-                summary = self.xmltv_refresh(self.store.get())
+                summary = self.xmltv_refresh(refresh_cfg)
             except Exception as exc:  # noqa: BLE001 - mirror _sync: log and continue to provision
                 # M8 umbrella: a refresh failure here used to escape add() with nothing owed,
                 # so the next pass took the lineup for synced and never retried. Log it, keep
@@ -694,7 +699,7 @@ class LiveSyncer:
                 self._persist()
                 raise
             self.baseline[lineup_id] = applied
-            if refresh_failed or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
+            if refresh_failed or built_from != _sans_xml(applied) or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
                 self._owed.add(lineup_id)   # as in _sync: config moved mid-provision, retry whole
             else:
                 self._owed.discard(lineup_id)
