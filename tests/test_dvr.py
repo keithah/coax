@@ -288,6 +288,11 @@ class AddTests(DvrTestCase):
         with self.assertRaises(dvr.DvrError) as raised:
             syncer.add("cable", {"guide": "xmltv"})
         self.assertIn("share Channels DVR source", raised.exception.message)
+        # Round 33: refused before any write: 400 (a coax setup problem), guide unchanged, no TS source.
+        self.assertEqual(raised.exception.status, 400)
+        self.assertEqual(next(l for l in self.store.get()["lineups"] if l["id"] == "cable").get("guide"),
+                         "per-channel")
+        self.assertNotIn("coaxcable", self.fake.sources)
         self.assertEqual(self.fake.sources["coaxcablehls"]["url"], before["url"])
 
     def test_sync_refuses_the_colliding_part_without_touching_the_other_source(self):
@@ -312,8 +317,12 @@ class AddTests(DvrTestCase):
         self.assertIn("share Channels DVR source", result["error"])
         self.assertEqual(self.fake.sources["coaxcablehls"]["url"], before["url"])
         calls_after = self.fake.calls()[marker:]
-        self.assertIn(("PUT", "/providers/m3u/sources/coaxcable"), calls_after)   # TS part landed
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcable"), calls_after)   # TS part landed...
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcable/refresh"), calls_after)   # ...and was reloaded
         self.assertNotIn(("PUT", "/providers/m3u/sources/coaxcablehls"), calls_after)
+        marker2 = len(self.fake.calls())
+        syncer.sync_all(tick=True)   # the refusal recorded, baseline advanced: no re-PUT next pass
+        self.assertNotIn(("PUT", "/providers/m3u/sources/coaxcable"), self.fake.calls()[marker2:])
 
     def test_split_sync_refreshes_and_downloads_the_hls_part_alone(self):
         self.split_config()

@@ -3203,8 +3203,7 @@ class Handler(BaseHTTPRequestHandler):
             orig_number = number_value(str(channel.get("number") or ""))
             orig_enabled = channel.get("enabled", True) is not False
             orig_lineups = {l["id"] for l in cfg["lineups"] if channel_id in l["channels"]}
-            orig_clashes = {l["id"]: lineup_source_clashes(cfg, l) for l in cfg["lineups"]
-                            if channel_id in l["channels"]}
+            orig_clashes = {l["id"]: lineup_source_clashes(cfg, l) for l in cfg["lineups"]}
             orig_sent = set()
             for _l in cfg["lineups"]:
                 if _l["id"] not in orig_lineups:
@@ -3263,7 +3262,6 @@ class Handler(BaseHTTPRequestHandler):
                 # edit (its providers were off) are all refused; an unchanged, already-sent
                 # channel's own number still saves.
                 value = number_value(str(channel.get("number") or ""))
-                moved = {l["id"] for l in cfg["lineups"] if channel_id in l["channels"]} != orig_lineups
                 if value is not None:
                     from app.guide import output as _output
                     for lineup in cfg.get("lineups") or []:
@@ -3281,7 +3279,7 @@ class Handler(BaseHTTPRequestHandler):
                             log.warning("could not list game channels of lineup %s for a channel renumber", lineup["id"])
                             continue
                         if value in held and (lineup["id"] not in orig_sent or value != orig_number
-                                              or not orig_enabled or moved):
+                                              or not orig_enabled or lineup["id"] not in orig_lineups):
                             raise bad_request("number %s is held by a live game channel in lineup %s"
                                               % (channel.get("number"), lineup["id"]))
             return channel

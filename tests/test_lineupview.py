@@ -1697,6 +1697,18 @@ class Orders(Served):
         self.assertEqual(self.stored(8), [{"provider": "p1", "stream_id": "8", "format": "hls",
                                           "url": "https://example.invalid/8.m3u8"}])
 
+    def test_moving_lineups_does_not_refuse_an_unchanged_number_held_elsewhere(self):
+        # Round 33: the moved check is per lineup: joining an unrelated positional lineup does
+        # not refuse this channel's unchanged number, already held by a game in its own lineup.
+        def setup(cfg):
+            cfg["channels"][0]["number"] = "6000"
+            cfg["lineups"] = [{"id": "main", "name": "Main", "channels": [1]},
+                              {"id": "kids", "name": "Kids", "channels": [], "start_number": 100}]
+        self.store.update(setup)
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]):
+            code, body = self.put_channel(1, {"lineups": ["main", "kids"]})
+            self.assertEqual(code, 200)
+
     def test_lineup_create_rejects_a_source_key_collision(self):
         # Rounds 29-30: split "news" serves M3U-coaxnewshls for its HLS part, the same source a
         # lineup "news-hls" serves as TS: one DVR source cannot hold both playlists. Creation
@@ -1773,6 +1785,12 @@ class Orders(Served):
         code, body = self.put_channel(8, {"lineups": ["news-hls"]})   # news loses its TS channel: clash clears
         self.assertEqual(code, 200)
         self.assertEqual(next(l for l in self.store.get()["lineups"] if l["id"] == "news")["channels"], [7])
+
+        # Round 33: joining a lineup that already has a clash, creating none new, saves.
+        self.store.update(collide)
+        self.store.update(lambda cfg: cfg["channels"].append(channel(9, "Extra Nine", "49")))
+        code, body = self.put_channel(9, {"lineups": ["news"]})
+        self.assertEqual(code, 200)
 
     def test_auto_number_rejects_duplicate_numbers_within_the_batch(self):
         # Round 31: step 0.01 rounds two targets onto one saved number ("10" and "10.0"):
