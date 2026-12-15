@@ -283,6 +283,7 @@ class App:
         self._plex_account = None   # see plex_account
         self._browser_lock = threading.Lock()   # making the browser, the watches and the Plex sign-in, once each
         self._dvr_lock = threading.Lock()       # making the DVR syncer on demand (see _dvr), once
+        self._live_lock = threading.Lock()      # making a live syncer on demand (see _live), once per dest
         try:    # the Plex matching job compares each channel by the programs of its own guide (app.guide.plexjob)
             lazy("app.guide.plexjob").own_programs = lambda start, stop: self.browser.own_programs(start, stop)
         except ApiError:
@@ -5536,21 +5537,26 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ Jellyfin/Emby live TV per lineup (app/livetv.py)
 
     def _live(self, dest):
-        """(connector, syncer) for a live dest. The syncer is made on first use when main did not create one."""
+        """(connector, syncer) for a live dest. The syncer is made on first use when main did not create one.
+        Double-checked under a dedicated lock (the _dvr pattern): two first-use requests racing
+        could otherwise each make and register a syncer, orphaning one with its thread running."""
         connector = getattr(self.app, dest, None)
         if connector is None:
             raise ApiError(503, "%s live TV is not running" % ondemand.LABELS[dest])
         syncer = getattr(self.app, dest + "_live", None)
         if syncer is None:
-            # main.start_live_sync's pattern (started thread + registered listener): start=False with no
-            # register() left request() waking nobody when main's start failed, so "Sync live now"
-            # answered {"requested": true} and nothing ever ran.
-            def _prog_sync(cfg, lineup_id):
-                lazy("app.guide.livetv").prepare_lineups(
-                    cfg, getattr(self.app, "browser", None), only={lineup_id})
-            syncer = lazy("app.livetv").LiveSyncer(
-                self.app.store, dest, connector, prog_sync=_prog_sync).register()
-            setattr(self.app, dest + "_live", syncer)
+            with self.app._live_lock:
+                syncer = getattr(self.app, dest + "_live", None)
+                if syncer is None:
+                    # main.start_live_sync's pattern (started thread + registered listener): start=False with no
+                    # register() left request() waking nobody when main's start failed, so "Sync live now"
+                    # answered {"requested": true} and nothing ever ran.
+                    def _prog_sync(cfg, lineup_id):
+                        lazy("app.guide.livetv").prepare_lineups(
+                            cfg, getattr(self.app, "browser", None), only={lineup_id})
+                    syncer = lazy("app.livetv").LiveSyncer(
+                        self.app.store, dest, connector, prog_sync=_prog_sync).register()
+                    setattr(self.app, dest + "_live", syncer)
         return connector, syncer
 
     def _live_call(self, func, *args):

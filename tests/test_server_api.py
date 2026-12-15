@@ -1536,6 +1536,25 @@ class DvrAdminBackupRoutes(ApiTestCase):
         self.assertEqual(response.getheader("Transfer-Encoding"), "chunked")
         self.assertEqual(getfn.call_args.kwargs.get("headers"), {"Accept-Encoding": "identity"})
 
+    def test_download_without_length_to_an_http10_client_is_close_delimited(self):
+        # An HTTP/1.0 client cannot read chunked framing: it gets the plain
+        # close-delimited body (no Transfer-Encoding, no Content-Length).
+        resp = self.fake_download([b"zipbytes"], headers={"Content-Type": "application/zip"})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.get", return_value=resp):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            conn._http_vsn = 1.0
+            conn._http_vsn_str = "HTTP/1.0"
+            conn.request("GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+            response = conn.getresponse()
+            out = response.read()
+            conn.close()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(out, b"zipbytes")
+        self.assertIsNone(response.getheader("Transfer-Encoding"))
+        self.assertIsNone(response.getheader("Content-Length"))
+
     def test_download_content_encoded_upstream_drops_content_length(self):
         # requests streams decoded bytes: forwarding the compressed Content-Length
         # alongside a Content-Encoding would make the browser hang/truncate, so it
