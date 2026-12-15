@@ -3397,8 +3397,9 @@ class Handler(BaseHTTPRequestHandler):
                 known = was_by_provider.get(r["provider"])
                 if known is None or r["stream_id"] not in known:
                     adding.add(r["provider"])
-            if streams:
-                adding.add(streams[0]["provider"])
+            if streams and (not was or (streams[0]["provider"], streams[0]["stream_id"])
+                            != (was[0]["provider"], was[0]["stream_id"])):
+                adding.add(streams[0]["provider"])   # only a promoted head needs its catalog read
         def read_catalogs():
             """{provider id: entry} and their stamps, read outside the config lock. An unreadable catalog
             reads as missing (its new streams are refused below); the stamp says whether the entry is current."""

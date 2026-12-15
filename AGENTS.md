@@ -1102,10 +1102,13 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   `S.view` (`undefined` until read, `null` when the read failed), `S.tab`, and default sort `dvr` live in
   `channels.js`; `loadView()` reads `GET /api/lineupview` apart from `reload()` and runs after reloads,
   after add, delete, enable, number, stream, lineup, edit and guide saves, channel reorders and the
-  header Sync, with two 6 s rechecks after each read settles. After the rechecks it follows on a 300 s
-  timer (the syncer's tick), paused while the tab is hidden and refreshing the moment the tab is shown
-  again; a follow that finds channels added, deleted or enabled-state-changed elsewhere refreshes the
-  channel list through a quiet `reload()`, once per mismatch set. `GET /api/lineupview`
+  header Sync, with two 6 s rechecks after each read settles, continuing (capped at depth 10) while
+  push-resolvable differences remain. After the rechecks it follows on a 300 s timer (the syncer's
+  tick), paused while the tab is hidden and refreshing the moment the tab is shown again; an unchecked
+  read (the DVR read failed) never replaces a checked view, arming one 6 s recheck instead. A follow
+  that finds channels added, deleted, enabled-state-changed or renamed elsewhere refreshes the channel
+  list through a quiet `reload()`, once per mismatch set, and refreshes the channel records themselves
+  (stream order, playability) after applying its view. `GET /api/lineupview`
   (`h_lineup_view`): builds with `lineupview.build` from `output.numbered` (game channels included; a lineup
   whose DVR source ignores playlist numbers shows the DVR-assigned number, its `dvr.start_number` plus the
   channel's place in its own part source, and no number diff),
@@ -1139,9 +1142,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   preview, adds one FastChannels now marks unplayable (`fc_state`; stored streams may still reorder, but
   promoting one such stream to the head is refused the same way), adds
   one whose station is not the channel's guide station any more, whose group stopped being picked, or
-  whose provider was switched off since the preview, or
-  would collapse duplicates into an all-disabled list it previously played from; an all-stale
-  save writes nothing. `PUT /api/channels/<id>` takes an optional `was_streams` compare-and-swap (409 when
+  whose provider was switched off since the preview; an all-stale
+  save writes nothing, and an order identical to the stored one applies nothing. `PUT /api/channels/<id>` takes an optional `was_streams` compare-and-swap (409 when
   the stored streams moved since the caller read them), which both whole-list callers send: the side panel
   with each edit, and the Streams dialog against the list as opened (its 409 keeps the draft, refuses Save,
   and offers Load current streams, which alone resets the base). The

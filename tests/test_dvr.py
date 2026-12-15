@@ -299,7 +299,10 @@ class AddTests(DvrTestCase):
         pushed = []
         syncer.on_pushed = lambda: pushed.append(1)
 
+        attempted = []
+
         def refresh(cfg, lineup_id, part="ts"):
+            attempted.append(part)   # Round 23: both parts attempted, TS first
             if part == "hls":
                 raise dvr.DvrError("hls reload failed")
 
@@ -310,6 +313,7 @@ class AddTests(DvrTestCase):
         self.store.update(rename)
         with mock.patch.object(dvr, "refresh_source", side_effect=refresh):
             syncer.sync_all(tick=True)
+        self.assertEqual(attempted, ["ts", "hls"])
         self.assertEqual(pushed, [1])
         result = syncer.last_result("cable")
         self.assertFalse(result["ok"])
@@ -318,6 +322,36 @@ class AddTests(DvrTestCase):
         # _did_push still saw the TS part land).
         self.assertNotIn("refreshed_ts", result)
         self.assertNotIn("refreshed_hls", result)
+
+    def test_a_lost_source_put_response_still_fires_on_pushed(self):
+        # Round 23: a source PUT whose response is lost may have landed at the DVR: the attempt
+        # flag is recorded before the PUT, so the push hook fires even though the pass fails.
+        self.split_config()
+        self.add(guide="xmltv")
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.mark_synced("cable")
+        self.fake.requests.clear()
+        pushed = []
+        syncer.on_pushed = lambda: pushed.append(1)
+        real_call = dvr._call
+
+        def lost_put(cfg, method, path, body=None, timeout=None, missing_ok=False):
+            if method == "PUT" and "/providers/m3u/sources/" in path:
+                raise dvr.DvrError("response lost", 502)
+            return real_call(cfg, method, path, body,
+                             timeout=timeout if timeout else dvr.TIMEOUT, missing_ok=missing_ok)
+
+        def retag(c):
+            for lineup in c["lineups"]:
+                if lineup["id"] == "cable":
+                    lineup["guide"] = "gracenote"   # a settings change: the next pass rewrites the source
+
+        self.store.update(retag)   # a settings change: the next pass rewrites the source
+        with mock.patch.object(dvr, "_call", side_effect=lost_put):
+            syncer.sync_all(tick=True)
+        self.assertEqual(pushed, [1])
+        self.assertFalse(syncer.last_result("cable")["ok"])
+        self.assertNotIn("_source_write", syncer.last_result("cable"))
 
     def test_tuner_count_is_always_six(self):
         # The lines allow 4 and the provider 3: coax enforces those itself, so the DVR may tune 6.
@@ -492,6 +526,7 @@ class SyncerTests(DvrTestCase):
         self.assertTrue(dvr.Syncer._did_push({"refreshed_ts": True}))
         self.assertTrue(dvr.Syncer._did_push({"refreshed_hls": True}))
         self.assertTrue(dvr.Syncer._did_push({"source_updated": True}))
+        self.assertTrue(dvr.Syncer._did_push({"_source_write": True}))   # Round 23: attempted PUT, response lost
 
     def test_channel_change_refreshes_source_only(self):
         def rename(cfg):
@@ -1041,7 +1076,10 @@ class SyncerTests(DvrTestCase):
         pushed = []
         syncer.on_pushed = lambda: pushed.append(1)
 
+        attempted = []
+
         def refresh(cfg, lineup_id, part="ts"):
+            attempted.append(part)   # Round 23: only TS attempted, the failure stops the pass there
             raise dvr.DvrError("ts reload timed out")
 
         def rename(c):
@@ -1051,6 +1089,7 @@ class SyncerTests(DvrTestCase):
         self.store.update(rename)
         with mock.patch.object(dvr, "refresh_source", side_effect=refresh):
             syncer.sync_all(tick=True)
+        self.assertEqual(attempted, ["ts"])
         self.assertEqual(pushed, [1])
         self.assertFalse(syncer.last_result("cable")["ok"])
 

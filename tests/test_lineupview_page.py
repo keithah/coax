@@ -4012,17 +4012,33 @@ return [during, registrations.length, followSt === null, S === null];""")
         self.assertEqual(got, [1, 0, True, True])
 
 
+
+
+
+
+
+
+
+
+
+
+
+
     def test_mount_runs_under_strict_mode_and_resets_the_anchor(self):
         # Round 22: mount() of the real module body under strict semantics (an assignment to an
         # undeclared name throws there, as it does in the browser module): it completes, resets
         # the Shift anchor, and reaches reload.
         mount_src = re.search(r"export async function mount\(.*?^}\n", read("pages", "channels.js"), re.S | re.M).group(0) \
             .replace("export ", "")
+        # Round 23: the module's own selAnchor declaration, not a harness shadow: losing the
+        # declaration in channels.js makes the strict mount() throw on the reset.
+        sel_decl = re.search(r"^let selAnchor.*$", read("pages", "channels.js"), re.M).group(0)
         setup = """
 let S = null;
 let root = null;
 let rowDrag = false;
-let selAnchor = "main:coax-1";
+%s
+selAnchor = "main:coax-1";
 let draft = null;
 const calls = [];
 const freshState = () => ({cat: {open: false}});
@@ -4034,291 +4050,7 @@ const reload = async () => { calls.push(["reload"]); return false; };
 const loadDraft = async () => {}, offerUnsaved = () => {}, watchAutoMatch = () => {};
 const loadCatalogGroups = async () => {}, loadCatalog = () => {};
 const mountStrict = eval('"use strict"; (' + %s + ')');
-""" % json.dumps(mount_src)
-        got = self.run_js_async(setup, """
-await mountStrict({});
-return [selAnchor, calls];""")
-        self.assertEqual(got, [None, [["render"], ["reload"]]])
-
-    def test_load_view_follow_reloads_once_for_a_persistent_mismatch(self):
-        # Round 22: a mismatch the reload does not clear (the server never lists the channel)
-        # reloads once per mismatch set, not on every follow.
-        setup = """
-let viewSeq = 0;
-let viewTimer = null;
-let followSt = null;
-let reloadCalls = 0;
-const api = { lineupView: async () => ({ lineups: [], rows: [], not_sent: {}, extra: [], others: [] }) };
-const reload = async () => { reloadCalls++; return true; };   // leaves S.channels untouched
-const renderView = () => {};
-const toastError = () => {};
-let S = { channels: [{ id: 1, enabled: true, name: "Ch1" }], view: null };
-globalThis.setTimeout = () => 4242;
-globalThis.clearTimeout = () => {};
-""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
-        got = self.run_js_async(setup, """
-await loadView(2);
-await loadView(2);
-await loadView(2);
-return reloadCalls;""")
-        self.assertEqual(got, 1)
-
-    def test_reload_sequence_and_mount_guards(self):
-        # Round 22: an older overlapping reload landing last applies nothing (sequence), and a
-        # reload finishing after the page changed applies nothing and reports false (identity).
-        setup = """
-let reloadSeq = 0;
-const calls = [], resolvers = [];
-const api = { listChannels: async () => { calls.push(["listChannels"]); return new Promise((r) => resolvers.push(r)); } };
-const loadProviders = async () => [], loadLineups = async () => [], loadConfig = async () => null;
-const setLineups = () => {}, settleHeld = () => {}, renderFrame = () => {};
-const loadView = () => calls.push(["loadView"]);
-const toastError = (...a) => calls.push(["toastError", ...a]);
-const draft = { loaded: false };
-let S = { channels: [{ id: 99 }], view: null };
-""" + grab("reload")
-        got = self.run_js_async(setup, """
-const r1 = reload();
-const r2 = reload();
-resolvers[1]([{ id: 2 }]);
-const ok2 = await r2;
-resolvers[0]([{ id: 1 }]);
-const ok1 = await r1;
-const afterSeq = [S.channels.map((c) => c.id), ok1, ok2];
-const r3 = reload();
-S = { channels: [{ id: 7 }], view: null };
-resolvers[2]([{ id: 3 }]);
-const ok3 = await r3;
-return [...afterSeq, S.channels.map((c) => c.id), ok3, calls.filter((c) => c[0] === "loadView").length];""")
-        self.assertEqual(got, [[2], False, True, [7], False, 1])
-
-    def test_save_first_plans_from_the_fresh_copy_including_its_disabled_extra(self):
-        # Round 22: saveFirst plans from the fresh read, so a stream disabled elsewhere since
-        # the page loaded rides along in the sent order (planning from the page copy would drop it).
-        sel = 'tr[data-id="1"] [data-grid-first=""][data-provider="p1"][data-stream="11"]'
-        fresh = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"), stream("p1", "12", disabled=True))
-        got = self.save_first_run(channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11")), "p1", {}, sel,
-                                  shown="11", fresh=fresh)
-        self.assertEqual(got[1], ["streamOrders", [{
-            "id": 1,
-            "was": [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"},
-                    {"provider": "p1", "stream_id": "12", "disabled": True}],
-            "streams": [{"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "21"},
-                        {"provider": "p1", "stream_id": "12", "disabled": True}]}]])
-
-    def test_side_panel_move_refuses_when_the_anchor_copy_flag_changed(self):
-        # Round 22: moving B beside the second A, whose disabled flag flipped since the panel
-        # opened (op captured beforeDisabled false, stored true): refused, nothing saved.
-        stored = [{"provider": "p1", "stream_id": "11", "name": "A"},
-                  {"provider": "p1", "stream_id": "11", "name": "A dup", "disabled": True},
-                  {"provider": "p1", "stream_id": "12", "name": "B"}]
-        got = self.run_js_async(self.panel_setup(stored, 'return { id: 1, streams: body.streams };'), """
-await sidePanel(ch0);
-opFn({ type: "move", key: "p1:12", occ: 0, wasDisabled: false, baseCount: 1,
-       beforeKey: "p1:11", beforeOcc: 1, beforeDisabled: false, beforeCount: 2 });
-await new Promise((r) => setTimeout(r, 10));
-return calls;""")
-        self.assertEqual([c for c in got if c[0] == "update"], [])
-        self.assertIn(["toast", "Streams changed elsewhere",
-                       "The stream this one was moving beside changed since the panel opened; showing the latest. Please try the edit again.",
-                       "warn"], got)
-
-    def test_superseded_view_read_never_replaces_the_newer_view(self):
-        # Round 22: two overlapping reads, the older resolving last: its answer is dropped by
-        # sequence, so S.view and the render stay with the newer read.
-        setup = """
-let viewSeq = 0;
-let viewTimer = null;
-let followSt = null;
-let renders = 0, calls = 0, releaseFirst;
-const viewOf = (name) => ({ lineups: [], rows: [{ key: "main:coax-1", lineup: "main", channel: 1, game: false, number: "1", name, station: "", diff: [] }], not_sent: {}, extra: [], others: [] });
-const api = { lineupView: async () => { calls++;
-  if (calls === 1) return new Promise((r) => { releaseFirst = () => r(viewOf("First")); });
-  return viewOf("Second"); } };
-const renderView = () => { renders++; };
-const toastError = () => {};
-let S = { channels: [{ id: 1, name: "Second" }], view: null };
-globalThis.setTimeout = () => 4242;
-globalThis.clearTimeout = () => {};
-""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
-        got = self.run_js_async(setup, """
-const p1 = loadView();
-const p2 = loadView();
-await p2;
-const mid = [S.view.rows[0].name, renders];
-releaseFirst();
-await p1;
-return [...mid, S.view.rows[0].name, renders];""")
-        self.assertEqual(got, ["Second", 1, "Second", 1])
-
-    def test_preview_apply_aborts_when_the_page_changes_during_the_fresh_reads(self):
-        # Round 22: flipping S while the fresh reads are pending stops Apply before streamOrders.
-        ch = channel(1, "Raccoon Network HD", stream("p1", "11"), stream("p2", "21"))
-        setup = """
-const calls = [];
-const handlers = {};
-const applyBtn = { disabled: false, onclick: null };
-const check = { checked: true };
-const toEl = { textContent: "" };
-const el = { addEventListener(n, f) { handlers[n] = f; },
-             querySelector: (s) => (s === "[data-uf]:checked" ? (check.checked ? check : null)
-               : s === '[data-uf="0"]' ? check : toEl) };
-let releaseReads;
-const gate = new Promise((r) => { releaseReads = r; });
-const api = { getChannel: async (id) => { calls.push(["getChannel", id]); await gate;
-    return { id, streams: [{provider: "p1", stream_id: "11", name: "Stream 11"},
-                           {provider: "p2", stream_id: "21", name: "Stream 21"}] }; },
-  streamOrders: async (items) => { calls.push(["streamOrders", items]); return {updated: [1], stale: []}; } };
-const busy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
-const toast = (...a) => calls.push(["toast", ...a]);
-const toastError = (what, err) => calls.push(["toastError", what, err && err.message]);
-const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
-const checkHtml = () => "";
-const icon = () => "";
-const esc = String;
-const openModal = () => ({ el, close() { calls.push(["close"]); } });
-const $ = () => applyBtn;
-const reload = async () => { calls.push(["reload"]); return true; };
-const autoMatch = () => {};
-let S = { view: { matches: {} }, providers: [], channels: [] };
-""" + grab("useFirstPreview")
-        got = self.run_js_async(setup, """
-useFirstPreview("p2", %s);
-const done = applyBtn.onclick({ currentTarget: applyBtn });
-await new Promise((r) => setTimeout(r, 10));
-S = {};   // left (and returned) while the fresh reads are pending
-releaseReads();
-await done;
-await new Promise((r) => setTimeout(r, 10));
-return calls;""" % json.dumps([ch]))
-        self.assertEqual(got, [["getChannel", 1]])
-
-    def test_number_box_save_and_failure_paths(self):
-        # Round 22: a saved number updates the box and its reset target; a failed save resets to
-        # the last saved (row) number, not the channel's older stored one; garbage never saves.
-        setup = """
-const calls = [];
-const ch = { id: 1, number: "40", streams: [] };
-const chById = (id) => ch;
-const rows = [{ dataset: { id: "1" } }];
-const api = { updateChannel: async (id, body) => { calls.push([id, body]);
-  if (body.number === "99") throw new Error("boom"); return { number: body.number }; } };
-const toast = (...a) => calls.push(["toast", ...a]);
-const toastError = (what, err) => calls.push(["toastError", what, err && err.message]);
-const loadView = () => calls.push(["loadView"]);
-let S = { channels: [ch] };
-""" + grab("onChange")
-        got = self.run_js_async(setup, """
-const t = { matches: (s) => s === "[data-num]", value: "42", defaultValue: "40", closest: () => rows[0] };
-await onChange({ target: t });
-const saved = [t.value, t.defaultValue, ch.number];
-t.value = "99";
-await onChange({ target: t });
-const failed = [t.value, t.defaultValue];
-t.value = "abc";
-await onChange({ target: t });
-return [calls, saved, failed, t.value];""")
-        self.assertEqual(got, [
-            [[1, {"number": "42"}], ["loadView"], [1, {"number": "99"}],
-             ["toastError", "Could not save number", "boom"],
-             ["toast", "Invalid number", "Use a number like 101 or 101.1", "warn"]],
-            ["42", "42", "42"], ["42", "42"], "42"])
-
-    def test_play_first_button_only_for_playable_streams(self):
-        # Round 22: in the order list, Play first is offered only for streams that can play
-        # (not provider_off, not fc_state-blocked), at their row indexes.
-        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
-        got = self.run_js(setup, """
-const streams = [
-  { provider: "p1", stream_id: "11", name: "A" },
-  { provider: "p1", stream_id: "12", name: "B", provider_off: true },
-  { provider: "p1", stream_id: "13", name: "C", fc_state: "inactive" },
-  { provider: "p1", stream_id: "14", name: "D" },
-];
-orderList(el, streams, { first: true, onOp: () => {} });
-return [...bList.innerHTML.matchAll(/data-bfirst="([0-9]+)"/g)].map((m) => m[1]);""")
-        self.assertEqual(got, ["3"])
-
-    def test_follow_timers_do_nothing_after_the_page_state_is_replaced(self):
-        # Round 22: the 6 s recheck timer, the 300 s follow timer and the visibility listener
-        # all check identity (S === st), not mere non-null: replacing S before they fire makes
-        # each a no-op.
-        setup = """
-let viewSeq = 0;
-let viewTimer = null;
-let followSt = null;
-let viewCalls = 0;
-const api = { lineupView: async () => { viewCalls++; return { lineups: [], rows: [], not_sent: {}, extra: [], others: [] }; } };
-const renderView = () => {};
-const toastError = () => {};
-const origS = { view: null, channels: [] };
-let S = origS;
-const realSetTimeout = globalThis.setTimeout;
-const timers = [], listeners = [];
-document.hidden = false;
-document.addEventListener = (t, f) => { if (!listeners.includes(f)) listeners.push(f); };
-document.removeEventListener = (t, f) => { const i = listeners.indexOf(f); if (i >= 0) listeners.splice(i, 1); };
-globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
-globalThis.clearTimeout = () => {};
-""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
-        got = self.run_js_async(setup, """
-const tick = () => new Promise((r) => realSetTimeout(r, 10));
-await loadView();                    // arms the 6 s recheck
-S = {};
-timers[timers.length - 1][0]();      // stale recheck: no read
-const afterRecheck = viewCalls;
-S = origS;
-armViewFollow(S);
-document.hidden = true;
-timers[timers.length - 1][0]();      // hidden: registers the visibility listener
-S = {};
-document.hidden = false;
-[...listeners].forEach((f) => f());  // stale listener: no read
-return [afterRecheck, viewCalls];""")
-        self.assertEqual(got, [1, 1])
-
-    def test_frame_focus_signature_names_the_selection_bar_and_row_key(self):
-        # Round 22: the selection bar scopes its Auto-match away from the page head's, and a
-        # twin row is named by its data-key, not its channel id.
-        setup = """
-const el = (attrs = {}, o = {}) => ({ id: o.id || "", tagName: o.tagName || "BUTTON",
-  value: o.value || "", defaultValue: o.defaultValue || "", selectionStart: o.start ?? null, selectionEnd: o.end ?? null,
-  hasAttribute: (n) => n in attrs, getAttribute: (n) => attrs[n] ?? null,
-  closest: (s) => (o.closest || {})[s] || null });
-const inSelBar = { ".selection-bar": {} };
-const rowKey = { "tr[data-id]": { dataset: { key: "main:coax-5", id: "5" } } };
-""" + grab("frameFocusSig") + grab("sigFor")
-        got = self.run_js(setup, """
-return [
-  frameFocusSig(el({ "data-act": "automatch" }, { closest: inSelBar })).sel,
-  frameFocusSig(el({ "data-sel": "" }, { closest: rowKey })).sel,
-];""")
-        self.assertEqual(got, ['.selection-bar [data-act="automatch"]', 'tr[data-key="main:coax-5"] [data-sel=""]'])
-
-
-    def test_mount_runs_under_strict_mode_and_resets_the_anchor(self):
-        # Round 22: mount() of the real module body under strict semantics (an assignment to an
-        # undeclared name throws there, as it does in the browser module): it completes, resets
-        # the Shift anchor, and reaches reload.
-        mount_src = re.search(r"export async function mount\(.*?^}\n", read("pages", "channels.js"), re.S | re.M).group(0) \
-            .replace("export ", "")
-        setup = """
-let S = null;
-let root = null;
-let rowDrag = false;
-let selAnchor = "main:coax-1";
-let draft = null;
-const calls = [];
-const freshState = () => ({cat: {open: false}});
-const matchMedia = () => ({addEventListener() {}});
-const onNarrow = () => {};
-const newDraft = () => ({loaded: false});
-const renderFrame = () => calls.push(["render"]);
-const reload = async () => { calls.push(["reload"]); return false; };
-const loadDraft = async () => {}, offerUnsaved = () => {}, watchAutoMatch = () => {};
-const loadCatalogGroups = async () => {}, loadCatalog = () => {};
-const mountStrict = eval('"use strict"; (' + %s + ')');
-""" % json.dumps(mount_src)
+""" % (sel_decl, json.dumps(mount_src))
         got = self.run_js_async(setup, """
 await mountStrict({});
 return [selAnchor, calls];""")
@@ -4420,6 +4152,10 @@ const tick = () => new Promise((r) => setTimeout(r, 10));
 await sidePanel(ch0);
 opFn({ type: "disable", key: "p1:11", occ: 0, wasDisabled: false, baseCount: 1, disabled: true });
 opFn({ type: "disable", key: "p1:12", occ: 0, wasDisabled: false, baseCount: 1, disabled: true });
+// Round 23: the real orderList applies each edit to the draft at once; the stub does not, so
+// mirror its optimistic edits here: both disables are already visible before any save lands.
+draftStreams[0].disabled = true;
+draftStreams[1].disabled = true;
 await tick(); await tick();
 const duringDraws = drawCalls;
 globalThis.__rels[0]();
@@ -4429,7 +4165,7 @@ globalThis.__rels[1]();
 await tick(); await tick();
 return [duringDraws, during, calls.filter((c) => c[0] === "update").length,
   draftStreams.map((s) => s.stream_id + ":" + (s.disabled ? "off" : "on"))];""")
-        self.assertEqual(got, [0, [0, ["11:on", "12:on", "13:on"]], 2, ["11:off", "12:off", "13:on"]])
+        self.assertEqual(got, [0, [0, ["11:off", "12:off", "13:on"]], 2, ["11:off", "12:off", "13:on"]])
 
     def test_superseded_view_read_never_replaces_the_newer_view(self):
         # Round 22: two overlapping reads, the older resolving last: its answer is dropped by
@@ -4517,20 +4253,20 @@ const loadView = () => calls.push(["loadView"]);
 let S = { channels: [ch] };
 """ + grab("onChange")
         got = self.run_js_async(setup, """
-const t = { matches: (s) => s === "[data-num]", value: "42", defaultValue: "40", closest: () => rows[0] };
+const t = { matches: (s) => s === "[data-num]", value: "99", defaultValue: "77", closest: () => rows[0] };
+await onChange({ target: t });
+const failedFirst = [t.value, t.defaultValue, ch.number];   // back to the displayed 77, stored still 40
+t.value = "42";
 await onChange({ target: t });
 const saved = [t.value, t.defaultValue, ch.number];
-t.value = "99";
-await onChange({ target: t });
-const failed = [t.value, t.defaultValue];
 t.value = "abc";
 await onChange({ target: t });
-return [calls, saved, failed, t.value];""")
+return [calls, failedFirst, saved, t.value];""")
         self.assertEqual(got, [
-            [[1, {"number": "42"}], ["loadView"], [1, {"number": "99"}],
-             ["toastError", "Could not save number", "boom"],
+            [[1, {"number": "99"}], ["toastError", "Could not save number", "boom"],
+             [1, {"number": "42"}], ["loadView"],
              ["toast", "Invalid number", "Use a number like 101 or 101.1", "warn"]],
-            ["42", "42", "42"], ["42", "42"], "42"])
+            ["77", "77", "40"], ["42", "42", "42"], "42"])
 
     def test_play_first_button_only_for_playable_streams(self):
         # Round 22: in the order list, Play first is offered only for streams that can play
@@ -4563,6 +4299,7 @@ const down = (i) => listHandlers.pointerdown({ target: { closest: (s) => (s === 
   button: 0, clientY: 42, pointerId: 1 });
 down(2);
 listHandlers.pointermove({ pointerId: 1, clientY: 15, buttons: 1, preventDefault() {} });   // C before B
+const movedDraft = streams.map((s) => s.name);   // Round 23: the held-button move really moved it
 listHandlers.pointermove({ pointerId: 1, clientY: 15, buttons: 0, preventDefault() {} });   // released outside
 listHandlers.pointerup({ pointerId: 1 });
 const afterRelease = [streams.map((s) => s.name), ops.length];
@@ -4572,10 +4309,11 @@ streams.splice(0, streams.length,
 draw();
 down(2);
 listHandlers.pointermove({ pointerId: 1, clientY: 15, buttons: 1, preventDefault() {} });
+const movedDraft2 = streams.map((s) => s.name);
 listHandlers.lostpointercapture({ pointerId: 1 });
 listHandlers.pointerup({ pointerId: 1 });
-return [afterRelease, streams.map((s) => s.name), ops, typeof draw.cancelDrag];""")
-        self.assertEqual(got, [[["A", "B", "C"], 0], ["A", "B", "C"], [], "function"])
+return [movedDraft, afterRelease, movedDraft2, streams.map((s) => s.name), ops, typeof draw.cancelDrag];""")
+        self.assertEqual(got, [["A", "C", "B"], [["A", "B", "C"], 0], ["A", "C", "B"], ["A", "B", "C"], [], "function"])
 
     def test_follow_timers_do_nothing_after_the_page_state_is_replaced(self):
         # Round 22: the 6 s recheck timer, the 300 s follow timer and the visibility listener
@@ -4611,8 +4349,15 @@ timers[timers.length - 1][0]();      // hidden: registers the visibility listene
 S = {};
 document.hidden = false;
 [...listeners].forEach((f) => f());  // stale listener: no read
-return [afterRecheck, viewCalls];""")
-        self.assertEqual(got, [1, 1])
+const afterListener = viewCalls;
+// Round 23: the visible slow-timer path checks identity too, not only the hidden branch.
+S = origS;
+armViewFollow(S);
+const slowFire = timers[timers.length - 1][0];
+S = {};
+slowFire();
+return [afterRecheck, afterListener, viewCalls];""")
+        self.assertEqual(got, [1, 1, 1])
 
     def test_frame_focus_signature_names_the_selection_bar_and_row_key(self):
         # Round 22: the selection bar scopes its Auto-match away from the page head's, and a
@@ -4634,9 +4379,10 @@ return [
 
 
     def test_follow_unchecked_view_rearms_one_recheck_then_follows(self):
-        # Round 22: a follow read that comes back unchecked (DVR read failed server-side) while
-        # the page held a checked view arms exactly one 6 s recheck; a still-unchecked retry
-        # falls back to the 300 s follow instead of replacing the good comparison for 300 s.
+        # Round 22, strengthened Round 23: a follow read that comes back unchecked (DVR read
+        # failed server-side) while the page held a checked view preserves that checked view
+        # (badges stay), arms exactly one 6 s recheck, and a still-unchecked retry falls back
+        # to the 300 s follow still preserving it; a checked follow then replaces it.
         setup = """
 let viewSeq = 0;
 let viewTimer = null;
@@ -4646,7 +4392,7 @@ let view = { checked: false, error: "x", lineups: [], rows: [], not_sent: {}, ex
 const api = { lineupView: async () => { viewCalls++; return view; } };
 const renderView = () => {};
 const toastError = () => {};
-let S = { channels: [], view: { checked: true, rows: [] } };
+let S = { channels: [], view: { checked: true, rows: [{ name: "Good" }] } };
 const realSetTimeout = globalThis.setTimeout;
 const timers = [];
 globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
@@ -4655,15 +4401,126 @@ globalThis.clearTimeout = () => {};
         got = self.run_js_async(setup, """
 const tick = () => new Promise((r) => realSetTimeout(r, 10));
 await loadView(2);
-const first = [viewCalls, timers[timers.length - 1][1]];
+const first = [viewCalls, timers[timers.length - 1][1], S.view.rows[0].name];
 timers[timers.length - 1][0]();
 await tick();
-const second = [viewCalls, timers[timers.length - 1][1]];
-view = { checked: true, error: "", lineups: [], rows: [], not_sent: {}, extra: [], others: [] };
+const second = [viewCalls, timers[timers.length - 1][1], S.view.rows[0].name];
+view = { checked: true, error: "", lineups: [], rows: [{ name: "New" }], not_sent: {}, extra: [], others: [] };
 timers[timers.length - 1][0]();
 await tick();
-return [...first, ...second, viewCalls, S.view.checked];""")
-        self.assertEqual(got, [1, 6000, 2, 300000, 3, True])
+return [...first, ...second, viewCalls, S.view.rows[0].name];""")
+        self.assertEqual(got, [1, 6000, "Good", 2, 300000, "Good", 3, "New"])
+
+
+    def test_load_view_recheck_chain_continues_while_differences_remain_then_follows(self):
+        # Round 23: from depth 2 the 6 s recheck chain continues while the view still shows
+        # push-resolvable differences, stops at the depth-10 cap into the 300 s follow, and a
+        # cleared diff stops it into the follow at once. Retired/switched-off extras (which Sync
+        # can never clear) do not keep the chain going.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let viewCalls = 0;
+const rowDiff = { key: "main:coax-1", lineup: "main", channel: 1, game: false, number: "40", name: "Ch1", station: "", diff: ["number"] };
+const rowClean = {...rowDiff, diff: []};
+let view = { checked: true, error: "", lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
+             rows: [rowDiff], not_sent: {}, extra: [], others: [] };
+const api = { lineupView: async () => { viewCalls++; return view; } };
+const renderView = () => {};
+const toastError = () => {};
+let S = { channels: [{ id: 1, enabled: true, name: "Ch1" }], view: null };
+const realSetTimeout = globalThis.setTimeout;
+const timers = [];
+globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+const tick = () => new Promise((r) => realSetTimeout(r, 10));
+const fire = async () => { timers[timers.length - 1][0](); await tick(); };
+await loadView(2);
+const seen = [[viewCalls, timers[timers.length - 1][1]]];
+for (let i = 0; i < 8; i++) { await fire(); seen.push([viewCalls, timers[timers.length - 1][1]]); }
+view = {...view, rows: [rowClean]};
+await fire();
+seen.push([viewCalls, timers[timers.length - 1][1]]);
+return seen;""")
+        self.assertEqual(got, [[1, 6000], [2, 6000], [3, 6000], [4, 6000], [5, 6000],
+                               [6, 6000], [7, 6000], [8, 6000], [9, 300000], [10, 300000]])
+
+    def test_follow_refreshes_channel_records_after_applying_its_view(self):
+        # Round 23: the slow follow (only it, not the 6 s rechecks) refreshes S.channels after
+        # applying its view, so stream-order/playability changes elsewhere show without any
+        # id, enabled or name changing.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let listCalls = 0, renders = 0;
+const api = {
+  lineupView: async () => ({ lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
+    rows: [{ key: "main:coax-1", lineup: "main", channel: 1, game: false, number: "40", name: "Ch1", station: "", diff: [] }],
+    not_sent: {}, extra: [], others: [] }),
+  listChannels: async () => { listCalls++; return [{ id: 1, enabled: true, name: "Ch1",
+    streams: [{provider: "p2", stream_id: "21"}, {provider: "p1", stream_id: "11"}] }]; },
+};
+const renderView = () => { renders++; };
+const toastError = () => {};
+let S = { channels: [{ id: 1, enabled: true, name: "Ch1",
+  streams: [{provider: "p1", stream_id: "11"}, {provider: "p2", stream_id: "21"}] }], view: null };
+globalThis.setTimeout = () => 4242;
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+await loadView(2);
+const plain = [listCalls, S.channels[0].streams[0].provider];
+await loadView(2, false, true);
+return [...plain, listCalls, S.channels[0].streams[0].provider, renders];""")
+        self.assertEqual(got, [0, "p1", 1, "p2", 3])
+
+    def test_preview_apply_submits_nothing_after_cancel_during_the_reads(self):
+        # Round 23: Cancel during the fresh reads closes the modal; Apply then submits nothing
+        # (no streamOrders, no toast, no reload) even though the reads succeed.
+        ch = channel(1, "Raccoon Network HD", stream("p1", "11"), stream("p2", "21"))
+        setup = """
+const calls = [];
+const handlers = {};
+const applyBtn = { disabled: false, onclick: null };
+const check = { checked: true };
+const toEl = { textContent: "" };
+const el = { addEventListener(n, f) { handlers[n] = f; },
+             querySelector: (s) => (s === "[data-uf]:checked" ? (check.checked ? check : null)
+               : s === '[data-uf="0"]' ? check : toEl) };
+let releaseReads;
+const gate = new Promise((r) => { releaseReads = r; });
+const api = { getChannel: async (id) => { calls.push(["getChannel", id]); await gate;
+    return { id, streams: [{provider: "p1", stream_id: "11", name: "Stream 11"},
+                           {provider: "p2", stream_id: "21", name: "Stream 21"}] }; },
+  streamOrders: async (items) => { calls.push(["streamOrders", items]); return {updated: [1], stale: []}; } };
+const busy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (what, err) => calls.push(["toastError", what, err && err.message]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const checkHtml = () => "";
+const icon = () => "";
+const esc = String;
+let modal = null;
+const openModal = () => { modal = { el, closed: false, close() { this.closed = true; calls.push(["close"]); } }; return modal; };
+const $ = () => applyBtn;
+const reload = async () => { calls.push(["reload"]); return true; };
+const autoMatch = () => {};
+let S = { view: { matches: {} }, providers: [], channels: [] };
+""" + grab("useFirstPreview")
+        got = self.run_js_async(setup, """
+useFirstPreview("p2", %s);
+const done = applyBtn.onclick({ currentTarget: applyBtn });
+await new Promise((r) => setTimeout(r, 10));
+modal.close();   // Cancel while the reads are pending
+releaseReads();
+await done;
+await new Promise((r) => setTimeout(r, 10));
+return calls;""" % json.dumps([ch]))
+        self.assertEqual(got, [["getChannel", 1], ["close"]])
 
 
 if __name__ == "__main__":

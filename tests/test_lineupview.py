@@ -635,12 +635,14 @@ class Route(Served):
                 raise channels_dvr.DvrError("could not reach Channels DVR")
             return answer
 
-        with mock.patch("app.channels_dvr.devices", side_effect=flaky):
+        real, offset = time.time, [0.0]
+        with mock.patch("app.channels_dvr.devices", side_effect=flaky), \
+                mock.patch("app.server.time.time", lambda: real() + offset[0]):
             first = get()
-            # Round 17/18: the failure is cached for 3 s, half the 6 s recheck; age it 4 s so
-            # the next request really retries (past the window, inside one recheck interval).
-            url_, at, dev, err, gen = self.app.dvr_devices
-            self.app.dvr_devices = (url_, at - 4, dev, err, gen)
+            # Round 17/18/23: the failure is cached for 3 s, half the 6 s recheck; advance the
+            # controlled clock 4 s so the next request really retries (past the window, inside
+            # one recheck interval) without relying on wall-clock scheduling.
+            offset[0] = 4
             second = get()
         self.assertEqual((first["checked"], first["error"] != ""), (False, True))
         self.assertEqual((second["checked"], second["error"]), (True, ""))
@@ -656,7 +658,11 @@ class Route(Served):
             calls.append(1)
             raise channels_dvr.DvrError("could not reach Channels DVR")
 
-        with mock.patch("app.channels_dvr.devices", side_effect=down):
+        # Round 23: the freshness clock is frozen, so the second request is inside the window
+        # by construction, not by scheduling luck.
+        real, offset = time.time, [0.0]
+        with mock.patch("app.channels_dvr.devices", side_effect=down), \
+                mock.patch("app.server.time.time", lambda: real() + offset[0]):
             first, second = get(), get()
         self.assertEqual(len(calls), 1)
         self.assertEqual((first["checked"], second["checked"]), (False, False))
@@ -705,8 +711,8 @@ class Route(Served):
         self.assertIsNone(self.app.dvr_devices)
 
     def test_route_expires_a_cached_success_after_its_ttl(self):
-        # Round 22: a cached success is served inside 30 s (29 s: no new read) and re-read past
-        # it (31 s: Channels DVR is asked again).
+        # Round 22/23: a cached success is served inside 30 s (29 s: no new read) and re-read
+        # past it (31 s), with the freshness clock controlled so scheduling cannot flake it.
         answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
         get = self.serve("http://dvr.example:8089")
         calls = []
@@ -715,13 +721,14 @@ class Route(Served):
             calls.append(1)
             return answer
 
-        with mock.patch("app.channels_dvr.devices", side_effect=read):
+        real, offset = time.time, [0.0]
+        with mock.patch("app.channels_dvr.devices", side_effect=read), \
+                mock.patch("app.server.time.time", lambda: real() + offset[0]):
             get()
-            url_, at, dev, err, gen = self.app.dvr_devices
-            self.app.dvr_devices = (url_, at - 29, dev, err, gen)
+            offset[0] = 29
             self.assertTrue(get()["checked"])
             self.assertEqual(len(calls), 1)
-            self.app.dvr_devices = (url_, at - 31, dev, err, gen)
+            offset[0] = 31
             self.assertTrue(get()["checked"])
             self.assertEqual(len(calls), 2)
 
@@ -732,7 +739,9 @@ class Route(Served):
         get = self.serve("http://dvr.example:8089")
 
         def switched_off(_cfg):
-            self.store.update(lambda cfg: cfg["channels_dvr"].update(url=""))
+            # Round 23: the output switch off, URL retained (exercises the is_on half, not the
+            # address-change guard the sibling test covers).
+            self.store.update(lambda cfg: cfg["channels_dvr"].update(enabled=False))
             return answer
 
         with mock.patch("app.channels_dvr.devices", side_effect=switched_off):

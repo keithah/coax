@@ -175,7 +175,7 @@ function onFollowVisible() {
   document.removeEventListener("visibilitychange", onFollowVisible);
   if (S !== followSt || document.hidden) return;
   clearTimeout(viewTimer);
-  loadView(2);
+  loadView(2, false, true);
 }
 function armViewFollow(st) {
   followSt = st;
@@ -187,10 +187,10 @@ function armViewFollow(st) {
       armViewFollow(st);
       return;
     }
-    loadView(2);
+    loadView(2, false, true);
   }, 300000);
 }
-async function loadView(depth = 0, quiet = false) {
+async function loadView(depth = 0, quiet = false, follow = false) {
   if (!S) return;   // a save that lands after leaving the page must not read state that is gone
   const st = S, seq = ++viewSeq;
   clearTimeout(viewTimer);   // a pending recheck from an earlier read must not supersede this one
@@ -205,10 +205,18 @@ async function loadView(depth = 0, quiet = false) {
   // trip slower than the recheck interval must not supersede (and discard) its own answer before
   // the rechecks run. depth comes only from this timer chain. The last recheck instead re-arms
   // on the slow follow above, so game rows keep moving while the page is open.
-  const stillDiffers = !failed && v && ((v.rows || []).some((r) => r.diff?.length) || v.extra?.length);
+  // Only differences a push can resolve keep the recheck chain going: row diffs, and extras of
+  // switched-on lineups from parts they still serve (retired or switched-off extras never clear).
+  const onLineups = new Set((v?.lineups || []).map((l) => l.id));
+  const stillDiffers = !failed && v && ((v.rows || []).some((r) => r.diff?.length)
+    || (v.extra || []).some((x) => !x.retired && onLineups.has(x.lineup)));
   if (depth < 2 || (depth < 10 && stillDiffers)) {
     clearTimeout(viewTimer);
-    viewTimer = setTimeout(() => { if (S === st) loadView(depth + 1); }, 6000);
+    viewTimer = setTimeout(() => {
+      if (S !== st) return;
+      if (depth >= 2 && document.hidden) { armViewFollow(st); return; }
+      loadView(depth + 1);
+    }, 6000);
   } else {
     armViewFollow(st);
   }
@@ -216,10 +224,10 @@ async function loadView(depth = 0, quiet = false) {
   // A follow read can disagree with this page's channel list (a channel added, deleted or
   // enabled/disabled elsewhere; tabRows joins by id and renders S.channels, so any of those
   // would drop, strand or misstate a row): refresh through reload(), which replaces the list
-  // with its held-suggestion reconciliation and reads the view again itself. Gated to the
-  // follow (depth 2) so that read cannot loop back here, quiet (a flaky server must not toast
-  // every 5 minutes), and once per mismatch set (a channel the server never lists in a view
-  // would otherwise reload every follow forever).
+  // with its held-suggestion reconciliation and reads the view again itself. Gated to depth
+  // >= 2 (the follow and its capped recheck chain) so reload()'s own depth-0 read cannot loop
+  // back here; quiet (a flaky server must not toast every 5 minutes), and once per mismatch
+  // set (a channel the server never lists in a view would otherwise reload every follow).
   if (!failed && v && depth >= 2 && S.channels) {
     const nowIds = new Set();
     for (const r of v.rows || []) if (r.channel != null) nowIds.add(r.channel);
@@ -252,16 +260,29 @@ async function loadView(depth = 0, quiet = false) {
       S.view = v; renderView(); return;   // the reload failed: keep this view, retry next follow
     }
   }
-  // One failed DVR read at the follow must not replace a good comparison for 300 s: arm a
-  // single 6 s recheck (the follow's own timer above is replaced), and only once per streak.
-  if (!failed && v && !v.checked && S.view?.checked && depth >= 2 && !st._uncheckedRearm) {
-    st._uncheckedRearm = true;
-    clearTimeout(viewTimer);
-    viewTimer = setTimeout(() => { if (S === st) loadView(2); }, 6000);
+  // An unchecked read (the DVR read failed server-side) must not replace a good comparison:
+  // keep the checked view, arm one 6 s recheck per streak, and apply the view again only
+  // once a read checks out.
+  if (!failed && v && !v.checked && S.view?.checked) {
+    if (!st._uncheckedRearm) {
+      st._uncheckedRearm = true;
+      clearTimeout(viewTimer);
+      viewTimer = setTimeout(() => { if (S === st) loadView(2); }, 6000);
+    }
+    return;
   }
   if (v?.checked) st._uncheckedRearm = false;
   S.view = v;
   renderView();
+  // The slow follow also refreshes the channel records themselves (stream order and playability
+  // can change elsewhere without any id, enabled state or name changing), quietly and only here,
+  // so the 6 s recheck chains never carry this extra read.
+  if (follow && S === st) {
+    try {
+      const chans = await api.listChannels();
+      if (S === st && seq === viewSeq) { S.channels = chans; renderView(); }
+    } catch { /* keep the current list; the next follow retries */ }
+  }
 }
 // One signature for both frame paths: the frame is rebuilt only when the effective grid (mode, the
 // other-tuners tab, the switched-on providers) actually changed, never because the two formats differed.
@@ -1397,6 +1418,7 @@ function useFirstPreview(providerId, channels) {
       return providerAbsent ? {ch} : {ch, stale: true};
     }));
     if (S !== st) { applying = false; return; }
+    if (m.closed) { applying = false; return; }   // Cancel while the reads were pending: submit nothing
     const readErr = verdicts.find((v) => v.err);
     if (readErr) {
       applying = false;

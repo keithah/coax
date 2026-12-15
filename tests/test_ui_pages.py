@@ -345,8 +345,11 @@ console.log(JSON.stringify([unmatched(ev), unmatched(plain), currentGuide(ev), s
         act = re.search(r'class="[^"]*src-only[^"]*" data-act="([^"]+)"', ev_html)
         self.assertIsNotNone(act)
         self.assertIn('class="meta src-note"', ev_html)
-        # Round 20: the rendered button itself starts collapsed, matching its hidden note.
-        self.assertIn('aria-expanded="false"', ev_html)
+        # Round 20/23: the Source only button's own tag starts collapsed, matching its hidden
+        # note (not merely some aria-expanded="false" elsewhere in the row).
+        tag = re.search(r'<button[^>]*src-only[^>]*>', ev_html)
+        self.assertIsNotNone(tag)
+        self.assertIn('aria-expanded="false"', tag.group(0))
         click = re.search(r"^async function onClick\(.*?^}\n", src, re.S | re.M).group(0)
         noted = run("""
 const note = { hidden: true };
