@@ -2150,7 +2150,7 @@ class Hub:
         s.close()
         return s.name
 
-    def switch(self, channel_id, instance, provider_id, stream_id, why=None, *, session=None):
+    def switch(self, channel_id, instance, provider_id, stream_id, why=None, *, session=None, expect_disabled=None):
         """Move a playing session to another stream of its channel now (the Switch button).
         session: move only this session (a new DVR connection can take a closed one's instance number)."""
         provider_id, stream_id = str(provider_id), str(stream_id)
@@ -2241,6 +2241,17 @@ class Hub:
                 if not same and not reuse:
                     self._drop_locked(s, new_key)
                 raise LookupError("this channel is not playing")
+            if expect_disabled is not None:
+                # Revalidated under the lock on a fresh read: a re-enable that committed after
+                # feed_disabled's own check keeps playback where it is (return "" = no move).
+                fresh_ch = channel_of(self._config(), id=channel_id)
+                if fresh_ch is not None and any(
+                        (str(r.get("provider")), str(r.get("stream_id")))
+                        == (str(expect_disabled[0]), str(expect_disabled[1]))
+                        and not r.get("disabled") for r in fresh_ch.get("streams") or []):
+                    if not same and not reuse:
+                        self._drop_locked(s, new_key)
+                    return ""
             if same and s.line_id != line.get("id"):
                 # A no-video retune moved the session to another line meanwhile: the address was built for the
                 # old one. Nothing has changed yet; the user can press Switch again.
@@ -2338,7 +2349,8 @@ class Hub:
                     continue
             try:
                 said.append(self.switch(s.channel_id, s.instance, target[0], target[1],
-                                        "Stream %s was disabled; switched to stream %s" % (key[1], target[1])))
+                                        "Stream %s was disabled; switched to stream %s" % (key[1], target[1]),
+                                        session=s, expect_disabled=key))
             except (LookupError, ValueError) as exc:
                 log.warning("[%s] could not leave disabled stream %s: %s", s.name, key[1], exc)
         return " ".join(said) or None

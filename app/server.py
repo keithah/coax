@@ -3452,11 +3452,29 @@ class Handler(BaseHTTPRequestHandler):
                     raise bad_request("enabling these channels would make lineup %s share Channels DVR "
                                       "source %s with lineup %s; delete one lineup and recreate it under "
                                       "another id" % (lineup["id"], clash[0], clash[1]))
-            for ch in enabling:
-                refusal = _resulting_state_refusal(cfg, ch, before, lambda lid: True, check_clash=False)
-                if refusal and refusal[0] == "game":
-                    raise bad_request("number %s is held by a live game channel in lineup %s"
-                                      % (ch.get("number"), refusal[2]["id"]))
+            if enabling:
+                # Per-batch listings/games caches: the game check must not re-list every lineup
+                # per enabled channel inside the config lock.
+                from app.guide import output as _output
+                held_map, listed_map = {}, {}
+                for lineup in affected:
+                    if not _sends_own_numbers(lineup):
+                        continue
+                    try:
+                        listed_map[lineup["id"]] = {c["id"] for c in _output.listed_channels(cfg, lineup["id"])}
+                        held_map[lineup["id"]] = {number_value(str(n)) for _ch, n, _nm in _output.games(cfg, lineup)}
+                    except Exception:  # noqa: BLE001 - a failed lookup must not fail the bulk save
+                        log.warning("could not list game channels of lineup %s for a bulk enable", lineup["id"])
+                for ch in enabling:
+                    value = number_value(str(ch.get("number") or ""))
+                    if value is None:
+                        continue
+                    for lineup in affected:
+                        if lineup["id"] in held_map and ch["id"] in lineup["channels"] \
+                                and ch["id"] in listed_map.get(lineup["id"], set()) \
+                                and value in held_map[lineup["id"]]:
+                            raise bad_request("number %s is held by a live game channel in lineup %s"
+                                              % (ch.get("number"), lineup["id"]))
         self.app.store.update(mutate)
         return {"updated": ids}
 

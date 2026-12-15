@@ -1919,8 +1919,12 @@ async function offerUnsaved() {
     }
   }
   try { left.length ? localStorage.setItem("coax.unsaved", JSON.stringify({ at: saved.at, entries: left })) : localStorage.removeItem("coax.unsaved"); } catch {}
-  toast(left.length ? `${n} saved, ${left.length} still not saved` : dropped ? "Some changes discarded" : "Saved",
-        left.length ? "They will be offered again next time." : dropped ? `${dropped} saved change${dropped === 1 ? "" : "s"} can no longer be applied and ${dropped === 1 ? "was" : "were"} dropped.` : `${n} channel${n === 1 ? "" : "s"} restored`,
+  const counts = [n ? `${n} saved` : null, dropped ? `${dropped} discarded` : null,
+                  left.length ? `${left.length} still not saved` : null].filter(Boolean).join(", ");
+  toast(left.length ? "Changes not saved" : dropped ? "Some changes discarded" : "Saved",
+        left.length ? `They will be offered again next time. (${counts})`
+          : dropped ? `${counts}.`
+          : `${n} channel${n === 1 ? "" : "s"} restored`,
         left.length || dropped ? "warn" : "ok");
   if (S) await reload();
 }

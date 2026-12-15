@@ -365,8 +365,8 @@ class AddTests(DvrTestCase):
         syncer.add("cable", {"guide": "xmltv"})   # cable synced before the collision existed
 
         def add_lineup(c):
-            c["lineups"].append({"id": "ca-ble", "name": "Ca Ble", "guide": "per-channel",
-                                 "channels": [1], "enabled": True})
+            c["lineups"].insert(0, {"id": "ca-ble", "name": "Ca Ble", "guide": "per-channel",
+                                    "channels": [1], "enabled": True})   # earlier in cfg: it owns the shared TS key
         self.store.update(add_lineup)
         syncer.mark_synced("ca-ble")
         marker = len(self.fake.calls())
@@ -397,16 +397,20 @@ class AddTests(DvrTestCase):
                             for _m, path in calls2))
 
     def test_refused_state_file_loads_legacy_and_malformed_forms(self):
-        # Round 37: a pre-upgrade guide-state file (no refused key) loads as empty, non-list
-        # values are dropped and unknown part names filtered — never a constructor crash.
+        # Rounds 37/40: a pre-upgrade guide-state file (no refused/held_numbers keys) loads as
+        # empty, non-list values are dropped and unknown part names filtered — never a crash.
         path = os.path.join(os.path.dirname(self.store.path), dvr.GUIDE_STATE_FILE)
-        for content, want in (
-                ({"owed": [], "freed": {}}, {}),
-                ({"owed": [], "freed": {}, "refused": {"cable": ["hls", "bogus"], "gone": "hls", "also": [1]}},
-                 {"cable": {"hls"}})):
+        for content, want, want_held in (
+                ({"owed": [], "freed": {}}, {}, {}),
+                ({"owed": [], "freed": {}, "refused": {"cable": ["hls", "bogus"], "gone": "hls", "also": [1]},
+                  "held_numbers": {"cable": {"hls": {"coax-3": "103"}, "bogus": {"coax-1": "1"}},
+                                   "x": {"ts": {"coax-1": 104}}, "bad": [1]}},
+                 {"cable": {"hls"}}, {"cable": {"hls": {"coax-3": "103"}}, "x": {"ts": {"coax-1": "104"}}})):
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(content, f)
-            self.assertEqual(dvr.Syncer(self.store, start=False)._refused, want)
+            syncer = dvr.Syncer(self.store, start=False)
+            self.assertEqual(syncer._refused, want)
+            self.assertEqual(syncer._held_numbers, want_held)
 
     def test_refused_part_renumber_is_held_until_the_retry_forces_the_guide(self):
         # Round 39: cable starts split and synced (its HLS number 103 applied). A blocker
@@ -428,11 +432,13 @@ class AddTests(DvrTestCase):
         self.assertIn("hls", syncer._refused.get("cable", set()))
         syncer.sync_all(tick=True)   # another tick while still clashed: still not applied
         self.assertEqual(syncer._held_numbers["cable"]["hls"].get("coax-3"), "103")   # held at last applied
+        syncer2 = dvr.Syncer(self.store, start=False)   # restart: refused + held reload from the guide-state file
+        self.assertEqual(syncer2._held_numbers["cable"]["hls"].get("coax-3"), "103")
         self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "cable-hls"]))
         marker = len(self.fake.calls())
-        syncer.sync_all(tick=True)
-        self.assertTrue(syncer.last_result("cable")["ok"])
-        self.assertEqual(syncer.baseline["cable"]["numbers"].get("coax-3"), "104")
+        syncer2.sync_all(tick=True)
+        self.assertTrue(syncer2.last_result("cable")["ok"])
+        self.assertEqual(syncer2.baseline["cable"]["numbers"].get("coax-3"), "104")
         self.assertIn(("PUT", "/providers/m3u/sources/coaxcablehls"), self.fake.calls()[marker:])
         self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[marker:])
 

@@ -517,14 +517,15 @@ class Split(Case):
         self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-2", "number": "41", "name": "TS Cats"}])
 
     def test_a_lineup_with_every_part_refused_reads_as_not_added(self):
-        # Round 37: strip-equal TS lineups refuse each other's only part: neither reads added
-        # (vacuous all() must not claim them), and no row carries a missing badge.
+        # Rounds 37-40: strip-equal TS lineups share one source: the earlier lineup owns it
+        # (reads added, rows compared), the later is refused and reads not added (never
+        # vacuously added), and no row carries a missing badge.
         cfg = config([channel(1, "Raccoon News", "40")],
                      [{"id": "news", "name": "News", "channels": [1]},
                       {"id": "ne_ws", "name": "Ne Ws", "channels": [1]}])
         view = lineupview.build(cfg, {}, [device("M3U-coaxnews", theirs("coax-1", "40", "Raccoon News"))])
-        self.assertEqual({l["id"]: l["added"] for l in view["lineups"]}, {"news": False, "ne_ws": False})
-        self.assertTrue(all(r["diff"] == [] for r in view["rows"]))
+        self.assertEqual({l["id"]: l["added"] for l in view["lineups"]}, {"news": True, "ne_ws": False})
+        self.assertEqual([r["diff"] for r in view["rows"] if r["channel"] == 1], [[], []])
 
     def test_a_partly_refused_lineup_missing_its_other_part_reads_not_added(self):
         # Round 40: news's HLS part is refused (news-hls owns the key) and its TS source is

@@ -5397,13 +5397,13 @@ store.v = JSON.stringify({ at: 1, entries: [entry] });
 await offerUnsaved();
 return [...first, store.v !== null, calls];""")
         self.assertEqual(got, [None, [["removeItem"],
-                                      ["toast", "Some changes discarded",
-                                       "1 saved change can no longer be applied and was dropped.", "warn"]],
+                                      ["toast", "Some changes discarded", "1 discarded.", "warn"]],
                                True,
                                [["setItem", json.dumps({"at": 1, "entries": [
                                    {"id": 2, "streams": [{"provider": "p1", "stream_id": "1", "disabled": True}]}]},
                                    separators=(",", ":"))],
-                                ["toast", "0 saved, 1 still not saved", "They will be offered again next time.", "warn"]]])
+                                ["toast", "Changes not saved",
+                                 "They will be offered again next time. (1 still not saved)", "warn"]]])
 
     def test_follow_reconcile_failure_never_replaces_a_checked_view_with_an_unchecked_one(self):
         # Rounds 24-27: a depth-2 read that is both mismatched and unchecked, whose quiet reload
@@ -5534,12 +5534,16 @@ S.view.rows[0].diff = [];
 const matchesHtml = viewHeadHtml();
 S.view.lineups[0].refused = true;
 const refusedHtml = viewHeadHtml();
+S.view.lineups[0].added = false;
+const refusedMissingHtml = viewHeadHtml();
 return [staleHtml.includes("not answering now"), staleHtml.includes('data-act="dvr-sync"'),
         freshHtml.includes('data-act="dvr-sync"'), matchesHtml.includes("Everything matches"),
-        refusedHtml.includes("Everything matches"), refusedHtml.includes("shares a Channels DVR source")];""")
-        # Rounds 38-39: a refused part blocks the "Everything matches" claim (its channels were
-        # never compared) and the header names the clash instead of inviting a doomed Sync.
-        self.assertEqual(got, [True, False, True, True, False, True])
+        refusedHtml.includes("Everything matches"), refusedHtml.includes("shares a Channels DVR source"),
+        refusedMissingHtml.includes("is not added to Channels DVR")];""")
+        # Rounds 38-40: a refused part blocks the "Everything matches" claim (its channels were
+        # never compared), the header names the clash, and a refused lineup is not also called
+        # not-added when its writable part is the one missing.
+        self.assertEqual(got, [True, False, True, True, False, True, False])
 
     def test_failed_header_sync_still_refreshes_the_comparison(self):
         # Round 25: a Sync that fails after a partial push still re-reads the lineup view (the

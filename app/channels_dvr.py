@@ -140,6 +140,10 @@ def part_source_clash(cfg, lineup, part):
                 continue
             if part == "ts" and opart == "hls":
                 continue
+            if part == "ts" and opart == "ts":
+                ids = [l["id"] for l in cfg.get("lineups") or []]
+                if ids.index(other["id"]) > ids.index(lineup["id"]):
+                    continue   # strip-equal ids share one TS key: the earlier lineup keeps it, the later is refused
             return key, other["id"]
     return None
 
@@ -1039,7 +1043,7 @@ class Syncer:
                        if isinstance(refused_raw, dict) else {})
             held_raw = data.get("held_numbers") or {}
             held = ({str(k): {p: {str(cid): str(num) for cid, num in nums.items()}
-                              for p, nums in parts.items() if isinstance(nums, dict)}
+                              for p, nums in parts.items() if p in ("ts", "hls") and isinstance(nums, dict)}
                      for k, parts in held_raw.items() if isinstance(parts, dict)}
                     if isinstance(held_raw, dict) else {})
             return set(owed), dict(freed), {k: v for k, v in refused.items() if v}, \
@@ -1315,8 +1319,8 @@ class Syncer:
                         if part in owed_parts:
                             held.setdefault(part, {}).setdefault(cid, num)
                 held_moved = any(new["numbers"].get(cid) != num
-                                 for nums in (self._held_numbers.get(lineup_id) or {}).values()
-                                 for cid, num in nums.items())
+                                 for part in retry_parts - refused_parts
+                                 for cid, num in (self._held_numbers.get(lineup_id) or {}).get(part, {}).items())
                 # A retried part's marker clears only now — after its PUT, reload and a guide
                 # download that actually started — so a failure anywhere keeps it owed.
                 for part in retry_parts:
