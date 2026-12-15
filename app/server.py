@@ -33,7 +33,6 @@ from app import auth as authmod
 from app import config as configmod
 from app import ondemand
 from app import viewers
-from app.guide.events import stream_in_event_group
 
 log = logging.getLogger("coax.server")
 
@@ -736,9 +735,17 @@ def check_base_url(url):
     raise bad_request("%s answered, but it is not this coax" % url)
 
 
+_stream_in_event_group = None
+
+
 def in_event_group(provider, stream):
-    """The event-group rule lives in guide.events (stream_in_event_group); kept name for the callers here."""
-    return stream_in_event_group(provider, stream)
+    """The event-group rule lives in guide.events (stream_in_event_group); kept name for the callers here.
+    Loaded lazily on first use and then kept, so the import happens once (not per call) without
+    importing the guide stack at server start: a broken events module still fails only these routes."""
+    global _stream_in_event_group
+    if _stream_in_event_group is None:
+        _stream_in_event_group = lazy("app.guide.events").stream_in_event_group
+    return _stream_in_event_group(provider, stream)
 
 
 def channel_fields_from_stream(provider_id, stream, event=False):
@@ -3035,9 +3042,9 @@ class Handler(BaseHTTPRequestHandler):
                         if app.dvr_devices_gen == gen:   # no push landed during the read: safe to cache
                             app.dvr_devices = (url, at, devices, error, gen)
             cfg = app.store.get()   # edits made while waiting for the read: compare the current config
-            if devices is not None and (not dvr.is_on(cfg) or dvr.dvr_url(cfg) != url):
-                # The DVR changed (or switched off) while reading: the answer is another server's, so
-                # discard it rather than compare this config with that server's channels as checked.
+            if (devices is not None or error) and (not dvr.is_on(cfg) or dvr.dvr_url(cfg) != url):
+                # The DVR changed (or switched off) while reading: the answer (or its failure) is
+                # another server's, so discard it rather than report it against this config.
                 devices, error = None, ""
         view = lazy("app.lineupview").build(cfg, self._picked_catalogs(cfg), devices,
                                             lambda c, _lineup: app.with_provider_numbers(c))
@@ -3430,6 +3437,7 @@ class Handler(BaseHTTPRequestHandler):
                 station = str((channel.get("guide") or {}).get("station_id") or "").strip()
                 if any(not catalogs.get(pid) or sid not in catalogs[pid]["by_id"]
                        or catalogs[pid]["by_id"][sid].get("fc_state")
+                       or not station
                        or str(catalogs[pid]["by_id"][sid].get("station_id") or "").strip() != station
                        or str(catalogs[pid]["by_id"][sid].get("group") or "") not in picked.get(pid, set())
                        or in_event_group(next((p for p in cfg["providers"] if p["id"] == pid), {}),

@@ -56,7 +56,7 @@
  "matches": {"12": {"p2": [{"stream_id": "", "name": ""}]}}}
 ```
 
-`diff` holds `"missing"`, or any of `"number"`, `"name"`, `"station"`. `channel` is null for a game. `not_sent` values: `event`, `off`, `providers_off`, `no_lineup`, `lineups_off` (first that applies, in that order). `number_note` is `""`, `"start number"` or the TV lineup's name. `matches` lists, per channel with a station id, only providers the channel has no stream from, in catalog order.
+`diff` holds `"missing"`, or any of `"number"`, `"name"`, `"station"`. `channel` is null for a game. `not_sent` values: `event`, `off`, `providers_off`, `no_lineup`, `lineups_off` (first that applies, in that order). `number_note` is `""`, `"start number"`, the TV lineup's name (only when its numbers can be read; an unreadable TV lineup gets `""` even when it also has a start number, because a TV lineup takes precedence and then sends coax's own numbers), or `"DVR numbers"` when the DVR source ignores playlist numbers. `matches` lists, per channel with a station id, only providers the channel has no stream from, in catalog order.
 
 - [ ] **Step 1: Write failing tests** in `tests/test_lineupview.py`, building `cfg` dicts directly:
   - `test_rows_match_the_playlist`: the `channel-id` and `channel-number` values parsed from `output.m3u(cfg, "main")` equal the rows' ids and numbers, in order, with one source-only channel, one disabled channel and one game channel (patch `app.sports.channels.channels`) in the config.

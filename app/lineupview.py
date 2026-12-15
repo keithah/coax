@@ -38,21 +38,14 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         dvr_opts = lineup.get("dvr") or {}
         renumbers = dvr_opts.get("numbering") == "ignore"    # Channels DVR numbers this source itself
         note = ""
-        # The read-only note names who numbers the lineup. A TV lineup's name only when its numbers can
-        # be read: without stations output._real_numbers sends each channel's own number, made unique,
-        # which the page must show (and let the user edit) as coax numbers, not as the TV lineup's. A
-        # TV lineup takes precedence over a start number either way (output.numbered checks it first),
-        # so an unreadable one gets no note, never the start number.
         if renumbers:
             note = "DVR numbers"   # the row shows the number Channels DVR assigns, read-only (it wins
-        elif lineup.get("number_lineup"):   # over a start number the DVR ignores for this source)
-            if _tv_numbers_readable(cfg, lineup):
-                note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
+        elif lineup.get("number_lineup"):   # over a start number the DVR ignores for this source); the
+            pass   # TV name is resolved below, once numbering is known to have entries to number
         elif isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
             note = "start number"
         # added is False when Channels DVR was read and lacks any of the lineup's sources (a split lineup has two).
         added = devices is None or all(device is not None for device in source.values())
-        lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added})
         first = str(dvr_opts.get("start_number") or "")
         # The number Channels DVR assigns under "ignore": its start number plus the channel's place in its
         # own part source (as channels_dvr._numbers computes it), counted per part over the playlist order.
@@ -71,6 +64,16 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             member = set(lineup.get("channels") or [])
             numbered = [(ch, str(ch.get("number") or ""), ch.get("name") or "")
                         for ch in cfg.get("channels") or [] if ch["id"] in member]
+        # The read-only note names who numbers the lineup. A TV lineup's name only when its numbers can
+        # be read: without stations output._real_numbers sends each channel's own number, made unique,
+        # which the page must show (and let the user edit) as coax numbers, not as the TV lineup's. A
+        # TV lineup takes precedence over a start number either way (output.numbered checks it first),
+        # so an unreadable one gets no note, never the start number. Asked only with entries to number:
+        # output._real_numbers returns early on an empty lineup without asking the DVR either.
+        if lineup.get("number_lineup") and not renumbers and any(not output.is_game(ch) for ch, _n, _nm in numbered) \
+                and _tv_numbers_readable(cfg, lineup):
+            note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
+        lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added})
         ids = {part: set() for part in parts}
         for ch, number, name in numbered:
             coax_id = output.tvg_id(ch)
@@ -116,7 +119,12 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             others += [{"source": source, "number": str(c.get("GuideNumber") or ""), "name": _text(c.get("GuideName")),
                         "station": _station(c.get("Station"))} for c in channels]
         elif did not in coax_on:    # a lineup switched off (or no longer serving this part): what DVR still has
-            extra += [_entry(owners[did], c) for c in channels]
+            owner = owners[did]
+            part = "hls" if did == channels_dvr.device_id(owner, "hls") else "ts"
+            # A part the lineup no longer serves (it stopped splitting): Sync reloads only the parts
+            # it serves now, so it can never clear these; the page reports them apart from Sync.
+            retired = part if part not in channels_dvr._parts(cfg, owner) else None
+            extra += [_entry(owner, c, retired) for c in channels]
 
     return {"checked": devices is not None, "checked_at": int(time.time()) if devices is not None else 0, "error": "",
             "lineups": lineups, "rows": rows, "extra": extra, "not_sent": _not_sent(cfg, sent), "others": others,
@@ -143,9 +151,12 @@ def _same(number):
         return number
 
 
-def _entry(lineup_id, their):
-    return {"lineup": lineup_id, "id": str(their.get("ID") or ""), "number": str(their.get("GuideNumber") or ""),
-            "name": _text(their.get("GuideName"))}
+def _entry(lineup_id, their, retired=None):
+    entry = {"lineup": lineup_id, "id": str(their.get("ID") or ""), "number": str(their.get("GuideNumber") or ""),
+             "name": _text(their.get("GuideName"))}
+    if retired:
+        entry["retired"] = retired   # the part ("hls"/"ts") the lineup no longer serves
+    return entry
 
 
 def _not_sent(cfg, sent):

@@ -160,12 +160,16 @@ async function reload() {
 let viewSeq = 0;
 let viewTimer = null;
 // A save's first view read can race the automatic Channels DVR push (debounced, then a round trip):
-// it would compare the new coax output with the old DVR state and leave a stale "DVR differs" until
-// the next reload. One recheck a few seconds later clears it once the push (and the server's cache
-// drop) has landed. A later save pushes the recheck out with it.
+// it would compare the new coax output with the old DVR state and leave a stale "DVR differs".
+// Two bounded rechecks 6 s apart, starting only once each read settles, clear it once the push
+// (and the server's cache drop) has landed; a new read cancels a pending recheck, so an earlier
+// save's timer can never supersede a later save's read. After the rechecks the view keeps
+// following live game rows on a slow timer while the page stays open (they come and go with
+// the clock, and a round trip is two of the server's own 300 s in spirit: one tick).
 async function loadView(depth = 0) {
   if (!S) return;   // a save that lands after leaving the page must not read state that is gone
   const st = S, seq = ++viewSeq;
+  clearTimeout(viewTimer);   // a pending recheck from an earlier read must not supersede this one
   let v = null, failed = false;
   try { v = await api.lineupView(); } catch (e) {
     if (S !== st || seq !== viewSeq) return;
@@ -175,10 +179,14 @@ async function loadView(depth = 0) {
   if (S !== st || seq !== viewSeq) return;
   // Bounded rechecks (6s apart, two of them) start only now that this read has settled: a round
   // trip slower than the recheck interval must not supersede (and discard) its own answer before
-  // the rechecks run. depth comes only from this timer chain.
+  // the rechecks run. depth comes only from this timer chain. The last recheck instead re-arms
+  // on the slow follow above, so game rows keep moving while the page is open.
   if (depth < 2) {
     clearTimeout(viewTimer);
     viewTimer = setTimeout(() => { if (S === st) loadView(depth + 1); }, 6000);
+  } else {
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(() => { if (S === st) loadView(2); }, 300000);
   }
   if (failed && depth > 0) return;   // a background recheck failing keeps the last good view, quietly
   S.view = v;
@@ -535,7 +543,12 @@ function viewHeadHtml() {
   const tabs = TABS.map(([id, label]) => `<button type="button" data-tab="${id}" aria-pressed="${S.tab === id}">${esc(label)} <span class="num faint">${fmtInt(counts[id])}</span></button>`).join("");
   const name = (l) => l.name || l.id;
   const diffs = (l) => v.rows.filter((r) => r.lineup === l.id && r.diff.length).length + v.extra.filter((x) => x.lineup === l.id).length;
+  // Sync reloads only the parts a lineup serves now, so it cannot remove a retired part's extras:
+  // those still count as differences but must not by themselves offer Sync for the lineup.
+  const syncable = (l) => v.rows.filter((r) => r.lineup === l.id && r.diff.length).length
+      + v.extra.filter((x) => x.lineup === l.id && !x.retired).length;
   const differing = v.lineups.filter((l) => l.added && diffs(l));
+  const syncing = differing.filter((l) => syncable(l));
   // Extras of a switched-off lineup (or a part it no longer serves) still sit in Channels DVR: count them,
   // name the lineup, but offer no Sync (syncing would re-add a lineup the user switched off).
   const offLineups = new Map(v.lineups.map((l) => [l.id, l]));
@@ -553,9 +566,15 @@ function viewHeadHtml() {
     const lname = S.lineupNames?.[id] || id;
     return `<span>${fmtInt(k)} channel${k === 1 ? "" : "s"} Channels DVR still has from ${esc(lname)}, which is switched off.</span>`;
   }).join("");
-  const sync = differing.map((l) => `<button class="btn btn-sm" data-act="dvr-sync" data-lineup="${esc(l.id)}" title="Send ${esc(name(l))} to Channels DVR again (as on the Lineups page)">${icon("refresh")}Sync ${esc(name(l))}</button>`).join("");
+  const sync = syncing.map((l) => `<button class="btn btn-sm" data-act="dvr-sync" data-lineup="${esc(l.id)}" title="Send ${esc(name(l))} to Channels DVR again (as on the Lineups page)">${icon("refresh")}Sync ${esc(name(l))}</button>`).join("");
+  const retired = [...new Set((v.extra || []).filter((x) => x.retired && offLineups.has(x.lineup)).map((x) => x.lineup))]
+    .map((id) => {
+      const xs = (v.extra || []).filter((x) => x.lineup === id && x.retired);
+      const parts = [...new Set(xs.map((x) => String(x.retired).toUpperCase()))].join("/");
+      return `<span>${fmtInt(xs.length)} channel${xs.length === 1 ? "" : "s"} Channels DVR still has from ${esc(name(offLineups.get(id)))}'s retired ${esc(parts)} source, which Sync cannot remove; delete that source in Channels DVR to clear it.</span>`;
+    }).join("");
   return `<div class="seg lv-tabs" role="group" aria-label="View">${tabs}</div>
-    <div class="lv-status small ${v.checked && clean ? "" : "warn"}"><span>${icon(v.checked && clean ? "check" : "alert")} ${said}</span>${missing}${stale}${sync}</div>`;
+    <div class="lv-status small ${v.checked && clean ? "" : "warn"}"><span>${icon(v.checked && clean ? "check" : "alert")} ${said}</span>${missing}${stale}${retired}${sync}</div>`;
 }
 function countersHtml(k) {
   return `<div class="counters ${k.missing ? "five" : ""}">
@@ -1036,13 +1055,13 @@ async function onChange(e) {
       // The same channel in another lineup has its own row and switch: keep both in step at once,
       // not only when the async lineup read lands (a stale twin would re-submit the old state).
       syncEnabled(id);
-      if (chById(id)?.lineup_match) renderFrame();   // a doubtful lineup match leaves or joins To review with its switch
+      if (S && chById(id)?.lineup_match) renderFrame();   // a doubtful lineup match leaves or joins To review with its switch
       loadView();   // on or off moves it between tabs
     } catch (err) {
       syncEnabled(id);
       // An earlier queued write may have landed before this one failed: the confirmed state (and
       // with it the view's tabs and counters) moved, so refresh it, not only the switches.
-      if ((chById(id)?.enabled !== false) !== wasOn) loadView();
+      if (S && (chById(id)?.enabled !== false) !== wasOn) loadView();
       toastError("Could not update channel", err);
     }
   } else if (t.matches("[data-num]")) {
@@ -1899,6 +1918,10 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
   // occurrence, disabled flag) is still there to rebind to, cancel only when it is gone.
   const rebindDrag = () => {
     if (!drag || !drag.s || streams.includes(drag.s)) return true;
+    // A duplicated copy whose rebuild changed the list signature (another editor's reorder, or a
+    // pending save of ours) cannot be told from its twin by key, occurrence and flag: those can
+    // name the other copy now. Cancel rather than move the wrong one, as applyOp refuses.
+    if (drag.baseCount > 1 && streamSig(streams) !== streamSig(drag.orig)) { cancelDrag(); return false; }
     const at = streams.findIndex((s, i) => refKey(s) === drag.key
       && streams.slice(0, i).filter((x) => refKey(x) === drag.key).length === drag.occ
       && !!s.disabled === drag.wasDisabled);

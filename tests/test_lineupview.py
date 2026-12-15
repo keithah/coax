@@ -117,8 +117,16 @@ class Rows(Case):
         with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {}}):
             view = lineupview.build(cfg, {}, None)
             self.assertEqual(view["lineups"][0]["number_note"], "")
-            self.assertEqual([r["number"] for r in view["rows"]],
-                             [n for _ch, n, _name in output.numbered(cfg, "c")])
+            # Round 14: the literal sent number, not output.numbered's own answer (build reads its
+            # rows from that same call, so comparing the two could not catch a wrong precedence).
+            self.assertEqual([r["number"] for r in view["rows"] if not r["game"]], ["40"])
+        # Round 14: a TV-numbered lineup with nothing to number never asks the DVR for its numbers
+        # (output._real_numbers returns early on an empty lineup, and the note follows suit).
+        cfg["lineups"] = [{"id": "empty", "channels": [], "number_lineup": "USA-X", "number_lineup_name": "Cable Town"}]
+        with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {"111": "10"}}) as read_numbers:
+            view = lineupview.build(cfg, {}, None)
+        read_numbers.assert_not_called()
+        self.assertEqual(view["lineups"][0]["number_note"], "")
         # Round 11: under "ignore" numbering the note is "DVR numbers" even when the lineup also carries
         # a start number or a number lineup: the DVR ignores both for this source, and the row shows the
         # numbers it assigns.
@@ -128,6 +136,16 @@ class Rows(Case):
                            "dvr": {"numbering": "ignore"}}]
         with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {}}):
             self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "DVR numbers")
+
+    def test_a_retired_part_source_is_marked_retired(self):
+        # Round 14: a split part the lineup no longer serves is reported retired, so the page
+        # counts it as a difference without offering Sync (which reloads only current parts).
+        cfg = config([channel(1, "Raccoon News", "40")], [{"id": "main", "channels": [1]}])
+        view = lineupview.build(cfg, {}, [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News")),
+                                          device("M3U-coaxmainhls", theirs("coax-old", "41", "Old Hls"))])
+        self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-old", "number": "41",
+                                          "name": "Old Hls", "retired": "hls"}])
+        self.assertTrue(view["lineups"][0]["added"])
 
     def test_not_sent_reasons(self):
         channels = [channel(1, "Sent"), channel(2, "Slot 02", enabled=False), channel(3, "Off", enabled=False),
@@ -340,7 +358,8 @@ class Split(Case):
             device("M3U-coaxmain", theirs("coax-2", "41", "TS Cats", "222")),
             device("M3U-coaxmainhls", theirs("coax-1", "40", "HLS Cats", "111"))])
         self.assertTrue(view["lineups"][0]["added"])
-        self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-1", "number": "40", "name": "HLS Cats"}])
+        self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-1", "number": "40", "name": "HLS Cats",
+                                          "retired": "hls"}])
         self.assertEqual(view["others"], [])
 
     def test_stale_hls_source_keeps_its_lineup(self):
@@ -351,7 +370,7 @@ class Split(Case):
             device("M3U-coaxmainhls", theirs("coax-1", "40", "HLS Cats", "111"))])
         self.assertEqual(view["extra"], [
             {"lineup": "main", "id": "coax-2", "number": "41", "name": "TS Cats"},
-            {"lineup": "main", "id": "coax-1", "number": "40", "name": "HLS Cats"}])
+            {"lineup": "main", "id": "coax-1", "number": "40", "name": "HLS Cats", "retired": "hls"}])
         self.assertEqual(view["others"], [])
 
 
@@ -461,6 +480,19 @@ class Route(Served):
         def swapped(_cfg):
             self.store.update(lambda cfg: cfg["channels_dvr"].update(url="http://other.example:8089"))
             return answer
+
+        with mock.patch("app.channels_dvr.devices", side_effect=swapped):
+            view = get()
+        self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
+
+    def test_route_discards_a_failed_read_the_dvr_changed_during(self):
+        # Round 14: a read that failed against the old address is discarded with its error when
+        # Settings move mid-read, never reported against the new config.
+        get = self.serve("http://dvr.example:8089")
+
+        def swapped(_cfg):
+            self.store.update(lambda cfg: cfg["channels_dvr"].update(url="http://other.example:8089"))
+            raise channels_dvr.DvrError("could not reach Channels DVR")
 
         with mock.patch("app.channels_dvr.devices", side_effect=swapped):
             view = get()
@@ -586,11 +618,15 @@ class Orders(Served):
         self.hub = mock.MagicMock()
         self.serve("", self.hub)
         catalog.atomic_write_json(catalog.cache_path("p1"),
-                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News"} for i in "123"],
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News",
+                                                "station_id": "111"} for i in "123"],
                                    "groups": []})
         self.store.update(lambda cfg: cfg["channels"].extend([
-            channel(2, "Cat Court", "41", streams=refs("1") + refs("2", disabled=True))]))
+            channel(2, "Cat Court", "41", station="111", streams=refs("1") + refs("2", disabled=True))]))
         self.store.update(lambda cfg: cfg["channels"][0].update(streams=refs("1")))
+        # Round 14: a new stream needs a nonempty station matching the channel's, so the fixture
+        # channels and catalog streams all carry station 111 unless a test rewrites them.
+        self.set_channel_station(1, "111")
         self.hub.reset_mock()
 
     def post(self, *items):
@@ -828,7 +864,7 @@ class Orders(Served):
         # Stream 3 was matched while its group was picked; Sports is no longer among the provider's
         # picked groups (["News"] in the fixture), so adding it is stale for that channel alone.
         catalog.atomic_write_json(catalog.cache_path("p1"),
-                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i,
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "station_id": "111",
                                                 "group": "Sports" if i == "3" else "News"} for i in "123"],
                                    "groups": []})
         code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
@@ -836,7 +872,8 @@ class Orders(Served):
         self.assertEqual(self.stored(1), refs("1"))
         # The same stream in a picked group saves.
         catalog.atomic_write_json(catalog.cache_path("p1"),
-                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News"}
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News",
+                                                "station_id": "111"}
                                                for i in "123"],
                                    "groups": []})
         code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
@@ -1048,8 +1085,14 @@ class Orders(Served):
         self.assertEqual(self.stored(2), swapped)
 
     def test_hub_is_not_told_to_switch(self):
-        code, _ = self.post({"id": 2, "was": self.was2(), "streams": refs("2", "1", "3")})
-        self.assertEqual(code, 200)
+        # Round 14: the order actually saves (the new stream's station matches the channel's, put
+        # first ahead of the retained disabled backup), and saving it still tells the hub nothing.
+        self.set_channel_station(2, "111")
+        self.write_catalog_stations({"3": "111"})
+        self.hub.reset_mock()
+        code, body = self.post({"id": 2, "was": self.was2(), "streams": refs("3", "2", "1")})
+        self.assertEqual((code, body), (200, {"updated": [2], "stale": []}))
+        self.assertEqual(self.stored(2), [refs("3")[0], refs("2", disabled=True)[0], refs("1")[0]])
         self.assertEqual(self.hub.mock_calls, [])
 
 

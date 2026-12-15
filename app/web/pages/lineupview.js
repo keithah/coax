@@ -101,6 +101,9 @@ export function numberClashes(ids, channels, start, step, onlyEnabled, positiona
     shownList.push(fmtNumber(v));
   }
   targets.forEach((t, i) => {
+    // An event source sends no number of its own (its games are the game-row holders), so it
+    // cannot clash as a target either; its place in the givens above still counts for later targets.
+    if (t.event) return;
     const given = givens[i];
     const shown = shownList[i];
     const held = holders.some((h) => tenthsOf(Number(h.number)) === given && sharesStored(h, t));
@@ -197,19 +200,21 @@ export function planUseFirst(providerId, channels, matches) {
 
     if (live.length) {
       const pick = live[0];
-      // Already first and no alternative from this provider: nothing to offer. With alternatives the
-      // channel still reaches the picker, whose default (choices[0]) is the stream already first.
-      if (first &&
+      const alreadyFirst = first &&
           String(first.provider) === pid &&
-          String(first.stream_id) === String(pick.stream_id) &&
-          live.length === 1) continue;
+          String(first.stream_id) === String(pick.stream_id);
+      // Already first and no alternative from this provider: nothing to offer. With alternatives the
+      // channel still reaches the picker, whose default (choices[0]) is the stream already first;
+      // the default change then keeps the stored order exactly (a true no-op), and only choosing
+      // another stream in the picker moves one to the top.
+      if (alreadyFirst && live.length === 1) continue;
 
       const rest = uniq.filter((s) => s !== pick).map(refOf);
       changes.push({
         id: c.id,
         name: c.name || "",
         was,
-        streams: [refOf(pick), ...rest],
+        streams: alreadyFirst ? uniq.map(refOf) : [refOf(pick), ...rest],
         uniqRefs: uniq.map(refOf),   // the deduplicated refs: the preview picker rebuilds the order from these
         from: labelOf(first),
         to: labelOf(pick),

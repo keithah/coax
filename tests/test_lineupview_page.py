@@ -205,6 +205,18 @@ console.log(JSON.stringify(out));
         sole = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"))
         self.assertEqual(self.run_js("return planUseFirst('p2', %s, {});" % json.dumps([sole])),
                          {"changes": [], "skipped": []})
+        # Round 14: with a disabled ref ahead of the already-first stream, the default choice keeps
+        # the stored order exactly (applying it unchecked reshuffles nothing); choosing the other
+        # stream in the picker is what puts that one first.
+        ch2 = channel(1, "Raccoon Network HD", stream("p2", "20", disabled=True), stream("p2", "21"),
+                      stream("p2", "22"), stream("p1", "11"))
+        got2 = self.run_js("return planUseFirst('p2', %s, {});" % json.dumps([ch2]))
+        self.assertEqual(len(got2["changes"]), 1)
+        self.assertEqual(got2["changes"][0]["streams"], [
+            {"provider": "p2", "stream_id": "20", "disabled": True},
+            {"provider": "p2", "stream_id": "21"},
+            {"provider": "p2", "stream_id": "22"},
+            {"provider": "p1", "stream_id": "11"}])
 
     def test_number_clashes_ignore_event_source_holders(self):
         # Round 13: an event source holds no number in any output (it is never listed), so its stored
@@ -215,6 +227,13 @@ console.log(JSON.stringify(out));
         chans.append({"id": "game:main:40", "number": "40", "lineups": ["main"], "enabled": True})
         got = self.run_js("return numberClashes([1], %s, 40, 1, false);" % json.dumps(chans))
         self.assertEqual(got, ["40"])
+        # Round 14: an event source being renumbered cannot clash either, but keeps its place in
+        # the sequence, so the next target still gets the following number.
+        chans2 = [channel(1, "Event 01", "", lineups=["main"], event=True),
+                  channel(2, "Holder", "40", lineups=["main"]),
+                  channel(3, "Next", "", lineups=["main"])]
+        got = self.run_js("return numberClashes([1, 3], %s, 40, 1, false);" % json.dumps(chans2))
+        self.assertEqual(got, [])
 
     def test_a_channel_the_view_does_not_know_yet_is_on_the_dvr_tab(self):
         new = channel(9, "Mole Mysteries", stream("p1", "19"))
@@ -1129,6 +1148,34 @@ try {
 } catch (e) { threw = true; }
 return [threw, ops, streams.map((s) => s.provider + ":" + s.stream_id)];""")
         self.assertEqual(flipped, [False, [], ["p1:11", "p1:12", "p1:13"]])
+
+    def test_order_list_drag_cancels_when_a_rebuild_moves_a_duplicate_copy(self):
+        # Round 14: dragging the second copy of a duplicated ref when a rebuild (another editor's
+        # reorder, as fresh objects) changes the list signature: key+occurrence+flag can name the
+        # other copy now, so the gesture cancels and emits no move, unlike a unique ref's rebind.
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p1", stream_id: "12", name: "B" },
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p1", stream_id: "13", name: "C" },
+];
+const draw = orderList(el, streams, { onOp });
+let threw = false;
+try {
+  listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { dataset: { i: "2" } } : null) },
+    button: 0, clientY: 42, pointerId: 1 });
+  listHandlers.pointermove({ pointerId: 1, clientY: 47, preventDefault() {} });
+  const fresh = [streams[1], streams[2], streams[3], streams[0]].map((s) => ({ ...s }));
+  streams.splice(0, streams.length, ...fresh);
+  draw();
+  listHandlers.pointermove({ pointerId: 1, clientY: 15, preventDefault() {} });
+  listHandlers.pointerup({ pointerId: 1 });
+} catch (e) { threw = true; }
+return [threw, ops, streams.map((s) => s.name)];""")
+        self.assertEqual(got, [False, [], ["B", "A", "C", "A"]])
 
     def test_order_list_pointercancel_restores_the_pre_drag_order_and_emits_no_op(self):
         # An interrupted gesture (pointercancel) saves nothing: the draft goes back to the order it had
@@ -2448,9 +2495,10 @@ return [a, b, log];""")
     def test_load_view_schedules_two_rechecks_then_stops(self):
         # Round 10 (was Round 9's one recheck): loadView(depth) arms a 6 s timer while depth < 2,
         # each firing clearing the prior timer and calling loadView(depth + 1) -- so a plain call
-        # reads three times in all (itself plus two rechecks) and the last recheck arms nothing;
-        # loadView(2) directly arms nothing either. Timers are captured by hand (globalThis
-        # override); the real ones come back only for the 10 ms ticks that let a fired read land.
+        # reads three times in all (itself plus two rechecks). Round 14: every read also clears
+        # any pending timer on entry, and the last recheck arms the 300 s follow instead of
+        # nothing (loadView(2) directly arms that follow too). Timers are captured by hand
+        # (globalThis override); the real ones come back only for the 10 ms ticks that let a fired read land.
         setup = """
 let viewSeq = 0;
 let viewTimer = null;
@@ -2483,17 +2531,17 @@ const second = [viewCalls, renders];
 timers.length = 0;
 stubTimers();
 recheck2();
-const afterSecond = [viewCalls, timers.length, clears.length];
+await tick();   // depth 2 settles under the captured timers and arms the slow follow
+const afterSecond = [viewCalls, timers.length, timers[0] && timers[0][1], clears.length];
 realTimers();
-await tick();
 const third = [viewCalls, renders];
 stubTimers();
 await loadView(2);
-const direct = [timers.length, viewCalls, renders];
+const direct = [timers.length, timers[0] && timers[0][1], viewCalls, renders];
 realTimers();
 return [first, afterFirst, second, afterSecond, third, direct];""")
-        self.assertEqual(got, [[1, 1, 6000, 1, 1], [2, 2, 6000, 2], [2, 2],
-                               [3, 0, 2], [3, 3], [0, 4, 4]])
+        self.assertEqual(got, [[1, 1, 6000, 2, 1], [2, 2, 6000, 4], [2, 2],
+                               [3, 1, 300000, 6], [3, 3], [2, 300000, 4, 4]])
 
     def test_load_view_failed_recheck_keeps_the_last_good_view_quietly(self):
         # RevEngine round 11 #2: a background recheck (depth > 0) that fails keeps the last good
@@ -3045,11 +3093,12 @@ release({lineups: [], rows: [{key: "first"}]});
 await pending;
 const settled = [viewCalls, timers.length, timers[0] && timers[0][1], renders, S.view.rows[0].key];
 const recheck = timers[0][0];
-globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout;
 recheck();
 await tick();
-return [...during, ...settled, viewCalls, renders, S.view.rows[0].key];""")
-        self.assertEqual(got, [1, 0, 1, 1, 6000, 1, "first", 2, 2, "second"])
+const done = [viewCalls, renders, S.view.rows[0].key, timers.length];
+globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout;
+return [...during, ...settled, ...done];""")
+        self.assertEqual(got, [1, 0, 1, 1, 6000, 1, "first", 2, 2, "second", 2])
 
     def test_grid_cell_that_already_plays_first_saves_nothing(self):
         # Round 13: a filled cell naming the stream that already plays first reports and saves
@@ -3110,6 +3159,56 @@ resolvers[1].rej(new Error("boom"));
 const settled = await Promise.allSettled([p1, p2]);
 return [calls, S.channels[0].enabled, settled.map((s) => s.status), enabledToggles.size];""")
         self.assertEqual(got, [[False, True], False, ["rejected", "rejected"], 0])
+
+
+    def test_lineup_header_reports_retired_extras_without_offering_sync(self):
+        # Round 14: extras from a part the lineup no longer serves count as differences but are
+        # reported apart, with no Sync button they could never clear; a syncable extra offers Sync.
+        setup = """
+const esc = (s) => String(s);
+const fmtInt = (n) => String(n);
+const fmtAgo = () => "just now";
+const icon = () => "";
+let S = { view: {checked: true, checked_at: 0, error: "",
+    lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
+    rows: [], extra: [{lineup: "main", id: "coax-old", number: "41", name: "Old Hls", retired: "hls"}],
+    not_sent: {}, others: [], matches: {}},
+  channels: [], tab: "dvr", lineupNames: {main: "Main"}};
+""" + grab("viewHeadHtml")
+        got = self.run_js(setup, """
+const retiredHtml = viewHeadHtml();
+delete S.view.extra[0].retired;
+const syncHtml = viewHeadHtml();
+return [retiredHtml.includes("retired HLS source"), retiredHtml.includes('data-act="dvr-sync"'),
+        syncHtml.includes('data-act="dvr-sync"')];""")
+        self.assertEqual(got, [True, False, True])
+
+    def test_on_change_enabled_survives_the_page_closing_mid_save(self):
+        # Round 14: leaving the page while a row toggle saves must not throw out of the handler
+        # (chById reads S): the write lands server-side and the handler stops touching state.
+        setup = """
+const calls = [], errs = [];
+const ch = { id: 1, enabled: true, streams: [] };
+const chById = (id) => S.channels.find((c) => c.id === id);
+let S = { channels: [ch] };
+const rows = [{ dataset: { id: "1" }, classList: { toggle: () => {} } }];
+const enEls = [{ checked: true }];
+const $$ = (sel) => (sel.includes("[data-enabled]") ? enEls : rows);
+const root = {};
+const enabledToggles = new Map();
+let release;
+const api = { updateChannel: (id, body) => { calls.push([id, body]); return new Promise((res) => { release = res; }); } };
+const renderFrame = () => {}, loadView = () => {};
+const toastError = (w, e) => errs.push([w, e && e.message]);
+""" + grab("setChannelEnabled") + grab("syncEnabled") + grab("onChange")
+        got = self.run_js_async(setup, """
+const t = { matches: (s) => s === "[data-enabled]", checked: false, closest: () => rows[0] };
+const pending = onChange({ target: t });
+S = null;   // the page closed before the answer lands
+release({enabled: false});
+await pending;
+return [calls, errs];""")
+        self.assertEqual(got, [[[1, {"enabled": False}]], []])
 
 
 if __name__ == "__main__":
