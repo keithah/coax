@@ -105,6 +105,7 @@ def reconcile(provider, cfg, gen=None):
     sync = {"at": _now(), "error": "", "enabled": 0, "disabled": 0}
     errors = []
     new_owned = None
+    capture_cursor = 0   # overwritten from the saved state below; saved back at the end
     try:
         channels = fastchannels.list_channels(provider)
         by_id = {str(c.get("id")): c for c in channels}
@@ -207,8 +208,7 @@ def reconcile(provider, cfg, gen=None):
                 state["owned"] = sorted(new_owned)
             state["in_use"] = sorted(used(cfg, pid))
             state["provider"], state["server"] = str(pid), fastchannels.base(provider)
-            if "capture_cursor" in locals():
-                state["capture_cursor"] = capture_cursor
+            state["capture_cursor"] = capture_cursor
             state["sync"] = sync
             fastchannels.save_state(pid, state)
     except Exception:  # noqa: BLE001

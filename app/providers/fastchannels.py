@@ -634,11 +634,18 @@ def resolve(provider, fc_id, deadline=None, gen=None):
                 prior = load_state(provider.get("id"))["resolved"].get(fc_id) or {}
             fresh_manifest = entry.get("preview_url") or entry["play_url"]
             prior_manifest = prior.get("preview_url") or prior.get("play_url")
+            fresh = entry
             entry = {"play_url": entry["play_url"], "xmltv_id": entry["xmltv_id"]}
             if prior_manifest and fresh_manifest == prior_manifest:
+                # Same manifest the prior capture was proved against: keep that capture's
+                # set, but the fresh preview's own fields win where it carries them (a
+                # rotated license for the same manifest must not be replaced by the stale
+                # proved one); prior values fill the gaps the fresh preview lacks.
                 for key in ("preview_url", "license_url", "license_type", "license_headers",
                             "custom_headers", "drm_unfetchable"):
-                    if key in prior:
+                    if key in fresh:
+                        entry[key] = fresh[key]
+                    elif key in prior:
                         entry[key] = prior[key]
             # Otherwise the fresh preview candidate goes too: a bare preview_url counts as
             # captured, and keeping an unverified one would stop the retry.
