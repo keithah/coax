@@ -302,9 +302,10 @@ class App:
         self.automatch_lock = threading.Lock()
         self.testing = set()        # provider ids with a Test already running (Test is synchronous)
         self.testing_lock = threading.Lock()
-        self.dvr_devices = None     # (url, read at, devices, error): the lineup view's last read of Channels DVR
+        self.dvr_devices = None     # (url, read at, devices, error, gen): the lineup view's last read of Channels DVR
         self.dvr_devices_lock = threading.Lock()   # one such read at a time; concurrent misses share its answer
-        self.dvr_devices_gen = 0    # bumped by drop_dvr_devices: an in-flight read must not re-cache a pre-push answer
+        self.dvr_devices_gen = 0    # bumped by drop_dvr_devices: an in-flight read must not re-cache a pre-push answer;
+                                    # a cached entry only counts while its gen is still current (see h_lineup_view)
         self.lineup_match = None    # the last Match the TV lineup run: {lineup, state, done, total, created, off, ...}
         # Unsaved Auto-match suggestions (the Channels page's checks included) live on disk until you Save or
         # Discard them, so a reload, another device or a restart never loses them and nothing is applied for you.
@@ -493,8 +494,9 @@ class App:
     def drop_dvr_devices(self):
         """The DVR sync pushed: the lineup view's cached /devices answer is pre-push now. Lock-free
         (the GIL makes the assignments atomic): never queue the sync thread behind a slow DVR read
-        holding dvr_devices_lock. The generation bump also stops a read already in flight from
-        re-caching the answer it started before the push."""
+        holding dvr_devices_lock. The generation bump stops a read already in flight from re-caching
+        the answer it started before the push, and invalidates a stale entry a racing reader stored
+        between its check and its assignment (its stored gen is no longer current)."""
         self.dvr_devices_gen += 1
         self.dvr_devices = None
 
@@ -3001,14 +3003,23 @@ class Handler(BaseHTTPRequestHandler):
         url, at, devices, error = "", 0, None, ""
         if dvr.is_on(cfg):
             url = dvr.dvr_url(cfg)
+
+            def fresh(cached):
+                # Only a current-generation entry counts: drop_dvr_devices takes no lock, so a push
+                # can land between a reader's generation check and its cache assignment. The entry
+                # carries the generation it was read at, and this comparison (cache read first, then
+                # the generation) makes such a raced entry a miss for the next reader.
+                return (cached and cached[0] == url and time.time() - cached[1] < 30
+                        and cached[4] == app.dvr_devices_gen)
+
             cached = app.dvr_devices
-            if cached and cached[0] == url and time.time() - cached[1] < 30:
-                url, at, devices, error = cached
+            if fresh(cached):
+                url, at, devices, error = cached[:4]
             else:
                 with app.dvr_devices_lock:    # a second miss waits, then takes the first read's answer
                     cached = app.dvr_devices
-                    if cached and cached[0] == url and time.time() - cached[1] < 30:
-                        url, at, devices, error = cached
+                    if fresh(cached):
+                        url, at, devices, error = cached[:4]
                     else:
                         gen = app.dvr_devices_gen   # captured before the read; a push during it bumps this
                         try:
@@ -3017,7 +3028,7 @@ class Handler(BaseHTTPRequestHandler):
                             error = lazy("app.guide.dvrguide")._error(exc)
                         at = time.time()
                         if app.dvr_devices_gen == gen:   # no push landed during the read: safe to cache
-                            app.dvr_devices = (url, at, devices, error)
+                            app.dvr_devices = (url, at, devices, error, gen)
         view = lazy("app.lineupview").build(cfg, self._picked_catalogs(cfg), devices,
                                             lambda c, _lineup: app.with_provider_numbers(c))
         view.update(checked_at=int(at) if devices is not None else 0, error=error)
@@ -3108,13 +3119,19 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body_object()
         if "streams" in body:
             body["streams"] = stream_refs(body["streams"])
+        # Streams playable before this save, by key: a key with none left after it (newly disabled, or
+        # removed) must move any session playing it, as the dedicated Disable route does.
+        before = self.app.store.get()
+        was_playable = {(str(r.get("provider")), str(r.get("stream_id")))
+                        for r in find_channel(before, channel_id)["streams"] if not r.get("disabled")}
 
         def mutate(cfg):
             channel = find_channel(cfg, channel_id)
             if "was_streams" in body:
-                # Compare-and-swap for a caller that read the streams it is replacing (the side panel):
-                # if they moved since the read, refuse rather than overwrite another surface's edit.
-                if stream_sig(channel["streams"]) != stream_sig(stream_refs(body["was_streams"])):
+                # Compare-and-swap for a caller that read the streams it is replacing (the side panel
+                # with each edit, the Streams dialog against the list as opened): if they moved since
+                # the read, refuse rather than overwrite another surface's edit.
+                if stream_sig(channel["streams"]) != stream_sig(stream_refs(body["was_streams"], "was_streams")):
                     raise ApiError(409, "the channel's streams changed since they were read")
             for key in ("number", "name", "group", "logo", "enabled", "streams"):
                 if key in body:
@@ -3126,6 +3143,17 @@ class Handler(BaseHTTPRequestHandler):
             self._apply_lineups(cfg, channel_id, body.get("lineups"))
             return channel
         channel = self.app.store.update(mutate)
+        if "streams" in body:
+            still_playable = {(str(r.get("provider")), str(r.get("stream_id")))
+                              for r in channel["streams"] if not r.get("disabled")}
+            hub = self.app.hub
+            if hub is not None and hasattr(hub, "feed_disabled"):
+                for pid, sid in sorted(was_playable - still_playable):
+                    try:
+                        hub.feed_disabled(channel_id, pid, sid)
+                    except Exception as exc:  # noqa: BLE001 - the save stands; playback moves at retune
+                        log.warning("could not move playback off stream %s no longer playable on channel %s: %s",
+                                    sid, channel_id, exc)
         cfg = self.app.store.get()
         return self._channel_view(channel, cfg, self._lineup_map(cfg))
 
@@ -3378,11 +3406,12 @@ class Handler(BaseHTTPRequestHandler):
                     stale.append(cid)     # a current stream is missing from the order: changed since the preview
                     continue
                 if any(not catalogs.get(pid) or sid not in catalogs[pid]["by_id"]
+                       or catalogs[pid]["by_id"][sid].get("fc_state")
                        or in_event_group(next((p for p in cfg["providers"] if p["id"] == pid), {}),
                                          catalogs[pid]["by_id"][sid])
                        for pid, sid in set(wanted) - set(have)):
-                    stale.append(cid)     # a new stream vanished, or its group became an event group, since the preview
-                    continue
+                    stale.append(cid)     # a new stream vanished, became unplayable (fc_state), or its group became
+                    continue              # an event group, since the preview; existing streams may still reorder
                 saved = [have[key(r)] if key(r) in have else {"provider": r["provider"], "stream_id": r["stream_id"]}
                          for r in streams]
                 if streams and all(r.get("disabled") for r in saved) \

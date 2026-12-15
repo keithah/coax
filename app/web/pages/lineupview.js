@@ -57,24 +57,28 @@ export function fmtNumber(v) {
 }
 
 // The numbers Auto-number would give `ids` (start, then step by step, in order; only enabled ones when asked) that
-// a channel outside the renumbered ones already has. A number only clashes within a lineup both channels share
-// that sends the channels' own numbers: a lineup numbering by position (a start number, a TV lineup's numbers,
-// `positional`) sends neither stored number, so neither can clash there. A selected channel that is not
-// renumbered (disabled, with onlyEnabled) keeps its number and can still clash. The server rounds to one
+// clash: held by a channel outside the renumbered ones, or given to two of the renumbered ones themselves
+// (a step under 0.1 can round two targets to the same one-decimal number the server saves). A number only
+// clashes within a lineup both channels share that sends the channels' own numbers: a lineup numbering by
+// position (a start number, a TV lineup's numbers, `positional`) sends neither stored number, so neither can
+// clash there; targets in disjoint lineups likewise never clash with each other. A selected channel that is
+// not renumbered (disabled, with onlyEnabled) keeps its number and can still clash. The server rounds to one
 // decimal on save, so 10.04 and a stored 10 are the same number there.
 export function numberClashes(ids, channels, start, step, onlyEnabled, positional = new Set()) {
   const byId = new Map(channels.map((c) => [c.id, c]));
   const targets = ids.map((id) => byId.get(id)).filter((c) => c && (!onlyEnabled || c.enabled !== false));
   const renumbered = new Set(targets.map((c) => c.id));
   const storedLineups = (c) => (c.lineups || []).filter((l) => !positional.has(l));
+  const sharesStored = (a, b) => storedLineups(a).some((l) => storedLineups(b).includes(l));
   const holders = channels.filter((c) => !renumbered.has(c.id) && c.number !== "" && c.number != null);
   const clashes = [];
   targets.forEach((t, i) => {
     const given = Math.round((start + i * step) * 10);
     const shown = fmtNumber(start + i * step);
-    if (holders.some((h) => Math.round(Number(h.number) * 10) === given &&
-        storedLineups(h).some((l) => storedLineups(t).includes(l)))
-        && !clashes.includes(shown)) clashes.push(shown);
+    const held = holders.some((h) => Math.round(Number(h.number) * 10) === given && sharesStored(h, t));
+    const doubled = targets.slice(0, i).some((o, j) =>
+      Math.round((start + j * step) * 10) === given && sharesStored(o, t));
+    if ((held || doubled) && !clashes.includes(shown)) clashes.push(shown);
   });
   return clashes;
 }

@@ -1103,7 +1103,9 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   `channels.js`; `loadView()` reads `GET /api/lineupview` apart from `reload()` and runs after reloads,
   after add, delete, enable, number, stream, lineup, edit and guide saves, channel reorders and the
   header Sync. `GET /api/lineupview`
-  (`h_lineup_view`): builds with `lineupview.build` from `output.numbered` (game channels included),
+  (`h_lineup_view`): builds with `lineupview.build` from `output.numbered` (game channels included; a lineup
+  whose DVR source ignores playlist numbers shows the DVR-assigned number, its `dvr.start_number` plus the
+  channel's place in its own part source, and no number diff),
   `not_sent` in event, off, providers_off, no_lineup, lineups_off order, `matches` only from switched-on
   providers' picked groups for providers the channel has no stream from (only a catalog that gives station
   ids can match: FastChannels today; the xtream, m3u and hdhomerun catalogs carry `tvg_id`, not a Gracenote
@@ -1111,7 +1113,9 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   `channels_dvr.devices` only when the DVR output is on and keeps the answer 30 s in
   `App.dvr_devices` (a malformed `/devices` answer is an error, never an empty source; the sync drops the
   cached answer whenever it pushes, via `Syncer(on_pushed=…)` to `App.drop_dvr_devices`, generation-guarded
-  so an in-flight read cannot re-cache a pre-push answer). A split lineup
+  so an in-flight read cannot re-cache a pre-push answer; the cached entry carries the generation it was
+  read at and only counts while that generation is current, which closes the check-then-store race against
+  the lock-free drop). A split lineup
   (`channels_dvr._parts`) is one lineup: each channel is compared with the
   DVR device of its part (an HLS channel with `M3U-coax<id>hls`, a game or TS channel with the TS source),
   `added` needs every part, and a stale part source of a switched-off lineup is an extra of that lineup
@@ -1119,19 +1123,24 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   lineup's source or a user's own `coaxbackup` source reads as another tuner). The header counts a
   switched-off lineup's extras as differences with a line naming it, but offers it no Sync. A failed read leaves the Coax order list (sort falls
   back to manual, the DVR number option goes). Rows redraw through `paintRows`, which keeps a typed number,
-  focus and caret and holds the redraw during a row drag. Row click opens `sidePanel` (streams saved at once, never a switch; Guide, edit,
-  lineups and Add backup reuse the existing dialogs); **+ Add channels** is the catalog as a `cat-panel` over
-  the list. `POST /api/channels/stream-orders` (`h_channels_stream_orders`, `api.streamOrders`): saves
+  focus and caret and holds the redraw during a row drag. Row click opens `sidePanel` (streams saved at once, a reorder never a switch; Guide, edit,
+  lineups and Add backup reuse the existing dialogs); **+ Add channels** is the catalog as a modal `cat-panel` over
+  the list (the page behind it inert while it is open). `POST /api/channels/stream-orders` (`h_channels_stream_orders`, `api.streamOrders`): saves
   reviewed orders in one update, refuses a channel whose current refs (flags included) differ from `was`
   as stale (the rest apply), requires every current stream exactly once (a duplicated key is stale too),
   keeps the stored ref so `disabled` survives, and refuses alone (stale, never a batch-wide failure) a
   channel whose order drops a current stream, adds one no longer in its provider catalog (a catalog it
   cannot read refuses its new streams the same way), adds one whose group became an event group since the
-  preview, or would collapse duplicates into an all-disabled list it previously played from; an all-stale
+  preview, adds one FastChannels now marks unplayable (`fc_state`; stored streams may still reorder), or
+  would collapse duplicates into an all-disabled list it previously played from; an all-stale
   save writes nothing. `PUT /api/channels/<id>` takes an optional `was_streams` compare-and-swap (409 when
-  the stored streams moved since the caller read them), which the side panel sends with each edit; the
-  panel itself applies each edit by stream identity (with its duplicate occurrence) to a fresh read, and
-  never tells the hub to switch. The Use provider first preview and the grid cells
+  the stored streams moved since the caller read them), which both whole-list callers send: the side panel
+  with each edit, and the Streams dialog against the list as opened (its 409 keeps the draft, refuses Save,
+  and offers Load current streams, which alone resets the base). The
+  panel itself applies each edit by stream identity (with its duplicate occurrence and captured disabled
+  flag, refused when the occurrence now names a different copy) to a fresh read, and a reorder never tells
+  the hub to switch; disabling or removing a stream's last enabled copy through this route does move a
+  session playing it (`hub.feed_disabled`, as the dedicated Disable route does). The Use provider first preview and the grid cells
   call it now (`api.streamOrders`); see below.
 - Use provider first (`planUseFirst` in pages/lineupview.js) and the provider grid (`gridRowHtml`):
   selection bar select over switched-on providers, options *Use provider first* and *Use <provider> first*,

@@ -167,6 +167,17 @@ class Dvr(Case):
         cfg["lineups"][0]["dvr"] = {"numbering": "ignore"}
         self.assertEqual([r["diff"] for r in lineupview.build(cfg, {}, dvr)["rows"]], [[], [], []])
 
+    def test_ignore_numbering_shows_the_dvr_numbers(self):
+        # Under "ignore" the row carries the number Channels DVR assigns (its start number plus the
+        # channel's place), even though no number diff is ever reported for such a lineup.
+        cfg = config([channel(1, "Raccoon News", "40"), channel(2, "Cat Court")])
+        dvr = [device("M3U-coaxmain", theirs("coax-1", "1", "Raccoon News"), theirs("coax-2", "2", "Cat Court"),
+                      theirs("coax-game-6000", "3", "Raccoons at Cats"))]
+        cfg["lineups"][0]["dvr"] = {"numbering": "ignore", "start_number": "500"}
+        rows = lineupview.build(cfg, {}, dvr)["rows"]
+        self.assertEqual([r["number"] for r in rows], ["500", "501", "502"])
+        self.assertEqual([r["diff"] for r in rows], [[], [], []])
+
 
     def test_station_that_is_no_number_is_not_compared(self):
         cfg = config([channel(1, "Raccoon News", "40", "raccoon.us")])
@@ -461,6 +472,25 @@ class Route(Served):
         self.assertIsNone(self.app.dvr_devices)   # the pre-push answer was not re-cached
         self.assertEqual(result["view"]["rows"][0]["diff"], [])   # the in-flight view still answered
 
+    def test_a_generation_bump_invalidates_a_cached_devices_read(self):
+        # A push can land between a reader's cache check and its cache assignment, leaving an entry
+        # stored under the old generation: bumping the generation alone (no drop) must make the
+        # next view read Channels DVR again, and the new answer is cached under the new generation.
+        answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+        get = self.serve("http://dvr.example:8089")
+        with mock.patch("app.channels_dvr.devices", return_value=answer) as read:
+            first = get()
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(self.app.dvr_devices[4], self.app.dvr_devices_gen)
+            self.app.dvr_devices_gen += 1     # the raced push: the cached entry is stale now
+            second = get()
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(self.app.dvr_devices[4], self.app.dvr_devices_gen)
+            third = get()
+        self.assertEqual(read.call_count, 2)   # the re-read answer is cached at the new generation
+        self.assertTrue(first["checked"] and second["checked"] and third["checked"])
+        self.assertEqual(first["rows"][0]["diff"], [])
+
     def test_route_without_a_dvr(self):
         with mock.patch("app.channels_dvr.devices") as read:
             view = self.serve("")()
@@ -493,6 +523,13 @@ class Orders(Served):
                 return resp.status, json.load(resp)
         except urllib.error.HTTPError as exc:
             return exc.code, json.load(exc)
+
+    def put_channel(self, cid, payload):
+        req = urllib.request.Request(self.base + "/api/channels/%d" % cid, method="PUT",
+                                     data=json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, json.load(resp)
 
     def stored(self, cid):
         return next(c["streams"] for c in self.store.get()["channels"] if c["id"] == cid)
@@ -672,11 +709,41 @@ class Orders(Served):
         self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
         self.assertEqual(self.stored(1), refs("1"))
 
+    def test_a_new_stream_with_fc_state_is_refused_alone(self):
+        # Stream 3 was matched while it could play; FastChannels now reports it unplayable
+        # (fc_state). Adding it is stale, like a vanished stream; the rest of the batch applies.
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i,
+                                                **({"fc_state": "inactive"} if i == "3" else {})} for i in "123"],
+                                   "groups": []})
+        code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
+        self.assertEqual(self.stored(1), refs("1"))
+
+    def test_an_existing_stream_with_fc_state_may_still_reorder(self):
+        # fc_state refuses only a new stream: a stream already on the channel may still reorder.
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i,
+                                                **({"fc_state": "inactive"} if i == "1" else {})} for i in "123"],
+                                   "groups": []})
+        swapped = [refs("2", disabled=True)[0], refs("1")[0]]
+        code, body = self.post({"id": 2, "was": self.was2(), "streams": swapped})
+        self.assertEqual((code, body), (200, {"updated": [2], "stale": []}))
+        self.assertEqual(self.stored(2), swapped)
+
     def test_an_all_stale_save_writes_nothing(self):
+        # Equality of the stored config cannot show a write (update swaps in a deep copy either
+        # way), so spy on the write itself and on listener notification: _NoChange inside the
+        # mutate must reach neither.
         before = self.store.get()
-        code, body = self.post({"id": 9, "was": refs("1"), "streams": refs("1")})
+        heard = []
+        self.store.listeners.append(lambda old, new: heard.append((old, new)))
+        with mock.patch.object(self.store, "_write") as write:
+            code, body = self.post({"id": 9, "was": refs("1"), "streams": refs("1")})
+            write.assert_not_called()
         self.assertEqual((code, body), (200, {"updated": [], "stale": [9]}))
-        self.assertEqual(self.store.get(), before)
+        self.assertIs(before, self.store.get())
+        self.assertEqual(heard, [])
 
     def test_channel_update_was_streams_compare_and_swap(self):
         # The side panel reads the streams, edits by identity, and sends back what it read: if the
@@ -694,6 +761,43 @@ class Orders(Served):
         with urllib.request.urlopen(req, timeout=30) as resp:
             self.assertEqual(resp.status, 200)
         self.assertEqual(self.stored(1), refs("2", "1"))
+
+    def test_malformed_was_streams_is_a_400_naming_was_streams(self):
+        # A malformed compare-and-swap list is a client error naming was_streams, not a 409
+        # (a well-formed list that merely differs is the 409 above) and not a crash.
+        for bad in ("x", [{"provider": "p1"}]):
+            req = urllib.request.Request(self.base + "/api/channels/1", method="PUT",
+                                         data=json.dumps({"streams": refs("1"), "was_streams": bad}).encode(),
+                                         headers={"Content-Type": "application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(req, timeout=30)
+            self.assertEqual(cm.exception.code, 400)
+            self.assertIn("was_streams", json.load(cm.exception).get("error", ""))
+        self.assertEqual(self.stored(1), refs("1"))
+
+    def test_disabling_the_last_playable_stream_moves_playback(self):
+        # PUT streams (the side panel / Streams dialog), not only the dedicated Disable route:
+        # a stream playable before the save with no enabled copy after it moves playback at once.
+        self.hub.reset_mock()
+        code, _ = self.put_channel(2, {"streams": [refs("1", disabled=True)[0], refs("2", disabled=True)[0]],
+                                       "was_streams": self.was2()})
+        self.assertEqual(code, 200)
+        self.hub.feed_disabled.assert_called_once_with(2, "p1", "1")
+
+    def test_removing_the_last_playable_stream_moves_playback(self):
+        self.hub.reset_mock()
+        code, _ = self.put_channel(1, {"streams": [], "was_streams": refs("1")})
+        self.assertEqual(code, 200)
+        self.hub.feed_disabled.assert_called_once_with(1, "p1", "1")
+
+    def test_reordering_streams_does_not_move_playback(self):
+        # A plain reorder loses no playable stream, so the hub is told nothing.
+        self.hub.reset_mock()
+        swapped = [refs("2", disabled=True)[0], refs("1")[0]]
+        code, _ = self.put_channel(2, {"streams": swapped, "was_streams": self.was2()})
+        self.assertEqual(code, 200)
+        self.hub.feed_disabled.assert_not_called()
+        self.assertEqual(self.stored(2), swapped)
 
     def test_hub_is_not_told_to_switch(self):
         code, _ = self.post({"id": 2, "was": self.was2(), "streams": refs("2", "1", "3")})

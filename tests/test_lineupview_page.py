@@ -182,6 +182,19 @@ console.log(JSON.stringify(out));
         chans4 = chans3 + [dict(channel(4, "H2"), number="10", lineups=["x"])]
         self.assertEqual(self.run_js("return numberClashes([1, 2], %s, 10, 1, false);" % json.dumps(chans4)), ["10"])
 
+    def test_number_clashes_targets_can_clash_with_each_other(self):
+        # CR10: a step under 0.1 rounds two targets to the same saved number. The shown form is
+        # fmtNumber's ("10.0" for 10.01, as in the holder case above), so that is what is asserted.
+        def clash(ids, chans):
+            return self.run_js("return numberClashes(%s, %s, 10, 0.01, false);" % (json.dumps(ids), json.dumps(chans)))
+
+        same = [dict(channel(1, "A"), number="1", lineups=["x"]), dict(channel(2, "B"), number="2", lineups=["x"])]
+        self.assertEqual(clash([1, 2], same), ["10.0"])
+        apart = [dict(channel(1, "A"), number="1", lineups=["x"]), dict(channel(2, "B"), number="2", lineups=["y"])]
+        self.assertEqual(clash([1, 2], apart), [])            # disjoint lineups never clash with each other
+        three = same + [dict(channel(3, "C"), number="3", lineups=["x"])]
+        self.assertEqual(clash([1, 2, 3], three), ["10.0"])   # reported once, not per target
+
     def test_badge_priority(self):
         two = [stream("p1", "1"), stream("p2", "2")]
         held = "new Map([[9, { guide: { cands: [{ station_id: '1' }] }, backups: [] }]])"
@@ -377,6 +390,13 @@ console.log(JSON.stringify(out));
         css = read("app.css")
         self.assertLess(css.index(".ch-wrap { max-height: calc(100vh - 300px); }"),
                         css.rindex(".ch-wrap { max-height: none; overflow: visible; }"))
+
+    def test_ppill_wraps_a_long_provider_name(self):
+        # CR9: a long provider name wraps inside the pill instead of overflowing its row.
+        rule = re.search(r"\.ppill \{[^}]*\}", read("app.css")).group(0)
+        self.assertIn("max-width: 100%", rule)
+        self.assertIn("overflow-wrap: anywhere", rule)
+        self.assertNotIn("white-space: nowrap", rule)
 
 
 def grab(name):
@@ -661,6 +681,89 @@ return [html.includes('aria-label="Remove B (Beta IPTV)"'), html.includes('aria-
             '.backup-item[data-i="1"] [data-rm]',
         ]])
 
+    # The fake DOM the drag tests need: #bList captures the pointer handlers and reports three 20px rows.
+    ORDERLIST_DOM = """
+const ops = [];
+const elHandlers = {}, listHandlers = {};
+const itemStub = (k) => ({ getBoundingClientRect: () => ({ top: k * 20, height: 20 }),
+  classList: { add() {}, remove() {} } });
+const bList = { html: "", set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; },
+  addEventListener(n, f) { listHandlers[n] = f; },
+  querySelector: () => itemStub(0), querySelectorAll: () => [0, 1, 2].map(itemStub),
+  setPointerCapture() {}, releasePointerCapture() {}, classList: { add() {}, remove() {} } };
+const $ = (sel) => (sel === "#bList" ? bList : { focus() {} });
+const $$ = () => [];
+const icon = () => ""; const esc = String; const providerName = () => "Prov"; const fcPill = () => "";
+const refKey = (s) => s.provider + ":" + s.stream_id;
+const confirmDialog = async () => true;
+let S = { providers: [] };
+const el = { addEventListener(n, f) { elHandlers[n] = f; } };
+const altArrow = (i, key) => ({ target: { closest: (s) => (s === "[data-bdrag]"
+  ? { closest: () => ({ dataset: { i: String(i) } }) } : null) }, altKey: true, key, preventDefault() {} });
+"""
+
+    def test_order_list_move_ops_name_the_anchor_copy(self):
+        # REV9/REV3/CR8: with the moved stream already removed, the neighbor's occurrence excludes the
+        # moved copy, and both copies carry the disabled flag they held when the edit was made.
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+// Alt+Down on the first of two copies of p1/11, the second disabled: the moved copy itself must not
+// count toward the anchor's occurrence (the buggy op named beforeOcc 1, the disabled copy).
+const a = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p2", stream_id: "21", name: "B" },
+  { provider: "p1", stream_id: "11", name: "A dup", disabled: true },
+];
+orderList(el, a, { onOp });
+elHandlers.keydown(altArrow(0, "ArrowDown"));
+// Alt+Up on the disabled copy, onto the enabled one.
+const b = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p1", stream_id: "11", name: "A dup", disabled: true },
+  { provider: "p2", stream_id: "21", name: "B" },
+];
+orderList(el, b, { onOp });
+elHandlers.keydown(altArrow(1, "ArrowUp"));
+// Drag the first row past the second row's middle only (rows are 20px: middles at 10, 30, 50).
+const c = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p2", stream_id: "21", name: "B" },
+  { provider: "p1", stream_id: "11", name: "A dup", disabled: true },
+];
+orderList(el, c, { onOp });
+listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { dataset: { i: "0" } } : null) },
+  button: 0, clientY: 10, pointerId: 1 });
+listHandlers.pointermove({ pointerId: 1, clientY: 35, preventDefault() {} });
+listHandlers.pointerup({ pointerId: 1 });
+return [ops, a.map((s) => s.name), b.map((s) => s.name), c.map((s) => s.name)];""")
+        down = {"type": "move", "key": "p1:11", "occ": 0, "wasDisabled": False,
+                "beforeKey": "p1:11", "beforeOcc": 0, "beforeDisabled": True}
+        up = {"type": "move", "key": "p1:11", "occ": 1, "wasDisabled": True,
+              "beforeKey": "p1:11", "beforeOcc": 0, "beforeDisabled": False}
+        self.assertEqual(got, [[down, up, down],
+                               ["B", "A", "A dup"], ["A dup", "A", "B"], ["B", "A", "A dup"]])
+
+    def test_order_list_primary_row_is_the_first_playable_stream(self):
+        # REV6: the primary class and the Primary badge name the first stream that can play,
+        # not simply the first row.
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        html = self.run_js(setup, """
+const streams = [
+  { provider: "p1", stream_id: "11", name: "Off", disabled: true },
+  { provider: "p1", stream_id: "12", name: "Gone", missing: true },
+  { provider: "p1", stream_id: "13", name: "Playable" },
+];
+orderList(el, streams, { onOp: () => {} });
+return bList.innerHTML;""")
+        rows = html.split('<div class="backup-item')[1:]
+        self.assertEqual(len(rows), 3)
+        for i, row in enumerate(rows):
+            self.assertIn('data-i="%d"' % i, row)
+        classes = [re.match(r'([^"]*)"', r).group(1) for r in rows]
+        self.assertEqual(["primary" in c.split() for c in classes], [False, False, True])
+        self.assertEqual(["Primary" in r for r in rows], [False, False, True])
+
     def test_frame_focus_signature_names_each_control(self):
         setup = """
 const el = (attrs = {}, o = {}) => ({ id: o.id || "", tagName: o.tagName || "BUTTON",
@@ -683,13 +786,17 @@ return [
   frameFocusSig(el({ "data-ch-q": "" }, { tagName: "INPUT", value: "cat", defaultValue: "", start: 3, end: 3, closest: inToolbar })),
   frameFocusSig(el({ "data-act": "dvr-sync", "data-lineup": "main" })).sel,
   frameFocusSig(el({ "data-act": "dvr-sync", "data-lineup": "kids" })).sel,
+  frameFocusSig(el({ "data-check-all": "" }, { closest: { ".phone-select-all": {} } })).sel,
+  frameFocusSig(el({ "data-check-all": "" }, { closest: { ".table-wrap": {} } })).sel,
 ];""")
         self.assertEqual(got[:8], ['[data-tab="events"]', '.toolbar [data-filter="review"]', '.counters [data-filter="review"]',
                                    '#sortSel', 'tr[data-id="5"] [data-sel=""]', 'tr[data-id="5"] [data-act="panel"]',
                                    '.cat-panel [data-act="toggle-catalog"]', '.page-head [data-act="toggle-catalog"]'])
         self.assertEqual(got[8], {"sel": '.toolbar [data-ch-q=""]', "value": "cat", "typed": True, "start": 3, "end": 3})
         # One Sync per differing lineup: the signature names the lineup, or the restore lands on the first Sync.
-        self.assertEqual(got[9:], ['[data-act="dvr-sync"][data-lineup="main"]', '[data-act="dvr-sync"][data-lineup="kids"]'])
+        self.assertEqual(got[9:11], ['[data-act="dvr-sync"][data-lineup="main"]', '[data-act="dvr-sync"][data-lineup="kids"]'])
+        # The two Select all boxes share one attribute: each is named by its own region (CR5).
+        self.assertEqual(got[11:], ['.phone-select-all [data-check-all=""]', '.table-wrap [data-check-all=""]'])
 
     def test_frame_focus_signature_names_grid_controls(self):
         setup = """
@@ -916,6 +1023,8 @@ return calls;""" % json.dumps([ch]))
     def test_side_panel_applies_edits_by_identity_with_compare_and_swap(self):
         # The panel's ops land on the server's current list: a stream disabled elsewhere survives a
         # reorder here, a duplicate resolves to its own occurrence, and every write carries was_streams.
+        # The ops are the real orderList's (REV9 was a hand-written stub here, which hid what orderList
+        # actually sends): the panel's element keeps every handler, orderList's change/keydown first.
         setup = """
 const calls = [];
 let stored = [
@@ -924,15 +1033,26 @@ let stored = [
   { provider: "p2", stream_id: "21", name: "B" },
 ];
 const ch0 = { id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(stored)) };
-let opFn = null;
+const elHandlers = {};
+const itemStub = (k) => ({ getBoundingClientRect: () => ({ top: k * 20, height: 20 }),
+  classList: { add() {}, remove() {} } });
+const bList = { html: "", set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; },
+  addEventListener() {}, querySelector: () => itemStub(0), querySelectorAll: () => [0, 1, 2].map(itemStub),
+  setPointerCapture() {}, releasePointerCapture() {}, classList: { add() {}, remove() {} } };
+const $ = (sel) => (sel === "#bList" ? bList : { focus() {} });
+const $$ = () => [];
 const api = {
   getChannel: async (id) => ({ id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(stored)) }),
   updateChannel: async (id, body) => { calls.push(["update", body]); stored = body.streams.map((s) => ({ ...s })); return { id: 1, streams: stored }; },
 };
-const orderList = (el, streams, opts) => { opFn = opts.onOp; return () => {}; };
-const openModal = () => ({ el: { classList: { add() {} }, addEventListener() {}, parentElement: { classList: { add() {} } } }, close() {} });
+const modalEl = { classList: { add() {} }, parentElement: { classList: { add() {} } },
+  addEventListener(n, f) { (elHandlers[n] ||= []).push(f); } };
+const openModal = () => ({ el: modalEl, close() {} });
 const switchHtml = () => "";
 const icon = () => "";
+const esc = String;
+const fcPill = () => "";
+const confirmDialog = async () => true;
 const toast = (...a) => calls.push(["toast", ...a]);
 const toastError = (...a) => calls.push(["toastError", ...a]);
 const settleHeld = () => {};
@@ -943,13 +1063,16 @@ const guideModal = () => {}, editModal = () => {}, lineupModal = () => {}, strea
 const providerName = (provs, id) => id;
 const chById = (id) => ch0;
 let S = { providers: [], channels: [ch0], pending: new Map() };
-const refKey = (s) => s.provider + ":" + s.stream_id;
-""" + grab("const streamRefs") + grab("const allDisabled") + grab("const KEEP_ONE") + grab("sidePanel")
+""" + grab("const refKey") + grab("const streamTag") + grab("const streamRefs") + grab("const allDisabled") \
+            + grab("const KEEP_ONE") + grab("orderList") + grab("sidePanel")
         got = self.run_js_async(setup, """
 await sidePanel(ch0);
-opFn({ type: "disable", key: "p1:11", occ: 1, disabled: false });   // enable the disabled copy
+// Enable the disabled copy through orderList's own change handler (its wasDisabled names that copy).
+elHandlers.change[0]({ target: { closest: (s) => (s === "[data-boff]" ? { dataset: { boff: "1" }, checked: false } : null) } });
 await new Promise((r) => setTimeout(r, 10));
-opFn({ type: "move", key: "p2:21", occ: 0, beforeKey: "p1:11", beforeOcc: 1 });   // B before the second A
+// Alt+Up on B: the real move op (beforeOcc 1, beforeDisabled false) puts B before the second A.
+elHandlers.keydown[0]({ target: { closest: (s) => (s === "[data-bdrag]"
+  ? { closest: () => ({ dataset: { i: "2" } }) } : null) }, altKey: true, key: "ArrowUp", preventDefault() {} });
 await new Promise((r) => setTimeout(r, 10));
 return calls;""")
         self.assertEqual(got[0], ["update", {"streams": [{"provider": "p1", "stream_id": "11"},
@@ -961,6 +1084,191 @@ return calls;""")
         self.assertEqual(got[1][1]["streams"], [{"provider": "p1", "stream_id": "11"},
                                                 {"provider": "p2", "stream_id": "21"},
                                                 {"provider": "p1", "stream_id": "11"}])
+
+    # The panel with orderList stubbed to hand-written ops (op production itself is covered above with
+    # the real orderList): these pin what applyOp does with an op, off the page included.
+    PANEL_STUB = """
+const calls = [];
+let stored = %s;
+const ch0 = { id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(stored)) };
+let opFn = null;
+let gate = null, chByIdCalls = 0, settleCalls = 0;
+const api = {
+  getChannel: async (id) => (gate ? gate.promise
+    : { id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(stored)) }),
+  updateChannel: async (id, body) => { calls.push(["update", body]); %s },
+};
+const orderList = (el, streams, opts) => { opFn = opts.onOp; return () => {}; };
+const openModal = () => ({ el: { classList: { add() {} }, addEventListener() {}, parentElement: { classList: { add() {} } } }, close() {} });
+const switchHtml = () => "";
+const icon = () => "";
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (what, err) => calls.push(["toastError", what, err && err.message]);
+const settleHeld = () => { settleCalls++; };
+const refreshPendingBar = () => {};
+const renderRows = () => {};
+const loadView = () => {};
+const guideModal = () => {}, editModal = () => {}, lineupModal = () => {}, streamsModal = () => {};
+const providerName = (provs, id) => id;
+const chById = (id) => { chByIdCalls++; return ch0; };
+let S = { providers: [], channels: [ch0], pending: new Map() };
+const refKey = (s) => s.provider + ":" + s.stream_id;
+"""
+
+    def panel_setup(self, stored, update_body):
+        return (self.PANEL_STUB % (json.dumps(stored), update_body)
+                + grab("const streamRefs") + grab("const allDisabled") + grab("const KEEP_ONE") + grab("sidePanel"))
+
+    def test_side_panel_refuses_an_op_whose_copy_changed_elsewhere(self):
+        # CR4: the panel captured the enabled copy of p1/11 (occ 0, wasDisabled false); another editor
+        # removed it, so occ 0 is now the disabled copy. The remove must refuse, never land on it.
+        stored = [{"provider": "p1", "stream_id": "11", "name": "A dup", "disabled": True},
+                  {"provider": "p2", "stream_id": "21", "name": "B"}]
+        got = self.run_js_async(self.panel_setup(stored, 'return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+opFn({ type: "remove", key: "p1:11", occ: 0, wasDisabled: false });
+await new Promise((r) => setTimeout(r, 10));
+return calls;""")
+        self.assertEqual([c for c in got if c[0] == "update"], [])
+        self.assertIn(["toast", "Streams changed elsewhere",
+                       "That stream changed since the panel opened; showing the latest. Please try the edit again.",
+                       "warn"], got)
+
+    def test_side_panel_saves_an_edit_after_the_page_was_left(self):
+        # REV7: the queued edit still saves when the user left the page while it waited; only the
+        # page-state touches are skipped (chById never consulted, nothing settled, ch0 untouched).
+        stored = [{"provider": "p1", "stream_id": "11", "name": "A", "disabled": True},
+                  {"provider": "p2", "stream_id": "21", "name": "B"}]
+        got = self.run_js_async(self.panel_setup(stored, 'return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+let resolveGate;
+gate = { promise: new Promise((r) => { resolveGate = r; }) };
+opFn({ type: "disable", key: "p1:11", occ: 0, wasDisabled: true, disabled: false });
+S = null;
+resolveGate({ id: 1, name: "Raccoon", streams: [
+  { provider: "p1", stream_id: "11", name: "A", disabled: true },
+  { provider: "p2", stream_id: "21", name: "B" },
+  { provider: "p2", stream_id: "22", name: "C" }] });
+await new Promise((r) => setTimeout(r, 20));
+return [calls, ch0.streams.map((s) => s.stream_id), chByIdCalls, settleCalls];""")
+        self.assertEqual(got[0], [["update", {
+            "streams": [{"provider": "p1", "stream_id": "11"}, {"provider": "p2", "stream_id": "21"},
+                        {"provider": "p2", "stream_id": "22"}],
+            "was_streams": [{"provider": "p1", "stream_id": "11", "disabled": True},
+                            {"provider": "p2", "stream_id": "21"}, {"provider": "p2", "stream_id": "22"}]}]])
+        self.assertEqual(got[1:], [["11", "21"], 0, 0])
+
+    def test_side_panel_save_failure_toasts_after_the_page_was_left(self):
+        # REV4: a failed save is said out loud even off the page (the draft had shown the edit);
+        # the rebuild into page state is still skipped.
+        stored = [{"provider": "p1", "stream_id": "11", "name": "A", "disabled": True},
+                  {"provider": "p2", "stream_id": "21", "name": "B"}]
+        got = self.run_js_async(self.panel_setup(stored, 'throw new Error("boom");'), """
+await sidePanel(ch0);
+let resolveGate;
+gate = { promise: new Promise((r) => { resolveGate = r; }) };
+opFn({ type: "disable", key: "p1:11", occ: 0, wasDisabled: true, disabled: false });
+S = null;
+resolveGate({ id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(stored)) });
+await new Promise((r) => setTimeout(r, 20));
+return calls;""")
+        self.assertEqual([c[0] for c in got], ["update", "toastError"])
+        self.assertEqual(got[1], ["toastError", "Could not save streams", "boom"])
+
+    def test_streams_modal_409_keeps_the_draft_until_current_is_loaded(self):
+        # CR6: a 409 shows the callout and locks Save; only loading the current streams (which resets
+        # the compare-and-swap base) lets Save through, now against the fresh list.
+        setup = """
+const calls = [];
+const handlers = {};
+const box = { hidden: true };
+const saveBtn = { onclick: null };
+const searchQ = { value: "", addEventListener() {} };
+const resBox = { innerHTML: "" };
+const provSel = { value: "", addEventListener() {} };
+const allBox = { checked: false, addEventListener() {} };
+const $ = (sel) => ({ "#bQ": searchQ, "#bRes": resBox, "#bSugg": resBox, "#bProv": provSel,
+  "#bAll": allBox, "#bConflict": box, "[data-save]": saveBtn })[sel] || null;
+const modalEl = { addEventListener(n, f) { handlers[n] = f; }, querySelector: () => null, querySelectorAll: () => [] };
+const openModal = () => ({ el: modalEl, close() { calls.push(["close"]); } });
+const orderList = () => () => {};
+let updates = 0;
+const fresh = [{ provider: "p1", stream_id: "99", name: "Fresh" }];
+const api = {
+  streams: async () => ({ items: [] }),
+  getChannel: async (id) => { calls.push(["getChannel", id]); return { id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(fresh)) }; },
+  updateChannel: async (id, body) => { updates++; calls.push(["update", updates, body]);
+    if (updates === 1) { const e = new Error("conflict"); e.status = 409; throw e; }
+    return { id: 1, streams: body.streams }; },
+};
+const normalizePage = () => ({ items: [], total: 0 });
+const debounce = () => () => {};
+const busy = async (btn, fn) => { await fn(); };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const esc = String; const icon = () => ""; const logo = () => ""; const pct = () => 0;
+const onProviders = () => [];
+const switchHtml = () => "";
+const providerName = () => "Prov";
+const settleHeld = () => {}; const renderFrame = () => {}; const loadView = () => {};
+const chById = (id) => null;
+let S = { pending: new Map(), providers: [] };
+""" + grab("const refKey") + grab("const streamRefs") + grab("const allDisabled") + grab("const KEEP_ONE") \
+            + grab("streamsModal")
+        got = self.run_js_async(setup, """
+streamsModal({ id: 1, name: "Raccoon", streams: [{ provider: "p1", stream_id: "11", name: "A" }] });
+await saveBtn.onclick({ currentTarget: saveBtn });
+const after409 = [box.hidden, updates];
+await saveBtn.onclick({ currentTarget: saveBtn });   // refused while the conflict stands
+const refused = updates;
+const loadBtn = {};
+handlers.click({ target: { closest: (s) => (s === "[data-bload-current]" ? loadBtn : null) } });
+await new Promise((r) => setTimeout(r, 10));
+const afterLoad = [box.hidden, calls.filter((c) => c[0] === "getChannel").length];
+await saveBtn.onclick({ currentTarget: saveBtn });
+return [calls, after409, refused, afterLoad, updates];""")
+        calls, after409, refused, afterLoad, updates = got
+        self.assertEqual(after409, [False, 1])     # callout shown, one attempted update
+        self.assertEqual(refused, 1)               # Save refused: no second update went out
+        self.assertEqual(afterLoad, [True, 1])     # current loaded once, callout hidden again
+        self.assertEqual(updates, 2)
+        sent = [c[2] for c in calls if c[0] == "update"]
+        self.assertEqual(sent[0]["was_streams"], [{"provider": "p1", "stream_id": "11"}])
+        self.assertEqual(sent[1]["was_streams"], [{"provider": "p1", "stream_id": "99"}])   # the fresh base
+        self.assertEqual(sent[1]["streams"], [{"provider": "p1", "stream_id": "99"}])
+        self.assertIn(["toast", "Streams changed elsewhere",
+                       "Your draft was not saved. Load the current streams to continue.", "warn"], calls)
+        self.assertIn(["toast", "Streams changed elsewhere",
+                       "Load the current streams above before saving.", "warn"], calls)
+
+    def test_catalog_list_restores_focus_to_select_this_page(self):
+        # CR7: focus on the list header's Select-this-page box survives the rerender (the rows are
+        # rebuilt), landing on its replacement rather than falling back to the search box.
+        setup = """
+const list = { innerHTML: "", contains: (x) => x === activeBox, classList: { toggle() {} },
+  querySelector: (s) => (s === "[data-cat-all]" ? newBox : null) };
+const foot = { innerHTML: "", contains: () => false };
+const tot = { textContent: "" };
+const catQ = { focused: false, focus() { this.focused = true; } };
+const newBox = { focused: false, focus() { this.focused = true; } };
+const activeBox = { dataset: {}, hasAttribute: (n) => n === "data-cat-all", closest: () => null };
+const $ = (sel) => ({ "#catList": list, "#catFoot": foot, "#catTotal": tot, "#catQ": catQ })[sel] || null;
+const root = {};
+const checkHtml = () => "";
+const logo = () => "";
+const icon = () => "";
+const esc = String;
+const fmtInt = String;
+const PER_PAGE = 100;
+const providerName = () => "Prov";
+let S = { cat: { items: [{ provider: "p1", stream_id: "11", name: "A", channels: [] }], total: 1,
+  selected: new Map(), loading: false, error: null, offset: 0, q: "" }, providers: [] };
+document.activeElement = activeBox;
+""" + grab("const refKey") + grab("const fcPill") + grab("renderCatalogList")
+        got = self.run_js(setup, """
+renderCatalogList();
+return [newBox.focused, catQ.focused];""")
+        self.assertEqual(got, [True, False])
 
     def test_grid_save_failure_restores_the_clicked_cell_and_reloads_nothing(self):
         sel = 'tr[data-id="1"] [data-grid-first=""][data-provider="p1"][data-stream="11"]'

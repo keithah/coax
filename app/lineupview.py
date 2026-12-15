@@ -40,7 +40,13 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         # added is False when Channels DVR was read and lacks any of the lineup's sources (a split lineup has two).
         added = devices is None or all(device is not None for device in source.values())
         lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added})
-        renumbers = (lineup.get("dvr") or {}).get("numbering") == "ignore"    # Channels DVR numbers this source itself
+        dvr_opts = lineup.get("dvr") or {}
+        renumbers = dvr_opts.get("numbering") == "ignore"    # Channels DVR numbers this source itself
+        first = str(dvr_opts.get("start_number") or "")
+        # The number Channels DVR assigns under "ignore": its start number plus the channel's place in its
+        # own part source (as channels_dvr._numbers computes it), counted per part over the playlist order.
+        dvr_start = (int(first) if first.isdigit() else 0) if renumbers else None
+        places = {part: 0 for part in parts}
         if numbered_cfg and lineup.get("sort") == "provider":
             if not pnum_done:
                 pnum_cfg, pnum_done = numbered_cfg(cfg, lineup), True
@@ -52,6 +58,9 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             coax_id = output.tvg_id(ch)
             # The source this channel is in, as output.m3u divides a split lineup; every part otherwise.
             part = (_part_of(cfg, lineup, ch) if len(parts) > 1 else parts[0])
+            if renumbers:
+                number = str(dvr_start + places[part])
+            places[part] += 1
             ids[part].add(coax_id)
             game = output.is_game(ch)
             if not game:
