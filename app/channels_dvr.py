@@ -683,10 +683,21 @@ def _snapshot(cfg, lineup_id, m3u_func):
         # One number space over both parts (numbers are computed over the whole lineup, then partitioned).
         numbers.update({cid: n for cid, n in _numbers(part_texts.get("hls", ""), start).items()
                         if not cid.startswith("coax-game-")})
+    # Which part each numbered channel belongs to in THIS snapshot: held-number bookkeeping
+    # must classify by the snapshot it compares (old numbers by the old assignment, the
+    # refused write by the new one), not by whatever the config says when the pass runs.
+    channel_parts = {}
+    if numbers is not None:
+        by_tvg = {output.tvg_id(ch): ch for ch in cfg.get("channels") or []}
+        for cid in numbers:
+            ch = by_tvg.get(cid)
+            if ch is not None:
+                channel_parts[cid] = "hls" if len(parts) > 1 and output._channel_hls_served(cfg, lineup, ch) else "ts"
     return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
             "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"), "source_type": source_type,
             "part_m3u": part_texts or None, "part_types": part_types,
             "games": games, "plex_guide": bool((cfg.get("plex_guide") or {}).get("enabled")),
+            "channel_parts": channel_parts,
             "numbers": numbers}    # None: unknown, the caller keeps the last
 
 
@@ -827,10 +838,13 @@ class Syncer:
 
     @staticmethod
     def _did_push(result):
-        """Whether a pass wrote to Channels DVR: a source rewrite, or any part's refresh completed
-        (a later part failing must not hide an earlier part's change from the push hook)."""
+        """Whether a pass wrote to Channels DVR: a source rewrite, or any part's refresh was
+        attempted or completed (a lost response may still have landed, and a later part failing
+        must not hide an earlier part's change from the push hook). The public refreshed flag,
+        by contrast, counts only completed refreshes."""
         r = result or {}
         return bool(r.get("refreshed") or r.get("refreshed_ts") or r.get("refreshed_hls")
+                    or r.get("_attempted_ts") or r.get("_attempted_hls")
                     or r.get("source_updated") or r.get("_source_write"))
 
     def _fire_pushed(self):
@@ -1228,15 +1242,24 @@ class Syncer:
                     return "hls" if len(parts) > 1 and _output._channel_hls_served(cfg, lineup, ch) else "ts"
 
                 def record_held(part):
-                    # The part's last applied numbers, recorded with the refusal itself: a restart
-                    # between the refusal save and the end-of-pass record would otherwise lose
-                    # the renumber the retry must force-refresh the guide for.
+                    # The numbers the DVR holds for the channels this (refused) part would write
+                    # now, recorded with the refusal itself: a restart between the refusal save
+                    # and the end-of-pass record would otherwise lose the renumber the retry
+                    # must force-refresh the guide for. Selection is by the NEW snapshot's part
+                    # assignment (a channel that migrated parts belongs to the write that will
+                    # carry it), values are the OLD snapshot's numbers (what the DVR has).
                     from app.guide import output as _output
                     by_tvg = {_output.tvg_id(ch): ch for ch in cfg.get("channels") or []}
                     held = self._held_numbers.setdefault(lineup_id, {})
+                    new_parts = new.get("channel_parts") or {}
                     for cid, num in (old.get("numbers") or {}).items():
-                        ch = by_tvg.get(cid)
-                        if ch is not None and channel_part(ch) == part:
+                        sel = new_parts.get(cid)
+                        if sel is None:
+                            ch = by_tvg.get(cid)
+                            if ch is None:
+                                continue
+                            sel = channel_part(ch)
+                        if sel == part:
                             held.setdefault(part, {}).setdefault(cid, num)
 
                 def refuse(part, clash, verb):
@@ -1280,8 +1303,9 @@ class Syncer:
                 if ts_clash:
                     refuse("ts", ts_clash, "reload")
                 if "ts" not in refused_parts:
-                    result["refreshed_ts"] = True
+                    result["_attempted_ts"] = True   # before the call: a lost response may still have landed
                     refresh_source(cfg, lineup_id)
+                    result["refreshed_ts"] = True   # completed: the public refreshed result counts only these
                     self._fire_pushed()   # per source request, not per pass: partial pushes show at once
                 if "hls" in parts and (part_playlist_changed.get("hls") or split_changed or "hls" in retry_parts
                                        or settings_changed or type_changed or old_limit):
@@ -1290,8 +1314,9 @@ class Syncer:
                         if hls_clash:
                             refuse("hls", hls_clash, "reload")
                     if "hls" not in refused_parts:
-                        result["refreshed_hls"] = True
+                        result["_attempted_hls"] = True   # before the call, as for TS above
                         refresh_source(cfg, lineup_id, "hls")
+                        result["refreshed_hls"] = True
                         # Record the association automatic sync created (as Add does), so the
                         # lineup view still claims this source after the HLS part is retired.
                         hls_device = device_id(lineup_id, "hls")
@@ -1368,11 +1393,25 @@ class Syncer:
                     from app.guide import output as _output
                     by_tvg = {_output.tvg_id(ch): ch for ch in cfg.get("channels") or []}
 
-                    def applied(nums):
-                        return {cid: num for cid, num in (nums or {}).items()
-                                if (ch := by_tvg.get(cid)) is not None and channel_part(ch) not in refused_parts}
+                    def applied(nums, snap):
+                        # Each snapshot classified by its own part assignment: a channel that
+                        # migrated into a refused part is excluded from the new map, one that
+                        # migrated out of it is excluded from the old map.
+                        snap_parts = (snap or {}).get("channel_parts") or {}
+                        out = {}
+                        for cid, num in (nums or {}).items():
+                            part = snap_parts.get(cid)
+                            if part is None:
+                                ch = by_tvg.get(cid)
+                                if ch is None:
+                                    continue
+                                part = channel_part(ch)
+                            if part not in refused_parts:
+                                out[cid] = num
+                        return out
 
-                    moved = self._moved(lineup_id, applied(old.get("numbers")), applied(new["numbers"]))
+                    moved = self._moved(lineup_id, applied(old.get("numbers"), old),
+                                        applied(new["numbers"], new))
                 else:
                     moved = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"])
                 result["renumbered"] = moved or held_moved
@@ -1391,7 +1430,8 @@ class Syncer:
             # The per-part flags above exist only so _did_push can see a partial push on the dict
             # this pass returns; the stored (and API-returned) result keeps the public shape.
             self.results[lineup_id] = {k: v for k, v in result.items()
-                                       if k not in ("refreshed_ts", "refreshed_hls", "_source_write")}
+                                       if k not in ("refreshed_ts", "refreshed_hls", "_attempted_ts",
+                                                    "_attempted_hls", "_source_write")}
             return copy.deepcopy(result)
 
     def _moved(self, lineup_id, was, now):
@@ -1421,22 +1461,27 @@ class Syncer:
                 self._fire_pushed()
                 raise
             self.mark_synced(lineup_id)
-            refused_gone = self._refused.pop(lineup_id, None)   # both pops run: either record alone
-            held_gone = self._held_numbers.pop(lineup_id, None)  # must clear with a successful Add
-            if refused_gone is not None or held_gone is not None:
-                self._save_guide_state()   # the Add just wrote every part: no retry is owed
-            self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
-                                       "error": "", "refreshed": True, "guide_started": result["guide_started"],
-                                       "source_updated": True}
-            # A new numbering mode or start number renumbers the source in the DVR, and a new source can land on
-            # numbers another lineup has or left.
             # A renumber held while a part was refused is invisible to the baseline compare
             # (the refused pass already advanced it): the held record is the last applied
             # numbers, so a difference from what this Add just wrote still owes the refresh.
+            # The obligation is recorded in _owed BEFORE the records are cleared and saved
+            # (as _sync does): a restart between the clear and _force_guide must not lose it.
+            held_now = self._held_numbers.get(lineup_id) or {}
             held_moved = any(self.baseline[lineup_id]["numbers"].get(cid) != num
-                             for nums in (held_gone or {}).values() for cid, num in nums.items())
+                             for nums in held_now.values() for cid, num in nums.items())
+            # A new numbering mode or start number renumbers the source in the DVR, and a new source can land on
+            # numbers another lineup has or left.
             moved = held_moved or self._moved(lineup_id, (before or {}).get("numbers") or {},
                                               self.baseline[lineup_id]["numbers"])
+            if moved:
+                self._owed.add(lineup_id)
+            refused_gone = self._refused.pop(lineup_id, None)   # both pops run: either record alone
+            held_gone = self._held_numbers.pop(lineup_id, None)  # must clear with a successful Add
+            if moved or refused_gone is not None or held_gone is not None:
+                self._save_guide_state()   # owed refresh + cleared records persist together
+            self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
+                                       "error": "", "refreshed": True, "guide_started": result["guide_started"],
+                                       "source_updated": True}
             self._force_guide(self.store.get(), [lineup_id] if moved else [])
             self._fire_pushed()   # an Add pushes a source too: the lineup view's cache is stale now
             return result

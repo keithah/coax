@@ -187,6 +187,20 @@ console.log(JSON.stringify(out));
         got2 = self.run_js("return planUseFirst('p9', %s, {}, %s);" % (json.dumps([ch]), json.dumps(providers)))
         self.assertTrue(got2["changes"][0]["playsFirst"])   # within the winning type it does play first
 
+    def test_plan_use_first_winner_ignores_unavailable_higher_ranked_streams(self):
+        # Round 45: the predicted winner uses hydrated streams: a missing HDHomeRun stream, a
+        # switched-off FastChannels provider, or an fc-blocked FastChannels stream ahead of the
+        # IPTV pick does not make the preview claim another type still plays first.
+        providers = [{"id": "p1", "name": "Alpha TV", "type": "xtream"},
+                     {"id": "p9", "name": "FastCo", "type": "fastchannels"},
+                     {"id": "p8", "name": "TunerCo", "type": "hdhomerun"}]
+        for ahead in (stream("p8", "81", missing=True), stream("p9", "91", provider_off=True),
+                      stream("p9", "91", fc_state="blocked")):
+            ch = channel(1, "Raccoon Network HD", ahead, stream("p1", "11"), stream("p1", "12"))
+            got = self.run_js("return planUseFirst('p1', %s, {}, %s);" % (json.dumps([ch]), json.dumps(providers)))
+            c = got["changes"][0]
+            self.assertEqual((c["playsFirst"], c["winnerAfter"]["provider"], c["from"]["provider"]), (True, "p1", "p1"))
+
     def test_a_stale_diff_gets_no_sync_badge(self):
         # Round 26: from a historical (stale) comparison, a row diff badges nothing (the header
         # already says the DVR is not answering); a current diff still says DVR differs.

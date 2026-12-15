@@ -1454,7 +1454,11 @@ function useFirstPreview(providerId, channels) {
          ...(ch.uniqRefs || ch.was).filter((r) => !(String(r.provider) === String(choice.provider) && String(r.stream_id) === String(choice.stream_id)))];
     const toEl = m.el.querySelector(`[data-uf-to="${i}"]`);
     if (toEl) toEl.textContent = `${refLabel(ch.from)} → ${refLabel(ch.to)}`;
-    const win = effectiveFirst(ch.streams, S.providers || []);
+    // Recompute from the hydrated streams (availability flags intact), not the submitted refs.
+    const pool = ch.afterStreams || [];
+    const isChoice = (s) => String(s.provider) === String(choice.provider) && String(s.stream_id) === String(choice.stream_id);
+    ch.afterStreams = [(pool.find(isChoice) || choice), ...pool.filter((s) => !isChoice(s))];
+    const win = effectiveFirst(ch.afterStreams, S.providers || []);
     ch.winnerAfter = win ? {provider: String(win.provider), stream_id: String(win.stream_id), name: win.name} : null;
     ch.playsFirst = !!win && String(win.provider) === String(choice.provider) && String(win.stream_id) === String(choice.stream_id);
     const noteEl = m.el.querySelector(`[data-uf-note="${i}"]`);
@@ -1635,7 +1639,7 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
   if (r?.stale?.length) {
     toast("Channel changed", `${c.name} changed since this page was read. Showing the latest.`, "warn");
   } else {
-    const win = effectiveFirst(ch.streams, S.providers || []);
+    const win = effectiveFirst(ch.afterStreams || ch.streams, S.providers || []);
     if (win && String(win.provider) === String(providerId)) {
       toast("Saved", `${pname} plays first on ${c.name}.`, "ok", 2500);
     } else {

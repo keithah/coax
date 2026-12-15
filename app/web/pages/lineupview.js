@@ -251,10 +251,13 @@ export function planUseFirst(providerId, channels, matches, providers = []) {
     // cross-type proposal can put the pick first in saved order while another type still
     // plays first — the preview and the success wording must say so.
     const flow = effectiveFirst(uniq, providers) || first;
-    const annotate = (change, proposed) => {
-      const win = effectiveFirst(proposed, providers);
+    const annotate = (change, hydrated) => {
+      // The winner is computed from the fully hydrated stream objects (missing/provider_off/
+      // fc_state flags intact), never from the serialized refs that will be submitted.
+      const win = effectiveFirst(hydrated, providers);
       change.winnerAfter = labelOf(win);
       change.playsFirst = !!win && String(win.provider) === pid && String(win.stream_id) === String(change.to.stream_id);
+      change.afterStreams = hydrated;   // the picker and toasts recompute the winner from these
       return change;
     };
 
@@ -271,6 +274,7 @@ export function planUseFirst(providerId, channels, matches, providers = []) {
 
       const rest = uniq.filter((s) => s !== pick).map(refOf);
       const proposed = alreadyFirst ? was : [refOf(pick), ...rest];
+      const hydrated = [pick, ...uniq.filter((s) => s !== pick)];
       changes.push(annotate({
         id: c.id,
         name: c.name || "",
@@ -280,7 +284,7 @@ export function planUseFirst(providerId, channels, matches, providers = []) {
         from: labelOf(flow),
         to: labelOf(pick),
         choices: live.map(labelOf)
-      }, proposed));
+      }, hydrated));
       continue;
     }
 
@@ -309,7 +313,7 @@ export function planUseFirst(providerId, channels, matches, providers = []) {
         from: labelOf(flow),
         to: choices[0],
         choices
-      }, proposed));
+      }, [{provider: pid, stream_id: choices[0].stream_id, name: choices[0].name}, ...uniq]));
       continue;
     }
 
