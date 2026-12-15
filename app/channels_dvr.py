@@ -1246,6 +1246,7 @@ class Syncer:
                 result["refreshed"] = bool(result.get("refreshed_ts") or result.get("refreshed_hls"))
                 if result["refreshed"]:
                     log.info("Channels DVR source %s reloaded", source_key(lineup_id))
+                guide_attempted, guide_ok = set(), set()
                 hls_guide = "hls" in parts and "hls" not in refused_parts and (
                     full_guide or "hls" in retry_parts or part_playlist_changed.get("hls") or split_changed)
                 if guide_changed or hls_guide or "ts" in retry_parts:
@@ -1262,18 +1263,29 @@ class Syncer:
                         self._guide_check.setdefault(lineup_id, set()).update(came)
                         self._check_later(lineup_id)
                     if (guide_changed or "ts" in retry_parts) and "ts" not in refused_parts:
-                        result["guide_lineup"] = download_guide(cfg, lineup_id, stations=full_guide)
+                        guide_attempted.add("ts")
+                        result["guide_lineup"] = download_guide(
+                            cfg, lineup_id, stations=full_guide or "ts" in retry_parts)
+                        if result["guide_lineup"]:
+                            guide_ok.add("ts")
                         result["guide_started"] = bool(result["guide_lineup"])
                         if result["guide_started"]:
                             log.info("Channels DVR guide download started for %s", source_key(lineup_id))
                     if hls_guide:
-                        if download_guide(cfg, lineup_id, stations=full_guide, part="hls"):
+                        guide_attempted.add("hls")
+                        if download_guide(cfg, lineup_id, stations=full_guide or "hls" in retry_parts, part="hls"):
+                            guide_ok.add("hls")
                             result["guide_started"] = True
                             log.info("Channels DVR guide download started for %s", source_key(lineup_id, "hls"))
-                # A retried part's marker clears only now — after its PUT, reload and guide
-                # download all succeeded — so a failure anywhere keeps it owed for the next pass.
+                if refused_parts:
+                    # Keep the last applied numbers: a refused part's renumber must not look applied
+                    # (the retry pass then sees the move and force-refreshes the guide after reloading).
+                    new["numbers"] = dict(old.get("numbers") or {})
+                # A retried part's marker clears only now — after its PUT, reload and a guide
+                # download that actually started — so a failure anywhere keeps it owed.
                 for part in retry_parts:
-                    if part not in refused_parts and lineup_id in self._refused:
+                    if part not in refused_parts and (part not in guide_attempted or part in guide_ok) \
+                            and lineup_id in self._refused:
                         self._refused[lineup_id].discard(part)
                 if lineup_id in self._refused and not self._refused[lineup_id]:
                     del self._refused[lineup_id]

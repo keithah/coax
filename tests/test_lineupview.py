@@ -1802,6 +1802,30 @@ class Orders(Served):
         self.assertIn("share Channels DVR source", body.get("error", ""))
         self.assertIs(next(c for c in self.store.get()["channels"] if c["id"] == 8).get("enabled"), False)
 
+    def test_bulk_enable_at_a_game_held_number_is_refused(self):
+        # Round 38: bulk Enable runs the same live-game guard as the single-channel save.
+        def setup(cfg):
+            cfg["channels"][1]["number"] = "6000"
+            cfg["channels"][1]["enabled"] = False
+            cfg["lineups"][0]["channels"] = [1, 2]
+        self.store.update(setup)
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]):
+            code, body = self.req("POST", "/api/channels/bulk-update", {"ids": [2], "set": {"enabled": True}})
+        self.assertEqual(code, 400)
+        self.assertIn("live game", body.get("error", ""))
+        self.assertIs(next(c for c in self.store.get()["channels"] if c["id"] == 2).get("enabled"), False)
+
+    def test_automatic_lineup_id_stays_within_64_chars(self):
+        # Round 38: a 64-character slug that collides takes a suffix without passing 64 chars
+        # (guide.check_id accepts at most 64, or the lineup's XMLTV cannot be built).
+        long_id = "a" * 64
+        self.store.update(lambda cfg: cfg["lineups"].append(
+            {"id": long_id, "name": "Long", "channels": []}))
+        code, body = self.req("POST", "/api/lineups", {"name": long_id})
+        self.assertEqual(code, 200)
+        self.assertLessEqual(len(body["id"]), 64)
+        self.assertTrue(body["id"].endswith("-2"))
+
     def test_lineup_create_rejects_a_source_key_collision(self):
         # Rounds 29-30: split "news" serves M3U-coaxnewshls for its HLS part, the same source a
         # lineup "news-hls" serves as TS: one DVR source cannot hold both playlists. Creation

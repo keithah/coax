@@ -66,7 +66,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         refused = {part for part in parts if channels_dvr.part_source_clash(cfg, lineup, part)}
         source = {part: (None if part in refused else found.get(channels_dvr.device_id(lid, part)))
                   for part in parts}
-        coax_on.update(channels_dvr.device_id(lid, part) for part in parts)
+        coax_on.update(channels_dvr.device_id(lid, part) for part in parts if part not in refused)
         theirs = {part: {str(c.get("ID")): c for c in (device or {}).get("Channels") or []}
                   for part, device in source.items()}
         dvr_opts = lineup.get("dvr") or {}
@@ -130,7 +130,8 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         # lineup never reaches the read (stations_used stays empty), as output.numbered intends.
         if lineup.get("number_lineup") and not renumbers and stations_used and stations_used[0]:
             note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
-        lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added})
+        lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added,
+                        **({"refused": True} if refused else {})})
         ids = {part: set() for part in parts}
         for ch, number, name in numbered:
             coax_id = output.tvg_id(ch)

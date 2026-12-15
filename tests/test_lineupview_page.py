@@ -1277,6 +1277,40 @@ listHandlers.pointerup({ pointerId: 1 });
 return [ops, streams.map((s) => s.name)];""")
         self.assertEqual(got, [[], ["A", "B", "C"]])
 
+    def test_sort_falls_back_to_coax_order_until_the_first_check(self):
+        # Round 38: an unchecked first read (DVR unreachable) leaves Coax order in effect and
+        # hides the DVR-number option; the chosen mode resumes after a successful check.
+        setup = """
+let S = { sort: "dvr", view: { checked: false } };
+""" + grab("effectiveSort") + grab("sortOpts")
+        got = self.run_js(setup, """
+const before = [effectiveSort(), sortOpts().includes("DVR number")];
+S.view = { checked: true };
+return [...before, effectiveSort(), sortOpts().includes("DVR number")];""")
+        self.assertEqual(got, ["manual", False, "dvr", True])
+
+    def test_render_frame_is_deferred_while_a_row_drag_is_active(self):
+        # Round 38: a frame rebuild during a row drag would strand the drag on a fresh table
+        # body; it is owed instead and applied when the drag ends (rowDrag cleared by dragend).
+        setup = """
+const calls = [];
+const root = {};
+globalThis.window = { scrollY: 0, scrollTo() {} };
+let rowDrag = true;
+const $ = () => null;
+const normalizeFilters = () => {}, saveDraft = () => {}, captureFrameFocus = () => null,
+      restoreFrameFocus = () => {};
+const renderFrameInner = () => calls.push(["inner"]);
+let S = {};
+""" + grab("renderFrame")
+        got = self.run_js(setup, """
+renderFrame();
+const owed = S._frameOwed === true && calls.length === 0;
+rowDrag = false;
+if (S._frameOwed) { S._frameOwed = false; renderFrame(); }
+return [owed, calls];""")
+        self.assertEqual(got, [True, [["inner"]]])
+
     def test_order_list_release_outside_the_list_cancels_the_move(self):
         # Round 37: pointer capture delivers the release outside the list too: that cancels
         # (pre-drag order restored, no op) instead of committing beside the last row.
@@ -3126,7 +3160,7 @@ let viewSeq = 0;
 let viewTimer = null;
 let mode = "fail", renders = 0;
 const toasts = [];
-const api = { lineupView: async () => { if (mode === "fail") throw new Error("boom"); return { rows: [] }; } };
+const api = { lineupView: async () => { if (mode === "fail") throw new Error("boom"); return { checked: true, rows: [] }; } };
 const renderView = () => { renders++; };
 const toastError = (what, err) => toasts.push([what, err && err.message]);
 let S = { sort: "dvr", view: { rows: [{ key: "old" }] } };
@@ -5377,9 +5411,15 @@ let S = { view: {checked: true, checked_at: 0, error: "", stale: true,
 const staleHtml = viewHeadHtml();
 delete S.view.stale;
 const freshHtml = viewHeadHtml();
+S.view.rows[0].diff = [];
+const matchesHtml = viewHeadHtml();
+S.view.lineups[0].refused = true;
+const refusedHtml = viewHeadHtml();
 return [staleHtml.includes("not answering now"), staleHtml.includes('data-act="dvr-sync"'),
-        freshHtml.includes('data-act="dvr-sync"')];""")
-        self.assertEqual(got, [True, False, True])
+        freshHtml.includes('data-act="dvr-sync"'), matchesHtml.includes("Everything matches"),
+        refusedHtml.includes("Everything matches")];""")
+        # Round 38: a refused part blocks the "Everything matches" claim (its channels were never compared).
+        self.assertEqual(got, [True, False, True, True, False])
 
     def test_failed_header_sync_still_refreshes_the_comparison(self):
         # Round 25: a Sync that fails after a partial push still re-reads the lineup view (the

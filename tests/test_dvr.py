@@ -340,7 +340,12 @@ class AddTests(DvrTestCase):
         with mock.patch.object(dvr, "download_guide", side_effect=flaky_guide):
             syncer2.sync_all(tick=True)
             self.assertFalse(syncer2.last_result("cable")["ok"])   # marker kept: pass failed at the guide
+            marker_mid = len(self.fake.calls())
             syncer2.sync_all(tick=True)
+        # Round 38: the retry pass re-PUTs and re-reloads the part (not just the guide download).
+        calls_second = self.fake.calls()[marker_mid:]
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcablehls"), calls_second)
+        self.assertIn(("POST", "/providers/m3u/sources/coaxcablehls/refresh"), calls_second)
         result = syncer2.last_result("cable")
         self.assertTrue(result["ok"])
         self.assertEqual(len(guide_calls), 2)

@@ -468,7 +468,7 @@ function passes(c, rowNumber = "") {
 // (not yet read, or a failed read) Coax order shows instead — without rewriting the chosen mode,
 // so a later successful read restores it (and an explicit Coax choice is never overridden).
 function effectiveSort() {
-  return S.sort === "dvr" && !S.view ? "manual" : S.sort;
+  return S.sort === "dvr" && !S.view?.checked ? "manual" : S.sort;
 }
 function sorter(mode) {
   const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : Infinity; };
@@ -567,6 +567,7 @@ function postSaveFocusSig(sig) {
 }
 function renderFrame() {
   if (!S) return;
+  if (rowDrag) { S._frameOwed = true; return; }   // a rebuild would strand the drag on a fresh table body
   normalizeFilters();
   saveDraft();
   const keep = captureFrameFocus();
@@ -660,7 +661,7 @@ function renderFrameInner() {
   wireFrame();
 }
 function sortOpts() {
-  const opts = [...(S.view !== null ? [["dvr", "DVR number"]] : []), ["manual", "Coax order"], ["provider", "Provider number"], ["alpha", "A to Z"]];
+  const opts = [...(S.view?.checked ? [["dvr", "DVR number"]] : []), ["manual", "Coax order"], ["provider", "Provider number"], ["alpha", "A to Z"]];
   return opts.map(([v, label]) => `<option value="${v}" ${effectiveSort() === v ? "selected" : ""}>${label}</option>`).join("");
 }
 // Tabs with counts, and what Channels DVR said: when it was read, or why not, lineups it does not have, and a Sync
@@ -685,7 +686,7 @@ function viewHeadHtml() {
   const offCount = (v.extra || []).filter((x) => offExtras.includes(x.lineup)).length;
   const n = differing.reduce((sum, l) => sum + diffs(l), 0) + offCount;
   const unadded = v.lineups.filter((l) => !l.added);
-  const clean = v.checked && !v.stale && !n && !unadded.length;
+  const clean = v.checked && !v.stale && !n && !unadded.length && !(v.lineups || []).some((l) => l.refused);
   const said = v.checked && v.stale
     ? `Last checked against Channels DVR ${esc(fmtAgo(v.checked_at))}; Channels DVR is not answering now.`
     : v.checked
@@ -1307,7 +1308,8 @@ function wireDrag() {
     dragId = null;
     rowDrag = false;
     $$(".dragging,.drop-before,.drop-after", body).forEach((x) => x.classList.remove("dragging", "drop-before", "drop-after"));
-    if (S?.repaint) { S.repaint = false; renderRows(); }
+    if (S?._frameOwed) { S._frameOwed = false; renderFrame(); }
+    else if (S?.repaint) { S.repaint = false; renderRows(); }
   });
   body.addEventListener("drop", (e) => {
     const tr = e.target.closest("tr[data-id]");
