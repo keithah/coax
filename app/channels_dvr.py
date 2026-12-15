@@ -261,7 +261,9 @@ def devices(cfg):
         raise DvrError("Channels DVR did not answer /devices with a list")
     out = []
     for d in answer:
-        if not isinstance(d, dict):
+        if not isinstance(d, dict) or not str(d.get("DeviceID") or "").strip():
+            # Without a DeviceID the view would index the source under "None" and could report an
+            # installed lineup as not added; an identified source may still have no channels.
             raise DvrError("Channels DVR did not answer /devices with device records")
         channels = d.get("Channels")
         if channels is None:

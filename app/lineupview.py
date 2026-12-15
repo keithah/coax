@@ -24,7 +24,10 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
     owners = {}                     # DeviceID -> lineup id, both parts: an extra source still belongs to its lineup
     for lineup in cfg.get("lineups") or []:
         owners[channels_dvr.device_id(lineup["id"])] = lineup["id"]
-        owners[channels_dvr.device_id(lineup["id"], "hls")] = lineup["id"]
+    for lineup in cfg.get("lineups") or []:
+        # HLS owners second, never overwriting: an id like "news-hls" makes its TS source the same
+        # DeviceID as "news"'s HLS part, and the TS owner is the lineup that created that source.
+        owners.setdefault(channels_dvr.device_id(lineup["id"], "hls"), lineup["id"])
     for lineup in cfg.get("lineups") or []:
         if lineup.get("enabled", True) is False:
             continue
@@ -69,14 +72,15 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             if not renumbers:
                 note = ""
             stations_used.clear()
-            # Only what the playlist sends, in its order: output.listing on the same (possibly
-            # provider-numbered) config numbering used, its filters plus the source-only skip
-            # output._entries applies, and the live game rows output.numbered appends. Inventing
-            # rows for channels it never sends would badge them "missing" against every Sync, and
-            # dropping its game rows would report them as stale extras. Unlistable: no rows.
+            # Only what the playlist sends, in its order: output.listed_channels on the same
+            # (possibly provider-numbered) config numbering used (its filters and source-only
+            # skip are output._entries', so they cannot drift), and the live game rows
+            # output.numbered appends. Inventing rows for channels it never sends would badge
+            # them "missing" against every Sync, and dropping its game rows would report them
+            # as stale extras. Unlistable: no rows.
             try:
                 numbered = [(ch, str(ch.get("number") or ""), ch.get("name") or "")
-                            for ch in output.listing(ncfg, lineup) if not output.source_only(ncfg, ch)]
+                            for ch in output.listed_channels(ncfg, lid)]
             except Exception:  # noqa: BLE001
                 log.exception("could not list lineup %s for the lineup view", lid)
                 numbered = []

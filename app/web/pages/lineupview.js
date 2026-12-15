@@ -131,7 +131,7 @@ export function pillsHtml(channel, providers) {
   const streams = channel?.streams || [];
   const first = streams.findIndex(isPlayable);
   return streams.map((s, i) => {
-    const cls = ["ppill", i === first ? "first" : "", s.disabled ? "off" : "", s.missing ? "gone" : ""].filter(Boolean).join(" ");
+    const cls = ["ppill", i === first ? "first" : "", s.disabled ? "off" : "", s.missing ? "gone" : "", s.fc_state ? "blocked" : "", s.provider_off ? "prov-off" : ""].filter(Boolean).join(" ");
     const sub = [i === first ? "Plays first" : `Stream ${i + 1}`, name(s.provider), s.disabled && "disabled", s.provider_off && "provider switched off", s.missing && "vanished from the provider", s.fc_state && "blocked by FastChannels"].filter(Boolean).join(" · ");
     const note = [i === first ? "plays first" : "", s.disabled ? "disabled" : "", s.provider_off ? "provider off" : "", s.missing ? "vanished" : "", s.fc_state ? "FastChannels blocked" : ""].filter(Boolean).join(", ");
     return `<span class="${cls}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(sub)}" data-pop-always>${esc(name(s.provider))}${note ? ` <span class="sr-only">(${esc(note)})</span>` : ""}</span>`;

@@ -355,9 +355,14 @@ const a = { dataset: { act: %s }, closest: (sel) => (sel === "tr[data-id]" ? tr 
 const t = { matches: () => false, closest: (sel) => (sel === "[data-act]" ? a : null) };
 const chById = () => ({ id: 1 });
 %s
-(async () => { await onClick({ target: t }); console.log(JSON.stringify({ hidden: note.hidden, expanded })); })();
+(async () => { await onClick({ target: t });
+  const first = [note.hidden, [...expanded]];
+  await onClick({ target: t });
+  console.log(JSON.stringify([first, note.hidden, expanded])); })();
 """ % (json.dumps(act.group(1)), click))
-        self.assertEqual(noted, {"hidden": False, "expanded": [["aria-expanded", "true"]]})
+        # Round 19: the second click closes the note again and reports aria-expanded false.
+        self.assertEqual(noted, [[False, [["aria-expanded", "true"]]], True,
+                                 [["aria-expanded", "true"], ["aria-expanded", "false"]]])
 
     GROUPS_HARNESS = """
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");

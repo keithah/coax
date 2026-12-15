@@ -3007,8 +3007,8 @@ class Handler(BaseHTTPRequestHandler):
         return lineup_map
 
     def h_lineup_view(self):
-        """The lineups as Channels DVR gets them, compared with what it has. Only its answer is kept (30 s), so
-        an edit in coax shows at once."""
+        """The lineups as Channels DVR gets them, compared with what it has. Only its answer is kept (30 s; a
+        failed read for 3 s, so concurrent requests share it), so an edit in coax shows at once."""
         app = self.app
         cfg = app.store.get()
         dvr = lazy("app.channels_dvr")
@@ -3037,14 +3037,22 @@ class Handler(BaseHTTPRequestHandler):
                     if fresh(cached):
                         url, at, devices, error = cached[:4]
                     else:
-                        gen = app.dvr_devices_gen   # captured before the read; a push during it bumps this
-                        try:
-                            devices = dvr.devices(cfg)
-                        except dvr.DvrError as exc:   # the message can hold the address and its login
-                            error = lazy("app.guide.dvrguide")._error(exc)
-                        at = time.time()
-                        if app.dvr_devices_gen == gen:   # no push landed during the read: safe to cache
-                            app.dvr_devices = (url, at, devices, error, gen)
+                        # A push landing during the read bumps the generation: the answer may predate
+                        # it, so it is neither cached nor returned as current; read once more (still
+                        # under the lock), and report unchecked if a push lands during that read too.
+                        for attempt in range(2):
+                            gen = app.dvr_devices_gen
+                            devices, error = None, ""
+                            try:
+                                devices = dvr.devices(cfg)
+                            except dvr.DvrError as exc:   # the message can hold the address and its login
+                                error = lazy("app.guide.dvrguide")._error(exc)
+                            at = time.time()
+                            if app.dvr_devices_gen == gen:   # no push landed during the read: safe to cache
+                                app.dvr_devices = (url, at, devices, error, gen)
+                                break
+                            if attempt == 1:
+                                devices, error = None, ""
             cfg = app.store.get()   # edits made while waiting for the read: compare the current config
             if (devices is not None or error) and (not dvr.is_on(cfg) or dvr.dvr_url(cfg) != url):
                 # The DVR changed (or switched off) while reading: the answer (or its failure) is
@@ -3377,7 +3385,8 @@ class Handler(BaseHTTPRequestHandler):
         if len({i["id"] for i in items}) != len(items):
             raise bad_request("a channel is listed twice")
         items = [(i["id"], stream_refs(i.get("was"), "was"), stream_refs(i.get("streams"))) for i in items]
-        # outside the config lock, and only for providers that add a stream: a reorder needs no catalog
+        # outside the config lock, and only for providers that add a stream or promote one to the
+        # head: a pure reorder needs no catalog
         configured = {p["id"] for p in self.app.store.get()["providers"]}
         adding = set()
         for _cid, was, streams in items:
@@ -3388,6 +3397,8 @@ class Handler(BaseHTTPRequestHandler):
                 known = was_by_provider.get(r["provider"])
                 if known is None or r["stream_id"] not in known:
                     adding.add(r["provider"])
+            if streams:
+                adding.add(streams[0]["provider"])
         def read_catalogs():
             """{provider id: entry} and their stamps, read outside the config lock. An unreadable catalog
             reads as missing (its new streams are refused below); the stamp says whether the entry is current."""
@@ -3451,6 +3462,14 @@ class Handler(BaseHTTPRequestHandler):
                     continue              # event group or stopped being picked, or its station is not the channel's
                                         # guide station any more (changed since the preview); existing streams may
                                         # still reorder
+                if streams:
+                    # The promoted head is checked even when it is already attached: a catalog
+                    # refresh marking it unplayable since the preview makes the promotion stale.
+                    hpid, hsid = key(streams[0])
+                    entry = (catalogs.get(hpid) or {}).get("by_id", {}).get(hsid)
+                    if entry is not None and entry.get("fc_state"):
+                        stale.append(cid)
+                        continue
                 saved = [have[key(r)] if key(r) in have else {"provider": r["provider"], "stream_id": r["stream_id"]}
                          for r in streams]
                 if streams and all(r.get("disabled") for r in saved) \

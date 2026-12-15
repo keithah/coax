@@ -1102,7 +1102,10 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   `S.view` (`undefined` until read, `null` when the read failed), `S.tab`, and default sort `dvr` live in
   `channels.js`; `loadView()` reads `GET /api/lineupview` apart from `reload()` and runs after reloads,
   after add, delete, enable, number, stream, lineup, edit and guide saves, channel reorders and the
-  header Sync. `GET /api/lineupview`
+  header Sync, with two 6 s rechecks after each read settles. After the rechecks it follows on a 300 s
+  timer (the syncer's tick), paused while the tab is hidden and refreshing the moment the tab is shown
+  again; a follow that finds channels added, deleted or enabled-state-changed elsewhere refreshes the
+  channel list through a quiet `reload()`, once per mismatch set. `GET /api/lineupview`
   (`h_lineup_view`): builds with `lineupview.build` from `output.numbered` (game channels included; a lineup
   whose DVR source ignores playlist numbers shows the DVR-assigned number, its `dvr.start_number` plus the
   channel's place in its own part source, and no number diff),
@@ -1111,7 +1114,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   ids can match: FastChannels today; the xtream, m3u and hdhomerun catalogs carry `tvg_id`, not a Gracenote
   station id; streams FastChannels marks unplayable and event-group streams never match); reads
   `channels_dvr.devices` only when the DVR output is on and keeps the answer 30 s in
-  `App.dvr_devices` (a malformed `/devices` answer is an error, never an empty source; the sync drops the
+  `App.dvr_devices` (a failed read for 3 s, half the page's 6 s recheck, so concurrent requests share
+  it instead of queueing fresh reads under the lock; a malformed `/devices` answer is an error, never an empty source; the sync drops the
   cached answer whenever any part of a push lands (including a partial split push and a failed Add that
   may have written, via `Syncer(on_pushed=…)` to `App.drop_dvr_devices`, generation-guarded
   so an in-flight read cannot re-cache a pre-push answer; the cached entry carries the generation it was
@@ -1132,7 +1136,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   keeps the stored ref so `disabled` survives, and refuses alone (stale, never a batch-wide failure) a
   channel whose order drops a current stream, adds one no longer in its provider catalog (a catalog it
   cannot read refuses its new streams the same way), adds one whose group became an event group since the
-  preview, adds one FastChannels now marks unplayable (`fc_state`; stored streams may still reorder), adds
+  preview, adds one FastChannels now marks unplayable (`fc_state`; stored streams may still reorder, but
+  promoting one such stream to the head is refused the same way), adds
   one whose station is not the channel's guide station any more, whose group stopped being picked, or
   whose provider was switched off since the preview, or
   would collapse duplicates into an all-disabled list it previously played from; an all-stale

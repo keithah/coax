@@ -130,7 +130,8 @@ console.log(JSON.stringify(out));
         self.assertEqual(got, [True, False, False, False])
         ch = channel(7, "Raccoon Network HD", stream("p1", "71", provider_off=True), stream("p1", "72"))
         html = self.run_js("return pillsHtml(%s, %s);" % (json.dumps(ch), json.dumps(PROVIDERS)))
-        self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), ["", " first"])
+        # Round 19: the provider-off pill carries its own class, like blocked/vanished ones.
+        self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), [" prov-off", " first"])
         text = re.sub(r"<[^>]+>", "", html)
         self.assertIn("Alpha TV (provider off)", text)
         self.assertIn("Alpha TV (plays first)", text)
@@ -178,7 +179,8 @@ console.log(JSON.stringify(out));
                          [False, True, True])
         ch = channel(7, "Raccoon Network HD", stream("p1", "71", fc_state="blocked"), stream("p1", "72"))
         html = self.run_js("return pillsHtml(%s, %s);" % (json.dumps(ch), json.dumps(PROVIDERS)))
-        self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), ["", " first"])
+        # Round 19: the blocked pill carries its own class, like gone/prov-off ones.
+        self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), [" blocked", " first"])
         plan_ch = channel(1, "Raccoon Network HD", stream("p2", "21"),
                           stream("p1", "11", fc_state="blocked"), stream("p1", "12"))
         got = self.run_js("return planUseFirst('p1', %s, {});" % json.dumps([plan_ch]))
@@ -248,7 +250,8 @@ console.log(JSON.stringify(out));
         # (tooltip and accessible text) says why it cannot play, like disabled/vanished ones.
         ch = channel(7, "Raccoon Network HD", stream("p1", "71", fc_state="inactive"), stream("p1", "72"))
         html = self.run_js("return pillsHtml(%s, %s);" % (json.dumps(ch), json.dumps(PROVIDERS)))
-        self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), ["", " first"])
+        # Round 19: the blocked pill carries its own class too, not only its tooltip text.
+        self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), [" blocked", " first"])
         self.assertIn("blocked by FastChannels", html)
         self.assertIn("(FastChannels blocked)", html)
 
@@ -3528,9 +3531,9 @@ let viewTimer = null;
 let followSt = null;
 let reloadCalls = 0;
 const api = {
-  lineupView: async () => ({ lineups: [], rows: [{ key: "main:coax-9", lineup: "main", channel: 9, game: false, number: "40", name: "New", station: "", diff: [] }], not_sent: {} }),
+  lineupView: async () => ({ lineups: [], rows: [{ key: "main:coax-9", lineup: "main", channel: 9, game: false, number: "40", name: "New", station: "", diff: [] }], not_sent: {"1": "no_lineup"} }),
 };
-const reload = async () => { reloadCalls++; S.channels = [{ id: 1 }, { id: 9 }]; };
+const reload = async () => { reloadCalls++; S.channels = [{ id: 1 }, { id: 9 }]; return true; };
 const renderView = () => {};
 const toastError = () => {};
 let S = { channels: [{ id: 1 }], view: null };
@@ -3545,18 +3548,19 @@ return [...first, reloadCalls, S.view.rows[0].channel];""")
         self.assertEqual(got, [[1, 9], 1, 1, 9])
 
     def test_load_view_follow_refreshes_when_a_channel_was_deleted_elsewhere(self):
-        # Round 18: a channel present in this page's last view but gone from the follow read
-        # (deleted in another window) also refreshes through reload(), once the new view lands.
+        # Round 18, strengthened Round 19: the channel is in no view this page has read (deleted
+        # before the depth-1 recheck replaced S.view) but still in S.channels, so detection must
+        # compare against S.channels, not the previous view.
         setup = """
 let viewSeq = 0;
 let viewTimer = null;
 let followSt = null;
 let reloadCalls = 0;
 const api = { lineupView: async () => ({ lineups: [], rows: [], not_sent: {} }) };
-const reload = async () => { reloadCalls++; S.channels = []; S.view = { lineups: [], rows: [], not_sent: {} }; };
+const reload = async () => { reloadCalls++; S.channels = []; S.view = { lineups: [], rows: [], not_sent: {} }; return true; };
 const renderView = () => {};
 const toastError = () => {};
-let S = { channels: [{ id: 1 }], view: { lineups: [], rows: [{ channel: 1 }], not_sent: {} } };
+let S = { channels: [{ id: 1 }], view: { lineups: [], rows: [], not_sent: {} } };
 globalThis.setTimeout = () => 4242;
 globalThis.clearTimeout = () => {};
 """ + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
@@ -3680,6 +3684,109 @@ return calls;""" % json.dumps([ch1, ch2]))
              "Raccoon Network HD was not updated because the streams changed since the preview. Showing the latest.",
              "warn", 8000],
             ["reload"]])
+
+
+    def test_load_view_follow_refreshes_for_not_sent_additions_and_enabled_changes(self):
+        # Round 19: a channel added elsewhere that the view reports only in not_sent, and channels
+        # whose enabled state flipped elsewhere (rows -> not_sent "off" and back), both refresh
+        # the list through reload(), once the reconciled list matches the view again.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let reloadCalls = 0;
+const api = { lineupView: async () => ({ lineups: [],
+  rows: [{ key: "main:coax-2", lineup: "main", channel: 2, game: false, number: "42", name: "Two", station: "", diff: [] }],
+  not_sent: {"1": "off", "9": "no_lineup"} }) };
+const reload = async () => { reloadCalls++;
+  S.channels = [{ id: 1, enabled: false }, { id: 2, enabled: true }, { id: 9, enabled: true }]; return true; };
+const renderView = () => {};
+const toastError = () => {};
+let S = { channels: [{ id: 1, enabled: true }, { id: 2, enabled: false }], view: null };
+globalThis.setTimeout = () => 4242;
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+await loadView(2);
+await loadView(2);
+return [reloadCalls, S.channels.map((c) => c.id)];""")
+        self.assertEqual(got, [1, [1, 2, 9]])
+
+    def test_preview_apply_accepts_any_playable_copy_of_the_selected_stream(self):
+        # Round 19: the fresh list holds the selected stream twice (disabled copy first, enabled
+        # second): the enabled copy plays, so Apply submits instead of reporting stale.
+        ch = channel(1, "Raccoon Network HD", stream("p1", "11"), stream("p2", "21", disabled=True), stream("p2", "21"))
+        setup = """
+const calls = [];
+const handlers = {};
+const applyBtn = { disabled: false, onclick: null };
+const check = { checked: true };
+const toEl = { textContent: "" };
+const el = { addEventListener(n, f) { handlers[n] = f; },
+             querySelector: (s) => (s === "[data-uf]:checked" ? (check.checked ? check : null)
+               : s === '[data-uf="0"]' ? check : toEl) };
+const api = { getChannel: async (id) => ({ id, streams: [
+    {provider: "p1", stream_id: "11", name: "Stream 11"},
+    {provider: "p2", stream_id: "21", name: "Stream 21", disabled: true},
+    {provider: "p2", stream_id: "21", name: "Stream 21"}] }),
+  streamOrders: async (items) => { calls.push(["streamOrders", items]); return {updated: [1], stale: []}; } };
+const busy = async (btn, fn) => { btn.disabled = true; try { return await fn(); } finally { btn.disabled = false; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (what, err) => calls.push(["toastError", what, err && err.message]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const checkHtml = () => "";
+const icon = () => "";
+const esc = String;
+const openModal = () => ({ el, close() { calls.push(["close"]); } });
+const $ = () => applyBtn;
+const reload = async () => { calls.push(["reload"]); return true; };
+const autoMatch = () => {};
+let S = { view: { matches: {} }, providers: [], channels: [] };
+""" + grab("useFirstPreview")
+        got = self.run_js_async(setup, """
+useFirstPreview("p2", %s);
+await applyBtn.onclick({ currentTarget: applyBtn });
+await new Promise((r) => setTimeout(r, 10));
+return calls;""" % json.dumps([ch]))
+        self.assertEqual(got[0], ["streamOrders", [{
+            "id": 1,
+            "was": [{"provider": "p1", "stream_id": "11"},
+                    {"provider": "p2", "stream_id": "21", "disabled": True},
+                    {"provider": "p2", "stream_id": "21"}],
+            "streams": [{"provider": "p2", "stream_id": "21"}, {"provider": "p1", "stream_id": "11"}]}]])
+
+    def test_open_catalog_frame_puts_inert_on_the_page_not_the_panel(self):
+        # Round 19: rendering the real frame with the catalog open puts inert on the page head
+        # and the channels card (the toolbar and rows behind the panel), never on the panel.
+        setup = """
+const root = { _html: "", set innerHTML(v) { this._html = v; }, get innerHTML() { return this._html; } };
+const esc = String;
+const icon = () => "";
+const checkHtml = (checked, attrs = "") => `<input type="checkbox" ${attrs}>`;
+const counters = () => ({});
+const countersHtml = () => "", viewHeadHtml = () => "", segBtn = () => "", sortOpts = () => "";
+const groupOpts = () => "", pendingBar = () => "", selectionBar = () => "";
+const selectionBarVisible = () => false;
+const catalogHtml = () => "<div>CATMARK</div>", skeletonRows = () => "";
+const wireFrame = () => {}, renderRows = () => {};
+const onProviders = () => [];
+let S = { cat: { open: true }, config: null, lineups: [], lineup: "", q: "", mode: "list",
+  narrow: { matches: false }, tab: "dvr", view: {}, pending: new Map(), loading: true,
+  channels: [], providers: [], selected: new Set(), sort: "manual", filter: "all", group: "" };
+""" + grab("othersTab") + grab("const gridOn") + grab("frameSignature") + grab("renderFrameInner")
+        html = self.run_js(setup, """
+renderFrameInner();
+return root.innerHTML;""")
+        head = re.search(r'<div class="page-head"[^>]*>', html)
+        card = re.search(r'<section class="card channels-card"[^>]*>', html)
+        panel = re.search(r'<section class="card catalog cat-panel"[^>]*>', html)
+        self.assertIsNotNone(head)
+        self.assertIn("inert", head.group(0))
+        self.assertIsNotNone(card)
+        self.assertIn("inert", card.group(0))
+        self.assertIsNotNone(panel)
+        self.assertNotIn("inert", panel.group(0))
+        self.assertIn("CATMARK", html)
 
 
 if __name__ == "__main__":

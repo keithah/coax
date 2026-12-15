@@ -371,6 +371,8 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .ppill.first { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
 .ppill.off { text-decoration: line-through; color: var(--text-3); }
 .ppill.gone { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 50%, transparent); }
+.ppill.blocked { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 50%, transparent); }
+.ppill.prov-off { color: var(--text-3); border-style: dashed; }
 .first-name { max-width: 260px; margin-top: 3px; }
 .row-badge { height: 20px; font-size: 10.5px; padding: 0 7px; }
 .num-input[readonly] { background: transparent; border-style: dashed; color: var(--text-2); }

@@ -128,7 +128,8 @@ function saveDraft() {
 // What the server holds: the suggestions and the Auto-match run they came from.
 const draftKey = (json, job) => JSON.stringify([json, job || null]);
 
-async function reload() {
+async function reload(quiet = false) {
+  const st = S;   // a reload finishing after the page changed underneath it applies nothing
   let ok = false;
   try {
     const [channels, providers, lineups, config] = await Promise.all([
@@ -137,7 +138,7 @@ async function reload() {
       loadLineups(true).catch(() => []),
       loadConfig(true).catch(() => null),
     ]);
-    if (!S) return;
+    if (!S || S !== st) return false;
     S.channels = channels;
     S.providers = providers;
     setLineups(lineups);
@@ -145,9 +146,9 @@ async function reload() {
     S.channelsLoaded = ok = true;
     if (draft.loaded) settleHeld(true);   // before drawing, so rows and held suggestions always match
   } catch (e) {
-    toastError("Could not load channels", e);
+    if (!quiet && S === st) toastError("Could not load channels", e);
   }
-  if (!S) return false;
+  if (!S || S !== st) return false;
   S.loading = false;
   renderFrame();
   if (ok) loadView();
@@ -209,21 +210,31 @@ async function loadView(depth = 0) {
     armViewFollow(st);
   }
   if (failed && depth > 0) return;   // a background recheck failing keeps the last good view, quietly
-  // A follow read can disagree with this page's channel list (a channel added or deleted
-  // elsewhere; tabRows joins by id, so either would drop or strand a row): refresh through
-  // reload(), which replaces the list with its held-suggestion reconciliation and reads the
-  // view again itself. Gated to the follow (depth 2) so that read cannot loop back here.
+  // A follow read can disagree with this page's channel list (a channel added, deleted or
+  // enabled/disabled elsewhere; tabRows joins by id and renders S.channels, so any of those
+  // would drop, strand or misstate a row): refresh through reload(), which replaces the list
+  // with its held-suggestion reconciliation and reads the view again itself. Gated to the
+  // follow (depth 2) so that read cannot loop back here, quiet (a flaky server must not toast
+  // every 5 minutes), and once per mismatch set (a channel the server never lists in a view
+  // would otherwise reload every follow forever).
   if (!failed && v && depth >= 2 && S.channels) {
-    const idsOf = (view) => {
-      const ids = new Set();
-      for (const r of view?.rows || []) if (r.channel != null) ids.add(r.channel);
-      for (const k of Object.keys(view?.not_sent || {})) ids.add(Number(k));
-      return ids;
-    };
-    const now = idsOf(v), before = idsOf(S.view);
-    const addedElsewhere = v.rows.some((r) => r.channel != null && !S.channels.some((c) => c.id === r.channel));
-    const removedElsewhere = [...before].some((id) => !now.has(id));
-    if (addedElsewhere || removedElsewhere) { await reload(); return; }
+    const nowIds = new Set();
+    for (const r of v.rows || []) if (r.channel != null) nowIds.add(r.channel);
+    for (const k of Object.keys(v.not_sent || {})) nowIds.add(Number(k));
+    const have = new Set(S.channels.map((c) => c.id));
+    const rowIds = new Set(v.rows.filter((r) => r.channel != null).map((r) => r.channel));
+    const mismatch = new Set([
+      ...[...nowIds].filter((id) => !have.has(id)),
+      ...[...have].filter((id) => !nowIds.has(id)),
+      ...S.channels.filter((c) => (c.enabled !== false && v.not_sent?.[String(c.id)] === "off")
+                                  || (c.enabled === false && rowIds.has(c.id))).map((c) => c.id),
+    ]);
+    const key = [...mismatch].sort((a, b) => a - b).join(",");
+    if (mismatch.size && key !== st._reconcileKey) {
+      const ok = await reload(true);
+      if (ok) st._reconcileKey = key;
+      return;
+    }
   }
   S.view = v;
   renderView();
@@ -1343,8 +1354,8 @@ function useFirstPreview(providerId, channels) {
       // read failure aborts the apply, reported as the load failure it is.
       catch (err) { return err?.status === 404 ? {ch, stale: true} : {ch, err}; }
       const head = ch.streams[0];
-      const now = (cur?.streams || []).find((s) => String(s.provider) === String(head.provider) && String(s.stream_id) === String(head.stream_id));
-      if (now) return isPlayable(now) ? {ch} : {ch, stale: true};
+      const copies = (cur?.streams || []).filter((s) => String(s.provider) === String(head.provider) && String(s.stream_id) === String(head.stream_id));
+      if (copies.length) return copies.some(isPlayable) ? {ch} : {ch, stale: true};
       const providerAbsent = !(cur?.streams || []).some((s) => String(s.provider) === String(head.provider));
       return providerAbsent ? {ch} : {ch, stale: true};
     }));

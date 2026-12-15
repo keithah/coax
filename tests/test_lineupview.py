@@ -210,6 +210,16 @@ class Rows(Case):
                          [(2, "42"), (1, "41"), (None, "6000")])
         self.assertEqual(view["extra"], [])
 
+    def test_a_news_hls_lineup_keeps_its_own_source(self):
+        # Round 19: "news-hls"'s TS source and "news"'s HLS part are the same DeviceID; extras on
+        # it belong to news-hls (its TS owner), not to news, whichever lineup is listed first.
+        cfg = config([channel(1, "Raccoon News", "40"), channel(2, "Cat Court", "41")],
+                     [{"id": "news-hls", "channels": [1]}, {"id": "news", "channels": [2]}])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxnewshls", theirs("coax-1", "40", "Raccoon News"), theirs("coax-old", "42", "Old Thing")),
+            device("M3U-coaxnews", theirs("coax-2", "41", "Cat Court"))])
+        self.assertEqual(view["extra"], [{"lineup": "news-hls", "id": "coax-old", "number": "42", "name": "Old Thing"}])
+
     def test_not_sent_reasons(self):
         channels = [channel(1, "Sent"), channel(2, "Slot 02", enabled=False), channel(3, "Off", enabled=False),
                     channel(4, "Gone Provider", providers=("p2",)), channel(5, "Loose"), channel(6, "Parked")]
@@ -322,7 +332,10 @@ class Dvr(Case):
             got = channels_dvr.devices({})
         self.assertEqual([d["Channels"] for d in got], [[{"ID": "1"}], []])
         lineupview.build(config([channel(1, "Raccoon News")]), {}, got)
-        for bad in ([{"DeviceID": "B", "Channels": "x"}], [{"DeviceID": "B", "Channels": ["x"]}], ["x"]):
+        # Round 19: a record without a usable DeviceID is malformed too (it would index under
+        # "None"); an identified source with no channels (above, {"DeviceID": "C"}) stays valid.
+        for bad in ([{"DeviceID": "B", "Channels": "x"}], [{"DeviceID": "B", "Channels": ["x"]}], ["x"],
+                    [{"Channels": []}], [{"DeviceID": "  ", "Channels": []}]):
             with mock.patch("app.channels_dvr._call", return_value=bad):
                 with self.assertRaises(channels_dvr.DvrError):
                     channels_dvr.devices({})
@@ -602,6 +615,27 @@ class Route(Served):
         self.assertEqual(first["error"], second["error"])
         self.assertNotEqual(first["error"], "")
 
+    def test_route_retries_a_read_a_push_invalidated(self):
+        # Round 19: a push landing during the /devices read invalidates that answer for the
+        # response too (not only the cache): the handler reads once more and reports the fresh
+        # answer as checked, without a spurious difference.
+        fresh = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+        get = self.serve("http://dvr.example:8089")
+        calls = []
+
+        def read(_cfg):
+            calls.append(1)
+            if len(calls) == 1:
+                self.app.dvr_devices_gen += 1   # a push landed while this read was in flight
+                return []                        # the pre-push answer: coax-1 would read missing
+            return fresh
+
+        with mock.patch("app.channels_dvr.devices", side_effect=read):
+            view = get()
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(view["checked"])
+        self.assertEqual(view["rows"][0]["diff"], [])
+
     def test_concurrent_reads_share_one_dvr_read(self):
         answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
         get = self.serve("http://dvr.example:8089")
@@ -640,16 +674,21 @@ class Route(Served):
         self.assertTrue(results["one"]["checked"] and results["two"]["checked"])
         self.assertEqual(results["one"]["checked_at"], results["two"]["checked_at"])
 
-    def test_a_push_during_a_devices_read_is_not_cached(self):
-        # A sync push lands while a /devices read is in flight: the read's (pre-push) answer must
-        # not be cached, so the next view read asks Channels DVR again.
+    def test_a_push_during_a_devices_read_retries_once(self):
+        # Round 19 (was: not cached, still returned): a sync push lands while a /devices read is
+        # in flight, so the pre-push answer is neither cached nor returned as current; the
+        # handler reads once more under the lock and answers (and caches) that retry.
         answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
         get = self.serve("http://dvr.example:8089")
         entered, release = threading.Event(), threading.Event()
+        calls = []
 
         def slow_read(_cfg):
-            entered.set()
-            release.wait(10)
+            calls.append(1)
+            if len(calls) == 1:
+                entered.set()
+                release.wait(10)
+                return []          # the pre-push answer: coax-1 would read missing
             return answer
 
         result = {}
@@ -660,8 +699,10 @@ class Route(Served):
             self.app.drop_dvr_devices()           # a push lands now
             release.set()
             t.join(10)
-        self.assertIsNone(self.app.dvr_devices)   # the pre-push answer was not re-cached
-        self.assertEqual(result["view"]["rows"][0]["diff"], [])   # the in-flight view still answered
+        self.assertEqual(len(calls), 2)           # the invalidated read was retried once
+        self.assertIsNotNone(self.app.dvr_devices)   # the retry's answer is the cached one
+        self.assertTrue(result["view"]["checked"])
+        self.assertEqual(result["view"]["rows"][0]["diff"], [])   # answered from the retry
 
     def test_an_edit_during_a_devices_read_shows_in_the_view(self):
         # The read can wait seconds for Channels DVR; an edit landing meanwhile must be the config
@@ -1016,6 +1057,21 @@ class Orders(Served):
         code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
         self.assertEqual((code, body), (200, {"updated": [], "stale": [1]}))
         self.assertEqual(self.stored(1), refs("1"))
+
+    def test_promoting_a_now_blocked_attached_stream_is_stale(self):
+        # Round 19: stream 2 is already on the channel and playable at the preview; a catalog
+        # refresh marking it fc_state makes promoting it to the head stale, like a new blocked
+        # stream. The stored order is unchanged.
+        self.store.update(lambda cfg: cfg["channels"].extend([
+            channel(3, "Blocked Head", "43", station="111", streams=refs("1", "2"))]))
+        catalog.atomic_write_json(catalog.cache_path("p1"),
+                                  {"streams": [{"stream_id": i, "name": "Raccoon %s" % i, "group": "News",
+                                                "station_id": "111",
+                                                **({"fc_state": "inactive"} if i == "2" else {})} for i in "123"],
+                                   "groups": []})
+        code, body = self.post({"id": 3, "was": refs("1", "2"), "streams": refs("2", "1")})
+        self.assertEqual((code, body), (200, {"updated": [], "stale": [3]}))
+        self.assertEqual(self.stored(3), refs("1", "2"))
 
     def test_a_new_stream_for_another_station_is_stale(self):
         # A new stream whose catalog station is not the channel's guide station was matched
