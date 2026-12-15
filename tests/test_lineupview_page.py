@@ -987,6 +987,22 @@ await okBtn.onclick({ currentTarget: okBtn });
 return calls.filter((c) => c[0] === "autonumber");""")
         self.assertEqual(got, [["autonumber", {"start": 6000, "step": 1, "ids": [3], "only_enabled": False}]])
 
+    def test_positional_lineups_treats_an_unreported_tv_lineup_as_unknown(self):
+        # Round 42: while the lineup view has not reported a TV lineup's numbering, the
+        # local clash check must not treat it as sending stored numbers (the server
+        # decides at save time); once reported (even unreadable, note ""), it is known.
+        setup = """
+let S = { view: null, lineups: [{ id: "main", number_lineup: "tv1" }], offLineups: new Set() };
+""" + grab("positionalLineups")
+        got = self.run_js(setup, """
+const unknown = positionalLineups().has("main");
+S.view = { lineups: [{ id: "main", number_note: "" }] };
+const unread = positionalLineups().has("main");
+S.view.lineups[0].number_note = "Cable Town";
+const known = positionalLineups().has("main");
+return [unknown, unread, known];""")
+        self.assertEqual(got, [True, False, True])
+
     def test_auto_number_uses_refreshed_lineup_settings(self):
         # Round 39: another browser gave the lineup a start number while this dialog was open:
         # the refreshed settings (positional) stop the stale holder at that number blocking.
@@ -4884,6 +4900,30 @@ const t = { matches: (s) => s === "[data-num]", value: "42", defaultValue: "40",
 await onChange({ target: t });
 return [orig.number, repl.number, t.value];""")
         self.assertEqual(got, ["40", "42", "42"])
+
+    def test_rejected_number_save_restores_the_repainted_row(self):
+        # Round 42: a lineup refresh repainting the row during the save copies the typed
+        # value into the replacement input; the refusal restores that visible input to its
+        # confirmed value, without overwriting a newer edit made meanwhile.
+        setup = """
+const visible = { value: "99", defaultValue: "77" };
+document.querySelector = () => visible;
+const ch = { id: 1, number: "40", streams: [] };
+const chById = () => ch;
+const api = { updateChannel: async () => { throw new Error("boom"); } };
+const toastError = () => {};
+const loadView = () => {};
+let S = { channels: [ch] };
+""" + grab("onChange")
+        got = self.run_js_async(setup, """
+const t = { matches: (s) => s === "[data-num]", value: "99", defaultValue: "77",
+            closest: () => ({ dataset: { key: "main:coax-1" } }) };
+await onChange({ target: t });
+const restored = visible.value;
+visible.value = "55";   // a newer edit in the replacement row
+await onChange({ target: t });
+return [restored, visible.value];""")
+        self.assertEqual(got, ["77", "55"])
 
     def test_live_backups_count_distinct_playable_feeds(self):
         # Rounds 30-31: a duplicated copy of the playing stream is no failover backup.

@@ -48,7 +48,11 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         if "hls" in channels_dvr._parts(cfg, lineup["id"]) \
                 or (lineup.get("dvr") or {}).get("hls_key") == channels_dvr.device_id(lineup["id"], "hls") \
                 or (hls_device is not None and hls_device.get("Channels")
-                    and all(str(c.get("ID") or "") in coax_ids for c in hls_device.get("Channels") or [])):
+                    and all(str(c.get("ID") or "") in coax_ids
+                            or str(c.get("ID") or "").startswith("coax-")
+                            for c in hls_device.get("Channels") or [])):
+            # The coax- form also covers a deleted channel's entry (coax-9 after channel 9 went),
+            # which no current channel id matches: the DeviceID naming the lineup is the claim.
             owners.setdefault(channels_dvr.device_id(lineup["id"], "hls"), lineup["id"])
     shared = {}                     # DeviceID -> {lid, theirs, ids}: lineups can share one source (a split
     # lineup's HLS part and a lineup named like it, e.g. "news" split and "news-hls"), so a part's extras
@@ -76,9 +80,11 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             pass   # TV name is resolved below, once numbering is known to have entries to number
         elif isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
             note = "start number"
-        # added is False when Channels DVR was read and lacks any of the lineup's sources (a split lineup has two).
+        # added is False when Channels DVR was read and lacks any of the lineup's sources (a split lineup has two);
+        # an unread DVR leaves it True only for a lineup with a writable part — an all-refused lineup
+        # is never vacuously added, read or not.
         present = [p for p in parts if p not in refused]
-        added = devices is None or (bool(present) and all(source[p] is not None for p in present))
+        added = bool(present) and (devices is None or all(source[p] is not None for p in present))
         first = str(dvr_opts.get("start_number") or "")
         # The number Channels DVR assigns under "ignore": its start number plus the channel's place in its
         # own part source (as channels_dvr._numbers computes it), counted per part over the playlist order.

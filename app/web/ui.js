@@ -275,8 +275,18 @@ export async function copyText(text) {
 
 // Button busy state helper: await busy(btn, promise).
 export async function busy(btn, fn) {
+  // Disabling the focused control drops focus to <body> (and a panel's Escape handler with it):
+  // remember it and give it back when re-enabling leaves focus nowhere — a caller that moved
+  // focus itself (a success path into a rebuilt list) keeps its own target.
+  const hadFocus = !!btn && typeof document !== "undefined"
+    && (btn === document.activeElement || btn.contains?.(document.activeElement));
   if (btn) { btn.classList.add("loading"); btn.disabled = true; }
-  try { return await fn(); } finally { if (btn) { btn.classList.remove("loading"); btn.disabled = false; } }
+  try { return await fn(); } finally {
+    if (btn) { btn.classList.remove("loading"); btn.disabled = false; }
+    if (hadFocus && btn.isConnected !== false && typeof document !== "undefined"
+        && (!document.activeElement || document.activeElement === document.body))
+      btn.focus?.({ preventScroll: true });
+  }
 }
 
 export function switchHtml(name, checked, label = "", attrs = "") {

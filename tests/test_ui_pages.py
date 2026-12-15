@@ -41,6 +41,29 @@ class LoginNextTests(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class UiPageTests(unittest.TestCase):
+    def test_busy_restores_focus_dropped_by_disabling(self):
+        # Round 42: disabling the focused button drops focus to <body> (and a panel's
+        # Escape handler with it); busy gives focus back when re-enabling leaves it
+        # nowhere, but never steals it from a caller that moved focus itself.
+        with open(os.path.join(PAGES, "..", "ui.js"), encoding="utf-8") as f:
+            fn = re.search(r"^export async function busy\(.*?^}\n", f.read(), re.S | re.M).group(0).replace("export ", "", 1)
+        got = run(fn + """
+(async () => {
+  const mk = () => ({ classList: { add() {}, remove() {} }, disabled: false, isConnected: true,
+                     focused: 0, focus() { this.focused++; } });
+  const other = { tag: "other" };
+  let btn = mk();
+  globalThis.document = { activeElement: btn, body: { tag: "body" } };
+  await busy(btn, async () => { document.activeElement = document.body; });   // the browser drop
+  const restored = [btn.focused, btn.disabled];
+  btn = mk();
+  document.activeElement = btn;
+  await busy(btn, async () => { document.activeElement = other; });   // caller moved focus
+  return [...restored, btn.focused];
+})().then((out) => console.log(JSON.stringify(out)), (e) => { console.error(e.stack); process.exitCode = 1; });
+""")
+        self.assertEqual(got, [1, False, 0])
+
     def test_a_plex_conversion_card_says_converting_not_original_format(self):
         fn = re.search(r"^function vodCardInner\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
         stubs = ("const history = new Map(); const esc = (s) => String(s); const icon = () => '';"

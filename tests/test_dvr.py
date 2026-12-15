@@ -396,6 +396,35 @@ class AddTests(DvrTestCase):
         self.assertTrue(any(path.startswith("/dvr/lineups/") and "coaxcable" in path
                             for _m, path in calls2))
 
+    def test_strip_equal_split_lineups_resolve_the_hls_key_by_config_order(self):
+        # Round 42: two split lineups whose ids strip to the same key ("ca-ble"/"cable")
+        # share both part keys; the earlier lineup keeps TS and HLS, the later is refused
+        # on both — never both refused (the HLS part must land for the owner).
+        self.split_config()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})   # cable synced split before the collision existed
+
+        def add_lineup(c):
+            c["lineups"].insert(0, {"id": "ca-ble", "name": "Ca Ble", "guide": "per-channel",
+                                    "channels": [1, 3], "enabled": True, "direct_hls": True,
+                                    "dvr": {"key": "coaxcable", "name": "Ca Ble", "limit": "6",
+                                            "numbering": "", "start_number": "", "logos": ""}})
+        self.store.update(add_lineup)
+        cfg = self.store.get()
+        ca_ble = next(l for l in cfg["lineups"] if l["id"] == "ca-ble")
+        cable = next(l for l in cfg["lineups"] if l["id"] == "cable")
+        self.assertIsNone(dvr.part_source_clash(cfg, ca_ble, "hls"))
+        self.assertIsNone(dvr.part_source_clash(cfg, ca_ble, "ts"))
+        self.assertEqual(dvr.part_source_clash(cfg, cable, "hls"), ("coaxcablehls", "ca-ble"))
+        self.assertEqual(dvr.part_source_clash(cfg, cable, "ts"), ("coaxcable", "ca-ble"))
+        syncer.mark_synced("ca-ble")
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 3).update(name="Bridge Renamed"))
+        syncer.sync_all(tick=True)
+        self.assertTrue(syncer.last_result("ca-ble")["ok"])   # the owner's HLS part lands...
+        self.assertNotIn("ca-ble", syncer._refused)
+        self.assertFalse(syncer.last_result("cable")["ok"])   # ...the later lineup is refused both parts
+        self.assertEqual(syncer._refused.get("cable"), {"ts", "hls"})
+
     def test_refused_state_file_loads_legacy_and_malformed_forms(self):
         # Rounds 37/40: a pre-upgrade guide-state file (no refused/held_numbers keys) loads as
         # empty, non-list values are dropped and unknown part names filtered — never a crash.
@@ -430,17 +459,55 @@ class AddTests(DvrTestCase):
         self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 3).update(number="104"))
         syncer.sync_all(tick=True)
         self.assertIn("hls", syncer._refused.get("cable", set()))
-        syncer.sync_all(tick=True)   # another tick while still clashed: still not applied
+        # Round 42: the held number is persisted with the refusal itself, so a restart in
+        # between cannot lose the renumber the retry must force-refresh the guide for.
+        with open(os.path.join(os.path.dirname(self.store.path), dvr.GUIDE_STATE_FILE), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["held_numbers"]["cable"]["hls"].get("coax-3"), "103")
+        marker = len(self.fake.calls())
+        syncer.sync_all(tick=True)   # another tick while still clashed: still not applied, and no writes at all
+        self.assertFalse(any(m in ("PUT", "POST", "DELETE") for m, _p in self.fake.calls()[marker:]))
         self.assertEqual(syncer._held_numbers["cable"]["hls"].get("coax-3"), "103")   # held at last applied
         syncer2 = dvr.Syncer(self.store, start=False)   # restart: refused + held reload from the guide-state file
         self.assertEqual(syncer2._held_numbers["cable"]["hls"].get("coax-3"), "103")
         self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "cable-hls"]))
         marker = len(self.fake.calls())
-        syncer2.sync_all(tick=True)
+        # Round 42: an empty guide answer on the retry keeps the part owed but must not
+        # re-fire a whole-guide refresh; the pass that actually starts the download does.
+        with mock.patch.object(dvr, "download_guide", side_effect=["", True]) as _dl:
+            syncer2.sync_all(tick=True)
+            self.assertIn("hls", syncer2._refused.get("cable", set()))
+            self.assertNotIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[marker:])
+            syncer2.sync_all(tick=True)
         self.assertTrue(syncer2.last_result("cable")["ok"])
         self.assertEqual(syncer2.baseline["cable"]["numbers"].get("coax-3"), "104")
         self.assertIn(("PUT", "/providers/m3u/sources/coaxcablehls"), self.fake.calls()[marker:])
         self.assertIn(("PUT", "/dvr/guide?force=true"), self.fake.calls()[marker:])
+        self.assertNotIn("cable", syncer2._held_numbers)
+
+    def test_successful_add_clears_refused_and_held_records(self):
+        # Round 42: an Add that writes every part clears both retry records (in memory and
+        # on disk), even when a refused record existed alongside the held numbers.
+        self.split_config()
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})
+
+        def add_lineup(c):
+            c["lineups"].append({"id": "cable-hls", "name": "Cable HLS", "guide": "per-channel",
+                                 "channels": [1], "enabled": True})
+        self.store.update(add_lineup)
+        syncer.add("cable-hls", {"guide": "xmltv"})
+        self.store.update(lambda c: next(x for x in c["channels"] if x["id"] == 3).update(number="104"))
+        syncer.sync_all(tick=True)
+        self.assertIn("hls", syncer._refused.get("cable", set()))
+        self.assertEqual(syncer._held_numbers["cable"]["hls"].get("coax-3"), "103")
+        self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "cable-hls"]))
+        syncer.add("cable", {"guide": "xmltv"})
+        self.assertNotIn("cable", syncer._refused)
+        self.assertNotIn("cable", syncer._held_numbers)
+        with open(os.path.join(os.path.dirname(self.store.path), dvr.GUIDE_STATE_FILE), encoding="utf-8") as f:
+            state = json.load(f)
+        self.assertNotIn("cable", state.get("refused") or {})
+        self.assertNotIn("cable", state.get("held_numbers") or {})
 
     def test_refused_records_prune_when_parts_or_lineups_go(self):
         # Round 39: a refused part the lineup no longer serves is dropped (and persisted dropped),

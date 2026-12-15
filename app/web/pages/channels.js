@@ -1227,8 +1227,18 @@ async function onChange(e) {
     const c = chById(id);
     const v = t.value.trim();
     if (v && !/^\d+(\.\d+)?$/.test(v)) { toast("Invalid number", "Use a number like 101 or 101.1", "warn"); t.value = t.defaultValue; return; }
+    const rowKey = t.closest?.("tr[data-key]")?.dataset?.key;
     try { const r = await api.updateChannel(id, { number: v }); const cur = chById(id) || c; cur.number = r?.number ?? v; t.value = cur.number; t.defaultValue = cur.number; loadView(); }
-    catch (err) { t.value = t.defaultValue; toastError("Could not save number", err); }
+    catch (err) {
+      // A lineup refresh may have repainted the row during the save, copying the typed value
+      // into the replacement input: restore the visible input (unless a newer edit replaced
+      // it), not only the detached one this handler started from.
+      const visible = (rowKey && document.querySelector?.(`tr[data-key="${CSS.escape(rowKey)}"] [data-num]`))
+        || document.querySelector?.(`tr[data-id="${CSS.escape(String(id))}"] [data-num]`);
+      if (visible) { if (visible.value === v) visible.value = visible.defaultValue; }
+      else t.value = t.defaultValue;
+      toastError("Could not save number", err);
+    }
   } else if (t.matches("[data-gcheck]")) {
     const p = S.pending.get(id); p.guide.checked = t.checked; t.closest(".sugg").classList.toggle("on", t.checked); refreshPendingBar();
     // The same channel in another lineup has its own row with the same suggestion: keep its box in step.
@@ -1625,6 +1635,11 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
 // through a start number with no TV lineup (the view's note says when to add it back).
 function positionalLineups() {
   const positional = new Set((S.view?.lineups || []).filter((l) => l.number_note).map((l) => l.id));
+  // A TV lineup whose numbering the view has not reported yet (no view, or none for it) is
+  // unknown here: do not block a renumber on stored numbers; the server checks its effective
+  // numbering (own numbers while the TV table is unread) at save time.
+  const viewed = new Set((S.view?.lineups || []).map((l) => l.id));
+  for (const l of S.lineups || []) if (l.number_lineup && !viewed.has(l.id)) positional.add(l.id);
   for (const l of S.lineups || []) if (typeof l.start_number === "number" && !l.number_lineup) positional.add(l.id);
   for (const l of S.lineups || []) if ((l.dvr || {}).numbering === "ignore") positional.add(l.id);   // saved mode, even before the view reads
   for (const l of S.offLineups || []) positional.add(l);   // sends nothing: no shared number can clash there

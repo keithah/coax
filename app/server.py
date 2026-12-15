@@ -864,13 +864,26 @@ def lineup_source_clashes(cfg, lineup):
     return lazy("app.channels_dvr").source_clashes(cfg, lineup)
 
 
-def _sends_own_numbers(lineup):
+def _sends_own_numbers(lineup, cfg=None):
     """Whether a lineup sends channels' own stored numbers (not position numbers): no start
-    number, no TV lineup, and Channels DVR numbering is not its own ("ignore")."""
+    number, Channels DVR numbering is not its own ("ignore"), and no readable TV lineup.
+    With cfg, a TV lineup follows output._real_numbers' own result: its stations unread (the
+    DVR down or no cached table) fall back to each channel's own number, so the lineup sends
+    stored numbers then; without cfg a TV lineup is taken as numbering by position."""
     if isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
         return False
-    if lineup.get("number_lineup") or ((lineup.get("dvr") or {}).get("numbering") == "ignore"):
+    if (lineup.get("dvr") or {}).get("numbering") == "ignore":
         return False
+    if lineup.get("number_lineup"):
+        if cfg is None:
+            return False
+        try:
+            from app.guide import gracenote
+            cdvr = ((cfg.get("channels_dvr") or {}).get("url") or "").strip()
+            return not gracenote.lineup_numbers(cdvr, lineup["number_lineup"]).get("stations")
+        except Exception:  # noqa: BLE001 - _real_numbers falls back to own numbers on a failed read too
+            log.warning("could not read the TV numbers of lineup %s for a channel save", lineup["id"])
+            return True
     return True
 
 
@@ -883,7 +896,7 @@ def _sent_baseline(cfg, channel_id, lineup_ids, want_sent=True):
         if lineup["id"] not in lineup_ids:
             continue
         orig_clashes[lineup["id"]] = lineup_source_clashes(cfg, lineup)
-        if not want_sent or not _sends_own_numbers(lineup):
+        if not want_sent or not _sends_own_numbers(lineup, cfg):
             continue
         try:
             from app.guide import output as _o
@@ -915,7 +928,7 @@ def _resulting_state_refusal(cfg, channel, orig_clashes, game_trigger, check_cla
         return None
     from app.guide import output as _output
     for lineup in cfg["lineups"]:
-        if not _sends_own_numbers(lineup):
+        if not _sends_own_numbers(lineup, cfg):
             continue
         if channel["id"] not in lineup["channels"] or not game_trigger(lineup["id"]):
             continue
@@ -3458,7 +3471,7 @@ class Handler(BaseHTTPRequestHandler):
                 from app.guide import output as _output
                 held_map, listed_map = {}, {}
                 for lineup in affected:
-                    if not _sends_own_numbers(lineup):
+                    if not _sends_own_numbers(lineup, cfg):
                         continue
                     try:
                         listed_map[lineup["id"]] = {c["id"] for c in _output.listed_channels(cfg, lineup["id"])}
@@ -3545,8 +3558,9 @@ class Handler(BaseHTTPRequestHandler):
             target_ids = {c["id"] for c in targets}
             for lineup in cfg.get("lineups") or []:
                 # Only a lineup that sends the channels' own numbers can clash with a game pool
-                # number: a start number, a TV lineup or DVR numbering all number by position.
-                if not _sends_own_numbers(lineup):
+                # number: a start number or DVR numbering numbers by position, and a TV lineup
+                # does too while its stations read (unread, it sends the stored numbers).
+                if not _sends_own_numbers(lineup, cfg):
                     continue
                 try:
                     from app.guide import output as _output
@@ -3744,7 +3758,7 @@ class Handler(BaseHTTPRequestHandler):
                 orig_clashes = {l["id"]: base_clashes(l) for l in containing}
                 orig_sent = set()
                 for _l in containing:
-                    if not _sends_own_numbers(_l):
+                    if not _sends_own_numbers(_l, cfg):
                         continue
                     listed_ids = base_listed(_l)
                     if listed_ids is None or cid in listed_ids:

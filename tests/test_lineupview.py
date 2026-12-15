@@ -526,6 +526,10 @@ class Split(Case):
         view = lineupview.build(cfg, {}, [device("M3U-coaxnews", theirs("coax-1", "40", "Raccoon News"))])
         self.assertEqual({l["id"]: l["added"] for l in view["lineups"]}, {"news": True, "ne_ws": False})
         self.assertEqual([r["diff"] for r in view["rows"] if r["channel"] == 1], [[], []])
+        # Round 42: with no DVR read at all the all-refused lineup still never reads added
+        # (the owner's writable part stays optimistically added).
+        unread = lineupview.build(cfg, {}, None)
+        self.assertEqual({l["id"]: l["added"] for l in unread["lineups"]}, {"news": True, "ne_ws": False})
 
     def test_a_partly_refused_lineup_missing_its_other_part_reads_not_added(self):
         # Round 40: news's HLS part is refused (news-hls owns the key) and its TS source is
@@ -789,7 +793,8 @@ class Route(Served):
         # by construction, not by scheduling luck.
         real, base, offset = time.time, [time.time()], [0.0]
         with mock.patch("app.channels_dvr.devices", side_effect=down), \
-                mock.patch("app.server.time.time", lambda: base[0] + offset[0]):
+                mock.patch("app.server.time.time", lambda: base[0] + offset[0]), \
+                mock.patch("app.server.time.monotonic", lambda: base[0] + offset[0]):
             first, second = get(), get()
         self.assertEqual(len(calls), 1)
         self.assertEqual((first["checked"], second["checked"]), (False, False))
@@ -922,6 +927,7 @@ class Route(Served):
             return real_build(cfg, catalogs, devices, numbered_cfg)
 
         with mock.patch("app.server.time.time", return_value=1000.0), \
+                mock.patch("app.server.time.monotonic", return_value=1000.0), \
                 mock.patch("app.channels_dvr.devices", side_effect=down):
             first = get()   # caches the failure at the current generation
             self.assertIn("dvr down", first["error"])
@@ -1836,6 +1842,28 @@ class Orders(Served):
             code, body = self.req("POST", "/api/channels/bulk-update", {"ids": [2], "set": {"enabled": True}})
         self.assertEqual(code, 400)
         self.assertIn("live game", body.get("error", ""))
+        self.assertIs(next(c for c in self.store.get()["channels"] if c["id"] == 2).get("enabled"), False)
+
+    def test_bulk_enable_game_guard_follows_the_tv_numbering_result(self):
+        # Round 42: a TV-numbered lineup whose stations read sends TV numbers (the stored
+        # number cannot clash with a game row); unread, the playlist falls back to stored
+        # numbers, so the same save is refused at a game-held number.
+        def setup(cfg):
+            cfg["channels"][1]["number"] = "6000"
+            cfg["channels"][1]["enabled"] = False
+            cfg["lineups"][0]["channels"] = [1, 2]
+            cfg["lineups"][0]["number_lineup"] = "tv1"
+        self.store.update(setup)
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]), \
+                mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {"CNN": "10"}}):
+            code, _body = self.req("POST", "/api/channels/bulk-update", {"ids": [2], "set": {"enabled": True}})
+            self.assertEqual(code, 200)   # readable TV numbers: the stored 6000 is not sent
+        self.store.update(lambda cfg: cfg["channels"][1].update(enabled=False))
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]), \
+                mock.patch("app.guide.gracenote.lineup_numbers", return_value={}):
+            code, body = self.req("POST", "/api/channels/bulk-update", {"ids": [2], "set": {"enabled": True}})
+            self.assertEqual(code, 400)   # unread TV table: stored numbers are sent, game holds 6000
+            self.assertIn("live game", body.get("error", ""))
         self.assertIs(next(c for c in self.store.get()["channels"] if c["id"] == 2).get("enabled"), False)
 
     def test_automatic_lineup_id_stays_within_64_chars(self):

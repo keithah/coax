@@ -142,8 +142,8 @@ listeners (time zone, DVR sync). Never write the file directly.
 
 Other files: `users.json` and `sessions.json` (sign-in accounts as scrypt hashes and sessions as SHA-256 of the token, 0600, never in backups; `app/auth.py`), `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
-guide refresh and numbers channels left, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
-as a renumber anyway), `cache/` (catalogs, XMLTV,
+guide refresh, numbers channels left, source-clash refused parts and their held numbers, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
+as a renumber anyway, and refused parts are re-judged against the restored config), `cache/` (catalogs, XMLTV,
 `guide-<source>.db`, `sports.db`, Gracenote index, `feedhealth.json`, `history/<channel>.jsonl`, recording job files). Engines write state files in
 `/tmp` (`hlsloop-<md5>.json`, rewritten at most 5 times a second while playing). `dvr-history.jsonl` (finished
 Channels DVR sessions, a year, `app/dvrmon.py`; in backups) and `cache/dvr-open.json` (its open sessions, closed at
@@ -456,8 +456,13 @@ that also finished its guide download counts, so a failed pass retries whole. A 
 leaves the M3U and shifts the places after it, so slots coming and going also refresh (coax numbering keeps their
 place). A number its channel left is remembered (`_freed`, one map for every lineup, since DVR numbers are one
 space) until the next full refresh, so another channel taking it in a later pass or another lineup counts too.
-Lineups owed a refresh (`_owed`) and `_freed` are kept in `/data/dvr_guide.json`, so a restart keeps them; a pass
-with anything owed pays it, and `guide_forced` in each owed lineup's result says whether it went through. While a
+Lineups owed a refresh (`_owed`), `_freed`, refused parts (`_refused`) and their last applied numbers
+(`_held_numbers`, recorded in the same save as the refusal) are kept in `/data/dvr_guide.json`, so a restart keeps them; a pass
+with anything owed pays it, and `guide_forced` in each owed lineup's result says whether it went through. The retry
+pass that lands a refused part sees its held move and force-refreshes the guide after reloading — only when that
+part's guide download actually started (an empty answer keeps it owed without re-firing the refresh every tick).
+Strip-equal lineup ids resolve deterministically per part (the earlier lineup in the config owns the shared
+TS and HLS keys); a successful Add clears both refused and held records. While a
 refresh is owed after a failure, `guide_refresh_error` (lineup DVR status) carries the DVR's answer (a fixed note after a
 restart) and the lineup card
 warns that renumbered channels may show the wrong programs. Each lineup also checks the other lineups' last numbers, so a number moving between

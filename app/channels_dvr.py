@@ -44,7 +44,7 @@ LOOKUP_DELAY = 2.0        # seconds between lookups (tests set 0)
 TUNERS = "6"
 TICK_SECONDS = 300        # the syncer looks again this often with no config change (game channels come and go, a dated stream name ages out)
 GAME_CHECK_DELAY = 60     # a new game channel's programs are looked for in Channels DVR this long after its download
-GUIDE_STATE_FILE = "dvr_guide.json"   # an owed whole-guide refresh and freed numbers, kept across restarts
+GUIDE_STATE_FILE = "dvr_guide.json"   # owed whole-guide refreshes, freed numbers, refused parts and their held numbers, kept across restarts
 
 # DVR guide options and how they map to lineup["guide"] in the config.
 GUIDE_OPTIONS = ("gracenote", "xmltv", "gracenote_xmltv")
@@ -132,7 +132,8 @@ def source_clash(cfg, lineup):
 def part_source_clash(cfg, lineup, part):
     """(key, other id) when writing this part's source would overwrite another lineup's part.
     This lineup's TS part owns the key against another lineup's HLS part (the HLS writer is
-    refused on its side); every other collision refuses."""
+    refused on its side). Strip-equal ids share one key per part: the earlier lineup in the
+    config owns each part (TS and HLS alike), later ones are refused — never both sides."""
     key = source_key(lineup["id"], part)
     for other in _clash_candidates(cfg, lineup):
         for opart in _parts(cfg, other["id"]):
@@ -140,10 +141,10 @@ def part_source_clash(cfg, lineup, part):
                 continue
             if part == "ts" and opart == "hls":
                 continue
-            if part == "ts" and opart == "ts":
+            if part == opart:
                 ids = [l["id"] for l in cfg.get("lineups") or []]
                 if ids.index(other["id"]) > ids.index(lineup["id"]):
-                    continue   # strip-equal ids share one TS key: the earlier lineup keeps it, the later is refused
+                    continue   # this lineup is earlier for the shared key: it keeps the part
             return key, other["id"]
     return None
 
@@ -561,6 +562,8 @@ def add_or_update(store, lineup_id, opts):
                          "added_at": previous.get("added_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         if hls_payload is not None:
             lineup["dvr"]["hls_key"] = device_id(lineup_id, "hls")   # recorded association for the view's retired-part claim
+        elif previous.get("hls_key"):
+            lineup["dvr"]["hls_key"] = previous["hls_key"]   # the HLS source stays in the DVR when split turns off
     store.update(save)
     refresh_source(cfg, lineup_id)
     if hls_payload is not None:
@@ -866,20 +869,25 @@ class Syncer:
         if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
             return   # switched off is a pause: baselines are kept, so switching on pushes what changed meanwhile
         with self.lock:
+            state_changed = False
             for lineup_id in list(self.baseline):
                 if lineup_id not in lineups:
                     gone = self.baseline.pop(lineup_id, None) or {}
-                    if self._refused.pop(lineup_id, None):
-                        self._save_guide_state()
+                    if self._refused.pop(lineup_id, None) is not None:
+                        state_changed = True
+                    if self._held_numbers.pop(lineup_id, None) is not None:
+                        state_changed = True   # un-added/deleted: no retry will ever land its renumber
                     # Its numbers are freed: another lineup's channel landing on one gets its old programs.
                     self._freed.update(_owners((gone.get("numbers") or {}).items()))
             live_ids = {l["id"] for l in cfg.get("lineups") or []}
             for lineup_id in [k for k in self._refused if k not in live_ids]:
                 del self._refused[lineup_id]
-                self._save_guide_state()
+                state_changed = True
             for lineup_id in [k for k in self._held_numbers if k not in live_ids]:
                 del self._held_numbers[lineup_id]
-                self._save_guide_state()
+                state_changed = True
+            if state_changed:
+                self._save_guide_state()   # once for the whole prune, not per lineup
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
         renumbered = []
         for lineup_id in lineups:
@@ -1215,11 +1223,27 @@ class Syncer:
                 # and the baseline still advances so the next pass does not re-PUT every tick.
                 refused_parts = set()
 
+                def record_held(part):
+                    # The part's last applied numbers, recorded with the refusal itself: a restart
+                    # between the refusal save and the end-of-pass record would otherwise lose
+                    # the renumber the retry must force-refresh the guide for.
+                    from app.guide import output as _output
+                    by_tvg = {_output.tvg_id(ch): ch for ch in cfg.get("channels") or []}
+                    held = self._held_numbers.setdefault(lineup_id, {})
+                    for cid, num in (old.get("numbers") or {}).items():
+                        ch = by_tvg.get(cid)
+                        if ch is None:
+                            continue
+                        cpart = "hls" if len(parts) > 1 and _output._channel_hls_served(cfg, lineup, ch) else "ts"
+                        if cpart == part:
+                            held.setdefault(part, {}).setdefault(cid, num)
+
                 def refuse(part, clash, verb):
                     fresh = part not in self._refused.get(lineup_id, ())
                     refused_parts.add(part)
                     self._refused.setdefault(lineup_id, set()).add(part)
-                    self._save_guide_state()   # persisted: a restart must not strand the owed write
+                    record_held(part)
+                    self._save_guide_state()   # persisted together: a restart must not strand the owed write
                     result.update(ok=False, error="lineup %s would share Channels DVR source %s with lineup %s; "
                                                   "refusing to %s it (delete one lineup and recreate it under "
                                                   "another id)" % (lineup_id, clash[0], clash[1], verb))
@@ -1263,6 +1287,13 @@ class Syncer:
                     if "hls" not in refused_parts:
                         result["refreshed_hls"] = True
                         refresh_source(cfg, lineup_id, "hls")
+                        # Record the association automatic sync created (as Add does), so the
+                        # lineup view still claims this source after the HLS part is retired.
+                        hls_device = device_id(lineup_id, "hls")
+                        if (lineup.get("dvr") or {}).get("hls_key") != hls_device:
+                            def mark_hls(c, _lid=lineup_id, _key=hls_device):
+                                _find_lineup(c, _lid).setdefault("dvr", {})["hls_key"] = _key
+                            self.store.update(mark_hls)
                         self._fire_pushed()
                 if old_limit:
                     # Only once the source is reloaded: a failed sync rewrites it again on the next try.
@@ -1318,8 +1349,11 @@ class Syncer:
                         part = "hls" if len(parts) > 1 and _output._channel_hls_served(cfg, lineup, ch) else "ts"
                         if part in owed_parts:
                             held.setdefault(part, {}).setdefault(cid, num)
+                # Only a part whose guide download actually started counts: an empty answer keeps
+                # the marker (and the held record) for the next retry, but must not re-fire a
+                # whole-guide refresh on every tick while the DVR keeps answering empty.
                 held_moved = any(new["numbers"].get(cid) != num
-                                 for part in retry_parts - refused_parts
+                                 for part in (retry_parts - refused_parts) & guide_ok
                                  for cid, num in (self._held_numbers.get(lineup_id) or {}).get(part, {}).items())
                 # A retried part's marker clears only now — after its PUT, reload and a guide
                 # download that actually started — so a failure anywhere keeps it owed.
@@ -1377,7 +1411,9 @@ class Syncer:
                 self._fire_pushed()
                 raise
             self.mark_synced(lineup_id)
-            if self._refused.pop(lineup_id, None) or self._held_numbers.pop(lineup_id, None):
+            refused_gone = self._refused.pop(lineup_id, None)   # both pops run: either record alone
+            held_gone = self._held_numbers.pop(lineup_id, None)  # must clear with a successful Add
+            if refused_gone is not None or held_gone is not None:
                 self._save_guide_state()   # the Add just wrote every part: no retry is owed
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],
