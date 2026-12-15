@@ -263,7 +263,7 @@ def ensure(lineup_id, cfg, browser, now=None, get_cfg=None):
                 return path if os.path.exists(path) else None   # inputs moved on before generating: serve stale, retry next call
             with _guard:
                 gen_before = _published_gen.get(lineup_id, 0)
-            result, written = _generate_written(lineup_id, cfg, browser, now=now)
+            result, written = _generate_written(lineup_id, cfg, browser, now=now, get_cfg=get_cfg)
             with _guard:
                 if result and written and current_key is not None and _still_current() and \
                         _published_gen.get(lineup_id, 0) == gen_before + 1:
@@ -282,7 +282,7 @@ def ensure(lineup_id, cfg, browser, now=None, get_cfg=None):
                 return   # inputs moved on before generating: publish nothing over the newer guide
             with _guard:
                 gen_before = _published_gen.get(lineup_id, 0)
-            result, written = _generate_written(lineup_id, cfg, browser, now=now)
+            result, written = _generate_written(lineup_id, cfg, browser, now=now, get_cfg=get_cfg)
             with _guard:
                 if result and written and current_key is not None and _still_current() and \
                         _published_gen.get(lineup_id, 0) == gen_before + 1:
@@ -396,7 +396,7 @@ def prepare_lineups(cfg, browser, now=None, only=None, get_cfg=None):
                 continue   # regenerated, uncomputable, or inputs moved on while waiting
             with _guard:
                 gen_before = _published_gen.get(lineup_id, 0)
-            result, written = _generate_written(lineup_id, fresh_cfg, browser, now=now)
+            result, written = _generate_written(lineup_id, fresh_cfg, browser, now=now, get_cfg=get_cfg)
             with _guard:
                 # Record only if this render is still the latest publish AND its inputs
                 # are still current: a config flip during generation (programmes are read
@@ -436,16 +436,29 @@ def prog_path(lineup_id):
     return os.path.join(guide.cache_dir(), f"livetv-prog-{guide.check_id(lineup_id, 'lineup id')}.xml")
 
 
-def _generate_written(lineup_id, cfg, browser, now=None):
+def _generate_written(lineup_id, cfg, browser, now=None, get_cfg=None):
     """(path, written) for one generation attempt, via public generate().
 
     `written` is True only when this call's _generate put the new file in place, or found it
     already there byte-identical — the disk guard and failure paths return the existing path
     with written=False, so callers must not record a built key for them. Routed through
     generate() to keep it the one entry point.
-    """
+
+    With get_cfg, the publish itself is gated: the file is replaced only if the current
+    config still hashes to this render's key at replace time, so a config flip during
+    generation cannot leave the newer config's file published under the older key (or
+    vice versa) — the next pass regenerates from current config."""
     _written_local.written = False
-    result = generate(lineup_id, cfg, browser, now=now)
+    publish_ok = None
+    if get_cfg is not None:
+        render_key = _cache_key(lineup_id, cfg, browser)
+        if render_key is not None:
+            def publish_ok():
+                try:
+                    return _cache_key(lineup_id, get_cfg(), browser) == render_key
+                except Exception:  # noqa: BLE001 - uncomputable now: do not publish over the newer guide
+                    return False
+    result = generate(lineup_id, cfg, browser, now=now, publish_ok=publish_ok)
     written = bool(getattr(_written_local, "written", False))
     if written:
         with _guard:
@@ -453,7 +466,7 @@ def _generate_written(lineup_id, cfg, browser, now=None):
     return result, written
 
 
-def generate(lineup_id, cfg, browser, now=None):
+def generate(lineup_id, cfg, browser, now=None, publish_ok=None):
     """Write the programmes XMLTV file for `lineup_id` and return its path.
 
     Returns the path on success. On any failure — the disk guard included — returns the
@@ -472,7 +485,7 @@ def generate(lineup_id, cfg, browser, now=None):
         now = time.time()
 
     try:
-        result, written = _generate(lineup_id, cfg, browser, now, path)
+        result, written = _generate(lineup_id, cfg, browser, now, path, publish_ok=publish_ok)
         _written_local.written = written
         return result
     except Exception:
@@ -481,7 +494,7 @@ def generate(lineup_id, cfg, browser, now=None):
         return path if os.path.exists(path) else None
 
 
-def _generate(lineup_id, cfg, browser, now, path):
+def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
     """Core implementation; may raise. Caller (generate) wraps in try/except.
 
     Returns (path_or_None, written): written is True when this call put the new file in place, or
@@ -583,6 +596,11 @@ def _generate(lineup_id, cfg, browser, now, path):
         if xmltv._same_file(tmp, path):
             os.unlink(tmp)
             return path, True
+        if publish_ok is not None and not publish_ok():
+            # Inputs moved on during generation: do not publish this render over the
+            # newer guide (and do not let callers record its key as built).
+            os.unlink(tmp)
+            return (path if os.path.exists(path) else None), False
         os.replace(tmp, path)
         return path, True
 

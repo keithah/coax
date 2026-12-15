@@ -389,7 +389,15 @@ class Browser:
         now = int(self._now())
         out = {}
         for (source, channel), group_rows in groups.items():
-            result = _read(source, lambda r, ch=channel: r.programs([ch], start, stop), now=now)
+            if source == "dvr":
+                # The export must come from THIS configured DVR: if the index file was
+                # replaced (another server) after the rows were built, reading it under
+                # the old server's channel keys would publish the wrong listings.
+                def _read_dvr(r, ch=channel):
+                    return r.programs([ch], start, stop) if dvrguide.is_of(r.origin, cfg) else None
+                result = _read(source, _read_dvr, now=now)
+            else:
+                result = _read(source, lambda r, ch=channel: r.programs([ch], start, stop), now=now)
             if result is None:
                 continue
             programs_for_channel = result.get(channel, [])

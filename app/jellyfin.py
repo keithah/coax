@@ -505,10 +505,12 @@ class Jellyfin:
             # lost (a timeout after the server committed), Remove's adoption searches
             # these saved values even after a later Base URL change moved the computed
             # ones — otherwise the committed tuner/guide is orphaned undiscoverable.
-            # No dest_url stamp here: the entry may still carry a previous server's ids,
-            # and stamping them for this destination before it confirms anything would
-            # make later retry/Remove trust ids this server never issued.
-            self._live_save(lineup_id, url=m3u_url, xmltv_url=xml_url)
+            # The save is stamped for THIS destination but carries only the recorded ids
+            # _live_recorded returned (this server's, or empty): a previous server's ids
+            # are never relabeled for this one, and discovery on this destination stays
+            # authorized for the urls adopted from it.
+            self._live_save(lineup_id, dest_url=dest_url, url=m3u_url, xmltv_url=xml_url,
+                            tuner_id=recorded_tuner, guide_id=recorded_guide)
             answer = self._live_call(settings, "POST", "/LiveTv/TunerHosts", body=payload, timeout=LIBRARY_TIMEOUT)
             tuner_id = (answer or {}).get("Id") if isinstance(answer, dict) else None
             if not tuner_id:

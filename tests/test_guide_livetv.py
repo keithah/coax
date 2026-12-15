@@ -1016,11 +1016,11 @@ class EnsureTest(LivetvCase):
         block_event = threading.Event()
         entered = threading.Event()
 
-        def slow_generate(lineup_id, cfg_, browser_, now=None):
+        def slow_generate(lineup_id, cfg_, browser_, now=None, publish_ok=None):
             generate_calls.append(1)
             entered.set()
             block_event.wait(timeout=10)
-            return orig_generate(lineup_id, cfg_, browser_, now=now)
+            return orig_generate(lineup_id, cfg_, browser_, now=now, publish_ok=publish_ok)
 
         prog_v2 = _prog(1, NOW, NOW + 3600, "v2")
         browser_v2 = StubBrowser({1: [prog_v2]})

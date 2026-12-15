@@ -863,7 +863,7 @@ class JellyfinLiveTests(unittest.TestCase):
         with self.assertRaises(jf.JellyfinError):
             self.sync.provision("main")      # tuner appended, answer 500: error surfaces, no ids recorded
         block = self.cfg["lineups"][0].get("jellyfin") or {}
-        self.assertNotIn("tuner_id", block)  # attempted Urls are pre-saved (Remove adoption), ids are not
+        self.assertFalse(block.get("tuner_id"))  # attempted Urls pre-saved for adoption; no id recorded yet
         self.sync.provision("main")          # retry adopts the appended tuner by Url
         self.assertEqual(len(self.fake.tuners), 1)
         self.assertEqual(self.cfg["lineups"][0]["jellyfin"]["tuner_id"], self.fake.tuners[0]["Id"])

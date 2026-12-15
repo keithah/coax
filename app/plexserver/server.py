@@ -2026,6 +2026,7 @@ class PlexHandler(BaseHTTPRequestHandler):
 
             status, _body = self._passthrough(self.command, capture_body=True, on_captured=_remember)
             return status
+        self._refuse_if_vod_off()   # before any title resolution or facts probe touches a VOD stream
         uri_key = _key_of(self.query.get("uri"))
         chosen = _key_of(self.query.get("key")) or uri_key or self._first_of_list(self.query.get("uri"))
         if not chosen:
