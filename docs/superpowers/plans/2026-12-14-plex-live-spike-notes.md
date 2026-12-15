@@ -256,6 +256,20 @@ on the spike sidecar only.
   Prototype reverted again afterwards: hash matches the saved original,
   facade `/media/providers` re-verified size=1, zero sessions on spike/prod,
   prod untouched.
+- **Task 2 retest (2026-12-15) — D2 = YES**: with Task 2 deployed to the spike
+  (provider merge + Location rewrite + livetv carve-outs), the maintainer retried the
+  manual Plex Web connection: tab present, guide numbers right. First attempt failed
+  "Could not tune channel (No activity)": facade logs showed the tune POST 200 and the
+  grabber running on the spike hub, but no decision request followed — the passthrough
+  dropped the `X-Plex-Activity` response header Plex Web waits on (it was not in
+  `RETURN_HEADERS`). Fixed by forwarding all `X-Plex-*` response headers (unit-tested),
+  redeployed, and verified live (facade tune returns the activity header; the test
+  subscription was deleted). Retry: playing, after the usual transcode-startup pause.
+  Facade debug logs show the client fetching `start.mpd`, DASH session segments and
+  livetv timelines through the facade (all 200); the PMS log shows zero direct client
+  segment hits in the window. Task 2 `server.py` reverted afterwards: hash matches the
+  saved original, facade `/media/providers` re-verified size=1, zero sessions on
+  spike/prod, prod untouched.
 
 ## S1.5 two lineups, ordering, no-Pass
 
@@ -289,7 +303,7 @@ on the spike sidecar only.
 | # | Question | Verdict |
 |---|---|---|
 | D1 | Sidecar-direct provision + tune works (S1.2)? | YES — provision, channelmap PUT and tune verified (tune in a prod-idle window; spike hub session confirmed) |
-| D2 | Merged provider surfaces Live TV on real client (S1.4)? | UNKNOWN — merge verified through the facade (JSON+XML, Features intact, reverted); manual Plex Web test: facade's verbatim `Location` on `/web` dispatched the browser to the sidecar origin (facade saw only `/`, favicon, `/web` 302; PMS log shows the client on the sidecar for providers/grid/tune/segments). Retest after Task 2's Location rewrite |
+| D2 | Merged provider surfaces Live TV on real client (S1.4)? | YES — Task 2 deployed to the spike: manual Plex Web through the facade shows the Live TV tab with correct guide numbers and plays (after the usual transcode-startup pause); facade logs show providers/grid/tune/decision/start.mpd/segments/timeline all served through the facade, PMS log shows no direct client segment hits. First attempt exposed the missing `X-Plex-Activity` forwarding, fixed and retested |
 | D3 | No absolute sidecar URLs beyond Location (S1.4)? | YES — HLS playlist captured with bare relative segment names only; DASH `start.mpd` relative SegmentTemplate; no sidecar/LAN absolute URLs in tune/decision/start/grid/watchnow/provider bodies (XML namespace URIs excepted) |
 | D4 | Recordings library capturable/reusable (S1.3)? | NO association via probed APIs — section creation works for both types (show + `tv.plex.agents.movie`/`Plex Movie`, S1.3b/c), but no DVR association is capturable; assume dropped-on-replace |
 | D5 | Passes/schedules capturable (S1.3)? | PARTIAL YES — our created subscription listed by `GET /media/subscriptions` and `/scheduled` and deleted cleanly (S1.3c); capture of pre-existing user passes uses the same endpoints (objects we created only) |
@@ -297,8 +311,7 @@ on the spike sidecar only.
 | D7 | Live tune needs no Plex Pass (S1.5)? | UNKNOWN for non-Pass — owner account verified Pass (comped, active) by read-back 2026-12-15 |
 | D8 | Recording needs Plex Pass (S1.5)? | UNKNOWN for non-Pass — Pass verified on the account, and with it the schedule write is proven (200, scheduled grab; S1.3c). Recording completion/file playback unverified (deleted in flight) |
 
-Kill criteria: K3 not triggered (channelmap in ~5 s, PUT 200). K2 cleared (D3 YES, playlist captured). K1 untested *through the facade* — the manual client was dispatched to the sidecar by the verbatim `/web` Location (Task 2 rewrites it; retest then).
-GO/NO-GO: **conditional GO** for Tasks 2–4 as written (exact call forms proven, tune verified), gated on the
-real-client S1.4 check (D2) before anything ships. Prefs PUT (minus `transcodeProfile`) and the recording
+Kill criteria: K3 not triggered (channelmap in ~5 s, PUT 200). K2 cleared (D3 YES, playlist captured). K1 cleared (D2 YES through the facade after Task 2; the earlier bypass was the verbatim `/web` Location, rewritten by Task 2).
+GO/NO-GO: **GO** for Tasks 2–4 as written (exact call forms proven, tune verified, D2 cleared on a real client through the facade). Prefs PUT (minus `transcodeProfile`) and the recording
 schedule POST are now proven writes (S1.2/S1.3c); recordings are still dropped-on-replace (D4 association).
 Task 5 can create the recordings sections with the proven forms in S1.3b (show) and S1.3c (movie).
