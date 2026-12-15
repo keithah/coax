@@ -608,24 +608,28 @@ class Jellyfin:
                 recorded_dest = str(before_blk.get("dest_url") or
                                     ((self.state.get("livetv") or {}).get(lineup_id) or {}).get("dest_url") or "").strip().rstrip("/")
                 if not recorded_dest or recorded_dest == _dest_identity(settings):
+                    # Search the URLs the record was actually provisioned with (saved in
+                    # state/block) as well as today's computed ones: a Base URL change
+                    # since the lost create moved the computed Url/Path, and searching
+                    # only the new ones would orphan the installed objects.
+                    entry0 = (self.state.get("livetv") or {}).get(lineup_id) or {}
                     try:
-                        m3u_url, xml_url = _live_urls(cfg, lineup_id)
+                        computed_m3u, computed_xml = _live_urls(cfg, lineup_id)
                     except JellyfinError:
-                        pass
-                    else:
-                        try:
-                            conf = self._live_config(settings)
-                        except JellyfinError:
-                            # Partial record + failed discovery read: keep the records
-                            # for a retry instead of deleting the recorded half and
-                            # orphaning the undiscovered other half with no reference.
-                            if tuner_id or guide_id:
-                                raise
-                        else:
-                            if not tuner_id:
-                                tuner_id = next((t.get("Id") or "" for t in conf["TunerHosts"] if t.get("Url") == m3u_url), "")
-                            if not guide_id:
-                                guide_id = next((p.get("Id") or "" for p in conf["ListingProviders"] if p.get("Path") == xml_url), "")
+                        computed_m3u = computed_xml = ""
+                    tuner_urls = {u for u in (entry0.get("url") or "", before_blk.get("url") or "", computed_m3u) if u}
+                    guide_urls = {u for u in (entry0.get("xmltv_url") or "", before_blk.get("xmltv_url") or "", computed_xml) if u}
+                    try:
+                        conf = self._live_config(settings)
+                    except JellyfinError:
+                        # Discovery failed after a possibly-committed create: keep the
+                        # block/state for a retry instead of clearing the only pointers
+                        # and orphaning the undiscovered server objects.
+                        raise
+                    if not tuner_id:
+                        tuner_id = next((t.get("Id") or "" for t in conf["TunerHosts"] if t.get("Url") in tuner_urls), "")
+                    if not guide_id:
+                        guide_id = next((p.get("Id") or "" for p in conf["ListingProviders"] if p.get("Path") in guide_urls), "")
             before_added = str((self.state.get("livetv", {}).get(lineup_id) or {}).get("added_at") or "")
             if not tuner_id and not guide_id:
                 lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True)
