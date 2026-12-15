@@ -81,9 +81,14 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
   `xmltvCustomRefreshInHours` (24), `kidsCategories`, `newsCategories`,
   `sportsCategories`). `PUT /livetv/dvrs/<key>/prefs?<id>=<value>` (the bundle's
   form) → PMS **400** here, as do form-body, JSON-body and nested encodings from a
-  bare token client: every key and no params alike. PUT acceptance unresolved
-  (likely needs web-client headers); reads for import are proven — Task 3 must not
-  assume the PUT works without re-verifying.
+  bare token client: every key and no params alike. **PUT solved 2026-12-15**:
+  the poison was `transcodeProfile` — a DVR *attribute* (it sits on the `Dvr`
+  element), not a writable pref; PMS log: `Invalid preference 'transcodeProfile'
+  referenced.` (a lone-key PUT instead logged `EPG[xmltv]: comskipMethod
+  preference not found`). PUT of every read-back `Setting` **except**
+  `transcodeProfile`, same values, → 200 (bare token and web-client headers
+  alike), and the following GET showed values unchanged. Task 3: send the
+  captured ids minus `transcodeProfile`.
 - **Tune verified (2026-12-15, prod-idle window)**: with prod at zero sessions
   (the spike shares the prod provider account/lines, so this waited for idle),
   `POST /livetv/dvrs/<key>/channels/coax-1/tune` with `X-Plex-Session-Identifier`
@@ -91,12 +96,34 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
   `status=inprogress`, a `Video` at `/livetv/sessions/<uuid>` whose `Part` key is
   the relative playlist path `/livetv/sessions/<uuid>/<session>/index.m3u8?...`.
   The spike hub showed the session (`/stream/<uuid>.ts` playing through coax).
-  The playlist **body** itself was not captured (the session ended before the
-  fetch; no absolute sidecar URL appeared anywhere in the tune response — the
-  only absolute URLs were https image thumbs). Stopping works via
+  The playlist **body** was captured 2026-12-15 (see Playlist capture below);
+  no absolute sidecar URL appeared anywhere in the tune response — the
+  only absolute URLs were https image thumbs. Stopping works via
   `DELETE /media/subscriptions/<session-key>` per the web bundle; in the event
   the session had already ended on its own (idle timeout) when cleanup ran.
-  Guide/tune in Plex Web still not viewed (no browser session / client).
+  Guide/tune in Plex Web still not viewed through the facade (see S1.4 manual
+  test — the client reached the sidecar directly).
+
+### Playlist capture + decision requirement (2026-12-15, prod-idle window)
+
+- A direct GET of the tune Part `index.m3u8` 404s until a transcode decision
+  registers the session: PMS log `Failed to find SRM session <id>` (invented
+  session id, no decision) and `Session <id> doesn't allow direct play` (after
+  a *transcode* dash decision). The real-client sequence (from the PMS log of
+  the 2026-12-14 web playback): tune POST with `X-Plex-Session-Identifier` →
+  `GET /video/:/transcode/universal/decision?...&protocol=dash&directPlay=0`
+  → `start.mpd` → the PMS transcoder itself fetches the grabber HLS playlist
+  and `.ts` segments on loopback (206s).
+- The decision 400s from a bare-token client and returns 200 with ordinary
+  Plex Web client headers (`X-Plex-Product/Platform/Provides/Version/Device`
+  etc.); its `resourceSession` is the tune's session identifier.
+- With `protocol=hls&directPlay=1` the decision answers `Direct play OK` and
+  the Part key then serves 200. **Captured playlist**: `#EXTM3U`,
+  `#EXT-X-VERSION:4`, `#EXT-X-TARGETDURATION:3`, `#EXT-X-MEDIA-SEQUENCE:0`,
+  segment lines are bare relative names (`00000.ts`, `00001.ts`, …) — no
+  absolute hosts at all (no `33400`, LAN IP or `http(s)://`). The DASH
+  `start.mpd` is likewise relative (`session/<id>/$RepresentationID$/$Number$.m4s`);
+  the only absolute strings are XML namespace/schema URIs. D3 = YES.
 
 ## S1.3 import capturability (throwaway DVR created above; spike only)
 
@@ -109,8 +136,9 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
   observed end-to-end).
 - Recordings library: `/library/sections` stayed `size=0` before, during and after
   create/delete/recreate. No recordings section is created by DVR creation, and no
-  pref names a library — the association is **not capturable or creatable through
-  the APIs probed** (the Plex Web section-creation flow was not exercised). No
+  pref names a library — the association is **not capturable through the APIs
+  probed** (section creation by API was proven later, S1.3b/c; the association
+  itself remains uncapturable). No
   recordings existed on this clean-slate sidecar, so "old recording still playable"
   was not observable. Recordings dropped-on-replace must be assumed (Task 5/6 copy).
 - Passes/schedules: `GET /media/subscriptions` → 200 `size=0` throughout. Endpoint
@@ -144,6 +172,31 @@ on the spike sidecar only.
   (whole rule), `DELETE <grab.key>` verbatim (one grab; whether it halts an
   in-progress grab is undetermined from the bundle).
 
+### S1.3c schedule write solved (2026-12-15, prod-idle window)
+
+- Bundle flow (player save + template saga): parse the template's opaque
+  `parameters` string back into its flat `hints[…]`/`params[…]` pairs, then
+  `POST /media/subscriptions?{parsed params}&type=<template type>&targetLibrarySectionID=<section>&prefs[<setting>]=<template value>`
+  (the saga sets `oneShot=false`; the player flow appends the parameters
+  string *verbatim* after the `prefs[…]` pairs — never as a named
+  `parameters=` parameter, which PMS rejects with `Missing required query
+  parameter hints`). Web-client headers sent throughout.
+- The test airing is a movie, and a movie cannot go into the show-type
+  recordings section: PMS `Subscription: Movies can only be recorded into
+  movie libraries.` A temporary movie section created with
+  `type=movie&agent=tv.plex.agents.movie&scanner=Plex Movie&language=en-US&location=<dir>`
+  → 201 (the legacy `com.plexapp.agents.none` agent is rejected with
+  `'agent' is missing or invalid / new scanner needs to be paired with new agent`).
+- Result → **200**, a `MediaSubscription` (key 8; target section and location
+  echoed back); `GET /media/subscriptions` lists it and
+  `GET /media/subscriptions/scheduled` shows the `MediaGrabOperation`. The
+  grab started (spike hub session, disconnected 7 s later when cleanup ran).
+  Cleanup: `DELETE /media/subscriptions/8` → 200, temp movie section deleted
+  → 200; final state back to size=0 subscriptions and the single show
+  recordings section. **Schedule creation + scheduled grab are proven;
+  recording completion and file playback are not** (deleted in flight).
+  Task 5: movie airings need a movie-type recordings section.
+
 ## S1.4 facade merge prototype (spike only, reverted per B5)
 
 - Throwaway patch to `h_providers` only: fetch the sidecar's `/media/providers`
@@ -164,7 +217,7 @@ on the spike sidecar only.
   regular channels return size 0 (the sidecar generates grid airings only for
   game/event channels; regulars show "Unknown Airing" in watchnow). No absolute
   sidecar URLs seen in any response captured (grid, watchnow, providers, tune);
-  the livetv playlist body itself was not captured (see S1.2 tune).
+  the livetv playlist body was captured 2026-12-15 (see Playlist capture).
 - Reverted exactly per B5: original file restored into the spike container, spike
   instance restarted, `/media/providers` re-verified library-only (size=1). The
   patch was saved outside the repo and never committed. Prod untouched.
@@ -180,6 +233,29 @@ on the spike sidecar only.
   file hash matches the saved original, merge fetch absent, spike healthy, and
   `/media/providers` through the facade re-verified at size=1. D2 stays UNKNOWN;
   the discovery-bypass risk applies to any client that can see the sidecar.
+- **Manual Plex Web test (2026-12-15)**: prototype re-applied (curl-verified
+  merged `/media/providers` size=2, JSON+XML, through the facade) and the
+  maintainer opened `https://192.168.42.10:32599` in Plex Web: Live TV tab
+  present, guide numbers right, ESPN played. **But the facade logs show the
+  client (192.168.42.130) made only `GET /` (401), `GET /favicon.ico` and
+  `GET /web` (302) requests to the facade** — the PMS log shows that same
+  client hitting the *sidecar* directly for everything else (`/media/providers`
+  ×4, `/grid` ×15, channels, tune, `start.mpd` ×21, DASH session segments).
+  Mechanism found and verified: the facade forwards the sidecar's `Location`
+  **verbatim** (`GET /web` through the facade → `302 Location:
+  http://192.168.42.10:33400/web/index.html`), so the browser landed on the
+  sidecar origin and never used the facade again. This is exactly Task 2's
+  planned `Location` rewrite; whether a client whose origin *stays* on the
+  facade then also stays there (vs. picking a sidecar connection from
+  `/identity`) is untested. D2 therefore stays UNKNOWN — the facade route is
+  still not exercised end-to-end by a real client; retest after Task 2.
+  Playback observation: the launch "pause" was startup buffering — PMS
+  timeline for the session: `playing` 04:33:19Z → `buffering` 04:33:19.7Z →
+  `playing` 04:33:24Z, progress advancing every 10 s to 85 s when stopped,
+  while the DASH transcode warmed up (`start.mpd` polling, first segments).
+  Prototype reverted again afterwards: hash matches the saved original,
+  facade `/media/providers` re-verified size=1, zero sessions on spike/prod,
+  prod untouched.
 
 ## S1.5 two lineups, ordering, no-Pass
 
@@ -213,16 +289,16 @@ on the spike sidecar only.
 | # | Question | Verdict |
 |---|---|---|
 | D1 | Sidecar-direct provision + tune works (S1.2)? | YES — provision, channelmap PUT and tune verified (tune in a prod-idle window; spike hub session confirmed) |
-| D2 | Merged provider surfaces Live TV on real client (S1.4)? | UNKNOWN — merge verified through the facade (JSON+XML, Features intact, reverted); maintainer's client later reached the sidecar directly via LAN discovery (facade saw no client requests), so the manual facade route is untested |
-| D3 | No absolute sidecar URLs beyond Location (S1.4)? | PARTIAL — no sidecar admin URL in tune/grid/watchnow/provider responses (relative Part paths, https thumbs only); playlist body itself not captured |
-| D4 | Recordings library capturable/reusable (S1.3)? | NO via probed APIs — no section created/associated at any lifecycle point; assume dropped-on-replace |
-| D5 | Passes/schedules capturable (S1.3)? | UNKNOWN — endpoint exists (`size=0`); no objects existed to capture |
+| D2 | Merged provider surfaces Live TV on real client (S1.4)? | UNKNOWN — merge verified through the facade (JSON+XML, Features intact, reverted); manual Plex Web test: facade's verbatim `Location` on `/web` dispatched the browser to the sidecar origin (facade saw only `/`, favicon, `/web` 302; PMS log shows the client on the sidecar for providers/grid/tune/segments). Retest after Task 2's Location rewrite |
+| D3 | No absolute sidecar URLs beyond Location (S1.4)? | YES — HLS playlist captured with bare relative segment names only; DASH `start.mpd` relative SegmentTemplate; no sidecar/LAN absolute URLs in tune/decision/start/grid/watchnow/provider bodies (XML namespace URIs excepted) |
+| D4 | Recordings library capturable/reusable (S1.3)? | NO association via probed APIs — section creation works for both types (show + `tv.plex.agents.movie`/`Plex Movie`, S1.3b/c), but no DVR association is capturable; assume dropped-on-replace |
+| D5 | Passes/schedules capturable (S1.3)? | PARTIAL YES — our created subscription listed by `GET /media/subscriptions` and `/scheduled` and deleted cleanly (S1.3c); capture of pre-existing user passes uses the same endpoints (objects we created only) |
 | D6 | Two lineups' GuideNumbers coexist (S1.5)? | PARTIAL YES — two DVRs coexisted and mapped at PMS level (1 shared number); client collision behaviour unverified |
 | D7 | Live tune needs no Plex Pass (S1.5)? | UNKNOWN for non-Pass — owner account verified Pass (comped, active) by read-back 2026-12-15 |
-| D8 | Recording needs Plex Pass (S1.5)? | UNKNOWN — Pass verified on the account, but the schedule POST was rejected (400) from API clients in every encoding tried; no recording was created |
+| D8 | Recording needs Plex Pass (S1.5)? | UNKNOWN for non-Pass — Pass verified on the account, and with it the schedule write is proven (200, scheduled grab; S1.3c). Recording completion/file playback unverified (deleted in flight) |
 
-Kill criteria: K3 not triggered (channelmap in ~5 s, PUT 200). K1/K2 untested (no real client/playlist yet).
+Kill criteria: K3 not triggered (channelmap in ~5 s, PUT 200). K2 cleared (D3 YES, playlist captured). K1 untested *through the facade* — the manual client was dispatched to the sidecar by the verbatim `/web` Location (Task 2 rewrites it; retest then).
 GO/NO-GO: **conditional GO** for Tasks 2–4 as written (exact call forms proven, tune verified), gated on the
-real-client S1.4 check (D2) before anything ships. Task 3 must treat prefs PUT and the recording schedule
-POST as unverified writes (400 observed from API clients) and recordings as dropped-on-replace (D4);
-Task 5 can create the recordings section with the proven form in S1.3b.
+real-client S1.4 check (D2) before anything ships. Prefs PUT (minus `transcodeProfile`) and the recording
+schedule POST are now proven writes (S1.2/S1.3c); recordings are still dropped-on-replace (D4 association).
+Task 5 can create the recordings sections with the proven forms in S1.3b (show) and S1.3c (movie).
