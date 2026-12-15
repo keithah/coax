@@ -205,7 +205,7 @@ not from provider downloads:
 - Horizon: `[now−3h, now+3d)` default (≈20–25 MB / ~48k programmes for 500 channels;
   14 d would be ~100 MB). A named constant, raised after measuring real backend
   parse times.
-- Cache: `cache/xmltv-prog-<lineup>.xml`, atomic tmp+rename, keyed by the browse
+- Cache: `cache/livetv-prog-<lineup>.xml`, atomic tmp+rename, keyed by the browse
   `_index_stamps` tuple + config identity + renderer version. Stale-while-revalidate
   on request (single-flight per lineup; old file served meanwhile; synchronous only
   on first-ever generation); the guide Timer's existing 60 s prepare slot regenerates

@@ -2078,6 +2078,13 @@ class LiveDeleteDeferredSeedTest(ApiTestCase):
         def _persist(self):
             self.persisted = True
 
+        def seed_gone(self, lineup_id):
+            self.gone.add(lineup_id)
+            self.baseline.pop(lineup_id, None)
+            self.owed.discard(lineup_id)
+            self.results.pop(lineup_id, None)
+            self._persist()
+
         def request(self):
             self.requested = True
 

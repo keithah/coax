@@ -456,7 +456,15 @@ def capabilities(cfg, catalogs=None):
         served = set()
         for lu in (cfg or {}).get("lineups") or []:
             if isinstance(lu, dict) and lu.get("enabled") is not False:
-                served.update(str(c) for c in lu.get("channels") or [])
+                # The offered set channels() emits (output.listed_channels): source-only
+                # (event-group) and uuid-less channels are never offered, so a complete
+                # stream only they reference must not flip the capability.
+                try:
+                    listed = _output(None).listed_channels(cfg, lu.get("id"))
+                except Exception:  # noqa: BLE001 - a lineup that cannot be listed offers nothing
+                    log.warning("pvr: listed channels lookup failed for capabilities", exc_info=True)
+                    continue
+                served.update(str(c.get("id")) for c in listed)
         for ch in (cfg or {}).get("channels") or []:
             if not isinstance(ch, dict) or ch.get("enabled") is False \
                     or str(ch.get("id")) not in served:

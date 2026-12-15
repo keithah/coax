@@ -149,7 +149,7 @@ Exact call forms below were read from the sidecar's own Plex Web bundle
 Call forms below are from the sidecar's Plex Web bundle (research), then executed
 on the spike sidecar only.
 
-- Recordings library section **can** be created by API (D4 refinement): 
+- Recordings library section **can** be created by API (D4 refinement):
   `POST /library/sections?type=show&name=Coax Recordings&agent=tv.plex.agents.series&scanner=Plex TV Series&language=en-US&location=<recordings-dir>`
   → 201, section key 1. The pairing matters: agent `tv.plex.agents.series` (from
   `GET /system/agents`), scanner display name `Plex TV Series`, language `en-US`

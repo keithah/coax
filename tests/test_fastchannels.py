@@ -579,6 +579,35 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(block["manifest_url"], self.fake.url + "/preview/drm/x.m3u8")
         self.assertEqual(block["license_headers"], {"X-H": "1"})
 
+    def test_transient_after_the_manifest_moves_drops_the_stale_capture(self):
+        # The prior capture paired against the play address itself (no preview_url). The play
+        # address moves and the check fails transiently: the old license was proved against
+        # the old manifest, so it must not ride beside the fresh play_url — the entry drops
+        # to uncaptured (fresh play only) and the next reconcile retries the pairing.
+        self.serve_preview(preview_url=None)
+        self.fake.set("/play/drm/x.m3u8", (200, {}, self.DRM_M3U8.encode()))
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["license_url"], "https://lic.example/x")
+        self.assertNotIn("preview_url", got)
+        self.serve_preview(preview_url=None, play_url="/play/drm/y.m3u8")
+        self.fake.set("/play/drm/y.m3u8", (500, {}, b"boom"))
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["play_url"], "/play/drm/y.m3u8")
+        self.assertNotIn("license_url", got)
+        self.assertNotIn("preview_url", got)
+        from app import fcsync
+        self.assertFalse(fcsync._captured(got))
+
+    def test_catalog_drm_resolves_a_bare_relative_manifest_like_the_probe(self):
+        block = fastchannels._catalog_drm(self.fake.url, {"preview_url": "streams/live.m3u8",
+                                                           "license_url": "https://lic.example/x",
+                                                           "license_type": "widevine"})
+        self.assertEqual(block["manifest_url"], self.fake.url + "/streams/live.m3u8")
+        block = fastchannels._catalog_drm(self.fake.url, {"preview_url": "https://cdn.example/a.m3u8",
+                                                           "license_url": "https://lic.example/x",
+                                                           "license_type": "widevine"})
+        self.assertEqual(block["manifest_url"], "https://cdn.example/a.m3u8")   # absolute: as supplied
+
     def test_resolve_records_drm_unfetchable_on_a_definite_404_and_stays_captured(self):
         # A definite HTTP 404 is a final answer: drm_unfetchable is recorded and _captured() counts the
         # entry as captured, so the next reconcile does not retry it.

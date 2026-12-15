@@ -113,6 +113,7 @@ def reconcile(provider, cfg, gen=None):
             loaded = fastchannels.load_state(pid)
             owned = {str(i) for i in loaded["owned"]}
             resolved_before = loaded["resolved"]   # what this pass may skip re-resolving (bridged captures)
+            capture_cursor = loaded.get("capture_cursor") or 0   # where this pass's capture budget starts
         # A bridged channel coax plays at the provider's DRM bridge is not DRM to coax: FC must keep it on.
         at_bridge = fastchannels.bridged(provider)
         drm = {i for i, c in by_id.items() if fastchannels.drm(c) and i not in at_bridge}
@@ -155,7 +156,19 @@ def reconcile(provider, cfg, gen=None):
         missing = sorted(wanted - set(by_id))
         if missing:
             log.warning("FastChannels no longer lists channel(s) %s used by coax channels", ", ".join(missing))
-        bridged_resolves = 0
+        # This pass's capture budget, taken from a rotating start over the uncaptured bridged
+        # channels: a sorted prefix that fails transiently every pass must not spend the whole
+        # budget forever and starve the channels after it (they would never be attempted).
+        # The cursor persists in the provider state and advances past this pass's slice.
+        capture_cursor = int(capture_cursor or 0)
+        eligible = sorted(i for i in (wanted & set(by_id))
+                          if i in at_bridge and not _captured(resolved_before.get(i)))
+        bridged_attempt = set()
+        if eligible:
+            start = capture_cursor % len(eligible)
+            rotated = eligible[start:] + eligible[:start]
+            bridged_attempt = set(rotated[:BRIDGED_RESOLVE_PER_RUN])
+            capture_cursor = (start + BRIDGED_RESOLVE_PER_RUN) % len(eligible)
         for fc_id in sorted(wanted & set(by_id)):
             if fastchannels.resets(pid) != gen:
                 break                                   # another server now: no old play addresses into its state
@@ -170,9 +183,8 @@ def reconcile(provider, cfg, gen=None):
                 # per-run budget.
                 if _captured(resolved_before.get(fc_id)):
                     continue
-                if bridged_resolves >= BRIDGED_RESOLVE_PER_RUN:
+                if fc_id not in bridged_attempt:
                     continue
-                bridged_resolves += 1
             try:
                 fastchannels.resolve(provider, fc_id, gen=gen)   # FC's play address can move; tuning then needs no retry
             except ProviderError as exc:
@@ -195,6 +207,8 @@ def reconcile(provider, cfg, gen=None):
                 state["owned"] = sorted(new_owned)
             state["in_use"] = sorted(used(cfg, pid))
             state["provider"], state["server"] = str(pid), fastchannels.base(provider)
+            if "capture_cursor" in locals():
+                state["capture_cursor"] = capture_cursor
             state["sync"] = sync
             fastchannels.save_state(pid, state)
     except Exception:  # noqa: BLE001

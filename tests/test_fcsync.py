@@ -277,6 +277,34 @@ class ReconcileTests(FcCase):
         self.assertEqual(len(self.previews()), 5)                 # the rest, and the first batch not re-fetched
         self.assertEqual(sorted(fastchannels.load_state("p9")["resolved"]), sorted(ids))
 
+    def test_transient_bridged_failures_do_not_starve_later_channels(self):
+        # 25 channels whose preview fails transiently every pass must not spend the whole
+        # per-pass budget forever: the budget rotates over the uncaptured channels, so the
+        # ones sorted after them get attempts on a later pass.
+        ids = [str(9000 + i) for i in range(fcsync.BRIDGED_RESOLVE_PER_RUN + 5)]
+        listing = {"channels": [{"id": int(i), "name": "Bridged " + i, "is_enabled": True,
+                                 "requires_drm_bridge": True} for i in ids], "pages": 1}
+        self.fake.set("/api/channels", (200, JSON, json.dumps(listing).encode()))
+        for fc_id in ids[:fcsync.BRIDGED_RESOLVE_PER_RUN]:
+            self.fake.set("/api/channels/%s/preview" % fc_id, (500, {}, b"no"))
+        for fc_id in ids[fcsync.BRIDGED_RESOLVE_PER_RUN:]:
+            self.fake.json("/api/channels/%s/preview" % fc_id, "fc_preview_aetv.json")
+        provider = self.bridged_provider(*ids)
+        cfg = {"providers": [provider],
+               "channels": [channel(i + 1, ("p9", s, {})) for i, s in enumerate(ids)]}
+        fcsync.reconcile(provider, cfg)
+        # Each failing preview fetch is retried by the transport, so count channels, not requests.
+        self.assertEqual({r["key"] for r in self.previews()},
+                         {"/api/channels/%s/preview" % i for i in ids[:fcsync.BRIDGED_RESOLVE_PER_RUN]})
+        self.fake.requests.clear()
+        fcsync.reconcile(provider, cfg)
+        second = {r["key"] for r in self.previews()}
+        for fc_id in ids[fcsync.BRIDGED_RESOLVE_PER_RUN:]:
+            self.assertIn("/api/channels/%s/preview" % fc_id, second)   # reached at last
+        resolved = fastchannels.load_state("p9")["resolved"]
+        for fc_id in ids[fcsync.BRIDGED_RESOLVE_PER_RUN:]:
+            self.assertIn(fc_id, resolved)
+
     def test_a_bridged_preview_failure_does_not_abort_the_pass(self):
         self.bridged_pages(LOCAL, COOKING)
         provider = self.bridged_provider(LOCAL, COOKING)

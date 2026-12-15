@@ -818,9 +818,13 @@ class LiveLoopTest(unittest.TestCase):
         from app.guide import livetv as livetvdocs
         livetvdocs.prepare_lineups(self.cfg, self.browser)   # the Timer settles between passes
         self.syncer.sync_all()
-        # The guide really changed, so the document differs from what pass 1 applied: one
-        # provisioning is legitimate here, and then the loop must stop again.
-        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        # The guide really changed, so the document differs from what pass 1 applied — but a
+        # guide-only change provisions nothing: dests pull the guide from coax's live URL, so
+        # the new stamp is absorbed into the baseline with no refresh and no dest writes.
+        self.assertEqual(self.fake.provisions(), [])
+        self.assertEqual(self.refreshes, [])
+        self.assertEqual(self.syncer.baseline["main"]["xml"],
+                         livetv._live_snapshot(self.cfg, "main", "jellyfin")["xml"])
         self.fake.calls.clear()
         self.refreshes.clear()
         self.syncer.sync_all()
@@ -865,11 +869,11 @@ class LiveLoopTest(unittest.TestCase):
         self.assertEqual(livetvdocs.generate("main", self.cfg, self.browser, now=now), path)
         self.assertEqual(os.stat(path).st_mtime_ns, stamp)
 
-    def test_without_a_settler_a_regen_between_passes_provisions_once(self):
-        """Control: with no prog_sync the settled-stamp fix is off, so a guide rewrite that
-        bumps the mtime still leaves the baseline holding the pre-regen stamp and the next pass
-        provisions once — then it stops (that pass's own baseline is settled). Without the
-        main-wired settler the loop cannot be fully closed, which is why main always wires one."""
+    def test_without_a_settler_guide_churn_is_absorbed_without_provisioning(self):
+        """Control: with no prog_sync the baseline stamp may lag a regeneration between
+        passes — but the snapshot no longer keys provisioning on the programmes stamp at
+        all (dests pull the guide live), so guide churn alone provisions nothing, settler
+        or not. The settler still keeps the served document fresh ahead of a real change."""
         from app.guide import livetv as livetvdocs
 
         plain = livetv.LiveSyncer(self.store, "jellyfin", self.fake, start=False,
@@ -878,14 +882,13 @@ class LiveLoopTest(unittest.TestCase):
         plain.sync_all()
         provisions = list(self.fake.provisions())
         self.assertEqual(provisions, [("provision", "main")])
-        # A guide rewrite with byte-identical content but a fresh mtime (finish() keeps the old
-        # mtime now, so this is the pre-fix finish() behaviour, done by hand) still churns exactly
-        # once: the document regenerates on the next settle, the baseline stamp is stale, and the
-        # following pass provisions — then it stops, because that pass settles nothing new.
+        # A guide rewrite (fresh mtime) regenerates the document on the next settle and
+        # bumps its stamp; the following pass absorbs the stamp silently instead of
+        # refreshing every provider XMLTV and re-provisioning the dest.
         self._write_guide('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n')
         livetvdocs.prepare_lineups(self.cfg, self.browser)
         plain.sync_all()
-        self.assertEqual(len(self.fake.provisions()), len(provisions) + 1)
+        self.assertEqual(self.fake.provisions(), provisions)
         self.fake.calls.clear()
         plain.sync_all()
         self.assertEqual(self.fake.calls, [])

@@ -461,8 +461,18 @@ class LiveSyncer:
                     self.baseline[lineup_id] = new    # first sight: just remember it
                     self._persist()
                     return None
-                changed = force or lineup_id in self._owed or (old or {}) != new
+                # Guide-only churn (the programmes stamp) never provisions: dests pull the
+                # guide from coax's live URL, so a regenerated document needs no tuner/guide
+                # rewrite and no provider XMLTV download. Absorb the new stamp silently;
+                # rows/base/dest changes still take the refresh-and-provision path below.
+                def _without_xml(snap):
+                    return {k: v for k, v in (snap or {}).items() if k != "xml"}
+
+                changed = force or lineup_id in self._owed or _without_xml(old) != _without_xml(new)
                 if not changed:
+                    if old is not None and old.get("xml") != new.get("xml"):
+                        self.baseline[lineup_id] = new
+                        self._persist()
                     return None
                 if refreshed is None:
                     refreshed = {}

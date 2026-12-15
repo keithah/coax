@@ -976,6 +976,24 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(self.request("/video/:/transcode/universal/session/nope99/0/0.m4s")[0].status, 404)
         self.assertNotIn(("GET", "/video/:/transcode/universal/session/nope99/0/0.m4s"), self.sidecar.requests)
 
+    def test_failed_livetv_stop_keeps_the_session_routed(self):
+        # A stop that never reaches the sidecar (502) must not forget the session: the client's
+        # retry and its segment fetches still route to the sidecar session until a stop lands.
+        livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
+        resp, _body = self.request(
+            "/video/:/transcode/universal/decision?path=%s&session=s9" % livetv_path, accept="application/json")
+        self.assertEqual(resp.status, 200)
+        saved = self.cfg["plex"]["identity_url"]
+        try:
+            self.cfg["plex"]["identity_url"] = "http://127.0.0.1:%d" % free_port()
+            resp, _body = self.request("/video/:/transcode/universal/stop?session=s9")
+            self.assertEqual(resp.status, 502)
+        finally:
+            self.cfg["plex"]["identity_url"] = saved
+        resp, body = self.request("/video/:/transcode/universal/session/s9/0/0.m4s", accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        self.assertEqual(json.loads(body)["path"], "/video/:/transcode/universal/session/s9/0/0.m4s")
+
     def test_coax_owned_transcode_session_wins_over_the_livetv_registry(self):
         # A livetv-marked decision naming a session coax itself owns must not register it as the
         # sidecar's, and a session registered before coax took it over must go back to the owned

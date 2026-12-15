@@ -760,6 +760,15 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
                        "lineups": [{"id": "main", "enabled": True, "channels": [1]}]}
         self.assertFalse(pvr.capabilities(off_channel, catalogs=cats)["drm"])
 
+    def test_uuid_less_channel_does_not_set_drm(self):
+        # channels() offers rows from output.listed_channels, which drops uuid-less
+        # channels: a complete stream only such a channel references is never offered
+        # with a drm block, so it must not flip the capability.
+        fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
+        complete = [{"stream_id": "9", "drm": dict(COMPLETE_DRM)}]
+        ch = {"id": 1, "streams": [{"provider": "fc1", "stream_id": "9"}]}   # no uuid
+        self.assertFalse(self._channel_ref_caps(fc_on, {"fc1": complete}, ch))
+
     def test_catalog_only_unused_stream_does_not_set_drm(self):
         # P3: the catalog-wide phase-2 scan is gone. A complete-DRM stream in an enabled
         # provider's catalog that no channel references (the caps() helper's cfg has no

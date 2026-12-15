@@ -80,7 +80,7 @@ def state_lock(provider_id):
 
 def _empty_state():
     return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False,
-            "drm": {}, "bridged": {}}
+            "drm": {}, "bridged": {}, "capture_cursor": 0}
 
 
 def load_state(provider_id):
@@ -411,7 +411,11 @@ def _catalog_drm(root, resolved):
     block = {}
     manifest = resolved.get("preview_url") or resolved.get("play_url") or ""
     if isinstance(manifest, str) and manifest:
-        block["manifest_url"] = root + manifest if manifest.startswith("/") else manifest
+        # The same resolution the pairing probe used: absolute as supplied, anything else
+        # (root-relative or bare) joined onto the provider base — never a bare relative
+        # string handed to Kodi as if it were an address.
+        block["manifest_url"] = manifest if "://" in manifest else \
+            root + (manifest if manifest.startswith("/") else "/" + manifest)
     block["license_url"] = license_url
     kind = resolved.get("license_type")
     if isinstance(kind, str) and kind.strip():
@@ -612,24 +616,32 @@ def resolve(provider, fc_id, deadline=None, gen=None):
                 entry[key] = {str(k): str(v) for k, v in headers.items()}
         outcome = _manifest_paired(provider, entry.get("preview_url") or play, deadline)
         if outcome == _TRANSIENT:
-            # No answer was reached (timeout/connection/5xx/deadline). When no earlier capture
-            # exists, leave the entry UNCAPTURED -- no license fields, no drm_unfetchable -- so
-            # fcsync's _captured() reads it as not-yet-captured and the next reconcile retries
-            # the pairing (bounded by BRIDGED_RESOLVE_PER_RUN). When a capture already landed
-            # (a channel re-resolved because its play address moved, after a pairing had
-            # already proved out), keep it: the fresh play_url/xmltv_id above stand, and the
-            # earlier preview/license/headers carry over untouched, so the catalog keeps
-            # emitting a DRM block proven against an earlier manifest instead of losing a
-            # working handoff to one flaky manifest read.
+            # No answer was reached (timeout/connection/5xx/deadline). The fresh
+            # play_url/xmltv_id always stand. An earlier capture is kept only when it was
+            # proved against the same manifest candidate this resolve just probed (the
+            # preview_url, or the play address when there is none): manifest and license
+            # stay together, so the catalog keeps emitting a working handoff instead of
+            # losing it to one flaky read. When the candidate moved, the earlier license
+            # was proved against a different manifest — drop it (the entry is UNCAPTURED:
+            # play address and XMLTV id only), so
+            # fcsync's _captured() reads it as not-yet-captured and the next reconcile
+            # retries the pairing (bounded by BRIDGED_RESOLVE_PER_RUN) instead of handing
+            # Kodi a stale license beside the new manifest indefinitely.
             log.info("FastChannels channel %s: its DRM manifest check did not complete (transient); "
-                     "leaving it uncaptured so the next sync retries (the bridge still plays it)", fc_id)
+                     "a capture proved against a different manifest is dropped so the next sync retries "
+                     "it (the bridge still plays it)", fc_id)
             with state_lock(provider.get("id")):
                 prior = load_state(provider.get("id"))["resolved"].get(fc_id) or {}
+            fresh_manifest = entry.get("preview_url") or entry["play_url"]
+            prior_manifest = prior.get("preview_url") or prior.get("play_url")
             entry = {"play_url": entry["play_url"], "xmltv_id": entry["xmltv_id"]}
-            for key in ("preview_url", "license_url", "license_type", "license_headers",
-                        "custom_headers", "drm_unfetchable"):
-                if key in prior:
-                    entry[key] = prior[key]
+            if prior_manifest and fresh_manifest == prior_manifest:
+                for key in ("preview_url", "license_url", "license_type", "license_headers",
+                            "custom_headers", "drm_unfetchable"):
+                    if key in prior:
+                        entry[key] = prior[key]
+            # Otherwise the fresh preview candidate goes too: a bare preview_url counts as
+            # captured, and keeping an unverified one would stop the retry.
         elif outcome == _UNFETCHABLE:
             entry["drm_unfetchable"] = True
             log.info("FastChannels channel %s: its DRM manifest did not answer anonymously as a DRM playlist; "

@@ -1539,14 +1539,21 @@ class PlexHandler(BaseHTTPRequestHandler):
             session.touch()
         self._answer(container())
 
+    def _livetv_stop(self, sid):
+        """Forward a livetv transcode stop; forget the session only once the sidecar confirms
+        it stopped (or is already gone). A transport failure raises before that, keeping the
+        routing so the client's retry — and its segment fetches — still reach the session."""
+        status = self._passthrough(self.command)
+        if status is None or status < 400 or status == 404:
+            self.service._livetv_transcodes.pop(sid, None)
+        return status
+
     def h_transcode_stop(self):
         if self._livetv_request():
-            self.service._livetv_transcodes.pop(self._session_id(), None)
-            return self._passthrough(self.command)
+            return self._livetv_stop(self._session_id())
         sid = self._session_id()
         if self._foreign_transcode(sid):
-            self.service._livetv_transcodes.pop(sid, None)
-            return self._passthrough(self.command)
+            return self._livetv_stop(sid)
         session = self.service.transcoder.get(sid)
         if session is None or self._started_conversion(sid, session.viewer, session.client_id):
             self.service.transcoder.stop(sid)
@@ -1819,6 +1826,7 @@ class PlexHandler(BaseHTTPRequestHandler):
             if method != "HEAD":
                 for chunk in resp.iter_content(64 * 1024):
                     self.wfile.write(chunk)
+            return resp.status_code
         finally:
             resp.close()
 
