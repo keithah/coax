@@ -794,15 +794,18 @@ class RowsTest(GuideCase):
         self.browser.prepare()
         self.assertEqual(len(builds), 2)
 
-    def test_prepare_tries_a_failed_build_once(self):
+    def test_prepare_retries_a_failed_build_on_the_next_tick(self):
         self.catalog("p1", stream("1", "Raccoon News"))
         self.keys()
         self.index("events")
         with mock.patch.object(browse, "_build", side_effect=RuntimeError("no")) as build:
             with self.assertRaises(RuntimeError):
                 self.browser.prepare()
-            self.browser.prepare()
-        self.assertEqual(build.call_count, 1)
+            # Stamps are only marked once a build lands, so the next tick retries it
+            # (a request would rebuild anyway; prepare must not skip the warm-up forever).
+            with self.assertRaises(RuntimeError):
+                self.browser.prepare()
+        self.assertEqual(build.call_count, 2)
         self.assertEqual(self.keys(), ["s:p1/1"])
 
     def test_prepare_is_quiet_with_nothing_to_show(self):

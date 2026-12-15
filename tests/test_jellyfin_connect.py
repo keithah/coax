@@ -189,10 +189,14 @@ class ConnectTests(unittest.TestCase):
         self.assertFalse(answer["ok"])
         self.assertIn("not mounted", answer["message"])
 
-    def test_the_api_key_is_still_a_fallback(self):
+    def test_the_api_key_takes_precedence_over_a_saved_token(self):
+        # A saved API key is the credential provisioning uses (it carries the admin
+        # rights); the Quick Connect token is the fallback when no key is saved.
         self.store.cfg["jellyfin"].update(api_key="key")
         self.assertEqual(jf.token_of(self.settings()), "key")
         self.store.cfg["jellyfin"].update(token=TOKEN)
+        self.assertEqual(jf.token_of(self.settings()), "key")
+        self.store.cfg["jellyfin"].update(api_key="")
         self.assertEqual(jf.token_of(self.settings()), TOKEN)
 
 
