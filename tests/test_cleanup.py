@@ -57,19 +57,19 @@ class CleanupTest(unittest.TestCase):
     def test_livetv_prog_files_of_existing_lineups_are_kept(self):
         # livetv-prog-<lineup>.xml is a lineup's programmes file (prog_path), in its own livetv-
         # namespace: kept however old while the lineup exists, aged out a day after it goes.
-        # xmltv-<lineup>.xml (the plain guide) follows the same rule, except that a legacy
-        # xmltv-prog-<lineup>.xml is an orphaned artifact of the pre-rename name and is deleted
-        # once old whatever the lineup — that name only ever held a programmes file, since a
-        # lineup's programmes now live at livetv-prog-<lineup>.xml.
+        # xmltv-<lineup>.xml (the plain guide) follows the same rule for every id:
+        # xmltv-prog-main.xml is the pre-rename programmes file of `main` and goes once
+        # old, while xmltv-prog-foo.xml is prog-foo's own guide and stays while it lives.
         old = 2 * cleanup.DAY
         with tempfile.TemporaryDirectory() as d:
             c = os.path.join(d, "data", "cache")
             names = {"livetv-prog-main.xml": True, "livetv-prog-gone.xml": False,
                      "xmltv-main.xml": True, "xmltv-gone.xml": False,
-                     "xmltv-prog-main.xml": False, "xmltv-prog-gone.xml": False}
+                     "xmltv-prog-main.xml": False, "xmltv-prog-gone.xml": False,
+                     "xmltv-prog-foo.xml": True}
             for name in names:
                 touch(os.path.join(c, name), old)
-            cleanup.run({"lineups": [{"id": "main"}]},
+            cleanup.run({"lineups": [{"id": "main"}, {"id": "prog-foo"}]},
                         os.path.join(d, "data"), tmp_dir=os.path.join(d, "tmp"))
             for name, keep in names.items():
                 self.assertEqual(os.path.exists(os.path.join(c, name)), keep, name)

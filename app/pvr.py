@@ -433,7 +433,8 @@ def capabilities(cfg, catalogs=None):
 
     The recorder block is inert in v1 (nothing reads it), so the answer is always "none".
     drm is data-driven under D-A1 Option 1 and counts exactly what stream_desc would emit
-    for a real channel: true only when some cfg channel's merged stream (the channel's main
+    for a real channel: true only when some channel an enabled lineup serves (a disabled
+    channel, or one in no enabled lineup, is never offered) has a merged stream (the channel's main
     catalog stream with its main ref's DRM fields merged in, _merged_stream -- the same merge
     and predicate stream_desc's step 1 runs) is complete, so a ref-only completion (a channel
     whose ref alone carries the missing manifest/license/type) flips the capability just as
@@ -448,11 +449,17 @@ def capabilities(cfg, catalogs=None):
     drm = False
     if D_A1_APPROVED and catalogs is not None:
         lookup = _capabilities_catalog_lookup(catalogs)
-        # Merged (catalog + main ref) completeness over every cfg channel's main ref: the same
-        # predicate stream_desc emits with, so a ref-only completion counts here too. There is
-        # deliberately no catalog-wide phase: an unreferenced catalog stream never flips this.
+        # Merged (catalog + main ref) completeness over the channels enabled lineups
+        # serve: the same predicate stream_desc emits with, so a ref-only completion
+        # counts here too. There is deliberately no catalog-wide phase: an unreferenced
+        # catalog stream never flips this, and neither does a channel no lineup offers.
+        served = set()
+        for lu in (cfg or {}).get("lineups") or []:
+            if isinstance(lu, dict) and lu.get("enabled") is not False:
+                served.update(str(c) for c in lu.get("channels") or [])
         for ch in (cfg or {}).get("channels") or []:
-            if not isinstance(ch, dict):
+            if not isinstance(ch, dict) or ch.get("enabled") is False \
+                    or str(ch.get("id")) not in served:
                 continue
             # Catalog-merged first; a ref-only completion (no catalog entry for the
             # channel's provider) still counts, like stream_desc with no lookup.

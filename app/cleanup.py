@@ -116,13 +116,12 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
             stale = m_prog.group(1) not in lineups and age > DAY
         elif m_guide:
             gid = m_guide.group(1)
-            if gid.startswith("prog-"):
-                # Legacy xmltv-prog-<lineup>.xml (the programmes file before the livetv- rename): a
-                # leftover artifact, deleted once old whatever the lineup — a live lineup's real guide
-                # is xmltv-<lineup>.xml, and its programmes are livetv-prog-<lineup>.xml.
-                stale = age > DAY
-            else:
-                stale = gid not in lineups and age > DAY
+            # A live lineup's own guide is kept however old — even when its id starts
+            # with prog- (then xmltv-prog-foo.xml IS prog-foo's guide, not a legacy
+            # programmes file). Everything else old goes, legacy xmltv-prog-* included:
+            # a legacy file's gid is prog-<lineup>, which is in lineups only when that
+            # very lineup exists, and then the file is its guide by the rule above.
+            stale = gid not in lineups and age > DAY
         elif m_index:
             stale = m_index.group(1) not in providers and age > DAY
         elif name.startswith("gracenote-index-") or name.startswith("lineup-numbers-"):

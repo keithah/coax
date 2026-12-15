@@ -158,9 +158,13 @@ class PvrChannelsCase(PvrCase):
         return status, data
 
     def add_fc_channel_ref(self):
-        """A channel whose main ref is fc1 stream 9 (the DRM fixture stream)."""
+        """A channel whose main ref is fc1 stream 9 (the DRM fixture stream), served by lineup main."""
         ch = _channel(3, "FC One", number="3", streams=[{"provider": "fc1", "stream_id": "9"}])
-        self.mutate(lambda cfg: cfg["channels"].append(ch))
+
+        def seed(cfg):
+            cfg["channels"].append(ch)
+            cfg["lineups"][0]["channels"].append(3)
+        self.mutate(seed)
 
     def add_fc_provider_with_catalog(self, streams):
         def seed(cfg):
@@ -682,7 +686,11 @@ class PvrCapabilitiesTests(PvrChannelsCase):
         self.assertIs(self.capabilities()["drm"], False)   # catalog-only: no channel refs stream 9
         # A channel on p1 stream 9 makes the merged stream complete, like stream_desc.
         ch = _channel(5, "Xtream DRM", streams=[{"provider": "p1", "stream_id": "9"}])
-        self.mutate(lambda cfg: cfg["channels"].append(ch))
+
+        def seed5(cfg):
+            cfg["channels"].append(ch)
+            cfg["lineups"][0]["channels"].append(5)
+        self.mutate(seed5)
         self.assertIs(self.capabilities()["drm"], True)
 
     def test_catalog_only_stream_does_not_set_drm(self):
@@ -711,7 +719,8 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
 
     def _channel_ref_caps(self, providers, streams_by_provider, ch):
         from app import pvr
-        cfg = {"providers": providers, "channels": [ch], "lineups": []}
+        cfg = {"providers": providers, "channels": [ch],
+               "lineups": [{"id": "main", "enabled": True, "channels": [ch["id"]]}]}
         return pvr.capabilities(cfg, catalogs=self.fake_catalogs(streams_by_provider))["drm"]
 
     def test_complete_counts_for_any_enabled_provider(self):
@@ -732,6 +741,24 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
                                                 {"p1": complete}, xt_ch))
         fairplay = [{"stream_id": "9", "drm": {**COMPLETE_DRM, "license_type": "fairplay"}}]
         self.assertFalse(self._channel_ref_caps(xtream_on, {"p1": fairplay}, xt_ch))
+
+    def test_unserved_or_disabled_channel_does_not_set_drm(self):
+        # The capability describes what Kodi is offered: a complete-DRM channel in no
+        # enabled lineup (or disabled itself) is never offered, so it must not flip drm.
+        from app import pvr
+        complete = [{"stream_id": "9", "drm": dict(COMPLETE_DRM)}]
+        fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
+        ch = {"id": 1, "uuid": "u1", "enabled": True,
+              "streams": [{"provider": "fc1", "stream_id": "9"}]}
+        cats = self.fake_catalogs({"fc1": complete})
+        unserved = {"providers": fc_on, "channels": [ch], "lineups": []}
+        self.assertFalse(pvr.capabilities(unserved, catalogs=cats)["drm"])
+        off_lineup = {"providers": fc_on, "channels": [ch],
+                      "lineups": [{"id": "main", "enabled": False, "channels": [1]}]}
+        self.assertFalse(pvr.capabilities(off_lineup, catalogs=cats)["drm"])
+        off_channel = {"providers": fc_on, "channels": [dict(ch, enabled=False)],
+                       "lineups": [{"id": "main", "enabled": True, "channels": [1]}]}
+        self.assertFalse(pvr.capabilities(off_channel, catalogs=cats)["drm"])
 
     def test_catalog_only_unused_stream_does_not_set_drm(self):
         # P3: the catalog-wide phase-2 scan is gone. A complete-DRM stream in an enabled
@@ -781,7 +808,8 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
                        "license_url": COMPLETE_DRM["license_url"]}]
         ch = {"id": 1, "uuid": "u1", "streams": [{"provider": "fc1", "stream_id": "9",
                                                   "drm_type": "widevine"}]}
-        cfg = {"providers": fc_on, "channels": [ch], "lineups": []}
+        cfg = {"providers": fc_on, "channels": [ch],
+               "lineups": [{"id": "main", "enabled": True, "channels": [1]}]}
         # The catalog alone is incomplete: no capability (and, after P3, a complete
         # unreferenced catalog stream would not flip it either).
         self.assertFalse(self.caps(fc_on, self.fake_catalogs({"fc1": incomplete}))["drm"])
@@ -793,7 +821,8 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
         self.assertIn("drm", desc)
         # Dormant otherwise: without the ref's drm_type nothing counts.
         ch_plain = {"id": 1, "uuid": "u1", "streams": [{"provider": "fc1", "stream_id": "9"}]}
-        cfg_plain = {"providers": fc_on, "channels": [ch_plain], "lineups": []}
+        cfg_plain = {"providers": fc_on, "channels": [ch_plain],
+                     "lineups": [{"id": "main", "enabled": True, "channels": [1]}]}
         self.assertFalse(pvr.capabilities(cfg_plain,
                                           catalogs=self.fake_catalogs({"fc1": incomplete}))["drm"])
 

@@ -701,6 +701,14 @@ class DvrAdminClientWriteTests(DvrTestCase):
                 self.assert400NoCalls(lambda cid=cid: dvradmin.set_client_setting(
                     self.cfg(), cid, "foo.bar", "v"))
 
+    def test_dot_segment_values_are_400_with_zero_calls(self):
+        # A "." / ".." value would travel as a bare dot segment (quote leaves dots
+        # unreserved): the path itself would change instead of naming a value.
+        for value in (".", ".."):
+            with self.subTest(value=value):
+                self.assert400NoCalls(lambda value=value: dvradmin.set_client_setting(
+                    self.cfg(), "cid1", "foo.bar", value))
+
     def test_bad_keys_are_400_with_zero_calls(self):
         for key in ("", ".", "..", "a/b", "a b", "a\tb", "a\nb", "a\x01b", "a\x7fb", "x" * 201, None, 123, ["a"]):
             with self.subTest(key=key):

@@ -328,6 +328,10 @@ def set_client_setting(cfg, cid, key, value, call=None):
     key = _key(key)
     if value is not None and not isinstance(value, str):
         raise channels_dvr.DvrError("client setting value must be a string or null", 400)
+    if value in (".", ".."):
+        # quote(value, safe="") leaves dots bare (unreserved), so a dot-segment value
+        # would rewrite the request path itself instead of naming a value under the key.
+        raise channels_dvr.DvrError("invalid client setting value %r" % (value,), 400)
     call = call or channels_dvr._call
     path = "/dvr/clients/settings/" + quote(cid, safe="") + "/" + quote(key, safe="")
     if value is None:
