@@ -1142,18 +1142,60 @@ class FacadeTest(unittest.TestCase):
         doc = json.loads(body)
         self.assertEqual([m.get("ratingKey") for m in doc["MediaContainer"]["Metadata"]], ["101"])   # the local VOD queue, still coax's
 
+    def test_untranslatable_livetv_queue_create_fails_closed(self):
+        # A successful create whose answer carries no recognizable queue id must not
+        # hand the client the sidecar's raw id unregistered (fail-open): 502 instead.
+        uri = urllib.parse.quote("device://tv.plex.grabbers.hdhomerun/1A2B3C4D", safe="")
+        original = SidecarHandler._reply
+
+        def idless_reply(handler, status, body, ctype="text/xml"):
+            if handler.command == "POST" and urllib.parse.urlsplit(handler.path).path == "/playQueues":
+                body = json.dumps({"MediaContainer": {"size": 0}})
+                return original(handler, 200, body, "application/json")
+            return original(handler, status, body, ctype)
+
+        with mock.patch.object(SidecarHandler, "_reply", idless_reply):
+            resp, body = self.request("/playQueues?type=video&uri=" + uri, method="POST", accept="application/json")
+        self.assertEqual(resp.status, 502, body)
+        self.assertNotIn(b"playQueueID", body)
+
+    def test_livetv_mappings_bound_to_a_previous_sidecar_stop_routing(self):
+        # Queue and transcode mappings name the sidecar that issued them: after the
+        # configured sidecar changes, a stale mapping must not address the replacement
+        # sidecar with the old raw ids.
+        uri = urllib.parse.quote("device://tv.plex.grabbers.hdhomerun/1A2B3C4D", safe="")
+        resp, body = self.request("/playQueues?type=video&uri=" + uri, method="POST", accept="application/json")
+        self.assertEqual(resp.status, 200, body)
+        visible = int(json.loads(body)["MediaContainer"]["PlayQueue"]["playQueueID"])
+        livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
+        resp, _body = self.request(
+            "/video/:/transcode/universal/decision?path=%s&session=s9" % livetv_path, accept="application/json")
+        self.assertEqual(resp.status, 200)
+        stale = "http://127.0.0.1:1"
+        with self.service._livetv_lock:
+            _u, h, sq = self.service._livetv_queues[visible][:3]
+            self.service._livetv_queues[visible] = (_u, h, sq, stale)
+            _u2, h2, _i2 = self.service._livetv_transcodes["s9"]
+            self.service._livetv_transcodes["s9"] = (_u2, h2, stale)
+        self.sidecar.requests.clear()
+        resp, _body = self.request("/playQueues/%d" % visible, accept="application/json")
+        self.assertEqual(resp.status, 404)
+        resp, _body = self.request("/video/:/transcode/universal/session/s9/0/0.m4s", accept="application/json")
+        self.assertEqual(resp.status, 404)
+        self.assertFalse([p for _m, p in self.sidecar.requests if "playQueues" in p or "session/s9" in p])
+
     def test_livetv_playqueue_registration_expires_and_renews(self):
         uri = urllib.parse.quote("device://tv.plex.grabbers.hdhomerun/1A2B3C4D", safe="")
         resp, body = self.request("/playQueues?type=video&uri=" + uri, method="POST", accept="application/json")
         self.assertEqual(resp.status, 200)
         visible = int(json.loads(body)["MediaContainer"]["PlayQueue"]["playQueueID"])
         with self.service._livetv_lock:
-            self.service._livetv_queues[visible] = (time.monotonic() + 10, plexserver._token_hash("good"), 77)
+            self.service._livetv_queues[visible] = (time.monotonic() + 10, plexserver._token_hash("good"), 77, self.service.identity_url())
         resp, _body = self.request("/playQueues/%d" % visible, accept="application/json")
         self.assertEqual(resp.status, 200)   # renewed on use
         with self.service._livetv_lock:
             self.assertGreater(self.service._livetv_queues[visible][0], time.monotonic() + 3600)
-            self.service._livetv_queues[visible] = (time.monotonic() - 1, plexserver._token_hash("good"), 77)
+            self.service._livetv_queues[visible] = (time.monotonic() - 1, plexserver._token_hash("good"), 77, self.service.identity_url())
         self.assertEqual(self.request("/playQueues/%d" % visible, accept="application/json")[0].status, 404)
 
     def test_livetv_transcode_session_fetches_pass_through(self):
@@ -1184,19 +1226,24 @@ class FacadeTest(unittest.TestCase):
         self.assertNotIn(("GET", "/video/:/transcode/universal/session/nope99/0/0.m4s"), self.sidecar.requests)
 
     def test_failed_livetv_stop_keeps_the_session_routed(self):
-        # A stop that never reaches the sidecar (502) must not forget the session: the client's
+        # A stop the sidecar refuses (500) must not forget the session: the client's
         # retry and its segment fetches still route to the sidecar session until a stop lands.
+        # (Injected at the sidecar, not by repointing identity_url: mappings are bound to
+        # the sidecar destination, and a changed destination invalidates them by design.)
         livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
         resp, _body = self.request(
             "/video/:/transcode/universal/decision?path=%s&session=s9" % livetv_path, accept="application/json")
         self.assertEqual(resp.status, 200)
-        saved = self.cfg["plex"]["identity_url"]
-        try:
-            self.cfg["plex"]["identity_url"] = "http://127.0.0.1:%d" % free_port()
+        original = SidecarHandler._reply
+
+        def refusing_stop(handler, status, body, ctype="text/xml"):
+            if handler.command == "GET" and "/transcode/universal/stop" in handler.path:
+                return original(handler, 500, b"boom", "text/plain")
+            return original(handler, status, body, ctype)
+
+        with mock.patch.object(SidecarHandler, "_reply", refusing_stop):
             resp, _body = self.request("/video/:/transcode/universal/stop?session=s9")
-            self.assertEqual(resp.status, 502)
-        finally:
-            self.cfg["plex"]["identity_url"] = saved
+        self.assertEqual(resp.status, 500)
         resp, body = self.request("/video/:/transcode/universal/session/s9/0/0.m4s", accept="application/json")
         self.assertEqual(resp.status, 200, body)
         self.assertEqual(json.loads(body)["path"], "/video/:/transcode/universal/session/s9/0/0.m4s")
@@ -1230,6 +1277,50 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(resp.status, 200)                          # the owner's own stop forgets it
         self.assertEqual(self.request(segment)[0].status, 404)
 
+    def test_a_stop_in_flight_delays_a_replacement_start_for_the_same_session(self):
+        # Per-session serialization: a replacement decision for the same client-chosen
+        # session id waits behind an in-flight stop, so the delayed stop cannot land on
+        # the sidecar after the new tune started there. Deterministic: the fake sidecar
+        # holds the stop response until the test releases it.
+        livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
+        segment = "/video/:/transcode/universal/session/s9/0/0.m4s"
+        resp, _body = self.request(
+            "/video/:/transcode/universal/decision?path=%s&session=s9" % livetv_path, accept="application/json")
+        self.assertEqual(resp.status, 200)
+        stop_started, release_stop = threading.Event(), threading.Event()
+        original = SidecarHandler._reply
+
+        def gated_reply(handler, status, body, ctype="text/xml"):
+            if handler.command == "GET" and "/transcode/universal/stop" in handler.path:
+                stop_started.set()
+                release_stop.wait(10)
+            return original(handler, status, body, ctype)
+
+        outcomes = {}
+
+        def run(name, path):
+            try:
+                outcomes[name] = self.request(path, accept="application/json")[0].status
+            except Exception as exc:  # noqa: BLE001 - surfaced by the assertions below
+                outcomes[name] = repr(exc)
+
+        with mock.patch.object(SidecarHandler, "_reply", gated_reply):
+            stopper = threading.Thread(target=run, args=("stop", "/video/:/transcode/universal/stop?session=s9"))
+            stopper.start()
+            self.assertTrue(stop_started.wait(10))   # the stop is in flight, holding the session lock
+            starter = threading.Thread(
+                target=run, args=("start", "/video/:/transcode/universal/decision?path=%s&session=s9" % livetv_path))
+            starter.start()
+            time.sleep(0.4)
+            self.assertNotIn("start", outcomes)      # the replacement start is serialized behind the stop
+            release_stop.set()
+            stopper.join(10)
+            starter.join(10)
+        self.assertEqual(outcomes, {"stop": 200, "start": 200})
+        resp, body = self.request(segment, accept="application/json")
+        self.assertEqual(resp.status, 200, body)     # the replacement tune routes
+        self.assertEqual(self.request("/video/:/transcode/universal/stop?session=s9")[0].status, 200)
+
     def test_livetv_registry_expiry_and_eviction(self):
         livetv_path = urllib.parse.quote("/livetv/sessions/s1/index.m3u8", safe="")
         registry = self.service._livetv_transcodes
@@ -1247,7 +1338,7 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(resp.status, 401, body)   # a wrong token is refused by the owned route's authorize
         # Expiry: past its deadline the registration no longer routes (owned 404, not the echo).
         with self.service._livetv_lock:
-            registry["exp1"] = (time.monotonic() - 1, plexserver._token_hash("good"))
+            registry["exp1"] = (time.monotonic() - 1, plexserver._token_hash("good"), self.service.identity_url())
         resp, body = self.request("/video/:/transcode/universal/session/exp1/0/0.m4s", accept="application/json")
         self.assertEqual(resp.status, 404, body)
         self.assertNotIn(b'"path"', body)
@@ -1268,7 +1359,7 @@ class FacadeTest(unittest.TestCase):
             registry.clear()
             now = time.monotonic()
             for i in range(1024):
-                registry["old%d" % i] = (now + plexserver.LIVETV_TRANSCODE_TTL, plexserver._token_hash("good"))
+                registry["old%d" % i] = (now + plexserver.LIVETV_TRANSCODE_TTL, plexserver._token_hash("good"), self.service.identity_url())
         try:
             resp, _body = self.request(
                 "/video/:/transcode/universal/decision?path=%s&session=new1" % livetv_path, accept="application/json")
@@ -1290,26 +1381,26 @@ class FacadeTest(unittest.TestCase):
         resp, _body = self.request(
             "/video/:/transcode/universal/decision?path=%s&session=s7" % livetv_path, accept="application/json")
         self.assertEqual(resp.status, 200)
-        saved = self.cfg["plex"]["identity_url"]
-        try:
-            self.cfg["plex"]["identity_url"] = "http://127.0.0.1:%d" % free_port()
+        original = SidecarHandler._reply
+
+        def refusing_ping(handler, status, body, ctype="text/xml"):
+            if handler.command == "GET" and "/transcode/universal/ping" in handler.path:
+                return original(handler, 500, b"boom", "text/plain")
+            return original(handler, status, body, ctype)
+
+        with mock.patch.object(SidecarHandler, "_reply", refusing_ping):
             resp, _body = self.request(
                 "/video/:/transcode/universal/ping?path=%s&session=s7" % livetv_path)
-            self.assertEqual(resp.status, 502)
-        finally:
-            self.cfg["plex"]["identity_url"] = saved
+        self.assertEqual(resp.status, 500)
         resp, body = self.request("/video/:/transcode/universal/session/s7/0/0.m4s", accept="application/json")
         self.assertEqual(resp.status, 200, body)   # routing kept: the sidecar echo, not the owned 404
         # Backdate the registration: now a failed ping rolls it back like a new one.
         with self.service._livetv_lock:
-            self.service._livetv_transcodes["s7"] = (time.monotonic() - 1, plexserver._token_hash("good"))
-        try:
-            self.cfg["plex"]["identity_url"] = "http://127.0.0.1:%d" % free_port()
+            self.service._livetv_transcodes["s7"] = (time.monotonic() - 1, plexserver._token_hash("good"), self.service.identity_url())
+        with mock.patch.object(SidecarHandler, "_reply", refusing_ping):
             resp, _body = self.request(
                 "/video/:/transcode/universal/ping?path=%s&session=s7" % livetv_path)
-            self.assertEqual(resp.status, 502)
-        finally:
-            self.cfg["plex"]["identity_url"] = saved
+        self.assertEqual(resp.status, 500)
         resp, body = self.request("/video/:/transcode/universal/session/s7/0/0.m4s", accept="application/json")
         self.assertEqual(resp.status, 404, body)
 
