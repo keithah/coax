@@ -5345,8 +5345,9 @@ class Handler(BaseHTTPRequestHandler):
         # delete returns as soon as the config write lands and the _gone markers are
         # seeded — the next background pass rechecks the lineup under its lock, sees
         # it gone, and removes its tuner/guide (a failure stays owed and retries).
-        # A pass that captured this lineup before the write waits on the syncer lock
-        # only for the brief seeding below, then rechecks the opt-in and stops.
+        # Seeding itself takes only the syncer's state lock (never the operation lock a
+        # pass holds), so it lands at once; a pass already running rechecks the lineup
+        # under its lock before provisioning, sees it gone, and stops.
         def mutate(c):
             find_lineup(c, lineup_id)
             c["lineups"] = [l for l in c["lineups"] if l["id"] != lineup_id]

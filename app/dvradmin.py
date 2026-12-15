@@ -560,7 +560,7 @@ def _poll_says_down(exc):
 
 
 def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
-             sleep=time.sleep, clock=time.monotonic, delivered=True):
+             sleep=time.sleep, clock=time.monotonic):
     """Poll GET /dvr until it reports the server up and recording enabled — strictly
     ``{"enabled": True}`` (missing, ``false``, ``0`` or ``"false"`` all read as not up:
     fail closed) — or ``timeout`` seconds pass (``poll`` seconds apart; ``sleep``/``clock``
@@ -573,24 +573,23 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
     failure is logged and ignored: the next poll decides, and up is never reported from
     anything but an enabled poll.
 
-    ``delivered=False`` means the restore dispatch was never answered (an unanswered PUT,
-    or a transport error on the upload): the restore may not have landed at all, in which
-    case the very first poll reads enabled and no bounce was ever observed. That first
-    enabled poll is not reported up — polling continues for an observed
-    down/disabled -> enabled transition, and if the server never goes down the result is
-    {"ok": False, "state": "unconfirmed", "path": …} (never a false "up"). A poll that
-    answers disabled/not-enabled, answers any HTTP error, or fails with a refused/reset
-    connection (the server process is gone right after dispatch) before the first enabled
-    one confirms the bounce happened, so the enabled poll after it reports up normally;
-    a timed-out poll confirms nothing (a transport hiccup is not a down transition). A
-    delivered dispatch is held to the same evidence: its first poll can race ahead of
-    the bounce it just triggered, so acceptance always needs the observed transition.
+    Acceptance always needs the observed transition: the restore dispatch may not have
+    landed at all (an unanswered PUT, a transport error on the upload), and even a
+    delivered dispatch's first poll can race ahead of the bounce it just triggered — an
+    enabled poll alone is never reported up. Polling continues for an observed
+    down/disabled -> enabled transition; a poll that answers disabled/not-enabled,
+    answers any HTTP error, or fails with a refused/reset connection (the server
+    process is gone right after dispatch) before the first enabled one confirms the
+    bounce happened, so the enabled poll after it reports up normally; a timed-out
+    poll confirms nothing (a transport hiccup is not a down transition). If the server
+    never goes down the result is {"ok": False, "state": "unconfirmed", "path": …}
+    (never a false "up").
 
     Returns {"ok": True, "state": "up", "path": …} once an enabled poll follows an
     observed down transition, else {"ok": False, "state": "still-down", "path": …} — or,
     when no transition was ever observed, "unconfirmed". Neither shape raises."""
     deadline = clock() + timeout
-    observed_down = False   # NOT preset from delivered: the first poll can race the bounce
+    observed_down = False   # acceptance needs an observed transition (see docstring)
     while True:
         up = False
         answered = False
@@ -642,8 +641,8 @@ def backup_restore(cfg, name, confirm=False, call=None, poll=RESTORE_POLL,
     (409 if a restore is already running). Sequence, all under the lock:
     1. GET /dvr and capture path (missing → DvrError 502, before any PUT);
     2. PUT /backups/restore {"Name": name} — an ``unanswered`` DvrError is the expected
-       bounce (the request may have been carried out and the answer lost), so proceed with
-       delivered=False: the tail reports ``unconfirmed``, never up, unless a poll observes
+       bounce (the request may have been carried out and the answer lost), so proceed to
+       polling: the tail reports ``unconfirmed``, never up, unless a poll observes
        the server down/disabled before it comes back enabled; any other DvrError propagates
        (restore refused, server presumed still up, no polling);
     3. _wait_up: poll, a re-enable POST on every failed (or not-enabled) poll, up only once
@@ -656,15 +655,14 @@ def backup_restore(cfg, name, confirm=False, call=None, poll=RESTORE_POLL,
     call = call or channels_dvr._call
     with _restore_lock():
         before_path = _before_path(cfg, call)
-        delivered = True
         try:
             call(cfg, "PUT", "/backups/restore", {"Name": name})
         except channels_dvr.DvrError as exc:
             if not getattr(exc, "unanswered", False):
                 raise
-            delivered = False               # never answered: the restore may not have landed
+            # never answered: the restore may not have landed — polling decides (above)
         return _wait_up(cfg, before_path, call, poll=poll, timeout=timeout,
-                        sleep=sleep, clock=clock, delivered=delivered)
+                        sleep=sleep, clock=clock)
 
 
 # Multipart parsing for restore-upload. Minimal stdlib-only parser (cgi is gone in 3.13):
@@ -970,7 +968,7 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
     (409 under contention). The storage path is captured via GET /dvr first (missing →
     DvrError 502 before any upload). A non-2xx answer is a DvrError 502 with the DVR's
     text truncated (the URL in the message is the DVR base only — no filename or secrets).
-    A transport failure enters the same _wait_up tail with delivered=False (the upload may
+    A transport failure enters the same _wait_up tail (the upload may
     have landed and bounced the DVR with the answer lost — polling decides, exactly like a
     named restore; an upload that never landed reads enabled on every poll, never gets a
     spurious re-enable POST, and reports ``unconfirmed``, not up),
@@ -996,13 +994,13 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
         except requests.RequestException as exc:
             # The answer was lost, not necessarily the upload: the DVR may have
             # taken the restore and bounced. Poll like a named restore, but
-            # delivered=False: an upload that never landed reads enabled on
-            # every poll and must come back unconfirmed (no re-enable POST),
-            # while a landed one gets the usual re-enable and reports up.
+            # An upload that never landed reads enabled on every poll and must come
+            # back unconfirmed (no re-enable POST), while a landed one gets the
+            # usual re-enable and reports up.
             log.warning("Channels DVR restore upload to %s did not answer; "
                         "polling whether the restore landed: %s", url, str(exc)[:300])
             return _wait_up(cfg, before_path, call, poll=poll, timeout=timeout,
-                            sleep=sleep, clock=clock, delivered=False)
+                            sleep=sleep, clock=clock)
         status = getattr(resp, "status_code", None)
         if status is None or not 200 <= status < 300:
             text = getattr(resp, "text", "") or ""

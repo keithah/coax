@@ -3136,7 +3136,8 @@ Quick Connect sign-in).
 - **Switching live TV off is a pause.** The tuners and guides stay in Jellyfin; coax just stops syncing them.
   *Sync live now* (on the Jellyfin card) pushes pending changes at once.
 - **Removing a lineup deletes only what coax made.** *Remove* on the lineup card deletes that lineup's tuner
-  and guide from Jellyfin and nothing else. Deleting the lineup itself removes them too.
+  and guide from Jellyfin and nothing else. Deleting the lineup itself queues the same removal (it runs on
+  the next sync pass while live TV is on; while live TV is off it waits).
 
 ## Live TV in Emby
 

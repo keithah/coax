@@ -1435,10 +1435,9 @@ class DvrAdminRestoreTests(DvrTestCase):
         self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
         self.assertNotIn(("POST", "/dvr"), seen)
 
-    def test_wait_up_delivered_false_never_up_without_observed_down(self):
-        # Direct _wait_up with an undelivered dispatch behind it: enabled polls
-        # forever and the server never goes down -> unconfirmed at the deadline,
-        # with zero re-enable POSTs.
+    def test_wait_up_never_up_without_observed_down(self):
+        # Direct _wait_up: enabled polls forever and the server never goes down ->
+        # unconfirmed at the deadline, with zero re-enable POSTs.
         clock = _FakeClock()
         seen = []
 
@@ -1452,7 +1451,7 @@ class DvrAdminRestoreTests(DvrTestCase):
 
         with self.assertLogs("coax.dvr", level="WARNING"):
             result = dvradmin._wait_up(self.cfg(), self.PATH, call, poll=1, timeout=2,
-                                       sleep=clock.sleep, clock=clock, delivered=False)
+                                       sleep=clock.sleep, clock=clock)
         self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
         self.assertNotIn(("POST", "/dvr"), seen)
 

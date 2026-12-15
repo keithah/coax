@@ -708,7 +708,17 @@ class LiveSyncer:
         # the Settings badge in web/pages/settings.js reads both keys.
         error = ""
         last_sync = None
-        for res in self.results.values():
+        # Snapshot the results first (retrying briefly): a pass thread replaces entries
+        # under the operation lock while this runs on an HTTP thread, and iterating the
+        # live dict could raise RuntimeError mid-read.
+        results = []
+        for _attempt in range(3):
+            try:
+                results = list(self.results.values())
+                break
+            except RuntimeError:
+                continue
+        for res in results:
             if res.get("at") and (last_sync is None or res["at"] > last_sync):
                 last_sync = res["at"]
             if not res.get("ok") and not error:
