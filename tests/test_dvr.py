@@ -1320,7 +1320,7 @@ class DvrAdminRestoreTests(DvrTestCase):
             if method == "GET" and path == "/dvr":
                 polls["n"] += 1
                 if polls["n"] == 1:
-                    return {"path": self.PATH}          # path capture, before the PUT
+                    return {"path": self.PATH, "enabled": True}   # capture, before the PUT
                 if polls["n"] == 2:
                     timed_out = dvr.DvrError("could not reach Channels DVR at http://dvr: "
                                              "Read timed out. (read timeout=10)")
@@ -1626,7 +1626,7 @@ class DvrAdminRestoreTests(DvrTestCase):
             if method == "GET" and path == "/dvr":
                 if not captured["done"]:
                     captured["done"] = True
-                    return {"path": self.PATH}
+                    return {"path": self.PATH, "enabled": True}
                 raise RuntimeError("poll boom")
             if method == "PUT" and path == "/backups/restore":
                 return True

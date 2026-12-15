@@ -519,8 +519,11 @@ class ResolveTests(unittest.TestCase):
         got = fastchannels.resolve(self.provider, "2709")
         want = {"play_url": "/play/aenetworks_tve/aetv.m3u8", "xmltv_id": "aenetworks_tve.aetv",
                 "preview_url": "/play/aenetworks_tve/aetv.m3u8"}
+        self.assertIsInstance(got.pop("captured_at"), float)   # stamped: fcsync refreshes it when stale
         self.assertEqual(got, want)
-        self.assertEqual(fastchannels.load_state("p9")["resolved"]["2709"], want)
+        stored = fastchannels.load_state("p9")["resolved"]["2709"]
+        self.assertIsInstance(stored.pop("captured_at"), float)
+        self.assertEqual(stored, want)
         self.assertEqual(self.previews()[0]["query"], {"detect": "0"})
 
     # -- Kodi handoff capture (Plan A Task 5): raw preview fields, never a guessed type ----------------------------
@@ -694,7 +697,7 @@ class ResolveTests(unittest.TestCase):
     def test_resolve_without_a_license_url_fetches_no_manifest_and_captures_no_drm_fields(self):
         self.serve_preview(channel={"license_url": None, "requires_drm_bridge": False})
         got = fastchannels.resolve(self.provider, "2709")
-        self.assertEqual(set(got), {"play_url", "xmltv_id", "preview_url"})
+        self.assertEqual(set(got), {"play_url", "xmltv_id", "preview_url", "captured_at"})
         self.assertEqual(self.manifest_requests(), [])    # clear channels pay no pairing read
 
     def test_resolve_waits_for_state_lock(self):

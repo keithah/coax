@@ -25,6 +25,7 @@ RETRY = 60          # after a failed sync, try again this soon (channels not yet
 # (re-resolved every pass: a play address can move) and only these extra capture resolves are capped. Deferred
 # channels wait for the next pass (periodic, on wake, or RETRY after a failure elsewhere); deferral is no error.
 BRIDGED_RESOLVE_PER_RUN = 25
+CAPTURE_TTL = 7 * 24 * 3600   # a bridged channel's Kodi capture (preview/license addresses) is re-resolved once older than this
 
 
 def desired(cfg, provider_id):
@@ -65,18 +66,23 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def _captured(entry):
-    """Whether a resolved entry already carries what a capture-aware resolve writes (fastchannels.resolve, since
-    the Kodi handoff capture): a preview address, a license address, or the unpaired mark. An entry without any
-    of them is uncaptured and is re-resolved: written before the capture existed (play address and XMLTV id
-    only), it is re-resolved once to upgrade it and then left alone; written after a TRANSIENT pairing failure,
-    resolve deliberately left it uncaptured (no license fields, no drm_unfetchable -- see
-    fastchannels._manifest_paired's tri-state), so it is retried on the next pass, still bounded by
-    BRIDGED_RESOLVE_PER_RUN. Only a definite outcome (paired, or the drm_unfetchable mark a definite non-DRM
-    answer sets) counts as captured and is trusted durably -- the same reuse stream_url and the catalog already
-    give a resolved entry, with no freshness window of its own. A channel that stops being bridged is
-    re-resolved every pass again like any other, so a stale capture is never pinned by this."""
-    return isinstance(entry, dict) and any(k in entry for k in ("preview_url", "license_url", "drm_unfetchable"))
+def _captured(entry, now=None):
+    """Whether a resolved entry already carries a fresh capture (fastchannels.resolve, since
+    the Kodi handoff capture): a preview address, a license address, or the unpaired mark,
+    stamped (captured_at) within CAPTURE_TTL. An entry without any of them is uncaptured and
+    is re-resolved: written before the capture existed (play address and XMLTV id only), it
+    is re-resolved once to upgrade it; written after a TRANSIENT pairing failure, resolve
+    deliberately left it uncaptured (no license fields, no drm_unfetchable -- see
+    fastchannels._manifest_paired's tri-state), so it is retried on the next pass, still
+    bounded by BRIDGED_RESOLVE_PER_RUN. A capture older than the TTL (or unstamped, from
+    before resolve stamped definite outcomes) is stale: preview/license addresses rotate,
+    and a bridged channel that stays bridged must re-resolve eventually or Kodi keeps the
+    stale handoff forever. A channel that stops being bridged is re-resolved every pass
+    again like any other, so a stale capture is never pinned by this either way."""
+    if not isinstance(entry, dict) or not any(k in entry for k in ("preview_url", "license_url", "drm_unfetchable")):
+        return False
+    stamp = entry.get("captured_at")
+    return isinstance(stamp, (int, float)) and (time.time() if now is None else now) - stamp < CAPTURE_TTL
 
 
 def _patch(provider, fc_id, on, name):

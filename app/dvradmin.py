@@ -624,12 +624,17 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
                 return {"ok": False, "state": "unconfirmed", "path": before_path}
             sleep(min(poll, remaining))
             continue
-        try:
-            call(cfg, "POST", "/dvr", {"path": before_path})
-        except Exception as post_exc:      # noqa: BLE001 - logged and ignored; the next
-            # poll decides (see the except above)
-            log.warning("Channels DVR restore: re-enable POST /dvr failed; "
-                        "polling decides: %s", post_exc)
+        # Re-enable only when there is something to recover: the server was enabled
+        # before dispatch, or a bounce was actually observed. A server disabled before
+        # dispatch whose restore never landed must not be enabled as a side effect of
+        # polling (it would end enabled while the result rightly reads unconfirmed).
+        if before_enabled or observed_down:
+            try:
+                call(cfg, "POST", "/dvr", {"path": before_path})
+            except Exception as post_exc:      # noqa: BLE001 - logged and ignored; the next
+                # poll decides (see the except above)
+                log.warning("Channels DVR restore: re-enable POST /dvr failed; "
+                            "polling decides: %s", post_exc)
         remaining = deadline - clock()
         if remaining <= 0:
             # One confirming read for the POST just sent: it may have landed at the deadline.

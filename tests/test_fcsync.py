@@ -240,7 +240,8 @@ class ReconcileTests(FcCase):
         self.bridged_pages(COOKING, LOCAL)
         provider = self.bridged_provider(COOKING, LOCAL)
         captured = {"play_url": "/play/cooking.m3u8", "xmltv_id": "src.cooking",
-                    "preview_url": "/preview/cooking.m3u8", "license_url": "https://lic.example/cooking"}
+                    "preview_url": "/preview/cooking.m3u8", "license_url": "https://lic.example/cooking",
+                    "captured_at": time.time()}
         fastchannels.save_state("p9", {"resolved": {
             COOKING: captured,
             LOCAL: {"play_url": "/old.m3u8", "xmltv_id": "x"}}})   # written before the capture existed

@@ -633,6 +633,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
     if isinstance(preview_url, str) and preview_url:
         entry["preview_url"] = preview_url
     license_url = _preview_text(data, channel, ("license_url",))
+    outcome = None   # no pairing probe ran (no license_url): the fields just read are fresh, stamped below
     if license_url:
         entry["license_url"] = license_url
         kind = _preview_text(data, channel, ("license_type", "drm_type", "type"))
@@ -684,12 +685,16 @@ def resolve(provider, fc_id, deadline=None, gen=None):
                             entry[key] = fresh[key]
                         elif key in prior:
                             entry[key] = prior[key]
+                    if isinstance(prior.get("captured_at"), (int, float)):
+                        entry["captured_at"] = prior["captured_at"]   # kept capture, kept age: fcsync refreshes it when stale
             # Otherwise the fresh preview candidate goes too: a bare preview_url counts as
             # captured, and keeping an unverified one would stop the retry.
         elif outcome == _UNFETCHABLE:
             entry["drm_unfetchable"] = True
             log.info("FastChannels channel %s: its DRM manifest did not answer anonymously as a DRM playlist; "
                      "no Kodi DRM handoff for it (the bridge still plays it)", fc_id)
+    if outcome != _TRANSIENT:
+        entry["captured_at"] = time.time()   # a definite outcome now: fcsync re-resolves once it ages out
     with state_lock(provider.get("id")):
         if gen is not None and gen != resets(provider.get("id")):
             return entry

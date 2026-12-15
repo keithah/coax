@@ -267,8 +267,14 @@ def main(argv=None):
         log.exception("FastChannels sync failed to start")
         app.fcsync = None
     def _guide_prepare():     # the browser is made in the timer's thread; livetv documents follow the same cadence
-        app.browser.prepare()
-        importlib.import_module("app.guide.livetv").prepare_lineups(store.get(), app.browser)
+        try:
+            app.browser.prepare()
+        except Exception:     # noqa: BLE001 - a failed warm-up must not skip the livetv documents this tick
+            log.exception("guide browser warm-up failed; preparing livetv guides anyway")
+        try:
+            importlib.import_module("app.guide.livetv").prepare_lineups(store.get(), app.browser)
+        except Exception:     # noqa: BLE001 - livetv preparation failure stays this tick's problem only
+            log.exception("livetv guide preparation failed")
     app.guide = start_guide(store, _guide_prepare)
     app.sports = start_sports(store, app.health)
     try:
