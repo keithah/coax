@@ -1457,7 +1457,8 @@ function useFirstPreview(providerId, channels) {
     // Recompute from the hydrated streams (availability flags intact), not the submitted refs.
     const pool = ch.afterStreams || [];
     const isChoice = (s) => String(s.provider) === String(choice.provider) && String(s.stream_id) === String(choice.stream_id);
-    ch.afterStreams = [(pool.find(isChoice) || choice), ...pool.filter((s) => !isChoice(s))];
+    // Synthetic match streams from an earlier choice leave the pool: only the chosen one stays.
+    ch.afterStreams = [(pool.find(isChoice) || choice), ...pool.filter((s) => !isChoice(s) && !s.synthetic)];
     const win = effectiveFirst(ch.afterStreams, S.providers || []);
     ch.winnerAfter = win ? {provider: String(win.provider), stream_id: String(win.stream_id), name: win.name} : null;
     ch.playsFirst = !!win && String(win.provider) === String(choice.provider) && String(win.stream_id) === String(choice.stream_id);

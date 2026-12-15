@@ -1241,36 +1241,50 @@ class Syncer:
                     from app.guide import output as _output
                     return "hls" if len(parts) > 1 and _output._channel_hls_served(cfg, lineup, ch) else "ts"
 
-                def record_held(part):
+                def record_held(part, was_refused):
                     # The numbers the DVR holds for the channels this (refused) part would write
                     # now, recorded with the refusal itself: a restart between the refusal save
                     # and the end-of-pass record would otherwise lose the renumber the retry
                     # must force-refresh the guide for. Selection is by the NEW snapshot's part
                     # assignment (a channel that migrated parts belongs to the write that will
                     # carry it), values are the OLD snapshot's numbers (what the DVR has).
+                    # A channel with no entry yet is added on any refused pass — including one
+                    # that migrated INTO this part after the first refusal — except when its old
+                    # part was itself refused before this pass: the baseline advanced past its
+                    # number while refused, so the DVR never applied it and recording it would
+                    # force a needless refresh (the first applied number already held stands).
                     from app.guide import output as _output
                     by_tvg = {_output.tvg_id(ch): ch for ch in cfg.get("channels") or []}
                     held = self._held_numbers.setdefault(lineup_id, {})
                     new_parts = new.get("channel_parts") or {}
+                    old_parts = old.get("channel_parts") or {}
                     for cid, num in (old.get("numbers") or {}).items():
+                        if cid in held.get(part, {}):
+                            continue
                         sel = new_parts.get(cid)
                         if sel is None:
                             ch = by_tvg.get(cid)
                             if ch is None:
                                 continue
                             sel = channel_part(ch)
-                        if sel == part:
-                            held.setdefault(part, {}).setdefault(cid, num)
+                        if sel != part:
+                            continue
+                        old_part = old_parts.get(cid)
+                        if old_part is None:
+                            ch = by_tvg.get(cid)
+                            if ch is None:
+                                continue
+                            old_part = channel_part(ch)
+                        if old_part in was_refused:
+                            continue
+                        held.setdefault(part, {})[cid] = num
 
                 def refuse(part, clash, verb):
-                    fresh = part not in self._refused.get(lineup_id, ())
+                    was_refused = set(self._refused.get(lineup_id, ()))
+                    fresh = part not in was_refused
                     refused_parts.add(part)
                     self._refused.setdefault(lineup_id, set()).add(part)
-                    # Only the first refusal records held numbers: the baseline advances past
-                    # unapplied numbers on every refused pass, so recording again later could
-                    # store a number the DVR never applied and force a needless guide refresh.
-                    if fresh:
-                        record_held(part)
+                    record_held(part, was_refused)
                     self._save_guide_state()   # persisted together: a restart must not strand the owed write
                     result.update(ok=False, error="lineup %s would share Channels DVR source %s with lineup %s; "
                                                   "refusing to %s it (delete one lineup and recreate it under "
@@ -1427,6 +1441,10 @@ class Syncer:
             except Exception as exc:  # noqa: BLE001 - the syncer must never raise
                 result.update(ok=False, error=str(exc))
                 log.exception("Channels DVR sync for lineup %s failed", lineup_id)
+            # The public refreshed flag counts completed refreshes (attempted ones are internal,
+            # for _did_push): recomputed here, after the except blocks, so a part that completed
+            # before a later part failed still reports refreshed (the per-part flags are stripped).
+            result["refreshed"] = bool(result.get("refreshed_ts") or result.get("refreshed_hls"))
             # The per-part flags above exist only so _did_push can see a partial push on the dict
             # this pass returns; the stored (and API-returned) result keeps the public shape.
             self.results[lineup_id] = {k: v for k, v in result.items()

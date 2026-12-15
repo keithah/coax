@@ -313,7 +313,7 @@ export function planUseFirst(providerId, channels, matches, providers = []) {
         from: labelOf(flow),
         to: choices[0],
         choices
-      }, [{provider: pid, stream_id: choices[0].stream_id, name: choices[0].name}, ...uniq]));
+      }, [{provider: pid, stream_id: choices[0].stream_id, name: choices[0].name, synthetic: true}, ...uniq]));
       continue;
     }
 
