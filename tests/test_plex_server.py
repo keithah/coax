@@ -958,6 +958,18 @@ class FacadeTest(unittest.TestCase):
         self.assertEqual(self.request(
             "/video/:/transcode/universal/decision?path=%2Flibrary%2Fmetadata%2F999999")[0].status, 404)
 
+    def test_providers_answer_without_a_library(self):
+        # Library failed to load at startup (service.library is None): /media/providers
+        # still answers, with the sidecar's Live TV providers merged in.
+        saved_library = self.service.library
+        try:
+            self.service.library = None
+            box = self.json("/media/providers", token="movies")
+        finally:
+            self.service.library = saved_library
+        identifiers = [p["identifier"] for p in box["MediaProvider"]]
+        self.assertIn("tv.plex.providers.epg.xmltv:2", identifiers)
+
     def test_live_switch_off_blocks_livetv_forwarding(self):
         # Live TV off: livetv-marked playback falls through to the owned routes (404, not
         # the sidecar echo), direct livetv passthrough paths are refused before the
@@ -988,6 +1000,21 @@ class FacadeTest(unittest.TestCase):
         lib = library_mod.PlexLibrary(lambda: cfg, lambda: "")
         self.assertEqual([s["count"] for s in lib.section_list()], [0, 0])
         self.assertFalse(lib._changed(lib._current()))   # stable: no rebuild on every recheck
+
+    def test_late_livetv_timeline_is_acknowledged_when_live_is_off(self):
+        # A livetv timeline arriving after live was switched off is acked locally without
+        # the owned stopped handling (which would stop_viewer the client's VOD conversion).
+        saved = self.cfg["plex"]["live_enabled"]
+        try:
+            self.cfg["plex"]["live_enabled"] = False
+            key = urllib.parse.quote("/livetv/sessions/s1", safe="")
+            resp, body = self.request("/:/timeline?key=%s&state=stopped&time=1000" % key,
+                                      accept="application/json")
+            self.assertEqual(resp.status, 200, body)
+            self.assertIn(b"MediaContainer", body)
+            self.assertNotIn(b'"path"', body)
+        finally:
+            self.cfg["plex"]["live_enabled"] = saved
 
     def test_livetv_playqueue_followups_pass_through(self):
         # The sidecar's queue id from a livetv create is remembered: its GET/PUT/DELETE

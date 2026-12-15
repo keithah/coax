@@ -462,38 +462,35 @@ class FallbackCopyTest(LivetvCase):
         ch2_progs = [p for p in progs if p.get("channel") == "coax-2"]
         self.assertEqual(len(ch2_progs), 0)
 
-    def test_fallback_corrupt_today_file_tolerated(self):
-        """CORRUPT (truncated XML) today's-lineup fallback file is tolerated (L3).
-
-        A truncated or otherwise malformed XMLTV file must not abort generation.
-        The channel gets a shell-only entry; no programme elements are emitted for it.
-        """
+    def test_fallback_corrupt_today_file_keeps_the_previous_guide(self):
+        """A truncated/corrupt fallback XMLTV must not install a shell-only guide as a
+        successful build: generation keeps the previous document byte-for-byte (and
+        records no built key), so the next pass retries instead of caching the hole."""
         ch2 = _channel(2, "Sports Two")
         cfg = _cfg([ch2], [_lineup("main", [2])])
+        browser = StubBrowser({})
 
-        # Write a truncated/corrupt XML file (cut off mid-element)
-        path = output.xmltv_path("main")
-        with open(path, "w", encoding="utf-8") as f:
+        # A good build first (no fallback file yet: shell-only document on disk).
+        today_path = output.xmltv_path("main")
+        if os.path.exists(today_path):
+            os.unlink(today_path)
+        previous = livetv.generate("main", cfg, browser, now=NOW)
+        self.assertIsNotNone(previous)
+        with open(previous, encoding="utf-8") as f:
+            before = f.read()
+
+        # Corrupt the fallback file (cut off mid-element) and regenerate.
+        with open(today_path, "w", encoding="utf-8") as f:
             f.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">\n')
             f.write('  <programme start="20250601120000 +0000" stop="20250601130000 +0000" channel="coax-2">')
             f.write('<title>Truncated')
             # Intentionally NOT closed — truncated XML
 
-        browser = StubBrowser({})
-        result = livetv.generate("main", cfg, browser, now=NOW)
-        # Generation must succeed (not raise, not return None)
-        self.assertIsNotNone(result)
-        root = ET.parse(result).getroot()
-
-        # Channel 2 shell is present
-        channels = root.findall("channel")
-        ids = {ch.get("id") for ch in channels}
-        self.assertIn("coax-2", ids)
-
-        # No programmes copied from the corrupt file
-        progs = root.findall("programme")
-        ch2_progs = [p for p in progs if p.get("channel") == "coax-2"]
-        self.assertEqual(len(ch2_progs), 0)
+        with self.assertLogs("coax.guide.livetv", level="ERROR"):
+            result = livetv.generate("main", cfg, browser, now=NOW)
+        self.assertEqual(result, previous)
+        with open(previous, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)   # previous document untouched, no shells installed
 
     def test_fallback_out_of_window_programme_not_copied(self):
         """A programme in today's file that is entirely outside the generation window is NOT copied (L4).

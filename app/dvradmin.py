@@ -101,7 +101,7 @@ def client_settings(cfg, cid, call=None):
     while a known client that inherits everything returns {}."""
     channels_dvr.require_on(cfg)
     call = call or channels_dvr._call
-    path = "/dvr/clients/settings/" + quote(str(cid), safe="")
+    path = "/dvr/clients/settings/" + quote(_cid(cid), safe="")   # same dot-segment guard as the writes
     data = call(cfg, "GET", path, missing_ok=True)
     if data is None:
         raise channels_dvr.DvrError("unknown Channels DVR client %s" % (cid,), 404)
@@ -582,14 +582,15 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
     answers disabled/not-enabled, answers any HTTP error, or fails with a refused/reset
     connection (the server process is gone right after dispatch) before the first enabled
     one confirms the bounce happened, so the enabled poll after it reports up normally;
-    a timed-out poll confirms nothing (a transport hiccup is not a down transition).
+    a timed-out poll confirms nothing (a transport hiccup is not a down transition). A
+    delivered dispatch is held to the same evidence: its first poll can race ahead of
+    the bounce it just triggered, so acceptance always needs the observed transition.
 
-    Returns {"ok": True, "state": "up", "path": …} once an enabled poll is accepted (which
-    may be the first, if the restore was delivered and the server never went away), else
-    {"ok": False, "state": "still-down", "path": …} — or, for an undelivered dispatch that
-    never went down, "unconfirmed". Neither shape raises."""
+    Returns {"ok": True, "state": "up", "path": …} once an enabled poll follows an
+    observed down transition, else {"ok": False, "state": "still-down", "path": …} — or,
+    when no transition was ever observed, "unconfirmed". Neither shape raises."""
     deadline = clock() + timeout
-    observed_down = delivered                     # a delivered restore is taken to have bounced
+    observed_down = False   # NOT preset from delivered: the first poll can race the bounce
     while True:
         up = False
         answered = False

@@ -616,8 +616,10 @@ def _programme_elem(p, coax_id):
 
 def _write_fallback(f, cfg, lineup_id, channels, window_start, window_stop):
     """Copy in-window, non-filler programmes from today's cached XMLTV file for channels
-    that the browser returned nothing for. Errors are caught locally: a missing or corrupt
-    file just means those channels get shell only; generation is not aborted.
+    that the browser returned nothing for. A missing file just means those channels get
+    shell only. A corrupt or unreadable existing file propagates (like game_entries):
+    generate() keeps the previous document and records no built key, so the next pass
+    retries instead of caching a shell-only guide until some unrelated input changes.
 
     Uses streaming iterparse (start+end events, elem.clear() / root.clear() after each
     top-level element) following the xmltv._rewrite_events precedent.
@@ -670,7 +672,9 @@ def _write_fallback(f, cfg, lineup_id, channels, window_start, window_stop):
                 if root is not None:
                     root.clear()
     except Exception:
-        log.exception("livetv: fallback copy failed for lineup %s (channel gets shell only)", lineup_id)
+        log.exception("livetv: fallback copy failed for lineup %s (keeping the previous guide; "
+                      "the next pass retries)", lineup_id)
+        raise
 
 
 def _parse_stamp(stamp):

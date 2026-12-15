@@ -514,6 +514,12 @@ class Jellyfin:
             # it by Id/path and re-points it; Remove in the window can still delete it).
             tuner_fields = {"tuner_id": tuner_id, "name": name, "url": m3u_url, "xmltv_url": xml_url,
                             "base_url": ((cfg.get("server") or {}).get("base_url") or "")}
+            if tuner_id != recorded_tuner and \
+                    str(entry.get("dest_url") or "").strip().rstrip("/") != dest_url:
+                # The recorded guide belongs to the previous destination (this save re-stamps
+                # the entry for dest_url): clear its id here, or a later retry/Remove on this
+                # server could adopt or delete an unrelated guide carrying that id.
+                tuner_fields["guide_id"] = ""
             self._live_save(lineup_id, dest_url=dest_url, **tuner_fields)
             entry = dict(self.state["livetv"][lineup_id])
             entry.setdefault("added_at", now)

@@ -390,10 +390,14 @@ class DvrAdminReadTests(DvrTestCase):
         self.assertEqual(ctx.exception.status, 404)
         self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/nope")])
 
-    def test_client_settings_quotes_the_cid_segment(self):
-        self.fake.client_settings["a/b c"] = {"x": "y"}
-        self.assertEqual(dvradmin.client_settings(self.cfg(), "a/b c"), {"x": "y"})
-        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/a%2Fb%20c")])
+    def test_client_settings_rejects_dot_and_slash_cid_segments(self):
+        # _cid guards the read path too: a slash or dot-segment cid can never become a
+        # path traversal to /dvr/clients (the write paths already rejected these).
+        for cid in ("a/b c", "..", "."):
+            with self.assertRaises(dvr.DvrError) as ctx:
+                dvradmin.client_settings(self.cfg(), cid)
+            self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(self.fake.calls(), [])
 
     def test_client_settings_null_via_injected_call_raises_404(self):
         seen = []
@@ -1274,15 +1278,18 @@ class DvrAdminRestoreTests(DvrTestCase):
         self.assertEqual(clock.slept, [2, 2])
         self.assertRestoreLockFree()
 
-    def test_restore_first_poll_already_up_never_reenables(self):
+    def test_restore_delivered_first_poll_up_without_bounce_is_unconfirmed(self):
+        # A delivered PUT whose first poll already reads enabled raced ahead of the bounce
+        # it triggered: acceptance needs the observed transition either way, so with the
+        # fake never going down the restore stays unconfirmed to the deadline — and no
+        # re-enable POST is ever sent to a server that is already up.
         clock = _FakeClock()
         seen, call = self.injected_restore(fail_polls=0)
         result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
                                          poll=2, timeout=30, sleep=clock.sleep, clock=clock)
-        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
-        self.assertEqual([(m, p) for m, p, _b, _t in seen],
-                         [("GET", "/dvr"), ("PUT", "/backups/restore"), ("GET", "/dvr")])
-        self.assertEqual(clock.slept, [])
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
+        self.assertFalse(any(m == "POST" for m, _p, _b, _t in seen))
+        self.assertRestoreLockFree()
 
     def test_restore_unanswered_put_is_the_expected_bounce_and_proceeds(self):
         lost = dvr.DvrError("could not reach Channels DVR")
@@ -1411,16 +1418,22 @@ class DvrAdminRestoreTests(DvrTestCase):
                 self.assertEqual(result, {"ok": False, "state": "still-down", "path": self.PATH})
                 self.assertEqual(polls.count(("POST", "/dvr")), 3)      # one per poll
 
-    def test_wait_up_enabled_true_literal_is_up_on_first_poll(self):
+    def test_wait_up_enabled_without_transition_is_unconfirmed(self):
+        # An enabled first poll alone is not acceptance — it can race ahead of the
+        # bounce a delivered restore just triggered. Without an observed down
+        # transition the result is unconfirmed at the deadline, never up, and no
+        # re-enable POST goes to a server that is already up.
         clock = _FakeClock()
+        seen = []
 
         def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path))
             return {"path": self.PATH, "enabled": True}
 
-        result = dvradmin._wait_up(self.cfg(), self.PATH, call, poll=1, timeout=30,
+        result = dvradmin._wait_up(self.cfg(), self.PATH, call, poll=1, timeout=3,
                                    sleep=clock.sleep, clock=clock)
-        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
-        self.assertEqual(clock.slept, [])
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
+        self.assertNotIn(("POST", "/dvr"), seen)
 
     def test_wait_up_delivered_false_never_up_without_observed_down(self):
         # Direct _wait_up with an undelivered dispatch behind it: enabled polls
@@ -1569,9 +1582,10 @@ class DvrAdminRestoreTests(DvrTestCase):
         self.assertTrue(any("re-enable" in line for line in logs.output), logs.output)
         self.assertEqual(len([s for s in seen if s[0] == "POST"]), 1)
 
-    def test_restore_poll_raising_non_dvr_error_degrades_to_still_down(self):
+    def test_restore_poll_raising_non_dvr_error_degrades_to_unconfirmed(self):
         # A poll that raises anything other than DvrError is a failed poll, not a
-        # crash: one re-enable POST on the first failed poll, then still-down.
+        # crash: one re-enable POST on the first failed poll, then unconfirmed — an
+        # unexpected failure proves no bounce (only answered/refused polls say down).
         seen = []
         captured = {"done": False}
 
@@ -1592,7 +1606,7 @@ class DvrAdminRestoreTests(DvrTestCase):
         with self.assertLogs("coax.dvr", level="WARNING") as logs:
             result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
                                              poll=1, timeout=0, sleep=clock.sleep, clock=clock)
-        self.assertEqual(result, {"ok": False, "state": "still-down", "path": self.PATH})
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
         self.assertEqual(seen, [
             ("GET", "/dvr", None),
             ("PUT", "/backups/restore", {"Name": "b.zip"}),

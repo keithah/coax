@@ -106,6 +106,29 @@ class LiveSyncerTest(unittest.TestCase):
         self.assertEqual(self.fake.calls, [])
         self.assertEqual(self.refreshes, [])
 
+    def test_config_change_during_guide_rebuild_stays_owed(self):
+        # A save landing while the pass rebuilds the guide leaves that guide built from
+        # the pre-edit config: the lineup stays owed (next pass rebuilds + reprovisions)
+        # instead of recording the new snapshot as applied over a stale guide.
+        orig_refresh = self.syncer.xmltv_refresh
+
+        def refresh(cfg):
+            result = orig_refresh(cfg)
+            self.cfg["channels"][0]["name"] = "Three"   # save lands during the rebuild
+            return result
+
+        self.syncer.xmltv_refresh = refresh
+        # Production ConfigStore.get() returns a copy: the pass's cfg is a snapshot, so a
+        # mid-refresh save diverges from it (the fake store returns the live dict).
+        self.store.get = lambda: copy.deepcopy(self.cfg)
+        self.cfg["channels"][0]["name"] = "Two"   # the change that triggers this pass
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main")])
+        self.assertIn("main", self.syncer._owed)
+        self.syncer.sync_all()
+        self.assertEqual(self.fake.provisions(), [("provision", "main"), ("provision", "main")])
+        self.assertNotIn("main", self.syncer._owed)
+
     def test_queue_returns_while_a_pass_holds_the_lock(self):
         # queue() must not wait behind a provisioning pass holding the operation lock
         # across remote calls: the marking runs under the separate state lock, so it

@@ -256,13 +256,27 @@ class LiveSyncer:
             return
         try:
             from app.providers.catalog import atomic_write_json
-            atomic_write_json(path, {
-                "version": 1,
-                "dest_url": _dest_identity(self.store.get(), self.dest),
-                "applied": self.baseline,
-                "owed": sorted(self._owed),
-                "gone": sorted(self._gone),
-            })
+            # Copy first (retrying briefly): a pass thread mutates these collections under
+            # the operation lock while a queue/seed marking persists under _state_lock;
+            # serializing the live dicts could raise RuntimeError mid-copy and lose the
+            # very intent this persist exists to save. The copies are private once taken.
+            payload = None
+            for _attempt in range(3):
+                try:
+                    payload = {
+                        "version": 1,
+                        "dest_url": _dest_identity(self.store.get(), self.dest),
+                        "applied": dict(self.baseline),
+                        "owed": sorted(self._owed),
+                        "gone": sorted(self._gone),
+                    }
+                    break
+                except RuntimeError:
+                    continue
+            if payload is None:
+                log.warning("%s live: could not snapshot state (collections kept changing)", self.dest)
+                return
+            atomic_write_json(path, payload)
         except Exception:  # noqa: BLE001 - state saving must never break a sync pass
             log.exception("%s live: could not save state", self.dest)
 
@@ -533,6 +547,11 @@ class LiveSyncer:
                                 entry.get("error") or "not rebuilt")
                 else:
                     refresh_failed = False
+                # A save landing during the rebuild leaves the guide file built from the
+                # pass-start config while the connector provisions the current one: keep
+                # the lineup owed so the next pass rebuilds the guide from current config.
+                guide_stale = _sans_xml(self.snapshot_func(cfg, lineup_id)) != _sans_xml(
+                    self.snapshot_func(self.store.get(), lineup_id))
                 # Record only the snapshot provisioning is about to apply. Re-reading the config
                 # after the remote writes could mark a Base URL (or row) change that arrived
                 # mid-flight as already pushed; taking it before the call leaves it for the next
@@ -543,7 +562,7 @@ class LiveSyncer:
                 answer = self.connector.provision(lineup_id)
                 result["created"] = bool((answer or {}).get("created"))
                 self.baseline[lineup_id] = applied
-                if refresh_failed or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
+                if refresh_failed or guide_stale or _sans_xml(self.snapshot_func(self.store.get(), lineup_id)) != _sans_xml(applied):
                     # The guide rebuild did not land, or the config moved while the connector
                     # was provisioning (it may have applied inputs other than `applied`):
                     # keep the lineup owed so the next pass retries whole instead of
