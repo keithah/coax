@@ -1033,7 +1033,16 @@ async function disconnectJellyfin() {
   try { await api.jellyfinDisconnect(); }
   catch (e) { toastError("Could not disconnect from Jellyfin", e); return; }
   cfg.jellyfin = { ...(cfg.jellyfin || {}), token: "", user: "" };
-  if (!cfg.jellyfin.api_key) { cfg.jellyfin.enabled = false; const sw = $("[data-jf='enabled']", root); if (sw && !dirty) { sw.checked = false; draft.jellyfin.enabled = false; } }
+  if (!cfg.jellyfin.api_key) {
+    # The server pauses both outputs when no credential remains: mirror both here, or
+    # the live switch stays on over a credential-less config and the next save blocks.
+    cfg.jellyfin.enabled = false; cfg.jellyfin.live_enabled = false;
+    if (!dirty) {
+      draft.jellyfin.enabled = false; draft.jellyfin.live_enabled = false;
+      const sw = $("[data-jf='enabled']", root); if (sw) sw.checked = false;
+      const lw = $("[data-jf='live_enabled']", root); if (lw) lw.checked = false;
+    }
+  }
   drawRail();   // the switch changed after the click's own redraw (the request was still out), so the DVR badge follows here
   invalidate("config");
   jfc = null;

@@ -496,6 +496,11 @@ class Jellyfin:
                             "Type": self._live_tuner_type(settings), "Url": m3u_url, "FriendlyName": name,
                             "TunerCount": 0, "AllowStreamSharing": True,
                             "ImportFavoritesOnly": False, "EnableStreamLooping": False})
+            # Persist the Urls being attempted BEFORE the create POST: if the answer is
+            # lost (a timeout after the server committed), Remove's adoption searches
+            # these saved values even after a later Base URL change moved the computed
+            # ones — otherwise the committed tuner/guide is orphaned undiscoverable.
+            self._live_save(lineup_id, dest_url=dest_url, url=m3u_url, xmltv_url=xml_url)
             answer = self._live_call(settings, "POST", "/LiveTv/TunerHosts", body=payload, timeout=LIBRARY_TIMEOUT)
             tuner_id = (answer or {}).get("Id") if isinstance(answer, dict) else None
             if not tuner_id:
@@ -615,9 +620,13 @@ class Jellyfin:
                 # for this destination's own incarnation: a block/state stamped for another
                 # server never authorizes discovery deletions on this one (a same-Url
                 # tuner manually configured here is not ours to delete).
-                recorded_dest = str(before_blk.get("dest_url") or
-                                    ((self.state.get("livetv") or {}).get(lineup_id) or {}).get("dest_url") or "").strip().rstrip("/")
-                if not recorded_dest or recorded_dest == _dest_identity(settings):
+                # Authorize when either whole record (block or state) is stamped for the
+                # current destination — _live_recorded prefers the state record, so a
+                # stale block stamp must not veto discovery the state record authorizes.
+                _dests = {str(d).strip().rstrip("/") for d in
+                          (before_blk.get("dest_url"),
+                           ((self.state.get("livetv") or {}).get(lineup_id) or {}).get("dest_url")) if d}
+                if not _dests or _dest_identity(settings) in _dests:
                     # Search the URLs the record was actually provisioned with (saved in
                     # state/block) as well as today's computed ones: a Base URL change
                     # since the lost create moved the computed Url/Path, and searching
@@ -1396,7 +1405,11 @@ class Jellyfin:
             for key in [k for k, v in self._qc.items() if now - v["started"] > QC_SECONDS]:
                 self._qc.pop(key)
             sid = uuid.uuid4().hex
-            self._qc[sid] = {"url": url, "secret": answer["Secret"], "code": str(answer["Code"]), "started": now}
+            self._qc[sid] = {"url": url, "secret": answer["Secret"], "code": str(answer["Code"]),
+                             "started": now,
+                             # What completion must not clobber: a url/key saved after this
+                             # sign-in started (see keep() in quick_connect_poll).
+                             "api_key_at_start": (self.store.get().get("jellyfin") or {}).get("api_key") or ""}
         return {"id": sid, "code": str(answer["Code"])}
 
     def quick_connect_poll(self, sid):
@@ -1426,13 +1439,28 @@ class Jellyfin:
             return {"state": "error", "message": "%s is not a Jellyfin administrator: coax makes libraries, so an "
                     "administrator must approve the code" % (user.get("Name") or "This user")}
 
+        superseded = []
+
         def keep(cfg):
             jellyfin = cfg.setdefault("jellyfin", {})
+            # Compare-and-swap against settings saved after this sign-in started: a
+            # different server URL (non-empty) or a changed API key wins — applying this
+            # completion would clobber them with the older sign-in's server and clear
+            # the newer key. (An unsaved draft url is not in cfg yet: empty stored url
+            # still applies, as before.)
+            stored_url = str(jellyfin.get("url") or "").strip().rstrip("/")
+            if (stored_url and stored_url != entry["url"].strip().rstrip("/")) or \
+                    (jellyfin.get("api_key") or "") != entry.get("api_key_at_start", ""):
+                superseded.append(True)
+                return
             # The fresh Quick Connect sign-in is now the credential: clear any saved API
             # key, which token_of would otherwise prefer over this token forever.
             jellyfin.update(url=entry["url"], token=token, user=user.get("Name") or "", api_key="")
         try:
             self.store.update(keep)
+            if superseded:
+                self.log.info(self.LABEL + ": Quick Connect finished but the settings changed meanwhile; kept the saved settings")
+                return {"state": "error", "message": "the settings changed while connecting, so the sign-in was not saved; press Connect again if needed"}
         except Exception as exc:  # noqa: BLE001 - a config that will not save is an answer for the page
             self.log.warning(self.LABEL + ": could not keep the Quick Connect token: %s", exc)
             return {"state": "error", "message": "could not save the sign-in: %s" % exc}

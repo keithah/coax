@@ -861,8 +861,9 @@ class JellyfinLiveTests(unittest.TestCase):
     def test_lost_answer_adopts_by_url_not_duplicate(self):
         self.fake.tuner_fail_once = True
         with self.assertRaises(jf.JellyfinError):
-            self.sync.provision("main")      # tuner appended, answer 500: error surfaces, nothing recorded
-        self.assertNotIn("jellyfin", self.cfg["lineups"][0])
+            self.sync.provision("main")      # tuner appended, answer 500: error surfaces, no ids recorded
+        block = self.cfg["lineups"][0].get("jellyfin") or {}
+        self.assertNotIn("tuner_id", block)  # attempted Urls are pre-saved (Remove adoption), ids are not
         self.sync.provision("main")          # retry adopts the appended tuner by Url
         self.assertEqual(len(self.fake.tuners), 1)
         self.assertEqual(self.cfg["lineups"][0]["jellyfin"]["tuner_id"], self.fake.tuners[0]["Id"])

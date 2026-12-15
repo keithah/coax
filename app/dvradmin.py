@@ -511,12 +511,20 @@ def backup_delete(cfg, name, confirm=False, call=None):
     return call(cfg, "DELETE", "/backups?" + urlencode({"Name": name}))
 
 
-def backup_download_request(cfg, name):
+def backup_download_request(cfg, name, listed_dvr=None):
     """The URL the streaming download handler will fetch a backup from, and the filename to
     offer it under: (dvr_url + "/backups/download?" + urlencode({"name": name}), name) —
     lowercase ``name`` per the captured shape. Validates and builds only: no DVR call here;
-    the server handler streams the bytes from it."""
+    the server handler streams the bytes from it.
+
+    listed_dvr, when the list link carries one, binds the download to the DVR that listed
+    the backup: checked here against the SAME cfg snapshot require_on reads, so a config
+    save racing the handler cannot swap the download to a different DVR's same-named
+    backup between validation and lookup. Mismatch is a 409."""
     url = channels_dvr.require_on(cfg)
+    if listed_dvr and str(listed_dvr).strip().rstrip("/") != str(url).strip().rstrip("/"):
+        raise channels_dvr.DvrError(
+            "the Channels DVR changed since this backup was listed; reload the list", 409)
     name = _backup_name(name)
     return url + "/backups/download?" + urlencode({"name": name}), name
 

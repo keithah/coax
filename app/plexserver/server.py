@@ -688,19 +688,28 @@ class PlexHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 raise Refused(503, "Coax is switched off")
             lookup = "GET" if method == "HEAD" else method
-            for methods, pattern, name, needs in self.COMPILED:
-                match = pattern.match(self.route_path)
-                if match and lookup in methods:
+            # Canonical path (decoded + dot-resolved), as the sidecar's own routing sees
+            # it: routes are matched on the raw spelling first, then on this form, so a
+            # non-canonical spelling (/playQueues/, /video/%3A/transcode/...) still lands
+            # on its owned handler (and its livetv registration/translation) instead of
+            # falling through to a raw passthrough the registries never see.
+            gate_path = posixpath.normpath(urllib.parse.unquote(self.route_path))
+            if not gate_path.startswith("/"):
+                gate_path = "/" + gate_path
+            for candidate in (self.route_path, gate_path):
+                matched = None
+                for methods, pattern, name, needs in self.COMPILED:
+                    match = pattern.match(candidate)
+                    if match and lookup in methods:
+                        matched = (name, needs, match)
+                        break
+                if matched:
+                    self.route_path = candidate
+                    name, needs, match = matched
                     if needs:
                         self._authorize()
                     log.debug("Plex: %s %s", method, self.route_path)
                     return getattr(self, name)(*match.groups())
-            # Live-off gate on the canonical path (decoded + dot-resolved): the raw form
-            # the checks above match on is still percent-encoded, and the sidecar's own
-            # routing decodes it — /%6civetv/... must not slip past the switch.
-            gate_path = posixpath.normpath(urllib.parse.unquote(self.route_path))
-            if not gate_path.startswith("/"):
-                gate_path = "/" + gate_path
             # An owned route spelled with escapes (/video/%3A/transcode/...) matches no
             # pattern above and would fall through to the sidecar passthrough: with live
             # off, a livetv-referencing transcode/queue request is gated here too.
@@ -918,6 +927,10 @@ class PlexHandler(BaseHTTPRequestHandler):
                 entry = self.service._livetv_queues.get(int(_args[0]))
             if entry is not None and entry[0] > time.monotonic():
                 raise Refused(404, "Not Found")
+        if _args and re.fullmatch(r"/playQueues/\d+/?", self.route_path or ""):
+            # A whole-queue DELETE of a local VOD queue forgets it (item deletes above
+            # leave the queue live, as with livetv queues).
+            self.service.queues.forget(int(_args[0]))
         self._answer(container())
 
     def h_empty(self, *_args):
@@ -978,7 +991,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         if not self._live_on():
             return []   # live TV is switched off: the sidecar's providers stay unserved, and no
             # providers answer pays a sidecar round-trip for a list nobody may see
-        base = self.service.identity_url()
+        base = self._sidecar_identity()
         if not base:
             log.warning("Plex: live providers unavailable (no sidecar address)")
             return []

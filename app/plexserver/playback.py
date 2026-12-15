@@ -336,6 +336,9 @@ class Facts:
         with self._lock:   # probed while this one waited its turn
             if key in self._data:
                 return self._data[key]
+            failed = self._failed.get(key)
+            if failed is not None and self.clock() - failed < RETRY_AFTER:
+                return None   # a probe just failed for this title: respect the retry backoff
         started = time.monotonic()
         try:
             facts = facts_from_probe(self.prober(self.url_for(info), PROBE_TIMEOUT), info)
@@ -533,3 +536,7 @@ class PlayQueues:
     def get(self, queue_id):
         with self._lock:
             return self._queues.get(queue_id)
+
+    def forget(self, queue_id):
+        with self._lock:
+            self._queues.pop(queue_id, None)

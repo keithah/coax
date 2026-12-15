@@ -184,6 +184,7 @@ class LiveSyncer:
         self.results = {}                    # lineup id -> last sync result for the UI
         self._owed = set()                   # lineup ids whose last provision or refresh failed (retried every pass)
         self._queue_gen = {}                 # lineup id -> queue() count: a queue landing mid-provision must survive that provision's settle
+        self._gone_gen = {}                  # lineup id -> seed_gone() count: a seeding landing mid-sweep must survive that sweep's discard
         self._cfg_gen = 0                    # meaningful config saves: an A->B->A save during provisioning is invisible to snapshot compares
         self._gone = set()                   # deleted lineup ids whose remote cleanup is still owed
         self._state_corrupt = False          # the saved state was unreadable: nothing is known applied
@@ -384,7 +385,12 @@ class LiveSyncer:
                     ((cfg.get("server") or {}).get("base_url") or ""),
                     [{k: v for k, v in lu.items() if k not in blocks} for lu in cfg.get("lineups") or []],
                     cfg.get("channels") or [],
-                    [(p.get("id"), p.get("enabled"), p.get("type")) for p in cfg.get("providers") or []],
+                    # Providers sans credentials: numbered() reads event_groups/groups
+                    # (source-only treatment) beside id/enabled/type.
+                    [{k: v for k, v in p.items() if k != "lines"} for p in cfg.get("providers") or []],
+                    (cfg.get("sports") or {}).get("guide"),
+                    (cfg.get("gracenote") or {}).get("regions"),
+                    ((cfg.get("channels_dvr") or {}).get("url") or ""),
                 )
             if _slice(old_cfg) == _slice(new_cfg):
                 return False
@@ -490,6 +496,7 @@ class LiveSyncer:
                     # marking takes only _state_lock) must keep its debt.
                     with self._state_lock:
                         queued_at_check = self._queue_gen.get(lineup_id, 0)
+                        gone_at_check = self._gone_gen.get(lineup_id, 0)
                     try:
                         reopted = lineup_id in {l["id"] for l in livetvdocs.dest_lineups(self.store.get(), self.dest)}
                     except Exception:  # noqa: BLE001 - unreadable config: keep the snapshot view
@@ -497,8 +504,9 @@ class LiveSyncer:
                     if reopted:
                         continue
                     with self._state_lock:
-                        if self._queue_gen.get(lineup_id, 0) != queued_at_check:
-                            continue   # an Add queued meanwhile: its debt and baseline stand
+                        if self._queue_gen.get(lineup_id, 0) != queued_at_check or \
+                                self._gone_gen.get(lineup_id, 0) != gone_at_check:
+                            continue   # an Add queued or a deletion seeded meanwhile: both markings stand
                         self.baseline.pop(lineup_id, None)
                         self._owed.discard(lineup_id)
                         self._gone.discard(lineup_id)
@@ -774,6 +782,7 @@ class LiveSyncer:
             # inside the lock also covers an Add queued after the recheck below.
             with self._state_lock:
                 queued_at_check = self._queue_gen.get(lineup_id, 0)
+                gone_at_check = self._gone_gen.get(lineup_id, 0)
             try:
                 reopted = any(l.get("id") == lineup_id and livetvdocs.DEST_BLOCKS[self.dest] in l
                               for l in self.store.get().get("lineups") or [])
@@ -783,7 +792,8 @@ class LiveSyncer:
                 self.baseline.pop(lineup_id, None)
                 if not reopted and self._queue_gen.get(lineup_id, 0) == queued_at_check:
                     self._owed.discard(lineup_id)
-                self._gone.discard(lineup_id)
+                if self._gone_gen.get(lineup_id, 0) == gone_at_check:
+                    self._gone.discard(lineup_id)
                 self.results.pop(lineup_id, None)
                 self._persist_locked()
 
@@ -818,6 +828,7 @@ class LiveSyncer:
 
     def _seed_gone_locked(self, lineup_id):
         """seed_gone()'s marking; _state_lock held by the caller."""
+        self._gone_gen[lineup_id] = self._gone_gen.get(lineup_id, 0) + 1
         self._gone.add(lineup_id)
         self.baseline.pop(lineup_id, None)
         self._owed.discard(lineup_id)

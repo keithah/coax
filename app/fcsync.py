@@ -138,6 +138,8 @@ def reconcile(provider, cfg, gen=None):
                      "(the mark lapses after a week; Unblock on the Status card clears it while the stream is blocked)",
                      ", ".join("%s (%s)" % (by_id[i].get("name") or i, i) for i in seen))
         for fc_id in sorted(steps["enable"]):
+            if fastchannels.resets(pid) != gen:
+                break   # repointed mid-sync: like the resolve loop, write nothing more to the old server
             name = by_id[fc_id].get("name") or fc_id
             if fc_id in owned:
                 log.warning("FastChannels turned off %s (channel %s), which a coax channel uses (%s); turning it "
@@ -150,6 +152,8 @@ def reconcile(provider, cfg, gen=None):
             else:
                 sync["enabled"] += 1
         for fc_id in sorted(steps["disable"]):
+            if fastchannels.resets(pid) != gen:
+                break
             name = by_id[fc_id].get("name") or fc_id
             error = _patch(provider, fc_id, False, name)
             if error:

@@ -3757,15 +3757,10 @@ class Handler(BaseHTTPRequestHandler):
         missing backup, and forwards the length when the DVR sends one. Returns None: the
         answer is already on the wire."""
         self._stream_socket()
-        # The list that linked here was read from one DVR; if the configured DVR has
-        # since changed (another tab saved a new URL), refuse rather than fetch a
-        # same-named backup from the wrong server. No dest param = unbound (older links).
-        listed_dvr = self.query.get("dvr")
-        if listed_dvr:
-            current = str(((self.app.store.get().get("channels_dvr") or {}).get("url") or "")).strip().rstrip("/")
-            if listed_dvr.strip().rstrip("/") != current:
-                raise ApiError(409, "the Channels DVR changed since this backup was listed; reload the list")
-        url, filename = self._dvradm("backup_download_request", self.query.get("name"))
+        # The bound-DVR check lives in backup_download_request against the same cfg
+        # snapshot this lookup reads (see dvradmin): one read, no validation/lookup race.
+        url, filename = self._dvradm("backup_download_request", self.query.get("name"),
+                                     *([self.query.get("dvr")] if self.query.get("dvr") else []))
         # RFC 5987: the fallback filename is header-safe (non-latin-1/control
         # chars become _, \ and " escaped), the real name rides pct-encoded in
         # filename* — a non-latin-1 name must not blow up send_header.

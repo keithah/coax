@@ -29,6 +29,13 @@ class Emby(jellyfinmod.Jellyfin):
     def _token(settings):
         return (settings.get("api_key") or "").strip()   # an API key only
 
+    @staticmethod
+    def access_token(settings):
+        # Emby's credential is its API key only: the inherited access_token would read
+        # a Quick Connect-style token field token_of accepts, passing route preflight
+        # for settings provisioning itself then rejects with NO_KEY.
+        return Emby._token(settings)
+
     def _library_options(self, path):
         options = super()._library_options(path)
         # Emby's names for what reads the whole video (each read would hold a provider line for the movie's length):

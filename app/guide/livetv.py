@@ -259,6 +259,8 @@ def ensure(lineup_id, cfg, browser, now=None, get_cfg=None):
     if action == "first_gen":
         # Synchronous under the inflight lock (already acquired above).
         try:
+            if not _still_current():
+                return path if os.path.exists(path) else None   # inputs moved on before generating: serve stale, retry next call
             with _guard:
                 gen_before = _published_gen.get(lineup_id, 0)
             result, written = _generate_written(lineup_id, cfg, browser, now=now)
@@ -276,6 +278,8 @@ def ensure(lineup_id, cfg, browser, now=None, get_cfg=None):
     # action == "spawn_regen": key changed, lock acquired, spawn background thread.
     def _regen():
         try:
+            if not _still_current():
+                return   # inputs moved on before generating: publish nothing over the newer guide
             with _guard:
                 gen_before = _published_gen.get(lineup_id, 0)
             result, written = _generate_written(lineup_id, cfg, browser, now=now)

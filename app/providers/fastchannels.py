@@ -347,7 +347,7 @@ def set_plain_guide(provider, plain):
             save_state(provider.get("id"), state)
 
 
-def feed_ids(provider):
+def feed_ids(provider, save=True):
     """{(number, name): XMLTV id} of the channels in FC's feed. FC's XMLTV covers exactly these, under the feed's
     tvg-id; /api/channels gives no XMLTV id, but its "number" and "name" are the feed's tvg-chno and tvg-name, so the
     feed names the guide of a channel coax has not resolved yet. The native feed (GUIDE) answers 404 while FC's
@@ -371,7 +371,8 @@ def feed_ids(provider):
         if not _is_playlist(body):
             raise ProviderError("FastChannels feed is not a playlist")
     entries = m3u.parse_bytes(body)["entries"]
-    set_plain_guide(provider, plain)
+    if save:
+        set_plain_guide(provider, plain)   # a Test (save=False) leaves state as it is, plain_guide included
     return {(e["num"], e["tvg_name"]): e["tvg_id"] for e in entries if e["num"] and e["tvg_id"]}
 
 
@@ -447,7 +448,7 @@ def fetch_catalog(provider, save=True):
         names = {}
     feed_down = False
     try:
-        feed = feed_ids(provider)
+        feed = feed_ids(provider, save=save)
     except ProviderError as exc:
         # Guide ids only: the channels still play, and those coax has resolved keep their own id.
         log.warning("FastChannels feed of provider %s failed (%s); unresolved channels have no guide id",
