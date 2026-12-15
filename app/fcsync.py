@@ -313,8 +313,10 @@ def guide_ids(provider_id):
     ids = dict(state["resolved"])
     if state["bridged"]:
         from app.providers import catalog
+        catalogued = set()
         for s in (catalog.load(provider_id) or {}).get("streams") or []:
             if s.get("stream_id") in state["bridged"]:
+                catalogued.add(s["stream_id"])
                 # The catalog's FC id (feed-first) wins over a preview-resolved id: a
                 # preview id the feed never names has no programmes in any guide index,
                 # and saving it as the guide would lose the channel's listings for good.
@@ -324,6 +326,9 @@ def guide_ids(provider_id):
                     ids[s["stream_id"]] = {"xmltv_id": s["fc_tvg"]}
                 else:
                     ids.pop(s["stream_id"], None)
+        for sid in list(state["bridged"]):
+            if sid not in catalogued:
+                ids.pop(sid, None)   # no catalog row at all: the preview id alone never fills
     return ids
 
 

@@ -1583,6 +1583,10 @@ class PlexHandler(BaseHTTPRequestHandler):
             # The registering client's own segment traffic (token-bound at registration):
             # forwarded to the sidecar, which serves its session.
             return self._passthrough(self.command)
+        if not self.service.settings().get("enabled"):
+            # VOD off (live-only listener): local conversions are not served or revived
+            # either — the empty library snapshot only stops new ones from starting.
+            raise Refused(404, "Not Found")
         transcoder = self.service.transcoder
         token = authmod.token_of(self.headers, self.query)
         if token:

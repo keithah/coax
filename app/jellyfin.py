@@ -593,6 +593,7 @@ class Jellyfin:
             cfg = self.store.get()
             settings = cfg.get(self.DEST) or {}
             tuner_id, guide_id = self._live_recorded(cfg, lineup_id)
+            before_added = str((self.state.get("livetv", {}).get(lineup_id) or {}).get("added_at") or "")
             if not tuner_id and not guide_id:
                 lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True)
                 had_block = lineup is not None and self.DEST in lineup
@@ -620,6 +621,11 @@ class Jellyfin:
                 # ids are not the ones just removed — popping it would strand its opt-in
                 # (its queued provision then never sees a block to act on).
                 blk = lu.get(self.DEST) or {}
+                # A newer incarnation (added_at past the one Remove started with, e.g.
+                # recreated and re-provisioned while deletes ran) keeps its block.
+                blk_added = str(blk.get("added_at") or "")
+                if blk_added and before_added and blk_added != before_added:
+                    return
                 # A block stamped for another destination is a stale record, not a fresh
                 # incarnation: popping it is exactly the cleanup Remove was asked for.
                 # (An unstamped block is not stale by this test: a recreated lineup's fresh
@@ -1334,7 +1340,9 @@ class Jellyfin:
 
         def keep(cfg):
             jellyfin = cfg.setdefault("jellyfin", {})
-            jellyfin.update(url=entry["url"], token=token, user=user.get("Name") or "")
+            # The fresh Quick Connect sign-in is now the credential: clear any saved API
+            # key, which token_of would otherwise prefer over this token forever.
+            jellyfin.update(url=entry["url"], token=token, user=user.get("Name") or "", api_key="")
         try:
             self.store.update(keep)
         except Exception as exc:  # noqa: BLE001 - a config that will not save is an answer for the page
