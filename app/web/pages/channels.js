@@ -214,7 +214,11 @@ async function loadView(depth = 0, quiet = false, follow = false) {
     clearTimeout(viewTimer);
     viewTimer = setTimeout(() => {
       if (S !== st) return;
-      if (depth >= 2 && document.hidden) { armViewFollow(st); return; }
+      if (depth >= 2 && document.hidden) {
+        document.addEventListener("visibilitychange", onFollowVisible);   // resume at once when shown, not at the next timer
+        armViewFollow(st);
+        return;
+      }
       loadView(depth + 1);
     }, 6000);
   } else {
@@ -257,7 +261,8 @@ async function loadView(depth = 0, quiet = false, follow = false) {
       const ok = await reload(true);
       if (ok) { st._reconcileKey = key; return; }
       if (S !== st || seq !== viewSeq) return;
-      S.view = v; renderView(); return;   // the reload failed: keep this view, retry next follow
+      if (v.checked || !S.view?.checked) { S.view = v; renderView(); }   // never replace a checked view with an unchecked one
+      return;   // the reload failed: keep this view, retry next follow
     }
   }
   // An unchecked read (the DVR read failed server-side) must not replace a good comparison:
@@ -1119,7 +1124,9 @@ async function setChannelEnabled(id, want) {
         entry.confirmed = v && typeof v === "object" ? v : { enabled: sending };
         if (S) {
           const c = chById(id);
-          if (c) Object.assign(c, entry.confirmed);
+          // Only the confirmed enabled state merges: the response is a full channel snapshot that
+          // may predate a guide or stream save made while this toggle was in flight.
+          if (c && entry.confirmed && "enabled" in entry.confirmed) c.enabled = entry.confirmed.enabled;
         }
         if (entry.want === sending) break;
       }
@@ -1761,8 +1768,12 @@ async function acceptChecked() {
 let accepting = false;   // one Save at a time; the page redraws during a save, so the button alone cannot guard it
 async function saveChecked() {
   // Fresh channel data first (reload settles the held suggestions against it), so a guide saved on another
-  // device is never replaced by a held suggestion.
-  if (!(await reload())) return;
+  // device is never replaced by a held suggestion. A reload superseded by a newer one (a background
+  // follow reconcile) reports false without failing: run it once more rather than silently cancel.
+  const st0 = S, seq0 = reloadSeq;
+  let ok = await reload();
+  if (!ok && S === st0 && reloadSeq !== seq0) ok = await reload();
+  if (!ok) return;
   const out = [];
   const sentGuide = new Map();   // channel id -> the guide candidate sent, to clear exactly what was saved
   for (const [id, p] of S.pending) {
@@ -2357,7 +2368,7 @@ function streamsModal(c) {
   $("[data-save]", el).onclick = (e) => busy(e.currentTarget, async () => {
     try {
       if (conflict) { toast("Streams changed elsewhere", "Load the current streams above before saving.", "warn"); return; }
-      if (allDisabled(streams)) { toast(...KEEP_ONE, "warn"); return; }
+      if (allDisabled(streams) && openedRefs.some((s) => !s.disabled)) { toast(...KEEP_ONE, "warn"); return; }
       // Compare-and-swap against the list as opened: a change elsewhere since then refuses (409)
       // instead of being overwritten by this dialog's whole-list save.
       const r = await api.updateChannel(c.id, { streams: streamRefs(streams), was_streams: openedRefs });
@@ -2508,8 +2519,8 @@ async function sidePanel(c) {
         refs.splice(at, 0, x);
       }
     }
-    if (allDisabled(refs)) {
-      refuse(KEEP_ONE[1], cur, KEEP_ONE[0]);
+    if (allDisabled(refs) && (cur.streams || []).some((s) => !s.disabled)) {
+      refuse(KEEP_ONE[1], cur, KEEP_ONE[0]);   // only a transition from playable to none: a pure reorder of an all-disabled list stands
       return;
     }
     let r;
@@ -2831,7 +2842,10 @@ async function selectAllCatalog() {
 async function addFromCatalog() {
   const streams = [...S.cat.selected.values()].map((s) => ({ provider: s.provider, stream_id: String(s.stream_id) }));
   if (!streams.length) return;
-  if (streams.length > 500 && !(await confirmDialog({ title: `Add ${fmtInt(streams.length)} channels?`, message: `Each selected stream becomes a channel. ${fmtInt(streams.length)} is a lot to review afterwards.`, confirm: "Add them" }))) return;
+  if (streams.length > 500 && !(await confirmDialog({ title: `Add ${fmtInt(streams.length)} channels?`, message: `Each selected stream becomes a channel. ${fmtInt(streams.length)} is a lot to review afterwards.`, confirm: "Add them" }))) {
+    $("#catQ", root)?.focus({ preventScroll: true });   // back inside the panel, wherever the modal's restore landed
+    return;
+  }
   try {
     const body = { streams };
     if (S.lineup) body.lineups = [S.lineup];

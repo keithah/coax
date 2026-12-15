@@ -3365,6 +3365,32 @@ class Handler(BaseHTTPRequestHandler):
                 targets = [find_channel(cfg, cid) for cid in dict.fromkeys(ids)]
             if only_enabled:
                 targets = [c for c in targets if c["enabled"]]
+            # A live game channel's pool number in a shared lineup is held: the page checks it
+            # from its lineup view, but a view not yet loaded (or a game that started since it
+            # loaded) must not let this save duplicate it.
+            held = {}
+            for lineup in cfg.get("lineups") or []:
+                try:
+                    from app.guide import output as _output
+                    games = _output.games(cfg, lineup)
+                except Exception:  # noqa: BLE001 - a failed lookup must not fail a renumber
+                    log.warning("could not list game channels of lineup %s for auto-number", lineup["id"])
+                    games = []
+                if games:
+                    held[lineup["id"]] = {str(n) for _ch, n, _nm in games}
+            if held:
+                by_lineup = {}
+                for lineup in cfg.get("lineups") or []:
+                    for cid in lineup.get("channels") or []:
+                        by_lineup.setdefault(cid, []).append(lineup["id"])
+                number = start
+                for channel in targets:
+                    formatted = format_number(number)
+                    for lid in by_lineup.get(channel["id"], []):
+                        if formatted in held.get(lid, set()):
+                            raise bad_request("number %s is held by a live game channel in lineup %s; "
+                                              "start somewhere free" % (formatted, lid))
+                    number += step
             number = start
             result = {}
             for channel in targets:

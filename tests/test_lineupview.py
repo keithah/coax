@@ -635,9 +635,9 @@ class Route(Served):
                 raise channels_dvr.DvrError("could not reach Channels DVR")
             return answer
 
-        real, offset = time.time, [0.0]
+        real, base, offset = time.time, [time.time()], [0.0]
         with mock.patch("app.channels_dvr.devices", side_effect=flaky), \
-                mock.patch("app.server.time.time", lambda: real() + offset[0]):
+                mock.patch("app.server.time.time", lambda: base[0] + offset[0]):
             first = get()
             # Round 17/18/23: the failure is cached for 3 s, half the 6 s recheck; advance the
             # controlled clock 4 s so the next request really retries (past the window, inside
@@ -660,9 +660,9 @@ class Route(Served):
 
         # Round 23: the freshness clock is frozen, so the second request is inside the window
         # by construction, not by scheduling luck.
-        real, offset = time.time, [0.0]
+        real, base, offset = time.time, [time.time()], [0.0]
         with mock.patch("app.channels_dvr.devices", side_effect=down), \
-                mock.patch("app.server.time.time", lambda: real() + offset[0]):
+                mock.patch("app.server.time.time", lambda: base[0] + offset[0]):
             first, second = get(), get()
         self.assertEqual(len(calls), 1)
         self.assertEqual((first["checked"], second["checked"]), (False, False))
@@ -721,9 +721,9 @@ class Route(Served):
             calls.append(1)
             return answer
 
-        real, offset = time.time, [0.0]
+        real, base, offset = time.time, [time.time()], [0.0]
         with mock.patch("app.channels_dvr.devices", side_effect=read), \
-                mock.patch("app.server.time.time", lambda: real() + offset[0]):
+                mock.patch("app.server.time.time", lambda: base[0] + offset[0]):
             get()
             offset[0] = 29
             self.assertTrue(get()["checked"])
@@ -1392,6 +1392,28 @@ class Orders(Served):
         code, body = self.post({"id": 3, "was": refs("1", "2"), "streams": refs("2", "1")})
         self.assertEqual((code, body), (200, {"updated": [3], "stale": []}))
         self.assertEqual(self.hub.mock_calls, [])
+
+    def test_auto_number_refuses_a_number_a_live_game_holds(self):
+        # Round 24: the server backstops the page's clash check: numbering channel 1 onto the
+        # live game channel's pool number in its lineup is refused and stores nothing.
+        def autonumber(start):
+            req = urllib.request.Request(self.base + "/api/channels/auto-number", method="POST",
+                                         data=json.dumps({"start": start, "step": 1, "ids": [1],
+                                                          "only_enabled": False}).encode(),
+                                         headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    return resp.status, json.load(resp)
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.load(exc)
+
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]):
+            code, body = autonumber(6000)
+            self.assertEqual(code, 400)
+            self.assertIn("live game", body.get("error", ""))
+            self.assertEqual(self.store.get()["channels"][0]["number"], "40")
+            code, body = autonumber(40)
+            self.assertEqual((code, body), (200, {"numbers": {"1": "40"}}))
 
     def test_hub_is_not_told_to_switch(self):
         # Round 14: the order actually saves (the new stream's station matches the channel's, put

@@ -4523,5 +4523,117 @@ return calls;""" % json.dumps([ch]))
         self.assertEqual(got, [["getChannel", 1], ["close"]])
 
 
+    def test_save_checked_retries_once_when_a_background_reload_wins(self):
+        # Round 24: a reload superseded by a newer background reload reports false without
+        # failing; saveChecked runs it once more instead of silently canceling. A plain failure
+        # (no supersede) is not retried.
+        setup = """
+let reloadSeq = 0, reloadCalls = 0, mode = "supersede";
+const reload = async () => { reloadCalls++;
+  if (mode === "supersede" && reloadCalls === 1) { reloadSeq++; return false; }
+  if (mode === "fail") return false;
+  return true; };
+const api = { applyChannels: async () => {} };
+const chById = () => null;
+let S = { pending: new Map() };
+""" + grab("saveChecked")
+        got = self.run_js_async(setup, """
+await saveChecked();
+const first = reloadCalls;
+mode = "fail"; reloadCalls = 0;
+await saveChecked();
+return [first, reloadCalls];""")
+        self.assertEqual(got, [2, 1])
+
+    def test_set_channel_enabled_merges_only_the_enabled_value(self):
+        # Round 24: a delayed toggle response carrying a full older channel object must not
+        # restore the old guide over a guide saved meanwhile; only enabled merges.
+        setup = """
+let S = {channels: [{id: 1, enabled: true, guide: {station_id: "new"}}]};
+const chById = (id) => S.channels.find((c) => c.id === id);
+const enabledToggles = new Map();
+const calls = [];
+const resolvers = [];
+const api = {updateChannel: (id, body) => { calls.push(body.enabled); return new Promise((res, rej) => resolvers.push({res, rej})); }};
+""" + grab("setChannelEnabled")
+        got = self.run_js_async(setup, """
+const p = setChannelEnabled(1, false);
+resolvers[0].res({id: 1, enabled: false, guide: {station_id: "old"}});
+await p;
+return [S.channels[0].enabled, S.channels[0].guide.station_id];""")
+        self.assertEqual(got, [False, "new"])
+
+    def test_follow_reconcile_failure_never_replaces_a_checked_view_with_an_unchecked_one(self):
+        # Round 24: a depth-2 read that is both mismatched and unchecked, whose quiet reload
+        # fails, keeps the last checked view on screen (and retries next follow).
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let reloadCalls = 0;
+const api = { lineupView: async () => ({ checked: false, error: "x", lineups: [], rows: [], not_sent: {"1": "off"}, extra: [], others: [] }) };
+const reload = async () => { reloadCalls++; if (reloadCalls === 1) return false;
+  S.channels = [{ id: 1, enabled: false, name: "Ch1" }]; return true; };
+const renderView = () => {};
+const toastError = () => {};
+let S = { channels: [{ id: 1, enabled: true, name: "Ch1" }],
+          view: { checked: true, rows: [{ name: "Good" }], not_sent: {} } };
+globalThis.setTimeout = () => 4242;
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+await loadView(2);
+const afterFail = [reloadCalls, S.view.checked, S.view.rows[0].name];
+await loadView(2);
+return [...afterFail, reloadCalls, S.channels[0].enabled];""")
+        self.assertEqual(got, [1, True, "Good", 2, False])
+
+    def test_canceling_the_large_catalog_add_refocuses_inside_the_panel(self):
+        # Round 24: canceling the >500 confirmation returns focus to the catalog search inside
+        # the panel (not to body, where Escape/Tab handling would be stranded outside it).
+        setup = """
+const calls = [];
+const catQ = { focused: false, focus() { this.focused = true; } };
+const $ = (sel) => sel === "#catQ" ? catQ : null;
+const root = {};
+const confirmDialog = async () => false;
+const fmtInt = (n) => String(n);
+const api = { bulkAdd: async (b) => { calls.push(["bulkAdd", b]); return {created: []}; } };
+const toast = () => {}, toastError = () => {};
+const reload = async () => {}, loadCatalog = () => {};
+let S = { lineup: "", cat: { selected: new Map(Array.from({length: 501}, (_, i) => [String(i), {provider: "p1", stream_id: String(i)}])) } };
+""" + grab("addFromCatalog")
+        got = self.run_js_async(setup, """
+await addFromCatalog();
+return [catQ.focused, calls];""")
+        self.assertEqual(got, [True, []])
+
+    def test_retired_only_extra_does_not_extend_the_recheck_chain(self):
+        # Round 24: a view whose only extra is a retired part schedules the 300 s follow, not a
+        # 6 s recheck; a syncable extra (switched-on, served part) schedules the recheck.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let followSt = null;
+let view = { checked: true, error: "", lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
+             rows: [], not_sent: {}, extra: [{lineup: "main", id: "coax-old", number: "41", name: "Old", retired: "hls"}], others: [] };
+const api = { lineupView: async () => view };
+const reload = async () => true;   // the channel-1 mismatch it cannot clear is not what is timed here
+const renderView = () => {};
+const toastError = () => {};
+let S = { channels: [{ id: 1, enabled: true, name: "Ch1" }], view: null };
+const timers = [];
+globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
+globalThis.clearTimeout = () => {};
+""" + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
+        got = self.run_js_async(setup, """
+await loadView(2);
+const retiredOnly = timers[timers.length - 1][1];
+view = {...view, extra: [{lineup: "main", id: "coax-old", number: "41", name: "Old"}]};
+await loadView(2);
+return [retiredOnly, timers[timers.length - 1][1]];""")
+        self.assertEqual(got, [300000, 6000])
+
+
 if __name__ == "__main__":
     unittest.main()
