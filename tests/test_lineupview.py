@@ -151,11 +151,12 @@ class Rows(Case):
     def test_a_retired_part_source_is_marked_retired(self):
         # Round 14: a split part the lineup no longer serves is reported retired, so the page
         # counts it as a difference without offering Sync (which reloads only current parts).
-        # Round 25: direct_hls is the evidence this lineup once served an HLS part.
+        # Rounds 25/34: the evidence is coax's own channels on the source (here a deleted
+        # channel's coax-9 entry), not the direct_hls flag alone.
         cfg = config([channel(1, "Raccoon News", "40")], [{"id": "main", "channels": [1], "direct_hls": True}])
         view = lineupview.build(cfg, {}, [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News")),
-                                          device("M3U-coaxmainhls", theirs("coax-old", "41", "Old Hls"))])
-        self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-old", "number": "41",
+                                          device("M3U-coaxmainhls", theirs("coax-9", "41", "Old Hls"))])
+        self.assertEqual(view["extra"], [{"lineup": "main", "id": "coax-9", "number": "41",
                                           "name": "Old Hls", "retired": "hls"}])
         self.assertTrue(view["lineups"][0]["added"])
 
@@ -258,6 +259,16 @@ class Rows(Case):
         # with that DeviceID is another tuner, not this lineup's retired part (its channels carry
         # no coax ids).
         cfg = config([channel(1, "Raccoon News", "40")], [{"id": "main", "channels": [1]}])
+        view = lineupview.build(cfg, {}, [
+            device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News")),
+            device("M3U-coaxmainhls", theirs("9", "9", "Other Thing"))])
+        self.assertEqual(view["extra"], [])
+        self.assertEqual([o["source"] for o in view["others"]], ["M3U-coaxmainhls"])
+
+    def test_direct_hls_flag_alone_does_not_claim_an_unrelated_hls_source(self):
+        # Round 34: a TS-only lineup with direct_hls on never created an HLS source; an unrelated
+        # source with that DeviceID and non-coax channel ids stays another tuner.
+        cfg = config([channel(1, "Raccoon News", "40")], [{"id": "main", "channels": [1], "direct_hls": True}])
         view = lineupview.build(cfg, {}, [
             device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News")),
             device("M3U-coaxmainhls", theirs("9", "9", "Other Thing"))])
@@ -520,6 +531,10 @@ class Split(Case):
         self.assertEqual(view["extra"], [{"lineup": "news", "id": "coax-9", "number": "99",
                                           "name": "Stray Thing"}])
         self.assertEqual(view["others"], [])
+        # Round 34: news's refused HLS part reads as not in the DVR (never diffed against the
+        # other lineup's channels); the owning lineup reads added.
+        self.assertEqual({l["id"]: l["added"] for l in view["lineups"]},
+                         {"news": False, "news-hls": True})
 
     def test_split_missing_part_is_not_added(self):
         cfg = config([self.hls(1, "HLS Cats", "40", "111"), self.ts(2, "TS Cats", "41", "222")],
@@ -1491,14 +1506,16 @@ class Orders(Served):
         self.assertEqual(self.stored(2), self.was2())
         self.hub.feed_disabled.assert_not_called()
 
-    def test_disabling_every_stream_without_a_base_still_saves(self):
-        # The keep-one-enabled guard scopes to compare-and-swap callers (was_streams sent): a legacy
-        # whole-list PUT with no base (the offerUnsaved replay path) still saves, disabling both.
+    def test_disabling_every_stream_without_a_base_is_refused(self):
+        # Round 34: keep-one-enabled applies to every whole-list save, base or not, so the
+        # offerUnsaved replay path cannot strand a previously playable channel with none enabled.
+        # (The CAS check itself still needs a base, which a replay cannot supply.)
         self.hub.reset_mock()
-        code, _ = self.put_channel(2, {"streams": [refs("1", disabled=True)[0], refs("2", disabled=True)[0]]})
-        self.assertEqual(code, 200)
-        self.assertEqual(self.stored(2), [refs("1", disabled=True)[0], refs("2", disabled=True)[0]])
-        self.hub.feed_disabled.assert_called_once_with(2, "p1", "1")
+        code, body = self.put_channel(2, {"streams": [refs("1", disabled=True)[0], refs("2", disabled=True)[0]]})
+        self.assertEqual(code, 400)
+        self.assertIn("enabled", body.get("error", ""))
+        self.assertEqual(self.stored(2), self.was2())
+        self.hub.feed_disabled.assert_not_called()
 
     def test_removing_every_stream_is_refused(self):
         self.hub.reset_mock()

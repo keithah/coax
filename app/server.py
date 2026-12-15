@@ -858,14 +858,6 @@ def format_number(value):
     return str(int(value)) if float(value).is_integer() else ("%.1f" % value)
 
 
-def lineup_source_clash(cfg, lineup):
-    """First (source key, other lineup id) this lineup's Channels DVR sources collide with, else
-    None (channels_dvr.source_clash). Module-level so _apply_lineups works on any handler-shaped
-    self; the clash is refused at creation/edit/membership and before sync writes, never in
-    config.validate (an existing colliding config must still load)."""
-    return lazy("app.channels_dvr").source_clash(cfg, lineup)
-
-
 def lineup_source_clashes(cfg, lineup):
     """All (source key, other lineup id) collisions for a lineup (channels_dvr.source_clashes):
     edits compare the full set before/after, so a second collision cannot hide behind a first."""
@@ -3203,7 +3195,11 @@ class Handler(BaseHTTPRequestHandler):
             orig_number = number_value(str(channel.get("number") or ""))
             orig_enabled = channel.get("enabled", True) is not False
             orig_lineups = {l["id"] for l in cfg["lineups"] if channel_id in l["channels"]}
-            orig_clashes = {l["id"]: lineup_source_clashes(cfg, l) for l in cfg["lineups"]}
+            target_lineups = set(orig_lineups)
+            if isinstance(body.get("lineups"), list):
+                target_lineups |= set(body["lineups"])
+            orig_clashes = {l["id"]: lineup_source_clashes(cfg, l) for l in cfg["lineups"]
+                            if l["id"] in target_lineups}
             orig_sent = set()
             for _l in cfg["lineups"]:
                 if _l["id"] not in orig_lineups:
@@ -3216,8 +3212,9 @@ class Handler(BaseHTTPRequestHandler):
                     from app.guide import output as _o
                     if channel_id in {ch["id"] for ch in _o.listed_channels(cfg, _l["id"])}:
                         orig_sent.add(_l["id"])
-                except Exception:  # noqa: BLE001 - the guard below fails open like auto-number
-                    pass
+                except Exception:  # noqa: BLE001 - treated as unsent below (fails closed, like the guard)
+                    log.warning("could not tell whether lineup %s sends channel %s for a channel save",
+                                _l["id"], channel_id)
             was_playable.update((str(r.get("provider")), str(r.get("stream_id")))
                                 for r in channel["streams"] if not r.get("disabled"))
             if "was_streams" in body:
@@ -3226,10 +3223,11 @@ class Handler(BaseHTTPRequestHandler):
                 # the read, refuse rather than overwrite another surface's edit.
                 if stream_sig(channel["streams"]) != stream_sig(stream_refs(body["was_streams"], "was_streams")):
                     raise ApiError(409, "the channel's streams changed since they were read")
-            # Only a compare-and-swap caller (the panel, the Streams dialog) is refused here: a replayed
-            # draft or a plain save without a base keeps the route's older contract (offerUnsaved would
-            # otherwise re-offer a refused entry on every visit).
-            if "streams" in body and "was_streams" in body \
+            # The compare-and-swap refusal above is scoped to CAS callers (the panel, the Streams
+            # dialog); keep-one-enabled applies to every whole-list save, base or not, so a replayed
+            # draft (offerUnsaved) cannot strand the channel with no playable stream either. The CAS
+            # check itself still needs a base, which a replay cannot supply.
+            if "streams" in body \
                     and any(not r.get("disabled") for r in channel["streams"]) \
                     and not any(not r.get("disabled") for r in body["streams"]):
                 raise bad_request("keep at least one stream of the channel enabled")

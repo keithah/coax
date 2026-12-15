@@ -438,8 +438,10 @@ DVR downloads, so a provider renumbering a lineup sorted by provider number is p
 are not in the M3U and do not count as members. Sources must never need a manual Refresh in Channels DVR.
 Lineup source keys are unique across lineups (`channels_dvr.source_clash`/`source_clashes`/`part_source_clash`):
 a new clash is refused at lineup creation (an automatic id takes the next suffix), at lineup edit and at
-membership changes, and before each sync part write; `config.validate` deliberately does not check, so an
-existing colliding config still loads and its edits save unless they create a new clash.
+membership changes, and before each sync part write — per part, so a lineup's TS part owns a shared key
+against another's HLS part and only the HLS writer is refused; a refused part is recorded in the sync result
+(its other parts still land) and retried once the clash clears. `config.validate` deliberately does not check,
+so an existing colliding config still loads and its edits save unless they create a new clash.
 `devices()` is read only for the Channels page lineup view (`GET /api/lineupview`); the page's Sync button
 reuses the existing per-lineup sync and changes nothing in Channels DVR by itself.
 Channels DVR files guide programs under the channel number: after a renumber a Gracenote channel shows nothing
@@ -1158,7 +1160,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   the hub to switch; disabling or removing a stream's last enabled copy through this route does move a
   session playing it (`hub.feed_disabled`, as the dedicated Disable route does), and a compare-and-swap
   whole-list save that would leave a previously playable channel with no enabled stream is refused (400,
-  as Disable does; a save without a base keeps the older contract, so replayed drafts still apply).
+  as Disable does; the keep-one refusal applies with or without a base (the CAS check itself needs one,
+  so a base-free replayed draft still applies its streams when they keep one enabled)).
   The Use provider first preview and the grid cells
   call it now (`api.streamOrders`); see below.
 - Use provider first (`planUseFirst` in pages/lineupview.js) and the provider grid (`gridRowHtml`):

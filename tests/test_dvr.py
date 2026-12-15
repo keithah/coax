@@ -323,6 +323,45 @@ class AddTests(DvrTestCase):
         marker2 = len(self.fake.calls())
         syncer.sync_all(tick=True)   # the refusal recorded, baseline advanced: no re-PUT next pass
         self.assertNotIn(("PUT", "/providers/m3u/sources/coaxcable"), self.fake.calls()[marker2:])
+        # Round 34: once the clash clears (owner lineup deleted), the refused part is written.
+        self.store.update(lambda c: c.update(lineups=[l for l in c["lineups"] if l["id"] != "cable-hls"]))
+        marker3 = len(self.fake.calls())
+        syncer.sync_all(tick=True)
+        result = syncer.last_result("cable")
+        self.assertTrue(result["ok"])
+        self.assertIn(("PUT", "/providers/m3u/sources/coaxcablehls"), self.fake.calls()[marker3:])
+        self.assertIn("cable-hls", self.fake.sources["coaxcablehls"]["url"])   # cable's HLS playlist
+
+    def test_sync_refuses_a_colliding_ts_part_and_its_guide_download(self):
+        # Round 34: "cable" and "ca-ble" strip to the same TS source key. With both previously
+        # synced, a channel change on cable refuses its TS reload and guide download (no write
+        # to the shared key), and the result does not claim a reload happened.
+        self.split_config()
+        self.store.update(lambda c: c["lineups"][0].update(channels=[1]))
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv"})   # cable synced before the collision existed
+
+        def add_lineup(c):
+            c["lineups"].append({"id": "ca-ble", "name": "Ca Ble", "guide": "per-channel",
+                                 "channels": [1], "enabled": True})
+        self.store.update(add_lineup)
+        syncer.mark_synced("ca-ble")
+        marker = len(self.fake.calls())
+
+        def break_cable(c):
+            ch = next(x for x in c["channels"] if x["id"] == 1)
+            ch["name"] = "Cable One Renamed"
+            ch["guide"]["station_id"] = "999"
+        self.store.update(break_cable)
+        # ca-ble needs a dvr block for sync_all to consider it at all; cable is the pass under test.
+        syncer.sync_all(tick=True)
+        result = syncer.last_result("cable")
+        self.assertFalse(result["ok"])
+        self.assertIn("share Channels DVR source", result["error"])
+        self.assertFalse(result.get("refreshed"))
+        calls_after = self.fake.calls()[marker:]
+        self.assertNotIn(("POST", "/providers/m3u/sources/coaxcable/refresh"), calls_after)
+        self.assertFalse(any(path.startswith("/dvr/lineups/") for _m, path in calls_after))
 
     def test_split_sync_refreshes_and_downloads_the_hls_part_alone(self):
         self.split_config()

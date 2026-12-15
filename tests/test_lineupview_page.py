@@ -4933,7 +4933,7 @@ const rowNow = { key: "main:coax-1", lineup: "main", channel: 1, game: false, nu
 const api = {
   lineupView: async () => ({ checked: false, dvr_off: true, error: "", checked_at: 0,
     lineups: [{id: "main", name: "Main", added: false, number_note: ""}],
-    rows: [rowNow], not_sent: {}, extra: [], others: [{source: "Antenna", number: "4.1", name: "WXYZ", station: ""}] }),
+    rows: [rowNow], not_sent: {}, extra: [], others: [] }),   // server builds it with no DVR devices: no tuners
   listChannels: async () => { listCalls++; return [{ id: 1, enabled: true, name: "Current", streams: [] }]; },
 };
 const renderView = () => {};
@@ -4944,14 +4944,16 @@ let S = { channels: [{ id: 1, enabled: true, name: "Current", streams: [] }], vi
           tab: "dvr", lineup: "" };
 S.view = { checked: true, checked_at: 42, error: "", stale: true,
            lineups: [{id: "main", name: "Main", added: true, number_note: ""}],
-           rows: [{...rowNow, name: "Good", diff: ["number"]}], not_sent: {}, extra: [], others: [] };
+           rows: [{...rowNow, name: "Good", diff: ["number"]}], not_sent: {}, extra: [],
+           others: [{source: "Antenna", number: "4.1", name: "WXYZ", station: ""}] };
 globalThis.setTimeout = () => 4242;
 globalThis.clearTimeout = () => {};
 """ + grab("onFollowVisible") + grab("armViewFollow") + grab("loadView")
         got = self.run_js_async(setup, """
 await loadView(2, false, true);
 return [S.view.checked, S.view.stale === true, S.view.rows[0].name, S.view.others.length, listCalls];""")
-        self.assertEqual(got, [False, False, "Current", 1, 1])
+        # The previously displayed Antenna tuner is cleared, not retained, when the DVR is off.
+        self.assertEqual(got, [False, False, "Current", 0, 1])
 
     def test_failed_follow_still_refreshes_records(self):
         # Round 32: the lineup request itself failed (not merely unchecked): the independent

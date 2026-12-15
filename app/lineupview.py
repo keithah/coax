@@ -45,7 +45,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         # channels are all coax-registered (a current channel id, or the coax-<id> form a deleted
         # channel's entry still carries), even after the flag was turned off or channels left.
         hls_device = found.get(channels_dvr.device_id(lineup["id"], "hls"))
-        if "hls" in channels_dvr._parts(cfg, lineup["id"]) or lineup.get("direct_hls") is True \
+        if "hls" in channels_dvr._parts(cfg, lineup["id"]) \
                 or (hls_device is not None and hls_device.get("Channels")
                     and all(str(c.get("ID") or "") in coax_ids
                             or re.fullmatch(r"coax-(?:\d+|game-\d+)", str(c.get("ID") or ""))
@@ -60,7 +60,11 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         lid = lineup["id"]
         # A split lineup (guide.output.lineup_split) serves two DVR sources: its HLS channels and the rest.
         parts = channels_dvr._parts(cfg, lid)
-        source = {part: found.get(channels_dvr.device_id(lid, part)) for part in parts}
+        # A part the syncer refuses to write (its key is another lineup's source) is never compared
+        # against that other lineup's channels: treat it as not in the DVR.
+        refused = {part for part in parts if channels_dvr.part_source_clash(cfg, lineup, part)}
+        source = {part: (None if part in refused else found.get(channels_dvr.device_id(lid, part)))
+                  for part in parts}
         coax_on.update(channels_dvr.device_id(lid, part) for part in parts)
         theirs = {part: {str(c.get("ID")): c for c in (device or {}).get("Channels") or []}
                   for part, device in source.items()}
@@ -159,6 +163,8 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         for part in parts:
             claim = shared.setdefault(channels_dvr.device_id(lid, part),
                                       {"lid": lid, "theirs": theirs[part], "ids": set()})
+            if not claim["theirs"] and theirs[part]:
+                claim["theirs"] = theirs[part]   # a refused part claimed the device first with no channels
             claim["ids"] |= ids[part]
     for claim in shared.values():
         extra += [_entry(claim["lid"], c) for cid, c in claim["theirs"].items() if cid not in claim["ids"]]

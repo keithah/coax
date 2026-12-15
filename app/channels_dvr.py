@@ -731,6 +731,7 @@ class Syncer:
         self._due = None
         self._stop = False
         self.baseline = {}                   # lineup id -> snapshot last synced
+        self._refused = {}                   # lineup id -> parts whose write a source clash refused (retried once it clears)
         self.collection_errors = {}          # lineup id -> last Channel collections error ("" when fine)
         self._running = 0                    # passes running now (background and Sync now)
         self.results = {}                    # lineup id -> last sync result for the UI
@@ -861,6 +862,7 @@ class Syncer:
             for lineup_id in list(self.baseline):
                 if lineup_id not in lineups:
                     gone = self.baseline.pop(lineup_id, None) or {}
+                    self._refused.pop(lineup_id, None)
                     # Its numbers are freed: another lineup's channel landing on one gets its old programs.
                     self._freed.update(_owners((gone.get("numbers") or {}).items()))
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
@@ -1107,6 +1109,10 @@ class Syncer:
                 old_part_m3u = old.get("part_m3u") or {}
                 new_part_m3u = new.get("part_m3u") or {}
                 part_playlist_changed = {p: force or old_part_m3u.get(p) != new_part_m3u.get(p) for p in parts}
+                # Parts a previous pass refused (source clash) whose clash has now cleared: rewrite
+                # them this pass even though the snapshot itself did not change.
+                retry_parts = {p for p in self._refused.get(lineup_id, ())
+                               if p in parts and part_source_clash(cfg, lineup, p) is None}
                 # A source added before the tuner count was fixed at TUNERS is rewritten once.
                 old_limit = bool(lineup.get("dvr")) and lineup["dvr"].get("limit") != TUNERS
                 # New DVR numbering (an Add/Update whose reload failed) renumbers without a new playlist.
@@ -1121,11 +1127,12 @@ class Syncer:
                 events_only = not full_guide and games_changed
                 guide_changed = full_guide or events_only
                 if not (settings_changed or type_changed or playlist_changed or guide_changed or old_limit
-                        or split_changed or any(part_type_changed.values()) or any(part_playlist_changed.values())):
+                        or split_changed or retry_parts or any(part_type_changed.values())
+                        or any(part_playlist_changed.values())):
                     return None
                 if tick and untagged_event and not (
                         settings_changed or type_changed or old_limit or playlist_changed
-                        or split_changed or any(part_playlist_changed.values())
+                        or split_changed or retry_parts or any(part_playlist_changed.values())
                         or bool(new["listed"] - old.get("listed", set()))
                         or old.get("guide_fields") != new["guide_fields"] or games_changed):
                     # Only a channel's event entry moved with the clock (a dated name aging out): a full
@@ -1170,20 +1177,21 @@ class Syncer:
 
                 def refuse(part, clash, verb):
                     refused_parts.add(part)
+                    self._refused.setdefault(lineup_id, set()).add(part)
                     result.update(ok=False, error="lineup %s would share Channels DVR source %s with lineup %s; "
                                                   "refusing to %s it (delete one lineup and recreate it under "
                                                   "another id)" % (lineup_id, clash[0], clash[1], verb))
                     log.warning("Channels DVR sync for lineup %s: %s", lineup_id, result["error"])
 
                 if lineup.get("dvr") and (settings_changed or type_changed or old_limit or split_changed
-                                          or any(part_type_changed.values())):
+                                          or retry_parts or any(part_type_changed.values())):
                     stored = dict(lineup["dvr"], guide=LINEUP_TO_GUIDE.get(lineup.get("guide"), "gracenote_xmltv"))
                     opts = clean_opts(cfg, lineup_id, stored)
                     for part in parts:
                         # Guide mode, URLs, source type, split shape or the tuner count changed: rewrite
-                        # this part's source with the stored options.
+                        # this part's source with the stored options (or retry a refused part).
                         if not (settings_changed or type_changed or old_limit or split_changed
-                                or part_type_changed.get(part)):
+                                or part in retry_parts or part_type_changed.get(part)):
                             continue
                         part_clash = part_source_clash(cfg, lineup, part)
                         if part_clash:
@@ -1193,6 +1201,8 @@ class Syncer:
                         _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id, part),
                               source_payload(cfg, lineup_id, opts, part))
                         result["source_updated"] = True
+                        if lineup_id in self._refused:
+                            self._refused[lineup_id].discard(part)
                         self._fire_pushed()   # this source may have changed: drop the cached answer now
                 # Recorded before each call: a refresh that times out here may still have been
                 # carried out at the DVR, and its change must not hide behind the failure.
@@ -1218,8 +1228,9 @@ class Syncer:
                     def mark(c):
                         _find_lineup(c, lineup_id).setdefault("dvr", {})["limit"] = TUNERS
                     self.store.update(mark)
-                result["refreshed"] = True
-                log.info("Channels DVR source %s reloaded", source_key(lineup_id))
+                result["refreshed"] = bool(result.get("refreshed_ts") or result.get("refreshed_hls"))
+                if result["refreshed"]:
+                    log.info("Channels DVR source %s reloaded", source_key(lineup_id))
                 hls_guide = "hls" in parts and "hls" not in refused_parts and (
                     full_guide or part_playlist_changed.get("hls") or split_changed)
                 if guide_changed or hls_guide:
@@ -1235,7 +1246,7 @@ class Syncer:
                                         source_key(lineup_id), exc.message)
                         self._guide_check.setdefault(lineup_id, set()).update(came)
                         self._check_later(lineup_id)
-                    if guide_changed:
+                    if guide_changed and "ts" not in refused_parts:
                         result["guide_lineup"] = download_guide(cfg, lineup_id, stations=full_guide)
                         result["guide_started"] = bool(result["guide_lineup"])
                         if result["guide_started"]:
