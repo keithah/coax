@@ -3743,7 +3743,10 @@ class Handler(BaseHTTPRequestHandler):
         request asks for ``Accept-Encoding: identity`` and the DVR's Content-Length is
         forwarded only when no decoding happened (no Content-Encoding on the answer):
         requests streams decoded bytes, under a stale compressed length the browser would
-        hang or truncate. A HEAD (_dispatch maps it onto this GET route) confirms existence
+        hang or truncate. Framing is explicit — the promised Content-Length, or chunked
+        when the DVR sends none — and an upstream break mid-stream closes the connection
+        without completing the frame, so a truncated download reads as incomplete to the
+        client instead of as a short, complete zip. A HEAD (_dispatch maps it onto this GET route) confirms existence
         with a cheap upstream HEAD — never a body fetch — mirrors the GET's 502 for a
         missing backup, and forwards the length when the DVR sends one. Returns None: the
         answer is already on the wire."""
@@ -3793,26 +3796,51 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(502, "Channels DVR answered %s for the backup download"
                                % resp.status_code)
             ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip() or "application/zip"
+            length = resp.headers.get("Content-Length")
+            framed = bool(length and not resp.headers.get("Content-Encoding"))
+            self.protocol_version = "HTTP/1.1"   # chunked framing needs it; a fixed length frames correctly too
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Disposition", disposition)
             self.send_header("Cache-Control", "no-store")
-            length = resp.headers.get("Content-Length")
-            if length and not resp.headers.get("Content-Encoding"):
+            if framed:
                 self.send_header("Content-Length", length)
+            else:
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
+            complete = False
             try:
                 for chunk in resp.iter_content(256 * 1024):
-                    if chunk:
+                    if not chunk:
+                        continue
+                    if framed:
                         self.wfile.write(chunk)
-                        self.wfile.flush()
+                    else:
+                        self.wfile.write(("%x\r\n" % len(chunk)).encode("ascii") + chunk + b"\r\n")
+                    self.wfile.flush()
+                complete = True
             except (BrokenPipeError, ConnectionResetError):
                 log.debug("backup download: the client went away mid-stream")
             except requests.RequestException as exc:
-                # The 200 headers are already on the wire, so the answer is a
-                # truncated 200 whatever we do — swallow and log instead of
-                # appending a second (500) response after the partial zip.
+                # The 200 headers are already on the wire, so no error response can
+                # follow. Closing below without completing the frame (no final chunk,
+                # or short of the promised length) is what tells the client the
+                # download is incomplete, instead of a short body that looks whole.
                 log.warning("backup download: the upstream stream broke mid-download: %s", exc)
+            if complete and not framed:
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+            elif not complete:
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                self.close_connection = True
         finally:
             resp.close()
 

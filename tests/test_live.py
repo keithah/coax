@@ -1274,15 +1274,21 @@ class LiveAddDeleteAsyncRoutesTest(unittest.TestCase):
         self.assertNotIn("main", self.syncer._gone)
 
     def test_delete_with_syncer_lock_held_elsewhere_still_returns(self):
-        # The delete seeds _gone under the syncer lock, so a lock held by an in-flight
-        # pass blocks the *seeding* (briefly) -- never a connector call. With the lock
-        # free, the seed lands and the delete returns at once (covered above); here the
-        # lock is held only across the delete's own seeding window by releasing it from
-        # a helper once the lineup is gone from config.
+        # A pass provisioning holds syncer.lock across its remote calls; DELETE must not
+        # wait behind it: the config deletion lands and the answer returns at once, and
+        # the _gone seeding is deferred to a thread that seeds once the lock frees.
+        import time as _time
+
         self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "t1"}
-        status, body = self.request("DELETE", "/api/lineups/main")
-        self.assertEqual((status, body), (200, {"deleted": "main"}))
-        self.assertIn("main", self.syncer._gone)
+        with self.syncer.lock:
+            status, body = self.request("DELETE", "/api/lineups/main", timeout=5)
+            self.assertEqual((status, body), (200, {"deleted": "main"}))
+            self.assertEqual([l["id"] for l in self.cfg["lineups"]], ["kids"])
+            self.assertNotIn("main", self.syncer._gone)   # seeding waits for the lock
+        deadline = _time.monotonic() + 5
+        while "main" not in self.syncer._gone and _time.monotonic() < deadline:
+            _time.sleep(0.05)
+        self.assertIn("main", self.syncer._gone)   # deferred seeding landed on release
 
 
 if __name__ == "__main__":

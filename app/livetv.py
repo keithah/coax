@@ -619,13 +619,28 @@ class LiveSyncer:
     def seed_gone(self, lineup_id):
         """Seed owed-gone cleanup for a lineup already deleted from the config (the delete
         route): the next background pass rechecks under the lock, sees it gone, and removes
-        its tuner/guide (a failure stays owed and retries)."""
+        its tuner/guide (a failure stays owed and retries). Never waits behind a pass: the
+        lock is held across remote provision calls, so a busy lock hands the seeding to a
+        thread that seeds as soon as the pass finishes — the delete already returned."""
+        if self.lock.acquire(blocking=False):
+            try:
+                self._seed_gone_locked(lineup_id)
+            finally:
+                self.lock.release()
+        else:
+            threading.Thread(target=self._seed_gone_blocking, args=(lineup_id,), daemon=True,
+                             name="livetv-seed-gone-%s" % lineup_id).start()
+
+    def _seed_gone_blocking(self, lineup_id):
         with self.lock:
-            self._gone.add(lineup_id)
-            self.baseline.pop(lineup_id, None)
-            self._owed.discard(lineup_id)
-            self.results.pop(lineup_id, None)
-            self._persist()
+            self._seed_gone_locked(lineup_id)
+
+    def _seed_gone_locked(self, lineup_id):
+        self._gone.add(lineup_id)
+        self.baseline.pop(lineup_id, None)
+        self._owed.discard(lineup_id)
+        self.results.pop(lineup_id, None)
+        self._persist()
 
     def last_result(self, lineup_id):
         return copy.deepcopy(self.results.get(lineup_id))

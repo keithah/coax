@@ -1499,10 +1499,12 @@ class DvrAdminBackupRoutes(ApiTestCase):
         self.assertIn('filename="_ backup.zip"', disposition)
         self.assertIn("filename*=UTF-8''%F0%9F%8E%AC%20backup.zip", disposition)
 
-    def test_download_mid_stream_upstream_error_truncates_without_raising(self):
-        # The headers are already sent when the upstream stream breaks, so the
-        # answer is a truncated 200 — but the handler must swallow the error
-        # (logged, no traceback) and close the upstream response.
+    def test_download_mid_stream_upstream_error_is_incomplete_to_the_client(self):
+        # Unknown-length framing is chunked: when the upstream stream breaks, the handler
+        # closes the connection WITHOUT the final chunk, so the client read fails
+        # incomplete (the partial bytes are kept by the client exception) instead of
+        # returning a short body as if the download had finished. The error is logged
+        # (no traceback) and the upstream response is closed.
         import requests as _requests
 
         def broken():
@@ -1514,11 +1516,10 @@ class DvrAdminBackupRoutes(ApiTestCase):
         with self.patched("backup_download_request",
                           return_value=("http://dvr/backups/download?name=x", self.NAME)), \
                 mock.patch("requests.get", return_value=resp), \
-                self.assertLogs("coax.server", level="WARNING") as logs:
-            status, out, _response = self.request(
-                "GET", "/api/dvr/backups/download?name=%s" % self.NAME)
-        self.assertEqual(status, 200)
-        self.assertEqual(out, b"first-chunk")
+                self.assertLogs("coax.server", level="WARNING") as logs, \
+                self.assertRaises(http.client.IncompleteRead) as raised:
+            self.request("GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(raised.exception.partial, b"first-chunk")
         self.assertTrue(any("boom mid-stream" in line for line in logs.output), logs.output)
         resp.close.assert_called_once()
 
@@ -1532,6 +1533,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(out, b"zipbytes")
         self.assertIsNone(response.getheader("Content-Length"))
+        self.assertEqual(response.getheader("Transfer-Encoding"), "chunked")
         self.assertEqual(getfn.call_args.kwargs.get("headers"), {"Accept-Encoding": "identity"})
 
     def test_download_content_encoded_upstream_drops_content_length(self):

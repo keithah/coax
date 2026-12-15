@@ -551,9 +551,10 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
     case the very first poll reads enabled and no bounce was ever observed. That first
     enabled poll is not reported up — polling continues for an observed
     down/disabled -> enabled transition, and if the server never goes down the result is
-    {"ok": False, "state": "unconfirmed", "path": …} (never a false "up"). A failed or
-    disabled poll before the first enabled one confirms the bounce happened, so the
-    enabled poll after it reports up normally.
+    {"ok": False, "state": "unconfirmed", "path": …} (never a false "up"). A poll that
+    answers disabled/not-enabled before the first enabled one confirms the bounce
+    happened, so the enabled poll after it reports up normally; a failed poll confirms
+    nothing (a transport hiccup is not a down transition).
 
     Returns {"ok": True, "state": "up", "path": …} once an enabled poll is accepted (which
     may be the first, if the restore was delivered and the server never went away), else
@@ -567,8 +568,10 @@ def _wait_up(cfg, before_path, call, poll=RESTORE_POLL, timeout=RESTORE_TIMEOUT,
             answer = call(cfg, "GET", "/dvr")
             up = isinstance(answer, dict) and answer.get("enabled") is True
         except Exception as exc:            # noqa: BLE001 - a failed poll is a failed poll,
-            # whatever raised it; still-down (never a crash) is the only safe shape here
-            observed_down = True            # a failed poll is an observed outage, bounce or not
+            # whatever raised it; still-down (never a crash) is the only safe shape here.
+            # It is NOT an observed outage: a transport hiccup before any bounce proves
+            # nothing, so it never sets observed_down — only a poll that answers
+            # disabled/not-enabled (below) is evidence the server went down.
             if not isinstance(exc, channels_dvr.DvrError):
                 log.warning("Channels DVR restore: poll GET /dvr failed unexpectedly; "
                             "treating it as still down: %s", exc)
