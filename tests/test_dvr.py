@@ -1004,6 +1004,22 @@ class SyncerTests(DvrTestCase):
                 self.syncer.add("cable", {"guide": "gracenote_xmltv"})
         self.assertEqual(pushed, [1])
 
+    def test_a_failed_add_fires_on_pushed_even_before_its_settings_are_saved(self):
+        # Round 13: an Add that fails before saving its dvr settings (a source PUT answered, then a
+        # later step raised) still changed Channels DVR, and the lineup has no dvr settings yet for
+        # the old guard to see: the cache drop is unconditional on the failure path.
+        def strip_dvr(cfg):
+            for lineup in cfg["lineups"]:
+                if lineup["id"] == "cable":
+                    lineup.pop("dvr", None)
+        self.store.update(strip_dvr)
+        pushed = []
+        self.syncer.on_pushed = lambda: pushed.append(1)
+        with mock.patch.object(dvr, "add_or_update", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                self.syncer.add("cable", {"guide": "gracenote_xmltv"})
+        self.assertEqual(pushed, [1])
+
     def test_failed_add_keeps_its_own_error_when_the_lineup_is_gone(self):
         def gone(store, lineup_id, opts):
             store.update(lambda cfg: cfg["lineups"].clear())

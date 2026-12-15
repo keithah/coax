@@ -39,12 +39,15 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         renumbers = dvr_opts.get("numbering") == "ignore"    # Channels DVR numbers this source itself
         note = ""
         # The read-only note names who numbers the lineup. A TV lineup's name only when its numbers can
-        # be read: without stations output._real_numbers falls back to each channel's own number, which
-        # the page must show (and let the user edit) as coax numbers, not as the TV lineup's.
+        # be read: without stations output._real_numbers sends each channel's own number, made unique,
+        # which the page must show (and let the user edit) as coax numbers, not as the TV lineup's. A
+        # TV lineup takes precedence over a start number either way (output.numbered checks it first),
+        # so an unreadable one gets no note, never the start number.
         if renumbers:
             note = "DVR numbers"   # the row shows the number Channels DVR assigns, read-only (it wins
-        elif lineup.get("number_lineup") and _tv_numbers_readable(cfg, lineup):   # over a start number the DVR ignores for this source)
-            note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
+        elif lineup.get("number_lineup"):   # over a start number the DVR ignores for this source)
+            if _tv_numbers_readable(cfg, lineup):
+                note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
         elif isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
             note = "start number"
         # added is False when Channels DVR was read and lacks any of the lineup's sources (a split lineup has two).
@@ -122,7 +125,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
 
 def _tv_numbers_readable(cfg, lineup):
     """Whether the TV lineup's numbers can be read (gracenote.lineup_numbers, memoized; output.numbered
-    reads the same copy). Without stations the lineup sends each channel's own number."""
+    reads the same copy). Without stations the lineup sends each channel's own number, made unique."""
     cdvr = ((cfg.get("channels_dvr") or {}).get("url") or "").strip()
     return bool(gracenote.lineup_numbers(cdvr, lineup["number_lineup"]).get("stations"))
 

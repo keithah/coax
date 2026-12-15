@@ -760,6 +760,14 @@ class Syncer:
         return bool(r.get("refreshed") or r.get("refreshed_ts") or r.get("refreshed_hls")
                     or r.get("source_updated"))
 
+    def _fire_pushed(self):
+        """After anything actually pushed: drop the lineup view's cached Devices answer. The hook
+        only drops a cache, so a failure here must never fail the sync that pushed."""
+        try:
+            self.on_pushed()
+        except Exception:  # noqa: BLE001
+            log.exception("Channels DVR sync push hook failed")
+
     def _settle(self, lineup_id, snap):
         """A snapshot whose playlist failed has unknown numbers: it keeps the last known ones."""
         if snap["numbers"] is None:
@@ -809,10 +817,7 @@ class Syncer:
         self._force_guide(cfg, renumbered)
         self._record(cfg)
         if pushed:
-            try:
-                self.on_pushed()
-            except Exception:  # noqa: BLE001 - the hook only drops a cache; the sync itself is done
-                log.exception("Channels DVR sync push hook failed")
+            self._fire_pushed()
         # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
         # those passes look up new names (cached, the next 48 h only), after pushing, so a lookup that waits on
         # ESPN never holds a config change back; the next tick's fingerprint carries the answers to Channels DVR.
@@ -1004,10 +1009,7 @@ class Syncer:
             self._force_guide(cfg, [lineup_id] if (result or {}).get("renumbered") else [])
             self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
             if self._did_push(result):
-                try:
-                    self.on_pushed()
-                except Exception:  # noqa: BLE001
-                    log.exception("Channels DVR sync push hook failed")
+                self._fire_pushed()
         finally:
             with self._state_lock:
                 self._running -= 1
@@ -1179,13 +1181,10 @@ class Syncer:
                 lineup = next((l for l in self.store.get().get("lineups") or [] if l.get("id") == lineup_id), {})
                 if before is None and lineup.get("dvr"):
                     self.baseline[lineup_id] = {}
-                if lineup.get("dvr"):
-                    # The Add may have written the source before failing: the lineup view's cached
-                    # Devices answer is stale either way (a spurious drop only costs one re-read).
-                    try:
-                        self.on_pushed()
-                    except Exception:  # noqa: BLE001
-                        log.exception("Channels DVR sync push hook failed")
+                # The Add may have written a source before failing (even before saving its settings,
+                # so lineup.get("dvr") can still be empty): the lineup view's cached Devices answer
+                # is stale either way, and a spurious drop only costs one re-read.
+                self._fire_pushed()
                 raise
             self.mark_synced(lineup_id)
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
@@ -1195,10 +1194,7 @@ class Syncer:
             # numbers another lineup has or left.
             moved = self._moved(lineup_id, (before or {}).get("numbers") or {}, self.baseline[lineup_id]["numbers"])
             self._force_guide(self.store.get(), [lineup_id] if moved else [])
-            try:
-                self.on_pushed()   # an Add pushes a source too: the lineup view's cache is stale now
-            except Exception:  # noqa: BLE001
-                log.exception("Channels DVR sync push hook failed")
+            self._fire_pushed()   # an Add pushes a source too: the lineup view's cache is stale now
             return result
 
     def last_result(self, lineup_id):

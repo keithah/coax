@@ -166,12 +166,6 @@ let viewTimer = null;
 async function loadView(depth = 0) {
   if (!S) return;   // a save that lands after leaving the page must not read state that is gone
   const st = S, seq = ++viewSeq;
-  // Bounded rechecks (6s apart, two of them): a push slower than the first recheck still gets a final
-  // read after it lands, without polling forever. depth comes only from this timer chain.
-  if (depth < 2) {
-    clearTimeout(viewTimer);
-    viewTimer = setTimeout(() => { if (S === st) loadView(depth + 1); }, 6000);
-  }
   let v = null, failed = false;
   try { v = await api.lineupView(); } catch (e) {
     if (S !== st || seq !== viewSeq) return;
@@ -179,6 +173,13 @@ async function loadView(depth = 0) {
     if (depth === 0 && S.view !== null) toastError("Could not read the lineup", e);
   }
   if (S !== st || seq !== viewSeq) return;
+  // Bounded rechecks (6s apart, two of them) start only now that this read has settled: a round
+  // trip slower than the recheck interval must not supersede (and discard) its own answer before
+  // the rechecks run. depth comes only from this timer chain.
+  if (depth < 2) {
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(() => { if (S === st) loadView(depth + 1); }, 6000);
+  }
   if (failed && depth > 0) return;   // a background recheck failing keeps the last good view, quietly
   S.view = v;
   renderView();
@@ -981,23 +982,27 @@ async function onClick(e) {
 // One enabled save at a time per channel, whichever control asked (the row switch or the side
 // panel's): a toggle made while a save is in flight records the latest intent and shares its
 // promise, and the loop sends that intent once the in-flight save lands, so answers can never
-// resolve out of order and leave the older state on screen. Each answer is assigned into the
-// channel as it lands; a failure changes nothing and rejects every waiter.
+// resolve out of order and leave the older state on screen. Each landed answer is kept on the
+// entry and assigned into the page's copy when the page is still there, so a queued intent is
+// sent even after the page closed; a failure rejects every waiter with the landed answers kept.
 const enabledToggles = new Map();
 async function setChannelEnabled(id, want) {
   const cur = enabledToggles.get(id);
   if (cur) { cur.want = want; return cur.promise; }
-  const entry = { want, promise: null };
+  const entry = { want, confirmed: null, promise: null };
   entry.promise = (async () => {
     try {
       for (;;) {
         const sending = entry.want;
         const v = await api.updateChannel(id, { enabled: sending });
-        const c = chById(id);
-        if (c) Object.assign(c, v && typeof v === "object" ? v : { enabled: sending });
+        entry.confirmed = v && typeof v === "object" ? v : { enabled: sending };
+        if (S) {
+          const c = chById(id);
+          if (c) Object.assign(c, entry.confirmed);
+        }
         if (entry.want === sending) break;
       }
-      return chById(id)?.enabled !== false;
+      return entry.confirmed?.enabled !== false;
     } finally { enabledToggles.delete(id); }
   })();
   enabledToggles.set(id, entry);
@@ -1006,6 +1011,7 @@ async function setChannelEnabled(id, want) {
 // Every switch and row of a channel set from its confirmed state: after a save lands, and to put
 // the clicked switch back when one fails (never just the clicked switch alone).
 function syncEnabled(id) {
+  if (!S) return;   // the page closed mid-save: no switches left to reconcile
   const on = chById(id)?.enabled !== false;
   for (const el of $$(`tr[data-id="${CSS.escape(id)}"] [data-enabled]`, root)) el.checked = on;
   for (const rowEl of $$(`tr[data-id="${CSS.escape(id)}"]`, root)) rowEl.classList.toggle("disabled", !on);
@@ -1024,6 +1030,7 @@ async function onChange(e) {
     ids.forEach((x) => (t.checked ? S.selected.add(x) : S.selected.delete(x)));
     renderFrame();
   } else if (t.matches("[data-enabled]")) {
+    const wasOn = chById(id)?.enabled !== false;
     try {
       await setChannelEnabled(id, t.checked);
       // The same channel in another lineup has its own row and switch: keep both in step at once,
@@ -1031,7 +1038,13 @@ async function onChange(e) {
       syncEnabled(id);
       if (chById(id)?.lineup_match) renderFrame();   // a doubtful lineup match leaves or joins To review with its switch
       loadView();   // on or off moves it between tabs
-    } catch (err) { syncEnabled(id); toastError("Could not update channel", err); }
+    } catch (err) {
+      syncEnabled(id);
+      // An earlier queued write may have landed before this one failed: the confirmed state (and
+      // with it the view's tabs and counters) moved, so refresh it, not only the switches.
+      if ((chById(id)?.enabled !== false) !== wasOn) loadView();
+      toastError("Could not update channel", err);
+    }
   } else if (t.matches("[data-num]")) {
     const c = chById(id);
     const v = t.value.trim();
@@ -1331,6 +1344,17 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
   const plan = planUseFirst(providerId, [c], S.view?.matches || {});
   const ch = plan.changes[0];
   const pname = providerName(S.providers, providerId);
+  // A filled cell naming the stream that already plays first (this provider's first playable, with
+  // no playable stream ahead of it) reports and saves nothing: the alternatives picker belongs to
+  // the bulk preview, and saving here would only reshuffle the stored order under it.
+  if (!isAdd && shownStreamId) {
+    const playingFirst = (c.streams || []).find(isPlayable);
+    if (playingFirst && String(playingFirst.provider) === String(providerId) && String(playingFirst.stream_id) === String(shownStreamId)) {
+      toast("Already first", `${c.name} already plays ${pname} first.`, "info", 2500);
+      restoreClicked();
+      return;
+    }
+  }
   // A "+" cell names one stream: if the (possibly refreshed) plan would add a different one, refresh
   // and ask the user to click the cell again rather than saving a stream they did not choose.
   if (isAdd && shownStreamId && ch && (!ch.streams.length || String(ch.streams[0].stream_id) !== String(shownStreamId))) {
@@ -1368,12 +1392,13 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
 }
 
 // Lineups that number by position and so send no stored numbers: from the view's read-only notes
-// when it has answered, and from the loaded lineup settings before it has (a start number numbers
-// by position either way). A TV lineup whose numbers cannot be read sends coax's own numbers, so
-// the settings alone do not make it positional (the view's note says when they could be read).
+// when it has answered, and from the loaded lineup settings before it has. A TV lineup takes
+// precedence over a start number either way (as output.numbered decides), and one whose numbers
+// cannot be read sends coax's own numbers, so the settings alone make a lineup positional only
+// through a start number with no TV lineup (the view's note says when to add it back).
 function positionalLineups() {
   const positional = new Set((S.view?.lineups || []).filter((l) => l.number_note).map((l) => l.id));
-  for (const l of S.lineups || []) if (typeof l.start_number === "number") positional.add(l.id);
+  for (const l of S.lineups || []) if (typeof l.start_number === "number" && !l.number_lineup) positional.add(l.id);
   for (const l of S.offLineups || []) positional.add(l);   // sends nothing: no shared number can clash there
   return positional;
 }
@@ -2303,14 +2328,21 @@ async function sidePanel(c) {
   m.el.addEventListener("change", async (e) => {
     const t = e.target.closest("[data-side-on]");
     if (!t) return;
+    const wasOn = chById(c.id)?.enabled !== false;
     try {
       await setChannelEnabled(c.id, t.checked);
       if (S !== st || !S) return;   // left the page: the server took it; never touch page state
       renderFrame();   // counters, To review and the row's switch
       loadView();      // on or off moves it between tabs
     } catch (err) {
-      // Back to the last confirmed state (the shared save assigned nothing on failure).
-      if (S === st) { t.checked = chById(c.id)?.enabled !== false; toastError("Could not update channel", err); }
+      // Back to the last confirmed state; an earlier queued write may have landed before the
+      // failure, in which case the confirmed state moved and the view refreshes with it.
+      if (S === st) {
+        const on = chById(c.id)?.enabled !== false;
+        t.checked = on;
+        if (on !== wasOn) { renderFrame(); loadView(); }
+        toastError("Could not update channel", err);
+      }
     }
   });
   m.el.addEventListener("click", async (e) => {

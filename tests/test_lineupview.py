@@ -102,16 +102,23 @@ class Rows(Case):
         self.assertEqual([(l["id"], l["number_note"]) for l in lineupview.build(cfg, {}, None)["lineups"]],
                          [("a", ""), ("b", "start number")])
         cfg["lineups"] = [{"id": "c", "channels": [1], "number_lineup": "USA-X", "number_lineup_name": "Cable Town"}]
-        # Round 12: a TV lineup that cannot be read gives no TV note, so the lineup falls back to coax's own
-        # numbers (a start number when it has one, otherwise no note). A readable TV lineup keeps its name.
+        # Round 12: a TV lineup that cannot be read gives no TV note, so the lineup sends coax's own
+        # numbers. A readable TV lineup keeps its name.
         with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {}}):
             self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "")
         with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {"111": "10"}}):
             self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "Cable Town")
+        # Round 13: a TV lineup takes precedence over a start number either way (output.numbered checks
+        # number_lineup first), so an unreadable one still gets no note, never the start number; the
+        # rows carry the own numbers output sends, not numbers from the start number.
+        cfg["channels"][0]["number"] = "40"
         cfg["lineups"] = [{"id": "c", "channels": [1], "number_lineup": "USA-X", "number_lineup_name": "Cable Town",
                            "start_number": 500}]
         with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {}}):
-            self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "start number")
+            view = lineupview.build(cfg, {}, None)
+            self.assertEqual(view["lineups"][0]["number_note"], "")
+            self.assertEqual([r["number"] for r in view["rows"]],
+                             [n for _ch, n, _name in output.numbered(cfg, "c")])
         # Round 11: under "ignore" numbering the note is "DVR numbers" even when the lineup also carries
         # a start number or a number lineup: the DVR ignores both for this source, and the row shows the
         # numbers it assigns.
@@ -444,6 +451,20 @@ class Route(Served):
         self.assertTrue(first["checked"] and second["checked"])
         self.assertEqual(first["checked_at"], second["checked_at"])
         self.assertEqual(first["rows"][0]["diff"], [])
+
+    def test_route_discards_a_read_the_dvr_changed_during(self):
+        # Round 13: Settings pointing at another DVR (or the output switched off) while devices()
+        # waits must not compare the new config with the old server's channels as a checked view.
+        answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]
+        get = self.serve("http://dvr.example:8089")
+
+        def swapped(_cfg):
+            self.store.update(lambda cfg: cfg["channels_dvr"].update(url="http://other.example:8089"))
+            return answer
+
+        with mock.patch("app.channels_dvr.devices", side_effect=swapped):
+            view = get()
+        self.assertEqual((view["checked"], view["checked_at"], view["error"]), (False, 0, ""))
 
     def test_concurrent_reads_share_one_dvr_read(self):
         answer = [device("M3U-coaxmain", theirs("coax-1", "40", "Raccoon News"))]

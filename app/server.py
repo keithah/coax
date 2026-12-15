@@ -3035,6 +3035,10 @@ class Handler(BaseHTTPRequestHandler):
                         if app.dvr_devices_gen == gen:   # no push landed during the read: safe to cache
                             app.dvr_devices = (url, at, devices, error, gen)
             cfg = app.store.get()   # edits made while waiting for the read: compare the current config
+            if devices is not None and (not dvr.is_on(cfg) or dvr.dvr_url(cfg) != url):
+                # The DVR changed (or switched off) while reading: the answer is another server's, so
+                # discard it rather than compare this config with that server's channels as checked.
+                devices, error = None, ""
         view = lazy("app.lineupview").build(cfg, self._picked_catalogs(cfg), devices,
                                             lambda c, _lineup: app.with_provider_numbers(c))
         view.update(checked_at=int(at) if devices is not None else 0, error=error)

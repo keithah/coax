@@ -206,6 +206,16 @@ console.log(JSON.stringify(out));
         self.assertEqual(self.run_js("return planUseFirst('p2', %s, {});" % json.dumps([sole])),
                          {"changes": [], "skipped": []})
 
+    def test_number_clashes_ignore_event_source_holders(self):
+        # Round 13: an event source holds no number in any output (it is never listed), so its stored
+        # number cannot clash; a game row holder (no event flag) still can.
+        chans = [channel(1, "Target", "", lineups=["main"]), channel(2, "Event 01", "40", lineups=["main"], event=True)]
+        got = self.run_js("return numberClashes([1], %s, 40, 1, false);" % json.dumps(chans))
+        self.assertEqual(got, [])
+        chans.append({"id": "game:main:40", "number": "40", "lineups": ["main"], "enabled": True})
+        got = self.run_js("return numberClashes([1], %s, 40, 1, false);" % json.dumps(chans))
+        self.assertEqual(got, ["40"])
+
     def test_a_channel_the_view_does_not_know_yet_is_on_the_dvr_tab(self):
         new = channel(9, "Mole Mysteries", stream("p1", "19"))
         got = self.run_js("return tabRows('dvr', %s, %s).slice(-1).map((e) => [e.key, e.channel.id, e.row]);"
@@ -2464,6 +2474,7 @@ await loadView();
 const first = [viewCalls, timers.length, timers[0] && timers[0][1], clears.length, renders];
 const recheck1 = timers[0][0];
 recheck1();
+await tick();   // Round 13: the recheck arms its own timer only once its read settles
 const afterFirst = [viewCalls, timers.length, timers[1] && timers[1][1], clears.length];
 const recheck2 = timers[1][0];
 realTimers();
@@ -2555,6 +2566,7 @@ return [during, opened, afterClose, [getCalls, modalCalls, S._panelOpening]];"""
 const calls = [];
 const ch = { id: 1, enabled: true, streams: [] };
 const chById = (id) => ch;
+let S = { channels: [ch] };
 const rowToggles = [[], []];
 const rows = rowToggles.map((rec) => ({ dataset: { id: "1" }, classList: { toggle: (c, v) => rec.push([c, v]) } }));
 const enEls = [{ checked: true }, { checked: true }];
@@ -2934,6 +2946,8 @@ return [playFirstRefusal({}), playFirstRefusal({provider_off: true}), playFirstR
         # lineup (not a TV lineup's own numbers), and autoNumberNear holds game rows of a target's
         # lineups beside the channels sharing them, so numbers they hold clash and other lineups do not.
         # The clash checks run while tv's note is still empty; the note is filled in only at the end.
+        # Round 13: a lineup with both a TV lineup and a start number ("both") is not positional from
+        # its settings either: the TV lineup takes precedence, and unreadable TV numbers send coax's own.
         setup = """
 let S = {
   channels: [
@@ -2946,10 +2960,11 @@ let S = {
     {id: "tv", number_lineup: "USA-X", channels: [1, 2]},
     {id: "main", start_number: 500, channels: [3]},
     {id: "other", channels: [4]},
+    {id: "both", number_lineup: "USA-X", start_number: 300, channels: [3]},
   ],
   offLineups: new Set(["off1"]),
   view: {
-    lineups: [{id: "tv", number_note: ""}, {id: "main", number_note: "start number"}],
+    lineups: [{id: "tv", number_note: ""}, {id: "main", number_note: "start number"}, {id: "both", number_note: ""}],
     rows: [
       {lineup: "tv", number: "6001", game: true, channel: null},
       {lineup: "main", number: "6002", game: true, channel: null},
@@ -2966,6 +2981,135 @@ const clash6002for3 = numberClashes([3], autoNumberNear([3]), 6002, 1, false, po
 S.view.lineups.find((l) => l.id === "tv").number_note = "Cable Town";
 return [before, clash6000, clash6001, clash6002for1, clash6002for3, [...positionalLineups()].sort()];""")
         self.assertEqual(got, [["main", "off1"], ["6000"], ["6001"], [], [], ["main", "off1", "tv"]])
+
+
+    def test_on_change_refreshes_the_view_when_a_queued_toggle_fails_after_one_landed(self):
+        # Round 13: switching off then back on, with the second write failing after the first
+        # landed, puts the switches back at the confirmed state and refreshes the lineup view
+        # (tabs and counters moved with the landed write), not only the clicked switch.
+        setup = """
+const calls = [], errs = [], views = [];
+const ch = { id: 1, enabled: true, streams: [] };
+const chById = (id) => ch;
+let S = { channels: [ch] };
+const rows = [{ dataset: { id: "1" }, classList: { toggle: () => {} } }];
+const enEls = [{ checked: true }, { checked: true }];
+const $$ = (sel) => (sel.includes("[data-enabled]") ? enEls : rows);
+const root = {};
+const enabledToggles = new Map();
+const resolvers = [];
+const api = { updateChannel: (id, body) => { calls.push([id, body]); return new Promise((res, rej) => resolvers.push({res, rej})); } };
+const renderFrame = () => {};
+const loadView = () => { views.push(1); };
+const toastError = (w, e) => errs.push([w, e && e.message]);
+""" + grab("setChannelEnabled") + grab("syncEnabled") + grab("onChange")
+        got = self.run_js_async(setup, """
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const off = { matches: (s) => s === "[data-enabled]", checked: false, closest: () => rows[0] };
+const on = { matches: (s) => s === "[data-enabled]", checked: true, closest: () => rows[0] };
+const p1 = onChange({ target: off });
+const p2 = onChange({ target: on });
+resolvers[0].res({enabled: false});
+await tick; await tick;
+resolvers[1].rej(new Error("boom"));
+await Promise.allSettled([p1, p2]);
+return [calls, views.length, enEls.map((e) => e.checked), ch.enabled, errs.length];""")
+        self.assertEqual(got[0], [[1, {"enabled": False}], [1, {"enabled": True}]])
+        self.assertGreaterEqual(got[1], 1)
+        self.assertEqual(got[2:], [[False, False], False, 2])
+
+    def test_load_view_arms_the_recheck_only_after_a_slow_read_settles(self):
+        # Round 13: the 6 s recheck timer starts when the read settles, so a read slower than the
+        # interval is not superseded (and its answer discarded) by its own recheck.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let viewCalls = 0, renders = 0;
+let release;
+const api = { lineupView: () => { viewCalls++; return viewCalls === 1
+  ? new Promise((r) => { release = r; }) : Promise.resolve({lineups: [], rows: [{key: "second"}]}); } };
+const renderView = () => { renders++; };
+const toastError = () => {};
+let S = { sort: "manual", view: null };
+const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
+const timers = [];
+""" + grab("loadView")
+        got = self.run_js_async(setup, """
+globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return 4242; };
+globalThis.clearTimeout = () => {};
+const tick = () => new Promise((r) => realSetTimeout(r, 10));
+const pending = loadView();
+await tick();
+const during = [viewCalls, timers.length];
+release({lineups: [], rows: [{key: "first"}]});
+await pending;
+const settled = [viewCalls, timers.length, timers[0] && timers[0][1], renders, S.view.rows[0].key];
+const recheck = timers[0][0];
+globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout;
+recheck();
+await tick();
+return [...during, ...settled, viewCalls, renders, S.view.rows[0].key];""")
+        self.assertEqual(got, [1, 0, 1, 1, 6000, 1, "first", 2, 2, "second"])
+
+    def test_grid_cell_that_already_plays_first_saves_nothing(self):
+        # Round 13: a filled cell naming the stream that already plays first reports and saves
+        # nothing, even with another playable stream from the provider behind it (the bulk
+        # preview keeps its alternatives picker; a grid cell does not).
+        ch = channel(1, "Raccoon Network HD", stream("p1", "10", disabled=True), stream("p1", "11"), stream("p1", "12"))
+        sel = 'tr[data-id="1"] [data-grid-first=""][data-provider="p1"][data-stream="11"]'
+        got = self.save_first_run(ch, "p1", {}, sel, shown="11")
+        self.assertEqual(got, [
+            ["getChannel", 1],
+            ["toast", "Already first", "Raccoon Network HD already plays Alpha TV first.", "info", 2500],
+            ["restore", sel],
+        ])
+
+    def test_set_channel_enabled_sends_the_queued_intent_after_the_page_closes(self):
+        # Round 13: leaving the page mid-save (S gone) must not throw in chById or strand the
+        # queued intent: the loop keeps each landed answer on its entry and still sends the latest.
+        setup = """
+let S = {channels: [{id: 1, enabled: true}]};
+const kept = S.channels[0];
+const chById = (id) => S.channels.find((c) => c.id === id);
+const enabledToggles = new Map();
+const calls = [];
+const resolvers = [];
+const api = {updateChannel: (id, body) => { calls.push(body.enabled); return new Promise((res, rej) => resolvers.push({res, rej})); }};
+""" + grab("setChannelEnabled")
+        got = self.run_js_async(setup, """
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const p1 = setChannelEnabled(1, false);
+const p2 = setChannelEnabled(1, true);
+S = null;   // the page closed before the first answer lands
+resolvers[0].res({enabled: false});
+await tick; await tick;
+const during = [...calls];
+resolvers[1].res({enabled: true});
+const settled = await Promise.allSettled([p1, p2]);
+return [during, calls, settled.map((s) => s.status), kept.enabled, enabledToggles.size];""")
+        self.assertEqual(got, [[False, True], [False, True], ["fulfilled", "fulfilled"], True, 0])
+
+    def test_set_channel_enabled_keeps_a_landed_answer_when_the_queued_one_fails(self):
+        # Round 13: a queued write that fails rejects every waiter, but the answer that landed
+        # before it stays assigned (the callers refresh the view from that confirmed state).
+        setup = """
+let S = {channels: [{id: 1, enabled: true}]};
+const chById = (id) => S.channels.find((c) => c.id === id);
+const enabledToggles = new Map();
+const calls = [];
+const resolvers = [];
+const api = {updateChannel: (id, body) => { calls.push(body.enabled); return new Promise((res, rej) => resolvers.push({res, rej})); }};
+""" + grab("setChannelEnabled")
+        got = self.run_js_async(setup, """
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const p1 = setChannelEnabled(1, false);
+const p2 = setChannelEnabled(1, true);
+resolvers[0].res({enabled: false});
+await tick; await tick;
+resolvers[1].rej(new Error("boom"));
+const settled = await Promise.allSettled([p1, p2]);
+return [calls, S.channels[0].enabled, settled.map((s) => s.status), enabledToggles.size];""")
+        self.assertEqual(got, [[False, True], False, ["rejected", "rejected"], 0])
 
 
 if __name__ == "__main__":

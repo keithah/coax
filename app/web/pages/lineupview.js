@@ -88,7 +88,9 @@ export function numberClashes(ids, channels, start, step, onlyEnabled, positiona
   const renumbered = new Set(targets.map((c) => c.id));
   const storedLineups = (c) => (c.lineups || []).filter((l) => !positional.has(l));
   const sharesStored = (a, b) => storedLineups(a).some((l) => storedLineups(b).includes(l));
-  const holders = channels.filter((c) => !renumbered.has(c.id) && c.number !== "" && c.number != null);
+  // Event sources hold no number in any output (their games are game channels, whose rows ride
+  // along as holders above), so one can never be clashed with.
+  const holders = channels.filter((c) => !c.event && !renumbered.has(c.id) && c.number !== "" && c.number != null);
   const clashes = [];
   // The server saves a running sum (number += step per target), not start + i * step: the two can
   // round differently (1.05 + 0.1 + 0.1 saved as 1.3, where 1.05 + 2 * 0.1 rounds to 1.2), so the
