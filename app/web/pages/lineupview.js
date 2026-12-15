@@ -113,10 +113,11 @@ export function tabCounts(view, channels) {
   return Object.fromEntries(TABS.map(([tab]) => [tab, tabRows(tab, view, channels).length]));
 }
 
-// Can this stored stream actually play? Not disabled, not vanished, and its provider switched on
-// (provider_off, set by the server in the channel payload: playback skips a switched-off provider).
+// Can this stored stream actually play? Not disabled, not vanished, its provider switched on
+// (provider_off, set by the server in the channel payload: playback skips a switched-off provider),
+// and not one FastChannels reports blocked (fc_state), which the server never offers as a new match.
 export function isPlayable(s) {
-  return !s.disabled && !s.missing && !s.provider_off;
+  return !s.disabled && !s.missing && !s.provider_off && !s.fc_state;
 }
 
 // One pill per stream, in failover order. The first stream that can play is marked.

@@ -172,19 +172,20 @@ async function loadView(depth = 0) {
     clearTimeout(viewTimer);
     viewTimer = setTimeout(() => { if (S === st) loadView(depth + 1); }, 6000);
   }
-  let v = null;
+  let v = null, failed = false;
   try { v = await api.lineupView(); } catch (e) {
     if (S !== st || seq !== viewSeq) return;
-    if (S.view !== null) toastError("Could not read the lineup", e);
+    failed = true;
+    if (depth === 0 && S.view !== null) toastError("Could not read the lineup", e);
   }
   if (S !== st || seq !== viewSeq) return;
+  if (failed && depth > 0) return;   // a background recheck failing keeps the last good view, quietly
   S.view = v;
-  if (!v && S.sort === "dvr") S.sort = "manual";
   renderView();
 }
 function renderView() {
   // Grid headings belong to the frame: when the effective grid flips (tab or width), rebuild it whole.
-  const gridSig = `${gridOn()}|${onProviders().map((p) => p.id).join(",")}`;
+  const gridSig = `${gridOn()}|${othersTab() ? "others" : ""}|${onProviders().map((p) => p.id).join(",")}`;
   if (S.frameGrid !== gridSig) { S.frameGrid = gridSig; renderFrame(); return; }
   normalizeFilters();
   const keep = captureFrameFocus();
@@ -284,7 +285,7 @@ function showReview() {
 // every channel in scope. Filters, search and group apply to every tab but Other tuners; a game channel has no group
 // and nothing to review, so only search finds it.
 function visibleEntries() {
-  if (!S.view) return S.channels.filter((c) => inScope(c) && passes(c)).sort(sorter(S.sort)).map((c) => ({ key: `ch:${c.id}`, channel: c, row: null, reason: "" }));
+  if (!S.view) return S.channels.filter((c) => inScope(c) && passes(c)).sort(sorter(effectiveSort())).map((c) => ({ key: `ch:${c.id}`, channel: c, row: null, reason: "" }));
   const rows = tabRows(S.tab, S.view, S.channels, S.lineup);
   if (S.tab === "others") return rows;
   const words = S.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -320,6 +321,12 @@ function passes(c, rowNumber = "") {
     if (!words.every((w) => hay.includes(w))) return false;
   }
   return true;
+}
+// The sort actually in effect: DVR-number order needs the lineup view, so while it is unavailable
+// (not yet read, or a failed read) Coax order shows instead — without rewriting the chosen mode,
+// so a later successful read restores it (and an explicit Coax choice is never overridden).
+function effectiveSort() {
+  return S.sort === "dvr" && !S.view ? "manual" : S.sort;
 }
 function sorter(mode) {
   const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : Infinity; };
@@ -502,7 +509,7 @@ function renderFrameInner() {
 }
 function sortOpts() {
   const opts = [...(S.view !== null ? [["dvr", "DVR number"]] : []), ["manual", "Coax order"], ["provider", "Provider number"], ["alpha", "A to Z"]];
-  return opts.map(([v, label]) => `<option value="${v}" ${S.sort === v ? "selected" : ""}>${label}</option>`).join("");
+  return opts.map(([v, label]) => `<option value="${v}" ${effectiveSort() === v ? "selected" : ""}>${label}</option>`).join("");
 }
 // Tabs with counts, and what Channels DVR said: when it was read, or why not, lineups it does not have, and a Sync
 // (the Lineups page's) for every lineup with a difference.
@@ -800,7 +807,7 @@ function reviewControlsHtml(c, p) {
   return `<div class="grid-review">${guide}${pend ? `<div class="bchips">${pend}</div>` : ""}</div>`;
 }
 // Drag and Alt+arrows reorder channels only in Coax order, where the list is coax's own order.
-const dragging = () => S.sort === "manual" && !(S.view && S.tab === "others");
+const dragging = () => effectiveSort() === "manual" && !(S.view && S.tab === "others");
 // The provider grid, desktop only: the stored List/Grid choice, but at or below 900 px the list always shows,
 // and Other tuners (no coax channels) never grids.
 const gridOn = () => S.mode === "grid" && !(S.narrow && S.narrow.matches) && S.tab !== "others";
@@ -975,6 +982,11 @@ async function onChange(e) {
       const v = await api.updateChannel(id, { enabled: t.checked });
       Object.assign(c, v && typeof v === "object" ? v : { enabled: t.checked });
       tr.classList.toggle("disabled", !t.checked);
+      // The same channel in another lineup has its own row and switch: keep both in step at once,
+      // not only when the async lineup read lands (a stale twin would re-submit the old state).
+      const on = c.enabled !== false;
+      for (const el of $$(`tr[data-id="${CSS.escape(id)}"] [data-enabled]`, root)) el.checked = on;
+      for (const rowEl of $$(`tr[data-id="${CSS.escape(id)}"]`, root)) rowEl.classList.toggle("disabled", !on);
       if (c.lineup_match) renderFrame();   // a doubtful lineup match leaves or joins To review with its switch
       loadView();   // on or off moves it between tabs
     } catch (err) { t.checked = !t.checked; toastError("Could not update channel", err); }
@@ -1287,10 +1299,11 @@ async function saveFirst(c, providerId, focusSig, postSaveSig, shownStreamId = "
   try {
     r = await api.streamOrders([{id: ch.id, was: ch.was, streams: ch.streams}]);
   } catch (err) {
-    toastError("Could not save the new first stream", err);
+    if (S === st) toastError("Could not save the new first stream", err);
     restoreClicked();
     return;
   }
+  if (S !== st) return;   // left (and maybe returned) during the save: no toast for another page either
   if (r?.stale?.length) {
     toast("Channel changed", `${c.name} changed since this page was read. Showing the latest.`, "warn");
   } else {
@@ -1324,19 +1337,20 @@ function autoNumberModal() {
     const order = new Map((lineup?.channels || []).map((id, i) => [id, i]));
     return S.channels.filter((c) => order.has(c.id)).sort(sorter(lineup?.sort || "manual")).map((c) => c.id);
   };
-  // The reviewed selection, captured as opened: a view arriving meanwhile may prune S.selected, and
-  // the dialog must renumber (and say it renumbers) the scope it showed, not the pruned remainder.
-  const openedSel = sel ? pickIds() : null;
+  // The scope as opened, captured in order: a view arriving meanwhile may prune the selection or move
+  // channels between tabs, and the dialog must renumber (and say it renumbers) what it showed. Picking
+  // another lineup recaptures its scope together with the count.
+  let capturedIds = pickIds();
   const note = () => {
-    const ids = new Set(openedSel || pickIds());
+    const ids = new Set(capturedIds);
     const lid = $("#anLineup", m.el).value;
     const shared = S.channels.filter((c) => ids.has(c.id) && lineupsOf(c).some((x) => x !== lid)).length;
     $("#anShared", m.el).textContent = `${ids.size} channels.` + (lid && shared ? ` ${shared} are also in another lineup and will get these numbers there too.` : "");
   };
-  $("#anLineup", m.el).onchange = note;
+  $("#anLineup", m.el).onchange = () => { if (!sel) capturedIds = pickIds(); note(); };
   note();
   $("[data-ok]", m.el).onclick = (e) => busy(e.currentTarget, async () => {
-    const ids = openedSel || pickIds();
+    const ids = capturedIds;
     if (!ids.length) { toast("Nothing to renumber", `No coax channels are shown${shownUnder()}.`, "warn"); return; }
     const start = Number($("#anStart", m.el).value) || 1, step = Number($("#anStep", m.el).value) || 1, only = $("#anOnly", m.el).checked;
     // A number another channel of the same lineups already has would be sent twice to Channels DVR.
@@ -1796,6 +1810,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
       && !!s.disabled === drag.wasDisabled);
     if (at < 0) { cancelDrag(); return false; }
     drag.s = streams[at]; drag.i = at;
+    drag.orig = streams.slice();   // a cancel now rolls back to the refreshed list, not the stale draft
     return true;
   };
   const draw = () => {
@@ -2059,8 +2074,14 @@ function streamsModal(c) {
 // promotion or a Disable from the Status card since the page loaded is not saved over.
 async function sidePanel(c) {
   const st = S;
-  try { Object.assign(c, await api.getChannel(c.id)); } catch (err) { toastError("Could not load the channel", err); return; }
-  if (S !== st) return;
+  // Reserve the panel before the read: a second click while it is pending must not open a duplicate
+  // panel with its own edit queue for the same channel (the top one closing showed the stale draft).
+  if (st && st._panelOpening === c.id) return;
+  if (st) st._panelOpening = c.id;
+  const releasePanel = () => { if (st && st._panelOpening === c.id) st._panelOpening = null; };
+  try { Object.assign(c, await api.getChannel(c.id)); }
+  catch (err) { releasePanel(); toastError("Could not load the channel", err); return; }
+  if (S !== st) { releasePanel(); return; }
   const streams = (c.streams || []).map((s) => ({ ...s }));
   let saved = streams.map((s) => ({ ...s }));
   const m = openModal({
@@ -2077,6 +2098,8 @@ async function sidePanel(c) {
   });
   m.el.classList.add("side");
   m.el.parentElement.classList.add("side-back");
+  const closePanel = m.close;
+  m.close = () => { releasePanel(); closePanel(); };
   let queue = Promise.resolve();
   // Each edit is applied by stream identity to the server's current list when its turn comes, so a stream
   // added, removed or disabled elsewhere while the panel is open is preserved, and a queued edit behind a
@@ -2096,9 +2119,11 @@ async function sidePanel(c) {
     const mine = () => S === st && !!S;
     if (mine()) Object.assign(chById(c.id) || c, cur);
     const refs = (cur.streams || []).map((s) => ({ ...s }));
-    const refuse = (text, list = cur) => {
+    const refuse = (text, list = cur, title = "Streams changed elsewhere") => {
+      // Reported even after leaving the page (the toast is global; the draft showed an edit that did
+      // not save): only the page-state rebuild waits for the panel to still own the page.
+      toast(title, text, "warn");
       if (!mine()) return;
-      toast("Streams changed elsewhere", text, "warn");
       rebuild(list);
       if (!m.closed) draw();
     };
@@ -2127,24 +2152,19 @@ async function sidePanel(c) {
     }
     if (op.type === "remove") {
       if (refs.length < 2) {
-        if (mine()) {
-          toast("Keep one stream", "A channel needs at least one stream; add one before removing this one.", "warn");
-          rebuild(cur);
-          if (!m.closed) draw();
-        }
+        refuse("A channel needs at least one stream; add one before removing this one.", cur, "Keep one stream");
         return;
       }
       refs.splice(idx, 1);
     } else if (op.type === "disable") refs[idx].disabled = !!op.disabled;
     else if (op.type === "first") {
-      if (refs[idx].provider_off) {
-        // The button is not offered for such a stream, but the provider may have been switched off
-        // since the panel opened: say so instead of saving an order that cannot play first.
-        if (mine()) {
-          toast("Provider switched off", "That stream will not play first while its provider is off; showing the latest.", "warn");
-          rebuild(cur);
-          if (!m.closed) draw();
-        }
+      if (refs[idx].provider_off || refs[idx].missing) {
+        // The button is not offered for such a stream, but its provider may have been switched off
+        // (or stopped listing it) since the panel opened: say so instead of saving an order whose
+        // head cannot play.
+        refuse(...(refs[idx].provider_off
+          ? ["That stream will not play first while its provider is off; showing the latest.", cur, "Provider switched off"]
+          : ["That stream is no longer in its provider's list and will not play first; showing the latest.", cur, "Stream no longer listed"]));
         return;
       }
       const [x] = refs.splice(idx, 1);
@@ -2172,11 +2192,7 @@ async function sidePanel(c) {
       }
     }
     if (allDisabled(refs)) {
-      if (mine()) {
-        toast(...KEEP_ONE, "warn");
-        rebuild(cur);
-        if (!m.closed) draw();
-      }
+      refuse(KEEP_ONE[1], cur, KEEP_ONE[0]);
       return;
     }
     let r;

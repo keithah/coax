@@ -170,6 +170,26 @@ console.log(JSON.stringify(out));
         html = self.run_js("return rowBadge(%s, new Map());" % json.dumps({"channel": ch, "row": None}))
         self.assertEqual(re.sub(r"<[^>]+>", "", html).strip(), "No backup")
 
+    def test_a_fastchannels_blocked_stream_is_not_playable_or_first(self):
+        # Round 11: isPlayable also excludes fc_state (a stream FastChannels reports blocked), so the
+        # pills mark the next stream first, planUseFirst picks the next playable one, and a lone
+        # playable stream behind a blocked one is no backup.
+        self.assertEqual(self.run_js("return [isPlayable({fc_state: 'blocked'}), isPlayable({fc_state: ''}), isPlayable({})];"),
+                         [False, True, True])
+        ch = channel(7, "Raccoon Network HD", stream("p1", "71", fc_state="blocked"), stream("p1", "72"))
+        html = self.run_js("return pillsHtml(%s, %s);" % (json.dumps(ch), json.dumps(PROVIDERS)))
+        self.assertEqual(re.findall(r'class="ppill([^"]*)"', html), ["", " first"])
+        plan_ch = channel(1, "Raccoon Network HD", stream("p2", "21"),
+                          stream("p1", "11", fc_state="blocked"), stream("p1", "12"))
+        got = self.run_js("return planUseFirst('p1', %s, {});" % json.dumps([plan_ch]))
+        self.assertEqual(got["skipped"], [])
+        self.assertEqual(got["changes"][0]["to"]["stream_id"], "12")
+        self.assertEqual(got["changes"][0]["from"]["stream_id"], "21")
+        self.assertEqual([x["stream_id"] for x in got["changes"][0]["choices"]], ["12"])
+        badge_ch = channel(9, "Raccoon", stream("p1", "1", fc_state="blocked"), stream("p1", "2"))
+        html = self.run_js("return rowBadge(%s, new Map());" % json.dumps({"channel": badge_ch, "row": None}))
+        self.assertEqual(re.sub(r"<[^>]+>", "", html).strip(), "No backup")
+
     def test_a_channel_the_view_does_not_know_yet_is_on_the_dvr_tab(self):
         new = channel(9, "Mole Mysteries", stream("p1", "19"))
         got = self.run_js("return tabRows('dvr', %s, %s).slice(-1).map((e) => [e.key, e.channel.id, e.row]);"
@@ -1554,13 +1574,15 @@ let stored = %s;
 const ch0 = { id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(stored)) };
 let opFn = null;
 let gate = null, chByIdCalls = 0, settleCalls = 0;
+let draftStreams = null, drawCalls = 0, modalCalls = 0, getCalls = 0, origCloseCalls = 0, lastModal = null;
 const api = {
-  getChannel: async (id) => (gate ? gate.promise
-    : { id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(stored)) }),
+  getChannel: async (id) => { getCalls++; return gate ? gate.promise
+    : { id: 1, name: "Raccoon", streams: JSON.parse(JSON.stringify(stored)) }; },
   updateChannel: async (id, body) => { calls.push(["update", body]); %s },
 };
-const orderList = (el, streams, opts) => { opFn = opts.onOp; return () => {}; };
-const openModal = () => ({ el: { classList: { add() {} }, addEventListener() {}, parentElement: { classList: { add() {} } } }, close() {} });
+const orderList = (el, streams, opts) => { opFn = opts.onOp; draftStreams = streams; return () => { drawCalls++; }; };
+const openModal = () => { modalCalls++; lastModal = { el: { classList: { add() {} }, addEventListener() {}, parentElement: { classList: { add() {} } } },
+  close() { origCloseCalls++; this.closed = true; } }; return lastModal; };
 const switchHtml = () => "";
 const icon = () => "";
 const toast = (...a) => calls.push(["toast", ...a]);
@@ -2090,6 +2112,47 @@ return calls.map((c) => c[0]);""")
         self.assertEqual(got[0], "streamOrders")
         self.assertNotIn("reload", got)
 
+    def _grid_save_left_the_page_run(self, reject):
+        # saveFirst with a deferred streamOrders save: the user flips S away while the save is in
+        # flight, then the save settles. Adapted from test_grid_save_left_the_page_during_the_save_
+        # does_not_reload above; settleOrders can reject as well as resolve.
+        ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"))
+        setup = """
+const calls = [];
+let settleOrders;
+const gate = new Promise((resolve, reject) => { settleOrders = { resolve, reject }; });
+const api = { getChannel: async (id) => JSON.parse(JSON.stringify(%s)),
+              streamOrders: async (items) => { calls.push(["streamOrders", items]); return gate; } };
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const providerName = (provs, id) => ({ p1: "Alpha TV", p2: "Beta IPTV" })[id] || id;
+const reload = async () => { calls.push(["reload"]); return true; };
+const restoreFrameFocus = (sig) => { calls.push(["restore", sig && sig.sel]); return true; };
+let S = { view: { matches: {} }, providers: [] };
+const channel = %s;
+const sig = { sel: "[data-grid-first]", value: "", typed: false, start: null, end: null };
+""" % (json.dumps(ch), json.dumps(ch)) + grab("postSaveFocusSig") + grab("saveFirst")
+        settle = 'settleOrders.reject(new Error("boom"));' if reject else 'settleOrders.resolve({ updated: [1], stale: [] });'
+        return self.run_js_async(setup, """
+const done = saveFirst(channel, "p1", sig, postSaveFocusSig(sig), "11", false);
+await new Promise((r) => setTimeout(r, 10));
+S = null;
+%s
+await done;
+await new Promise((r) => setTimeout(r, 10));
+return calls.map((c) => c[0]);""" % settle)
+
+    def test_grid_save_left_the_page_during_the_save_shows_no_saved_toast(self):
+        # RevEngine round 11 #3: leaving during the save suppresses the "Saved" toast (and any
+        # toastError, reload or restore) on whatever page the user has moved to, not only the reload.
+        got = self._grid_save_left_the_page_run(reject=False)
+        self.assertEqual(got, ["streamOrders"])
+
+    def test_grid_save_left_the_page_during_the_save_shows_no_error_toast(self):
+        # RevEngine round 11 #3: leaving during the save also suppresses the failure toastError.
+        got = self._grid_save_left_the_page_run(reject=True)
+        self.assertEqual(got, ["streamOrders"])
+
     def test_use_first_preview_left_the_page_during_apply_does_not_reload(self):
         # Apply is in flight when the user leaves: the save resolving must not close, toast or reload.
         ch = channel(1, "Raccoon Network HD", stream("p2", "21"), stream("p1", "11"))
@@ -2211,7 +2274,7 @@ let S = { pending: new Map([[1, { guide: { checked: true, idx: 0, cands: [{ stat
   providers: [{ id: "p1", name: "Alpha TV" }], lineups: [], selected: new Set(), mode: "grid",
   filter: "review", tab: "dvr", sort: "manual", narrow: { matches: false },
   channels: [{ id: 1, name: "Raccoon Network HD", number: "5", streams: [{ provider: "p1", stream_id: "11", name: "A" }] }] };
-""" + "\n".join([grab("const onProviders"), grab("const dragging"), grab("const lineupName"),
+""" + "\n".join([grab("const onProviders"), grab("const dragging"), grab("effectiveSort"), grab("const lineupName"),
                        grab("numberCellHtml"), grab("nameCellHtml"), grab("stationLabel"),
                        grab("guideCell"), grab("currentGuide"), grab("pendHtml"),
                        grab("reviewControlsHtml"), grab("gridEntryHtml")])
@@ -2404,6 +2467,311 @@ realTimers();
 return [first, afterFirst, second, afterSecond, third, direct];""")
         self.assertEqual(got, [[1, 1, 6000, 1, 1], [2, 2, 6000, 2], [2, 2],
                                [3, 0, 2], [3, 3], [0, 4, 4]])
+
+    def test_load_view_failed_recheck_keeps_the_last_good_view_quietly(self):
+        # RevEngine round 11 #2: a background recheck (depth > 0) that fails keeps the last good
+        # view object, with no toastError and no renderView. The depth-0 contract is unchanged: a
+        # failing plain read toasts once ("Could not read the lineup") and clears S.view to null.
+        # Timer stubbing as in test_load_view_schedules_two_rechecks_then_stops above.
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let mode = "ok", renders = 0;
+const toasts = [];
+const V = { lineups: [], rows: [{ key: "v" }] };
+const api = { lineupView: async () => { if (mode === "fail") throw new Error("boom"); return V; } };
+const renderView = () => { renders++; };
+const toastError = (what, err) => toasts.push([what, err && err.message]);
+let S = { sort: "manual", view: null };
+const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
+const timers = [], clears = [];
+""" + grab("loadView")
+        got = self.run_js_async(setup, """
+const stubTimers = () => {
+  globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return 4242; };
+  globalThis.clearTimeout = (id) => { clears.push(id); };
+};
+const realTimers = () => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout; };
+stubTimers();
+await loadView();
+const first = [S.view === V, renders];
+mode = "fail";
+toasts.length = 0; renders = 0; timers.length = 0; clears.length = 0;
+await loadView(1);
+const recheck = [S.view === V, toasts.length, renders];
+realTimers();
+toasts.length = 0; renders = 0; timers.length = 0; clears.length = 0;
+stubTimers();
+await loadView();
+const depth0 = [S.view, toasts.slice(), renders];
+realTimers();
+return [first, recheck, depth0];""")
+        self.assertEqual(got, [[True, 1], [True, 0, 0],
+                               [None, [["Could not read the lineup", "boom"]], 1]])
+
+    def test_side_panel_double_click_while_opening_reads_the_channel_once(self):
+        # Round 11 A: sidePanel reserves S._panelOpening synchronously, so a second call for the same
+        # channel while the first read is pending returns at once (one getChannel, one modal); the
+        # wrapped m.close releases the reservation, so a later call reads and opens again.
+        stored = [{"provider": "p1", "stream_id": "11", "name": "A"},
+                  {"provider": "p2", "stream_id": "21", "name": "B"}]
+        got = self.run_js_async(self.panel_setup(stored, 'return { id: 1, streams: body.streams };'), """
+let resolveGate;
+gate = { promise: new Promise((r) => { resolveGate = r; }) };
+const p1 = sidePanel(ch0);
+const p2 = sidePanel(ch0);
+const during = [getCalls, modalCalls];
+resolveGate({ id: 1, name: "Raccoon", streams: [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p2", stream_id: "21", name: "B" }] });
+await p1; await p2;
+const opened = [getCalls, modalCalls, S._panelOpening];
+lastModal.close();   // the wrapped close captured from openModal's return
+const afterClose = [S._panelOpening, origCloseCalls];
+await sidePanel(ch0);
+return [during, opened, afterClose, [getCalls, modalCalls, S._panelOpening]];""")
+        self.assertEqual(got, [[1, 0], [1, 1, 1], [None, 1], [2, 2, 1]])
+
+    def test_enabled_save_mirrors_the_switch_on_both_twin_rows(self):
+        # Round 11 B: saving data-enabled syncs every tr[data-id] row for the channel: both [data-enabled]
+        # boxes take the saved state and both rows toggle the disabled class, not only the clicked row's.
+        setup = """
+const calls = [];
+const ch = { id: 1, enabled: true, streams: [] };
+const chById = (id) => ch;
+const rowToggles = [[], []];
+const rows = rowToggles.map((rec) => ({ dataset: { id: "1" }, classList: { toggle: (c, v) => rec.push([c, v]) } }));
+const enEls = [{ checked: true }, { checked: true }];
+const $$ = (sel) => (sel.includes("[data-enabled]") ? enEls : rows);
+const root = {};
+const api = { updateChannel: async (id, body) => { calls.push([id, body]); return { enabled: false }; } };
+const renderFrame = () => {}, loadView = () => {};
+const toastError = (...a) => calls.push(["toastError", ...a]);
+""" + grab("onChange")
+        got = self.run_js_async(setup, """
+const t = { matches: (s) => s === "[data-enabled]", checked: false, closest: (s) => rows[0] };
+await onChange({ target: t });
+return [ch.enabled, enEls.map((e) => e.checked), rowToggles, calls];""")
+        self.assertEqual(got[0], False)
+        self.assertEqual(got[1], [False, False])
+        self.assertEqual(got[2][1], [["disabled", True]])                 # the twin row toggled too
+        self.assertEqual(got[2][0][-1], ["disabled", True])               # and the clicked row ends disabled
+        self.assertEqual(got[3], [[1, {"enabled": False}]])
+
+    def test_a_failed_view_read_keeps_the_chosen_dvr_sort_until_the_next_read(self):
+        # Round 11 C: loadView no longer rewrites S.sort when the read fails; effectiveSort() falls back
+        # to manual only while there is no view, and a later successful read restores dvr. An explicit
+        # manual choice is untouched by a successful read. (Timer capture as in the round-10 loadView
+        # test; renderView is a noop stub here.)
+        setup = """
+let viewSeq = 0;
+let viewTimer = null;
+let mode = "fail", renders = 0;
+const toasts = [];
+const api = { lineupView: async () => { if (mode === "fail") throw new Error("boom"); return { rows: [] }; } };
+const renderView = () => { renders++; };
+const toastError = (what, err) => toasts.push([what, err && err.message]);
+let S = { sort: "dvr", view: { rows: [{ key: "old" }] } };
+const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
+const timers = [];
+""" + grab("loadView") + grab("effectiveSort")
+        got = self.run_js_async(setup, """
+globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return 4242; };
+globalThis.clearTimeout = () => {};
+await loadView();
+const afterFail = [S.sort, effectiveSort(), S.view, timers.length];
+mode = "ok";
+await loadView();
+const afterOk = [S.sort, effectiveSort(), S.view && S.view.rows.length];
+S.sort = "manual";
+await loadView();
+const afterManual = [S.sort, effectiveSort()];
+globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout;
+return [afterFail, afterOk, afterManual, renders, toasts];""")
+        self.assertEqual(got[0], ["dvr", "manual", None, 1])
+        self.assertEqual(got[1], ["dvr", "dvr", 0])
+        self.assertEqual(got[2], ["manual", "manual"])
+        self.assertEqual(got[3], 3)
+        self.assertEqual(got[4], [["Could not read the lineup", "boom"]])
+
+    def test_order_list_cancel_after_a_rebind_restores_the_refreshed_list(self):
+        # Round 11 D: a rebuild mid-drag rebinds to the fresh copy and resets drag.orig to the refreshed
+        # list ([A, B, C] with C added elsewhere), so a later pointercancel restores that refreshed order,
+        # not the pre-drag [A, B]. Without a rebuild, pointercancel still restores the pre-drag order
+        # (test_order_list_pointercancel_restores_the_pre_drag_order_and_emits_no_op above).
+        setup = self.ORDERLIST_DOM + grab("const streamTag") + grab("orderList")
+        got = self.run_js(setup, """
+const onOp = (op) => ops.push(op);
+const streams = [
+  { provider: "p1", stream_id: "11", name: "A" },
+  { provider: "p1", stream_id: "12", name: "B" },
+];
+const draw = orderList(el, streams, { onOp });
+let threw = false, mid = null;
+try {
+  listHandlers.pointerdown({ target: { closest: (s) => (s === ".backup-item" ? { dataset: { i: "1" } } : null) },
+    button: 0, clientY: 30, pointerId: 1 });
+  listHandlers.pointermove({ pointerId: 1, clientY: 55, preventDefault() {} });
+  streams.splice(0, streams.length,
+    { provider: "p1", stream_id: "11", name: "A" }, { provider: "p1", stream_id: "12", name: "B" },
+    { provider: "p1", stream_id: "13", name: "C" });
+  draw();
+  listHandlers.pointermove({ pointerId: 1, clientY: 5, preventDefault() {} });
+  mid = streams.map((s) => s.name);
+  listHandlers.pointercancel({ pointerId: 1 });
+  listHandlers.pointerup({ pointerId: 1 });
+} catch (e) { threw = true; }
+return [threw, mid, streams.map((s) => s.provider + ":" + s.stream_id), ops];""")
+        self.assertEqual(got, [False, ["B", "A", "C"], ["p1:11", "p1:12", "p1:13"], []])
+
+    def test_auto_number_shown_scope_is_captured_at_open_and_refreshed_by_the_lineup_picker(self):
+        # Round 11 E: with no selection, capturedIds is pickIds() at open for the shown scope too: a view
+        # arriving meanwhile (visibleChannels now returns only A) does not shrink the renumber, and its
+        # count still says the scope that was shown. Picking another lineup in the dialog recaptures that
+        # lineup's scope (only when !sel; the selection scope is pinned by the round-10 test above).
+        chans = [{"id": 1, "number": "", "lineups": ["main"]},
+                 {"id": 2, "number": "", "lineups": ["main", "kids"]},
+                 {"id": 3, "number": "", "lineups": ["kids"]}]
+        setup = """
+const calls = [];
+const channels = %s;
+let visible = [channels[0], channels[1]];
+const okBtn = { onclick: null };
+const stubs = { "#anLineup": { value: "", onchange: null }, "#anShared": { textContent: "" },
+  "#anStart": { value: "10" }, "#anStep": { value: "1" }, "#anOnly": { checked: false }, "[data-ok]": okBtn };
+const $ = (sel) => stubs[sel];
+const openModal = () => ({ el: { addEventListener() {} }, close() { this.closed = true; } });
+const switchHtml = () => "";
+const icon = () => "";
+const esc = String;
+const busy = async (b, fn) => { await fn(); };
+const shownUnder = () => "";
+const sorter = () => () => 0;
+const toast = (...a) => calls.push(["toast", ...a]);
+const toastError = (...a) => calls.push(["toastError", ...a]);
+const api = { autonumber: async (b) => { calls.push(["autonumber", b]); return { numbers: {} }; } };
+const visibleChannels = () => visible;
+const lineupsOf = (c) => c.lineups || [];
+const chById = (id) => channels.find((c) => c.id === id);
+const renderRows = () => {}, loadView = () => {};
+let S = { selected: new Set(), view: null, lineup: "", filter: "all", q: "",
+  lineups: [{ id: "main", channels: [1, 2] }, { id: "kids", channels: [2, 3] }],
+  channels, offLineups: new Set(), pending: new Map() };
+""" % json.dumps(chans) + grab("autoNumberModal")
+        shown = self.run_js_async(setup, """
+autoNumberModal();
+const sharedAtOpen = stubs["#anShared"].textContent;
+visible = [channels[0]];
+await okBtn.onclick({ currentTarget: okBtn });
+return [sharedAtOpen, calls];""")
+        self.assertEqual(shown[0], "2 channels.")
+        self.assertEqual([c for c in shown[1] if c[0] == "autonumber"],
+                         [["autonumber", {"start": 10, "step": 1, "ids": [1, 2], "only_enabled": False}]])
+        picked = self.run_js_async(setup, """
+autoNumberModal();
+stubs["#anLineup"].value = "kids";
+stubs["#anLineup"].onchange();
+const sharedAfterPick = stubs["#anShared"].textContent;
+await okBtn.onclick({ currentTarget: okBtn });
+return [sharedAfterPick, calls];""")
+        self.assertTrue(picked[0].startswith("2 channels."))
+        self.assertEqual([c for c in picked[1] if c[0] == "autonumber"],
+                         [["autonumber", {"start": 10, "step": 1, "ids": [2, 3], "only_enabled": False}]])
+
+    def test_render_view_rebuilds_the_frame_when_the_other_tuners_tab_changes(self):
+        # Round 11 F: renderView's gridSig carries an others segment, so entering or leaving Other tuners
+        # rebuilds the frame even in List mode (gridOn false throughout); staying put does not.
+        # Behavioral grab: real renderView/othersTab, gridOn/onProviders and the frame leaves stubbed.
+        setup = """
+let frames = 0;
+const renderFrame = () => { frames++; };
+const gridOn = () => false;
+const onProviders = () => [{ id: "p1" }];
+const normalizeFilters = () => {}, captureFrameFocus = () => null, restoreFrameFocus = () => {};
+const viewHeadHtml = () => "", sortOpts = () => "", countersHtml = () => "", counters = () => ({});
+const syncSelectionBar = () => {}, renderRows = () => {};
+const $ = () => null;
+const $$ = () => [];
+const root = {};
+let S = { tab: "dvr", view: {}, frameGrid: "false||p1", filter: "all" };
+""" + grab("othersTab") + grab("renderView")
+        got = self.run_js(setup, """
+renderView();
+const onDvr = [frames, S.frameGrid];
+S.tab = "others";
+renderView();
+const onOthers = [frames, S.frameGrid];
+renderView();
+const stillOthers = frames;
+S.tab = "dvr";
+renderView();
+return [onDvr, onOthers, stillOthers, frames, S.frameGrid];""")
+        self.assertEqual(got, [[0, "false||p1"], [1, "false|others|p1"], 1, 2, "false||p1"])
+        self.assertIn('othersTab() ? "others" : ""', grab("renderView"))
+
+    def test_side_panel_refusals_toast_even_after_the_page_was_left(self):
+        # Round 11 G: refuse() (and the keep-one / all-disabled branches) toast unconditionally — the
+        # toast is global — while rebuild/draw still wait for the panel to own the page. Each op is
+        # queued behind a deferred re-read; S is flipped away (null, as in REV7) before it resolves.
+        update = 'return { id: 1, streams: body.streams };'
+        # (i) The targeted stream is gone from the stored list: idx < 0 refuses.
+        gone = self.run_js_async(self.panel_setup(
+            [{"provider": "p1", "stream_id": "11", "name": "A"}, {"provider": "p2", "stream_id": "21", "name": "B"}],
+            update), """
+await sidePanel(ch0);
+let resolveGate;
+gate = { promise: new Promise((r) => { resolveGate = r; }) };
+opFn({ type: "remove", key: "p1:11", occ: 0, wasDisabled: false });
+S = null;
+resolveGate({ id: 1, name: "Raccoon", streams: [{ provider: "p2", stream_id: "21", name: "B" }] });
+await new Promise((r) => setTimeout(r, 20));
+return [calls, drawCalls, draftStreams.map((s) => s.provider + ":" + s.stream_id), settleCalls];""")
+        self.assertEqual(gone, [[["toast", "Streams changed elsewhere",
+                                  "That stream is no longer on this channel; showing the latest.", "warn"]],
+                                0, ["p1:11", "p2:21"], 0])
+        # (ii) Disabling the only stream would leave none enabled: the KEEP_ONE toast still fires.
+        all_off = self.run_js_async(self.panel_setup(
+            [{"provider": "p1", "stream_id": "11", "name": "A"}], update), """
+await sidePanel(ch0);
+let resolveGate;
+gate = { promise: new Promise((r) => { resolveGate = r; }) };
+opFn({ type: "disable", key: "p1:11", occ: 0, wasDisabled: false, disabled: true });
+S = null;
+resolveGate({ id: 1, name: "Raccoon", streams: [{ provider: "p1", stream_id: "11", name: "A" }] });
+await new Promise((r) => setTimeout(r, 20));
+return [calls, drawCalls, draftStreams.map((s) => s.provider + ":" + s.stream_id)];""")
+        self.assertEqual(all_off, [[["toast", "Keep one stream enabled",
+                                     "A channel needs at least one stream that is not disabled.", "warn"]],
+                                   0, ["p1:11"]])
+        # (iii) Removing the only stream: the keep-one-stream toast fires off-page too.
+        keep_one = self.run_js_async(self.panel_setup(
+            [{"provider": "p1", "stream_id": "11", "name": "A"}], update), """
+await sidePanel(ch0);
+let resolveGate;
+gate = { promise: new Promise((r) => { resolveGate = r; }) };
+opFn({ type: "remove", key: "p1:11", occ: 0, wasDisabled: false });
+S = null;
+resolveGate({ id: 1, name: "Raccoon", streams: [{ provider: "p1", stream_id: "11", name: "A" }] });
+await new Promise((r) => setTimeout(r, 20));
+return [calls, drawCalls];""")
+        self.assertEqual(keep_one, [[["toast", "Keep one stream",
+                                      "A channel needs at least one stream; add one before removing this one.", "warn"]],
+                                    0])
+
+    def test_side_panel_first_op_refuses_a_stream_no_longer_listed(self):
+        # Round 11 H(ii): a "first" op on a stream the provider no longer lists (missing) refuses with
+        # its own toast and a rebuild, sending no update (the provider_off twin is the round-10 test).
+        a = {"provider": "p1", "stream_id": "11", "name": "A"}
+        gone = {"provider": "p2", "stream_id": "21", "name": "B", "missing": True}
+        got = self.run_js_async(self.panel_setup([a, gone], 'return { id: 1, streams: body.streams };'), """
+await sidePanel(ch0);
+opFn({ type: "first", key: "p2:21", occ: 0, wasDisabled: false, baseCount: 1,
+       baseSig: "p1:11,p2:21" });
+await new Promise((r) => setTimeout(r, 10));
+return [calls, drawCalls];""")
+        self.assertEqual(got, [[["toast", "Stream no longer listed",
+                                 "That stream is no longer in its provider's list and will not play first; showing the latest.",
+                                 "warn"]], 1])
 
     def test_side_panel_copy_says_removing_the_playing_stream_moves_playback(self):
         src = read("pages", "channels.js")

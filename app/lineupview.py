@@ -38,12 +38,12 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         dvr_opts = lineup.get("dvr") or {}
         renumbers = dvr_opts.get("numbering") == "ignore"    # Channels DVR numbers this source itself
         note = ""
-        if lineup.get("number_lineup"):
+        if renumbers:
+            note = "DVR numbers"   # the row shows the number Channels DVR assigns, read-only (it wins
+        elif lineup.get("number_lineup"):   # over a start number the DVR ignores for this source)
             note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
         elif isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
             note = "start number"
-        elif renumbers:
-            note = "DVR numbers"   # the row shows the number Channels DVR assigns, read-only
         # added is False when Channels DVR was read and lacks any of the lineup's sources (a split lineup has two).
         added = devices is None or all(device is not None for device in source.values())
         lineups.append({"id": lid, "name": lineup.get("name") or "", "number_note": note, "added": added})

@@ -104,6 +104,15 @@ class Rows(Case):
         cfg["lineups"] = [{"id": "c", "channels": [1], "number_lineup": "USA-X", "number_lineup_name": "Cable Town"}]
         with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {}}):
             self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "Cable Town")
+        # Round 11: under "ignore" numbering the note is "DVR numbers" even when the lineup also carries
+        # a start number or a number lineup: the DVR ignores both for this source, and the row shows the
+        # numbers it assigns.
+        cfg["lineups"] = [{"id": "d", "channels": [1], "start_number": 500, "dvr": {"numbering": "ignore"}}]
+        self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "DVR numbers")
+        cfg["lineups"] = [{"id": "e", "channels": [1], "number_lineup": "USA-X", "number_lineup_name": "Cable Town",
+                           "dvr": {"numbering": "ignore"}}]
+        with mock.patch("app.guide.gracenote.lineup_numbers", return_value={"stations": {}}):
+            self.assertEqual(lineupview.build(cfg, {}, None)["lineups"][0]["number_note"], "DVR numbers")
 
     def test_not_sent_reasons(self):
         channels = [channel(1, "Sent"), channel(2, "Slot 02", enabled=False), channel(3, "Off", enabled=False),
@@ -603,6 +612,22 @@ class Orders(Served):
                                {"id": 2, "was": self.was2(), "streams": refs("2", "1")})
         self.assertEqual((code, body), (200, {"updated": [1, 2], "stale": []}))
         self.assertEqual(self.stored(1), refs("3", "1"))
+
+    def test_catalog_changing_twice_during_the_retry_is_a_conflict_and_saves_nothing(self):
+        # Round 11: the stream-orders save re-reads the catalogs once when a refresh lands mid-save.
+        # If the catalog changes again during that one retry, the answer is the 409 conflict (never a
+        # 500, never a partial save against a catalog nobody read).
+        ticks = [0]
+
+        def changing_stamp(pid):
+            ticks[0] += 1            # every read is a new stamp: the catalog "changed" again between tries
+            return ticks[0]
+
+        with mock.patch.object(self.app.catalogs, "stamp", side_effect=changing_stamp):
+            code, body = self.post({"id": 1, "was": refs("1"), "streams": refs("3", "1")})
+        self.assertEqual(code, 409)
+        self.assertIn("catalog", json.dumps(body).lower())
+        self.assertEqual(self.stored(1), refs("1"))
 
     def test_stale_and_deleted_channels_are_refused_the_rest_apply(self):
         code, body = self.post({"id": 2, "was": refs("2", "1"), "streams": refs("2")},
