@@ -1094,7 +1094,7 @@ class JellyfinLiveTests(unittest.TestCase):
             self.sync._live_save = original_save
         self.assertNotEqual(self.fake.tuners[0]["Id"], old["tuner_id"])
         tuner_save = next(f for f in clears if f.get("tuner_id"))
-        self.assertNotIn("guide_id", tuner_save)                  # retained until the guide save lands
+        self.assertEqual(tuner_save.get("guide_id"), old["guide_id"])   # seeded retention until the guide save lands
         for where in (self.cfg["lineups"][0]["jellyfin"], self.sync.state["livetv"]["main"]):
             self.assertEqual(where["tuner_id"], self.fake.tuners[0]["Id"])
             self.assertEqual(where.get("guide_id"), old["guide_id"])   # still references the adoptable guide

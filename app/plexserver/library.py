@@ -1631,8 +1631,12 @@ class PlexLibrary:
                 pools.append(snap.shows)
             if "episode" in kinds:
                 with self._lock:
-                    held = list(self._episodes.values())
-                pools.append([e for h in held for s in h.seasons for e in s.episodes])
+                    held = list(self._episodes.items())
+                # Only episodes of shows in the current snapshot: a fetch started before
+                # VOD was switched off (live-only snapshot) must not repopulate search.
+                live_shows = {(s.pid, s.id) for s in snap.shows}
+                pools.append([e for key, h in held if key in live_shows
+                              for s in h.seasons for e in s.episodes])
         out = []
         for items in pools:
             for item in items:

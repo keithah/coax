@@ -418,13 +418,14 @@ class Browser:
         nothing before the first request has built them: the page may never be opened. Nothing else is looked at, not
         even a failed build again: a config change and programs that ended wait for the next request. The
         index of a source that was just switched on counts as new."""
-        if not self._built:
-            return
-        built = self._built.get(False) or next(iter(self._built.values()))
+        with self._lock:
+            if not self._built:
+                return
+            built = self._built.get(False) or next(iter(self._built.values()))
         stamps = _index_stamps(self._get_config())
         if stamps != self._prepared and any(built.stamps.get(source) != stamp for source, stamp in stamps.items()):
-            self._prepared = stamps
             self._all_rows()
+            self._prepared = stamps   # only once the build landed: a failed build retries next tick
 
     def _all_rows(self, include_dvr_hidden=False):
         slot = bool(include_dvr_hidden)

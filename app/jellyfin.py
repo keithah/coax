@@ -521,6 +521,12 @@ class Jellyfin:
                 # adopt or delete an unrelated guide carrying that id. A same-destination
                 # recreate keeps the chosen guide id for adoption, above.
                 tuner_fields["guide_id"] = ""
+            elif recorded_guide:
+                # Seed the chosen guide id into the state entry: without it, a block-chosen
+                # record (state entry unstamped/empty) loses its guide reference the moment
+                # this save stamps the entry for the current destination, orphaning the
+                # guide for Remove if the guide update below then fails.
+                tuner_fields["guide_id"] = recorded_guide
             self._live_save(lineup_id, dest_url=dest_url, **tuner_fields)
             entry = dict(self.state["livetv"][lineup_id])
             entry.setdefault("added_at", now)
@@ -616,7 +622,11 @@ class Jellyfin:
                 blk = lu.get(self.DEST) or {}
                 # A block stamped for another destination is a stale record, not a fresh
                 # incarnation: popping it is exactly the cleanup Remove was asked for.
-                if str(blk.get("dest_url") or "").strip().rstrip("/") != _dest_identity(settings) and \
+                # (An unstamped block is not stale by this test: a recreated lineup's fresh
+                # {} opt-in carries no stamp yet and must survive — the ids guard below
+                # already protects it whenever anything was actually deleted remotely.)
+                blk_dest = str(blk.get("dest_url") or "").strip().rstrip("/")
+                if blk_dest and blk_dest != _dest_identity(settings) and \
                         (blk.get("tuner_id") or "") != tuner_id:
                     lu.pop(self.DEST, None)
                     return
@@ -1396,8 +1406,10 @@ class Jellyfin:
 
 
 def token_of(settings):
-    """The token coax calls Jellyfin with: the Quick Connect token, else the API key."""
-    return (settings.get("token") or settings.get("api_key") or "").strip()
+    """The token coax calls Jellyfin with: the API key when one is saved (it carries the
+    admin rights provisioning needs), else the Quick Connect token. Preferring the key
+    means pasting one actually replaces a saved token that lacks those rights."""
+    return (settings.get("api_key") or settings.get("token") or "").strip()
 
 
 def _version():

@@ -3113,7 +3113,8 @@ Quick Connect sign-in).
    save. It uses the same URL and the same Jellyfin credential as on demand: saving accepts an **API key** or a
    **Quick Connect** sign-in — but a Quick Connect token may lack the *ManageLiveTV* permission, in which case
    Jellyfin refuses provisioning when coax tries to set up a lineup's tuner and guide. If that happens, make
-   an API key in Jellyfin's *Dashboard*, *API Keys*, paste it into *API key*, and save again.
+   an API key in Jellyfin's *Dashboard*, *API Keys*, paste it into *API key*, and save again (a saved API
+   key takes precedence over the Quick Connect token; clear it to go back to Quick Connect).
 2. **Add your lineups.** On the **Lineups** page, press *Add to Jellyfin live TV* on each lineup you want there.
    Coax makes one M3U tuner per lineup (named *coax \<lineup\>*, unlimited simultaneous streams, viewers share
    one pull) and one XMLTV guide scoped to that tuner. Your channel numbers are the tuner's numbers, and the

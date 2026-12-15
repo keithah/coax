@@ -346,13 +346,27 @@ def prepare_lineups(cfg, browser, now=None, only=None):
                 continue   # key unchanged: nothing to do
             lock = _inflight.setdefault(lineup_id, threading.Lock())
 
-        # Recheck the key AFTER acquiring the lock (another thread may have just regenerated).
-        lock.acquire(blocking=True)
+        # Acquire the lineup's inflight lock, verifying it is still the registered object
+        # (the prune sweep can drop an unlocked entry we fetched under _guard; holding a
+        # pruned object while ensure() makes a new one would run two generations at once).
+        while True:
+            with _guard:
+                lock = _inflight.setdefault(lineup_id, threading.Lock())
+            lock.acquire(blocking=True)
+            with _guard:
+                if _inflight.get(lineup_id) is lock:
+                    break
+            lock.release()   # pruned while we waited: retry with the current object
+
+        # Recheck the key AFTER acquiring the lock (another thread may have just regenerated),
+        # and recompute it fresh: inputs that changed while we waited make this pass's cfg
+        # stale — skip rather than overwrite the newer build with last-pass content.
         try:
             with _guard:
                 built = _built_key.get(lineup_id)
-            if built is not None and built == current_key:
-                continue   # regenerated while we waited
+            fresh_key = _cache_key(lineup_id, cfg, browser)
+            if fresh_key is None or built == fresh_key or fresh_key != current_key:
+                continue   # regenerated, uncomputable, or inputs moved on while waiting
             result, written = _generate_written(lineup_id, cfg, browser, now=now)
             with _guard:
                 if result and written:
