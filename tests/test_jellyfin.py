@@ -1031,6 +1031,17 @@ class JellyfinLiveTests(unittest.TestCase):
         self.assertNotEqual(provisioned["tuner_id"], "tuner-9")
         self.assertEqual(self.fake.tuners[0]["Url"], "http://elsewhere/gone.m3u")   # never rewritten
 
+    def test_recorded_prefers_the_state_record_of_the_current_destination(self):
+        # The state save landed for the new destination but its config mirror failed:
+        # the block still carries the previous destination's ids. The recorded pair is
+        # the state record whole (ids + its dest_url), never the block's ids under it —
+        # Remove must delete the tuner this server actually holds.
+        self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "old-tuner", "guide_id": "old-guide",
+                                              "dest_url": "http://elsewhere:8096"}
+        self.sync.state["livetv"]["main"] = {"tuner_id": "new-tuner", "guide_id": "new-guide",
+                                             "dest_url": self.fake.url}
+        self.assertEqual(self.sync._live_recorded(self.cfg, "main"), ("new-tuner", "new-guide"))
+
     def test_legacy_record_is_trusted_while_no_url_is_configured(self):
         # J1's fresh-install guard: no URL configured (no identity) keeps the old trust.
         self.cfg["lineups"][0]["jellyfin"] = {"tuner_id": "tuner-9", "guide_id": "guide-9"}

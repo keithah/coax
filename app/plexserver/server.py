@@ -2220,7 +2220,10 @@ class PlexService:
         plex = self.settings()
         port = _int(plex.get("port"), DEFAULT_PORT) or DEFAULT_PORT
         with self._lock:
-            if not plex.get("enabled"):
+            if not plex.get("enabled") and plex.get("live_enabled") is not True:
+                # Live TV runs on live_enabled alone (config validation requires the identity
+                # URL for either switch): with VOD off but live on, the listener still runs
+                # and serves the merged Live TV providers; both off is the only closed state.
                 self.reason = "switched off in Settings"
                 self._close_locked()
                 return

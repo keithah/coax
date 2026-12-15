@@ -392,22 +392,36 @@ class Jellyfin:
         pass    # Emby records a channel-mapping audit here; Jellyfin has nothing to add.
 
     def _live_recorded(self, cfg, lineup_id):
-        """(tuner_id, guide_id) recorded for a lineup: its block first, then state; ("", "") when
-        neither. Ids recorded against another destination URL — or with no recorded destination
-        at all (a record from before dest_url was stamped) while a destination URL is configured
-        now — are not evidence of ownership on the current server (a replaced Jellyfin/Emby may
-        reuse Ids), so they are ignored. With no URL configured there is no identity to distrust
-        against (a fresh install), and the recorded Ids are trusted as before."""
+        """(tuner_id, guide_id) recorded for a lineup, as one whole record: ids and the
+        destination they were recorded against stay together (mixing the block's ids with
+        the state's destination can return no ids for a tuner the current server holds,
+        and Remove would clear the record without ever deleting it). The state entry
+        stamped for the current destination is authoritative — including explicit empty
+        ids from a save whose config mirror failed; else the block so stamped. Ids
+        recorded against another destination, or with no recorded destination at all (a
+        record from before dest_url was stamped) while a destination URL is configured
+        now, are not evidence of ownership on the current server (a replaced
+        Jellyfin/Emby may reuse Ids), so they are ignored. With no URL configured there
+        is no identity to distrust against (a fresh install), and the block's record is
+        trusted as before."""
         lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True) or {}
         block = lineup.get(self.DEST) or {}
         entry = (self.state.get("livetv") or {}).get(lineup_id) or {}
-        recorded_at = str(block.get("dest_url") or entry.get("dest_url") or "").strip().rstrip("/")
         identity = _dest_identity(cfg.get(self.DEST) or {})
-        tuner_id = block.get("tuner_id") or entry.get("tuner_id") or ""
-        guide_id = block.get("guide_id") or entry.get("guide_id") or ""
-        if identity and (tuner_id or guide_id) and (not recorded_at or recorded_at != identity):
-            return "", ""
-        return tuner_id, guide_id
+
+        def stamped(record):
+            return str(record.get("dest_url") or "").strip().rstrip("/")
+
+        if identity:
+            if stamped(entry) == identity:
+                chosen = entry
+            elif stamped(block) == identity:
+                chosen = block
+            else:
+                return "", ""
+        else:
+            chosen = block or entry
+        return chosen.get("tuner_id") or "", chosen.get("guide_id") or ""
 
     def _live_save(self, lineup_id, dest_url=None, **fields):
         """Merge fields into state["livetv"][lineup_id] and the lineup block (ids/name), then persist both.

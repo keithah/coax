@@ -1465,6 +1465,21 @@ class LifecycleTest(unittest.TestCase):
         self.assertFalse(service.status()["running"])
         self.assertEqual(service.reason, "switched off in Settings")
 
+    def test_listener_runs_for_live_alone_when_vod_is_off(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        write_identity(root)
+        cfg = {"plex": {"enabled": False, "live_enabled": True, "port": free_port(),
+                        "identity_dir": root, "identity_url": ""}}
+        service = plexserver.PlexService(lambda: cfg, root, host="127.0.0.1")
+        self.addCleanup(service.stop)
+        service.reconcile()
+        self.assertTrue(service.status()["running"])   # live alone runs the listener
+        cfg["plex"]["live_enabled"] = False
+        service.reconcile()
+        self.assertFalse(service.status()["running"])
+        self.assertEqual(service.reason, "switched off in Settings")
+
     def test_hint_to_start_the_plex_container(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root, True)

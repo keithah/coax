@@ -381,10 +381,20 @@ class LiveSyncer:
             return
         if not live_on(cfg, self.dest):
             return   # switched off is a pause: baselines and pending cleanups kept, nothing deleted
-        opted = [l["id"] for l in livetvdocs.dest_lineups(cfg, self.dest)]
-        existing = {str(l.get("id")) for l in cfg.get("lineups") or []}
         refreshed = {}
         with self.lock:
+            # Re-read under the lock: the pre-lock view can be stale by the time a busy
+            # pass frees it — a lineup deleted and restored (recreated with its block)
+            # while this pass waited must not be swept as gone from the old view.
+            try:
+                cfg = self.store.get()
+            except Exception:  # noqa: BLE001
+                log.exception("%s live sync could not read the config", self.dest)
+                return
+            if not live_on(cfg, self.dest):
+                return
+            opted = [l["id"] for l in livetvdocs.dest_lineups(cfg, self.dest)]
+            existing = {str(l.get("id")) for l in cfg.get("lineups") or []}
             for lineup_id in list(self.baseline):
                 if lineup_id in opted:
                     continue
@@ -523,12 +533,14 @@ class LiveSyncer:
                 answer = self.connector.provision(lineup_id)
                 result["created"] = bool((answer or {}).get("created"))
                 self.baseline[lineup_id] = applied
-                if not refresh_failed:
-                    self._owed.discard(lineup_id)
-                else:
-                    # The tuner/guide POST succeeded but the guide rebuild did not: keep the
-                    # lineup owed so the next pass retries the refresh (and provisioning whole).
+                if refresh_failed or self.snapshot_func(self.store.get(), lineup_id) != applied:
+                    # The guide rebuild did not land, or the config moved while the connector
+                    # was provisioning (it may have applied inputs other than `applied`):
+                    # keep the lineup owed so the next pass retries whole instead of
+                    # marking this snapshot applied.
                     self._owed.add(lineup_id)
+                else:
+                    self._owed.discard(lineup_id)
                 self._persist()
             except jellyfinmod.JellyfinError as exc:
                 result.update(ok=False, error=str(exc))
@@ -599,7 +611,9 @@ class LiveSyncer:
                 self._persist()
                 raise
             self.baseline[lineup_id] = applied
-            if not refresh_failed:
+            if refresh_failed or self.snapshot_func(self.store.get(), lineup_id) != applied:
+                self._owed.add(lineup_id)   # as in _sync: config moved mid-provision, retry whole
+            else:
                 self._owed.discard(lineup_id)
             self.results[lineup_id] = {"at": _iso_now(), "ok": True, "error": "",
                                        "created": bool((answer or {}).get("created"))}
