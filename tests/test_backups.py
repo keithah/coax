@@ -78,9 +78,11 @@ class SuggestTests(unittest.TestCase):
 
     def test_never_mixes_east_and_west(self):
         out = backups.suggest(channel("HBO", ("p1", "3")), CATALOGS)
-        self.assertEqual(keys(out), [("p2", "c")])
+        self.assertEqual(keys(r for r in out if r["sure"]), [("p2", "c")])
         west = backups.suggest(channel("HBO West", ("p1", "4")), CATALOGS)
-        self.assertEqual(keys(west), [])
+        self.assertEqual([r for r in west if r["sure"]], [])        # the East feeds only to review, unchecked
+        self.assertEqual({r["reason"] for r in west}, {backups.OTHER_COAST})
+        self.assertTrue(all(r["score"] < 0.85 for r in west))
 
     def test_call_sign_only_matches_same_call_sign(self):
         out = backups.suggest(channel("NBC 4 New York (WNBC)", ("p1", "5")), CATALOGS)
@@ -114,10 +116,11 @@ class SuggestTests(unittest.TestCase):
                 "p1": catalog(("2", "US| NHL", "US| TUBI", ""), ("3", "US| NHL NETWORK HD", "US| SPORTS", ""),
                               ("4", "US| FOX NEWS CHANNEL HD", "US| NEWS", ""))}
         out = backups.suggest(channel("NHL Network", tvg_id="nhl.us"), cats)
-        self.assertEqual(keys(out), [("p1", "3")])
+        self.assertEqual(keys(r for r in out if r["sure"]), [("p1", "3")])   # the FAST "NHL" only to review
+        self.assertEqual({r["reason"] for r in out if not r["sure"]}, {backups.FAST_COPY})
         cats["fc"]["streams"][0]["station_id"] = "58570"
         out = backups.suggest(channel("NHL Network", guide={"station_id": "58570"}), cats)
-        self.assertEqual([(r["stream_id"], r["reason"]) for r in out],
+        self.assertEqual([(r["stream_id"], r["reason"]) for r in out if r["sure"]],
                          [("3", "same name"), ("1", "same Gracenote station")])
         self.assertTrue(backups.suggest(channel("Fox News"), cats)[0]["sure"])
         # group names from a real provider: FAST services, and services that also carry the real networks

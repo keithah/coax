@@ -150,10 +150,21 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
     nums = {r["nums"] for r in refs}
     out = []
     for st in streams:
-        if st["id"] in current_ids or st.get("_fast"):
+        if st["id"] in current_ids:
+            continue
+        if st.get("_fast"):
+            # A free streaming copy ("Nickelodeon Pluto TV") is the channel only through its Gracenote station; by the
+            # same name it is offered to review, never checked.
+            fd = st.get("_dfast")
+            if fd and fd["region"] == region and any(_same_name(fd, r) for r in refs):
+                out.append((True, fd["q"], st["name"], st, FAST_COPY, False, None))
             continue
         d = st["_d"]
-        if d["region"] != region:          # never mix East and West feeds
+        if d["region"] != region:
+            # Never mixed as a sure match; the same network's other coast feed is offered to review, never checked
+            # (an Animal Planet West channel with only East feeds elsewhere).
+            if not codes and any(_same_name(d, r) for r in refs):
+                out.append((True, d["q"], st["name"], st, OTHER_COAST, False, None))
             continue
         same_nums = d["nums"] in nums
         why, sure, best = None, False, None
@@ -220,7 +231,7 @@ def _score(why, best, q):
         base = SCORE_SAME_TVG
     elif why.startswith("same guide ID"):
         base = SCORE_TVG_OTHER_NUMBER
-    elif why.startswith("same name apart"):
+    elif why.startswith("same name apart") or why in (OTHER_COAST, FAST_COPY):
         base = SCORE_FILLER_ONLY
     else:
         base = SCORE_SIMILAR_MAX * (best or 0.0)
@@ -247,6 +258,8 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
             st = {"id": key, "name": name, "provider": key[0], "stream_id": key[1],
                   "_d": describe(name), "_tvg": tvg_key(s.get("tvg_id")),
                   "_station": str(s.get("station_id") or "").strip(), "_fast": bool(FAST.search(s.get("group") or ""))}
+            if st["_fast"]:
+                st["_dfast"] = describe(FAST.sub(" ", name))
             by_key[key] = st
             streams.append(st)
 
