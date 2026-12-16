@@ -58,7 +58,7 @@ STATS = re.compile(r":(?:\s+[\w.-]+=\S*)+\s*$")
 AT = re.compile(r"\s+at\s+(\d[\dhms.]*)$")
 DATE = re.compile(r"\s*\b\d{4}-\d{2}-\d{2}-\d{4}\b")
 EXT = re.compile(r"\.(mpg|mpeg|ts|mkv|mp4|m4v|avi|mov|wmv|webm)$", re.I)
-EPISODE = re.compile(r"^(.*?)\s+S(\d+)E(\d+)(?:\s+(.*))?$")
+EPISODE = re.compile(r"^(.*?)\s+S(\d{1,9})E(\d{1,9})(?:\s+(.*))?$")
 
 
 class MonitorError(Exception):
@@ -84,15 +84,17 @@ def private_ip(ip):
 
 
 def _int(v):
+    if isinstance(v, bool):
+        return None
     try:
         return int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
 def parse_position(text):
     """"1h2m3s" -> 3723.0; None when it is not a position."""
-    m = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?", text or "")
+    m = re.fullmatch(r"(?:(\d{1,9})h)?(?:(\d{1,9})m)?(?:(\d{1,9}(?:\.\d+)?)s)?", text or "")
     if not text or not m:
         return None
     return int(m[1] or 0) * 3600 + int(m[2] or 0) * 60 + float(m[3] or 0)

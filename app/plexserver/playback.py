@@ -67,14 +67,66 @@ def part_key(info):
 
 
 def _stable_id(text):
-    return int(hashlib.sha1(text.encode("utf-8")).hexdigest()[:12], 16) % 10 ** 12 + 10 ** 12
+    return int(hashlib.sha1(text.encode("utf-8", "surrogatepass")).hexdigest()[:12], 16) % 10 ** 12 + 10 ** 12
 
 
 def _num(value, kind=int):
     try:
         return kind(float(value)) if kind is int else kind(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _clean_stream(s):
+    """One facts stream dict with scalar fields typed as plan() trusts them (str codecs,
+    finite bounded numbers): a corrupt kept entry drops the bad field, never crashes play."""
+    s = dict(s)
+    for k in ("codec", "pixelFormat", "type", "codec_type", "colorTrc", "profile", "videoCodec",
+              "container", "audioCodec", "videoProfile", "audioProfile", "videoResolution", "videoFrameRate",
+              "colorSpace", "colorPrimaries", "chromaLocation", "language", "languageCode", "title",
+              "audioChannelLayout", "displayTitle", "streamIdentifier", "layout",
+              "pixel_format", "color_space", "color_trc", "color_primaries", "channel_layout"):
+        if k in s:
+            if isinstance(s[k], str):
+                s[k] = s[k].strip()
+            else:
+                del s[k]
+    for k in ("default", "selected", "forced", "DOVIPresent"):
+        if k in s and not isinstance(s[k], bool):
+            del s[k]
+    for k in ("height", "width", "bitrate", "frameRate", "bitDepth", "bit_depth", "index", "id", "channels",
+              "sampleRate", "samplingRate", "sample_rate", "sampling_rate", "duration_ms", "level",
+              "codedWidth", "codedHeight", "streamType", "duration", "size"):
+        if k in s:
+            v = s[k]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not (abs(v) < 10 ** 12) \
+                    or (k == "index" and not (0 <= v < 10 ** 9)):
+                del s[k]
+    for k in ("frame_rate", "fps", "r_frame_rate"):   # str (incl. "30000/1001") or finite number, never bool/container
+        if k in s:
+            v = s[k]
+            if isinstance(v, str):
+                s[k] = v.strip()
+            elif isinstance(v, bool) or not isinstance(v, (int, float)) or not (abs(v) < 10 ** 12):
+                del s[k]
+    return s
+
+
+def _safe_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _clean_view_entry(entry):
+    """One watch-state entry with numeric fields safe-inted (a corrupt kept file must not
+    crash timeline/scrobble on every report)."""
+    entry = dict(entry)
+    for k in ("viewOffset", "viewCount", "lastViewedAt"):
+        if k in entry:
+            entry[k] = max(_safe_int(entry[k]), 0)
+    return entry
 
 
 def _frame_rate(text):
@@ -246,7 +298,22 @@ class Facts:
         try:
             with open(self.path, "rb") as handle:
                 data = json.loads(handle.read() or b"{}")
-            return data if isinstance(data, dict) else {}
+            if not isinstance(data, dict):
+                return {}
+            # Normalize entries: one corrupt facts entry must not crash library rendering
+            # for every title (streams lists hold dicts only, as the prober writes them).
+            out = {}
+            for key, entry in data.items():
+                if not isinstance(entry, dict):
+                    continue
+                entry = _clean_stream(entry)   # top-level scalars too (container/duration/...): consumers trust their types
+                for field in ("streams", "video", "audio", "subtitles", "subtitle"):
+                    if field in entry:
+                        vals = entry[field]
+                        entry[field] = [_clean_stream(s) for s in vals if isinstance(s, dict)] \
+                            if isinstance(vals, list) else []
+                out[key] = entry
+            return out
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as exc:
@@ -271,7 +338,11 @@ class Facts:
         with self._lock:
             known = self._data.get("%s:%s:%s" % (provider_id, kind, item_id)) or {}
         duration = known.get("duration")
-        return duration / 1000.0 if isinstance(duration, (int, float)) and duration > 0 else None
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool) and 0 < duration < 10 ** 12:
+            return duration / 1000.0
+        ms = known.get("duration_ms")   # the alias the library also accepts (milliseconds, as duration)
+        return ms / 1000.0 if isinstance(ms, (int, float)) and not isinstance(ms, bool) \
+            and 0 < ms < 10 ** 15 else None
 
     def get(self, part):
         info = self._info(part)
@@ -297,7 +368,12 @@ class Facts:
                     return None
                 self._background = True
         if not wait:
-            threading.Thread(target=self._run_background, args=(info,), name="plex-probe", daemon=True).start()
+            try:
+                threading.Thread(target=self._run_background, args=(info,), name="plex-probe", daemon=True).start()
+            except RuntimeError:
+                with self._lock:
+                    self._background = False   # thread never started: do not wedge background probing forever
+                log.warning("Plex: could not start the background facts probe; it will retry on a later read")
             return None
         # Bounded wait for the one-probe lock (Dec 2026 review): unbounded, one title's 60 s probe (or a queue
         # of them) stalled decisions for unrelated titles and piled up handler threads. Past the bound the
@@ -347,6 +423,9 @@ class Facts:
         with self._lock:   # probed while this one waited its turn
             if key in self._data:
                 return self._data[key]
+            failed = self._failed.get(key)
+            if failed is not None and self.clock() - failed < RETRY_AFTER:
+                return None   # a probe just failed for this title: respect the retry backoff
         started = time.monotonic()
         try:
             facts = facts_from_probe(self.prober(self.url_for(info), PROBE_TIMEOUT), info)
@@ -378,9 +457,13 @@ class Facts:
         if now - self._saved < SAVE_EVERY:
             if not self._flush_pending:
                 self._flush_pending = True
-                timer = threading.Timer(max(SAVE_EVERY - (now - self._saved), 0.1), self._flush_deferred)
-                timer.daemon = True
-                timer.start()
+                try:
+                    timer = threading.Timer(max(SAVE_EVERY - (now - self._saved), 0.1), self._flush_deferred)
+                    timer.daemon = True
+                    timer.start()
+                except RuntimeError:
+                    self._flush_pending = False   # deferred save never scheduled: retry on the next probe
+                    log.warning("Plex: could not schedule the deferred facts save; it will retry on a later probe")
             return
         self._saved = now
         self._flush_pending = False
@@ -416,7 +499,8 @@ class ViewState:
             with open(path, "rb") as handle:
                 data = json.loads(handle.read() or b"{}")
             if isinstance(data, dict):
-                self._data = {str(k): v for k, v in data.items() if isinstance(v, dict)}
+                self._data = {str(k): _clean_view_entry(v) for k, v in data.items()
+                              if isinstance(v, dict)}
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as exc:
@@ -441,7 +525,8 @@ class ViewState:
         if not isinstance(data, dict):
             raise ValueError("not a watch state")
         with self._lock:
-            self._data = {str(k): v for k, v in data.items() if isinstance(v, dict)}
+            self._data = {str(k): _clean_view_entry(v) for k, v in data.items()
+                          if isinstance(v, dict)}
             self._save(force=True)
 
     def forget_place(self, rating_key):
@@ -481,12 +566,17 @@ class ViewState:
         if not rating_key or offset is None:
             return
         key = str(rating_key)
-        offset = max(int(offset), 0)
+        offset = min(max(_safe_int(offset), 0), 10 ** 15)
+        try:
+            duration = int(duration) if duration else 0
+        except (TypeError, ValueError, OverflowError):
+            duration = 0
+        duration = min(max(duration, 0), 10 ** 12)   # WATCHED_AT * duration must stay float-safe
         with self._lock:
             entry = self._data.setdefault(key, {})
-            if duration and offset >= WATCHED_AT * int(duration):
+            if duration > 0 and offset >= WATCHED_AT * duration:
                 if not entry.get("finished"):   # counted once per viewing, not on every report past 90%
-                    entry.update(viewCount=int(entry.get("viewCount") or 0) + 1, lastViewedAt=int(self.clock()),
+                    entry.update(viewCount=_safe_int(entry.get("viewCount")) + 1, lastViewedAt=int(self.clock()),
                                  finished=True)
                     entry.pop("viewOffset", None)
                     self._save(force=True)   # the view count is the fact that must survive a crash
@@ -505,7 +595,7 @@ class ViewState:
         with self._lock:
             for key in rating_keys:
                 entry = self._data.setdefault(str(key), {})
-                entry.update(viewCount=int(entry.get("viewCount") or 0) + 1, lastViewedAt=int(self.clock()),
+                entry.update(viewCount=_safe_int(entry.get("viewCount")) + 1, lastViewedAt=int(self.clock()),
                              finished=True)
                 entry.pop("viewOffset", None)
             self._save(force=True)
@@ -525,14 +615,26 @@ class PlayQueues:
         self._queues = collections.OrderedDict()
         self._next = 1000
 
-    def create(self, selected_key, context_key):
+    def allocate(self):
+        """The next queue id, without storing a queue: the id space for facade-visible
+        livetv queue ids, so a sidecar-issued queue (translated onto one of these) and a
+        local VOD queue can never collide — they draw from the same counter."""
         with self._lock:
             self._next += 1
-            self._queues[self._next] = (str(selected_key), str(context_key or selected_key))
+            return self._next
+
+    def create(self, selected_key, context_key):
+        queue_id = self.allocate()
+        with self._lock:
+            self._queues[queue_id] = (str(selected_key), str(context_key or selected_key))
             while len(self._queues) > QUEUE_LIMIT:
                 self._queues.popitem(last=False)
-            return self._next
+            return queue_id
 
     def get(self, queue_id):
         with self._lock:
             return self._queues.get(queue_id)
+
+    def forget(self, queue_id):
+        with self._lock:
+            self._queues.pop(queue_id, None)

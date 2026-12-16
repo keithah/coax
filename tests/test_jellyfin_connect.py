@@ -159,10 +159,28 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(len(self.fake.called("/Sessions/Logout")), 1)
 
     def test_disconnect_without_an_api_key_switches_jellyfin_off(self):
-        self.store.cfg["jellyfin"].update(url=self.fake.url, token=TOKEN, enabled=True)
+        # Live-only (and combined) setups too: with no credential left, validation refuses
+        # enabled/live_enabled, so disconnect must clear both in the same save or the
+        # token survives a session Jellyfin was just told to end.
+        self.store.cfg["jellyfin"].update(url=self.fake.url, token=TOKEN, enabled=True, live_enabled=True)
         self.jelly.disconnect()
         self.assertFalse(self.settings()["enabled"])
+        self.assertFalse(self.settings()["live_enabled"])
         self.assertEqual(self.settings()["token"], "")
+
+    def test_disconnect_does_not_undo_a_sign_in_landing_during_logout(self):
+        # A Quick Connect sign-in completing while the logout call runs writes a newer
+        # token; disconnect must clear only the session it logged out, not that one.
+        self.store.cfg["jellyfin"].update(url=self.fake.url, token=TOKEN, enabled=True, live_enabled=True)
+
+        def logout(url, token):
+            self.store.update(lambda c: c["jellyfin"].update(token="fresh-token", user="amy"))
+
+        self.jelly._logout = logout
+        self.jelly.disconnect()
+        self.assertEqual(self.settings()["token"], "fresh-token")
+        self.assertTrue(self.settings()["enabled"])
+        self.assertTrue(self.settings()["live_enabled"])
 
     def test_folder_check_sees_the_shared_folder_and_cleans_up(self):
         self.store.cfg["jellyfin"].update(url=self.fake.url, token=TOKEN)
@@ -189,10 +207,14 @@ class ConnectTests(unittest.TestCase):
         self.assertFalse(answer["ok"])
         self.assertIn("not mounted", answer["message"])
 
-    def test_the_api_key_is_still_a_fallback(self):
+    def test_the_api_key_takes_precedence_over_a_saved_token(self):
+        # A saved API key is the credential provisioning uses (it carries the admin
+        # rights); the Quick Connect token is the fallback when no key is saved.
         self.store.cfg["jellyfin"].update(api_key="key")
         self.assertEqual(jf.token_of(self.settings()), "key")
         self.store.cfg["jellyfin"].update(token=TOKEN)
+        self.assertEqual(jf.token_of(self.settings()), "key")
+        self.store.cfg["jellyfin"].update(api_key="")
         self.assertEqual(jf.token_of(self.settings()), TOKEN)
 
 

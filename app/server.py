@@ -279,11 +279,15 @@ class App:
         self.plex = None            # app.plexserver.server.PlexService, set by main
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
+        self.jellyfin_live = None   # app.livetv.LiveSyncer for Jellyfin live TV, set by main
+        self.emby_live = None       # app.livetv.LiveSyncer for Emby live TV, set by main
         self.egress = None          # app.egress.Prober, set by main (measures the VPN / WARP paths)
         self.guide = None           # app.guide.dvrguide.Timer, set by main (the Guide page's indexes)
         self._browser = None        # see browser
         self._plex_account = None   # see plex_account
         self._browser_lock = threading.Lock()   # making the browser, the watches and the Plex sign-in, once each
+        self._dvr_lock = threading.Lock()       # making the DVR syncer on demand (see _dvr), once
+        self._live_lock = threading.Lock()      # making a live syncer on demand (see _live), once per dest
         try:    # the Plex matching job compares each channel by the programs of its own guide (app.guide.plexjob)
             lazy("app.guide.plexjob").own_programs = lambda start, stop: self.browser.own_programs(start, stop)
         except ApiError:
@@ -326,7 +330,8 @@ class App:
         with self._browser_lock:
             if self._plex_account is None:
                 self._plex_account = lazy("app.guide.plexaccount").Account(
-                    self.store.data_dir, on_done=lambda: wake_scheduler(guide=True), setup=self._plex_setup)
+                    self.store.data_dir, on_done=lambda: wake_scheduler(guide=True), setup=self._plex_setup,
+                    undo_setup=lambda: self.plex.connector.disconnect(force_lookup=True) if self.plex is not None else None)
             return self._plex_account
 
     def _plex_setup(self, token):
@@ -502,13 +507,15 @@ class App:
         self.dvr_devices_gen += 1
         self.dvr_devices = None
 
-    def lineup_m3u(self, cfg, lineup_id, part=None):
+    def lineup_m3u(self, cfg, lineup_id, part=None, livetv=False):
         """A lineup's M3U as Channels DVR gets it (provider numbers applied when the lineup sorts by them).
         The DVR sync compares this text, so a provider renumbering is pushed like any other change.
-        part "ts"/"hls": that part of a split lineup (numbers over the whole lineup either way)."""
+        part "ts"/"hls": that part of a split lineup (numbers over the whole lineup either way).
+        livetv=True passes through to output.m3u, skipping direct HLS and direct_url so every URL
+        is {base}/stream/<uuid>.ts (for the /livetv/<lineup>.m3u route)."""
         if find_lineup(cfg, lineup_id).get("sort") == "provider":
             cfg = self.with_provider_numbers(cfg)
-        return lazy("app.guide.output").m3u(cfg, lineup_id, part)
+        return lazy("app.guide.output").m3u(cfg, lineup_id, part, livetv=livetv)
 
     def on_refresh(self, provider, report):
         """Hook after every successful refresh (manual or scheduled): auto_add new streams. Returns count."""
@@ -526,6 +533,12 @@ class App:
         for server in (self.jellyfin, self.emby):
             if server is not None:
                 server.request()          # new on-demand titles get their files (written in that server's thread)
+        for live in (self.jellyfin_live, self.emby_live):
+            if live is not None:
+                try:
+                    live.request()        # provider names/numbers may have changed: push live tuner/guide updates
+                except Exception:  # noqa: BLE001 - never break a refresh
+                    log.exception("could not start a live TV sync after the refresh of %s", provider.get("id"))
         try:
             lazy("app.guide.events").record_names(self.store.get(), provider.get("id"))
         except Exception:  # noqa: BLE001 - never break a refresh
@@ -751,6 +764,11 @@ def in_event_group(provider, stream):
 def channel_fields_from_stream(provider_id, stream, event=False):
     from app.names import clean_name
     tvg_id = stream.get("tvg_id") or ""
+    if "fc_tvg" in stream:
+        # A bridged FC stream's own guide id is fc_tvg (the feed's, or empty while the feed
+        # is down): seeding the hint from tvg_id could carry a preview-resolved id the
+        # feed never names, which guide_fills could not replace with the real guide.
+        tvg_id = stream.get("fc_tvg") or ""
     if event:   # XMLTV mode, but the guide is coax's event entries, never the provider's XMLTV (build_plan skips it)
         return {
             "name": clean_name(stream.get("name")) or "Stream %s" % stream.get("stream_id"),
@@ -1007,6 +1025,12 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/tunnel/connect", "h_tunnel_connect"),
         ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u"),
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv"),
+        ("GET", r"/livetv/([A-Za-z0-9_-]+)\.xml", "h_livetv_xmltv"),
+        ("GET", r"/livetv/([A-Za-z0-9_-]+)\.m3u", "h_livetv_m3u"),
+        ("GET", r"/pvr/v1/lineups", "h_pvr_lineups"),
+        ("GET", r"/pvr/v1/lineups/([A-Za-z0-9_-]+)/channels", "h_pvr_channels"),
+        ("GET", r"/pvr/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_pvr_epg"),
+        ("GET", r"/pvr/v1/capabilities", "h_pvr_capabilities"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.m3u8", "h_stream_master"),
         ("GET", r"/stream/([A-Za-z0-9-]+)/variant\.m3u8", "h_stream_variant"),
@@ -1068,6 +1092,19 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/dvr/jobs/(stop|skip|unskip|cancel)", "h_dvrmon_job"),
         ("GET", r"/api/dvr/history", "h_dvrmon_history"),
         ("GET", r"/api/dvr/art/(logo|file|airing|job)/([\w.-]{1,64})", "h_dvrmon_art"),
+        ("GET", r"/api/dvr/backups", "h_dvradm_backups"),
+        ("GET", r"/api/dvr/clients", "h_dvradm_clients"),
+        ("GET", r"/api/dvr/clients/([^/]{1,128})/settings", "h_dvradm_client_settings"),
+        ("GET", r"/api/dvr/trash", "h_dvradm_trash"),
+        ("GET", r"/api/dvr/missing", "h_dvradm_missing"),
+        ("GET", r"/api/dvr/frames", "h_dvradm_frames"),
+        ("POST", r"/api/dvr/maintenance/([a-z-]+)", "h_dvradm_maintenance"),
+        ("POST", r"/api/dvr/clients/(rename|remove|setting|copy|reset|sidebar|channelcollections)", "h_dvradm_client_op"),
+        ("POST", r"/api/dvr/backups/create", "h_dvradm_backup_create"),
+        ("GET", r"/api/dvr/backups/download", "h_dvradm_backup_download"),
+        ("POST", r"/api/dvr/backups/delete", "h_dvradm_backup_delete"),
+        ("POST", r"/api/dvr/backups/restore", "h_dvradm_backup_restore"),
+        ("POST", r"/api/dvr/backups/restore/upload", "h_dvradm_backup_upload"),
         ("POST", r"/api/egress/test", "h_egress_test"),
         ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
         ("POST", r"/api/egress/apply", "h_egress_apply"),
@@ -1120,6 +1157,16 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_status"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_add"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr/sync", "h_lineup_dvr_sync"),
+        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin", "h_lineup_jellyfin_status"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin", "h_lineup_jellyfin_add"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin/sync", "h_lineup_jellyfin_sync"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin/remove", "h_lineup_jellyfin_remove"),
+        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/emby", "h_lineup_emby_status"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/emby", "h_lineup_emby_add"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/emby/sync", "h_lineup_emby_sync"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/emby/remove", "h_lineup_emby_remove"),
+        ("POST", r"/api/jellyfin/live/sync", "h_jellyfin_live_sync"),
+        ("POST", r"/api/emby/live/sync", "h_emby_live_sync"),
         ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collections"),
         ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/match", "h_lineup_match"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/match", "h_lineup_match_start"),
@@ -1236,7 +1283,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
-        is_api = path.startswith("/api/")
+        is_api = path.startswith("/api/") or path.startswith("/pvr/v1/") or path == "/pvr/v1"
         self.user, self.via, self.status_sent, routed = None, "local", None, False
         try:
             self.connection.settimeout(REQUEST_TIMEOUT)   # streaming handlers raise it via _stream_socket()
@@ -1250,7 +1297,7 @@ class Handler(BaseHTTPRequestHandler):
             is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(("/internal/", "/stream/",
-                                                                                    "/output/", "/vod/", "/hdhr/")) \
+                                                                                    "/output/", "/livetv/", "/vod/", "/hdhr/", "/pvr/")) \
                         and re.fullmatch(HDHR_ROOT, path) is None:
                     self.send_response(302)
                     self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
@@ -1275,7 +1322,8 @@ class Handler(BaseHTTPRequestHandler):
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
-                            "h_stream_variant": "application/vnd.apple.mpegurl", "h_stream_seg": "video/mp2t"}
+                            "h_stream_variant": "application/vnd.apple.mpegurl", "h_stream_seg": "video/mp2t",
+                            "h_stream_init": "video/mp4"}
                 if method == "HEAD" and (name == "h_stream" or name in hls_head):
                     uuid = match.group(1)
                     cfg_now = self.app.store.get()
@@ -1351,6 +1399,11 @@ class Handler(BaseHTTPRequestHandler):
         if site not in ("", "same-origin", "none") or (site != "same-origin" and origin and not self._own_origin(origin)):
             self.close_connection = True   # the body is left unread
             raise ApiError(403, "cross-site request refused")
+        # The one multipart route: POST /api/dvr/backups/restore/upload carries a form-data
+        # body (a backup zip), so the JSON-body rule below does not apply to exactly that
+        # method+path. The cross-site checks above still apply, everywhere.
+        if self.command == "POST" and urllib.parse.urlsplit(self.path).path == "/api/dvr/backups/restore/upload":
+            return
         kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if (self.headers.get("Content-Length") or "0").strip() != "0" and kind != "application/json":
             self.close_connection = True
@@ -1377,7 +1430,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
 
     def _send_json(self, status, payload):
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=True).encode("utf-8")   # ascii: a surrogate in a name/config value must not 500 the endpoint
         self._send_bytes(status, body, "application/json; charset=utf-8", {"Cache-Control": "no-store"})
 
     def _send_error(self, status, message, as_json=True):
@@ -1667,6 +1720,104 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
 
+    def h_livetv_xmltv(self, lineup_id):
+        cfg = self.app.store.get()
+        find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        _livetv = lazy("app.guide.livetv")
+        if self.command == "HEAD":
+            # M2: a HEAD must never trigger generation (ensure() generates synchronously on a cold
+            # lineup): serve the file already there, or the empty guide below — the h_stream_master
+            # treatment in _dispatch.
+            try:
+                path = _livetv.prog_path(lineup_id)
+            except ValueError:
+                path = None
+        else:
+            path = _livetv.ensure(lineup_id, cfg, self.app.browser, get_cfg=self.app.store.get)
+        handle = None
+        if path:
+            try:
+                handle = open(path, "rb")   # open first: a background refresh swapping the file serves the old one whole
+            except OSError:
+                handle = None
+        if handle is None:
+            body = b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n'
+            return self._send_bytes(200, body, "application/xml; charset=utf-8", {"Cache-Control": "no-cache"})
+        with handle:
+            self._stream_socket()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/xml; charset=utf-8")
+            self.send_header("Content-Length", str(os.fstat(handle.fileno()).st_size))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            while True:
+                chunk = handle.read(256 * 1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+
+    def h_livetv_m3u(self, lineup_id):
+        cfg = self.app.store.get()
+        find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        if not (cfg["server"].get("base_url") or "").strip():
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+        if self.command != "HEAD":   # M2: a HEAD must not trigger generation (see h_livetv_xmltv)
+            lazy("app.guide.livetv").ensure(lineup_id, cfg, self.app.browser, get_cfg=self.app.store.get)
+        text = self.app.lineup_m3u(cfg, lineup_id, livetv=True)
+        self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
+
+    # Kodi PVR API (/pvr/v1): LAN/Tailscale auth exactly like /stream (see _identify); unsigned remote
+    # gets 401, never a login redirect (the "/pvr/" prefix in _dispatch). Logic lives in app.pvr.
+    def h_pvr_lineups(self):
+        return lazy("app.pvr").lineups(self.app.store.get())
+
+    def _pvr_catalog_stream(self, provider_id, stream_id):
+        """One catalog stream for the PVR stream-kind decision, from the on-disk catalogs (via
+        CatalogCache): no catalog or a broken one reads as no stream, never an error here."""
+        try:
+            entry = self.app.catalogs.get(provider_id)
+        except Exception:  # noqa: BLE001 - the TS/HLS decision stands without catalog data
+            log.warning("pvr: catalog of %s unreadable", provider_id, exc_info=True)
+            return None
+        return entry["by_id"].get(str(stream_id)) if entry else None
+
+    def h_pvr_channels(self, lineup_id):
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        if not (cfg["server"].get("base_url") or "").strip():
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
+            cfg = self.app.with_provider_numbers(cfg)
+        return lazy("app.pvr").channels(cfg, lineup_id, catalog_lookup=self._pvr_catalog_stream,
+                                        output=lazy("app.guide.output"))
+
+    def h_pvr_epg(self, lineup_id):
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        now = int(time.time())
+        start = parse_int(self.query.get("start"), "start", default=now - 3 * 3600)
+        end = parse_int(self.query.get("end"), "end", default=start + 3 * 86400)
+        if end <= start:
+            raise bad_request("end must be after start")
+        if end - start > 14 * 86400:
+            raise bad_request("the EPG window can be at most 14 days")
+        only_uid = None
+        if "channel" in self.query:   # present-but-empty is a 400 (parse_int), not omitted
+            only_uid = parse_int(self.query.get("channel"), "channel")
+        try:
+            programmes = self.app.browser.programmes(lineup_id, start, end)
+        except KeyError:
+            raise not_found("unknown lineup %s" % lineup_id)
+        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
+            cfg = self.app.with_provider_numbers(cfg)
+        return lazy("app.pvr").epg(cfg, lineup_id, programmes or {}, only_uid=only_uid,
+                                   output=lazy("app.guide.output"), start=start, end=end)
+
+    def h_pvr_capabilities(self):
+        return lazy("app.pvr").capabilities(self.app.store.get(), catalogs=self.app.catalogs)
+
     def _stream_socket(self):
         """Time out a stalled write and notice a peer that vanished without closing (TCP keepalive)."""
         try:
@@ -1779,13 +1930,27 @@ class Handler(BaseHTTPRequestHandler):
                 text = _net.read_body(r, deadline, "master playlist", limit=1 << 20).decode("utf-8", "replace")
             finally:
                 r.close()
+            from app.guide import output as _output
             for line in text.splitlines():
                 line = line.strip()
-                if line.startswith("#EXT-X-MEDIA:") and ("TYPE=SUBTITLES" in line or "TYPE=AUDIO" in line):
-                    m = re.search(r'URI="([^"]+)"', line)
-                    if m:
-                        abs_uri = urllib.parse.urljoin(url, m.group(1))
-                        lines.append(line[:m.start(1)] + abs_uri + line[m.end(1):])
+                _spans = _output._hls_attr_spans(line[len("#EXT-X-MEDIA:"):]) \
+                    if line.startswith("#EXT-X-MEDIA:") else {}
+                if (_spans.get("TYPE") or ("",))[0] in ("SUBTITLES", "AUDIO"):
+                    _uri = _spans.get("URI")
+                    if _uri and _uri[0]:
+                        abs_uri = urllib.parse.urljoin(url, _uri[0])
+                        _off = len("#EXT-X-MEDIA:")
+                        _quoted = _off + _uri[1] > 0 and line[_off + _uri[1] - 1] == '"'
+                        if '"' in abs_uri or any(ord(c) < 32 or ord(c) == 127 for c in abs_uri):
+                            pass   # cannot be represented: drop the rendition
+                        elif not _quoted and any(c in abs_uri for c in ',"\t '):
+                            # An unquoted URI whose absolute form holds a comma/space must
+                            # be quoted, or clients re-split it at the comma.
+                            lines.append(line[:_off + _uri[1]] + '"%s"' % abs_uri + line[_off + _uri[2]:])
+                        else:
+                            lines.append(line[:_off + _uri[1]] + abs_uri + line[_off + _uri[2]:])
+                    # No URI span: drop the rendition rather than forward a relative URI
+                    # (it would resolve against the served master and 404).
         except Exception:  # noqa: BLE001 - renditions are an enhancement, never fatal
             lines = []
         cache[url] = (time.time(), lines)
@@ -1825,7 +1990,12 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             # The loop's target duration when its state already says one (a short-segment feed must not
             # announce 6, then 2 in the next playlist — #48 review); 6 while nothing is known.
-            target = max(1, int(state.get("tgt") or 6))
+            try:
+                target = max(1, int(state.get("tgt") or 6))
+            except (TypeError, ValueError, OverflowError):
+                target = 6
+            if target > 3600:
+                target = 6
             body = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:%d\n"
                     "#EXT-X-MEDIA-SEQUENCE:0\n" % target)
         self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
@@ -4037,7 +4207,8 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(cid, bool) or not isinstance(cid, (int, str)) or not str(cid).strip():
                 raise bad_request("channel_id is required")
             cid = str(cid).strip()
-            if isinstance(inst, bool) or not str(inst).isdigit():
+            if isinstance(inst, bool) or not str(inst).strip().isascii() \
+                    or not str(inst).strip().isdecimal() or len(str(inst).strip()) > 9:
                 raise bad_request("instance must be a number")
             try:
                 name = hub.stop(cid, int(inst))
@@ -4120,6 +4291,260 @@ class Handler(BaseHTTPRequestHandler):
         ctype, body = self._dvr_art_fetch(src)
         self._send_bytes(200, body, ctype, {"Cache-Control": "private, max-age=%d" % ART_TTL,
                                             "X-Content-Type-Options": "nosniff"})
+
+    # -- Channels DVR admin reads (app.dvradmin): stateless reads over channels_dvr._call, no generic proxy
+    def _dvradm(self, method, *args, **kw):
+        fn = getattr(lazy("app.dvradmin"), method, None)
+        if fn is None:
+            raise ApiError(503, "%s is not available" % method)
+        try:
+            return fn(self.app.store.get(), *args, **kw)
+        except lazy("app.channels_dvr").DvrError as exc:
+            raise ApiError(exc.status, exc.message)
+
+    def h_dvradm_backups(self):
+        return self._dvradm("backups_list")
+
+    def h_dvradm_clients(self):
+        return self._dvradm("clients_list")
+
+    def h_dvradm_client_settings(self, cid):
+        # One path segment (the route forbids a literal slash); a dot segment is not a client.
+        # The segment arrives percent-encoded (api.js enc()s it): decode once here —
+        # app.dvradmin quotes it again for upstream, so passing it raw double-encodes.
+        cid = urllib.parse.unquote(cid)
+        if cid in (".", ".."):
+            raise not_found("unknown Channels DVR client %s" % (cid,))
+        return self._dvradm("client_settings", cid)
+
+    def h_dvradm_trash(self):
+        return self._dvradm("trash_list")
+
+    def h_dvradm_missing(self):
+        return self._dvradm("missing_content")
+
+    def h_dvradm_frames(self):
+        return self._dvradm("frames_status")
+
+    # DVR admin writes (maintenance + client settings). MANUAL GATE: these routes existing is
+    # fine (API-only), but no UI button may ship for an action until the maintainer has clicked
+    # that action once against the real DVR and seen it behave as captured (plan Task 5
+    # enables buttons individually). DELETE /dvr/guide is excluded by design: the maintenance
+    # route rejects any action outside dvradmin.MAINTENANCE before dispatching.
+    def h_dvradm_maintenance(self, action):
+        if action not in lazy("app.dvradmin").MAINTENANCE:
+            raise bad_request("unknown maintenance action %s" % (action,))
+        body = self._body_object()
+        # prune-deleted returns its reconcile dict directly; every other action returns
+        # {"ok", "action", "result"} — either way the core's dict goes out as-is. Only a
+        # literal JSON true confirms: "false" (or any other truthy value) must not.
+        return self._dvradm("maintenance", action, body.get("confirm") is True, body.get("ids"))
+
+    def h_dvradm_client_op(self, op):
+        """One client-write op per route segment, dispatching on body fields (the /api/dvr/jobs/<op> style).
+        copy takes {src, dst} (no cid); setting requires "key" and "value" present — an explicit null
+        value passes through as None (DELETE/inherit downstream), an absent value is a 400."""
+        body = self._body_object()
+        if op == "rename":
+            return self._dvradm("rename_client", body.get("cid"), body.get("alias"))
+        if op == "remove":
+            return self._dvradm("remove_client", body.get("cid"), body.get("confirm") is True)
+        if op == "setting":
+            if "key" not in body or "value" not in body:
+                raise bad_request("setting needs both key and value (value may be null to restore the default)")
+            return self._dvradm("set_client_setting", body.get("cid"), body.get("key"), body.get("value"))
+        if op == "copy":
+            return self._dvradm("copy_settings", body.get("src"), body.get("dst"))
+        if op == "reset":
+            return self._dvradm("reset_settings", body.get("cid"))
+        if op == "sidebar":
+            return self._dvradm("set_sidebar", body.get("cid"), body.get("items"))
+        if op == "channelcollections":
+            return self._dvradm("set_channelcollections", body.get("cid"), body.get("slugs"))
+        raise not_found("unknown client operation %s" % (op,))
+
+    # Backup writes (Task 4). Restore/delete/upload need confirm — enforced in app.dvradmin
+    # as well as here: only a JSON true is forwarded as True. A restore returns its
+    # {"ok", "state", "path"} dict with 200 even when still-down (the bounce may yet finish).
+    def h_dvradm_backup_create(self):
+        self._dvradm("backup_create")
+        return {"ok": True}
+
+    def h_dvradm_backup_delete(self):
+        body = self._body_object()
+        self._dvradm("backup_delete", body.get("name"), body.get("confirm") is True)
+        return {"ok": True}
+
+    def h_dvradm_backup_restore(self):
+        body = self._body_object()
+        return self._dvradm("backup_restore", body.get("name"), body.get("confirm") is True)
+
+    def h_dvradm_backup_download(self):
+        """Stream one backup zip from the DVR to the browser: the DVR's headers first, then
+        chunks straight to the socket — the body is never buffered whole (unlike
+        _dvr_art_fetch, which holds the full image under ART_MAX). A non-200 from the DVR is
+        a 502 JSON error before any byte, so no error page is saved as a zip. The upstream
+        request asks for ``Accept-Encoding: identity`` and the DVR's Content-Length is
+        forwarded only when no decoding happened (no Content-Encoding on the answer):
+        requests streams decoded bytes, under a stale compressed length the browser would
+        hang or truncate. Framing is explicit — the promised Content-Length, or chunked
+        when the DVR sends none — and an upstream break mid-stream closes the connection
+        without completing the frame, so a truncated download reads as incomplete to the
+        client instead of as a short, complete zip. A HEAD (_dispatch maps it onto this GET route) confirms existence
+        with a cheap upstream HEAD — never a body fetch — mirrors the GET's 502 for a
+        missing backup, and forwards the length when the DVR sends one. Returns None: the
+        answer is already on the wire."""
+        self._stream_socket()
+        # The bound-DVR check lives in backup_download_request against the same cfg
+        # snapshot this lookup reads (see dvradmin): one read, no validation/lookup race.
+        url, filename = self._dvradm("backup_download_request", self.query.get("name"),
+                                     *([self.query.get("dvr")] if self.query.get("dvr") else []))
+        # RFC 5987: the fallback filename is header-safe (non-latin-1/control
+        # chars become _, \ and " escaped), the real name rides pct-encoded in
+        # filename* — a non-latin-1 name must not blow up send_header.
+        raw_name = str(filename)
+        safe_name = "".join(ch if 32 <= ord(ch) < 256 and ord(ch) != 127 else "_"
+                            for ch in raw_name)
+        disposition = ("attachment; filename=\"%s\"; filename*=UTF-8''%s"
+                       % (safe_name.replace("\\", "\\\\").replace("\"", "\\\""),
+                          urllib.parse.quote(raw_name, safe="!#$&+-.^_`|~")))
+        import requests
+        if self.command == "HEAD":
+            try:
+                resp = requests.head(url, headers={"Accept-Encoding": "identity"},
+                                     timeout=(10, 120), allow_redirects=False)
+            except requests.RequestException as exc:
+                raise ApiError(502, "could not reach Channels DVR for the backup download: %s"
+                               % str(exc)[:300])
+            try:
+                if resp.status_code != 200:
+                    raise ApiError(502, "Channels DVR answered %s for the backup download"
+                                   % resp.status_code)
+                ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip() or "application/zip"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Disposition", disposition)
+                self.send_header("Cache-Control", "no-store")
+                length = resp.headers.get("Content-Length")
+                if length and not resp.headers.get("Content-Encoding"):
+                    self.send_header("Content-Length", length)
+                self.end_headers()
+            finally:
+                resp.close()
+            return
+        try:
+            resp = requests.get(url, stream=True, timeout=(10, 120), allow_redirects=False,
+                                headers={"Accept-Encoding": "identity"})
+        except requests.RequestException as exc:
+            raise ApiError(502, "could not reach Channels DVR for the backup download: %s"
+                           % str(exc)[:300])
+        try:
+            if resp.status_code != 200:
+                raise ApiError(502, "Channels DVR answered %s for the backup download"
+                               % resp.status_code)
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip() or "application/zip"
+            length = resp.headers.get("Content-Length")
+            framed = bool(length and not resp.headers.get("Content-Encoding"))
+            # Chunked needs an HTTP/1.1 client; an HTTP/1.0 client gets the old
+            # close-delimited body (framing it cannot read would corrupt the zip).
+            chunked = not framed and self.request_version == "HTTP/1.1"
+            if chunked or framed:
+                self.protocol_version = "HTTP/1.1"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Disposition", disposition)
+            self.send_header("Cache-Control", "no-store")
+            if framed:
+                self.send_header("Content-Length", length)
+            elif chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            complete = False
+            try:
+                for chunk in resp.iter_content(256 * 1024):
+                    if not chunk:
+                        continue
+                    if chunked:
+                        self.wfile.write(("%x\r\n" % len(chunk)).encode("ascii") + chunk + b"\r\n")
+                    else:
+                        self.wfile.write(chunk)
+                    self.wfile.flush()
+                complete = True
+            except (BrokenPipeError, ConnectionResetError):
+                log.debug("backup download: the client went away mid-stream")
+            except requests.RequestException as exc:
+                # The 200 headers are already on the wire, so no error response can
+                # follow. Closing below without completing the frame (no final chunk,
+                # or short of the promised length) is what tells the client the
+                # download is incomplete, instead of a short body that looks whole.
+                log.warning("backup download: the upstream stream broke mid-download: %s", exc)
+            if complete and chunked:
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+            elif not complete:
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                self.close_connection = True
+        finally:
+            resp.close()
+
+    def h_dvradm_backup_upload(self):
+        """Restore from an uploaded backup zip (multipart/form-data; the one route exempted
+        from the JSON content-type gate in _refuse_cross_site). A Content-Length is required
+        (chunked is unsupported) and capped at dvradmin.BACKUP_UPLOAD_MAX, read at call time;
+        the confirm field must be the string "true" before anything upstream is called. The
+        file part's spool is rewound and handed to dvradmin; every spool parse_multipart
+        produced is closed here."""
+        # Bind the restore to the DVR configured when the request started: the spool
+        # read below can take a while, and a concurrent save to another DVR must not
+        # retarget this upload (checked again in dvradmin against its cfg snapshot).
+        dvr_at_start = str(((self.app.store.get().get("channels_dvr") or {}).get("url") or "")).strip().rstrip("/")
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            raise bad_request("a backup upload needs a Content-Length")
+        try:
+            content_length = int(raw_length)
+        except ValueError:
+            raise bad_request("invalid Content-Length")
+        if content_length < 0:
+            raise bad_request("invalid Content-Length")
+        admin = lazy("app.dvradmin")
+        if content_length > admin.BACKUP_UPLOAD_MAX:
+            self.close_connection = True          # the body is left unread
+            raise ApiError(413, "the backup file is too large")
+        boundary = ""
+        for param in (self.headers.get("Content-Type") or "").split(";")[1:]:
+            key, sep, value = param.partition("=")
+            if sep and key.strip().lower() == "boundary":
+                boundary = value.strip().strip("\"")
+        if not boundary:
+            raise bad_request("a backup upload needs a multipart boundary")
+        try:
+            fields, parts = admin.parse_multipart(self.rfile, content_length, boundary)
+        except lazy("app.channels_dvr").DvrError as exc:
+            raise ApiError(exc.status, exc.message)
+        try:
+            if fields.get("confirm") != "true":
+                raise bad_request("restoring a Channels DVR backup needs confirm=\"true\"")
+            part = parts.get("file")
+            if part is None:
+                raise bad_request("a backup upload needs a file part named file")
+            filename, spool = part
+            spool.seek(0)
+            return self._dvradm("backup_restore_upload", spool, filename, True, expected_dvr=dvr_at_start)
+        finally:
+            for _name, spool in parts.values():
+                try:
+                    spool.close()
+                except Exception:                     # noqa: BLE001 - cleanup must not mask the answer
+                    pass
 
     def _dvr_art_fetch(self, url):
         now, cache, lock = time.time(), self.app.dvr_art, self.app.dvr_art_lock
@@ -4802,12 +5227,14 @@ class Handler(BaseHTTPRequestHandler):
     def h_watch_m3u(self):
         """A one-entry playlist for VLC: coax's own address for this feed in MPEG-TS, no provider address or login."""
         row, _feed, target, name = self._watch_target()
-        base = ((self.app.store.get().get("server") or {}).get("base_url") or "").strip().rstrip("/")
+        name = re.sub("[\ud800-\udfff]", "", str(name or ""))   # a surrogate name must not crash the playlist encode
+        base = re.sub("[\ud800-\udfff]", "", ((self.app.store.get().get("server") or {}).get("base_url") or "").strip().rstrip("/"))
         if not base:
             raise ApiError(409, "Set the Base URL in coax Settings first", {"reason": "cannot_play"})
         pair = ("provider", "stream_id") if target.get("kind") == "stream" else ("device", "number")
         url = "%s/api/watch?%s" % (base, urllib.parse.urlencode(
-            {"row": row, **{k: target.get(k) for k in pair}, "format": "ts"}))
+            {"row": re.sub("[\ud800-\udfff]", "", str(row or "")),
+             **{k: re.sub("[\ud800-\udfff]", "", str(target.get(k) or "")) for k in pair}, "format": "ts"}))
         body = "#EXTM3U\n#EXTINF:-1,%s\n%s\n" % (name, url)
         plain = re.sub(r'[^A-Za-z0-9 ._()&+-]', "_", name).strip() or "watch"
         disposition = 'attachment; filename="%s.m3u"; filename*=UTF-8\'\'%s' % (
@@ -5523,10 +5950,14 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 lineup = {"id": final, "name": name.strip(), "guide": body.get("guide") or "per-channel",
                           "sort": body.get("sort") if body.get("sort") in configmod.LINEUP_SORTS else "manual",
-                          "start_number": int(body["start_number"]) if str(body.get("start_number") or "").strip().isdigit() else None,
+                          "start_number": int(str(body["start_number"]).strip()) if str(body.get("start_number") or "").strip().isascii()
+                          and str(body.get("start_number") or "").strip().isdecimal()
+                          and len(str(body.get("start_number") or "").strip()) <= 9 else None,
                           "number_lineup": number_lineup,
                           "number_lineup_name": self._tv_name(body) if number_lineup else "",
-                          "block_start": (int(body["block_start"]) or None) if str(body.get("block_start") or "").strip().isdigit() else None,
+                          "block_start": (int(str(body["block_start"]).strip()) or None) if str(body.get("block_start") or "").strip().isascii()
+                          and str(body.get("block_start") or "").strip().isdecimal()
+                          and len(str(body.get("block_start") or "").strip()) <= 9 else None,
                           "tuner_numbers": body.get("tuner_numbers") is not False,
                           "direct_hls": body.get("direct_hls") is True,
                           "channels": members}
@@ -5610,7 +6041,8 @@ class Handler(BaseHTTPRequestHandler):
                 lineup["number_lineup_name"] = self._tv_name(body)
             if "block_start" in body:
                 bs = body["block_start"]
-                if bs not in (None, "") and not str(bs).strip().isdigit():
+                if bs not in (None, "") and not (str(bs).strip().isascii() and str(bs).strip().isdecimal()
+                                                and len(str(bs).strip()) <= 9):
                     raise bad_request("block start must be a whole number")
                 lineup["block_start"] = None if bs in (None, "") else (int(str(bs).strip()) or None)   # 0: the default
             if "tuner_numbers" in body:
@@ -5631,19 +6063,50 @@ class Handler(BaseHTTPRequestHandler):
         return self.app.store.update(mutate)
 
     def h_lineup_delete(self, lineup_id):
-        def mutate(cfg):
-            find_lineup(cfg, lineup_id)
-            cfg["lineups"] = [l for l in cfg["lineups"] if l["id"] != lineup_id]
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)     # 404 before anything is touched
+        opted = [dest for dest in ("jellyfin", "emby") if dest in lineup]
+        # Mutate the config first, then hand the remote cleanup to each opted dest's
+        # syncer as owed-gone work. Holding a syncer lock across connector.remove()
+        # (and, transitively, the connector's own VOD lock) made a delete wait on
+        # unrelated in-flight sync/VOD work and on a slow dest server; instead the
+        # delete returns as soon as the config write lands and the _gone markers are
+        # seeded — the next background pass rechecks the lineup under its lock, sees
+        # it gone, and removes its tuner/guide (a failure stays owed and retries).
+        # Seeding itself takes only the syncer's state lock (never the operation lock a
+        # pass holds), so it lands at once; a pass already running rechecks the lineup
+        # under its lock before provisioning, sees it gone, and stops.
+        def mutate(c):
+            find_lineup(c, lineup_id)
+            c["lineups"] = [l for l in c["lineups"] if l["id"] != lineup_id]
         self.app.store.update(mutate)
+        for dest in opted:
+            syncer = getattr(self.app, dest + "_live", None)
+            if syncer is None:
+                continue    # no syncer running for this dest: nothing to seed (see _live())
+            try:
+                syncer.seed_gone(lineup_id)
+            except Exception:  # noqa: BLE001 - seeding must never block (or undo) the delete
+                log.warning("could not seed the %s live cleanup for deleted lineup %s; "
+                            "its next pass will still sweep it", dest, lineup_id, exc_info=True)
+                continue
+            # Caveat: the _gone sweep only runs while that dest's live gate is on
+            # (a gate-off pass is a pause that keeps pending cleanups). The marker is
+            # persisted, so turning the gate back on sweeps the deferred removal then.
+            syncer.request()
         return {"deleted": lineup_id}
 
     # ------------------------------------------------------------ Channels DVR source per lineup
     def _dvr(self):
-        """(module, syncer). The syncer is made on first use when main did not create one (tests)."""
+        """(module, syncer). The syncer is made on first use when main did not create one (tests).
+        Double-checked under a dedicated lock: two first-use requests racing could otherwise
+        each make a syncer and one would be orphaned (its lock/threads half-started)."""
         module = lazy("app.channels_dvr")
         if self.app.dvr is None:
-            self.app.dvr = module.Syncer(self.app.store, start=False, m3u_func=self.app.lineup_m3u,
-                                         on_pushed=self.app.drop_dvr_devices)
+            with self.app._dvr_lock:
+                if self.app.dvr is None:
+                    self.app.dvr = module.Syncer(self.app.store, start=False, m3u_func=self.app.lineup_m3u,
+                                                 on_pushed=self.app.drop_dvr_devices)
         return module, self.app.dvr
 
     def _dvr_call(self, func, *args):
@@ -5800,6 +6263,201 @@ class Handler(BaseHTTPRequestHandler):
         if result and not result.get("ok"):
             raise ApiError(502, result.get("error") or "Channels DVR sync failed")
         return result
+
+    # ------------------------------------------------------------ Jellyfin/Emby live TV per lineup (app/livetv.py)
+
+    def _live(self, dest):
+        """(connector, syncer) for a live dest. The syncer is made on first use when main did not create one.
+        Double-checked under a dedicated lock (the _dvr pattern): two first-use requests racing
+        could otherwise each make and register a syncer, orphaning one with its thread running."""
+        connector = getattr(self.app, dest, None)
+        if connector is None:
+            raise ApiError(503, "%s live TV is not running" % ondemand.LABELS[dest])
+        syncer = getattr(self.app, dest + "_live", None)
+        if syncer is None:
+            with self.app._live_lock:
+                syncer = getattr(self.app, dest + "_live", None)
+                if syncer is None:
+                    # main.start_live_sync's pattern (started thread + registered listener): start=False with no
+                    # register() left request() waking nobody when main's start failed, so "Sync live now"
+                    # answered {"requested": true} and nothing ever ran.
+                    livetv_mod = lazy("app.livetv")
+                    syncer = livetv_mod.LiveSyncer(
+                        self.app.store, dest, connector,
+                        prog_sync=livetv_mod.make_prog_sync(lambda: getattr(self.app, "browser", None),
+                                                            self.app.store.get)).register()
+                    setattr(self.app, dest + "_live", syncer)
+        return connector, syncer
+
+    def _live_call(self, func, *args):
+        from app.jellyfin import JellyfinError
+        try:
+            return func(*args)
+        except JellyfinError as exc:
+            if exc.status == 404:
+                raise ApiError(404, str(exc))
+            if exc.status == 400 or exc.status in (401, 403):
+                raise ApiError(400, str(exc))    # 401/403 keep the connector's (classified) message at 400
+            raise ApiError(502, str(exc))
+
+    def _live_overlap(self, cfg, dest, lineup_id):
+        """Channel ids this lineup shares with another lineup opted into the same dest (guide matching goes
+        ambiguous there; the UI warns, never blocks)."""
+        livetv = lazy("app.guide.livetv")
+        mine = next((l for l in cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
+        if mine is None:
+            return []
+        others = set()
+        # Presence-based (like summary()'s opted reporting): a gate-off dest still warns.
+        for other in (l for l in cfg.get("lineups") or [] if livetv.DEST_BLOCKS[dest] in l):
+            if other.get("id") != lineup_id:
+                others.update(str(c) for c in other.get("channels") or [])
+        return sorted((c for c in mine.get("channels") or [] if str(c) in others), key=str)
+
+    def _live_status(self, dest, lineup_id):
+        connector, syncer = self._live(dest)
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)
+        settings = cfg.get(dest) or {}
+        out = {"dest": dest, dest: copy.deepcopy(lineup.get(dest)),
+               "last_sync": syncer.last_result(lineup_id),
+               "live_enabled": lazy("app.livetv").live_on(cfg, dest),
+               "dest_url_set": bool((settings.get("url") or "").strip()),
+               "base_url_set": bool((cfg["server"].get("base_url") or "").strip()),
+               "overlap": self._live_overlap(cfg, dest, lineup_id),
+               "in_server": False, "tuner_id": "", "guide_id": "", "programmes_at": None,
+               "shadowed": False, "error": ""}
+        # Only a lineup that could actually be live on the dest merits the remote
+        # GET /System/Configuration/livetv: the gate must be on AND the lineup must
+        # have a dest block or a recorded tuner/guide id. Every other card answers
+        # from local state alone (in_server False, no recorded ids) — the shape the
+        # UI already renders for an unprovisioned lineup, and no remote call a slow
+        # or down dest server can stall. (A queued-but-unprovisioned lineup — block
+        # present, nothing recorded yet — reports queued/off here, as before.)
+        # The connector's own whole-record reading (ids + their destination together):
+        # mixing block/state ids here could merit a remote call for ids the current
+        # destination does not hold (or skip one it does).
+        recorded_ids = connector.live_recorded_ids(cfg, lineup_id) \
+            if hasattr(connector, "live_recorded_ids") else ("", "")
+        recorded = bool(recorded_ids[0] or recorded_ids[1])
+        has_block = dest in lineup
+        if out["live_enabled"] and out["dest_url_set"] and (has_block or recorded) \
+                and hasattr(connector, "live_status"):
+            out.update(self._live_call(connector.live_status, lineup_id))
+        return out
+
+    def _live_add(self, dest, lineup_id):
+        """Queue this lineup for live provisioning and return at once: the background
+        pass (debounced config change / ``request()`` wake) does the XMLTV rebuild and
+        the dest calls, so a slow guide or server never stalls this POST. The response
+        is ``{"queued": True, "overlap": [...]}``; progress and failures land in the
+        lineup's live status (``last_sync``) like any other pass."""
+        self._body_object()
+        _connector, syncer = self._live(dest)
+        cfg = self.app.store.get()
+        find_lineup(cfg, lineup_id)
+        if not lazy("app.livetv").live_on(cfg, dest):
+            raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
+        # Preflight the two addresses provisioning cannot work without (the card disables
+        # Add in exactly these states): opting in first would leave the lineup queued
+        # behind a background pass that can only fail, over and over.
+        if not ((cfg.get(dest) or {}).get("url") or "").strip():
+            raise ApiError(400, "%s live TV needs its URL set in Settings, Outputs first"
+                           % ondemand.LABELS[dest])
+        if not (((cfg.get("server") or {}).get("base_url") or "").strip()):
+            raise ApiError(400, "coax's base URL must be set in Settings, General first")
+        token_of = getattr(_connector, "access_token", None)
+        if token_of is not None and not token_of(cfg.get(dest) or {}):
+            raise ApiError(400, "%s live TV needs its API key set in Settings, Outputs first"
+                           % ondemand.LABELS[dest])
+        # The opt-in block is what makes the lineup visible to background passes
+        # (dest_lineups); queueing alone never provisions a lineup that has none,
+        # because the connector only writes the block (with its recorded ids) as
+        # part of provisioning itself. Write the empty block here, through the
+        # store, so the queued pass can see and provision the lineup.
+        block_key = lazy("app.guide.livetv").DEST_BLOCKS[dest]
+
+        def _opt_in(c):
+            lu = next((l for l in c.get("lineups") or [] if l.get("id") == lineup_id), None)
+            if lu is not None and block_key not in lu:
+                # Stamped at opt-in: incarnation checks (provision guards, remove
+                # mirror) distinguish this block from a later recreation's {}.
+                lu[block_key] = {"added_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        self.app.store.update(_opt_in)
+        find_lineup(self.app.store.get(), lineup_id)   # deleted again mid-Add: 404, never queued
+        syncer.queue(lineup_id)
+        return {"queued": True,
+                "overlap": self._live_overlap(self.app.store.get(), dest, lineup_id)}
+
+    def _live_sync(self, dest, lineup_id):
+        _connector, syncer = self._live(dest)
+        cfg = self.app.store.get()
+        find_lineup(cfg, lineup_id)
+        if not lazy("app.livetv").live_on(cfg, dest):
+            raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
+        lineup = find_lineup(cfg, lineup_id)
+        if lazy("app.guide.livetv").DEST_BLOCKS[dest] not in lineup:
+            raise ApiError(400, "this lineup is not in %s live TV" % ondemand.LABELS[dest])
+        result = self._live_call(syncer.sync_now, lineup_id)
+        if result is None:
+            raise ApiError(409, "the lineup changed during the sync; retry")
+        if result and not result.get("ok"):
+            if "changed during" in str(result.get("error") or "") or \
+                    "switched off during" in str(result.get("error") or ""):
+                raise ApiError(409, "the lineup changed during the sync; retry")
+            raise ApiError(502, result.get("error") or "%s live sync failed" % ondemand.LABELS[dest])
+        return result
+
+    def _live_remove(self, dest, lineup_id):
+        connector, syncer = self._live(dest)
+        # The sync lock orders this removal against automatic passes: a pass that captured the
+        # lineup before the block was cleared waits, then rechecks and skips provisioning.
+        with syncer.lock:
+            cfg = self.app.store.get()
+            lineup = find_lineup(cfg, lineup_id)
+            state_entry = ((getattr(connector, "state", {}) or {}).get("livetv") or {}).get(lineup_id) or {}
+            if dest not in lineup and not (state_entry.get("tuner_id") or state_entry.get("guide_id")):
+                raise bad_request("this lineup is not in %s live TV" % ondemand.LABELS[dest])
+            result = self._live_call(connector.remove, lineup_id)
+            syncer.forget(lineup_id)
+            return result
+
+    def _live_sync_all(self, dest):
+        _connector, syncer = self._live(dest)
+        if not lazy("app.livetv").live_on(self.app.store.get(), dest):
+            raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
+        syncer.request()
+        return {"requested": True}
+
+    def h_lineup_jellyfin_status(self, lineup_id):
+        return self._live_status("jellyfin", lineup_id)
+
+    def h_lineup_jellyfin_add(self, lineup_id):
+        return self._live_add("jellyfin", lineup_id)
+
+    def h_lineup_jellyfin_sync(self, lineup_id):
+        return self._live_sync("jellyfin", lineup_id)
+
+    def h_lineup_jellyfin_remove(self, lineup_id):
+        return self._live_remove("jellyfin", lineup_id)
+
+    def h_lineup_emby_status(self, lineup_id):
+        return self._live_status("emby", lineup_id)
+
+    def h_lineup_emby_add(self, lineup_id):
+        return self._live_add("emby", lineup_id)
+
+    def h_lineup_emby_sync(self, lineup_id):
+        return self._live_sync("emby", lineup_id)
+
+    def h_lineup_emby_remove(self, lineup_id):
+        return self._live_remove("emby", lineup_id)
+
+    def h_jellyfin_live_sync(self):
+        return self._live_sync_all("jellyfin")
+
+    def h_emby_live_sync(self):
+        return self._live_sync_all("emby")
 
     # ------------------------------------------------------------ config backups
     def h_backups(self):
@@ -5984,13 +6642,35 @@ class Handler(BaseHTTPRequestHandler):
 
     def _media_status(self, dest):
         """The status line: switched on, reachable with the key (GET /System/Info), coax's libraries, files, the
-        last sync and its error."""
+        last sync and its error, plus the live TV summary (no HTTP)."""
+        live_none = {"enabled": False, "lineups": [], "served": [], "last_sync": None, "error": "",
+                     "syncing": False, "shadowed": False}
         if getattr(self.app, dest) is None:
             enabled = bool((self.app.store.get().get(dest) or {}).get("enabled"))
             return {"enabled": enabled, "reachable": False, "libraries": [], "files": 0, "last_sync": None,
                     "error": "%s on demand did not start (see the log)" % ondemand.LABELS[dest] if enabled else "",
-                    "running": None}
-        return getattr(self.app, dest).status()
+                    "running": None, "live": live_none}
+        out = getattr(self.app, dest).status()
+        syncer = getattr(self.app, dest + "_live", None)
+        try:
+            if syncer is not None:
+                out["live"] = syncer.summary()
+            else:
+                # No syncer running (its start failed, logged): derive the summary from
+                # config presence/gate, as summary() itself does — never report live off
+                # for opted-in lineups just because the thread failed to start.
+                _cfg = self.app.store.get()
+                _block = lazy("app.guide.livetv").DEST_BLOCKS[dest]
+                _opted = [l["id"] for l in (_cfg.get("lineups") or []) if _block in l]
+                _live_on = lazy("app.livetv").live_on(_cfg, dest)
+                out["live"] = {"enabled": _live_on,
+                               "lineups": _opted, "served": _opted, "last_sync": None,
+                               "error": "live sync did not start (see the log)" if _live_on else "",
+                               "syncing": False, "shadowed": False}
+        except Exception:  # noqa: BLE001 - the live summary must never break the VOD status line
+            log.exception("could not read the %s live summary", dest)
+            out["live"] = live_none
+        return out
 
     def _media_sync(self, dest):
         """Sync now: write the files and update the libraries in the background (the status line follows it)."""
@@ -6144,7 +6824,7 @@ class Handler(BaseHTTPRequestHandler):
         lines = self.app.log_buffer.tail(0, 0)["lines"]
         text = "".join("%s %-7s %s: %s\n" % (l["ts"], l["level"], l["name"], l["msg"]) for l in lines)
         name = "coax-log-%s.txt" % time.strftime("%Y%m%d-%H%M%S")
-        self._send_bytes(200, text.encode("utf-8"), "text/plain; charset=utf-8",
+        self._send_bytes(200, text.encode("utf-8", "replace"), "text/plain; charset=utf-8",
                          {"Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store"})
 
 

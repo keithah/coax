@@ -1,6 +1,7 @@
 """Lineup output for Channels DVR: the M3U playlist and the cached XMLTV file path."""
 
 import logging
+import math
 import re
 import unicodedata
 
@@ -10,6 +11,14 @@ log = logging.getLogger("coax.guide.output")
 
 STATION_ID_MODES = ("gracenote", "both")
 
+_SURROGATES = re.compile("[\ud800-\udfff]")
+
+
+def _no_surrogates(text):
+    """Lone surrogates (JSON \\ud800 escapes in a name) crash the handler's UTF-8 encode of
+    the whole playlist: strip them from names written into M3U attributes/titles."""
+    return _SURROGATES.sub("", text)
+
 
 def _attr(value):
     """Make a value safe inside a double-quoted M3U attribute.
@@ -18,14 +27,14 @@ def _attr(value):
     become spaces. Anything else is passed through unchanged.
     """
     text = "" if value is None else str(value)
-    text = re.sub(r"[\r\n\t]+", " ", text).replace('"', "'")
+    text = _no_surrogates(re.sub(r"[\r\n\t]+", " ", text).replace('"', "'"))
     return text.strip()
 
 
 def _title(value):
     """Channel title after the comma: one line, no surrounding whitespace."""
     text = re.sub(r"[\r\n\t]+", " ", "" if value is None else str(value))
-    return text.replace('"', "'").strip()
+    return _no_surrogates(text.replace('"', "'")).strip()
 
 
 def _num_key(value):
@@ -48,7 +57,7 @@ def _name_key(value):
     text = "".join(ch for ch in text if not unicodedata.combining(ch)).casefold().translate(_FOLD)
     key = []
     for part in re.findall(r"\d+|\D", text):
-        if part.isdecimal():   # not isdigit: ❶ is a digit int() cannot read
+        if part.isdecimal() and len(part) <= 18:   # not isdigit: ❶ is a digit int() cannot read; unbounded runs neither
             key.append((2, int(part), ""))
         elif part.isspace():
             key.append((0, 0, " "))
@@ -152,12 +161,16 @@ def unique_numbers(numbers, keep=bool, floor=0):
     """Each number kept when keep(number) and no earlier one has it; the rest get whole numbers above the highest
     whole part in the list (and above floor), so no two channels share one. For outputs that need a number on
     every channel."""
-    top = max((int(n.split(".")[0]) for n in numbers if n.split(".")[0].isdigit()), default=0)
+    def _whole_int(s):
+        return int(s) if s.isascii() and s.isdecimal() and len(s) <= 18 else None
+
+    top = max((v for n in numbers if (v := _whole_int(n.split(".")[0])) is not None), default=0)
     top = max(top, floor)
     seen, out = set(), []
     for n in numbers:
         whole, dot, frac = n.partition(".")
-        key = (int(whole) if whole.isdigit() else whole, frac)   # "01" and "1" are one number
+        _wi = _whole_int(whole)
+        key = (_wi if _wi is not None else whole, frac)   # "01" and "1" are one number
         if keep(n) and key not in seen:
             seen.add(key)
         else:
@@ -203,7 +216,7 @@ def _claim_pool(rows, reserved=(), whole=False):
 
     def key_of(n):
         whole, _dot, frac = n.partition(".")
-        return (int(whole), frac) if whole.isdigit() else None
+        return (int(whole), frac) if whole.isascii() and whole.isdecimal() and len(whole) <= 18 else None
 
     # Reserved numbers (a TV lineup's station numbers, the pool) are never bump targets either, even when
     # the channel holding one is not in these rows (source-only channels are numbered but not emitted).
@@ -407,26 +420,34 @@ def sends_station(lineup, ch):
     return _attr(g.get("station_id")) if wants_station else ""
 
 
-def m3u(config, lineup_id, part=None):
+def m3u(config, lineup_id, part=None, livetv=False):
     """M3U text for one lineup (or one part of a split lineup). Raises KeyError if the lineup does not exist.
 
     One entry per enabled channel (see listed; none when the lineup is switched off), in lineup order:
       #EXTINF:-1 channel-id="coax-<id>" tvg-id="coax-<id>" tvg-name=".." tvg-logo=".."
-        group-title=".." channel-number=".." tvc-guide-stationid="..",<name>
+        group-title=".." channel-number=".." tvg-chno=".." tvc-guide-stationid="..",<name>
       {base_url}/stream/{uuid}.ts
     tvc-guide-stationid follows the lineup's guide: always (when the channel has a station id) for
     gracenote and both, never for xmltv, and for per-channel only when the channel's mode is gracenote or both.
     An event slot channel or a team channel (source_only) is never listed and keeps its number reserved: its
     games are listed as game channels (games).
 
+    When livetv=True every URL is {base}/stream/<uuid>.ts; both the direct-HLS branch and the
+    direct_url fallback are skipped so the playlist is always coax-only (for /livetv/<lineup>.m3u).
     part "ts"/"hls" (a split lineup, lineup_split): only that part's channels, numbers still computed over
     the whole lineup. part None: every channel, HLS-served ones at their master URL — the text the
     Xtream/HDHomeRun outputs and an unsplit lineup use.
+
+    `tvg-chno` rides beside `channel-number` whenever the number is non-empty (absence =
+    "auto-assign me"), in the shared and livetv playlists alike. The `livetv` parameter
+    itself changed no bytes on the default path — every URL branch with `livetv=False` is
+    the pre-livetv one; `livetv=True` differs only in that every URL is the coax `.ts`
+    address.
     """
     lineup = find_lineup(config, lineup_id)
     if lineup is None:
         raise KeyError(f"unknown lineup: {lineup_id}")
-    base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
+    base_url = _no_surrogates(((config.get("server") or {}).get("base_url") or "").strip().rstrip("/"))
     lines = ["#EXTM3U"]
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
     for ch, number, name in numbered(config, lineup_id):
@@ -440,10 +461,12 @@ def m3u(config, lineup_id, part=None):
             ("channel-id", coax_id),
             ("tvg-id", coax_id),
             ("tvg-name", name),
-            ("tvg-logo", ch.get("logo") or ""),
+            ("tvg-logo", xmltv._icon_url(ch.get("logo"))),
             ("group-title", ch.get("group") or ""),
             ("channel-number", number),
         ]
+        if number:
+            attrs.append(("tvg-chno", number))
         station_id = sends_station(lineup, ch)
         if station_id:
             attrs.append(("tvc-guide-stationid", station_id))
@@ -453,11 +476,15 @@ def m3u(config, lineup_id, part=None):
         # playlist) is served by coax's own HLS master playlist, backed by the engine loop's segment
         # store — standby/retry/failover stay in coax, and the bridge's subtitle renditions are
         # forwarded in the master. Everything else keeps the historical preference: tuner-direct,
-        # else coax's MPEG-TS stream.
-        if served:
-            lines.append(f"{base_url}/stream/{ch['uuid']}.m3u8")
+        # else coax's MPEG-TS stream. When livetv=True both branches are skipped: every URL is
+        # {base}/stream/<uuid>.ts so the playlist is always coax-only.
+        _uuid = _no_surrogates(str(ch["uuid"]))   # a surrogate uuid must not crash the playlist encode
+        if livetv:
+            lines.append(f"{base_url}/stream/{_uuid}.ts")
+        elif served:
+            lines.append(f"{base_url}/stream/{_uuid}.m3u8")
         else:
-            lines.append(direct_url(config, ch) or f"{base_url}/stream/{ch['uuid']}.ts")
+            lines.append(direct_url(config, ch) or f"{base_url}/stream/{_uuid}.ts")
     return "\n".join(lines) + "\n"
 
 
@@ -477,7 +504,7 @@ def direct_url(config, ch):
         return ""
     from app.providers import hdhomerun
     try:
-        return hdhomerun.stream_url(providers[main["provider"]], main["stream_id"])
+        return _no_surrogates(hdhomerun.stream_url(providers[main["provider"]], main["stream_id"]))
     except Exception as exc:  # noqa: BLE001 - no address: coax's own stream URL instead
         log.warning("no tuner address for channel %s on provider %s (%s); it plays through coax",
                     ch.get("id"), main["provider"], exc)
@@ -587,18 +614,36 @@ def variant_playlist(state):
     that does not continue the one before it (another stream after a failover or a Switch, or the engine
     restarted): it gets EXT-X-DISCONTINUITY, and "dseq" counts those that already left the window.
     """
-    segs = state.get("segs") or []
+    state = state if isinstance(state, dict) else {}
+    segs = []
+    for e in state.get("segs") or []:
+        if not isinstance(e, (list, tuple)) or len(e) < 2:
+            continue
+        seq, dur = e[0], e[1]
+        if isinstance(seq, bool) or isinstance(dur, bool) \
+                or not isinstance(seq, (int, float)) or not isinstance(dur, (int, float)) \
+                or not (0 <= seq < 10 ** 15) or not (0 < dur < 3600) \
+                or not math.isfinite(seq) or not math.isfinite(dur):
+            continue
+        segs.append(e)
     if not segs:
         return None
     first = int(segs[0][0])
-    target = state.get("tgt") or max((float(e[1]) for e in segs), default=6)
+    _tgt = state.get("tgt")
+    target = _tgt if isinstance(_tgt, (int, float)) and not isinstance(_tgt, bool) \
+        and 0 < _tgt < 3600 and math.isfinite(_tgt) \
+        else max((float(e[1]) for e in segs), default=6)
     # EXT-X-MAP needs version 6+ (without EXT-X-I-FRAMES-ONLY); plain TS segments stay at 3.
     version = 6 if state.get("init") else 3
     lines = ["#EXTM3U", f"#EXT-X-VERSION:{version}",
              f"#EXT-X-TARGETDURATION:{max(1, int(target))}",
              f"#EXT-X-MEDIA-SEQUENCE:{first}"]
     if state.get("dseq") or any(len(e) > 2 for e in segs):
-        lines.append(f"#EXT-X-DISCONTINUITY-SEQUENCE:{int(state.get('dseq') or 0)}")
+        try:
+            _dseq = int(state.get("dseq") or 0)
+        except (TypeError, ValueError, OverflowError):
+            _dseq = 0
+        lines.append(f"#EXT-X-DISCONTINUITY-SEQUENCE:{_dseq if 0 <= _dseq < 10 ** 15 else 0}")
     if state.get("init"):
         lines.append('#EXT-X-MAP:URI="init.mp4"')
     for e in segs:
@@ -609,16 +654,56 @@ def variant_playlist(state):
     return "\n".join(lines) + "\n"
 
 
+def _hls_attr_spans(text):
+    """{KEY: (value, start, end)} of one HLS tag's attributes, parsed quote-aware (commas
+    inside quotes don't split; a NAME="TYPE=AUDIO" value is data, never an attribute).
+    start/end span the value CONTENT in text, so a caller can replace exactly that span."""
+    spans = {}
+    parts, start, in_quote = [], 0, False
+    for idx, ch in enumerate(text):
+        if ch == '"':
+            in_quote = not in_quote
+        elif ch == "," and not in_quote:
+            parts.append((start, text[start:idx]))
+            start = idx + 1
+    parts.append((start, text[start:]))
+    for off, seg in parts:
+        m = re.match(r'\s*([A-Za-z0-9-]+)\s*=\s*("[^"]*"|[^,]*)', seg)
+        if not m:
+            continue
+        key = m.group(1).upper()
+        raw = m.group(2)
+        vs, ve = off + m.start(2), off + m.end(2)
+        if raw.startswith('"') and raw.endswith('"') and len(raw) >= 2:
+            value, vs, ve = raw[1:-1], vs + 1, ve - 1
+        else:
+            value = raw.strip()
+            lead = len(raw) - len(raw.lstrip())
+            vs += lead
+            ve = vs + len(value)
+        if key not in spans:
+            spans[key] = (value, vs, ve)
+    return spans
+
+
+def _hls_attrs(text):
+    """One HLS tag's attributes (values only; see _hls_attr_spans for replacement spans)."""
+    return {k: v[0] for k, v in _hls_attr_spans(text).items()}
+
+
 def _media_groups(lines, kind):
     """GROUP-ID values of the forwarded EXT-X-MEDIA lines of one TYPE (SUBTITLES/AUDIO), in
     order of first appearance: what the variant's SUBTITLES=/AUDIO= must name, nothing assumed."""
     groups = []
     for line in lines or []:
-        if not line.startswith("#EXT-X-MEDIA:") or ("TYPE=" + kind) not in line:
+        if not isinstance(line, str) or not line.startswith("#EXT-X-MEDIA:"):
             continue
-        m = re.search(r'\bGROUP-ID="([^"]+)"', line)
-        if m and m.group(1) not in groups:
-            groups.append(m.group(1))
+        attrs = _hls_attrs(line[len("#EXT-X-MEDIA:"):])
+        if attrs.get("TYPE") != kind:
+            continue
+        gid = attrs.get("GROUP-ID")
+        if gid and '"' not in gid and all(32 <= ord(ch) <= 126 for ch in gid) and gid not in groups:
+            groups.append(gid)   # a quote/control in an unquoted GROUP-ID would malform STREAM-INF
     return groups
 
 
@@ -633,12 +718,26 @@ def master_playlist(media_lines, bandwidth=0, resolution="", variant="/stream/va
     the server passes the absolute form. Rendition groups actually forwarded are associated
     on the variant (SUBTITLES= for TYPE=SUBTITLES, AUDIO= for TYPE=AUDIO — one group each;
     a variant names at most one group per kind, so the first forwarded group wins)."""
+    # Strip surrogates ONCE and scan the stripped lines: group ids interpolated into the
+    # STREAM-INF line come from _media_groups, so scanning the originals would leak one in.
+    _media = [_no_surrogates(line.decode("utf-8", "replace") if isinstance(line, bytes) else str(line))
+              for line in (media_lines or [])]
     lines = ["#EXTM3U", "#EXT-X-VERSION:3"]
-    lines.extend(media_lines or [])
+    lines.extend(_media)
+    resolution = _no_surrogates(str(resolution or ""))
+    if not re.fullmatch(r"\d+x\d+", resolution):
+        resolution = ""   # anything else would inject playlist lines/attributes
+    variant = re.sub(r"[\r\n\x00-\x1f\x7f]", "", _no_surrogates(str(variant or "")))
     res = f",RESOLUTION={resolution}" if resolution else ""
-    attrs = f"BANDWIDTH={int(bandwidth or 8000000)}{res}"
+    try:
+        _bw = int(bandwidth)
+    except (TypeError, ValueError, OverflowError):
+        _bw = 0
+    if isinstance(bandwidth, bool) or _bw <= 0 or _bw > 10 ** 12:
+        _bw = 8000000
+    attrs = f"BANDWIDTH={_bw}{res}"
     for kind in ("AUDIO", "SUBTITLES"):
-        groups = _media_groups(media_lines, kind)
+        groups = _media_groups(_media, kind)
         if groups:
             attrs += f',{kind}="{groups[0]}"'
     lines.append(f"#EXT-X-STREAM-INF:{attrs}")

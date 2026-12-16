@@ -102,7 +102,7 @@ RST = os.environ.get("COAX_RESTART") == "1"
 RSW = 60 if RST else 4
 
 def ref(u):
-    return hashlib.md5((u or "").encode()).hexdigest()[:8]
+    return hashlib.md5((u or "").encode("utf-8", "surrogatepass")).hexdigest()[:8]
 
 def iapi(path):
     # coax's internal API (served on 127.0.0.1 only, no key)
@@ -651,7 +651,7 @@ def iskey(p):
             return True
         i = b.find(b"\x00\x00\x01", i + 3)
     return False
-st = "/tmp/tsloop-" + hashlib.md5(("ch" + chid if chid.isdigit() else src).encode()).hexdigest() + re.sub("[^0-9~]", "", os.environ.get("COAX_SESSION", "")) + ".json"
+st = "/tmp/tsloop-" + hashlib.md5(("ch" + chid if chid.isdigit() else src).encode("utf-8", "surrogatepass")).hexdigest() + re.sub("[^0-9~]", "", os.environ.get("COAX_SESSION", "")) + ".json"
 last = {}
 dl = {}
 XQEND = [None]   # the HLS engine's output end when this engine took over from it (XJ): our qend

@@ -205,7 +205,7 @@ not from provider downloads:
 - Horizon: `[now−3h, now+3d)` default (≈20–25 MB / ~48k programmes for 500 channels;
   14 d would be ~100 MB). A named constant, raised after measuring real backend
   parse times.
-- Cache: `cache/xmltv-prog-<lineup>.xml`, atomic tmp+rename, keyed by the browse
+- Cache: `cache/livetv-prog-<lineup>.xml`, atomic tmp+rename, keyed by the browse
   `_index_stamps` tuple + config identity + renderer version. Stale-while-revalidate
   on request (single-flight per lineup; old file served meanwhile; synchronous only
   on first-ever generation); the guide Timer's existing 60 s prepare slot regenerates
@@ -326,8 +326,13 @@ PMS 1.43.x APIs. Token: sidecar admin token coax already holds (`PlexOnlineToken
 
 Provisioning sequence per opted-in lineup (from research, to re-verify in the spike):
 
-1. Reconcile: `GET /media/grabbers/devices` + `GET /livetv/dvrs`; delete devices/DVRs
-   for lineups no longer opted in (watchdog pattern — drift repair every pass).
+1. Reconcile (discovery/repair only): `GET /media/grabbers/devices` + `GET /livetv/dvrs`;
+   match recorded IDs and repair drift for opted-in lineups. A missing opt-in block is
+   never by itself grounds to delete a device or DVR: ownership is exactly what a missing
+   block leaves unproven, and an unrecorded DVR may be the user's own Plex DVR (the
+   import-first case in step 3), so reconcile never deletes on that evidence. Deletion
+   happens only on explicit removal (ownership checked against recorded IDs) or a
+   confirmed replacement (step 3, import captured first).
 2. `POST /media/grabbers/tv.plex.grabbers.hdhomerun/devices?uri=<base>/hdhr/<lineup>`
    → device key + `device://tv.plex.grabbers.hdhomerun/<DeviceID>`.
 3. **Replace existing Plex DVR — import first, then replace (maintainer requirement):**

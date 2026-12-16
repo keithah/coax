@@ -54,6 +54,7 @@ import hashlib
 import heapq
 import itertools
 import logging
+import math
 import os
 import re
 import sys
@@ -89,12 +90,12 @@ HUB_SIZE = 10               # titles per home or section hub (Plex apps fetch mo
 
 _ARTICLE = re.compile(r"^(the|a|an)\s+", re.IGNORECASE)
 _GENRE_SPLIT = re.compile(r"[,/|]")
-_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
 
 
 def stable_id(namespace, *parts):
     """A deterministic id in a namespace: never moves across restarts, never meets another namespace's."""
-    digest = hashlib.sha1("\x00".join(str(p) for p in parts).encode("utf-8")).digest()
+    digest = hashlib.sha1("\x00".join(str(p) for p in parts).encode("utf-8", "surrogatepass")).digest()
     return namespace * _SPAN + int.from_bytes(digest[:8], "big") % _SPAN
 
 
@@ -108,25 +109,53 @@ def _title_sort(title):
     return _ARTICLE.sub("", title or "").strip() or (title or "")
 
 
+def _tmdb_id(value):
+    """A usable TMDB id: ASCII digits only, canonical (leading zeros stripped), not zero
+    (mirrors metadata key_for; a padded/garbage/all-zero id would emit an invalid
+    tmdb:// Guid, split dedup, and skip the id-based metadata lookup). No int()
+    conversion: a >4300-digit hostile id must not raise."""
+    s = str(value or "").strip()
+    if not re.fullmatch(r"[0-9]+", s):
+        return ""
+    s = s.lstrip("0")
+    return s if 0 < len(s) <= 19 else ""
+
+
 def _int(value, default=0):
+    if isinstance(value, bool):
+        return default
     try:
         return int(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
 def _genres(text):
-    return tuple(sys.intern(g.strip()) for g in _GENRE_SPLIT.split(text or "") if g.strip())[:5]
+    if not isinstance(text, str):
+        return ()
+    out, seen = [], set()
+    for g in _GENRE_SPLIT.split(text):
+        g = g.strip()
+        if g and g.lower() not in seen:
+            seen.add(g.lower())
+            out.append(sys.intern(g))
+    return tuple(out)[:5]
 
 
 def _date(text):
     """A provider date as Plex's originallyAvailableAt (YYYY-MM-DD), or ''."""
-    match = re.search(r"((?:19|20)\d\d)-(\d\d)-(\d\d)", text or "")
+    if not isinstance(text, str):
+        return ""
+    match = re.search(r"((?:19|20)\d\d)-(\d\d)-(\d\d)", text)
     return match.group(0) if match else ""
 
 
 def _web(url):
-    url = (url or "").strip()
+    if not isinstance(url, str):
+        return ""
+    url = url.strip()
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in url):
+        return ""
     return url if url.lower().startswith(("http://", "https://")) else ""
 
 
@@ -148,12 +177,12 @@ class Movie:
         self.sort = _norm(title)
         self.hay = ("%s %s" % (self.sort, year or "")).strip()
         self.added = added
-        self.ext = (item.get("ext") or "mp4").lower()
+        self.ext = str(item.get("ext") or "mp4").lower()
         self.plot = item.get("plot") or ""
         self.logo = _web(item.get("logo"))
         self.backdrop = _web(item.get("backdrop"))
         self.genres = _genres(item.get("genre"))
-        self.tmdb = str(item.get("tmdb") or "")
+        self.tmdb = _tmdb_id(item.get("tmdb"))
         self.secs = _int(item.get("secs"))
         self.first = str(item.get("first_id", self.id))   # the oldest copy's id: a better duplicate moves nothing
         self.key = stable_id(NS_MOVIE, pid, "m", self.first)
@@ -189,7 +218,7 @@ class Show:
         self.logo = _web(item.get("logo"))
         self.backdrop = _web(item.get("backdrop"))
         self.genres = _genres(item.get("genre"))
-        self.tmdb = str(item.get("tmdb") or "")
+        self.tmdb = _tmdb_id(item.get("tmdb"))
         self.release = _date(item.get("release"))
         self.first = str(item.get("first_id", self.id))   # the oldest copy's id: a better duplicate moves nothing
         self.key = stable_id(NS_SHOW, self.pid, "s", self.first)
@@ -240,7 +269,7 @@ class Episode:
         self.image = _web(ep.get("image"))
         self.air = _date(ep.get("air"))
         self.secs = _int(ep.get("secs"))
-        self.ext = (ep.get("ext") or "mp4").lower()
+        self.ext = str(ep.get("ext") or "mp4").lower()
         pid = season.show.pid
         self.key = stable_id(NS_EPISODE, pid, "e", self.id)
         self.part = stable_id(NS_PART, pid, "e", self.id)
@@ -261,9 +290,11 @@ class Episodes:
         self.complete = complete
         self.failed_at = 0.0
         seasons, seen = {}, set()
-        for ep in sorted(raw or [], key=lambda e: (_int(e.get("season")), _int(e.get("episode")))):
+        for ep in sorted((e for e in (raw or []) if isinstance(e, dict)),
+                         key=lambda e: (_int(e.get("season")), _int(e.get("episode")))):
             number, index = _int(ep.get("season")), _int(ep.get("episode"))
-            if index <= 0 or (number, index) in seen or ep.get("id") is None:
+            if index <= 0 or abs(number) > 10 ** 6 or abs(index) > 10 ** 6 \
+                    or (number, index) in seen or ep.get("id") is None:
                 continue
             seen.add((number, index))
             season = seasons.get(number)
@@ -288,8 +319,11 @@ def _leaf_ids(show, raw):
     building it: the id index of a whole catalog holds numbers, not titles and plots."""
     seen, ids = set(), []
     for ep in raw or []:
+        if not isinstance(ep, dict):
+            continue
         number, index = _int(ep.get("season")), _int(ep.get("episode"))
-        if index <= 0 or (number, index) in seen or ep.get("id") is None:
+        if index <= 0 or abs(number) > 10 ** 6 or abs(index) > 10 ** 6 \
+                or (number, index) in seen or ep.get("id") is None:
             continue
         seen.add((number, index))
         eid = str(ep.get("id"))
@@ -448,7 +482,13 @@ class PlexLibrary:
         return stamp, choice
 
     def _changed(self, snap):
-        signatures = {str(p["id"]): self._signature(p) for p in self._providers()}
+        # The VOD switch itself: flipping it empties (or repopulates) the snapshot on the
+        # next recheck instead of serving the previous switch state's titles. While off,
+        # provider signatures are not part of the comparison (the build stamps none), so
+        # a live-only snapshot is stable instead of rebuilding on every recheck.
+        enabled = bool(((self.get_config() or {}).get("plex") or {}).get("enabled", True))
+        signatures = {str(p["id"]): self._signature(p) for p in self._providers()} if enabled else {}
+        signatures["__plex_enabled__"] = enabled
         return signatures != snap.stamps
 
     def _build(self, previous):
@@ -456,7 +496,13 @@ class PlexLibrary:
         from app.providers import vod as vodcat
         snap = Snapshot()
         snap.generation = (previous.generation + 1) if previous else 1
-        providers = self._providers()
+        # VOD off (live-only mode): the snapshot is empty however the picks read — the
+        # listener runs for Live TV, but no title is published. Live TV reaches Plex
+        # through the sidecar passthrough, never through this library. A config with no
+        # plex block at all (direct library use) keeps the old trust-the-picks behaviour.
+        plex_cfg = (self.get_config() or {}).get("plex") or {}
+        providers = self._providers() if plex_cfg.get("enabled", True) else []
+        snap.stamps["__plex_enabled__"] = bool(plex_cfg.get("enabled", True))
         unread = False
         for provider in providers:
             pid = str(provider["id"])
@@ -735,6 +781,14 @@ class PlexLibrary:
                 continue
             try:
                 self._index(pid, shows)
+            except BaseException:
+                # Poisoned scans must not stick: drop the marker (waiters wake and miss
+                # this round) so the NEXT lookup retries the index instead of 404ing
+                # until the catalog signature happens to change.
+                with self._lock:
+                    if self._scanned.get(mark) is done:
+                        self._scanned.pop(mark, None)
+                raise
             finally:
                 done.set()
 
@@ -1128,8 +1182,14 @@ class PlexLibrary:
         out, pid, kind, item_id = [], part["provider_id"], part["kind"], part["item_id"]
         first_audio = self._preferred_audio(audio)
         spoken = self._language_names()
+        used = set()   # rendered indices in use: synthesized ones bump past explicit collisions
         for n, v in enumerate(video):
-            index = _int(_get(v, "index"), n)
+            index = _int(_get(v, "index"), None)
+            if index is None or not (0 <= index < 10 ** 9) or index in used:
+                index = n
+                while index in used:
+                    index += 1
+            used.add(index)
             codec = _codec(_get(v, "codec") or "")
             s = {"id": stable_id(NS_VIDEO, pid, kind, item_id, index), "streamType": 1, "index": index,
                  "codec": codec, "default": n == 0 or bool(_get(v, "default")),
@@ -1143,7 +1203,12 @@ class PlexLibrary:
                 s["frameRate"] = round(rate, 3)
             out.append(s)
         for n, a in enumerate(audio):
-            index = _int(_get(a, "index"), len(video) + n)
+            index = _int(_get(a, "index"), None)
+            if index is None or not (0 <= index < 10 ** 9) or index in used:
+                index = len(video) + n
+                while index in used:
+                    index += 1
+            used.add(index)
             codec = _codec(_get(a, "codec") or "")
             title = _audio_title(a, codec)
             s = {"id": stable_id(NS_AUDIO, pid, kind, item_id, index), "streamType": 2, "index": index,
@@ -1155,7 +1220,12 @@ class PlexLibrary:
                          ("title", "title")))
             out.append(s)
         for n, t in enumerate(subs):
-            index = _int(_get(t, "index"), len(video) + len(audio) + n)
+            index = _int(_get(t, "index"), None)
+            if index is None or not (0 <= index < 10 ** 9) or index in used:
+                index = len(video) + len(audio) + n
+                while index in used:
+                    index += 1
+            used.add(index)
             codec = _codec(_get(t, "codec") or "")
             title = _get(t, "title") or _language_label(_get(t, "languageCode", "language")) or "Subtitle"
             s = {"id": stable_id(NS_SUB, pid, kind, item_id, index), "streamType": 3, "index": index,
@@ -1345,8 +1415,10 @@ class PlexLibrary:
         bounds = []
         for key, value in filters.items():
             field, op = key.rstrip("<>"), key[len(key.rstrip("<>")):]
+            _val = str(value)
+            _digits = _val[1:] if _val.startswith("-") else _val
             if field in ("updatedAt", "addedAt", "lastViewedAt", "viewCount") and op in (">>", "<<", ">", "<") \
-                    and str(value).lstrip("-").isdigit():
+                    and _digits.isdecimal() and len(_digits) <= 18:
                 bounds.append((field, op, int(value)))
         if bounds:
             def value_of(item, field):
@@ -1362,8 +1434,8 @@ class PlexLibrary:
             return items
         viewed = self._viewed_by_show() if unwatched else None
         wanted = {genre.lower()}
-        if genre.isdigit():
-            known = self._genre_names.get(int(genre))
+        if genre.isdecimal():
+            known = self._genre_names.get(int(genre)) if len(genre) <= 19 else None
             wanted.add(known or next((g.lower() for g in self._all_genres(items) if str(genre_id(g)) == genre), genre))
         out = []
         for item in items:
@@ -1533,7 +1605,7 @@ class PlexLibrary:
                 rating = (self._meta(item) or {}).get("contentRating")
                 if rating:
                     counts[rating] = counts.get(rating, 0) + 1
-            directories = [{"fastKey": base + "/all?contentRating=%s" % urllib.parse.quote(r), "key": r,
+            directories = [{"fastKey": base + "/all?contentRating=%s" % urllib.parse.quote(_XML_BAD.sub("", str(r))), "key": r,
                             "title": r, "type": "contentRating", "size": counts[r]} for r in sorted(counts)]
         elif index == "location":
             directories = [{"key": base + "/all", "title": section.title}]
@@ -1628,8 +1700,12 @@ class PlexLibrary:
                 pools.append(snap.shows)
             if "episode" in kinds:
                 with self._lock:
-                    held = list(self._episodes.values())
-                pools.append([e for h in held for s in h.seasons for e in s.episodes])
+                    held = list(self._episodes.items())
+                # Only episodes of shows in the current snapshot: a fetch started before
+                # VOD was switched off (live-only snapshot) must not repopulate search.
+                live_shows = {(s.pid, s.id) for s in snap.shows}
+                pools.append([e for key, h in held if key in live_shows
+                              for s in h.seasons for e in s.episodes])
         out = []
         for items in pools:
             for item in items:
@@ -1780,6 +1856,8 @@ class PlexLibrary:
         for t in section.items:
             meta = self._meta(t) or {}
             when = meta.get("originallyAvailableAt") or ""
+            if not isinstance(when, str):
+                continue
             if when and when <= today and "adult" not in (g.lower() for g in self._genres(t)):
                 dated.append((when, t))
         dated.sort(key=lambda wt: wt[0], reverse=True)
@@ -2002,7 +2080,7 @@ def _genre_tag(name):
 
 def genre_id(name):
     """A genre's stable id for the genre filter (Plex apps send the id, not the name)."""
-    return int.from_bytes(hashlib.sha1(name.lower().encode("utf-8")).digest()[:4], "big") % 900000 + 100000
+    return int.from_bytes(hashlib.sha1(name.lower().encode("utf-8", "surrogatepass")).digest()[:4], "big") % 900000 + 100000
 
 
 def _first_character(sort):
@@ -2035,7 +2113,7 @@ def _page_fields(page):
 
 def _tag_id(name):
     """A stable id for a person's tag (Role, Director), as PMS gives each one."""
-    return int.from_bytes(hashlib.sha1(name.lower().encode("utf-8")).digest()[:4], "big") % 9000000 + 1000000
+    return int.from_bytes(hashlib.sha1(name.lower().encode("utf-8", "surrogatepass")).digest()[:4], "big") % 9000000 + 1000000
 
 
 def _list_meta(section):
@@ -2063,23 +2141,25 @@ def _get(d, *names):
 
 
 def _float(value):
-    if isinstance(value, str) and "/" in value:   # ffprobe's "30000/1001"
-        num, _, den = value.partition("/")
-        try:
-            return float(num) / float(den) if float(den) else 0.0
-        except ValueError:
-            return 0.0
+    # finite-checked below: inf/nan would emit invalid JSON tokens (Infinity/NaN)
     try:
-        return float(value or 0)
-    except (TypeError, ValueError):
+        if isinstance(value, str) and "/" in value:   # ffprobe's "30000/1001"
+            num, _, den = value.partition("/")
+            got = float(num) / float(den) if float(den) else 0.0
+        else:
+            got = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
         return 0.0
+    return got if math.isfinite(got) else 0.0
 
 
 def _streams(facts):
-    video = list(facts.get("video") or [])
-    audio = list(facts.get("audio") or [])
-    subs = list(facts.get("subtitles") or facts.get("subtitle") or [])
-    for s in facts.get("streams") or []:
+    def _dicts(values):
+        return [s for s in values if isinstance(s, dict)] if isinstance(values, list) else []
+    video = _dicts(facts.get("video"))
+    audio = _dicts(facts.get("audio"))
+    subs = _dicts(facts.get("subtitles") or facts.get("subtitle"))
+    for s in _dicts(facts.get("streams")):
         # the server's prober stores Plex's own shape (streamType 1/2/3); ffprobe's shape uses codec_type
         kind = {1: "video", 2: "audio", 3: "subtitle"}.get(_int(s.get("streamType")), "") or \
             str(s.get("type") or s.get("codec_type") or "").lower()

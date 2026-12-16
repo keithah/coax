@@ -9,7 +9,11 @@ bridge's address and its tune count) and the bridge's playlist (<address>/channe
 at the bridge, on that line only, so the bridge never gets more tunes than it has.
 
 State file {data_dir}/cache/fastchannels-<provider_id>.json:
-  {"resolved": {fc_id: {"play_url", "xmltv_id"}}, "owned": [fc_id], "in_use": [fc_id],
+  {"resolved": {fc_id: {"play_url", "xmltv_id", and when a preview carries them, raw for the Kodi handoff:
+                        "preview_url", "license_url", "license_type" (only when the preview itself carries a
+                        type-ish field, kept raw), "license_headers"/"custom_headers", "drm_unfetchable": true
+                        when the preview's manifest candidate did not answer anonymously as a DRM playlist}},
+   "owned": [fc_id], "in_use": [fc_id],
    "sync": {"at": iso, "error": str, "enabled": int, "disabled": int, "owned": int},
    "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes),
    "plain_guide": true when FC's native output is off (see GUIDE),
@@ -27,12 +31,33 @@ import os
 import re
 import threading
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
+
+
+def _abs_url(root, play):
+    """play made absolute against the provider base: a scheme at the START means absolute
+    (a :// deeper in the string is just a query value), protocol-relative takes the base
+    scheme, anything else joins with exactly one slash."""
+    if not play:
+        return play or ""
+    try:
+        parts = urlsplit(play)
+    except ValueError:
+        parts = None   # malformed (bad IPv6 literal etc.): treat as relative, join below
+    if parts is not None and parts.scheme:
+        return play
+    if play.startswith("//"):
+        try:
+            scheme = urlsplit(root).scheme
+        except ValueError:
+            return play
+        return scheme + ":" + play if scheme else play
+    return root.rstrip("/") + "/" + play.lstrip("/")
 
 import requests
 
 from . import catalog, m3u
-from .net import ProviderError, get, get_json, read_body
+from .net import RETRY_STATUSES, ProviderError, get, get_json, read_body
 
 log = logging.getLogger("coax.providers")
 
@@ -47,6 +72,12 @@ PLAYLIST_DEADLINE = 120   # whole-playlist reads (bridge, feed): past this the a
 GUIDE = "/feeds/default/native"     # FC's built-in feed of all enabled channels: <GUIDE>/m3u and <GUIDE>/epg.xml
 DOWN_FOR = 30.0
 _down = {}   # provider id -> time.monotonic() until which a tune does not ask FC
+# The Kodi DRM pairing check inside resolve(): one bounded manifest read (body cap and an overall deadline of its
+# own, still capped by the caller's deadline when it has one). Only a resolve whose preview carried a license_url
+# pays it; clear channels are unchanged. fcsync resolves bridged channels under its per-run cap
+# (BRIDGED_RESOLVE_PER_RUN), populating this capture during normal catalog syncs.
+DRM_PAIR_DEADLINE = 10.0
+DRM_PAIR_CAP = 1 << 20
 
 # Tuning (resolve) and the syncer (reconcile) both rewrite a provider's state file: each load_state ... save_state
 # runs under that provider's lock, held only around the file, never across a call to FC.
@@ -70,7 +101,7 @@ def state_lock(provider_id):
 
 def _empty_state():
     return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False,
-            "drm": {}, "bridged": {}}
+            "drm": {}, "bridged": {}, "capture_cursor": 0, "no_server_reported": False}
 
 
 def load_state(provider_id):
@@ -246,8 +277,7 @@ def bridge_entries(provider):
         # An error or proxy page, or a bridge still starting: not a list of no channels.
         raise ProviderError("the DRM bridge answered with something other than a playlist")
     entries = m3u.parse_bytes(body)["entries"]
-    return {(e["num"], e["tvg_name"] or e["name"]): (e["url"] if "://" in e["url"] else root + "/" + e["url"].lstrip("/"),
-                                                     e["tvg_id"])
+    return {(e["num"], e["tvg_name"] or e["name"]): (_abs_url(root, e["url"]), e["tvg_id"])
             for e in entries if e["num"] and e["url"]}
 
 
@@ -338,22 +368,32 @@ def set_plain_guide(provider, plain):
             save_state(provider.get("id"), state)
 
 
-def feed_ids(provider):
+def feed_ids(provider, save=True):
     """{(number, name): XMLTV id} of the channels in FC's feed. FC's XMLTV covers exactly these, under the feed's
     tvg-id; /api/channels gives no XMLTV id, but its "number" and "name" are the feed's tvg-chno and tvg-name, so the
     feed names the guide of a channel coax has not resolved yet. The native feed (GUIDE) answers 404 while FC's
     native output is off: then the plain /m3u, and the state says so for guide_url."""
     plain = False
+
+    def _is_playlist(body):
+        # A UTF-8 BOM before the header is still a playlist (bytes.lstrip() leaves it).
+        return body.lstrip().removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"#EXTM3U")
+
     fetch = lambda: _get(provider, GUIDE + "/m3u", "FastChannels feed", stream=True)
     try:
         body = _playlist_body(fetch, "FastChannels feed")
+        if not _is_playlist(body):
+            raise ProviderError("FastChannels feed is not a playlist")   # a 200 error page is feed-down too
     except ProviderError as exc:
         if not str(exc).endswith("HTTP 404"):
             raise
         plain = True
         body = _playlist_body(lambda: _get(provider, "/m3u", "FastChannels feed", stream=True), "FastChannels feed")
+        if not _is_playlist(body):
+            raise ProviderError("FastChannels feed is not a playlist")
     entries = m3u.parse_bytes(body)["entries"]
-    set_plain_guide(provider, plain)
+    if save:
+        set_plain_guide(provider, plain)   # a Test (save=False) leaves state as it is, plain_guide included
     return {(e["num"], e["tvg_name"]): e["tvg_id"] for e in entries if e["num"] and e["tvg_id"]}
 
 
@@ -385,6 +425,37 @@ def channel_state(channel):
     return ""
 
 
+def _catalog_drm(root, resolved):
+    """The catalog "drm" block app.pvr._complete_drm reads, built from a resolved entry's raw capture, or {} when
+    nothing was captured: a bridged channel without a capture then keeps its exact old entry (bridge clear URL and
+    fc_tvg). The preview manifest candidate is preferred over the play address (the Task 5 probe: on directv both
+    serve SAMPLE-AES anonymously; on session-bound sources neither pairs and the channel falls back to the bridge).
+    A captured type is passed raw under "license_type"; app.pvr validates it against its known key systems, and
+    nothing here derives one. An entry resolve() marked drm_unfetchable (its manifest did not pair
+    anonymously) never gets a block, whatever else was captured: pairing is what proves the manifest
+    candidate answers open, so an unpaired channel keeps its bridge-clear entry."""
+    if resolved.get("drm_unfetchable"):
+        return {}
+    license_url = resolved.get("license_url")
+    if not isinstance(license_url, str) or not license_url:
+        return {}
+    block = {}
+    manifest = resolved.get("preview_url") or resolved.get("play_url") or ""
+    if isinstance(manifest, str) and manifest:
+        # The same resolution the pairing probe used: absolute as supplied, anything else
+        # (root-relative or bare) joined onto the provider base — never a bare relative
+        # string handed to Kodi as if it were an address.
+        block["manifest_url"] = _abs_url(root, manifest)
+    block["license_url"] = license_url
+    kind = resolved.get("license_type")
+    if isinstance(kind, str) and kind.strip():
+        block["license_type"] = kind
+    headers = resolved.get("license_headers") or resolved.get("custom_headers")
+    if isinstance(headers, dict) and headers:
+        block["license_headers"] = {str(k): str(v) for k, v in headers.items()}
+    return block
+
+
 def fetch_catalog(provider, save=True):
     """{"groups", "streams"}, and with a DRM bridge line "bridged" (how many channels it plays) and "bridge_error".
     save=False (a Test) leaves the state as it is."""
@@ -395,13 +466,15 @@ def fetch_catalog(provider, save=True):
         # Display names only: the channels are what matters, so their own source names group them meanwhile.
         log.warning("FastChannels sources of provider %s failed (%s); grouping by source name", provider.get("id"), exc)
         names = {}
+    feed_down = False
     try:
-        feed = feed_ids(provider)
+        feed = feed_ids(provider, save=save)
     except ProviderError as exc:
         # Guide ids only: the channels still play, and those coax has resolved keep their own id.
         log.warning("FastChannels feed of provider %s failed (%s); unresolved channels have no guide id",
                     provider.get("id"), exc)
         feed = {}
+        feed_down = True
     state = load_state(provider.get("id"))
     bridge, at_bridge, bridge_error = {}, None, ""
     if bridge_line(provider) is not None:
@@ -438,24 +511,48 @@ def fetch_catalog(provider, save=True):
         if group not in groups:
             groups.append(group)
         resolved = state["resolved"].get(sid) or {}
+        # The shown tvg-id and fc_tvg must agree for a bridged channel: channel_fields_from_stream
+        # seeds a new channel's guide hint from tvg_id, and guide_fills only replaces a hint that
+        # matches the feed id fc_tvg names — a preview-resolved tvg_id beside the feed's fc_tvg
+        # would seed an unreplaceable hint and the channel would never get its guide.
+        if sid in bridge:
+            # Feed up: the feed's id (matching fc_tvg below). Feed down: the preview-resolved
+            # id remains the channel's identity here — only the guide save (fc_tvg) waits.
+            catalog_guide = ((feed.get((num, name), "") if not feed_down else "")
+                             or resolved.get("xmltv_id") or bridge_tvg)
+        else:
+            catalog_guide = resolved.get("xmltv_id") or feed.get((num, name), "") or bridge_tvg
         play = bridge.get(sid) or resolved.get("play_url") or ""
         logo = channel.get("logo_display_url") or ""
+        drm_block = _catalog_drm(root, resolved) if sid in bridge else {}
         streams.append({
             "stream_id": sid,
             "name": channel.get("name") or sid,
             "group": group,
-            "logo": root + logo if logo.startswith("/") else logo,
+            "logo": _abs_url(root, logo) if logo else logo,
             "num": str(channel.get("number") or ""),
             # Number and name both: a renumber between the two reads must not give a channel another one's guide.
             # FC's own id first: the channel's guide is FC's; the bridge's tvg-id only for one FC's feed leaves out.
-            "tvg_id": (resolved.get("xmltv_id") or feed.get((num, name), "") or bridge_tvg),
+            "tvg_id": catalog_guide,
             "station_id": str(channel.get("gracenote_id") or ""),
-            "url": root + play if play.startswith("/") else play,
+            "url": _abs_url(root, play),
             "format": "hls",
             "fc_state": reason,
             # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
             # only this (a bridge id saved as the guide would outlive FC's feed coming back).
-            **({"fc_tvg": resolved.get("xmltv_id") or feed.get((num, name), "")} if sid in bridge else {}),
+            # Only the feed's id is ever saved: a preview-resolved id ("<source>.<id>", built
+            # from the preview's channel fields) is absent from FC's XMLTV feed when the
+            # readable feed omits this channel, so saving it would name no programme source
+            # coax holds and poison the guide for good. While the feed itself is unreadable
+            # it is withheld too — absent and down look alike there. The preview id remains
+            # the channel's tvg_id identity above; it just never becomes the saved guide.
+            **({"fc_tvg": feed.get((num, name), "")}
+               if sid in bridge else {}),
+            # The bridge's own tvg-id for this channel: a channel created from this stream
+            # before fc_tvg existed (or while the feed was down) carries it as its guide
+            # hint — guide_ids names it as a replaceable own-hint so the fill can repair it.
+            **({"bridge_tvg": bridge_tvg} if sid in bridge and bridge_tvg else {}),
+            **({"drm": drm_block} if drm_block else {}),
         })
     pid = str(provider.get("id"))
     if save:
@@ -471,11 +568,84 @@ def fetch_catalog(provider, save=True):
     return result
 
 
+def _preview_text(data, channel, keys):
+    """The first non-empty string under any of `keys` in the preview's channel, then the preview itself."""
+    for obj in (channel, data):
+        for key in keys:
+            value = obj.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+    return ""
+
+
+# Tri-state outcomes of _manifest_paired: PAIRED (the manifest answers anonymously as a DRM playlist, so the
+# capture is usable), UNFETCHABLE (a definite answer says the manifest does not pair: an auth refusal or a missing
+# playlist, or the playlist itself read clear/empty/not-a-playlist -- retrying cannot change that, so the caller
+# records it durably as drm_unfetchable) and TRANSIENT (the check itself could not complete -- timeout, connection
+# failure, a retryable status, a deadline or a body-read failure: no answer was reached, so the caller must LEAVE
+# THE ENTRY UNCAPTURED, never drm_unfetchable, and the next reconcile pass retries; fcsync._captured reads that
+# uncaptured entry as not-yet-captured and its per-run budget (BRIDGED_RESOLVE_PER_RUN) still bounds the retries).
+_PAIRED, _UNFETCHABLE, _TRANSIENT = "paired", "unfetchable", "transient"
+# Statuses whose answer is definite: the manifest was addressed and refused or not found. Always definite-invalid,
+# never retryable through this check.
+_DEFINITE_STATUSES = frozenset({401, 403, 404})
+_HTTP_STATUS_RE = re.compile(r"HTTP (\d{3})")
+
+
+def _paired_status(manifest_outcome):
+    """The HTTP status an outcome came from, when the transport error names one (net.get reports 'HTTP 404' inline
+    and 'failed after N attempts: HTTP 503' on exhaustion; read_body's errors carry no status)."""
+    found = _HTTP_STATUS_RE.findall(str(manifest_outcome))
+    return int(found[-1]) if found else None
+
+
+def _manifest_paired(provider, url, deadline):
+    """One bounded anonymous read of a DRM manifest candidate. Returns one of _PAIRED / _UNFETCHABLE /
+    _TRANSIENT (see the tri-state note above): paired only when it answers a playlist carrying an EXT-X-KEY
+    with METHOD=SAMPLE-AES (the Task 5 probe's directv case). A definite non-DRM answer (HTTP 401/403/404, a
+    clear playlist, an empty or non-playlist body) is _UNFETCHABLE: the caller records drm_unfetchable instead
+    of guessing, and the channel keeps playing through the bridge. A transport failure that never reached a
+    definite answer (timeout, connection error, a retryable 5xx/408/425/429 status, the overall deadline, a
+    dropped body) is _TRANSIENT: the entry is left uncaptured so the next reconcile retries it. Never raises."""
+    if not url:
+        return _UNFETCHABLE          # no candidate to check: definite, nothing to retry
+    end = time.monotonic() + DRM_PAIR_DEADLINE
+    if deadline is not None:
+        end = min(end, deadline)
+    absolute = _abs_url(base(provider), url)
+    try:
+        resp = get(absolute, provider, label="FastChannels DRM manifest check", deadline=end, stream=True)
+    except ProviderError as exc:
+        status = _paired_status(exc)
+        # net.get already retries RETRY_STATUSES internally; a ProviderError still naming one means every
+        # attempt came back that way (or the deadline cut the retries short) -- either way no definite answer
+        # was reached, so it stays transient and the next reconcile pass tries again.
+        if status in _DEFINITE_STATUSES:
+            return _UNFETCHABLE
+        if status is not None and status not in RETRY_STATUSES:
+            return _UNFETCHABLE     # a non-retryable status net.get refuses at once (e.g. 410): definite
+        return _TRANSIENT
+    try:
+        body = read_body(resp, end, "FastChannels DRM manifest check", DRM_PAIR_CAP)
+    except (ProviderError, requests.RequestException):
+        return _TRANSIENT           # deadline, size cap or a dropped connection mid-body: never reached an answer
+    finally:
+        resp.close()
+    text = body.decode("utf-8", "ignore")
+    if text.lstrip().startswith("#EXTM3U") and "EXT-X-KEY" in text and "SAMPLE-AES" in text:
+        return _PAIRED              # the anonymous DRM playlist pairing proves the manifest opens
+    return _UNFETCHABLE             # a clear playlist, an empty body or something that is not a playlist at all
+
+
 def resolve(provider, fc_id, deadline=None, gen=None):
     """Ask FC for a channel's play address and XMLTV id, and keep them in the state (not when gen, a resets() count
     from before, moved: the address is the old server's)."""
     fc_id = str(fc_id)
-    data = _get_json(provider, "/api/channels/%s/preview" % quote(fc_id, safe=""), "FastChannels preview",
+    try:
+        _path = "/api/channels/%s/preview" % quote(fc_id, safe="")
+    except UnicodeError:
+        raise ProviderError("FastChannels channel id cannot be encoded") from None
+    data = _get_json(provider, _path, "FastChannels preview",
                      params={"detect": 0}, deadline=deadline)
     _down.pop(str(provider.get("id")), None)
     play = data.get("play_url") if isinstance(data, dict) else ""
@@ -484,6 +654,77 @@ def resolve(provider, fc_id, deadline=None, gen=None):
     channel = data.get("channel") if isinstance(data.get("channel"), dict) else {}
     source, source_id = channel.get("source_name") or "", channel.get("source_channel_id") or ""
     entry = {"play_url": play, "xmltv_id": "%s.%s" % (source, source_id) if source and source_id else ""}
+    # Kodi handoff capture (Plan A Task 5, raw-only): the preview's manifest candidate as stored, and - only when
+    # the preview actually carries them - its license URL, a type-ish field kept raw under the key app.pvr reads,
+    # and license/custom headers. No captured FC sample carries a type, license_headers or a non-empty
+    # custom_headers, so in production the type and headers stay absent and app.pvr's complete-DRM predicate stays
+    # false. A license_url costs one bounded manifest read to establish pairing (see _manifest_paired).
+    preview_url = data.get("preview_url") if isinstance(data, dict) else ""
+    if isinstance(preview_url, str) and preview_url:
+        entry["preview_url"] = preview_url
+    license_url = _preview_text(data, channel, ("license_url",))
+    outcome = None   # no pairing probe ran (no license_url): the fields just read are fresh, stamped below
+    if license_url:
+        entry["license_url"] = license_url
+        kind = _preview_text(data, channel, ("license_type", "drm_type", "type"))
+        if kind:
+            entry["license_type"] = kind
+        for key in ("license_headers", "custom_headers"):
+            headers = channel.get(key) if isinstance(channel.get(key), dict) else data.get(key)
+            if isinstance(headers, dict) and headers:
+                entry[key] = {str(k): str(v) for k, v in headers.items()}
+        outcome = _manifest_paired(provider, entry.get("preview_url") or play, deadline)
+        if outcome == _TRANSIENT:
+            # No answer was reached (timeout/connection/5xx/deadline). The fresh
+            # play_url/xmltv_id always stand. An earlier capture is kept only when it was
+            # proved against the same manifest candidate this resolve just probed (the
+            # preview_url, or the play address when there is none): manifest and license
+            # stay together, so the catalog keeps emitting a working handoff instead of
+            # losing it to one flaky read. When the candidate moved, the earlier license
+            # was proved against a different manifest — drop it (the entry is UNCAPTURED:
+            # play address and XMLTV id only), so
+            # fcsync's _captured() reads it as not-yet-captured and the next reconcile
+            # retries the pairing (bounded by BRIDGED_RESOLVE_PER_RUN) instead of handing
+            # Kodi a stale license beside the new manifest indefinitely.
+            log.info("FastChannels channel %s: its DRM manifest check did not complete (transient); "
+                     "keeping only a capture proved against the same manifest, if any "
+                     "(the bridge still plays it)", fc_id)
+            with state_lock(provider.get("id")):
+                prior = load_state(provider.get("id"))["resolved"].get(fc_id) or {}
+            fresh_manifest = entry.get("preview_url") or entry["play_url"]
+            prior_manifest = prior.get("preview_url") or prior.get("play_url")
+            fresh = entry
+            entry = {"play_url": entry["play_url"], "xmltv_id": entry["xmltv_id"]}
+            # Proven = the prior entry actually carries a paired license (not merely a
+            # preview candidate): a never-paired prior proves nothing, so merging fresh
+            # fields into it would manufacture a durable capture nobody proved.
+            prior_proven = bool(prior.get("license_url")) and not prior.get("drm_unfetchable")
+            if prior_proven and fresh_manifest == prior_manifest:
+                if fresh.get("license_url") and fresh["license_url"] != prior.get("license_url"):
+                    # Rotated license on the same manifest: neither set is kept. The prior
+                    # license was proved against the old license URL, and the fresh one is
+                    # unverified (this probe never landed) — promoting either would mark an
+                    # unproved pair captured. The entry stays uncaptured and retries.
+                    pass
+                else:
+                    # Same manifest, same (or no fresh) license: keep the proved set, the
+                    # fresh preview's own fields winning where it carries them.
+                    for key in ("preview_url", "license_url", "license_type", "license_headers",
+                                "custom_headers", "drm_unfetchable"):
+                        if key in fresh:
+                            entry[key] = fresh[key]
+                        elif key in prior:
+                            entry[key] = prior[key]
+                    if isinstance(prior.get("captured_at"), (int, float)):
+                        entry["captured_at"] = prior["captured_at"]   # kept capture, kept age: fcsync refreshes it when stale
+            # Otherwise the fresh preview candidate goes too: a bare preview_url counts as
+            # captured, and keeping an unverified one would stop the retry.
+        elif outcome == _UNFETCHABLE:
+            entry["drm_unfetchable"] = True
+            log.info("FastChannels channel %s: its DRM manifest did not answer anonymously as a DRM playlist; "
+                     "no Kodi DRM handoff for it (the bridge still plays it)", fc_id)
+    if outcome != _TRANSIENT:
+        entry["captured_at"] = time.time()   # a definite outcome now: fcsync re-resolves once it ages out
     with state_lock(provider.get("id")):
         if gen is not None and gen != resets(provider.get("id")):
             return entry
@@ -508,13 +749,14 @@ def stream_url(provider, stream_id, line=None):
             raise ProviderError("FastChannels did not answer a moment ago; channel %s has no play address yet"
                                 % stream_id)
         try:
-            play = resolve(provider, stream_id, deadline=time.monotonic() + TUNE_DEADLINE)["play_url"]
+            play = resolve(provider, stream_id, deadline=time.monotonic() + TUNE_DEADLINE,
+                           gen=resets(pid))["play_url"]
         except NoPlayUrl:
             raise
         except ProviderError:
             _down[pid] = time.monotonic() + DOWN_FOR
             raise
-    return play if "://" in play else base(provider) + play
+    return _abs_url(base(provider), play)
 
 
 def test_connection(provider):

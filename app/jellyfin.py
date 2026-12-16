@@ -40,6 +40,7 @@ import collections
 import itertools
 import json
 import logging
+import math
 import os
 import posixpath
 import re
@@ -63,6 +64,8 @@ STATUS_SECONDS = 30          # how long a reachability answer is reused by the s
 TIMEOUT = 30
 LIBRARY_TIMEOUT = 120        # making a library starts its first scan, which Jellyfin may do before it answers
 QC_SECONDS = 600             # a Quick Connect code is polled at most this long
+GUIDE_POLL_TRIES = 12        # live TV: polls for programmes after saving a tuner/guide (the refresh queues async)
+GUIDE_POLL_DELAY = 1.0       # seconds between those polls (tests set 0)
 CHECK_FILE = "coax-check.txt"
 COAX_STRM = re.compile(r"(\S+)/vod/[A-Za-z0-9_-]{1,64}/[me]/[^/\s]+\.[^/\s]+")   # what coax writes in a .strm file
 
@@ -195,12 +198,19 @@ def plan(provider, vod, episodes, base, dest="jellyfin"):
     for _rank, name, show in shows.values():
         b = bucket("series")
         eps, seen = {}, set()
-        for ep in sorted(episodes.get(show["id"]) or [], key=lambda e: (e.get("season") or 0, e.get("episode") or 0)):
+        for ep in sorted((e for e in (episodes.get(show["id"]) or []) if isinstance(e, dict)),
+                         key=lambda e: (_num(e.get("season")), _num(e.get("episode")))):
+            if isinstance(ep.get("season"), bool) or isinstance(ep.get("episode"), bool):
+                continue
             try:
                 season, number = int(ep.get("season") or 0), int(ep.get("episode") or 0)
-            except (TypeError, ValueError):
-                continue
-            if number <= 0 or (season, number) in seen or ep.get("id") is None:
+            except (TypeError, ValueError, OverflowError):
+                try:
+                    season, number = int(float(ep.get("season"))), int(float(ep.get("episode")))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            if number <= 0 or abs(season) > 10 ** 6 or abs(number) > 10 ** 6 \
+                    or (season, number) in seen or ep.get("id") is None:
                 continue
             seen.add((season, number))
             eps["%s/Season %02d/%s - S%02dE%02d.strm" % (name, season, name, season, number)] = \
@@ -308,9 +318,56 @@ class Jellyfin:
         from app.providers import vod as vodcat
         data = vodcat._load_json(self.state_path)
         data = data if isinstance(data, dict) else {}
-        for key in ("folders", "libraries"):
+        for key in ("folders", "libraries", "livetv"):
             if not isinstance(data.get(key), dict):
                 data[key] = {}
+            else:
+                # Inner values are read as dicts by status/sync: drop anything else.
+                data[key] = {k: v for k, v in data[key].items() if isinstance(v, dict)}
+        for key in ("last_sync", "last_try", "continue_at", "last_refresh"):
+            v = data.get(key)
+            # Finite bounded timestamps only (range-checked before any float conversion):
+            # a corrupt state file must not raise in _due()/status() on every tick.
+            data[key] = v if isinstance(v, (int, float)) and not isinstance(v, bool) \
+                and 0 <= v <= 4102444800 else 0
+        # Inner fields are read as hashable names / summable counts by _names()/status():
+        # coerce wrong shapes away (provider/kind/group names str-or-None, counts numeric).
+        for entry in data["folders"].values():
+            for k in ("provider", "kind", "group"):
+                if k in entry:
+                    entry[k] = entry[k].strip() if isinstance(entry[k], str) else None
+            for k in ("files", "titles", "waiting"):
+                if k in entry:
+                    entry[k] = _num(entry[k])
+        for entry in data["libraries"].values():
+            for k in ("folder", "path", "kind", "provider", "group"):
+                if k in entry:
+                    entry[k] = entry[k].strip() if isinstance(entry[k], str) else ""
+        if isinstance(data.get("error"), str):
+            data["error"] = data["error"].strip()
+        elif "error" in data:
+            data["error"] = ""
+        if "refresh_due" in data:
+            data["refresh_due"] = data["refresh_due"] is True
+        if not isinstance(data.get("device_id"), str):
+            data["device_id"] = ""   # empty regenerates on next use; a list/dict would corrupt the auth header
+        else:
+            data["device_id"] = data["device_id"].strip()   # whitespace-only regenerates too
+        for entry in data["livetv"].values():
+            for k in ("url", "xmltv_url", "tuner_id", "guide_id", "name", "error", "dest_url",
+                      "base_url", "added_at", "programmes_at", "updated_at"):
+                if k in entry:
+                    entry[k] = entry[k].strip() if isinstance(entry[k], str) else ""
+            for k in ("urls", "guide_paths"):
+                if k in entry:
+                    vals = entry[k]
+                    entry[k] = [v.strip() for v in vals if isinstance(v, str)] \
+                        if isinstance(vals, list) else []
+            if "shadowed" in entry:
+                entry["shadowed"] = entry["shadowed"] is True
+        for key in ("files", "series_left"):
+            if key in data:
+                data[key] = _num(data[key])
         return data
 
     def _save(self):
@@ -367,6 +424,532 @@ class Jellyfin:
                                      "type": item.get("CollectionType") or "",
                                      "id": str(item.get("ItemId") or item.get("Id") or ""),   # Emby: id and Guid
                                      "guid": str(item.get("Guid") or "")}
+        return out
+
+    # -- Live TV (per-lineup tuner + XMLTV guide) -------------------------------------------------------------------
+    # The connector the live syncer (app/livetv.py) drives. Same ownership discipline as the VOD libraries: the
+    # server-issued tuner/guide Ids are recorded (lineup block + state["livetv"]) the moment they are known, and
+    # nothing is ever deleted that coax did not record. Emby overrides only the _live_* hooks (app/emby.py).
+
+    def _live_tuner_type(self, settings):
+        return "m3u"
+
+    def _live_guide_type(self, settings):
+        return "xmltv"
+
+    def _live_guide_params(self):
+        return {}
+
+    def _live_call(self, settings, method, path, params=None, body=None, timeout=TIMEOUT):
+        return self._call(settings, method, path, params=params, body=body, timeout=timeout)
+
+    def _live_after_provision(self, settings, lineup_id, dest_url=None):
+        pass    # Emby records a channel-mapping audit here; Jellyfin has nothing to add.
+
+    def _live_recorded(self, cfg, lineup_id):
+        """(tuner_id, guide_id) recorded for a lineup, as one whole record: ids and the
+        destination they were recorded against stay together (mixing the block's ids with
+        the state's destination can return no ids for a tuner the current server holds,
+        and Remove would clear the record without ever deleting it). The state entry
+        stamped for the current destination is authoritative — including explicit empty
+        ids from a save whose config mirror failed; else the block so stamped. Ids
+        recorded against another destination, or with no recorded destination at all (a
+        record from before dest_url was stamped) while a destination URL is configured
+        now, are not evidence of ownership on the current server (a replaced
+        Jellyfin/Emby may reuse Ids), so they are ignored. With no URL configured there
+        is no identity to distrust against (a fresh install), and the block's record is
+        trusted as before."""
+        lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True) or {}
+        block = lineup.get(self.DEST) or {}
+        entry = (self.state.get("livetv") or {}).get(lineup_id) or {}
+        identity = _dest_identity(cfg.get(self.DEST) or {})
+
+        def stamped(record):
+            return _str_or_empty(record.get("dest_url")).rstrip("/")
+
+        if identity:
+            if stamped(entry) == identity:
+                chosen = entry
+            elif stamped(block) == identity:
+                chosen = block
+            else:
+                return "", ""
+        else:
+            chosen = block or entry
+        return _str_or_empty(chosen.get("tuner_id")), _str_or_empty(chosen.get("guide_id"))
+
+    def _live_save(self, lineup_id, dest_url=None, **fields):
+        """Merge fields into state["livetv"][lineup_id] and the lineup block (ids/name), then persist both.
+        `dest_url` is the destination identity captured by the caller when its request started
+        (_dest_identity(settings) in _provision): the store is never re-read for it here, so a URL
+        changed mid-flight records the Ids under the server actually talked to, not the new one.
+        A caller that captures nothing (dest_url=None) leaves any recorded dest_url as it is."""
+        identity = (str(dest_url or "")).strip().rstrip("/")
+        if identity:
+            fields["dest_url"] = identity
+        entry = dict(self.state.setdefault("livetv", {}).get(lineup_id) or {})
+        entry.update(fields)
+        self.state["livetv"][lineup_id] = entry
+        self._save()
+        lineup_id_ = lineup_id
+
+        def blot(c):
+            lu = _find_live_lineup(c, lineup_id_, missing_ok=True)
+            if lu is None:
+                return
+            block = dict(lu.get(self.DEST) or {})
+            # Incarnation guard: never mirror this entry onto a block stamped for a
+            # different incarnation (same-id lineup deleted and recreated while a late
+            # save — programme poll, audit hook — was in flight): the recreated lineup
+            # would gain the old incarnation's ids/opt-in without ever provisioning.
+            _cur_added = _str_or_empty(block.get("added_at"))
+            _ent_added = _str_or_empty(entry.get("added_at"))
+            if _cur_added and _ent_added and _cur_added != _ent_added:
+                return
+            for key in ("tuner_id", "guide_id", "name", "added_at", "dest_url"):
+                # Mirror the state entry, including an explicit "" clear (a recreated tuner
+                # clearing guide_id): copying only truthy values would leave the stale Id
+                # in the block beside the new tuner. added_at mirrors only when this save
+                # explicitly stamps it: a stale state stamp must not be mirrored onto an
+                # unstamped block (it would fake this incarnation's stamp and trip the
+                # provision incarnation guard on the next check).
+                if key == "added_at" and "added_at" not in fields:
+                    continue
+                if key in entry and entry[key] is not None:
+                    block[key] = entry[key]
+            if block:
+                lu[self.DEST] = block
+        self.store.update(blot)
+
+    def _live_config(self, settings):
+        """The server's livetv config ({"TunerHosts": [...], "ListingProviders": [...]}), GET-first."""
+        answer = self._live_call(settings, "GET", "/System/Configuration/livetv") or {}
+        return {"TunerHosts": answer.get("TunerHosts") or [], "ListingProviders": answer.get("ListingProviders") or []}
+
+    def provision(self, lineup_id):
+        """Create or update this lineup's tuner + scoped XMLTV guide on the server. Returns the recorded dict."""
+        with self._lock:
+            return self._provision(lineup_id)
+
+    def _provision(self, lineup_id):
+        cfg = self.store.get()
+        settings = cfg.get(self.DEST) or {}
+        if settings.get("live_enabled") is not True:
+            raise JellyfinError("%s live TV is switched off in Settings, Outputs" % self.LABEL, 400)
+        if not (settings.get("url") or "").strip() or not self._token(settings):
+            raise JellyfinError(self.NO_KEY, 400)
+        lineup = _find_live_lineup(cfg, lineup_id)
+        m3u_url, xml_url = _live_urls(cfg, lineup_id)
+        name = "coax " + (lineup.get("name") or lineup_id)
+        # J2: the destination identity of this request, captured with the settings it calls
+        # with. Every save below stamps it, so a URL changed mid-flight cannot relabel records
+        # made on the old server as the new server's.
+        dest_url = _dest_identity(settings)
+        recorded_tuner, recorded_guide = self._live_recorded(cfg, lineup_id)
+        entry = dict(self.state.get("livetv", {}).get(lineup_id) or {})
+        # Incarnation guard: a same-id lineup deleted and recreated while this provision
+        # runs must not receive this incarnation's tuner/guide ids (its opt-in never
+        # consented to them). Saves below re-check the block's added_at stamp against
+        # the one captured here (or the one this provision itself stamps further down;
+        # a block absent at the start is fine — its blot write creates it, and a
+        # recreation's fresh {} opt-in is exactly what the queued provision wants).
+        initial_added = _str_or_empty((lineup.get(self.DEST) or {}).get("added_at"))
+        stamped_added = []
+        # Urls saved by earlier attempts (state entry + block), captured before any save
+        # below can overwrite them: adoption searches these even after a Base URL change.
+        _blk0 = (lineup.get(self.DEST) or {})
+        _saved_tuner_urls = {u for u in [entry.get("url") or "", _str_or_empty(_blk0.get("url")), *(entry.get("urls") or [])] if u}
+        _saved_guide_paths = {u for u in [entry.get("xmltv_url") or "", _str_or_empty(_blk0.get("xmltv_url")), *(entry.get("guide_paths") or [])] if u}
+        initial_had_block = self.DEST in lineup
+
+        def _still_same_lineup():
+            lu = _find_live_lineup(self.store.get(), lineup_id, missing_ok=True)
+            if lu is None:
+                return False
+            if initial_had_block and self.DEST not in lu:
+                return False   # the opt-in block we started from was stripped mid-provision
+            cur = _str_or_empty((lu.get(self.DEST) or {}).get("added_at"))
+            return cur == initial_added or cur in stamped_added
+        created = not recorded_tuner
+        try:
+            conf = self._live_config(settings)
+            tuner = next((t for t in conf["TunerHosts"] if recorded_tuner and t.get("Id") == recorded_tuner), None)
+            if tuner is None:
+                # A partially created tuner (lost create answer) sits at the URL saved
+                # before that attempt — which a since-changed Base URL has moved away
+                # from today's computed Url. Search both before creating a duplicate.
+                _urls = {m3u_url} | _saved_tuner_urls
+                tuner = next((t for t in conf["TunerHosts"] if t.get("Url") in _urls), None)
+            # No display-name fallback: two lineups can be named News (both "coax News"), so a name
+            # match is not proof of ownership and would rewrite the other lineup's tuner. Without a
+            # recorded Id or the exact URL, create a tuner instead of adopting one.
+            created = tuner is None
+            payload = dict(tuner or {})
+            # I1: only a tuner actually found in GET-first may be updated by Id. Sending a recorded
+            # Id the server no longer has creates nothing server-side (a phantom record, owed forever).
+            payload.update({"Id": (tuner or {}).get("Id") or "",
+                            "Type": self._live_tuner_type(settings) or (tuner or {}).get("Type") or "m3u",
+                            "Url": m3u_url, "FriendlyName": name,
+                            "TunerCount": 0, "AllowStreamSharing": True,
+                            "ImportFavoritesOnly": False, "EnableStreamLooping": False})
+            # Persist the Urls being attempted BEFORE the create POST: if the answer is
+            # lost (a timeout after the server committed), Remove's adoption searches
+            # these saved values even after a later Base URL change moved the computed
+            # ones — otherwise the committed tuner/guide is orphaned undiscoverable.
+            # The save is stamped for THIS destination but carries only the recorded ids
+            # _live_recorded returned (this server's, or empty): a previous server's ids
+            # are never relabeled for this one, and discovery on this destination stays
+            # authorized for the urls adopted from it.
+            if not _still_same_lineup():
+                raise JellyfinError("%s changed during provisioning; retrying" % lineup_id, 409)
+            # Urls accumulate across attempts (state-only lists): every Url a create was
+            # ever attempted/committed at stays searchable by adoption after Base URL
+            # changes — a single overwritten slot loses the committed object each hop.
+            self._live_save(lineup_id, dest_url=dest_url,
+                            tuner_id=recorded_tuner, guide_id=recorded_guide,
+                            urls=sorted(_saved_tuner_urls | {m3u_url}),
+                            guide_paths=sorted(_saved_guide_paths | {xml_url}))
+            answer = self._live_call(settings, "POST", "/LiveTv/TunerHosts", body=payload, timeout=LIBRARY_TIMEOUT)
+            tuner_id = (answer or {}).get("Id") if isinstance(answer, dict) else None
+            if not tuner_id:
+                # Creation answers no body (204): read the Id back by Url. Never POST blank-Id twice.
+                conf = self._live_config(settings)
+                found = next((t for t in conf["TunerHosts"] if t.get("Url") == m3u_url), None)
+                tuner_id = (found or {}).get("Id") or ""
+            if not tuner_id:
+                raise JellyfinError("%s saved the tuner but gave back no Id for %s; will adopt it by URL next sync"
+                                    % (self.LABEL, m3u_url))
+            now = _iso(time.time())
+            # J3: a tuner created (or adopted) here under a new Id is a new tuner, and the guide
+            # recorded against the previous one is not its guide — but its Id is kept until the
+            # guide save below repopulates it: clearing it here, before the guide update, would
+            # lose the only reference to the old guide if that update fails (Retry then adopts
+            # it by Id/path and re-points it; Remove in the window can still delete it).
+            tuner_fields = {"tuner_id": tuner_id, "name": name, "url": m3u_url, "xmltv_url": xml_url,
+                            "base_url": ((cfg.get("server") or {}).get("base_url") or ""),
+                            "programmes_at": ""}   # re-provisioning: stale readiness clears until the poll re-confirms
+            if recorded_guide:
+                # Seed the chosen guide id into the state entry whatever it held before
+                # (another destination's guide, or nothing): this save re-stamps the entry
+                # for dest_url, and without the seed the chosen guide's only reference is
+                # lost if the guide update below then fails — a later Remove would delete
+                # the replacement tuner and orphan that guide. The foreign guide this
+                # replaces keeps its own reference in its destination's block record.
+                tuner_fields["guide_id"] = recorded_guide
+            elif (entry.get("guide_id") or "") != recorded_guide:
+                # No chosen guide to seed and the entry's guide id is not this record's
+                # (even when the tuner id is unchanged): clear it, or a later Remove on
+                # this server — the entry is about to be stamped for dest_url — could
+                # adopt or delete an unrelated guide carrying that id.
+                tuner_fields["guide_id"] = ""
+            if not _still_same_lineup():
+                raise JellyfinError("%s changed during provisioning; retrying" % lineup_id, 409)
+            self._live_save(lineup_id, dest_url=dest_url, **tuner_fields)
+            entry = dict(self.state["livetv"][lineup_id])
+            if initial_added:
+                entry["added_at"] = initial_added   # adopt the Add-route block stamp: one incarnation, one stamp
+            else:
+                entry.setdefault("added_at", now)
+            stamped_added.append(entry["added_at"])
+            self._live_save(lineup_id, dest_url=dest_url, added_at=entry["added_at"])
+
+            conf = self._live_config(settings)
+            guide = next((p for p in conf["ListingProviders"] if recorded_guide and p.get("Id") == recorded_guide), None)
+            if guide is None:
+                _paths = {xml_url} | _saved_guide_paths
+                guide = next((p for p in conf["ListingProviders"] if p.get("Path") in _paths), None)
+            gpayload = dict(guide or {})
+            # I1 twin: only a guide actually found may be updated by Id; otherwise create ("").
+            gpayload.update({"Id": (guide or {}).get("Id") or "",
+                             "Type": self._live_guide_type(settings) or (guide or {}).get("Type") or "xmltv",
+                             "Path": xml_url,
+                             "EnableAllTuners": False, "EnabledTuners": [tuner_id]})
+            answer = self._live_call(settings, "POST", "/LiveTv/ListingProviders", params=self._live_guide_params(),
+                                     body=gpayload, timeout=LIBRARY_TIMEOUT)
+            guide_id = (answer or {}).get("Id") if isinstance(answer, dict) else None
+            if not guide_id:
+                conf = self._live_config(settings)
+                found = next((p for p in conf["ListingProviders"] if p.get("Path") in ({xml_url} | _saved_guide_paths)), None)
+                guide_id = (found or {}).get("Id") or ""
+            if not guide_id:
+                raise JellyfinError("%s saved the guide but gave back no Id for %s; will adopt it by path next sync"
+                                    % (self.LABEL, xml_url))
+            if not _still_same_lineup():
+                raise JellyfinError("%s changed during provisioning; retrying" % lineup_id, 409)
+            self._live_save(lineup_id, dest_url=dest_url, guide_id=guide_id, error="")
+        except JellyfinError as exc:
+            entry = dict(self.state.get("livetv", {}).get(lineup_id) or {})
+            entry["error"] = str(exc)
+            self.state.setdefault("livetv", {})[lineup_id] = entry
+            self._save()
+            raise
+        if not _still_same_lineup():
+            raise JellyfinError("%s changed during provisioning; retrying" % lineup_id, 409)
+        self._live_after_provision(settings, lineup_id, dest_url=dest_url)
+        programmes_at = self._live_poll_programmes(settings, tuner_id)
+        if programmes_at and _still_same_lineup():
+            self._live_save(lineup_id, dest_url=dest_url, programmes_at=programmes_at,
+                            updated_at=_iso(time.time()))
+        entry = self.state["livetv"][lineup_id]
+        return {"created": created, "tuner_id": entry.get("tuner_id", ""), "guide_id": entry.get("guide_id", ""),
+                "name": entry.get("name", name), "url": m3u_url, "xmltv_url": xml_url,
+                "programmes_at": entry.get("programmes_at") or None}
+
+    def _live_poll_programmes(self, settings, tuner_id=""):
+        """Poll until the server reports guide programmes (its saves queue the guide refresh). Bounded; None on timeout.
+        Channel evidence is scoped to this tuner when items carry a TunerId; server-wide
+        GuideInfo dates alone never confirm THIS lineup's guide."""
+        seen_scoped = False   # latched: once scoped channels appear, GuideInfo never confirms later attempts
+        for attempt in range(GUIDE_POLL_TRIES):
+            try:
+                channels = self._live_call(settings, "GET", "/LiveTv/Channels")
+                if isinstance(channels, dict):
+                    channels = channels.get("Items") or []
+                if channels is not None and not isinstance(channels, list):
+                    seen_scoped = True   # garbage shape: never confirm via GuideInfo either
+                    channels = []
+                if channels and tuner_id and any(isinstance(c, dict) and "TunerId" in c for c in channels):
+                    seen_scoped = True
+                    if any(isinstance(c, dict) and c.get("TunerId") == tuner_id for c in channels):
+                        return _iso(time.time())
+                    # Scoped channels exist but none is ours: skip GuideInfo this attempt.
+                elif channels:
+                    return _iso(time.time())
+                if seen_scoped:
+                    info = None
+                else:
+                    info = self._live_call(settings, "GET", "/LiveTv/GuideInfo")
+                if isinstance(info, dict) and info.get("StartDate") and info.get("EndDate"):
+                    return _iso(time.time())
+            except JellyfinError:
+                pass    # the refresh is still running server-side; keep polling within the bound
+            if attempt < GUIDE_POLL_TRIES - 1 and GUIDE_POLL_DELAY:
+                time.sleep(GUIDE_POLL_DELAY)
+        return None
+
+    def remove(self, lineup_id, expected_block=None):
+        """Delete this lineup's recorded tuner+guide only. A block/state with no recorded Ids still
+        clears (zero DELETEs, cleared=True); with neither block nor state, nothing is cleared.
+
+        expected_block (the syncer's gone-sweep passes the block it saw when it decided
+        cleanup — a dict, or False for "no block"): the block Remove may clear is that
+        snapshot, not whatever a same-id recreation wrote while this Remove waited for
+        the connector lock. None (the route's Remove) takes the current block as-is."""
+        with self._lock:
+            cfg = self.store.get()
+            settings = cfg.get(self.DEST) or {}
+            tuner_id, guide_id = self._live_recorded(cfg, lineup_id)
+            _lu0 = _find_live_lineup(cfg, lineup_id, missing_ok=True)
+            if expected_block is None:
+                before_had_block = _lu0 is not None and self.DEST in _lu0
+                before_blk = dict((_lu0 or {}).get(self.DEST) or {})
+            elif expected_block is False:
+                before_had_block, before_blk = False, {}
+            else:
+                before_had_block, before_blk = True, dict(expected_block)
+            before_had_state = lineup_id in (self.state.get("livetv") or {})
+            if (before_had_block or before_had_state or expected_block is not None):
+                # A create whose answer was lost (timeout) can have committed server-side
+                # with no recorded Id: adopt by the exact Url/Path provisioning uses, or
+                # Remove would clear the local record and orphan the server object. Only
+                # for this destination's own incarnation: a block/state stamped for another
+                # server never authorizes discovery deletions on this one (a same-Url
+                # tuner manually configured here is not ours to delete).
+                # Authorize when either whole record (block or state) is stamped for the
+                # current destination — _live_recorded prefers the state record, so a
+                # stale block stamp must not veto discovery the state record authorizes.
+                _dests = {x for x in (_str_or_empty(before_blk.get("dest_url")).rstrip("/"),
+                                      _str_or_empty(((self.state.get("livetv") or {}).get(lineup_id) or {}).get("dest_url")).rstrip("/")) if x}
+                # Authorized by: the sweep (expected_block given — deleted-lineup cleanup
+                # by our Url convention), a record stamped for this destination, or a
+                # partial recorded id. A fresh unstamped {} opt-in authorizes nothing: a
+                # same-Url object manually configured there is not ours to delete. And a
+                # record stamped for ANOTHER destination never authorizes discovery on
+                # this one, sweep or not (the sweep's objects live on that other server).
+                if not (_dests and _dest_identity(settings) not in _dests) and \
+                        (expected_block is not None or _dest_identity(settings) in _dests or tuner_id or guide_id):
+                    # Search the URLs the record was actually provisioned with (saved in
+                    # state/block) as well as today's computed ones: a Base URL change
+                    # since the lost create moved the computed Url/Path, and searching
+                    # only the new ones would orphan the installed objects.
+                    entry0 = (self.state.get("livetv") or {}).get(lineup_id) or {}
+                    try:
+                        computed_m3u, computed_xml = _live_urls(cfg, lineup_id)
+                    except JellyfinError:
+                        computed_m3u = computed_xml = ""
+                    tuner_urls = {u for u in [entry0.get("url") or "", _str_or_empty(before_blk.get("url")), computed_m3u,
+                                              *(entry0.get("urls") or [])] if u}
+                    guide_urls = {u for u in [entry0.get("xmltv_url") or "", _str_or_empty(before_blk.get("xmltv_url")), computed_xml,
+                                              *(entry0.get("guide_paths") or [])] if u}
+                    try:
+                        conf = self._live_config(settings)
+                    except JellyfinError:
+                        # Discovery failed after a possibly-committed create: keep the
+                        # block/state for a retry instead of clearing the only pointers
+                        # and orphaning the undiscovered server objects. (Fully recorded
+                        # ids need no discovery: deletes by id proceed below.)
+                        if not tuner_id or not guide_id:
+                            raise
+                        conf = None
+                    if conf is not None:
+                        # GET-first also for recorded ids: a recorded Id the server no
+                        # longer holds (deleted server-side, recreated at the same Url)
+                        # is stale — adopt the live object by Url/Path instead of
+                        # deleting the stale Id (404-tolerated) and orphaning the live one.
+                        if not tuner_id or tuner_id not in {t.get("Id") for t in conf["TunerHosts"]}:
+                            tuner_id = next((t.get("Id") or "" for t in conf["TunerHosts"] if t.get("Url") in tuner_urls), tuner_id)
+                        if not guide_id or guide_id not in {p.get("Id") for p in conf["ListingProviders"]}:
+                            guide_id = next((p.get("Id") or "" for p in conf["ListingProviders"] if p.get("Path") in guide_urls), guide_id)
+            before_added = _str_or_empty((self.state.get("livetv", {}).get(lineup_id) or {}).get("added_at"))
+            if not tuner_id and not guide_id:
+                lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True)
+                had_block = lineup is not None and self.DEST in lineup
+                had_state = lineup_id in (self.state.get("livetv") or {})
+                if not had_block and not had_state:
+                    return {"removed_tuner": False, "removed_guide": False, "cleared": False}
+                # fall through: zero DELETEs, then pop block+state below
+            removed_guide = removed_tuner = False
+            # Jellyfin/Emby remove these by query parameter (DELETE ...?id=…), not by an
+            # Id-suffixed path: the path form answers 404, which _live_delete would take for
+            # already-gone while the record stayed on the server.
+            if guide_id:
+                self._live_delete(settings, "/LiveTv/ListingProviders", guide_id)
+                removed_guide = True
+            if tuner_id:
+                self._live_delete(settings, "/LiveTv/TunerHosts", tuner_id)
+                removed_tuner = True
+
+            outcome = {}
+
+            def clear(c):
+                # Records (popped, block_still_present) in outcome: the caller derives
+                # `cleared` from what actually happened — a kept block (recreated
+                # mid-Remove, or an ids guard) must not report cleared. (Not via
+                # store.update's return: not every store double returns it.)
+                lu = _find_live_lineup(c, lineup_id, missing_ok=True)
+                if lu is None:
+                    outcome["r"] = (True, False)
+                    return True, False
+                # Only pop the block this Remove actually deleted for: a lineup recreated
+                # (and re-opted) while the remote deletes ran carries a fresh block whose
+                # ids are not the ones just removed — popping it would strand its opt-in
+                # (its queued provision then never sees a block to act on).
+                blk = lu.get(self.DEST) or {}
+                # The block changed while the deletes ran (a lineup recreated and re-opted
+                # under the same id, its fresh {} opt-in included): it is not the block
+                # this Remove set out to clear, whatever its stamps say — keep it. This
+                # guards the no-recorded-ids path too, where the ids tests below would
+                # otherwise pop a fresh empty opt-in that happens to match "" == "".
+                if (self.DEST in lu) != before_had_block or dict(blk) != before_blk:
+                    outcome["r"] = (False, self.DEST in lu)
+                    return False, self.DEST in lu
+                # A newer incarnation (added_at past the one Remove started with, e.g.
+                # recreated and re-provisioned while deletes ran) keeps its block.
+                blk_added = _str_or_empty(blk.get("added_at"))
+                if blk_added and before_added and blk_added != before_added:
+                    outcome["r"] = (False, True)
+                    return False, True
+                # A block stamped for another destination is a stale record, not a fresh
+                # incarnation: popping it is exactly the cleanup Remove was asked for.
+                # (An unstamped block is not stale by this test: a recreated lineup's fresh
+                # {} opt-in carries no stamp yet and must survive — the ids guard below
+                # already protects it whenever anything was actually deleted remotely.)
+                blk_dest = _str_or_empty(blk.get("dest_url")).rstrip("/")
+                if blk_dest and blk_dest != _dest_identity(settings) and \
+                        (blk.get("tuner_id") or "") != tuner_id:
+                    lu.pop(self.DEST, None)
+                    outcome["r"] = (True, False)
+                    return True, False
+                if (blk.get("tuner_id") or "") != tuner_id or (blk.get("guide_id") or "") != guide_id:
+                    # This Remove's own opt-in, not a recreation's (the changed-block and
+                    # added_at guards above already returned for those): pop it, or the
+                    # lineup stays opted in — under a stale mirror's older ids, under an
+                    # empty {} block whose ids were never mirrored (only the state record
+                    # just deleted carried them), or under a legacy unstamped record this
+                    # destination distrusts (no DELETEs were sent for it, by design).
+                    lu.pop(self.DEST, None)
+                    outcome["r"] = (True, False)
+                    return True, False
+                lu.pop(self.DEST, None)
+                outcome["r"] = (True, False)
+                return True, False
+            self.store.update(clear)
+            popped, block_present = outcome.get("r", (False, before_had_block))
+            # The state record described the objects just deleted: pop it even when a
+            # recreated block survives (its provision re-records fresh ids); but report
+            # cleared only when no block remains opted in under the removed ids.
+            self.state.get("livetv", {}).pop(lineup_id, None)
+            self._save()
+            return {"removed_tuner": removed_tuner, "removed_guide": removed_guide,
+                    "cleared": bool(popped or not block_present)}
+
+    def _live_delete(self, settings, path, record_id):
+        try:
+            self._live_call(settings, "DELETE", path, params={"id": record_id})
+        except JellyfinError as exc:
+            if exc.status != 404:     # already gone is the goal state; anything else keeps the records for retry
+                raise
+
+    def live_status(self, lineup_id):
+        """What the server has for this lineup. Never raises for server problems (mirrors channels_dvr.status)."""
+        # Read the live records without taking self._lock: the VOD sync holds that lock across
+        # provider episode fetches, and a status request must not wait for VOD work (or time
+        # out in the browser) when the live record itself is a cheap snapshot.
+        cfg = self.store.get()
+        settings = cfg.get(self.DEST) or {}
+        entry = dict((self.state.get("livetv") or {}).get(lineup_id) or {})
+        identity = _dest_identity(settings)
+        recorded_at = str(entry.get("dest_url") or "").strip().rstrip("/")
+        stale_dest = bool(recorded_at and identity and recorded_at != identity)
+        # One whole record (see _live_recorded): ids and their destination stay together.
+        tuner_id, guide_id = self._live_recorded(cfg, lineup_id)
+        out = {"in_server": False, "tuner_id": tuner_id, "guide_id": guide_id,
+               "programmes_at": None if stale_dest else entry.get("programmes_at"),
+               "shadowed": False, "error": entry.get("error", "")}
+        if not (settings.get("url") or "").strip() or not self._token(settings):
+            return out
+        try:
+            conf = self._live_config(settings)
+        except JellyfinError as exc:
+            out["error"] = str(exc)
+            return out
+        if tuner_id:
+            out["in_server"] = any(t.get("Id") == tuner_id for t in conf["TunerHosts"])
+        xml_url = "" if stale_dest else (entry.get("xmltv_url") or "")
+        if not xml_url:
+            try:
+                _m3u_url, xml_url = _live_urls(cfg, lineup_id)
+            except JellyfinError:
+                xml_url = ""
+        _own_xmls = {u for u in (xml_url, entry.get("xmltv_url") or "") if u}
+        try:
+            _own_xmls.add(_live_urls(cfg, lineup_id)[1])
+        except JellyfinError:
+            pass
+        for p in conf["ListingProviders"]:
+            if guide_id and p.get("Id") == guide_id:
+                continue
+            # M5: coax's own guide is not a competitor: its EnabledTuners naming our tuner is by
+            # construction, so flagging it would be a self-shadow. The recorded Path/Url match
+            # alone proves ownership -- also when the recorded guide_id is stale and the guide
+            # was recreated server-side under a new Id (M5 residual: Id mismatch must not
+            # resurrect the self-shadow), or when the provider carries no Id.
+            if p.get("Path") in _own_xmls or p.get("Url") in _own_xmls:
+                continue
+            if p.get("EnableAllTuners") or (tuner_id and tuner_id in (p.get("EnabledTuners") or [])):
+                out["shadowed"] = True
+        if lineup_id in (self.state.get("livetv") or {}):     # persist, so the syncer's summary() can read it without HTTP
+            # Never wait on the VOD sync for this best-effort write: if the lock is busy this
+            # poll skips the save and the next poll persists the flag.
+            if self._lock.acquire(blocking=False):
+                try:
+                    if lineup_id in (self.state.get("livetv") or {}):
+                        entry = self.state["livetv"][lineup_id]
+                        if entry.get("shadowed") != out["shadowed"]:   # only on a change: this runs per poll
+                            entry["shadowed"] = out["shadowed"]
+                            self._save()
+                finally:
+                    self._lock.release()
         return out
 
     def _library_options(self, path):
@@ -431,6 +1014,9 @@ class Jellyfin:
         existing = self._existing(folder) if os.path.isdir(folder) else {}
         written = deleted = 0
         for rel, content in files.items():
+            # A surrogate in a title/id/base must not abort the whole pass (vod._write_one mirror).
+            rel = re.sub("[\ud800-\udfff]", "", rel)
+            content = re.sub("[\ud800-\udfff]", "", content)
             full = os.path.join(folder, *rel.split("/"))
             if rel in existing:
                 try:
@@ -946,15 +1532,24 @@ class Jellyfin:
     def _token(settings):
         return token_of(settings)
 
+    @staticmethod
+    def access_token(settings):
+        """Public token accessor for routes (the credential provisioning would use)."""
+        return token_of(settings)
+
+    def live_recorded_ids(self, cfg, lineup_id):
+        """Public whole-record (tuner_id, guide_id) accessor for routes (see _live_recorded)."""
+        return self._live_recorded(cfg, lineup_id)
+
     def device_id(self):
         """This install's DeviceId for Jellyfin, made once and kept in the state file."""
-        if not self.state.get("device_id"):
+        if not str(self.state.get("device_id") or "").strip():
             self.state["device_id"] = uuid.uuid4().hex
             try:
                 self._save()
             except OSError as exc:
                 self.log.warning(self.LABEL + ": could not save its state: %s", exc)
-        return self.state["device_id"]
+        return str(self.state["device_id"]).strip()
 
     def quick_connect(self, url):
         """Start a Quick Connect sign-in at url: {"id", "code"}; the user enters the code in a Jellyfin app (or
@@ -962,6 +1557,12 @@ class Jellyfin:
         url = (url or "").strip().rstrip("/")
         if not url:
             raise JellyfinError("enter Jellyfin's address first, like http://192.168.1.50:8096")
+        # Baseline BEFORE the Initiate call: reading it after would adopt a key saved
+        # concurrently with the initiate as the baseline, and completion would clear it.
+        _jf0 = self.store.get().get("jellyfin") or {}
+        api_key_at_start = _jf0.get("api_key") or ""
+        token_at_start = _jf0.get("token") or ""
+        url_at_start = str(_jf0.get("url") or "").strip().rstrip("/")
         answer = self._call({"url": url}, "POST", "/QuickConnect/Initiate", timeout=10)
         if not isinstance(answer, dict) or not answer.get("Secret") or not answer.get("Code"):
             raise JellyfinError("Jellyfin did not start Quick Connect: turn it on in Dashboard, General")
@@ -970,7 +1571,12 @@ class Jellyfin:
             for key in [k for k, v in self._qc.items() if now - v["started"] > QC_SECONDS]:
                 self._qc.pop(key)
             sid = uuid.uuid4().hex
-            self._qc[sid] = {"url": url, "secret": answer["Secret"], "code": str(answer["Code"]), "started": now}
+            self._qc[sid] = {"url": url, "secret": answer["Secret"], "code": str(answer["Code"]),
+                             "started": now,
+                             # What completion must not clobber: a url/key saved after this
+                             # sign-in started (see keep() in quick_connect_poll).
+                             "api_key_at_start": api_key_at_start, "token_at_start": token_at_start,
+                             "url_at_start": url_at_start}
         return {"id": sid, "code": str(answer["Code"])}
 
     def quick_connect_poll(self, sid):
@@ -1000,12 +1606,35 @@ class Jellyfin:
             return {"state": "error", "message": "%s is not a Jellyfin administrator: coax makes libraries, so an "
                     "administrator must approve the code" % (user.get("Name") or "This user")}
 
+        superseded = []
+
         def keep(cfg):
             jellyfin = cfg.setdefault("jellyfin", {})
-            jellyfin.update(url=entry["url"], token=token, user=user.get("Name") or "")
+            # Compare-and-swap against settings saved after this sign-in started: a
+            # different server URL (non-empty) or a changed API key wins — applying this
+            # completion would clobber them with the older sign-in's server and clear
+            # the newer key. (An unsaved draft url is not in cfg yet: empty stored url
+            # still applies, as before.)
+            stored_url = str(jellyfin.get("url") or "").strip().rstrip("/")
+            if (stored_url and stored_url != entry["url"].strip().rstrip("/") and
+                    stored_url != entry.get("url_at_start", "")) or \
+                    (jellyfin.get("api_key") or "") != entry.get("api_key_at_start", "") or \
+                    (jellyfin.get("token") or "") != entry.get("token_at_start", ""):
+                superseded.append(True)
+                return
+            # The fresh Quick Connect sign-in is now the credential: clear any saved API
+            # key, which token_of would otherwise prefer over this token forever.
+            jellyfin.update(url=entry["url"], token=token, user=user.get("Name") or "", api_key="")
         try:
             self.store.update(keep)
+            if superseded:
+                # The authenticated session we are not keeping must not be orphaned
+                # admin-capable on the server: end it, like the non-admin path above.
+                self._logout(entry["url"], token)
+                self.log.info(self.LABEL + ": Quick Connect finished but the settings changed meanwhile; kept the saved settings")
+                return {"state": "error", "message": "the settings changed while connecting, so the sign-in was not saved; press Connect again if needed"}
         except Exception as exc:  # noqa: BLE001 - a config that will not save is an answer for the page
+            self._logout(entry["url"], token)
             self.log.warning(self.LABEL + ": could not keep the Quick Connect token: %s", exc)
             return {"state": "error", "message": "could not save the sign-in: %s" % exc}
         self._reach = (0.0, None, None)
@@ -1026,9 +1655,17 @@ class Jellyfin:
 
         def forget(cfg):
             jellyfin = cfg.setdefault("jellyfin", {})
-            jellyfin.update(token="", user="")
-            if not (jellyfin.get("api_key") or "").strip():
-                jellyfin["enabled"] = False   # nothing left to call Jellyfin with: a pause, files and libraries stay
+            # Clear only the session that was logged out: a Quick Connect sign-in landing
+            # during the logout call writes a newer token, and blindly clearing here
+            # would silently undo it (and force both outputs off under it).
+            if (jellyfin.get("token") or "") == (settings.get("token") or ""):
+                jellyfin.update(token="", user="")
+            if not (jellyfin.get("token") or "").strip() and not (jellyfin.get("api_key") or "").strip():
+                # Nothing left to call Jellyfin with: pause both, or validation rightly
+                # refuses a live-only setup with no credential at all (and the token
+                # would survive the failed save, pointing at a logged-out session).
+                jellyfin["enabled"] = False
+                jellyfin["live_enabled"] = False
         self.store.update(forget)
         self._reach = (0.0, None, None)
         return {"disconnected": True}
@@ -1074,8 +1711,12 @@ class Jellyfin:
 
 
 def token_of(settings):
-    """The token coax calls Jellyfin with: the Quick Connect token, else the API key."""
-    return (settings.get("token") or settings.get("api_key") or "").strip()
+    """The token coax calls Jellyfin with: the API key when one is saved (it carries the
+    admin rights provisioning needs), else the Quick Connect token. Preferring the key
+    means pasting one actually replaces a saved token that lacks those rights. Each
+    candidate is stripped before selection: a whitespace-only key must not shadow a
+    valid saved token by selecting-then-emptying."""
+    return (settings.get("api_key") or "").strip() or (settings.get("token") or "").strip()
 
 
 def _version():
@@ -1083,12 +1724,45 @@ def _version():
     return VERSION
 
 
+def _find_live_lineup(cfg, lineup_id, missing_ok=False):
+    """The lineup dict for lineup_id (mirror of channels_dvr._find_lineup)."""
+    if not isinstance(lineup_id, str):
+        lineup_id = str(lineup_id)
+    for lineup in cfg.get("lineups") or []:
+        if str(lineup.get("id")) == lineup_id:
+            return lineup
+    if missing_ok:
+        return None
+    raise JellyfinError("unknown lineup %s" % lineup_id, 404)
+
+
+def _live_urls(cfg, lineup_id):
+    """(<base>/livetv/<id>.m3u, <base>/livetv/<id>.xml); JellyfinError 400 without a Base URL."""
+    base = ((cfg.get("server") or {}).get("base_url") or "").strip().rstrip("/")
+    if not base:
+        raise JellyfinError("set coax's Base URL in Settings first: the live tuner and guide point at it", 400)
+    return "%s/livetv/%s.m3u" % (base, lineup_id), "%s/livetv/%s.xml" % (base, lineup_id)
+
+
+def _dest_identity(settings):
+    """The destination server's identity for live-TV records: its normalized URL. Ids recorded
+    against another URL are not trusted on this server."""
+    return (str((settings or {}).get("url") or "")).strip().rstrip("/")
+
+
 def _iso(when):
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)) if when else None
+    if isinstance(when, bool) or not isinstance(when, (int, float)) or not (0 < when <= 4102444800):
+        return None
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
 
 
 def _num(value):
     try:
-        return float(value or 0)
-    except (TypeError, ValueError):
+        got = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
         return 0.0
+    return got if math.isfinite(got) else 0.0
+
+
+def _str_or_empty(value):
+    return value.strip() if isinstance(value, str) else ""

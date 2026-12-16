@@ -28,6 +28,14 @@ from app import guide
 
 log = logging.getLogger("coax.guide.index")
 
+_SURROGATES = re.compile("[\ud800-\udfff]")
+
+
+def _no_surrogates(text):
+    """Lone surrogates (from JSON \\ud800 escapes in guide data) crash sqlite's UTF-8 encode:
+    one poisoned title fails the whole batched commit. Strip them from stored text."""
+    return _SURROGATES.sub("", str(text))
+
 KEEP_BEFORE = 3 * 3600
 KEEP_AHEAD = 14 * 86400
 FRESH_SECONDS = 4 * 3600
@@ -216,7 +224,10 @@ class Writer:
 
     def _clean(self, field, value):
         if isinstance(value, str):
-            return self.logins.link(value) if field in ("logo", "icon") else self.logins.text(value)
+            if field in ("logo", "icon"):
+                from app.guide import xmltv as _xmltv
+                return _xmltv._icon_url(self.logins.link(value))
+            return self.logins.text(value)
         if isinstance(value, (list, tuple)):
             return [v for v in (self._clean(field, v) for v in value) if v != ""]
         return value
@@ -234,9 +245,10 @@ class Writer:
             return
         data = {k: v if k in ("id", "device") else self._clean(k, v) for k, v in data.items()}     # those two are keys
         self._db.execute("INSERT OR REPLACE INTO channel (id, data) VALUES (?, ?)",
-                         (str(channel), json.dumps(data, ensure_ascii=False)))
+                         (_no_surrogates(channel), json.dumps(data, ensure_ascii=True)))   # ascii + stripped id: surrogate-safe sqlite storage
 
     def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id="", episode=""):
+        from app.guide import xmltv as _xmltv
         if not self._stored(channel):
             return
         start = int(start)
@@ -250,9 +262,11 @@ class Writer:
             return
         if stop is not None and stop <= self.now - KEEP_BEFORE:
             return
-        self._rows.append((str(channel), start, stop, title, self.logins.text(subtitle),
-                           self.logins.text(desc)[:DESC_MAX], self.logins.link(image), one_program_id(program_id),
-                           str(episode or "")[:16]))
+        self._rows.append((_no_surrogates(channel), start, stop, _no_surrogates(title),
+                           _no_surrogates(self.logins.text(subtitle)),
+                           _no_surrogates(self.logins.text(desc)[:DESC_MAX]), _xmltv._icon_url(self.logins.link(image)),
+                           _no_surrogates(one_program_id(program_id)),
+                           _no_surrogates(episode or "")[:16]))
         self.programs += 1
         if len(self._rows) >= BATCH:
             self._flush()
@@ -392,7 +406,7 @@ class Reader:
     def _want(self, channels):
         self._db.execute("CREATE TEMP TABLE IF NOT EXISTS want (channel TEXT PRIMARY KEY)")
         self._db.execute("DELETE FROM want")
-        self._db.executemany("INSERT OR IGNORE INTO want (channel) VALUES (?)", [(str(c),) for c in channels])
+        self._db.executemany("INSERT OR IGNORE INTO want (channel) VALUES (?)", [(_no_surrogates(c),) for c in channels])
 
     @_guarded(dict)
     def channels(self):
@@ -633,8 +647,10 @@ class Sink:
         names = [n for n in ((d.text or "").strip() for d in elem.findall("display-name")) if n]
         have = self._channels.get(xid)
         if have is None:
+            from app.guide import xmltv as _xmltv
             icon = elem.find("icon")
-            self._channels[xid] = {"names": names, "icon": icon.get("src", "") if icon is not None else ""}
+            self._channels[xid] = {"names": names,
+                                   "icon": _xmltv._icon_url(icon.get("src", "") if icon is not None else "")}
         else:
             have["names"].extend(n for n in names if n not in have["names"])
         self._keys.pop(xid, None)
@@ -659,6 +675,7 @@ class Sink:
         subtitle = clean((elem.findtext("sub-title") or "").strip())[:TITLE_MAX]
         if match.is_filler_keys(title, self._name_keys(xid), subtitle):
             return
+        from app.guide import xmltv as _xmltv
         icon = elem.find("icon")
         progid = ""
         nums = elem.findall("episode-num")
@@ -668,7 +685,7 @@ class Sink:
                 break
         self._writer.program(
             xid, start, parse_time(elem.get("stop")), title, subtitle, (elem.findtext("desc") or "").strip(),
-            icon.get("src", "") if icon is not None else "", progid, episode_number(nums))
+            _xmltv._icon_url(icon.get("src", "") if icon is not None else ""), progid, episode_number(nums))
 
     def commit(self):
         if self._closed:

@@ -119,6 +119,27 @@ class ReconcileTests(FcCase):
     def cfg(self, *ids):
         return {"providers": [self.provider], "channels": [channel(i + 1, ("p9", s, {})) for i, s in enumerate(ids)]}
 
+    def previews(self, fc_id=None):
+        return [r for r in self.fake.requests if r["key"].endswith("/preview")
+                and (fc_id is None or r["key"] == "/api/channels/%s/preview" % fc_id)]
+
+    def bridged_pages(self, *ids):
+        """FC's listing with these channels flagged requires_drm_bridge."""
+        pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+        for page in pages:
+            for ch in page["channels"]:
+                if str(ch["id"]) in ids:
+                    ch.update({"requires_drm_bridge": True})
+        self.fake.set("/api/channels", *[(200, JSON, json.dumps(p).encode()) for p in pages])
+
+    def bridged_provider(self, *ids):
+        """A provider whose DRM bridge plays these FC ids (as a catalog read leaves fastchannels._bridged)."""
+        provider = dict(self.provider, lines=list(self.provider.get("lines") or []) +
+                        [{"id": "bridge", "server": "http://wvb.local:8765", "max_streams": 1}])
+        fastchannels._bridged["p9"] = {i: "http://wvb.local:8765/fc/s/%s/playlist.m3u8" % i for i in ids}
+        self.addCleanup(fastchannels.forget_bridged, "p9")
+        return provider
+
     def test_patches_and_records_owned(self):
         sync = fcsync.reconcile(self.provider, self.cfg(COOKING, AETV))
         self.assertEqual(self.patches(), [{"method": "PATCH", "key": "/api/channels/" + COOKING,
@@ -194,7 +215,7 @@ class ReconcileTests(FcCase):
         self.assertEqual(self.patches(), [])
         self.assertEqual((sync["error"], sync["enabled"]), ("", 0))
 
-    def test_drm_the_providers_bridge_plays_is_turned_on_and_not_resolved(self):
+    def test_drm_the_providers_bridge_plays_is_turned_on_and_resolved(self):
         pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
         for page in pages:
             for ch in page["channels"]:
@@ -209,7 +230,159 @@ class ReconcileTests(FcCase):
         self.assertEqual([(p["key"], p["body"]) for p in self.patches()],
                          [("/api/channels/" + COOKING, {"is_enabled": True})])
         self.assertEqual((sync["error"], sync["enabled"]), ("", 1))
-        self.assertNotIn(COOKING, fastchannels.load_state("p9")["resolved"], "the bridge plays it, not FC's route")
+        # The bridge still plays it, but reconcile now resolves it too, so the preview's captured fields (the DRM
+        # capture in fastchannels.resolve) reach the state the catalog reads.
+        resolved = fastchannels.load_state("p9")["resolved"]
+        self.assertEqual(resolved[COOKING]["play_url"], "/play/aenetworks_tve/aetv.m3u8")
+        self.assertEqual(len(self.previews(COOKING)), 1)
+
+    def test_bridged_already_captured_is_not_refetched_and_a_legacy_entry_is_upgraded_once(self):
+        self.bridged_pages(COOKING, LOCAL)
+        provider = self.bridged_provider(COOKING, LOCAL)
+        captured = {"play_url": "/play/cooking.m3u8", "xmltv_id": "src.cooking",
+                    "preview_url": "/preview/cooking.m3u8", "license_url": "https://lic.example/cooking",
+                    "captured_at": time.time()}
+        fastchannels.save_state("p9", {"resolved": {
+            COOKING: captured,
+            LOCAL: {"play_url": "/old.m3u8", "xmltv_id": "x"}}})   # written before the capture existed
+        sync = fcsync.reconcile(provider, self.cfg(COOKING, LOCAL))
+        self.assertEqual(sync["error"], "")
+        self.assertEqual(self.previews(COOKING), [])              # captured entry: no new preview fetch
+        self.assertEqual(len(self.previews(LOCAL)), 1)            # legacy entry: resolved once to capture it
+        resolved = fastchannels.load_state("p9")["resolved"]
+        self.assertEqual(resolved[COOKING], captured)
+        self.assertEqual(resolved[LOCAL]["play_url"], "/play/aenetworks_tve/aetv.m3u8")
+        self.assertIn("preview_url", resolved[LOCAL])             # capture-aware now: left alone from here
+        before = len(self.previews(LOCAL))
+        fcsync.reconcile(provider, self.cfg(LOCAL))   # LOCAL alone: definitely listed this pass
+        self.assertEqual(len(self.previews(LOCAL)), before)   # captured entry: no re-fetch
+
+    def test_bridged_resolve_budget_bounds_one_pass_and_the_next_pass_carries_on(self):
+        # No budget existed for resolves before bridged channels joined them: one pass resolves at most
+        # BRIDGED_RESOLVE_PER_RUN bridged channels (each may add a manifest pairing read), never every one at once.
+        ids = [str(9000 + i) for i in range(fcsync.BRIDGED_RESOLVE_PER_RUN + 5)]
+        listing = {"channels": [{"id": int(i), "name": "Bridged " + i, "is_enabled": True,
+                                 "requires_drm_bridge": True} for i in ids], "pages": 1}
+        self.fake.set("/api/channels", (200, JSON, json.dumps(listing).encode()))
+        for fc_id in ids:
+            self.fake.json("/api/channels/%s/preview" % fc_id, "fc_preview_aetv.json")
+        provider = self.bridged_provider(*ids)
+        cfg = {"providers": [provider],
+               "channels": [channel(i + 1, ("p9", s, {})) for i, s in enumerate(ids)]}
+        sync = fcsync.reconcile(provider, cfg)
+        self.assertEqual(sync["error"], "")
+        self.assertEqual(len(self.previews()), fcsync.BRIDGED_RESOLVE_PER_RUN)
+        self.assertEqual(sorted(fastchannels.load_state("p9")["resolved"]), sorted(ids)[:fcsync.BRIDGED_RESOLVE_PER_RUN])
+        self.assertEqual(fastchannels.load_state("p9").get("capture_cursor"), fcsync.BRIDGED_RESOLVE_PER_RUN)
+        self.fake.requests.clear()
+        sync = fcsync.reconcile(provider, cfg)
+        self.assertEqual(sync["error"], "")
+        self.assertEqual(len(self.previews()), 5)                 # the rest, and the first batch not re-fetched
+        self.assertEqual(sorted(fastchannels.load_state("p9")["resolved"]), sorted(ids))
+
+    def test_transient_bridged_failures_do_not_starve_later_channels(self):
+        # 25 channels whose preview fails transiently every pass must not spend the whole
+        # per-pass budget forever: the budget rotates over the uncaptured channels, so the
+        # ones sorted after them get attempts on a later pass.
+        ids = [str(9000 + i) for i in range(fcsync.BRIDGED_RESOLVE_PER_RUN + 5)]
+        listing = {"channels": [{"id": int(i), "name": "Bridged " + i, "is_enabled": True,
+                                 "requires_drm_bridge": True} for i in ids], "pages": 1}
+        self.fake.set("/api/channels", (200, JSON, json.dumps(listing).encode()))
+        for fc_id in ids[:fcsync.BRIDGED_RESOLVE_PER_RUN]:
+            self.fake.set("/api/channels/%s/preview" % fc_id, (500, {}, b"no"))
+        for fc_id in ids[fcsync.BRIDGED_RESOLVE_PER_RUN:]:
+            self.fake.json("/api/channels/%s/preview" % fc_id, "fc_preview_aetv.json")
+        provider = self.bridged_provider(*ids)
+        cfg = {"providers": [provider],
+               "channels": [channel(i + 1, ("p9", s, {})) for i, s in enumerate(ids)]}
+        fcsync.reconcile(provider, cfg)
+        # Each failing preview fetch is retried by the transport, so count channels, not requests.
+        self.assertEqual({r["key"] for r in self.previews()},
+                         {"/api/channels/%s/preview" % i for i in ids[:fcsync.BRIDGED_RESOLVE_PER_RUN]})
+        self.fake.requests.clear()
+        fcsync.reconcile(provider, cfg)
+        second = {r["key"] for r in self.previews()}
+        for fc_id in ids[fcsync.BRIDGED_RESOLVE_PER_RUN:]:
+            self.assertIn("/api/channels/%s/preview" % fc_id, second)   # reached at last
+        resolved = fastchannels.load_state("p9")["resolved"]
+        for fc_id in ids[fcsync.BRIDGED_RESOLVE_PER_RUN:]:
+            self.assertIn(fc_id, resolved)
+
+    def test_a_bridged_preview_failure_does_not_abort_the_pass(self):
+        self.bridged_pages(LOCAL, COOKING)
+        provider = self.bridged_provider(LOCAL, COOKING)
+        self.fake.set("/api/channels/%s/preview" % LOCAL, (500, {}, b"no"))   # LOCAL sorts first
+        sync = fcsync.reconcile(provider, self.cfg(LOCAL, COOKING))
+        self.assertIn("12 News Beaumont TX", sync["error"])       # the failure is recorded, not raised
+        resolved = fastchannels.load_state("p9")["resolved"]
+        self.assertNotIn(LOCAL, resolved)
+        self.assertIn(COOKING, resolved)                          # the channel after it still resolved
+        self.assertEqual(sync["enabled"], 2)
+
+    def test_bridged_pairing_failure_records_drm_unfetchable_and_no_type(self):
+        self.bridged_pages(COOKING)
+        provider = self.bridged_provider(COOKING)
+        body = {"play_url": "/play/drm/x.m3u8", "preview_url": "/preview/drm/x.m3u8",
+                "channel": {"source_name": "drm_src", "source_channel_id": "x1",
+                            "requires_drm_bridge": True, "license_url": "https://lic.example/x"}}
+        self.fake.set("/api/channels/%s/preview" % COOKING, (200, JSON, json.dumps(body).encode()))
+        self.fake.set("/preview/drm/x.m3u8", (404, {}, b"not found"))
+        sync = fcsync.reconcile(provider, self.cfg(COOKING))
+        self.assertEqual(sync["error"], "")                       # pairing is resolve's record, not a sync failure
+        entry = fastchannels.load_state("p9")["resolved"][COOKING]
+        self.assertEqual(entry["license_url"], "https://lic.example/x")
+        self.assertTrue(entry["drm_unfetchable"])
+        self.assertNotIn("license_type", entry)                   # never fabricated from a failed pairing
+        self.assertEqual(len([r for r in self.fake.requests if r["key"] == "/preview/drm/x.m3u8"]), 1)
+
+    def test_bridged_transient_pairing_failure_is_retried_next_pass(self):
+        # A transient pairing failure (retryable 5xx here) must not set drm_unfetchable and must leave the
+        # entry uncaptured, so the next reconcile retries the resolve (bounded by BRIDGED_RESOLVE_PER_RUN)
+        # instead of trusting the failure forever.
+        self.bridged_pages(COOKING)
+        provider = self.bridged_provider(COOKING)
+        body = {"play_url": "/play/drm/x.m3u8", "preview_url": "/preview/drm/x.m3u8",
+                "channel": {"source_name": "drm_src", "source_channel_id": "x1",
+                            "requires_drm_bridge": True, "license_url": "https://lic.example/x"}}
+        self.fake.set("/api/channels/%s/preview" % COOKING, (200, JSON, json.dumps(body).encode()))
+        self.fake.set("/preview/drm/x.m3u8", (500, {}, b"boom"))   # transient: retryable status
+        sync = fcsync.reconcile(provider, self.cfg(COOKING))
+        self.assertEqual(sync["error"], "")                       # pairing is resolve's record, not a sync failure
+        entry = fastchannels.load_state("p9")["resolved"][COOKING]
+        self.assertNotIn("drm_unfetchable", entry)                # transient never sets the durable mark
+        self.assertNotIn("license_url", entry)                    # uncaptured: next pass retries
+        self.assertFalse(fcsync._captured(entry))
+        self.assertEqual(entry["play_url"], "/play/drm/x.m3u8")   # the bridge still gets its play address
+        # The source recovers: the very next pass retries the resolve and now captures the DRM fields.
+        # (The fake serves /api/channels pages in order, so re-serve them for the second listing.)
+        self.bridged_pages(COOKING)
+        self.fake.set("/preview/drm/x.m3u8", (200, {}, b'#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="https://lic.example/x"\n#EXTINF:6,\n/seg/x.ts\n'))
+        self.fake.requests.clear()
+        sync = fcsync.reconcile(provider, self.cfg(COOKING))
+        self.assertEqual(sync["error"], "")
+        entry = fastchannels.load_state("p9")["resolved"][COOKING]
+        self.assertEqual(entry["license_url"], "https://lic.example/x")
+        self.assertNotIn("drm_unfetchable", entry)
+        self.assertTrue(fcsync._captured(entry))
+        self.assertEqual(len(self.previews(COOKING)), 1)          # retried exactly once on the next pass
+
+    def test_bridged_definite_pairing_failure_stays_captured(self):
+        # A definite 404 sets drm_unfetchable and the entry counts as captured: no later pass re-fetches it.
+        self.bridged_pages(COOKING)
+        provider = self.bridged_provider(COOKING)
+        body = {"play_url": "/play/drm/x.m3u8", "preview_url": "/preview/drm/x.m3u8",
+                "channel": {"source_name": "drm_src", "source_channel_id": "x1",
+                            "requires_drm_bridge": True, "license_url": "https://lic.example/x"}}
+        self.fake.set("/api/channels/%s/preview" % COOKING, (200, JSON, json.dumps(body).encode()))
+        self.fake.set("/preview/drm/x.m3u8", (404, {}, b"not found"))
+        fcsync.reconcile(provider, self.cfg(COOKING))
+        entry = fastchannels.load_state("p9")["resolved"][COOKING]
+        self.assertTrue(entry["drm_unfetchable"])
+        self.assertTrue(fcsync._captured(entry))
+        self.bridged_pages(COOKING)                                 # re-serve the listing for pass two
+        self.fake.requests.clear()
+        fcsync.reconcile(provider, self.cfg(COOKING))
+        self.assertEqual(self.previews(COOKING), [])                # definite: never retried
 
     def test_turns_off_only_what_it_owns(self):
         fastchannels.save_state("p9", {"owned": [AETV]})
@@ -461,11 +634,47 @@ class GuideFillTests(FcCase):
             {"stream_id": "78", "name": "X", "tvg_id": "x"},
             {"stream_id": "79", "name": "Y", "tvg_id": "s.y", "fc_tvg": ""}]})   # only the bridge names it
         state["bridged"]["79"] = "http://wvb.local/fc/s/y/playlist.m3u8"
+        # Captured, naming a preview guide the feed does not: the catalog's feed id wins.
+        state["resolved"] = {"77": {"play_url": "/play/tv.m3u8", "xmltv_id": "preview.tv"}}
         fastchannels.save_state("p9", state)
-        self.assertEqual(fcsync.guide_ids("p9")["77"], {"xmltv_id": "fc.andtv"})
+        self.assertEqual(fcsync.guide_ids("p9")["77"], {"xmltv_id": "fc.andtv", "hints": ["preview.tv"]})
         self.assertNotIn("78", fcsync.guide_ids("p9"))                 # not bridged: only a resolve names its guide
         self.assertNotIn("79", fcsync.guide_ids("p9"))                 # a bridge id is never saved as a guide
         cid = self.add([("p9", "77", {})], {"mode": "gracenote", "station_id": "", "xmltv_id": "fc.andtv",
+                                             "xmltv_provider": "p9"})
+        self.assertEqual(fcsync.fill_guides(self.store, "p9"), 1)
+        g = self.guide(cid)
+        self.assertEqual((g["mode"], g["xmltv_id"]), ("xmltv", "fc.andtv"))
+
+    def test_a_channel_seeded_with_the_preview_id_still_gets_the_feed_guide(self):
+        # A channel created while the catalog carried the preview-resolved tvg-id as its
+        # hint: that hint is this stream's own (guide_ids names it), so the fill replaces
+        # it with the feed's fc_tvg instead of treating it as an existing guide forever.
+        from app.providers import catalog
+        state = fastchannels.load_state("p9")
+        state["bridged"] = {"77": "http://wvb.local/fc/s/tv/playlist.m3u8"}
+        state["resolved"] = {"77": {"play_url": "/play/tv.m3u8", "xmltv_id": "preview.tv"}}
+        fastchannels.save_state("p9", state)
+        catalog.atomic_write_json(catalog.cache_path("p9"), {"fetched_at": "", "groups": ["G"], "streams": [
+            {"stream_id": "77", "name": "&TV", "tvg_id": "preview.tv", "fc_tvg": "fc.andtv"}]})
+        cid = self.add([("p9", "77", {})], {"mode": "gracenote", "station_id": "", "xmltv_id": "preview.tv",
+                                             "xmltv_provider": "p9"})
+        self.assertEqual(fcsync.fill_guides(self.store, "p9"), 1)
+        g = self.guide(cid)
+        self.assertEqual((g["mode"], g["xmltv_id"]), ("xmltv", "fc.andtv"))
+
+    def test_a_channel_seeded_with_the_bridge_id_still_gets_the_feed_guide(self):
+        # Created while only the bridge named the channel: its hint is the bridge's
+        # tvg-id. The catalog carries that id (bridge_tvg) beside fc_tvg, so guide_ids
+        # names it a replaceable own-hint and the fill lands the feed's guide.
+        from app.providers import catalog
+        state = fastchannels.load_state("p9")
+        state["bridged"] = {"77": "http://wvb.local/fc/s/tv/playlist.m3u8"}
+        fastchannels.save_state("p9", state)
+        catalog.atomic_write_json(catalog.cache_path("p9"), {"fetched_at": "", "groups": ["G"], "streams": [
+            {"stream_id": "77", "name": "&TV", "tvg_id": "fc.andtv", "fc_tvg": "fc.andtv",
+             "bridge_tvg": "s.andtv"}]})
+        cid = self.add([("p9", "77", {})], {"mode": "gracenote", "station_id": "", "xmltv_id": "s.andtv",
                                              "xmltv_provider": "p9"})
         self.assertEqual(fcsync.fill_guides(self.store, "p9"), 1)
         g = self.guide(cid)
@@ -497,10 +706,11 @@ class GuideFillTests(FcCase):
         self.syncer._due = None
         self.syncer.reconcile_all()
         self.assertEqual(len(saves), 1)
-        self.assertIsNone(self.syncer._due, "the guide fill must not schedule another reconcile")
         first = dict(self.guide(cid))
-        self.syncer.reconcile_all()
+        self.syncer._due = None   # the timer consumes the scheduled settler before running it
+        self.syncer.reconcile_all()   # the fill's own save may schedule one settling pass
         self.assertEqual(len(saves), 1, "nothing left to fill: no second save")
+        self.assertIsNone(self.syncer._due, "settled: no further reconcile loops")
         self.assertEqual(self.guide(cid), first)
 
 

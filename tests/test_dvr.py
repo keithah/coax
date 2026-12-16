@@ -1,5 +1,6 @@
 """Tests for app.channels_dvr against a fake Channels DVR server on localhost."""
 
+import io
 import json
 import os as _os
 
@@ -15,11 +16,22 @@ import urllib.error
 import urllib.request
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
 
 from app import channels_dvr as dvr
 from app import config as configmod
+from app import dvradmin, dvrmon
 from app import server as servermod
 from app.guide import events, output
+
+
+class _RecordedRequest(tuple):
+    """A recorded request (method, path, body, User-Agent) carrying the raw body and headers.
+
+    The tuple stays length 4 so existing unpacking (``m, p, b, ua``) keeps working; binary
+    and multipart requests are available as ``.raw`` / ``.headers`` (and via
+    ``FakeDvr.raw_requests``). ``body`` is parsed JSON for JSON requests, the raw bytes otherwise.
+    """
 
 
 class FakeDvr:
@@ -30,24 +42,77 @@ class FakeDvr:
         self.sources = {}
         self.lineups = {}
         self.fail = None          # status code to answer every request with
+        self.fail_paths = []      # substrings: a request whose path contains one answers 500 (still recorded)
         self.collections = []     # Channel collections
         self.collections_fail = None
         self.device_channels = {}  # device id -> [answer, ...] of /devices/<id>/channels, the last one repeated
         self.device_guide = {}     # device id -> rows of /devices/<id>/guide
         self.jobs = []             # recording jobs: POST /dvr/jobs/new adds one with an ID, DELETE removes it
         self.padding = {"start": "10", "end": "30"}   # GET /dvr's default padding, strings as Channels DVR sends
+        self.path = "/mnt/channels-dvr"               # GET /dvr's storage path
+        self.last_backup = "2026-12-12T03:00:00Z"     # GET /dvr's last_backup
+        self.backups = [{"Name": "backup-2026-12-11.zip", "Time": "2026-12-11T03:00:00Z"},
+                        {"Name": "backup-2026-12-12.zip", "Time": "2026-12-12T03:00:00Z"}]
+        self.clients = [{"id": "cid-old", "hostname": "Old", "connected": False, "seen_at": 100},
+                        {"id": "cid-live", "hostname": "Live", "connected": True, "seen_at": 200}]
+        self.client_settings = {"global": {"downloads.path": "/mnt/channels-dvr"},
+                                "cid1": {"foo.bar": "baz"},
+                                "cid-empty": {}}
+        self.trash = [{"Name": "deleted-movie.mp4", "deleted": "2026-12-10T00:00:00Z"}]
+        self.missing = [{"id": "missing-1", "path": "/media/missing.mp4"}]
+        self.frames = {"detected": [{"id": "frame-1"}], "count": 1}
+        self.prune_answer = {"pruned": []}              # PUT /dvr/pruner/deleted's answer; tests set it
+        self.up = True                                  # restore state machine: PUT restore/upload sets False, POST /dvr sets True
+        self.fail_restore_answer = False                # one-shot: PUT /backups/restore is recorded then its answer dropped
+        self.reenable_works = True                      # False: POST /dvr answers but the DVR stays down (still-down tests)
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
             def _handle(self, method):
-                length = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(length) if length else b""
-                body = json.loads(raw) if raw else None
-                fake.requests.append((method, self.path, body, self.headers.get("User-Agent")))
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = 0
+                if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+                    raw = b""                                   # restore-upload body (chunked framing)
+                    while True:
+                        size = int(self.rfile.readline().strip() or b"0", 16)
+                        if not size:
+                            self.rfile.readline()               # trailing CRLF after the 0 chunk
+                            break
+                        raw += self.rfile.read(size)
+                        self.rfile.readline()                   # CRLF after each chunk
+                else:
+                    raw = self.rfile.read(length) if length else b""
+                headers = {k: v for k, v in self.headers.items()}
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                body = None
+                if raw:
+                    if "application/json" in ctype or "+json" in ctype or not ctype:
+                        try:
+                            body = json.loads(raw)
+                        except ValueError:
+                            body = raw
+                    else:
+                        body = raw
+                recorded = _RecordedRequest((method, self.path, body, self.headers.get("User-Agent")))
+                recorded.raw = raw
+                recorded.headers = headers
+                fake.requests.append(recorded)
                 status, data = fake.answer(method, self.path, body)
-                payload = json.dumps(data).encode()
+                if getattr(fake, "fail_restore_answer", False) and method == "PUT" \
+                        and self.path == "/backups/restore":
+                    fake.fail_restore_answer = False    # one-shot: recorded above, now drop the answer
+                    self.close_connection = True
+                    return
+                if isinstance(data, (bytes, bytearray)):
+                    payload = bytes(data)
+                    resp_ctype = getattr(fake, "binary_content_type", "application/octet-stream")
+                else:
+                    payload = json.dumps(data).encode()
+                    resp_ctype = "application/json"
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", resp_ctype)
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
@@ -77,9 +142,16 @@ class FakeDvr:
         self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
+    @property
+    def raw_requests(self):
+        """(method, path, raw body, headers) for every recorded request, for binary/multipart routes."""
+        return [(r[0], r[1], getattr(r, "raw", b""), getattr(r, "headers", {})) for r in self.requests]
+
     def answer(self, method, path, body):
         if self.fail:
             return self.fail, {"error": "DVR is unhappy"}
+        if any(part in path for part in (getattr(self, "fail_paths", None) or [])):
+            return 500, {"error": "forced failure"}
         if method == "GET" and path == "/devices":
             return 200, getattr(self, "devices", [])
         prefix = "/providers/m3u/sources/"
@@ -125,7 +197,16 @@ class FakeDvr:
             if what.startswith("guide?") and device in self.device_guide:
                 return 200, self.device_guide[device]
         if path == "/dvr" and method == "GET":
-            return 200, {"padding": self.padding}
+            if not getattr(self, "up", True):
+                return 503, {"error": "dvr is down"}    # restore bounce: down until POST /dvr re-enables it
+            return 200, {"enabled": True, "padding": self.padding, "path": getattr(self, "path", ""),
+                         "last_backup": getattr(self, "last_backup", "")}
+        if path == "/dvr" and method == "POST":
+            if getattr(self, "reenable_works", True):
+                self.up = True
+                if isinstance(body, dict) and body.get("path"):
+                    self.path = body["path"]
+            return 200, True
         if path == "/dvr/jobs" and method == "GET":
             return 200, self.jobs
         if path == "/dvr/jobs/new" and method == "POST":
@@ -140,10 +221,60 @@ class FakeDvr:
             return 200, True
         if path == "/dvr/lineups" and method == "GET":
             return 200, self.lineups
+        if path == "/dvr/lineups/X-VIRTUAL" and method == "PUT":
+            return 200, True
         if path.startswith("/dvr/lineups/") and method == "PUT":
             return 200, {}
         if path == "/dvr/guide?force=true" and method == "PUT":
             return 200, True
+        if path == "/dvr/pruner/deleted" and method == "PUT":
+            return 200, getattr(self, "prune_answer", {"pruned": []})
+        if method == "PUT" and path in ("/dvr/scanner/scan", "/dvr/scanner/imports/prune",
+                                        "/dvr/database/reindex", "/dvr/movieinfo/update",
+                                        "/dvr/fingerprint", "/dvr/guide", "/dvr/guide/stations",
+                                        "/dvr/frames?scope=detected"):
+            return 200, True                      # body-less maintenance PUTs answer true
+        if method == "DELETE" and path == "/dvr/cache":
+            return 200, True
+        if method == "GET" and path == "/dvr/clients/info":
+            return 200, getattr(self, "clients", [])
+        if method == "GET" and path.startswith("/dvr/clients/settings/"):
+            cid = unquote(path[len("/dvr/clients/settings/"):].split("/", 1)[0])
+            settings = getattr(self, "client_settings", {})
+            return 200, settings.get(cid)   # 200 null for an unknown cid, {} for a known all-defaults one
+        if method in ("PUT", "DELETE") and path.startswith("/dvr/clients/settings/"):
+            return 200, True                # client-setting write (value segment optional: bare PUT and DELETE)
+        if method == "PUT" and path.startswith("/dvr/clients/info/") and path.endswith("/alias"):
+            return 200, True                # rename: PUT /dvr/clients/info/<cid>/alias {"Alias": ...}
+        if method == "DELETE" and path.startswith("/dvr/clients/info/"):
+            return 200, True                # remove client
+        if method == "POST" and path == "/backups":
+            return 200, True
+        if method == "PUT" and path == "/backups/restore":
+            self.up = False                             # restoring stops the DVR server (the bounce)
+            return 200, True
+        if method == "POST" and path == "/backups/restore/upload":
+            self.up = False
+            return 200, True
+        if method == "DELETE" and path.startswith("/backups?"):
+            name = parse_qs(urlparse(path).query).get("Name", [None])[0]
+            self.backups = [b for b in getattr(self, "backups", []) if b.get("Name") != name]
+            return 200, True
+        if method == "GET" and path.startswith("/backups/download"):
+            name = parse_qs(urlparse(path).query).get("name", [None])[0]
+            if name is not None and name not in [b.get("Name") for b in getattr(self, "backups", [])]:
+                return 404, {"error": "no such backup"}
+            return 200, b"PK\x03\x04fake-backup-zip"
+        if method == "GET" and (path == "/backups" or path.startswith("/backups?")):
+            if "Path" not in parse_qs(urlparse(path).query):
+                return 200, []
+            return 200, getattr(self, "backups", [])
+        if method == "GET" and path.startswith("/dvr/files?"):
+            return 200, getattr(self, "trash", [])
+        if method == "GET" and path.startswith("/dvr/pruner/deleted"):
+            return 200, getattr(self, "missing", [])
+        if method == "GET" and path.startswith("/dvr/frames"):
+            return 200, getattr(self, "frames", {})
         return 404, {"error": "no route"}
 
     def calls(self):
@@ -192,6 +323,1858 @@ class DvrTestCase(unittest.TestCase):
         dvr.LOOKUP_DELAY = self._delay
         self.fake.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class DvrAdminReadTests(DvrTestCase):
+    """app/dvradmin.py reads: stateless request/response over channels_dvr._call."""
+
+    def cfg(self):
+        return self.store.get()
+
+    def test_clients_path_matches_dvrmon(self):
+        self.assertEqual(dvradmin.CLIENTS_PATH, "/dvr/clients/info")
+        self.assertEqual(dvradmin.CLIENTS_PATH, dvrmon.PATHS["clients"])
+
+    def test_backups_list_uses_database_path_and_stats_false_and_maps_names(self):
+        result = dvradmin.backups_list(self.cfg())
+        self.assertEqual(result, {
+            "backups": [{"name": "backup-2026-12-11.zip", "time": "2026-12-11T03:00:00Z"},
+                        {"name": "backup-2026-12-12.zip", "time": "2026-12-12T03:00:00Z"}],
+            "path": self.fake.path,
+            "last_backup": self.fake.last_backup,
+        })
+        calls = self.fake.calls()
+        self.assertEqual(calls[0], ("GET", "/dvr"))
+        self.assertEqual(calls[1][0], "GET")
+        self.assertTrue(calls[1][1].startswith("/backups?"), calls)
+        qs = parse_qs(urlparse(calls[1][1]).query)
+        self.assertEqual(qs["Path"], [self.fake.path.rstrip("/") + "/Database"])
+        self.assertEqual(qs["stats"], ["false"])
+
+    def test_backups_list_strips_a_trailing_slash_from_the_dvr_path(self):
+        self.fake.path = "/mnt/channels-dvr/"
+        result = dvradmin.backups_list(self.cfg())
+        self.assertEqual(result["path"], "/mnt/channels-dvr/")
+        qs = parse_qs(urlparse(self.fake.calls()[-1][1]).query)
+        self.assertEqual(qs["Path"], ["/mnt/channels-dvr/Database"])
+
+    def test_clients_list_sorts_connected_first_then_seen_at_descending(self):
+        self.fake.clients = [
+            {"id": "stale-new", "seen_at": 9999},                              # missing connected: not connected
+            {"id": "conn-old", "connected": True, "seen_at": 100},
+            {"id": "conn-new", "connected": True, "seen_at": 300},
+            {"id": "stale-old", "connected": False, "seen_at": 200},
+            {"id": "stale-mid", "connected": False, "seen_at": 500},
+            {"id": "conn-no-seen", "connected": True},                         # seen_at counts as 0
+        ]
+        result = dvradmin.clients_list(self.cfg())
+        self.assertEqual([c["id"] for c in result["clients"]],
+                         ["conn-new", "conn-old", "conn-no-seen", "stale-new", "stale-mid", "stale-old"])
+        self.assertEqual(result["total"], 6)
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/info")])
+
+    def test_client_settings_global_normal_and_all_defaults(self):
+        self.assertEqual(dvradmin.client_settings(self.cfg(), "global"),
+                         {"downloads.path": "/mnt/channels-dvr"})
+        self.assertEqual(dvradmin.client_settings(self.cfg(), "cid1"), {"foo.bar": "baz"})
+        self.assertEqual(dvradmin.client_settings(self.cfg(), "cid-empty"), {})
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr/clients/settings/global"),
+            ("GET", "/dvr/clients/settings/cid1"),
+            ("GET", "/dvr/clients/settings/cid-empty"),
+        ])
+
+    def test_client_settings_unknown_cid_raises_404(self):
+        with self.assertRaises(dvr.DvrError) as ctx:
+            dvradmin.client_settings(self.cfg(), "nope")
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/nope")])
+
+    def test_client_settings_rejects_dot_and_slash_cid_segments(self):
+        # _cid guards the read path too: a slash or dot-segment cid can never become a
+        # path traversal to /dvr/clients (the write paths already rejected these).
+        for cid in ("a/b c", "..", "."):
+            with self.assertRaises(dvr.DvrError) as ctx:
+                dvradmin.client_settings(self.cfg(), cid)
+            self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(self.fake.calls(), [])
+
+    def test_client_settings_null_via_injected_call_raises_404(self):
+        seen = []
+
+        def call(cfg, method, path, body=None, timeout=None, missing_ok=False):
+            seen.append((method, path, missing_ok))
+            return None
+        with self.assertRaises(dvr.DvrError) as ctx:
+            dvradmin.client_settings(self.cfg(), "ghost", call=call)
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(seen, [("GET", "/dvr/clients/settings/ghost", True)])
+
+    def test_trash_missing_and_frames_pass_through_raw(self):
+        self.assertEqual(dvradmin.trash_list(self.cfg()), self.fake.trash)
+        self.assertEqual(dvradmin.missing_content(self.cfg()), self.fake.missing)
+        self.assertEqual(dvradmin.frames_status(self.cfg()), self.fake.frames)
+        calls = self.fake.calls()
+        trash_qs = parse_qs(urlparse(calls[0][1]).query)
+        self.assertEqual(urlparse(calls[0][1]).path, "/dvr/files")
+        self.assertEqual(trash_qs["deleted"], ["1"])
+        self.assertEqual(trash_qs["raw"], ["false"])
+        self.assertEqual(trash_qs["sort"], ["date_deleted"])
+        self.assertEqual(trash_qs["limit"], ["100"])
+        self.assertEqual(calls[1], ("GET", "/dvr/pruner/deleted?raw=false"))
+        self.assertEqual(calls[2], ("GET", "/dvr/frames?scope=detected"))
+
+    def test_every_read_with_the_dvr_switched_off_raises_400_and_records_no_request(self):
+        def off(cfg):
+            cfg["channels_dvr"]["enabled"] = False
+        self.store.update(off)
+        cfg = self.cfg()
+        reads = [
+            lambda: dvradmin.backups_list(cfg),
+            lambda: dvradmin.clients_list(cfg),
+            lambda: dvradmin.client_settings(cfg, "global"),
+            lambda: dvradmin.trash_list(cfg),
+            lambda: dvradmin.missing_content(cfg),
+            lambda: dvradmin.frames_status(cfg),
+        ]
+        self.fake.requests.clear()
+        for read in reads:
+            with self.assertRaises(dvr.DvrError) as ctx:
+                read()
+            self.assertEqual(ctx.exception.status, 400)
+            self.assertIn("switched off", ctx.exception.message)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_handler_records_raw_body_and_headers_without_crashing_on_non_json(self):
+        payload = b"\x00\x01binary\r\n--not-a-boundary\xff"
+        # /backups/restore/upload is a real fake route now (Task 4), so the still-unknown
+        # path /no-such-route carries the original raw-record intent.
+        req = urllib.request.Request(
+            self.fake.url + "/no-such-route", data=payload, method="POST",
+            headers={"Content-Type": "multipart/form-data; boundary=X", "X-Test": "yes"})
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(req, timeout=5)
+        recorded = self.fake.requests[-1]
+        self.assertEqual(recorded.raw, payload)
+        self.assertEqual(recorded[2], payload)          # non-JSON body stays raw bytes, never json.loads
+        headers = {k.lower(): v for k, v in recorded.headers.items()}
+        self.assertIn("multipart/form-data", headers["content-type"])
+        self.assertEqual(headers["x-test"], "yes")
+        self.assertEqual(self.fake.raw_requests[-1], ("POST", recorded[1], payload, recorded.headers))
+        # A malformed JSON body is recorded raw too, not a handler crash.
+        req = urllib.request.Request(
+            self.fake.url + "/dvr/frames", data=b"{not json", method="POST",
+            headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(self.fake.requests[-1].raw, b"{not json")
+        self.assertEqual(self.fake.requests[-1][2], b"{not json")
+
+    def test_handler_returns_bytes_answers_raw(self):
+        self.fake.answer = lambda method, path, body: (200, b"PK\x03\x04zip")
+        with urllib.request.urlopen(self.fake.url + "/backups/download?name=x.zip", timeout=5) as resp:
+            self.assertEqual(resp.read(), b"PK\x03\x04zip")
+            self.assertIn("application/octet-stream", resp.headers.get("Content-Type", ""))
+
+
+class DvrAdminMaintenanceTests(DvrTestCase):
+    """app/dvradmin.py maintenance: a closed allowlist of body-less PUTs (plus prune-deleted
+    with ids), guide-force behind confirm, and DELETE /dvr/guide pinned unreachable."""
+
+    EXPECTED = {
+        "scan":          ("PUT", "/dvr/scanner/scan", False),
+        "prune-imports": ("PUT", "/dvr/scanner/imports/prune", False),
+        "reindex":       ("PUT", "/dvr/database/reindex", False),
+        "movieinfo":     ("PUT", "/dvr/movieinfo/update", False),
+        "fingerprint":   ("PUT", "/dvr/fingerprint", False),
+        "guide-fetch":   ("PUT", "/dvr/guide", False),
+        "guide-force":   ("PUT", "/dvr/guide?force=true", True),
+        "virtual":       ("PUT", "/dvr/lineups/X-VIRTUAL", False),
+        "logos":         ("PUT", "/dvr/guide/stations", False),
+        "frames":        ("PUT", "/dvr/frames?scope=detected", False),
+        "clear-cache":   ("DELETE", "/dvr/cache", False),
+        "prune-deleted": ("PUT", "/dvr/pruner/deleted", False),
+    }
+
+    def cfg(self):
+        return self.store.get()
+
+    def test_allowlist_is_exactly_the_captured_twelve_actions(self):
+        self.assertEqual(dvradmin.MAINTENANCE, self.EXPECTED)
+        self.assertEqual(list(dvradmin.MAINTENANCE), list(self.EXPECTED))
+
+    def test_no_delete_guide_entry_exists_in_the_allowlist(self):
+        # PIN: DELETE /dvr/guide (delete & recreate database) is excluded in v1.
+        self.assertNotIn(("DELETE", "/dvr/guide"), dvradmin.MAINTENANCE.values())
+        for method, path, _needs_confirm in dvradmin.MAINTENANCE.values():
+            self.assertFalse(method == "DELETE" and path == "/dvr/guide",
+                             "DELETE /dvr/guide must never be reachable: %r" % (dvradmin.MAINTENANCE,))
+        for action in ("delete-guide", "guide-delete"):
+            self.assertNotIn(action, dvradmin.MAINTENANCE)
+
+    def test_each_bodyless_action_issues_exactly_its_captured_call(self):
+        for action, (method, path, needs_confirm) in self.EXPECTED.items():
+            if action in ("guide-force", "prune-deleted"):
+                continue                      # covered separately (confirm / ids)
+            with self.subTest(action=action):
+                self.fake.requests.clear()
+                result = dvradmin.maintenance(self.cfg(), action)
+                self.assertEqual(result, {"ok": True, "action": action, "result": True})
+                self.assertEqual(self.fake.calls(), [(method, path)])
+                self.assertIsNone(self.fake.requests[-1][2])     # body-less: no body sent
+
+    def test_guide_force_with_confirm_issues_its_call(self):
+        result = dvradmin.maintenance(self.cfg(), "guide-force", confirm=True)
+        self.assertEqual(result, {"ok": True, "action": "guide-force", "result": True})
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/guide?force=true")])
+        self.assertIsNone(self.fake.requests[-1][2])
+
+    def test_guide_force_without_confirm_is_400_with_zero_calls(self):
+        for confirm in (False, None, 0, "", 1, "true", "false", [], [True]):
+            with self.subTest(confirm=confirm):
+                self.fake.requests.clear()
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin.maintenance(self.cfg(), "guide-force", confirm=confirm)
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(self.fake.requests, [])
+        self.fake.requests.clear()
+        with self.assertRaises(dvr.DvrError) as ctx:
+            dvradmin.maintenance(self.cfg(), "guide-force")      # confirm omitted
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_guide_force_uses_refresh_timeout_and_others_use_the_default(self):
+        seen = []
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body, timeout))
+            return True
+        dvradmin.maintenance(self.cfg(), "guide-force", confirm=True, call=call)
+        dvradmin.maintenance(self.cfg(), "scan", call=call)
+        dvradmin.prune_missing(self.cfg(), ["a"], call=call)
+        self.assertEqual(seen, [
+            ("PUT", "/dvr/guide?force=true", None, dvr.REFRESH_TIMEOUT),
+            ("PUT", "/dvr/scanner/scan", None, "__unset__"),       # _call's own default applies
+            ("PUT", "/dvr/pruner/deleted", {"ids": ["a"]}, "__unset__"),
+        ])
+        self.assertEqual(dvr.REFRESH_TIMEOUT, 30)
+
+    def test_unknown_actions_are_400_with_zero_calls_and_no_delete(self):
+        for action in ("guide-delete", "delete-guide", "../dvr/guide", "", "SCAN", "guide_force"):
+            with self.subTest(action=action):
+                self.fake.requests.clear()
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin.maintenance(self.cfg(), action, confirm=True, ids=["a"])
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(self.fake.requests, [])
+        self.assertFalse(any(m == "DELETE" for m, _p in self.fake.calls()))
+
+    def test_maintenance_result_is_the_raw_dvr_answer(self):
+        def call(cfg, method, path, body=None, timeout=None, missing_ok=False):
+            return "started"
+        result = dvradmin.maintenance(self.cfg(), "scan", call=call)
+        self.assertEqual(result, {"ok": True, "action": "scan", "result": "started"})
+
+    def test_prune_missing_reconciles_against_the_pruned_answer_in_requested_order(self):
+        self.fake.prune_answer = {"pruned": ["b"]}
+        result = dvradmin.prune_missing(self.cfg(), ["a", "b", "c"])
+        self.assertEqual(result, {"requested": ["a", "b", "c"], "pruned": ["b"], "not_pruned": ["a", "c"]})
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/pruner/deleted")])
+        self.assertEqual(self.fake.requests[-1][2], {"ids": ["a", "b", "c"]})
+
+    def test_prune_missing_dedupes_preserving_first_seen_order(self):
+        # The DVR answers in its own order and may name ids never requested: both are
+        # reconciled back into requested order, extras ignored.
+        self.fake.prune_answer = {"pruned": ["c", "x", "b"]}
+        result = dvradmin.prune_missing(self.cfg(), ["b", "a", "b", "c", "a"])
+        self.assertEqual(result, {"requested": ["b", "a", "c"], "pruned": ["b", "c"], "not_pruned": ["a"]})
+        self.assertEqual(self.fake.requests[-1][2], {"ids": ["b", "a", "c"]})
+
+    def test_prune_missing_without_a_pruned_list_reports_everything_not_pruned(self):
+        # Documented behaviour: an answer with no usable "pruned" list is treated as
+        # pruned == [], so every requested id is reported not_pruned (left alone) —
+        # never retried or trashed again.
+        for answer in ({}, {"other": ["a"]}, {"pruned": None}, {"pruned": "a"}, True):
+            with self.subTest(answer=answer):
+                self.fake.prune_answer = answer
+                self.fake.requests.clear()
+                result = dvradmin.prune_missing(self.cfg(), ["a", "b"])
+                self.assertEqual(result, {"requested": ["a", "b"], "pruned": [], "not_pruned": ["a", "b"]})
+                self.assertEqual(self.fake.calls(), [("PUT", "/dvr/pruner/deleted")])
+
+    def test_prune_missing_validates_ids_before_any_call(self):
+        for ids in (None, [], "a", 123, ("a",), ["a", 1], [""], ["a", ""], ["a", None], [b"a"], [True]):
+            with self.subTest(ids=ids):
+                self.fake.requests.clear()
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin.prune_missing(self.cfg(), ids)
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(self.fake.requests, [])
+
+    def test_prune_deleted_via_maintenance_routes_to_prune_missing(self):
+        self.fake.prune_answer = {"pruned": ["a"]}
+        result = dvradmin.maintenance(self.cfg(), "prune-deleted", ids=["a", "b"])
+        self.assertEqual(result, {"requested": ["a", "b"], "pruned": ["a"], "not_pruned": ["b"]})
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/pruner/deleted")])
+        self.assertEqual(self.fake.requests[-1][2], {"ids": ["a", "b"]})
+
+    def test_prune_deleted_via_maintenance_without_ids_is_400_with_zero_calls(self):
+        for ids in (None, [], "a"):
+            with self.subTest(ids=ids):
+                self.fake.requests.clear()
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin.maintenance(self.cfg(), "prune-deleted", ids=ids)
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(self.fake.requests, [])
+
+    def test_maintenance_and_prune_with_the_dvr_switched_off_are_400_and_record_no_request(self):
+        def off(cfg):
+            cfg["channels_dvr"]["enabled"] = False
+        self.store.update(off)
+        cfg = self.cfg()
+        self.fake.requests.clear()
+        attempts = [
+            lambda: dvradmin.maintenance(cfg, "scan"),
+            lambda: dvradmin.maintenance(cfg, "guide-force", confirm=True),
+            lambda: dvradmin.maintenance(cfg, "prune-deleted", ids=["a"]),
+            lambda: dvradmin.maintenance(cfg, "delete-guide", confirm=True),   # require_on runs first
+            lambda: dvradmin.prune_missing(cfg, ["a"]),
+        ]
+        for attempt in attempts:
+            with self.assertRaises(dvr.DvrError) as ctx:
+                attempt()
+            self.assertEqual(ctx.exception.status, 400)
+            self.assertIn("switched off", ctx.exception.message)
+        self.assertEqual(self.fake.requests, [])
+
+
+class DvrAdminClientWriteTests(DvrTestCase):
+    """app/dvradmin.py client writes: per-key settings URLs (bare PUT "" vs DELETE None),
+    rename via /alias, remove behind confirm, copy/reset loops, sidebar and channel
+    collections. Core only — no routes/UI yet; every write is maintainer-gated first."""
+
+    NAV_KEY = "serverside.navigationitems"
+    COLLECTIONS_KEY = "serverside.channelcollections"
+
+    def cfg(self):
+        return self.store.get()
+
+    def assert400NoCalls(self, fn):
+        self.fake.requests.clear()
+        with self.assertRaises(dvr.DvrError) as ctx:
+            fn()
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(self.fake.requests, [])
+
+    # -- catalog ---------------------------------------------------------------
+
+    def test_catalog_keys_are_the_134_bundle_keys_excluding_the_two_direct_keys(self):
+        # Provenance: SETTINGS in app/web/pages/clientSettingsCatalog.js, itself ported from
+        # the DVR web-UI bundle clientSettings-VomK4BQP.js (134 expanded keys). The two
+        # direct-bound keys are exported constants there, NOT catalog entries.
+        self.assertIsInstance(dvradmin.CATALOG_KEYS, frozenset)
+        self.assertEqual(len(dvradmin.CATALOG_KEYS), 134)
+        self.assertIn("serverside.sourcelist", dvradmin.CATALOG_KEYS)
+        self.assertIn("serverside.labelblocklist", dvradmin.CATALOG_KEYS)
+        self.assertIn("serverside.labelallowlist", dvradmin.CATALOG_KEYS)
+        self.assertEqual(dvradmin.NAVIGATION_ITEMS_KEY, self.NAV_KEY)
+        self.assertEqual(dvradmin.CHANNEL_COLLECTIONS_KEY, self.COLLECTIONS_KEY)
+        self.assertNotIn(self.NAV_KEY, dvradmin.CATALOG_KEYS)
+        self.assertNotIn(self.COLLECTIONS_KEY, dvradmin.CATALOG_KEYS)
+        catalog_js = os.path.join(os.path.dirname(__file__), "..",
+                                  "app", "web", "pages", "clientSettingsCatalog.js")
+        import re
+        import io
+        with io.open(catalog_js, encoding="utf-8") as fh:
+            js_keys = re.findall(r'\{"key": "([^"]+)"', fh.read())
+        self.assertEqual(len(js_keys), 134)
+        self.assertEqual(set(js_keys), dvradmin.CATALOG_KEYS)   # no drift from the JS catalog
+
+    # -- validators --------------------------------------------------------------
+
+    def test_validators_accept_global_and_boundary_lengths(self):
+        self.assertEqual(dvradmin._cid("global"), "global")
+        self.assertEqual(dvradmin._cid("x" * 128), "x" * 128)
+        self.assertEqual(dvradmin._cid("a..b"), "a..b")          # only bare "." / ".." are refused
+        self.assertEqual(dvradmin._key("x" * 200), "x" * 200)
+        self.assertEqual(dvradmin._key("foo.bar-baz_qux"), "foo.bar-baz_qux")
+
+    def test_bad_cids_are_400_with_zero_calls(self):
+        for cid in ("", ".", "..", "a/b", "a\\b", "a\x00b", "x" * 129, None, 123, ["a"], True):
+            with self.subTest(cid=cid):
+                self.assert400NoCalls(lambda cid=cid: dvradmin.set_client_setting(
+                    self.cfg(), cid, "foo.bar", "v"))
+
+    def test_dot_segment_values_are_400_with_zero_calls(self):
+        # A "." / ".." value would travel as a bare dot segment (quote leaves dots
+        # unreserved): the path itself would change instead of naming a value.
+        for value in (".", ".."):
+            with self.subTest(value=value):
+                self.assert400NoCalls(lambda value=value: dvradmin.set_client_setting(
+                    self.cfg(), "cid1", "foo.bar", value))
+
+    def test_bad_keys_are_400_with_zero_calls(self):
+        for key in ("", ".", "..", "a/b", "a b", "a\tb", "a\nb", "a\x01b", "a\x7fb", "x" * 201, None, 123, ["a"]):
+            with self.subTest(key=key):
+                self.assert400NoCalls(lambda key=key: dvradmin.set_client_setting(
+                    self.cfg(), "cid1", key, "v"))
+
+    def test_key_with_query_or_fragment_chars_is_quoted_into_one_segment(self):
+        # P1: a key like "a?b" must not be able to inject a query string (or a fragment,
+        # or a percent-encoded traversal) into the settings path: with safe="" it lands
+        # percent-encoded in its own segment, and the path keeps exactly three segments.
+        for key, quoted in (("a?b", "a%3Fb"), ("a#b", "a%23b"), ("a%b", "a%25b"),
+                            ("a&b", "a%26b"), ("a..b", "a..b")):
+            with self.subTest(key=key):
+                self.fake.requests.clear()
+                dvradmin.set_client_setting(self.cfg(), "cid1", key, "v")
+                calls = self.fake.calls()
+                self.assertEqual(calls, [("PUT", "/dvr/clients/settings/cid1/%s/v" % quoted)])
+                path = urlparse(calls[0][1]).path
+                self.assertEqual(path.split("/"), ["", "dvr", "clients", "settings", "cid1", quoted, "v"])
+                self.assertEqual(urlparse(calls[0][1]).query, "")
+                self.assertEqual(urlparse(calls[0][1]).fragment, "")
+        # ".." and "." as a whole key are rejected outright (above, zero calls); a dotted
+        # key only differs from them by carrying real segments, and dots survive quoting.
+
+    # -- set_client_setting ---------------------------------------------------------
+
+    def test_set_client_setting_quotes_value_and_cid_but_not_the_dotted_key(self):
+        result = dvradmin.set_client_setting(self.cfg(), "cid1", "foo.bar", "a/b c&d")
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/cid1/foo.bar/a%2Fb%20c%26d")])
+        self.assertIsNone(self.fake.requests[-1][2])     # value travels in the path, no body
+        self.fake.requests.clear()
+        dvradmin.set_client_setting(self.cfg(), "a b", "foo.bar", "v")
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/a%20b/foo.bar/v")])
+
+    def test_set_client_setting_empty_value_is_a_bare_put_with_no_trailing_segment(self):
+        # The empty-vs-inherit distinction is load-bearing: "" is a bare PUT (path ends at
+        # the key, no trailing slash/segment), never a DELETE.
+        result = dvradmin.set_client_setting(self.cfg(), "cid1", "foo.bar", "")
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/clients/settings/cid1/foo.bar")])
+        self.assertFalse(self.fake.calls()[0][1].endswith("/"))
+
+    def test_set_client_setting_none_is_delete(self):
+        result = dvradmin.set_client_setting(self.cfg(), "cid1", "foo.bar", None)
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(), [("DELETE", "/dvr/clients/settings/cid1/foo.bar")])
+
+    def test_set_client_setting_global_cid_passes(self):
+        dvradmin.set_client_setting(self.cfg(), "global", "foo.bar", "v")
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/global/foo.bar/v")])
+
+    def test_set_client_setting_rejects_non_string_non_none_values(self):
+        for value in (0, 1, 1.5, True, False, ["x"], {"x": 1}, b"x"):
+            with self.subTest(value=value):
+                self.assert400NoCalls(lambda value=value: dvradmin.set_client_setting(
+                    self.cfg(), "cid1", "foo.bar", value))
+
+    def test_fail_paths_hook_records_the_call_and_answers_500(self):
+        self.fake.fail_paths = ["/foo.bar/"]
+        with self.assertRaises(dvr.DvrError) as ctx:
+            dvradmin.set_client_setting(self.cfg(), "cid1", "foo.bar", "v")
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertIn("500", ctx.exception.message)
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/cid1/foo.bar/v")])   # recorded despite the 500
+        self.fake.fail_paths = []
+        self.fake.requests.clear()
+        dvradmin.set_client_setting(self.cfg(), "cid1", "foo.bar", "v")       # clearing the hook heals it
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/cid1/foo.bar/v")])
+
+    # -- rename / remove ------------------------------------------------------------
+
+    def test_rename_client_puts_alias_body_to_the_alias_path(self):
+        # Corrected Dec 14 shape (bundle-ruled): PUT /dvr/clients/info/<cid>/alias
+        # {"Alias": ...} — not a bare PUT to /dvr/clients/info/<cid>.
+        result = dvradmin.rename_client(self.cfg(), "cid1", "Living Room")
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/clients/info/cid1/alias")])
+        self.assertEqual(self.fake.requests[-1][2], {"Alias": "Living Room"})
+
+    def test_rename_client_allows_slashes_in_the_alias_because_it_is_a_json_body(self):
+        # Documented decision: the alias travels in a JSON body, not a path segment, so
+        # unlike _cid it may contain "/" and "\\"; it is still bounded like _cid
+        # (non-empty string, at most 128 chars, no NUL/control characters).
+        dvradmin.rename_client(self.cfg(), "cid1", "Living / Room \\ TV")
+        self.assertEqual(self.fake.requests[-1][2], {"Alias": "Living / Room \\ TV"})
+
+    def test_rename_client_validates_alias_and_cid_before_any_call(self):
+        for alias in ("", "   ", None, 123, True, ["x"], "x" * 129, "a\x00b", "a\x01b"):
+            with self.subTest(alias=alias):
+                self.assert400NoCalls(lambda alias=alias: dvradmin.rename_client(
+                    self.cfg(), "cid1", alias))
+        for cid in ("", "..", "a/b"):
+            with self.subTest(cid=cid):
+                self.assert400NoCalls(lambda cid=cid: dvradmin.rename_client(
+                    self.cfg(), cid, "Fine"))
+
+    def test_remove_client_requires_confirm_true_exactly(self):
+        for confirm in (False, None, 0, "", 1, "true"):
+            with self.subTest(confirm=confirm):
+                self.assert400NoCalls(lambda confirm=confirm: dvradmin.remove_client(
+                    self.cfg(), "cid1", confirm=confirm))
+        self.assert400NoCalls(lambda: dvradmin.remove_client(self.cfg(), "cid1"))   # omitted
+        self.assert400NoCalls(lambda: dvradmin.remove_client(self.cfg(), "a/b", confirm=True))
+        result = dvradmin.remove_client(self.cfg(), "cid1", confirm=True)
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(), [("DELETE", "/dvr/clients/info/cid1")])
+
+    # -- copy -------------------------------------------------------------------------
+
+    def test_copy_settings_applies_sorted_source_keys_to_the_destination(self):
+        self.fake.client_settings["src"] = {"z.last": "2", "a.first": "1", "m.mid": "x/y"}
+        result = dvradmin.copy_settings(self.cfg(), "src", "dst")
+        self.assertEqual(result, {"applied": ["a.first", "m.mid", "z.last"], "failures": []})
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr/clients/settings/src"),
+            ("PUT", "/dvr/clients/settings/dst/a.first/1"),
+            ("PUT", "/dvr/clients/settings/dst/m.mid/x%2Fy"),
+            ("PUT", "/dvr/clients/settings/dst/z.last/2"),
+        ])
+
+    def test_copy_settings_per_key_failure_is_collected_and_the_rest_apply(self):
+        self.fake.client_settings["src"] = {"bad.key": "x", "good.key": "y", "also.key": "z"}
+        self.fake.fail_paths = ["/dst/bad.key/"]     # only the dst write for bad.key fails
+        result = dvradmin.copy_settings(self.cfg(), "src", "dst")   # never raises for a per-key failure
+        self.assertEqual(result["applied"], ["also.key", "good.key"])
+        self.assertEqual(len(result["failures"]), 1)
+        self.assertEqual(result["failures"][0]["key"], "bad.key")
+        self.assertIn("500", result["failures"][0]["error"])
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr/clients/settings/src"),
+            ("PUT", "/dvr/clients/settings/dst/also.key/z"),
+            ("PUT", "/dvr/clients/settings/dst/bad.key/x"),      # attempted (and recorded), collected
+            ("PUT", "/dvr/clients/settings/dst/good.key/y"),
+        ])
+
+    def test_copy_settings_typed_source_values_are_copied_as_strings(self):
+        # The DVR answers typed JSON (bool/number/string); the write path takes strings,
+        # so copy converts (true/false, plain decimals) instead of failing every typed key.
+        self.fake.client_settings["src"] = {"a.num": 1, "b.str": "x", "c.bool": True, "d.float": 1.5}
+        result = dvradmin.copy_settings(self.cfg(), "src", "dst")
+        self.assertEqual(result["applied"], ["a.num", "b.str", "c.bool", "d.float"])
+        self.assertEqual(result["failures"], [])
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr/clients/settings/src"),
+            ("PUT", "/dvr/clients/settings/dst/a.num/1"),
+            ("PUT", "/dvr/clients/settings/dst/b.str/x"),
+            ("PUT", "/dvr/clients/settings/dst/c.bool/true"),
+            ("PUT", "/dvr/clients/settings/dst/d.float/1.5"),
+        ])
+
+    def test_copy_settings_source_get_failure_raises_and_writes_nothing(self):
+        self.fake.client_settings["src"] = {"a.first": "1"}
+        self.fake.fail = 500
+        with self.assertRaises(dvr.DvrError) as ctx:
+            dvradmin.copy_settings(self.cfg(), "src", "dst")
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/src")])
+        self.fake.fail = None
+        self.fake.requests.clear()
+        with self.assertRaises(dvr.DvrError) as ctx:      # unknown source client: explicit 404, still no writes
+            dvradmin.copy_settings(self.cfg(), "ghost", "dst")
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/ghost")])
+
+    def test_copy_settings_validates_both_ids_before_the_get(self):
+        self.assert400NoCalls(lambda: dvradmin.copy_settings(self.cfg(), "a/b", "dst"))
+        self.assert400NoCalls(lambda: dvradmin.copy_settings(self.cfg(), "src", ".."))
+        self.assert400NoCalls(lambda: dvradmin.copy_settings(self.cfg(), "", ""))
+
+    # -- reset --------------------------------------------------------------------------
+
+    def test_reset_settings_deletes_only_catalog_keys_and_reports_exactly_the_two_skipped(self):
+        self.fake.client_settings["cid1"] = {
+            "serverside.sourcelist": "srcs",              # catalog serverside.* key: reset
+            "library.showlibrarytab": "true",             # catalog (deprecated, still catalog): reset
+            "serverside.navigationitems": "channels:Home",
+            "serverside.channelcollections": "slug1",
+            "custom.unknown": "keepme",                   # non-catalog, non-excluded: left alone entirely
+            "foo.bar": "baz",                             # non-catalog: left alone entirely
+        }
+        result = dvradmin.reset_settings(self.cfg(), "cid1")
+        # Exactly the plan shape — non-catalog left-alone keys are in none of the three lists.
+        self.assertEqual(set(result), {"reset", "skipped", "failures"})
+        self.assertEqual(result, {
+            "reset": ["library.showlibrarytab", "serverside.sourcelist"],
+            "skipped": ["serverside.navigationitems", "serverside.channelcollections"],
+            "failures": [],
+        })
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr/clients/settings/cid1"),
+            ("DELETE", "/dvr/clients/settings/cid1/library.showlibrarytab"),
+            ("DELETE", "/dvr/clients/settings/cid1/serverside.sourcelist"),
+        ])
+        deleted = [p for m, p in self.fake.calls() if m == "DELETE"]
+        for untouched in ("navigationitems", "channelcollections", "custom.unknown", "foo.bar"):
+            self.assertFalse(any(untouched in p for p in deleted), deleted)
+
+    def test_reset_settings_collects_per_key_failures(self):
+        self.fake.client_settings["cid1"] = {
+            "library.showlibrarytab": "true",
+            "serverside.sourcelist": "srcs",
+            "serverside.navigationitems": "channels:Home",
+        }
+        self.fake.fail_paths = ["/serverside.sourcelist"]   # the GET path does not contain it; the DELETE does
+        result = dvradmin.reset_settings(self.cfg(), "cid1")   # never raises for a per-key failure
+        self.assertEqual(result["reset"], ["library.showlibrarytab"])
+        self.assertEqual(result["skipped"], ["serverside.navigationitems"])
+        self.assertEqual(len(result["failures"]), 1)
+        self.assertEqual(result["failures"][0]["key"], "serverside.sourcelist")
+        self.assertIn("500", result["failures"][0]["error"])
+
+    def test_reset_settings_reports_no_skipped_when_the_direct_keys_are_not_set(self):
+        self.fake.client_settings["cid1"] = {"library.showlibrarytab": "true",
+                                             "custom.unknown": "keepme"}
+        result = dvradmin.reset_settings(self.cfg(), "cid1")
+        self.assertEqual(result, {"reset": ["library.showlibrarytab"], "skipped": [], "failures": []})
+
+    def test_reset_settings_get_failure_raises_and_bad_cid_is_zero_calls(self):
+        self.fake.fail = 500
+        with self.assertRaises(dvr.DvrError) as ctx:
+            dvradmin.reset_settings(self.cfg(), "cid1")
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/cid1")])
+        self.fake.fail = None
+        self.assert400NoCalls(lambda: dvradmin.reset_settings(self.cfg(), ".."))
+
+    # -- sidebar / channel collections -----------------------------------------------------
+
+    def _written_value(self, path, key):
+        prefix = "/dvr/clients/settings/cid1/" + key
+        self.assertTrue(path.startswith(prefix + "/"), path)
+        return unquote(path[len(prefix) + 1:])
+
+    def test_set_sidebar_joins_items_on_the_navigationitems_key(self):
+        result = dvradmin.set_sidebar(self.cfg(), "cid1", ["channels:Home", "channels:On Now"])
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(), [("PUT", "/dvr/clients/settings/cid1/"
+                                        "serverside.navigationitems/"
+                                        "channels%3AHome%2Cchannels%3AOn%20Now")])
+        self.assertEqual(self._written_value(self.fake.calls()[0][1], self.NAV_KEY),
+                         "channels:Home,channels:On Now")
+
+    def test_set_sidebar_empty_list_is_a_bare_put_not_a_delete(self):
+        dvradmin.set_sidebar(self.cfg(), "cid1", [])
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/cid1/serverside.navigationitems")])
+
+    def test_set_sidebar_dedupes_preserving_order(self):
+        # Documented decision (mirrors channelcollections): duplicates carry no meaning in
+        # a comma-joined list, so they are dropped keeping the first occurrence.
+        dvradmin.set_sidebar(self.cfg(), "cid1", ["a", "b", "a"])
+        self.assertEqual(self._written_value(self.fake.calls()[0][1], self.NAV_KEY), "a,b")
+
+    def test_set_sidebar_validates_before_any_call(self):
+        fifteen = ["item%02d" % i for i in range(15)]
+        dvradmin.set_sidebar(self.cfg(), "cid1", fifteen)        # exactly 15 passes
+        self.assertEqual(self._written_value(self.fake.calls()[0][1], self.NAV_KEY), ",".join(fifteen))
+        bad = [
+            ["item%02d" % i for i in range(16)],                 # 16 items: over the sidebar maximum
+            ["a"] * 16,                                          # raw length counts, before dedupe
+            ["a,b"], ["ok", "a,b"],                              # comma is the separator
+            "item1,item2", None, ("a",),                         # not a list
+            ["a", 1], [""], [None],                              # items must be non-empty strings
+        ]
+        for items in bad:
+            with self.subTest(items=items):
+                self.assert400NoCalls(lambda items=items: dvradmin.set_sidebar(
+                    self.cfg(), "cid1", items))
+        self.assert400NoCalls(lambda: dvradmin.set_sidebar(self.cfg(), "a/b", ["x"]))
+
+    def test_set_channelcollections_joins_deduped_slugs_on_its_key(self):
+        result = dvradmin.set_channelcollections(
+            self.cfg(), "cid1", ["bbc-one", "news", "bbc-one", "sport"])
+        self.assertTrue(result)
+        self.assertEqual(self._written_value(self.fake.calls()[0][1], self.COLLECTIONS_KEY),
+                         "bbc-one,news,sport")
+        self.assertEqual(self.fake.calls()[0][0], "PUT")
+
+    def test_set_channelcollections_empty_list_is_a_bare_put_and_there_is_no_length_cap(self):
+        dvradmin.set_channelcollections(self.cfg(), "cid1", [])
+        self.assertEqual(self.fake.calls(),
+                         [("PUT", "/dvr/clients/settings/cid1/serverside.channelcollections")])
+        self.fake.requests.clear()
+        slugs = ["slug%02d" % i for i in range(20)]            # unlike the sidebar, no 15 cap here
+        dvradmin.set_channelcollections(self.cfg(), "cid1", slugs)
+        self.assertEqual(self._written_value(self.fake.calls()[0][1], self.COLLECTIONS_KEY),
+                         ",".join(slugs))
+
+    def test_set_channelcollections_validates_before_any_call(self):
+        for slugs in (["a,b"], ["ok", "a,b"], "a,b", None, ("a",), ["a", 2], [""], [None]):
+            with self.subTest(slugs=slugs):
+                self.assert400NoCalls(lambda slugs=slugs: dvradmin.set_channelcollections(
+                    self.cfg(), "cid1", slugs))
+        self.assert400NoCalls(lambda: dvradmin.set_channelcollections(self.cfg(), "..", ["x"]))
+
+    # -- switched off -------------------------------------------------------------------------
+
+    def test_every_client_write_with_the_dvr_switched_off_is_400_and_records_no_request(self):
+        def off(cfg):
+            cfg["channels_dvr"]["enabled"] = False
+        self.store.update(off)
+        cfg = self.cfg()
+        attempts = [
+            lambda: dvradmin.set_client_setting(cfg, "cid1", "foo.bar", "v"),
+            lambda: dvradmin.set_client_setting(cfg, "", "", 123),   # require_on runs first
+            lambda: dvradmin.rename_client(cfg, "cid1", "Name"),
+            lambda: dvradmin.remove_client(cfg, "cid1", confirm=True),
+            lambda: dvradmin.copy_settings(cfg, "global", "cid1"),
+            lambda: dvradmin.reset_settings(cfg, "cid1"),
+            lambda: dvradmin.set_sidebar(cfg, "cid1", ["x"]),
+            lambda: dvradmin.set_channelcollections(cfg, "cid1", ["x"]),
+        ]
+        for attempt in attempts:
+            self.fake.requests.clear()
+            with self.assertRaises(dvr.DvrError) as ctx:
+                attempt()
+            self.assertEqual(ctx.exception.status, 400)
+            self.assertIn("switched off", ctx.exception.message)
+            self.assertEqual(self.fake.requests, [])
+
+
+class _FakeClock:
+    """A monotonic clock whose sleep() advances it: _wait_up tests run in no real time."""
+
+    def __init__(self, start=100.0):
+        self.now = start
+        self.slept = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+class _TinyStream:
+    """A stream that returns at most ``step`` bytes per read however much is asked for,
+    recording the requested sizes and total served (multipart chunk-boundary proof)."""
+
+    def __init__(self, data, step=3):
+        self._buf = io.BytesIO(data)
+        self.step = step
+        self.requested = []
+        self.served = 0
+
+    def read(self, size=-1):
+        self.requested.append(size)
+        if size is None or size < 0:
+            size = self.step
+        chunk = self._buf.read(min(size, self.step))
+        self.served += len(chunk)
+        return chunk
+
+
+class DvrAdminBackupTests(DvrTestCase):
+    """app/dvradmin.py backup writes (core only): create/delete/download-request shapes,
+    _backup_name validation, confirm gates. No routes/download handler yet; the restore
+    bounce and upload live in DvrAdminRestoreTests, the parser in DvrAdminMultipartTests."""
+
+    def cfg(self):
+        return self.store.get()
+
+    def assert400NoCalls(self, fn):
+        self.fake.requests.clear()
+        with self.assertRaises(dvr.DvrError) as ctx:
+            fn()
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(self.fake.requests, [])
+
+    # -- validator ----------------------------------------------------------------
+
+    def test_backup_name_validator_accepts_plain_and_spaced_names(self):
+        for good in ("backup-2026-12-11.zip", "my backup.zip", "a.b.zip", "backup (1).zip"):
+            self.assertEqual(dvradmin._backup_name(good), good)
+
+    def test_backup_name_validator_rejects_bad_names_with_400(self):
+        for bad in ("", "a/b", "/abs/path.zip", "a..b", "..", "../escape.zip", "a\x00b",
+                    ".", None, 123, True, ["x.zip"], b"x.zip",
+                    "x.zip\r\nSet-Cookie: evil=1", "a\rb.zip", "a\nb.zip", "a\tb.zip",
+                    "a\x01b.zip", "a\x0bb.zip", "a\x1fb.zip", "a\x7fb.zip"):
+            with self.subTest(name=bad):
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin._backup_name(bad)
+                self.assertEqual(ctx.exception.status, 400)
+
+    def test_bad_backup_names_are_400_with_zero_calls_on_every_entry_point(self):
+        for bad in ("", "a/b", "x..y", "a\x00b", None, 123,
+                    "x.zip\r\nSet-Cookie: evil=1", "a\tb.zip", "a\x7fb.zip"):
+            with self.subTest(name=bad):
+                self.assert400NoCalls(lambda bad=bad: dvradmin.backup_delete(
+                    self.cfg(), bad, confirm=True))
+                self.assert400NoCalls(lambda bad=bad: dvradmin.backup_download_request(
+                    self.cfg(), bad))
+                self.assert400NoCalls(lambda bad=bad: dvradmin.backup_restore(
+                    self.cfg(), bad, confirm=True, poll=0, timeout=0))
+
+    # -- constants ------------------------------------------------------------------
+
+    def test_constants(self):
+        self.assertEqual(dvradmin.RESTORE_POLL, 3.0)
+        self.assertEqual(dvradmin.RESTORE_TIMEOUT, 300)
+        # BACKUP_UPLOAD_MAX: confirm order of magnitude at manual gate (whole-database zips).
+        self.assertEqual(dvradmin.BACKUP_UPLOAD_MAX, 2 * 1024 * 1024 * 1024)
+
+    # -- create ---------------------------------------------------------------------
+
+    def test_backup_create_posts_to_slash_backups_with_no_body(self):
+        result = dvradmin.backup_create(self.cfg())
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(), [("POST", "/backups")])
+        self.assertIsNone(self.fake.requests[-1][2])          # no JSON body
+        self.assertEqual(self.fake.requests[-1].raw, b"")     # no body at all
+
+    def test_backup_create_uses_timeout_120_via_injected_call(self):
+        seen = []
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body, timeout))
+            return "created"
+        result = dvradmin.backup_create(self.cfg(), call=call)
+        self.assertEqual(result, "created")                   # raw DVR answer passthrough
+        self.assertEqual(seen, [("POST", "/backups", None, 120)])
+
+    # -- delete --------------------------------------------------------------------
+
+    def test_backup_delete_with_confirm_uses_capital_Name_query(self):
+        result = dvradmin.backup_delete(self.cfg(), "backup-2026-12-11.zip", confirm=True)
+        self.assertTrue(result)
+        self.assertEqual(self.fake.calls(),
+                         [("DELETE", "/backups?Name=backup-2026-12-11.zip")])
+        self.assertNotIn("backup-2026-12-11.zip",
+                         [b["Name"] for b in self.fake.backups])
+
+    def test_backup_delete_urlencodes_the_name(self):
+        dvradmin.backup_delete(self.cfg(), "my backup &1.zip", confirm=True)
+        path = self.fake.calls()[0][1]
+        self.assertTrue(path.startswith("/backups?Name="), path)
+        self.assertEqual(parse_qs(urlparse(path).query)["Name"], ["my backup &1.zip"])
+
+    def test_backup_delete_requires_confirm_true_exactly(self):
+        for confirm in (False, None, 0, "", 1, "true"):
+            with self.subTest(confirm=confirm):
+                self.assert400NoCalls(lambda confirm=confirm: dvradmin.backup_delete(
+                    self.cfg(), "backup-2026-12-11.zip", confirm=confirm))
+        self.assert400NoCalls(lambda: dvradmin.backup_delete(          # omitted
+            self.cfg(), "backup-2026-12-11.zip"))
+
+    # -- download request ------------------------------------------------------------
+
+    def test_backup_download_request_builds_lowercase_name_url_and_filename(self):
+        url, filename = dvradmin.backup_download_request(self.cfg(), "backup-2026-12-11.zip")
+        self.assertEqual(filename, "backup-2026-12-11.zip")
+        self.assertEqual(url, self.fake.url + "/backups/download?"
+                         + "name=backup-2026-12-11.zip")
+        qs = parse_qs(urlparse(url).query)
+        self.assertEqual(qs, {"name": ["backup-2026-12-11.zip"]})      # lowercase name only
+        self.assertEqual(self.fake.requests, [])                       # builds only, no call
+
+    def test_backup_download_request_urlencodes_the_name(self):
+        url, filename = dvradmin.backup_download_request(self.cfg(), "my backup &1.zip")
+        self.assertEqual(filename, "my backup &1.zip")
+        self.assertEqual(parse_qs(urlparse(url).query), {"name": ["my backup &1.zip"]})
+        self.assertIn("my+backup+%261.zip", url)
+
+    # -- switched off ---------------------------------------------------------------
+
+    def test_backup_create_delete_and_download_request_with_the_dvr_off_are_400(self):
+        def off(cfg):
+            cfg["channels_dvr"]["enabled"] = False
+        self.store.update(off)
+        cfg = self.cfg()
+        attempts = [
+            lambda: dvradmin.backup_create(cfg),
+            lambda: dvradmin.backup_delete(cfg, "backup-2026-12-11.zip", confirm=True),
+            lambda: dvradmin.backup_delete(cfg, "a/b", confirm=False),   # require_on first
+            lambda: dvradmin.backup_download_request(cfg, "backup-2026-12-11.zip"),
+            lambda: dvradmin.backup_download_request(cfg, ""),           # require_on first
+        ]
+        for attempt in attempts:
+            self.fake.requests.clear()
+            with self.assertRaises(dvr.DvrError) as ctx:
+                attempt()
+            self.assertEqual(ctx.exception.status, 400)
+            self.assertIn("switched off", ctx.exception.message)
+            self.assertEqual(self.fake.requests, [])
+
+
+class DvrAdminRestoreTests(DvrTestCase):
+    """app/dvradmin.py restore bounce + restore-upload (core only): capture GET /dvr path,
+    PUT (an unanswered answer is the expected bounce), _wait_up polling with a re-enable
+    POST /dvr {"path": captured} on every failed or disabled poll, still-down never
+    raises, _RESTORE_LOCK → 409. Upload streams a multipart body via requests.post to
+    /backups/restore/upload, then the same _wait_up tail. No routes/UI yet."""
+
+    PATH = "/mnt/channels-dvr"
+
+    def cfg(self):
+        return self.store.get()
+
+    def injected_restore(self, *, fail_polls=1, restore_exc=None, missing_path=False,
+                         reenable_exc=None):
+        """A recording call: GET /dvr answers the path until the PUT, then fails
+        ``fail_polls`` polls before answering again. Returns (seen, call)."""
+        seen = []
+        state = {"restored": False, "fails_left": fail_polls}
+
+        # Real GET /dvr answers carry enabled (the shape _wait_up requires strictly,
+        # and _before_path reads for its bounce evidence).
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body, timeout))
+            if method == "GET" and path == "/dvr":
+                if not state["restored"]:
+                    return {} if missing_path else {"path": self.PATH, "enabled": True}
+                if state["fails_left"] > 0:
+                    state["fails_left"] -= 1
+                    raise dvr.DvrError("dvr is down", 503)
+                return {"path": self.PATH, "enabled": True}
+            if method == "PUT" and path == "/backups/restore":
+                state["restored"] = True
+                if restore_exc is not None:
+                    raise restore_exc
+                return True
+            if method == "POST" and path == "/dvr":
+                if reenable_exc is not None:
+                    raise reenable_exc
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        return seen, call
+
+    def assertRestoreLockFree(self):
+        acquired = dvradmin._RESTORE_LOCK.acquire(blocking=False)
+        try:
+            self.assertTrue(acquired, "restore lock leaked")
+        finally:
+            if acquired:
+                dvradmin._RESTORE_LOCK.release()
+
+    # -- injected-call bounce -------------------------------------------------------
+
+    def test_restore_bounce_call_order_and_up_result(self):
+        clock = _FakeClock()
+        seen, call = self.injected_restore(fail_polls=2)
+        result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                         poll=2, timeout=30, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
+        self.assertEqual(seen, [
+            ("GET", "/dvr", None, "__unset__"),                       # path captured first
+            ("PUT", "/backups/restore", {"Name": "b.zip"}, "__unset__"),
+            ("GET", "/dvr", None, "__unset__"),                       # first poll: down
+            ("POST", "/dvr", {"path": self.PATH}, "__unset__"),       # re-enable after each failed poll
+            ("GET", "/dvr", None, "__unset__"),                       # poll: still down
+            ("POST", "/dvr", {"path": self.PATH}, "__unset__"),       # retried: the first POST can land early
+            ("GET", "/dvr", None, "__unset__"),                       # poll: up
+        ])
+        self.assertEqual(clock.slept, [2, 2])
+        self.assertRestoreLockFree()
+
+    def test_restore_delivered_first_poll_up_without_bounce_is_unconfirmed(self):
+        # A delivered PUT whose first poll already reads enabled raced ahead of the bounce
+        # it triggered: acceptance needs the observed transition either way, so with the
+        # fake never going down the restore stays unconfirmed to the deadline — and no
+        # re-enable POST is ever sent to a server that is already up.
+        clock = _FakeClock()
+        seen, call = self.injected_restore(fail_polls=0)
+        result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                         poll=2, timeout=30, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
+        self.assertFalse(any(m == "POST" for m, _p, _b, _t in seen))
+        self.assertRestoreLockFree()
+
+    def test_restore_unanswered_put_is_the_expected_bounce_and_proceeds(self):
+        lost = dvr.DvrError("could not reach Channels DVR")
+        lost.unanswered = True
+        clock = _FakeClock()
+        seen, call = self.injected_restore(fail_polls=1, restore_exc=lost)
+        result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                         poll=1, timeout=30, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
+        self.assertEqual([(m, p) for m, p, _b, _t in seen], [
+            ("GET", "/dvr"), ("PUT", "/backups/restore"), ("GET", "/dvr"),
+            ("POST", "/dvr"), ("GET", "/dvr")])
+
+    def test_restore_unanswered_put_timed_out_poll_then_up_is_unconfirmed(self):
+        # An unanswered PUT, then a poll that times out (transport hiccup, no answer),
+        # then enabled polls: the timeout proves no bounce — a hiccup before any
+        # transition is not evidence the server went down — so the restore stays
+        # unconfirmed to the deadline, never up. (An answered HTTP-error poll or a
+        # refused connection would say down; see the bounce test above.)
+        lost = dvr.DvrError("could not reach Channels DVR")
+        lost.unanswered = True
+        clock = _FakeClock()
+        seen = []
+        polls = {"n": 0}
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path))
+            if method == "GET" and path == "/dvr":
+                polls["n"] += 1
+                if polls["n"] == 1:
+                    return {"path": self.PATH, "enabled": True}   # capture, before the PUT
+                if polls["n"] == 2:
+                    timed_out = dvr.DvrError("could not reach Channels DVR at http://dvr: "
+                                             "Read timed out. (read timeout=10)")
+                    timed_out.unanswered = True
+                    raise timed_out
+                return {"path": self.PATH, "enabled": True}
+            if method == "PUT" and path == "/backups/restore":
+                raise lost
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                         poll=1, timeout=3, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
+        self.assertEqual(seen[:4], [("GET", "/dvr"), ("PUT", "/backups/restore"), ("GET", "/dvr"),
+                                    ("POST", "/dvr")])   # the failed poll still tries the re-enable
+        self.assertRestoreLockFree()
+
+    def test_restore_unanswered_put_first_poll_up_never_reports_up(self):
+        # The PUT's answer was lost: the server may never have gone down (the
+        # restore may not have landed at all). An enabled first poll then proves
+        # nothing — unconfirmed, never up — and no re-enable POST goes out.
+        lost = dvr.DvrError("could not reach Channels DVR")
+        lost.unanswered = True
+        clock = _FakeClock()
+        seen, call = self.injected_restore(fail_polls=0, restore_exc=lost)
+        with self.assertLogs("coax.dvr", level="WARNING") as logs:
+            result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                             poll=1, timeout=2, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
+        self.assertTrue(any("unconfirmed" in line for line in logs.output), logs.output)
+        self.assertEqual([(m, p) for m, p, _b, _t in seen], [
+            ("GET", "/dvr"), ("PUT", "/backups/restore"),
+            ("GET", "/dvr"), ("GET", "/dvr"), ("GET", "/dvr")])   # polls only, no POST
+        self.assertRestoreLockFree()
+
+    def test_restore_unanswered_put_down_then_up_reports_up(self):
+        # Polling continues past the (unconfirming) enabled first poll: once a
+        # poll observes the server down and a later one enabled, the bounce is
+        # confirmed and up is reported normally.
+        lost = dvr.DvrError("could not reach Channels DVR")
+        lost.unanswered = True
+        clock = _FakeClock()
+        seen = []
+        polls = {"n": 0}
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body))
+            if method == "GET" and path == "/dvr":
+                polls["n"] += 1
+                if polls["n"] == 1:
+                    return {"path": self.PATH}                  # capture
+                if polls["n"] == 3:                             # observed down
+                    raise dvr.DvrError("dvr is down", 503)
+                return {"path": self.PATH, "enabled": True}
+            if method == "PUT" and path == "/backups/restore":
+                raise lost
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        with self.assertLogs("coax.dvr", level="WARNING") as logs:
+            result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                             poll=1, timeout=30, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
+        self.assertTrue(any("unconfirmed" in line for line in logs.output), logs.output)
+        self.assertEqual([(m, p) for m, p, _b in seen], [
+            ("GET", "/dvr"), ("PUT", "/backups/restore"), ("GET", "/dvr"),
+            ("GET", "/dvr"), ("POST", "/dvr"), ("GET", "/dvr")])
+        self.assertRestoreLockFree()
+
+    def test_wait_up_shape_matrix_fail_closed(self):
+        # Only a dict with enabled literally True is up. {}, 0, "false", None, a
+        # list, True, missing enabled, enabled 0/"false"/"true"/1 — all read as
+        # not up, each POSTs a re-enable, until the deadline (still-down).
+        for shape in ({}, {"enabled": False}, {"enabled": 0}, {"enabled": "false"},
+                      {"enabled": "true"}, {"enabled": 1}, {"path": self.PATH},
+                      None, 0, "false", True, [], {"enabled": None}):
+            with self.subTest(shape=shape):
+                clock = _FakeClock()
+                polls = []
+
+                def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False,
+                         shape=shape):
+                    polls.append((method, path))
+                    if method == "GET" and path == "/dvr":
+                        return shape
+                    if method == "POST" and path == "/dvr":
+                        return True
+                    raise AssertionError("unexpected call %s %s" % (method, path))
+
+                result = dvradmin._wait_up(self.cfg(), self.PATH, call, poll=1, timeout=2,
+                                           sleep=clock.sleep, clock=clock)
+                self.assertEqual(result, {"ok": False, "state": "still-down", "path": self.PATH})
+                self.assertEqual(polls.count(("POST", "/dvr")), 3)      # one per poll
+
+    def test_wait_up_enabled_without_transition_is_unconfirmed(self):
+        # An enabled first poll alone is not acceptance — it can race ahead of the
+        # bounce a delivered restore just triggered. Without an observed down
+        # transition the result is unconfirmed at the deadline, never up, and no
+        # re-enable POST goes to a server that is already up.
+        clock = _FakeClock()
+        seen = []
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path))
+            return {"path": self.PATH, "enabled": True}
+
+        result = dvradmin._wait_up(self.cfg(), self.PATH, call, poll=1, timeout=3,
+                                   sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
+        self.assertNotIn(("POST", "/dvr"), seen)
+
+    def test_wait_up_never_up_without_observed_down(self):
+        # Direct _wait_up: enabled polls forever and the server never goes down ->
+        # unconfirmed at the deadline, with zero re-enable POSTs.
+        clock = _FakeClock()
+        seen = []
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path))
+            if method == "GET" and path == "/dvr":
+                return {"path": self.PATH, "enabled": True}
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        with self.assertLogs("coax.dvr", level="WARNING"):
+            result = dvradmin._wait_up(self.cfg(), self.PATH, call, poll=1, timeout=2,
+                                       sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
+        self.assertNotIn(("POST", "/dvr"), seen)
+
+    def test_wait_up_pre_disabled_server_needs_real_bounce_evidence(self):
+        # Disabled before dispatch: staying disabled proves no bounce, so the re-enable
+        # POST's own enabled answer afterwards is unconfirmed, never a false up. Real
+        # down evidence (a refused connection) still accepts normally.
+        for bounce, expected in ((False, "unconfirmed"), (True, "up")):
+            with self.subTest(bounce=bounce):
+                clock = _FakeClock()
+                state = {"enabled": False, "bounced": False}
+
+                def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False,
+                         state=state, bounce=bounce):
+                    if method == "GET" and path == "/dvr":
+                        if bounce and not state["bounced"]:
+                            state["bounced"] = True
+                            exc = dvr.DvrError("Connection refused", 503)
+                            exc.unanswered = True
+                            raise exc
+                        return {"path": self.PATH, "enabled": state["enabled"]}
+                    if method == "POST" and path == "/dvr":
+                        state["enabled"] = True
+                        return True
+                    raise AssertionError("unexpected call %s %s" % (method, path))
+
+                result = dvradmin._wait_up(self.cfg(), self.PATH, call, poll=1, timeout=3,
+                                           sleep=clock.sleep, clock=clock, before_enabled=False)
+                self.assertEqual(result["state"], expected)
+                self.assertEqual(result["path"], self.PATH)
+
+    def test_restore_other_put_errors_propagate_with_no_poll_or_reenable(self):
+        for exc in (dvr.DvrError("refused", 502),
+                    dvr.DvrError("bad name", 400)):
+            with self.subTest(exc=exc.message):
+                if exc.message == "bad name":
+                    exc.unanswered = False                  # explicitly answered: still propagates
+                seen, call = self.injected_restore(restore_exc=exc)
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                            poll=0, timeout=5, sleep=_FakeClock().sleep,
+                                            clock=_FakeClock())
+                self.assertIs(ctx.exception, exc)
+                self.assertEqual([(m, p) for m, p, _b, _t in seen],
+                                 [("GET", "/dvr"), ("PUT", "/backups/restore")])
+                self.assertRestoreLockFree()
+
+    def test_restore_missing_path_is_502_before_any_put(self):
+        for before in ({}, None, {"path": ""}, {"path": None}, [], {"other": 1}):
+            with self.subTest(before=before):
+                seen = []
+
+                def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False,
+                         before=before):
+                    seen.append((method, path, body))
+                    return before
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call)
+                self.assertEqual(ctx.exception.status, 502)
+                self.assertEqual(seen, [("GET", "/dvr", None)])   # never PUT blind
+                self.assertRestoreLockFree()
+
+    def test_restore_confirm_gate_is_400_with_zero_calls(self):
+        for confirm in (False, None, 0, "", 1, "true"):
+            with self.subTest(confirm=confirm):
+                seen, call = self.injected_restore()
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin.backup_restore(self.cfg(), "b.zip", confirm=confirm, call=call)
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(seen, [])
+        seen, call = self.injected_restore()
+        with self.assertRaises(dvr.DvrError) as ctx:               # omitted confirm
+            dvradmin.backup_restore(self.cfg(), "b.zip", call=call)
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(seen, [])
+
+    def test_restore_still_down_never_raises_and_reenables_on_every_failed_poll(self):
+        clock = _FakeClock()
+        seen, call = self.injected_restore(fail_polls=999)
+        result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                         poll=2, timeout=5, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "still-down", "path": self.PATH})
+        self.assertEqual(clock.slept, [2, 2, 1])                    # last sleep capped at deadline
+        posts = [s for s in seen if s[0] == "POST" and s[1] == "/dvr"]
+        self.assertEqual(posts, [("POST", "/dvr", {"path": self.PATH}, "__unset__")] * 4)
+        gets = [s for s in seen if s[0] == "GET"]
+        self.assertEqual(len(gets), 6)                              # 1 capture + 4 polls (t=0,2,4,5) + final confirming read
+        self.assertRestoreLockFree()
+
+    def test_restore_disabled_poll_reenables_and_never_reports_up_while_disabled(self):
+        clock = _FakeClock()
+        seen = []
+        state = {"restored": False, "polls": 0}
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body))
+            if method == "GET" and path == "/dvr":
+                if not state["restored"]:
+                    return {"path": self.PATH, "enabled": True}
+                state["polls"] += 1
+                return {"path": self.PATH, "enabled": state["polls"] >= 2}
+            if method == "PUT" and path == "/backups/restore":
+                state["restored"] = True
+                return True
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                         poll=1, timeout=30, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
+        self.assertEqual(seen, [
+            ("GET", "/dvr", None),                                  # capture: enabled
+            ("PUT", "/backups/restore", {"Name": "b.zip"}),
+            ("GET", "/dvr", None),                                  # answers, but recording disabled
+            ("POST", "/dvr", {"path": self.PATH}),                  # re-enable
+            ("GET", "/dvr", None),                                  # enabled now: up
+        ])
+        self.assertEqual(clock.slept, [1])
+
+    def test_restore_disabled_through_deadline_is_still_down(self):
+        clock = _FakeClock()
+        state = {"restored": False}
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            if method == "GET" and path == "/dvr":
+                # Enabled at capture; after the restore PUT it stays disabled to the deadline.
+                return {"path": self.PATH, "enabled": not state["restored"]}
+            if method == "PUT":
+                state["restored"] = True
+                return True
+            if method == "POST":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                         poll=1, timeout=2, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "still-down", "path": self.PATH})
+        self.assertEqual(len([1 for _ in clock.slept]), 2)
+
+    def test_restore_timeout_zero_is_still_down_after_one_failed_poll(self):
+        clock = _FakeClock()
+        seen, call = self.injected_restore(fail_polls=999)
+        result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                         poll=3, timeout=0, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "still-down", "path": self.PATH})
+        self.assertEqual([(m, p) for m, p, _b, _t in seen],
+                         [("GET", "/dvr"), ("PUT", "/backups/restore"),
+                          ("GET", "/dvr"), ("POST", "/dvr"), ("GET", "/dvr")])   # + final confirming read
+        self.assertEqual(clock.slept, [])
+
+    def test_restore_reenable_failure_is_logged_ignored_and_poll_decides(self):
+        clock = _FakeClock()
+        seen, call = self.injected_restore(fail_polls=1,
+                                           reenable_exc=dvr.DvrError("setup refused", 502))
+        with self.assertLogs("coax.dvr", level="WARNING") as logs:
+            result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                             poll=1, timeout=30, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
+        self.assertTrue(any("re-enable" in line for line in logs.output), logs.output)
+        self.assertEqual(len([s for s in seen if s[0] == "POST"]), 1)
+
+    def test_restore_poll_raising_non_dvr_error_degrades_to_unconfirmed(self):
+        # A poll that raises anything other than DvrError is a failed poll, not a
+        # crash: one re-enable POST on the first failed poll, then unconfirmed — an
+        # unexpected failure proves no bounce (only answered/refused polls say down).
+        seen = []
+        captured = {"done": False}
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body))
+            if method == "GET" and path == "/dvr":
+                if not captured["done"]:
+                    captured["done"] = True
+                    return {"path": self.PATH, "enabled": True}
+                raise RuntimeError("poll boom")
+            if method == "PUT" and path == "/backups/restore":
+                return True
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        clock = _FakeClock()
+        with self.assertLogs("coax.dvr", level="WARNING") as logs:
+            result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call,
+                                             poll=1, timeout=0, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
+        self.assertEqual(seen, [
+            ("GET", "/dvr", None),
+            ("PUT", "/backups/restore", {"Name": "b.zip"}),
+            ("GET", "/dvr", None),
+            ("POST", "/dvr", {"path": self.PATH}),
+            ("GET", "/dvr", None),   # final confirming read (raises again, swallowed)
+        ])
+        self.assertTrue(any("poll boom" in line for line in logs.output), logs.output)
+        self.assertRestoreLockFree()
+
+    def test_restore_lock_contention_is_409_with_zero_calls(self):
+        seen, call = self.injected_restore()
+        self.assertTrue(dvradmin._RESTORE_LOCK.acquire(blocking=False))
+        try:
+            with self.assertRaises(dvr.DvrError) as ctx:
+                dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, call=call)
+            self.assertEqual(ctx.exception.status, 409)
+            self.assertEqual(seen, [])
+        finally:
+            dvradmin._RESTORE_LOCK.release()
+        self.assertRestoreLockFree()
+
+    # -- FakeDvr HTTP state machine ---------------------------------------------------
+
+    def test_restore_bounce_through_the_fake_dvr(self):
+        name = self.fake.backups[0]["Name"]
+        result = dvradmin.backup_restore(self.cfg(), name, confirm=True, poll=0, timeout=5)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.fake.path})
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr"),
+            ("PUT", "/backups/restore"),
+            ("GET", "/dvr"),                                        # down: 503
+            ("POST", "/dvr"),
+            ("GET", "/dvr"),                                        # up again
+        ])
+        self.assertEqual(self.fake.requests[1][2], {"Name": name})
+        self.assertEqual(self.fake.requests[3][2], {"path": self.fake.path})
+        self.assertTrue(self.fake.up)
+
+    def test_restore_still_down_through_the_fake_when_reenable_does_not_work(self):
+        self.fake.reenable_works = False
+        result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, poll=0, timeout=0)
+        self.assertEqual(result, {"ok": False, "state": "still-down", "path": self.fake.path})
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr"), ("PUT", "/backups/restore"), ("GET", "/dvr"), ("POST", "/dvr"),
+            ("GET", "/dvr")])   # final confirming read after the last POST
+        self.assertFalse(self.fake.up)
+
+    def test_restore_dropped_put_answer_through_the_fake_still_proceeds(self):
+        self.fake.fail_restore_answer = True                        # PUT recorded, answer dropped
+        result = dvradmin.backup_restore(self.cfg(), "b.zip", confirm=True, poll=0, timeout=5)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.fake.path})
+        self.assertFalse(self.fake.fail_restore_answer)             # one-shot consumed
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr"), ("PUT", "/backups/restore"), ("GET", "/dvr"),
+            ("POST", "/dvr"), ("GET", "/dvr")])
+
+    # -- upload ------------------------------------------------------------------------
+
+    def test_restore_upload_round_trip_through_the_fake_dvr(self):
+        payload = b"PK\x03\x04zip\r\n--BOUNDXlookalike mid--BOUNDline\x00\xffbytes"
+        fileobj = io.BytesIO(payload)
+        result = dvradmin.backup_restore_upload(self.cfg(), fileobj, "my backup.zip",
+                                                confirm=True, poll=0, timeout=5)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.fake.path})
+        self.assertEqual(self.fake.calls(), [
+            ("GET", "/dvr"),
+            ("POST", "/backups/restore/upload"),
+            ("GET", "/dvr"),
+            ("POST", "/dvr"),
+            ("GET", "/dvr"),
+        ])
+        upload = next(r for r in self.fake.requests if r[1] == "/backups/restore/upload")
+        self.assertIn(payload, upload.raw)                          # exact payload bytes upstream
+        self.assertIn(b'name="file"', upload.raw)
+        self.assertIn(b"my backup.zip", upload.raw)                # filename with spaces
+        self.assertIn(b"application/zip", upload.raw)
+        self.assertFalse(fileobj.closed)                            # caller keeps ownership
+
+    def test_restore_upload_success_uses_the_same_wait_up_tail(self):
+        seen = []
+        polls = {"n": 0}
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body))
+            if method == "GET" and path == "/dvr":
+                polls["n"] += 1
+                if polls["n"] == 1:
+                    return {"path": self.PATH}                    # capture
+                if polls["n"] == 2:                                 # first poll after upload: down
+                    raise dvr.DvrError("dvr is down", 503)
+                return {"path": self.PATH, "enabled": True}
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        clock = _FakeClock()
+        fileobj = io.BytesIO(b"zipbytes")
+        resp = mock.Mock(status_code=200, text="ok")
+        with mock.patch.object(dvradmin.requests, "post", return_value=resp) as post:
+            result = dvradmin.backup_restore_upload(
+                self.cfg(), fileobj, "up.zip", confirm=True, call=call,
+                poll=1, timeout=30, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
+        self.assertEqual(seen, [
+            ("GET", "/dvr", None),                                  # before_path captured first
+            ("GET", "/dvr", None),                                  # first poll: down
+            ("POST", "/dvr", {"path": self.PATH}),                  # re-enable once
+            ("GET", "/dvr", None),                                  # up
+        ])
+        args, kwargs = post.call_args
+        self.assertEqual(args, (self.fake.url + "/backups/restore/upload",))
+        self.assertEqual(kwargs["timeout"], (10, 300))
+        self.assertNotIn("files", kwargs)                           # never buffered whole in RAM
+        sent = b"".join(kwargs["data"])
+        self.assertIn(b'name="file"; filename="up.zip"', sent)
+        self.assertIn(b"Content-Type: application/zip\r\n\r\nzipbytes\r\n--", sent)
+        self.assertTrue(kwargs["headers"]["Content-Type"].startswith("multipart/form-data; boundary="))
+        # Single framing: no manual Content-Length (requests sends the generator chunked).
+        self.assertNotIn("Content-Length", kwargs["headers"])
+        prepped = dvradmin.requests.Request(
+            "POST", self.fake.url + "/backups/restore/upload", data=iter([sent]),
+            headers=kwargs["headers"]).prepare()
+        self.assertNotIn("Content-Length", prepped.headers)
+        self.assertEqual(prepped.headers.get("Transfer-Encoding"), "chunked")
+        self.assertFalse(fileobj.closed)
+
+    def test_upload_stream_reads_in_bounded_chunks(self):
+        class Counting(io.BytesIO):
+            def __init__(self, data):
+                super().__init__(data)
+                self.sizes = []
+
+            def read(self, size=-1):
+                self.sizes.append(size)
+                return super().read(size)
+
+        payload = b"x" * (dvradmin._UPLOAD_CHUNK * 2 + 7)
+        fileobj = Counting(payload)
+        body, headers = dvradmin._upload_stream(fileobj, "big.zip")
+        head = next(body)
+        chunks = list(body)
+        self.assertEqual(b"".join(chunks), payload + chunks[-1])
+        self.assertTrue(fileobj.sizes)   # nonempty: a one-shot whole-archive read fails here
+        self.assertTrue(all(0 < s <= dvradmin._UPLOAD_CHUNK for s in fileobj.sizes))
+        # Single framing, always chunked: never a manual Content-Length on a generator
+        # (requests would prepare BOTH Content-Length and Transfer-Encoding).
+        self.assertNotIn("Content-Length", headers)
+        prepped = dvradmin.requests.Request(
+            "POST", "http://dvr.test/backups/restore/upload", data=iter([b"x"]),
+            headers=headers).prepare()
+        self.assertNotIn("Content-Length", prepped.headers)
+        self.assertEqual(prepped.headers.get("Transfer-Encoding"), "chunked")
+
+    def test_upload_stream_non_seekable_is_chunked(self):
+        class Pipe:
+            def __init__(self, data):
+                self.left = data
+
+            def read(self, size=-1):
+                chunk, self.left = self.left[:size], self.left[size:]
+                return chunk
+
+        body, headers = dvradmin._upload_stream(Pipe(b"abc"), "pipe.zip")
+        self.assertNotIn("Content-Length", headers)                 # single framing, chunked
+        self.assertIn(b"abc", b"".join(body))
+
+    def test_restore_upload_confirm_gate_is_400_with_no_call_and_no_post(self):
+        for confirm in (False, None, 0, "", 1, "true"):
+            with self.subTest(confirm=confirm):
+                seen, call = self.injected_restore()
+                self.fake.requests.clear()
+                with mock.patch.object(dvradmin.requests, "post") as post:
+                    with self.assertRaises(dvr.DvrError) as ctx:
+                        dvradmin.backup_restore_upload(self.cfg(), io.BytesIO(b"x"), "up.zip",
+                                                       confirm=confirm, call=call,
+                                                       poll=0, timeout=0)
+                    post.assert_not_called()
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(seen, [])
+                self.assertEqual(self.fake.requests, [])
+
+    def test_restore_upload_missing_path_is_502_before_any_upload(self):
+        seen, call = self.injected_restore(missing_path=True)
+        fileobj = io.BytesIO(b"x")
+        with mock.patch.object(dvradmin.requests, "post") as post:
+            with self.assertRaises(dvr.DvrError) as ctx:
+                dvradmin.backup_restore_upload(self.cfg(), fileobj, "up.zip", confirm=True,
+                                               call=call, poll=0, timeout=0)
+            post.assert_not_called()
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertEqual([(m, p) for m, p, _b, _t in seen], [("GET", "/dvr")])
+        self.assertFalse(fileobj.closed)
+        self.assertRestoreLockFree()
+
+    def test_restore_upload_non_2xx_is_502_with_truncated_text_and_no_poll(self):
+        seen, call = self.injected_restore()
+        fileobj = io.BytesIO(b"x")
+        resp = mock.Mock(status_code=500, text="A" * 1000 + "TAILSECRET")
+        with mock.patch.object(dvradmin.requests, "post", return_value=resp) as post:
+            with self.assertRaises(dvr.DvrError) as ctx:
+                dvradmin.backup_restore_upload(self.cfg(), fileobj, "my backup.zip",
+                                               confirm=True, call=call, poll=0, timeout=0)
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertIn("A" * 300, ctx.exception.message)
+        self.assertNotIn("A" * 301, ctx.exception.message)         # truncated
+        self.assertNotIn("TAILSECRET", ctx.exception.message)
+        self.assertNotIn("my backup.zip", ctx.exception.message)   # no filename in the error
+        self.assertEqual([(m, p) for m, p, _b, _t in seen], [("GET", "/dvr")])
+        self.assertEqual(post.call_args[0], (self.fake.url + "/backups/restore/upload",))
+        self.assertFalse(fileobj.closed)
+        self.assertRestoreLockFree()
+
+    def test_restore_upload_transport_error_up_first_poll_never_reenables(self):
+        # The upload may never have landed (transport error before delivery):
+        # every poll reads enabled and the server never goes down, so the result
+        # is unconfirmed — never a false "up" — and no re-enable POST goes out.
+        seen = []
+        polls = {"n": 0}
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body))
+            if method == "GET" and path == "/dvr":
+                polls["n"] += 1
+                if polls["n"] == 1:
+                    return {"path": self.PATH}                    # capture
+                return {"path": self.PATH, "enabled": True}
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        clock = _FakeClock()
+        fileobj = io.BytesIO(b"x")
+        with mock.patch.object(dvradmin.requests, "post",
+                               side_effect=dvradmin.requests.ConnectionError("boom")), \
+                self.assertLogs("coax.dvr", level="WARNING") as logs:
+            result = dvradmin.backup_restore_upload(
+                self.cfg(), fileobj, "up.zip", confirm=True, call=call,
+                poll=1, timeout=2, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": False, "state": "unconfirmed", "path": self.PATH})
+        self.assertTrue(any("boom" in line for line in logs.output), logs.output)
+        self.assertTrue(any("unconfirmed" in line for line in logs.output), logs.output)
+        self.assertEqual(seen, [("GET", "/dvr", None), ("GET", "/dvr", None),
+                                ("GET", "/dvr", None), ("GET", "/dvr", None)])
+        self.assertFalse(fileobj.closed)
+        self.assertRestoreLockFree()
+
+    def test_restore_upload_transport_error_down_then_up_reenables_once(self):
+        seen = []
+        polls = {"n": 0}
+
+        def call(cfg, method, path, body=None, timeout="__unset__", missing_ok=False):
+            seen.append((method, path, body))
+            if method == "GET" and path == "/dvr":
+                polls["n"] += 1
+                if polls["n"] == 1:
+                    return {"path": self.PATH}                    # capture
+                if polls["n"] == 2:                                 # first poll after upload: down
+                    raise dvr.DvrError("dvr is down", 503)
+                return {"path": self.PATH, "enabled": True}
+            if method == "POST" and path == "/dvr":
+                return True
+            raise AssertionError("unexpected call %s %s" % (method, path))
+
+        clock = _FakeClock()
+        fileobj = io.BytesIO(b"x")
+        with mock.patch.object(dvradmin.requests, "post",
+                               side_effect=dvradmin.requests.ConnectionError("boom")), \
+                self.assertLogs("coax.dvr", level="WARNING"):
+            result = dvradmin.backup_restore_upload(
+                self.cfg(), fileobj, "up.zip", confirm=True, call=call,
+                poll=1, timeout=30, sleep=clock.sleep, clock=clock)
+        self.assertEqual(result, {"ok": True, "state": "up", "path": self.PATH})
+        self.assertEqual(seen, [
+            ("GET", "/dvr", None),                                  # before_path captured first
+            ("GET", "/dvr", None),                                  # first poll: down
+            ("POST", "/dvr", {"path": self.PATH}),                  # re-enable, exactly once
+            ("GET", "/dvr", None),                                  # up
+        ])
+        self.assertFalse(fileobj.closed)
+        self.assertRestoreLockFree()
+
+    def test_restore_upload_lock_contention_is_409_with_no_post(self):
+        seen, call = self.injected_restore()
+        self.assertTrue(dvradmin._RESTORE_LOCK.acquire(blocking=False))
+        try:
+            with mock.patch.object(dvradmin.requests, "post") as post:
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    dvradmin.backup_restore_upload(self.cfg(), io.BytesIO(b"x"), "up.zip",
+                                                   confirm=True, call=call, poll=0, timeout=0)
+                post.assert_not_called()
+            self.assertEqual(ctx.exception.status, 409)
+            self.assertEqual(seen, [])
+        finally:
+            dvradmin._RESTORE_LOCK.release()
+
+    def test_restore_upload_invalid_filename_is_400_with_no_call(self):
+        for filename in ("", None, 123, "a\x00b", b"up.zip", "a\r\nb.zip", "a\tb", "a\x01b", "a\x7fb"):
+            with self.subTest(filename=filename):
+                seen, call = self.injected_restore()
+                with mock.patch.object(dvradmin.requests, "post") as post:
+                    with self.assertRaises(dvr.DvrError) as ctx:
+                        dvradmin.backup_restore_upload(self.cfg(), io.BytesIO(b"x"), filename,
+                                                       confirm=True, call=call, poll=0, timeout=0)
+                    post.assert_not_called()
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(seen, [])
+
+    # -- switched off ---------------------------------------------------------------------
+
+    def test_restore_and_upload_with_the_dvr_off_are_400_and_touch_nothing(self):
+        def off(cfg):
+            cfg["channels_dvr"]["enabled"] = False
+        self.store.update(off)
+        cfg = self.cfg()
+        attempts = [
+            lambda: dvradmin.backup_restore(cfg, "b.zip", confirm=True, poll=0, timeout=0),
+            lambda: dvradmin.backup_restore(cfg, "", confirm=False),      # require_on first
+            lambda: dvradmin.backup_restore_upload(cfg, io.BytesIO(b"x"), "up.zip",
+                                                   confirm=True, poll=0, timeout=0),
+            lambda: dvradmin.backup_restore_upload(cfg, io.BytesIO(b"x"), "",
+                                                   confirm=False),          # require_on first
+        ]
+        with mock.patch.object(dvradmin.requests, "post") as post:
+            for attempt in attempts:
+                self.fake.requests.clear()
+                with self.assertRaises(dvr.DvrError) as ctx:
+                    attempt()
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertIn("switched off", ctx.exception.message)
+                self.assertEqual(self.fake.requests, [])
+            post.assert_not_called()
+        self.assertRestoreLockFree()
+
+
+class DvrAdminMultipartTests(unittest.TestCase):
+    """parse_multipart: streaming boundary parser (256 KiB reads, unresolved tail kept),
+    file parts spooled to TemporaryFile, text fields collected, malformed → DvrError 400."""
+
+    BOUNDARY = b"BOUND"
+
+    def build(self, parts, boundary=None, preamble=b"", epilogue=b"", final_crlf=True):
+        boundary = self.BOUNDARY if boundary is None else boundary
+        out = bytearray(preamble)
+        for header_lines, body in parts:
+            out += b"--" + boundary + b"\r\n"
+            for line in header_lines:
+                out += line + b"\r\n"
+            out += b"\r\n" + body + b"\r\n"
+        out += b"--" + boundary + b"--" + (b"\r\n" if final_crlf else b"") + epilogue
+        return bytes(out)
+
+    def assert400(self, fn):
+        with self.assertRaises(dvr.DvrError) as ctx:
+            fn()
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_round_trip_text_empty_and_binary_file_with_lookalikes(self):
+        payload = (b"start--BOUNDmidline\r\n--BOUNDX lookalike\r\n--BOUND\rX second"
+                   b"\r\n--BOU short\x00\xffbinary\x01end")
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="confirm"'], b"true"),
+            ([b'Content-Disposition: form-data; name="note"'], b""),
+            ([b'Content-Disposition: form-data; name="file"; filename="my backup.zip"'],
+             payload),
+        ])
+        for boundary in (b"BOUND", "BOUND"):                       # bytes and str both normalize
+            with self.subTest(boundary=type(boundary).__name__):
+                fields, parts = dvradmin.parse_multipart(io.BytesIO(body), len(body), boundary)
+                self.assertEqual(fields, {"confirm": "true", "note": ""})
+                self.assertEqual(list(parts), ["file"])
+                filename, spool = parts["file"]
+                self.assertEqual(filename, "my backup.zip")
+                self.assertEqual(spool.tell(), 0)                  # rewound for the caller
+                self.assertEqual(spool.read(), payload)            # exact, lookalikes preserved
+                spool.close()
+
+    def test_filename_with_spaces_and_semicolon_inside_quotes(self):
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="file"; '
+              b'filename="my; backup v2.zip"'], b"data"),
+        ])
+        _fields, parts = dvradmin.parse_multipart(io.BytesIO(body), len(body), "BOUND")
+        filename, spool = parts["file"]
+        self.assertEqual(filename, "my; backup v2.zip")
+        self.assertEqual(spool.read(), b"data")
+        spool.close()
+
+    def test_tiny_reads_still_split_only_on_real_delimiters(self):
+        payload = b"aa\r\n--BOUNDXbb--BOUNDcc\r\n--BOUND\rXdd" * 20
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="confirm"'], b"true"),
+            ([b'Content-Disposition: form-data; name="file"; filename="x.zip"'], payload),
+        ])
+        stream = _TinyStream(body, step=3)                         # delimiter split every way
+        fields, parts = dvradmin.parse_multipart(stream, len(body), b"BOUND")
+        self.assertEqual(fields, {"confirm": "true"})
+        _filename, spool = parts["file"]
+        self.assertEqual(spool.read(), payload)
+        spool.close()
+        self.assertLessEqual(stream.served, len(body))             # never reads past Content-Length
+        self.assertTrue(stream.requested)
+        self.assertTrue(all(0 < s <= 256 * 1024 for s in stream.requested), stream.requested[:5])
+
+    def test_payload_larger_than_one_read_chunk_spools_exactly(self):
+        pattern = b"A" * 997 + b"\r\n--BOUNDX" + b"B" * 13 + b"\r\n--BOUND\rX"
+        payload = (pattern * 400)[:300000]
+        self.assertGreater(len(payload), 256 * 1024)
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="file"; filename="big.zip"'], payload),
+        ])
+        fields, parts = dvradmin.parse_multipart(io.BytesIO(body), len(body), self.BOUNDARY)
+        self.assertEqual(fields, {})
+        _filename, spool = parts["file"]
+        self.assertEqual(spool.read(), payload)
+        spool.close()
+
+    def test_preamble_epilogue_and_final_boundary_without_trailing_crlf(self):
+        parts = [([b'Content-Disposition: form-data; name="confirm"'], b"true")]
+        bodies = [
+            self.build(parts, preamble=b"junk preamble\r\n--BOUNDX lookalike\r\n",
+                       epilogue=b"epilogue after final"),
+            self.build(parts, final_crlf=False),
+        ]
+        for body in bodies:
+            with self.subTest(body=body[:24]):
+                fields, _parts = dvradmin.parse_multipart(io.BytesIO(body), len(body), "BOUND")
+                self.assertEqual(fields, {"confirm": "true"})
+
+    def test_utf8_text_field_and_empty_file_part(self):
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="note"'], "héllo ✓".encode("utf-8")),
+            ([b'Content-Disposition: form-data; name="file"; filename="empty.zip"'], b""),
+        ])
+        fields, parts = dvradmin.parse_multipart(io.BytesIO(body), len(body), self.BOUNDARY)
+        self.assertEqual(fields, {"note": "héllo ✓"})
+        filename, spool = parts["file"]
+        self.assertEqual((filename, spool.read()), ("empty.zip", b""))
+        spool.close()
+
+    def test_truncated_bodies_are_400(self):
+        valid = self.build([
+            ([b'Content-Disposition: form-data; name="file"; filename="x.zip"'], b"payload"),
+        ])
+        cases = [
+            (io.BytesIO(valid[:-10]), len(valid)),                 # cut inside the final boundary
+            (io.BytesIO(valid[:len(valid) // 2]), len(valid) // 2),  # cut mid-part
+            (io.BytesIO(valid[:-20]), len(valid) + 50),             # stream ends (pre-final) before declared length
+            (io.BytesIO(valid), len(valid) - 5),                    # declared length cuts the final boundary
+            (io.BytesIO(b'--BOUND\r\nContent-Disposition: form-data; name="x"'),
+             len(b'--BOUND\r\nContent-Disposition: form-data; name="x"')),  # unterminated headers
+            (io.BytesIO(b"--BOUND\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nbody\r\n"),
+             len(b"--BOUND\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nbody\r\n")),  # no final boundary
+            (io.BytesIO(b""), 0),                                   # empty body
+        ]
+        for stream, length in cases:
+            with self.subTest(length=length):
+                self.assert400(lambda stream=stream, length=length:
+                               dvradmin.parse_multipart(stream, length, b"BOUND"))
+
+    def test_oversized_part_headers_are_400(self):
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="file"; filename="x.zip"',
+              b"X-Pad: " + b"P" * 9000], b"data"),
+        ])
+        self.assert400(lambda: dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND"))
+
+    def test_text_field_over_64_kib_is_400_and_file_parts_are_unaffected(self):
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="note"'], b"x" * (64 * 1024 + 1)),
+            ([b'Content-Disposition: form-data; name="file"; filename="x.zip"'],
+             b"payload"),
+        ])
+        self.assert400(lambda: dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND"))
+        # Exactly at the cap is a valid text field.
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="note"'], b"x" * (64 * 1024)),
+        ])
+        fields, _parts = dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND")
+        self.assertEqual(fields, {"note": "x" * (64 * 1024)})
+        # A file part well over the text cap still spools whole.
+        payload = b"y" * (64 * 1024 + 1)
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="file"; filename="x.zip"'], payload),
+        ])
+        _fields, parts = dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND")
+        _filename, spool = parts["file"]
+        self.assertEqual(spool.read(), payload)
+        spool.close()
+
+    def test_too_many_parts_is_400(self):
+        # The restore-upload carries confirm + file; a flood of tiny distinct
+        # parts must not allocate unbounded buffers/spools before any check.
+        many = [([f'Content-Disposition: form-data; name="f{i}"'.encode()], b"")
+                for i in range(dvradmin._PARTS_MAX + 2)]
+        body = self.build(many)
+        self.assert400(lambda: dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND"))
+
+    def test_aggregate_text_over_the_cap_is_400(self):
+        # Each field fits the per-field cap; together they exceed the aggregate
+        # RAM budget for held text fields.
+        half = dvradmin._TEXT_TOTAL_MAX // 2 + 1
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="a"'], b"x" * half),
+            ([b'Content-Disposition: form-data; name="b"'], b"y" * half),
+        ])
+        self.assert400(lambda: dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND"))
+
+    def test_normal_confirm_and_file_upload_still_parses(self):
+        body = self.build([
+            ([b'Content-Disposition: form-data; name="confirm"'], b"true"),
+            ([b'Content-Disposition: form-data; name="file"; filename="x.zip"'], b"PK\x03\x04data"),
+        ])
+        fields, parts = dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND")
+        self.assertEqual(fields, {"confirm": "true"})
+        _filename, spool = parts["file"]
+        self.assertEqual(spool.read(), b"PK\x03\x04data")
+        spool.close()
+
+    def test_part_without_a_name_is_400(self):
+        body = self.build([
+            ([b'Content-Disposition: form-data; filename="x.zip"'], b"data"),
+        ])
+        self.assert400(lambda: dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND"))
+        body = self.build([([b"Content-Type: text/plain"], b"data")])
+        self.assert400(lambda: dvradmin.parse_multipart(io.BytesIO(body), len(body), b"BOUND"))
+
+    def test_invalid_boundary_and_content_length_are_400(self):
+        for boundary in ("", b"", None, 123, 1.5):
+            with self.subTest(boundary=boundary):
+                self.assert400(lambda boundary=boundary:
+                               dvradmin.parse_multipart(io.BytesIO(b"x"), 1, boundary))
+        for length in (None, -1, "10", True, 1.5):
+            with self.subTest(length=length):
+                self.assert400(lambda length=length:
+                               dvradmin.parse_multipart(io.BytesIO(b"x"), length, b"BOUND"))
 
 
 class HdhrSweepTests(DvrTestCase):
@@ -1605,8 +3588,8 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(self.fake.calls().count(("PUT", "/dvr/guide?force=true")), 1)   # 101 both ways: one move
 
     def test_numbers_follow_the_dvr_numbering(self):
-        text = ('#EXTM3U\n#EXTINF:-1 channel-id="coax-1" channel-number="101",A\nhttp://x/1\n'
-                '#EXTINF:-1 channel-id="coax-2" channel-number="102",B\nhttp://x/2\n')
+        text = ('#EXTM3U\n#EXTINF:-1 channel-id="coax-1" channel-number="101" tvg-chno="101",A\nhttp://x/1\n'
+                '#EXTINF:-1 channel-id="coax-2" channel-number="102" tvg-chno="102",B\nhttp://x/2\n')
         self.assertEqual(dvr._numbers(text, None), {"coax-1": "101", "coax-2": "102"})
         self.assertEqual(dvr._numbers(text, 4000), {"coax-1": "4000", "coax-2": "4001"})
         freed = {}
@@ -1614,6 +3597,9 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(freed, {"4001": "coax-2"})
         self.assertTrue(dvr._renumbered({"coax-1": "4000"}, {"coax-1": "4000", "coax-3": "4001"}, freed))
         self.assertEqual(freed, {})
+        # _numbers must NOT learn to read tvg-chno: a line with only tvg-chno (no channel-number) yields empty number
+        text_tvg_only = '#EXTM3U\n#EXTINF:-1 channel-id="coax-9" tvg-chno="777",C\nhttp://x/9\n'
+        self.assertEqual(dvr._numbers(text_tvg_only, None), {"coax-9": ""})
 
     def switch_on_news(self, cfg):
         cfg["channels"][0]["group"] = "News"
@@ -2085,6 +4071,75 @@ class RouteTests(DvrTestCase):
         status, st = self.call("GET", "/api/lineups/cable/dvr")
         self.assertEqual((status, st["dvr_url_set"]), (200, False))
         self.assertEqual(self.call("GET", "/api/lineups/nope/dvr")[0], 404)
+
+    def test_dvr_admin_read_routes(self):
+        status, out = self.call("GET", "/api/dvr/backups")
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, {
+            "backups": [{"name": "backup-2026-12-11.zip", "time": "2026-12-11T03:00:00Z"},
+                        {"name": "backup-2026-12-12.zip", "time": "2026-12-12T03:00:00Z"}],
+            "path": self.fake.path,
+            "last_backup": self.fake.last_backup,
+        })
+
+        status, out = self.call("GET", "/api/dvr/clients")
+        self.assertEqual(status, 200, out)
+        self.assertEqual([c["id"] for c in out["clients"]], ["cid-live", "cid-old"])
+        self.assertEqual(out["total"], 2)
+
+        status, out = self.call("GET", "/api/dvr/clients/global/settings")
+        self.assertEqual((status, out), (200, {"downloads.path": "/mnt/channels-dvr"}))
+        status, out = self.call("GET", "/api/dvr/clients/cid1/settings")
+        self.assertEqual((status, out), (200, {"foo.bar": "baz"}))
+        status, out = self.call("GET", "/api/dvr/clients/cid-empty/settings")
+        self.assertEqual((status, out), (200, {}))
+
+        status, out = self.call("GET", "/api/dvr/trash")
+        self.assertEqual((status, out), (200, self.fake.trash))
+        status, out = self.call("GET", "/api/dvr/missing")
+        self.assertEqual((status, out), (200, self.fake.missing))
+        status, out = self.call("GET", "/api/dvr/frames")
+        self.assertEqual((status, out), (200, self.fake.frames))
+
+    def test_dvr_admin_client_settings_unknown_client_is_404(self):
+        # The DVR answers 200 null for an unknown client; the route surfaces the
+        # explicit 404 from app.dvradmin.client_settings, not an empty dict.
+        self.fake.requests.clear()
+        status, out = self.call("GET", "/api/dvr/clients/nope/settings")
+        self.assertEqual(status, 404, out)
+        self.assertIn("unknown Channels DVR client nope", out["error"])
+        self.assertEqual(self.fake.calls(), [("GET", "/dvr/clients/settings/nope")])
+
+    def test_dvr_admin_client_settings_route_allows_no_slash_traversal(self):
+        for path in ("/api/dvr/clients/a/b/settings",
+                     "/api/dvr/clients/../settings",
+                     "/api/dvr/clients/./settings"):
+            self.fake.requests.clear()
+            status, out = self.call("GET", path)
+            self.assertEqual(status, 404, (path, out))
+            self.assertIn("error", out)
+            self.assertEqual(self.fake.requests, [], path)
+
+    def test_dvr_admin_read_routes_with_the_dvr_switched_off_are_400_with_no_upstream_calls(self):
+        def off(cfg):
+            cfg["channels_dvr"]["enabled"] = False
+        self.store.update(off)
+        self.fake.requests.clear()
+        for path in ("/api/dvr/backups", "/api/dvr/clients", "/api/dvr/clients/cid1/settings",
+                     "/api/dvr/trash", "/api/dvr/missing", "/api/dvr/frames"):
+            status, out = self.call("GET", path)
+            self.assertEqual(status, 400, (path, out))
+            self.assertIn("switched off", out["error"], path)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_dvr_admin_unknown_paths_are_404_json_and_never_proxied(self):
+        self.fake.requests.clear()
+        for path in ("/api/dvr/proxy/dvr", "/api/dvr/proxy/clients/info",
+                     "/api/dvr/backups/nope", "/api/dvr/unknown"):
+            status, out = self.call("GET", path)
+            self.assertEqual(status, 404, (path, out))
+            self.assertIn("error", out, path)
+        self.assertEqual(self.fake.requests, [])
 
 
 if __name__ == "__main__":

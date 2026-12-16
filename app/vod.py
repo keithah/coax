@@ -118,6 +118,7 @@ def _makedirs(path):
 def safe_name(text, limit=150):
     """A file or folder name every file system takes: no path or reserved characters, ':' as ' -'."""
     text = _BAD_CHARS.sub("", (text or "").replace(":", " -"))
+    text = re.sub("[\ud800-\udfff]", "", text)   # a surrogate title must not crash the length loop or the filesystem
     text = " ".join(text.split()).strip(" .")
     while len(text.encode("utf-8")) > limit:
         text = text[:-1]
@@ -314,7 +315,15 @@ def group_label(provider, group):
 
 
 def _genres(text):
-    return [g.strip() for g in re.split(r"[,/|]", text or "") if g.strip()][:5]
+    if not isinstance(text, str):
+        return []
+    out, seen = [], set()
+    for g in re.split(r"[,/|]", text):
+        g = g.strip()
+        if g and g.lower() not in seen:
+            seen.add(g.lower())
+            out.append(g)
+    return out[:5]
 
 
 def _year(text):
@@ -324,7 +333,7 @@ def _year(text):
 
 def episode_title(title, season, number):
     """The episode's own name from a panel title like 'Show - S01E02 - Name' ('' when it is only the show)."""
-    text = (title or "").strip()
+    text = title.strip() if isinstance(title, str) else ""
     stripped = _EP_TAG.sub("", text, count=1).strip(" -–:.")
     if stripped != text:
         return stripped
@@ -395,7 +404,7 @@ def plan(provider, vod, episodes, base, keep=None):
             taken[rel.lower()] = rel
             out.files[rel] = "%s/vod/%s/m/%s.%s\n" % (base, pid, movie["id"], movie.get("ext") or "mp4")
             out.meta[rel] = {"kind": "movie", "title": tier_title(title, movie), "year": year,
-                             "tmdb": movie.get("tmdb") or "", "image": movie.get("logo") or "", "plot": movie.get("plot") or "",
+                             "tmdb": _canon_tmdb(movie.get("tmdb")), "image": movie.get("logo") or "", "plot": movie.get("plot") or "",
                              "genres": _genres(movie.get("genre")), "added": movie.get("added") or 0}
             out.titles[("movie", str(movie["id"]))] = "%s (%s)" % (title, year) if year else title
             out.visible.add(rel)
@@ -467,8 +476,9 @@ def plan(provider, vod, episodes, base, keep=None):
             out.picked_keys.add("s:%s" % show["id"])
         seen = set()
         added = show.get("modified") or 0
-        for ep in sorted(episodes.get(show["id"]) or [], key=lambda e: (e.get("season") or 0, e.get("episode") or 0)):
-            season, number = int(ep.get("season") or 0), int(ep.get("episode") or 0)
+        for ep in sorted((e for e in (episodes.get(show["id"]) or []) if isinstance(e, dict)),
+                         key=lambda e: (_number(e.get("season")), _number(e.get("episode")))):
+            season, number = _number(ep.get("season")), _number(ep.get("episode"))
             if number <= 0 or (season, number) in seen:
                 continue
             seen.add((season, number))
@@ -484,7 +494,7 @@ def plan(provider, vod, episodes, base, keep=None):
                 out.picked.add(rel)
         out.present["s:%s" % show["id"]] = gid
         if seen:
-            out.shows[gid] = {"name": tier_title(title, show), "year": year, "tmdb": show.get("tmdb") or "",
+            out.shows[gid] = {"name": tier_title(title, show), "year": year, "tmdb": _canon_tmdb(show.get("tmdb")),
                               "image": show.get("logo") or "", "fanart": show.get("backdrop") or "",
                               "plot": show.get("plot") or "", "genres": _genres(show.get("genre")),
                               "release": show.get("release") or "", "added": added}
@@ -532,8 +542,8 @@ def file_body(rel, content, meta, hidden, now=None):
               "Duration": max(1, int(meta.get("secs") or 0))}   # the DVR requires these; a match sets the runtime
     if meta.get("plot"):
         airing["Summary"] = meta["plot"]
-    if meta.get("image"):
-        airing["Image"] = meta["image"]
+    if _clean_image(meta.get("image")):
+        airing["Image"] = _clean_image(meta.get("image"))
     if meta["kind"] == "movie":
         group = "movies"
         airing.update(Title=meta["title"], Categories=["Movie"])
@@ -563,13 +573,31 @@ def file_body(rel, content, meta, hidden, now=None):
 def show_body(show, tmdb=None):
     """The DVR group fields for a show: the provider's, with TMDB's where the provider has none."""
     tmdb = tmdb or {}
-    release = show.get("release") or tmdb.get("first_air_date") or ""
+
+    def _s(v):
+        return v if isinstance(v, str) else ""
+
+    def _path(v):
+        v = _s(v).strip()
+        if len(v) <= 1 or not v.startswith("/"):
+            return ""
+        if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in v):
+            return ""
+        return v
+
+    release = _s(show.get("release")) or _s(tmdb.get("first_air_date"))
+    _genres = show.get("genres")
+    _genres = _dedupe_ci([g.strip() for g in _genres if isinstance(g, str) and g.strip()])[:5] \
+        if isinstance(_genres, list) else []
+    if not _genres:
+        _genres = list(dict.fromkeys(
+            TMDB_GENRES[g] for g in (tmdb.get("genre_ids") if isinstance(tmdb.get("genre_ids"), list) else [])
+            if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES))[:5]
     body = {"Name": show["name"], "Categories": ["Show", "Series"],
-            "Summary": show.get("plot") or tmdb.get("overview") or "",
-            "Image": show.get("image") or ((POSTER % tmdb["poster_path"]) if tmdb.get("poster_path") else ""),
-            "FanArt": show.get("fanart") or ((FANART % tmdb["backdrop_path"]) if tmdb.get("backdrop_path") else ""),
-            "Genres": show.get("genres") or [TMDB_GENRES[g] for g in tmdb.get("genre_ids") or []
-                                             if g in TMDB_GENRES][:5]}
+            "Summary": _s(show.get("plot")) or _s(tmdb.get("overview")),
+            "Image": _clean_image(show.get("image")) or ((POSTER % _path(tmdb.get("poster_path"))) if _path(tmdb.get("poster_path")) else ""),
+            "FanArt": _clean_image(show.get("fanart")) or ((FANART % _path(tmdb.get("backdrop_path"))) if _path(tmdb.get("backdrop_path")) else ""),
+            "Genres": _genres}
     year = _year(release) or _year(show.get("year"))
     if year:
         body["ReleaseYear"] = year
@@ -590,30 +618,49 @@ TMDB_GENRES = {
 
 def needs_lookup(meta):
     """True when the provider left out something a library item should have: the TMDB id, the poster or the plot."""
-    return not (meta.get("tmdb") and meta.get("image") and meta.get("plot"))
+    return not (meta.get("tmdb") and _clean_image(meta.get("image")) and meta.get("plot"))
+
+
+def _canon_tmdb(value):
+    """Canonical TMDB id (ASCII digits, leading zeros stripped, non-zero, bounded) or ""."""
+    s = str(value or "").strip()
+    if not re.fullmatch(r"[0-9]+", s):
+        return ""
+    s = s.lstrip("0")
+    return s if 0 < len(s) <= 19 else ""
 
 
 def with_tmdb(meta, found):
     """The provider's details, completed from a TMDB search result: what the provider has stays, what it lacks
     comes from TMDB. A result whose id is not the provider's own TMDB id is not used."""
-    if not found or (meta.get("tmdb") and str(found.get("id")) != str(meta["tmdb"])):
+    if not found or not _canon_tmdb(found.get("id")):
+        return meta   # a result without a usable TMDB id enriches nothing
+    if meta.get("tmdb") and _canon_tmdb(found.get("id")) != _canon_tmdb(meta.get("tmdb")):
         return meta
     out = dict(meta)
-    out["tmdb"] = str(found["id"])
-    if not out.get("plot") and found.get("overview"):
+    out["tmdb"] = _canon_tmdb(found.get("id"))
+    if not out.get("plot") and isinstance(found.get("overview"), str):
         out["plot"] = found["overview"]
-    if not out.get("image") and found.get("poster_path"):
-        out["image"] = POSTER % found["poster_path"]
+    _poster = found.get("poster_path").strip() if isinstance(found.get("poster_path"), str) else ""
+    if len(_poster) <= 1 or not _poster.startswith("/") or \
+            any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in _poster):
+        _poster = ""
+    if not _clean_image(out.get("image")) and _poster:
+        out["image"] = POSTER % _poster
     if not out.get("year"):
         year = _year(found.get("release_date") or found.get("first_air_date"))
         out["year"] = str(year) if year else ""
-    if not out.get("genres") and found.get("genre_ids"):
-        out["genres"] = [TMDB_GENRES[g] for g in found["genre_ids"] if g in TMDB_GENRES][:5]
+    if not out.get("genres") and isinstance(found.get("genre_ids"), list):
+        out["genres"] = list(dict.fromkeys(
+            TMDB_GENRES[g] for g in found["genre_ids"]
+            if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES))[:5]
     return out
 
 
 def _norm(text):
-    text = (text or "").lower().replace("&", " and ")
+    if not isinstance(text, str):
+        return ""
+    text = text.lower().replace("&", " and ")
     return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
 
 
@@ -626,7 +673,7 @@ def best_match(results, title, year, name_keys=("title", "original_title"), date
     year = _year(year)
     best, best_score = None, 0
     for item in results or []:
-        if not isinstance(item, dict) or not item.get("id"):
+        if not isinstance(item, dict) or not _canon_tmdb(item.get("id")):
             continue
         names = [_norm(item.get(k)) for k in name_keys if item.get(k)]
         if want in names:
@@ -640,7 +687,11 @@ def best_match(results, title, year, name_keys=("title", "original_title"), date
             if abs(got - year) > 1:
                 continue
             score += 2 if got == year else 1
-        score += min(float(item.get("vote_count") or 0), 100000) / 1e6
+        try:
+            _votes = float(item.get("vote_count") or 0)
+        except (TypeError, ValueError, OverflowError):
+            _votes = 0.0
+        score += min(_votes, 100000) / 1e6 if _votes == _votes else 0   # junk votes never crash the batch
         if score > best_score:
             best, best_score = item, score
     return best
@@ -686,12 +737,39 @@ class _Preempted(Exception):
 CATALOG_NAMES_EVERY = 600.0   # seconds before a changed catalog's names are read again
 
 
+def _dedupe_ci(values):
+    """First spelling wins, duplicates by lower-case dropped (genre names)."""
+    out, seen = [], set()
+    for v in values:
+        if v.lower() not in seen:
+            seen.add(v.lower())
+            out.append(v)
+    return out
+
+
+def _clean_image(value):
+    """A provider image URL safe to hand the DVR: stripped str with no whitespace/control/
+    surrogate characters ("" otherwise, so the TMDB poster path can still fill it)."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in value):
+        return ""
+    return value if value.lower().startswith(("http://", "https://")) else ""
+
+
 def _number(value):
     """A season or episode number for a name, 0 when the provider's value is not a number."""
-    try:
-        return int(value or 0)
-    except (TypeError, ValueError):
+    if isinstance(value, bool):
         return 0
+    try:
+        got = int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        try:
+            got = int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+    return got if abs(got) <= 10 ** 6 else 0
 
 
 class Library:
@@ -919,7 +997,7 @@ class Library:
                 return
             with self._state_lock:
                 st["files"][rel] = fid
-                if fid.isdigit():
+                if fid.isascii() and fid.isdecimal() and len(fid) <= 18:
                     st["max_id"] = max(int(fid), st.get("max_id") or 0)
                 st.setdefault("labels", {})[fid] = list(body.get("Labels") or [])
                 if body.get("VisibilityMode") == "hidden":
@@ -998,7 +1076,7 @@ class Library:
                 meta = pl.meta.get(rel) or {}
                 with self._state_lock:
                     st["files"][rel] = fid
-                    if fid.isdigit():
+                    if fid.isascii() and fid.isdecimal() and len(fid) <= 18:
                         st["max_id"] = max(int(fid), st.get("max_id") or 0)
                     st.setdefault("labels", {})[fid] = [x for x in item.get("Labels") or []
                                                         if x in (meta.get("labels") or [])]
@@ -1025,7 +1103,8 @@ class Library:
         """The highest item id coax holds for this provider (kept as it grows; worked out once)."""
         with self._state_lock:
             if "max_id" not in st:
-                st["max_id"] = max([int(v) for v in st["files"].values() if str(v).isdigit()] or [0])
+                st["max_id"] = max([int(v) for v in st["files"].values()
+                                    if str(v).isascii() and str(v).isdecimal() and len(str(v)) <= 18] or [0])
             return st["max_id"]
 
     def _search_handle(self, pid):
@@ -1042,26 +1121,26 @@ class Library:
         from urllib.parse import quote
         title = untier(meta["title"])
         try:
-            results = self._call(cfg, "GET", "/dvr/files/%s/matches/tmdb/movies?q=%s" % (handle, quote(title)))
+            results = self._call(cfg, "GET", "/dvr/files/%s/matches/tmdb/movies?q=%s" % (handle, quote(title, errors="replace")))
         except Exception as exc:  # noqa: BLE001
             log.debug("VOD: TMDB search for %s failed: %s", title, exc)
             return None
         if meta.get("tmdb"):
-            return next((r for r in results or [] if isinstance(r, dict) and str(r.get("id")) == str(meta["tmdb"])),
-                        None)
+            return next((r for r in results or [] if isinstance(r, dict)
+                         and _canon_tmdb(r.get("id")) == _canon_tmdb(meta.get("tmdb"))), None)
         return best_match(results, title, meta.get("year"))
 
     def _search_show(self, cfg, gid, show):
         from urllib.parse import quote
         name = untier(show["name"])
         try:
-            results = self._call(cfg, "GET", "/dvr/groups/%s/matches/tmdb?q=%s" % (gid, quote(name)))
+            results = self._call(cfg, "GET", "/dvr/groups/%s/matches/tmdb?q=%s" % (gid, quote(name, errors="replace")))
         except Exception as exc:  # noqa: BLE001
             log.debug("VOD: TMDB search for %s failed: %s", name, exc)
             return None
         if show.get("tmdb"):
-            return next((r for r in results or [] if isinstance(r, dict) and str(r.get("id")) == str(show["tmdb"])),
-                        None)
+            return next((r for r in results or [] if isinstance(r, dict)
+                         and _canon_tmdb(r.get("id")) == _canon_tmdb(show.get("tmdb"))), None)
         return best_match(results, name, show.get("year"), ("name", "original_name"), "first_air_date")
 
     def _new_show(self, cfg, pid, pl, gid):
@@ -1069,9 +1148,11 @@ class Library:
         show = dict(pl.shows[gid])
         found = self._search_show(cfg, gid, show) if needs_lookup(show) else None
         if found:
-            show["tmdb"] = str(found["id"])
-            if not show.get("genres") and found.get("genre_ids"):
-                show["genres"] = [TMDB_GENRES[g] for g in found["genre_ids"] if g in TMDB_GENRES][:5]
+            show["tmdb"] = _canon_tmdb(found.get("id"))
+            if not show.get("genres") and isinstance(found.get("genre_ids"), list):
+                show["genres"] = list(dict.fromkeys(
+                    TMDB_GENRES[g] for g in found["genre_ids"]
+                    if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES))[:5]
         hidden_ok = True
         named_ok = False
         try:
@@ -1237,10 +1318,10 @@ class Library:
                     have = set(cur.get("Labels") or ())
                     for label in want:
                         if label not in have:
-                            self._call(cfg, "PUT", "/dvr/files/%s/labels/%s" % (fid, quote(label, safe="")))
+                            self._call(cfg, "PUT", "/dvr/files/%s/labels/%s" % (fid, quote(label, safe="", errors="replace")))
                     for label in set(mine.get(fid) or ()) - set(want):
                         if label in have:
-                            self._call(cfg, "DELETE", "/dvr/files/%s/labels/%s" % (fid, quote(label, safe="")))
+                            self._call(cfg, "DELETE", "/dvr/files/%s/labels/%s" % (fid, quote(label, safe="", errors="replace")))
             except Exception as exc:  # noqa: BLE001 - tried again in an hour (a 404 here: no label calls)
                 failed.append(str(exc))
                 resting[fid] = time.time()
@@ -1264,8 +1345,11 @@ class Library:
     def _match_one(self, cfg, pid, key, hint):
         """Match one movie or show on TMDB through the DVR. Returns True (matched), False (no match: not tried
         again) or None (an error: tried again later)."""
+        hint = hint if isinstance(hint, (list, tuple)) else []
         tmdb, title, year = (list(hint) + ["", "", ""])[:3]
-        title = untier(title)
+        tmdb = _canon_tmdb(tmdb)   # a corrupt persisted hint must not crash or misfire the match
+        title = untier(title if isinstance(title, str) else "")
+        year = year if isinstance(year, str) else (str(year) if isinstance(year, int) and not isinstance(year, bool) else "")
         kind, _sep, ident = key.partition(":")
         try:
             if kind == "f":
@@ -1274,21 +1358,27 @@ class Library:
                     if found is None:
                         from urllib.parse import quote
                         found = best_match(self._call(cfg, "GET", "/dvr/files/%s/matches/tmdb/movies?q=%s"
-                                                      % (ident, quote(title))), title, year)
+                                                      % (ident, quote(title, errors="replace"))), title, year)
                     if found is None:
                         return False
-                    tmdb = found["id"]
+                    tmdb = _canon_tmdb(found.get("id"))
+                    if not tmdb:
+                        return False
                 self._call(cfg, "PUT", "/dvr/files/%s/matches/tmdb/movies/%s" % (ident, tmdb), timeout=120)
                 return True
             from urllib.parse import quote
-            results = self._call(cfg, "GET", "/dvr/groups/%s/matches/tmdb?q=%s" % (ident, quote(title))) or []
+            results = self._call(cfg, "GET", "/dvr/groups/%s/matches/tmdb?q=%s" % (ident, quote(title, errors="replace"))) or []
             if tmdb:
-                found = next((r for r in results if isinstance(r, dict) and str(r.get("id")) == str(tmdb)), None) \
+                found = next((r for r in results if isinstance(r, dict) and _canon_tmdb(r.get("id")) == tmdb), None) \
                     or {"id": int(tmdb)}
             else:
                 found = best_match(results, title, year, ("name", "original_name"), "first_air_date")
                 if found is None:
                     return False
+            _fid = _canon_tmdb(found.get("id") if isinstance(found, dict) else None)
+            if not _fid:
+                return False
+            found = dict(found, id=int(_fid))
             self._call(cfg, "PUT", "/dvr/groups/%s/matches/tmdb/%s" % (ident, found["id"]), found, timeout=300)
             if found.get("overview") or found.get("poster_path"):
                 group = self._call(cfg, "GET", "/dvr/groups/%s" % ident) or {}
@@ -1360,6 +1450,10 @@ class Library:
         return out
 
     def _write_one(self, rel, content):
+        # A surrogate in a title/id/base must not abort the whole publish: strip it from
+        # both the path and the .strm content (the URL then simply 404s at play time).
+        rel = re.sub("[\ud800-\udfff]", "", rel)
+        content = re.sub("[\ud800-\udfff]", "", content)
         full = os.path.join(self.imports_dir, *rel.split("/"))
         _makedirs(os.path.dirname(full))
         tmp = full + ".tmp"
@@ -1502,7 +1596,7 @@ class Library:
         ok, why = imports_ready(self.imports_dir)
         if not ok:
             raise RuntimeError(why)
-        base = ((cfg.get("server") or {}).get("base_url") or "").strip().rstrip("/")
+        base = re.sub("[\ud800-\udfff]", "", ((cfg.get("server") or {}).get("base_url") or "").strip().rstrip("/"))
         if not base:
             raise RuntimeError("set coax's Base URL in Settings first: the Stream Files point at it")
         self._migrate(cfg, pid)
@@ -1515,7 +1609,7 @@ class Library:
         # last_modified): recently added and airing shows land in the first batch.
         shows = sorted((s for s in vod.get("series") or [] if wanted.intersection(s.get("groups") or [])
                         or (str(s.get("id")) in pick_s and avail.intersection(s.get("groups") or []))),
-                       key=lambda s: (str(s.get("id")) not in pick_s, -(s.get("modified") or 0)))
+                       key=lambda s: (str(s.get("id")) not in pick_s, -_number(s.get("modified"))))
         st = self._pstate(pid)
         known = vodcat.episodes_for(provider, shows, fetch=False) if shows else {}
         # A picked show's episodes are read now (a few calls), so it does not wait for the next batch.

@@ -38,6 +38,10 @@ LINEUP_GUIDES = ("gracenote", "xmltv", "both", "per-channel")
 # app.guide.airings.BACKENDS: a new Gracenote guide is added to both.
 GRACENOTE_GUIDES = ("", "channels_dvr", "plex")
 LINEUP_SORTS = ("manual", "provider", "alpha")  # channel order in the lineup's M3U
+# Live TV destinations: dest name -> the per-lineup block key that opts a lineup into it. The one
+# registry: app.guide.livetv derives DEST_BLOCKS/LIVE_DESTS from this (config imports nothing from
+# guide, so the mapping lives here to stay cycle-free).
+LIVE_DEST_BLOCKS = {"channels-dvr": "dvr", "plex": "plex", "jellyfin": "jellyfin", "emby": "emby", "kodi": "kodi"}
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -96,6 +100,7 @@ def default_config():
         # mounted read-only (its certificate and machine id); identity_url is that container's address, which
         # checks each Plex client's token. No address is guessed: the user types it in Settings.
         "plex": {"enabled": False, "port": 32499, "identity_dir": "/plex-identity", "identity_url": "",
+                 "live_enabled": False,    # serve live channels (HDHR tuners + coax XMLTV), independent of the VOD server above
                  "convert": True,          # convert for apps that cannot play a file as is (off: never)
                  "convert_heavy": False,    # full conversion of 4K, HDR and Dolby Vision video (heavy): off
                  "convert_old_formats": False},   # opt in: every app gets a title converted unless it is H.264, HEVC,
@@ -104,9 +109,10 @@ def default_config():
         # `jellyfin_folder` the same folder as Jellyfin sees it (its libraries point there). url and api_key reach
         # Jellyfin's API, which coax uses to make its Movies and TV Shows libraries.
         "jellyfin": {"enabled": False, "url": "", "api_key": "", "token": "", "user": "", "folder": "/jellyfin",
-                     "jellyfin_folder": "/media/coax"},
+                     "jellyfin_folder": "/media/coax", "live_enabled": False},
         # Emby, the same way as Jellyfin (`emby_folder` is the folder as Emby sees it), with an API key only.
-        "emby": {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax"},
+        "emby": {"enabled": False, "url": "", "api_key": "", "folder": "/emby", "emby_folder": "/media/coax",
+                 "live_enabled": False},
         "thesportsdb_key": "",   # TheSportsDB API key for event groups; masked like the Jellyfin API key
         # The Sports page: sports pinned first (taxonomy labels) and what goes in the guide as game channels, each
         # {"kind": "league", "team" or "game", "key": the sports index key}. A whole sport is never followed. A motorsport
@@ -125,6 +131,9 @@ def default_config():
         # Where coax's provider traffic leaves the house: a SOCKS5 sidecar (Gluetun or WARP) or direct.
         # Off by default, so an upgrade changes nothing until it is switched on in Settings.
         "egress": __import__("app.egress", fromlist=["default_settings"]).default_settings(),
+        # The (future) recorder engine's settings: inert in v1 - nothing reads this block, it only
+        # reserves the shape /pvr/v1/capabilities reports on. No secrets, so no mask/unmask entry.
+        "recorder": default_recorder(),
         # Remote access through the built-in Cloudflare Tunnel (Settings > Access). mode: off, free (a random
         # trycloudflare.com address) or account (hostname on the user's own domain). api_token is what the user
         # pasted; the rest is what Connect stored. api_token and tunnel_token are masked like passwords.
@@ -139,6 +148,11 @@ HOSTNAME_RE = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[
 
 def default_tunnel():
     return dict({"mode": "off", "api_token": "", "hostname": ""}, **{k: "" for k in TUNNEL_CONNECT})
+
+
+def default_recorder():
+    """The inert recorder block (see default_config): defaults only, unknown keys survive."""
+    return {"enabled": False, "root": "", "max_gb": 0, "keep_days": 0, "pad": {"pre": 60, "post": 120}}
 
 
 def default_provider():
@@ -372,6 +386,12 @@ def fill_defaults(cfg):
     if not isinstance(cfg.get("tunnel"), dict):
         cfg["tunnel"] = {}
     _fill(cfg["tunnel"], default_tunnel())
+    if not isinstance(cfg.get("recorder"), dict):
+        cfg["recorder"] = {}
+    _fill(cfg["recorder"], default_recorder())
+    if not isinstance(cfg["recorder"].get("pad"), dict):
+        cfg["recorder"]["pad"] = {}
+    _fill(cfg["recorder"]["pad"], default_recorder()["pad"])
     if not isinstance(cfg.get("plex"), dict):
         cfg["plex"] = {}
     _fill(cfg["plex"], default_config()["plex"])
@@ -567,6 +587,7 @@ def validate(cfg):
     plex = cfg.get("plex")
     _require(isinstance(plex, dict), "plex must be an object")
     _require(isinstance(plex.get("enabled"), bool), "plex.enabled must be true or false")
+    _require(isinstance(plex.get("live_enabled", False), bool), "plex.live_enabled must be true or false")
     _require(isinstance(plex.get("convert_heavy", False), bool), "plex.convert_heavy must be true or false")
     _require(isinstance(plex.get("convert", True), bool), "plex.convert must be true or false")
     _require(isinstance(plex.get("convert_old_formats", False), bool), "plex.convert_old_formats must be true or false")
@@ -574,13 +595,20 @@ def validate(cfg):
     if plex_available():   # without Plex nothing listens on plex.port (settled contract, pinned by tests)
         _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
     _str(plex.get("identity_dir"), "plex.identity_dir")
-    _url(plex.get("identity_url", ""), "plex.identity_url", required=plex["enabled"])
-    if plex["enabled"]:
+    # Live TV runs on live_enabled alone, so it needs the identity URL and the identity
+    # directory (the certificate lives there) whenever either switch is on — but only
+    # when Plex is in this build at all (PLEX unset: nothing listens, a stored
+    # live_enabled=True must not fail every later save, mirroring the port check above).
+    _url(plex.get("identity_url", ""), "plex.identity_url",
+         required=plex_available() and (plex["enabled"] or plex.get("live_enabled", False) is True))
+    if plex_available() and (plex["enabled"] or plex.get("live_enabled", False) is True):
         _require(plex["identity_dir"].startswith("/"), "plex.identity_dir must be a full path, like /plex-identity")
     jellyfin = cfg.get("jellyfin")
     _require(isinstance(jellyfin, dict), "jellyfin must be an object")
     _require(isinstance(jellyfin.get("enabled"), bool), "jellyfin.enabled must be true or false")
-    _url(jellyfin.get("url", ""), "jellyfin.url", required=jellyfin["enabled"])
+    _require(isinstance(jellyfin.get("live_enabled", False), bool), "jellyfin.live_enabled must be true or false")
+    _url(jellyfin.get("url", ""), "jellyfin.url",
+         required=jellyfin["enabled"] or jellyfin.get("live_enabled", False) is True)
     _str(cfg.get("thesportsdb_key", ""), "thesportsdb_key")
     tunnel = cfg.get("tunnel")
     _require(isinstance(tunnel, dict), "tunnel must be an object")
@@ -592,19 +620,25 @@ def validate(cfg):
     _str(jellyfin.get("api_key"), "jellyfin.api_key")
     _str(jellyfin.get("token"), "jellyfin.token")
     _str(jellyfin.get("user"), "jellyfin.user")
-    if jellyfin["enabled"]:
+    if jellyfin["enabled"] or jellyfin.get("live_enabled", False) is True:
         _require(jellyfin["api_key"].strip() != "" or jellyfin["token"].strip() != "",
                  "Connect to Jellyfin (Quick Connect) or enter an API key (Jellyfin Dashboard, API Keys)")
     _media_folders(jellyfin, "jellyfin")
     emby = cfg.get("emby")
     _require(isinstance(emby, dict), "emby must be an object")
     _require(isinstance(emby.get("enabled"), bool), "emby.enabled must be true or false")
-    _url(emby.get("url", ""), "emby.url", required=emby["enabled"])
+    _require(isinstance(emby.get("live_enabled", False), bool), "emby.live_enabled must be true or false")
+    _url(emby.get("url", ""), "emby.url",
+         required=emby["enabled"] or emby.get("live_enabled", False) is True)
     _str(emby.get("api_key"), "emby.api_key")
-    if emby["enabled"]:
+    if emby["enabled"] or emby.get("live_enabled", False) is True:
         _require(emby["api_key"].strip() != "", "enter an Emby API key (Emby Dashboard, API Keys)")
     _media_folders(emby, "emby")
     _egress(cfg)
+    recorder = cfg.get("recorder")
+    if recorder is None:   # a config that never mentioned the (inert) recorder gets its defaults
+        cfg["recorder"] = recorder = default_recorder()
+    _require(isinstance(recorder, dict), "recorder must be an object")
 
     providers = cfg.get("providers")
     _require(isinstance(providers, list), "providers must be a list")
@@ -792,8 +826,10 @@ def validate(cfg):
         for cid in members:
             _require(cid in channel_ids, "lineup %s: unknown channel %s" % (lid, cid))
         _require(len(set(members)) == len(members), "lineup %s: a channel is listed twice" % lid)
-        # Optional Channels DVR source settings written by app.channels_dvr (kept as is).
-        _require(isinstance(lineup.get("dvr", {}), dict), "lineup %s: dvr must be an object" % lid)
+        # Optional dest source settings written by app.channels_dvr / app.livetv (kept as is): the
+        # presence of a block is the opt-in. The keys are LIVE_DEST_BLOCKS's values, dvr included.
+        for _dest_key in LIVE_DEST_BLOCKS.values():
+            _require(isinstance(lineup.get(_dest_key, {}), dict), "lineup %s: %s must be an object" % (lid, _dest_key))
         groups = lineup.get("collections", [])
         _require(isinstance(groups, list) and all(isinstance(g, str) and g.strip() for g in groups),
                  "lineup %s: collections must be a list of group names" % lid)
@@ -1124,7 +1160,7 @@ class ConfigStore:
             pass
 
     def _write(self, cfg):
-        data = (json.dumps(cfg, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        data = (json.dumps(cfg, indent=2, ensure_ascii=True) + "\n").encode("utf-8")   # ascii: a surrogate in a name must not abort the save
         if os.path.exists(self.path):
             # Keep one rolling backup of the previous good file.
             try:

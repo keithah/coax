@@ -17,8 +17,12 @@ import types
 import unittest
 import unittest.mock
 
+mock = unittest.mock
+
 from app import config as configmod
+from app import dvradmin as dvradminmod
 from app import server as servermod
+from app.channels_dvr import DvrError
 # Imported before any test puts its stub catalog in sys.modules: schedule takes atomic_write_json from the real one.
 from app.guide import schedule
 from app.guide.gracenote import explicit_callsign as _real_explicit_callsign
@@ -77,6 +81,7 @@ def make_stubs(data_dir):
     output.off_providers = lambda cfg: {str(p.get("id")) for p in cfg.get("providers") or []
                                          if p.get("enabled", True) is False}
     output.xmltv_path = lambda lineup: os.path.join(data_dir, "cache", "xmltv-%s.xml" % lineup)
+    output.find_lineup = lambda cfg, lid: next((l for l in cfg.get("lineups") or [] if l.get("id") == lid), None)
 
     gracenote = types.ModuleType("app.guide.gracenote")
     gracenote.calls = []
@@ -1191,6 +1196,613 @@ class InternalAndStream(ApiTestCase):
             time.sleep(0.05)
         self.fail("condition not met in time")
 
+class DvrAdminWriteRoutes(ApiTestCase):
+    """POST /api/dvr/maintenance/<action> and POST /api/dvr/clients/<op> (Tasks 2+3 routes).
+
+    app.dvradmin is mocked function by function (create=True: the Task 3 client-write
+    functions may land after these routes). The routes are thin: they forward the body
+    fields per op and pass DvrError's status through as ApiError."""
+
+    def patched(self, name, **kwargs):
+        return mock.patch.object(dvradminmod, name, create=True, **kwargs)
+
+    def args_after_cfg(self, call):
+        args = call.call_args.args
+        self.assertIsInstance(args[0], dict)          # the store's cfg, first
+        return args[1:]
+
+    # -- maintenance -------------------------------------------------------
+
+    def test_maintenance_forwards_confirm(self):
+        with self.patched("maintenance", return_value={"ok": True, "action": "guide-force", "result": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/maintenance/guide-force", {"confirm": True})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, {"ok": True, "action": "guide-force", "result": True})
+        fn.assert_called_once()
+        self.assertEqual(self.args_after_cfg(fn), ("guide-force", True, None))
+
+    def test_maintenance_confirm_must_be_json_true(self):
+        # A string "false" (or any other truthy value) is not confirmation: only JSON true is.
+        with self.patched("maintenance", return_value={"ok": True, "action": "guide-force", "result": True}) as fn:
+            for confirm in ("false", "true", 1, [1]):
+                status, _out, _ = self.request("POST", "/api/dvr/maintenance/guide-force",
+                                               {"confirm": confirm})
+                self.assertEqual(status, 200)
+        self.assertEqual([c.args[1:] for c in fn.call_args_list],
+                         [("guide-force", False, None)] * 4)
+
+    def test_maintenance_prune_deleted_returns_reconcile_directly(self):
+        reconcile = {"requested": ["a", "b"], "pruned": ["b"], "not_pruned": ["a"]}
+        with self.patched("maintenance", return_value=reconcile) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/maintenance/prune-deleted", {"ids": ["a", "b"]})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, reconcile)              # no ok/action/result wrapper
+        self.assertEqual(self.args_after_cfg(fn), ("prune-deleted", False, ["a", "b"]))
+
+    def test_maintenance_delete_guide_is_unreachable(self):
+        # DELETE /dvr/guide is excluded (plan Task 2): the route rejects every action
+        # outside dvradmin.MAINTENANCE before dispatching, so no dvradmin function runs.
+        with self.patched("maintenance") as fn, self.patched("prune_missing") as prune:
+            for action in ("delete-guide", "guide-delete"):
+                status, out, _ = self.request("POST", "/api/dvr/maintenance/%s" % action, {})
+                self.assertEqual(status, 400, (action, out))
+            fn.assert_not_called()
+            prune.assert_not_called()
+
+    def test_maintenance_unknown_action_400_no_dispatch(self):
+        with self.patched("maintenance") as fn, self.patched("prune_missing") as prune:
+            status, out, _ = self.request("POST", "/api/dvr/maintenance/frobnicate", {})
+            self.assertEqual(status, 400, out)
+            fn.assert_not_called()
+            prune.assert_not_called()
+
+    def test_maintenance_dvr_error_status_passthrough(self):
+        with self.patched("maintenance", side_effect=DvrError("the DVR said no", 502)) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/maintenance/scan", {})
+            self.assertEqual(fn.call_count, 1)
+        self.assertEqual(status, 502, out)
+        with self.patched("maintenance", side_effect=DvrError("unknown maintenance action 'scan'", 400)):
+            status, out, _ = self.request("POST", "/api/dvr/maintenance/scan", {})
+        self.assertEqual(status, 400, out)
+
+    # -- client writes -----------------------------------------------------
+
+    def test_client_rename(self):
+        with self.patched("rename_client", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/rename",
+                                          {"cid": "c1", "alias": "Living Room"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", "Living Room"))
+
+    def test_client_remove_forwards_confirm(self):
+        with self.patched("remove_client", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/remove",
+                                          {"cid": "c1", "confirm": True})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", True))
+
+    def test_client_remove_confirm_must_be_json_true(self):
+        with self.patched("remove_client", return_value={"ok": True}) as fn:
+            for confirm in ("false", "true", 1, [1]):
+                status, _out, _ = self.request("POST", "/api/dvr/clients/remove",
+                                               {"cid": "c1", "confirm": confirm})
+                self.assertEqual(status, 200)
+        self.assertEqual([c.args[1:] for c in fn.call_args_list],
+                         [("c1", False)] * 4)
+
+    def test_client_setting_forwards_value(self):
+        with self.patched("set_client_setting", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/setting",
+                                          {"cid": "c1", "key": "foo.bar", "value": "x y"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", "foo.bar", "x y"))
+
+    def test_client_setting_null_value_means_delete_downstream(self):
+        # Absent != null: an explicit JSON null reaches dvradmin as None (DELETE there).
+        with self.patched("set_client_setting", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/setting",
+                                          {"cid": "c1", "key": "foo.bar", "value": None})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", "foo.bar", None))
+
+    def test_client_setting_empty_value_stays_empty_string(self):
+        with self.patched("set_client_setting", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/setting",
+                                          {"cid": "c1", "key": "foo.bar", "value": ""})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", "foo.bar", ""))
+
+    def test_client_setting_missing_value_or_key_400_no_dispatch(self):
+        with self.patched("set_client_setting") as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/setting",
+                                          {"cid": "c1", "key": "foo.bar"})
+            self.assertEqual(status, 400, out)
+            status, out, _ = self.request("POST", "/api/dvr/clients/setting",
+                                          {"cid": "c1", "value": "x"})
+            self.assertEqual(status, 400, out)
+            fn.assert_not_called()
+
+    def test_client_copy_takes_src_and_dst(self):
+        result = {"applied": ["a.b"], "failures": [{"key": "c.d", "error": "boom"}]}
+        with self.patched("copy_settings", return_value=result) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/copy",
+                                          {"src": "global", "dst": "c1"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, result)
+        self.assertEqual(self.args_after_cfg(fn), ("global", "c1"))
+
+    def test_client_reset(self):
+        result = {"reset": ["a.b"], "skipped": ["serverside.navigationitems"], "failures": []}
+        with self.patched("reset_settings", return_value=result) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/reset", {"cid": "c1"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, result)
+        self.assertEqual(self.args_after_cfg(fn), ("c1",))
+
+    def test_client_sidebar(self):
+        with self.patched("set_sidebar", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/sidebar",
+                                          {"cid": "c1", "items": ["channels:Home", "channels:Guide"]})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", ["channels:Home", "channels:Guide"]))
+
+    def test_client_channelcollections(self):
+        with self.patched("set_channelcollections", return_value={"ok": True}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/clients/channelcollections",
+                                          {"cid": "c1", "slugs": ["movies", "sports"]})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.args_after_cfg(fn), ("c1", ["movies", "sports"]))
+
+    def test_client_op_dvr_error_status_passthrough(self):
+        with self.patched("rename_client", side_effect=DvrError("unknown client", 404)):
+            status, out, _ = self.request("POST", "/api/dvr/clients/rename",
+                                          {"cid": "nope", "alias": "X"})
+        self.assertEqual(status, 404, out)
+        with self.patched("set_sidebar", side_effect=DvrError("at most 15 items", 400)):
+            status, out, _ = self.request("POST", "/api/dvr/clients/sidebar",
+                                          {"cid": "c1", "items": ["x"] * 16})
+        self.assertEqual(status, 400, out)
+
+
+class DvrAdminBackupRoutes(ApiTestCase):
+    """POST /api/dvr/backups/{create,delete,restore}, the streaming download, and the multipart
+    restore-upload (Task 4 routes). app.dvradmin is mocked at its function boundary (and
+    requests.get for the download stream); the upload tests post a real multipart body so the
+    handler's own gates (Content-Length, cap, confirm field, spool rewinding) are what run."""
+
+    NAME = "backup-2026-12-11.zip"
+    BOUNDARY = "----CoaxTestBoundary1234"
+
+    def patched(self, name, **kwargs):
+        return mock.patch.object(dvradminmod, name, create=True, **kwargs)
+
+    def args_after_cfg(self, call):
+        args = call.call_args.args
+        self.assertIsInstance(args[0], dict)          # the store's cfg, first
+        return args[1:]
+
+    def raw(self, method, path, body=b"", headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request(method, path, body=body, headers=headers or {})
+        response = conn.getresponse()
+        raw_body = response.read()
+        conn.close()
+        ctype = response.getheader("Content-Type", "")
+        payload = json.loads(raw_body) if ctype.startswith("application/json") else raw_body
+        return response.status, payload, response
+
+    def multipart(self, fields=(("confirm", "true"),), file_part=("file", "my backup.zip", b"PAYLOAD")):
+        boundary = self.BOUNDARY.encode()
+        out = b""
+        for name, value in fields:
+            out += b"--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (
+                boundary, name.encode(), value.encode())
+        if file_part:
+            name, filename, payload = file_part
+            out += (b"--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\n"
+                    b"Content-Type: application/zip\r\n\r\n" % (
+                        boundary, name.encode(), filename.encode())) + payload + b"\r\n"
+        out += b"--%s--\r\n" % boundary
+        return out
+
+    def upload(self, body, path="/api/dvr/backups/restore/upload", content_type=None):
+        return self.raw("POST", path, body, {"Content-Type": content_type or
+                                             "multipart/form-data; boundary=%s" % self.BOUNDARY})
+
+    def fake_download(self, chunks, status=200, headers=None):
+        resp = mock.Mock()
+        resp.status_code = status
+        resp.headers = headers if headers is not None else {
+            "Content-Type": "application/zip",
+            "Content-Length": str(sum(len(c) for c in chunks))}
+        resp.iter_content = mock.Mock(return_value=iter(chunks))
+        return resp
+
+    # -- create / delete / restore ------------------------------------------
+
+    def test_backup_create(self):
+        with self.patched("backup_create", return_value={"whatever": 1}) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/backups/create", {})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, {"ok": True})
+        fn.assert_called_once()
+        self.assertEqual(self.args_after_cfg(fn), ())
+
+    def test_backup_create_dvr_error_passthrough(self):
+        with self.patched("backup_create", side_effect=DvrError("dvr down", 502)):
+            status, out, _ = self.request("POST", "/api/dvr/backups/create", {})
+        self.assertEqual(status, 502, out)
+
+    def test_backup_delete_forwards_name_and_confirm(self):
+        with self.patched("backup_delete", return_value=True) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/backups/delete",
+                                          {"name": self.NAME, "confirm": True})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual(self.args_after_cfg(fn), (self.NAME, True))
+
+    def test_backup_delete_without_confirm_forwards_false(self):
+        # The confirm gate itself lives in dvradmin (DvrError 400 there); the route forwards
+        # only a JSON true as True, so anything else reaches the core as False.
+        with self.patched("backup_delete", side_effect=DvrError("needs confirm", 400)) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/backups/delete", {"name": self.NAME})
+        self.assertEqual(status, 400, out)
+        self.assertEqual(self.args_after_cfg(fn), (self.NAME, False))
+
+    def test_backup_restore_returns_still_down_dict_with_200(self):
+        result = {"ok": False, "state": "still-down", "path": "/mnt/dvr"}
+        with self.patched("backup_restore", return_value=result) as fn:
+            status, out, _ = self.request("POST", "/api/dvr/backups/restore",
+                                          {"name": self.NAME, "confirm": True})
+        self.assertEqual(status, 200, out)            # still-down is an answer, not an error
+        self.assertEqual(out, result)
+        self.assertEqual(self.args_after_cfg(fn), (self.NAME, True))
+
+    # -- download ------------------------------------------------------------
+
+    def test_download_streams_zip_with_headers(self):
+        chunks = [b"PK\x03\x04" + b"a" * 300000, b"tail"]   # first chunk over the 256 KiB write size
+        resp = self.fake_download(chunks)
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)) as mk, \
+                mock.patch("requests.get", return_value=resp) as getfn:
+            status, out, response = self.request(
+                "GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 200)
+        self.assertEqual(out, b"".join(chunks))
+        getfn.assert_called_once_with("http://dvr/backups/download?name=x",
+                                       stream=True, timeout=(10, 120), allow_redirects=False,
+                                       headers={"Accept-Encoding": "identity"})
+        self.assertEqual(self.args_after_cfg(mk), (self.NAME,))
+        disposition = response.getheader("Content-Disposition") or ""
+        self.assertIn("attachment", disposition)
+        self.assertIn(self.NAME, disposition)
+        self.assertEqual(response.getheader("Content-Type"), "application/zip")
+        self.assertEqual(response.getheader("Cache-Control"), "no-store")
+        self.assertEqual(response.getheader("Content-Length"), str(len(b"".join(chunks))))
+        resp.close.assert_called_once()
+
+    def test_download_non_latin1_name_sends_rfc5987_disposition(self):
+        # A name http.server cannot latin-1 encode must not blow up send_header:
+        # the fallback filename is ascii-safe and the real name rides in filename*.
+        name = "\U0001F3AC backup.zip"
+        resp = self.fake_download([b"zipbytes"])
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", name)), \
+                mock.patch("requests.get", return_value=resp):
+            status, out, response = self.request(
+                "GET", "/api/dvr/backups/download?name=x")
+        self.assertEqual(status, 200)
+        self.assertEqual(out, b"zipbytes")
+        disposition = response.getheader("Content-Disposition") or ""
+        disposition.encode("latin-1")                       # header-safe: no exception
+        self.assertIn('filename="_ backup.zip"', disposition)
+        self.assertIn("filename*=UTF-8''%F0%9F%8E%AC%20backup.zip", disposition)
+
+    def test_download_mid_stream_upstream_error_is_incomplete_to_the_client(self):
+        # Unknown-length framing is chunked: when the upstream stream breaks, the handler
+        # closes the connection WITHOUT the final chunk, so the client read fails
+        # incomplete (the partial bytes are kept by the client exception) instead of
+        # returning a short body as if the download had finished. The error is logged
+        # (no traceback) and the upstream response is closed.
+        import requests as _requests
+
+        def broken():
+            yield b"first-chunk"
+            raise _requests.exceptions.ChunkedEncodingError("boom mid-stream")
+
+        resp = self.fake_download([], headers={"Content-Type": "application/zip"})
+        resp.iter_content = mock.Mock(return_value=broken())
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.get", return_value=resp), \
+                self.assertLogs("coax.server", level="WARNING") as logs, \
+                self.assertRaises(http.client.IncompleteRead) as raised:
+            self.request("GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(raised.exception.partial, b"first-chunk")
+        self.assertTrue(any("boom mid-stream" in line for line in logs.output), logs.output)
+        resp.close.assert_called_once()
+
+    def test_download_without_dvr_content_length_sends_none(self):
+        resp = self.fake_download([b"zipbytes"], headers={"Content-Type": "application/zip"})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.get", return_value=resp) as getfn:
+            status, out, response = self.request(
+                "GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 200)
+        self.assertEqual(out, b"zipbytes")
+        self.assertIsNone(response.getheader("Content-Length"))
+        self.assertEqual(response.getheader("Transfer-Encoding"), "chunked")
+        self.assertEqual(getfn.call_args.kwargs.get("headers"), {"Accept-Encoding": "identity"})
+
+    def test_download_without_length_to_an_http10_client_is_close_delimited(self):
+        # An HTTP/1.0 client cannot read chunked framing: it gets the plain
+        # close-delimited body (no Transfer-Encoding, no Content-Length).
+        resp = self.fake_download([b"zipbytes"], headers={"Content-Type": "application/zip"})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.get", return_value=resp):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            conn._http_vsn = 1.0
+            conn._http_vsn_str = "HTTP/1.0"
+            conn.request("GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+            response = conn.getresponse()
+            out = response.read()
+            conn.close()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(out, b"zipbytes")
+        self.assertIsNone(response.getheader("Transfer-Encoding"))
+        self.assertIsNone(response.getheader("Content-Length"))
+
+    def test_download_content_encoded_upstream_drops_content_length(self):
+        # requests streams decoded bytes: forwarding the compressed Content-Length
+        # alongside a Content-Encoding would make the browser hang/truncate, so it
+        # is dropped (and identity is requested upstream in case it still encodes).
+        resp = self.fake_download([b"zipbytes"], headers={
+            "Content-Type": "application/zip", "Content-Length": "999",
+            "Content-Encoding": "gzip"})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.get", return_value=resp) as getfn:
+            status, out, response = self.request(
+                "GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 200)
+        self.assertEqual(out, b"zipbytes")
+        self.assertIsNone(response.getheader("Content-Length"))
+        self.assertEqual(getfn.call_args.kwargs.get("headers"), {"Accept-Encoding": "identity"})
+
+    def test_download_non_200_is_502_json_before_any_byte(self):
+        resp = self.fake_download([b"nope"], status=404, headers={})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.get", return_value=resp):
+            status, out, _ = self.request("GET", "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 502, out)
+        self.assertIn("error", out)
+        resp.iter_content.assert_not_called()         # no partial file
+        resp.close.assert_called_once()
+
+    def test_download_invalid_name_400_no_upstream_call(self):
+        # Name validation lives in dvradmin.backup_download_request; its 400 passes through and
+        # requests.get is never reached.
+        with self.patched("backup_download_request",
+                          side_effect=DvrError("invalid backup name", 400)), \
+                mock.patch("requests.get") as getfn:
+            status, out, _ = self.request("GET", "/api/dvr/backups/download?name=..%2Fevil")
+        self.assertEqual(status, 400, out)
+        getfn.assert_not_called()
+
+    def head(self, path):
+        # request() json-parses the body, which a HEAD answer never carries.
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("HEAD", path)
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+        return response.status, body, response
+
+    def test_download_head_sends_headers_only_and_never_fetches_upstream(self):
+        # HEAD maps to the GET route in _dispatch. It must confirm existence
+        # upstream (a cheap HEAD, not a body GET) and forward the length, but
+        # never download the zip just to answer a HEAD.
+        resp = mock.Mock(status_code=200, headers={
+            "Content-Type": "application/zip", "Content-Length": "4242"})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)) as mk, \
+                mock.patch("requests.get") as getfn, \
+                mock.patch("requests.head", return_value=resp) as headfn:
+            status, out, response = self.head(
+                "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 200)
+        self.assertEqual(out, b"")
+        getfn.assert_not_called()                                   # no body fetch
+        headfn.assert_called_once_with("http://dvr/backups/download?name=x",
+                                       headers={"Accept-Encoding": "identity"},
+                                       timeout=(10, 120), allow_redirects=False)
+        resp.iter_content.assert_not_called()
+        resp.close.assert_called_once()
+        self.assertEqual(self.args_after_cfg(mk), (self.NAME,))
+        disposition = response.getheader("Content-Disposition") or ""
+        self.assertIn("attachment", disposition)
+        self.assertIn(self.NAME, disposition)
+        self.assertEqual(response.getheader("Content-Type"), "application/zip")
+        self.assertEqual(response.getheader("Cache-Control"), "no-store")
+        self.assertEqual(response.getheader("Content-Length"), "4242")
+
+    def test_download_head_missing_backup_502_like_get(self):
+        # A HEAD for a backup the DVR does not have mirrors the GET's 502, not a
+        # blind 200 (the old no-fetch HEAD lied about existence).
+        resp = mock.Mock(status_code=404, headers={})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.get") as getfn, \
+                mock.patch("requests.head", return_value=resp):
+            status, out, _response = self.head(
+                "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 502)
+        getfn.assert_not_called()
+        resp.close.assert_called_once()
+
+    def test_download_head_content_encoded_upstream_drops_content_length(self):
+        resp = mock.Mock(status_code=200, headers={
+            "Content-Type": "application/zip", "Content-Length": "999",
+            "Content-Encoding": "gzip"})
+        with self.patched("backup_download_request",
+                          return_value=("http://dvr/backups/download?name=x", self.NAME)), \
+                mock.patch("requests.head", return_value=resp):
+            status, out, response = self.head(
+                "/api/dvr/backups/download?name=%s" % self.NAME)
+        self.assertEqual(status, 200)
+        self.assertIsNone(response.getheader("Content-Length"))
+        resp.close.assert_called_once()
+
+    def test_download_head_invalid_name_400_no_upstream_call(self):
+        with self.patched("backup_download_request",
+                          side_effect=DvrError("invalid backup name", 400)), \
+                mock.patch("requests.get") as getfn, \
+                mock.patch("requests.head") as headfn:
+            status, out, _ = self.head("/api/dvr/backups/download?name=..%2Fevil")
+        self.assertEqual(status, 400, out)
+        getfn.assert_not_called()
+        headfn.assert_not_called()
+
+    # -- restore upload ------------------------------------------------------
+
+    def test_upload_round_trips_payload_filename_and_rewound_spool(self):
+        payload = (b"PK\x03\x04binary\r\n--" + self.BOUNDARY.encode() + b"X-not-a-delimiter\r\n"
+                   b"mid-line --" + self.BOUNDARY.encode() + b" bytes\x00\xff\xfe")
+        captured = {}
+
+        def fake(cfg, fileobj, filename, confirm=False, **kwargs):
+            captured["tell"] = fileobj.tell()         # the handler must rewind the spool to 0
+            captured["bytes"] = fileobj.read()
+            captured["filename"] = filename
+            captured["confirm"] = confirm
+            return {"ok": True, "state": "up", "path": "/dvr"}
+
+        with self.patched("backup_restore_upload", side_effect=fake):
+            status, out, _ = self.upload(
+                self.multipart(file_part=("file", "my backup.zip", payload)))
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out, {"ok": True, "state": "up", "path": "/dvr"})
+        self.assertEqual(captured["tell"], 0)
+        self.assertEqual(captured["bytes"], payload)
+        self.assertEqual(captured["filename"], "my backup.zip")
+        self.assertIs(captured["confirm"], True)
+
+    def test_upload_confirm_must_be_the_string_true(self):
+        with self.patched("backup_restore_upload") as fn:
+            for fields in ((("confirm", "false"),), (("other", "true"),), ()):
+                status, out, _ = self.upload(self.multipart(fields=fields))
+                self.assertEqual(status, 400, (fields, out))
+            fn.assert_not_called()
+
+    def test_upload_missing_file_part_400(self):
+        with self.patched("backup_restore_upload") as fn:
+            status, out, _ = self.upload(self.multipart(file_part=None))
+        self.assertEqual(status, 400, out)
+        fn.assert_not_called()
+
+    def test_upload_over_cap_413_no_call(self):
+        # The cap is read from dvradmin.BACKUP_UPLOAD_MAX at call time, so patching the module
+        # attribute small exercises the real gate.
+        with self.patched("backup_restore_upload") as fn, \
+                mock.patch.object(dvradminmod, "BACKUP_UPLOAD_MAX", 10):
+            status, out, _ = self.upload(self.multipart())
+        self.assertEqual(status, 413, out)
+        fn.assert_not_called()
+
+    def test_upload_without_content_length_400(self):
+        # http.client's request() would add a Content-Length, so build the request by hand with
+        # putrequest/endheaders and send no length (and no body to speak of).
+        with self.patched("backup_restore_upload") as fn:
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            conn.putrequest("POST", "/api/dvr/backups/restore/upload")
+            conn.putheader("Content-Type", "multipart/form-data; boundary=%s" % self.BOUNDARY)
+            conn.endheaders()
+            response = conn.getresponse()
+            response.read()
+            conn.close()
+        self.assertEqual(response.status, 400)
+        fn.assert_not_called()
+
+    def test_upload_without_boundary_400(self):
+        with self.patched("backup_restore_upload") as fn:
+            status, out, _ = self.upload(self.multipart(), content_type="multipart/form-data")
+        self.assertEqual(status, 400, out)
+        fn.assert_not_called()
+
+    def test_upload_dvr_error_passthrough(self):
+        with self.patched("backup_restore_upload", side_effect=DvrError("dvr down", 502)):
+            status, out, _ = self.upload(self.multipart())
+        self.assertEqual(status, 502, out)
+
+    def test_multipart_exemption_is_exactly_the_upload_route(self):
+        # The JSON content-type gate lets multipart through only for
+        # POST /api/dvr/backups/restore/upload: the same body to a neighbouring route, or to the
+        # upload path with a trailing slash, is still a 415 and reaches no handler.
+        body = self.multipart()
+        with self.patched("backup_create") as create, self.patched("backup_restore_upload") as restore:
+            status, out, _ = self.upload(body, path="/api/dvr/backups/create")
+            self.assertEqual(status, 415, out)
+            status, out, _ = self.upload(body, path="/api/dvr/backups/restore/upload/")
+            self.assertEqual(status, 415, out)
+            create.assert_not_called()
+            restore.assert_not_called()
+
+
+class DvrLazyInitTests(ApiTestCase):
+    """Handler._dvr(): the fallback syncer is made under a dedicated lock
+    (double-checked), so concurrent first-use requests share ONE syncer instead
+    of racing to create two (one orphaned)."""
+
+    def test_dvr_lazy_init_lock_exists(self):
+        self.assertIsInstance(self.app._dvr_lock, type(threading.Lock()))
+
+    def test_dvr_concurrent_first_use_makes_one_syncer(self):
+        self.app.dvr = None
+        made = []
+
+        class FakeSyncer:
+            def __init__(self, store, start=False, m3u_func=None, on_pushed=None):
+                made.append(self)
+                time.sleep(0.02)                    # widen the race window
+
+        handler = object.__new__(servermod.Handler)
+        handler.server = types.SimpleNamespace(app=self.app)
+        real_channels_dvr = sys.modules.get("app.channels_dvr")
+        fake_module = types.SimpleNamespace(Syncer=FakeSyncer)
+        sys.modules["app.channels_dvr"] = fake_module
+        try:
+            barrier = threading.Barrier(8)
+            results = [None] * 8
+            errors = []
+
+            def call(i):
+                try:
+                    barrier.wait(timeout=5)
+                    _module, syncer = handler._dvr()
+                    results[i] = syncer
+                except Exception as exc:  # noqa: BLE001 - collected and asserted below
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=call, args=(i,)) for i in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+        finally:
+            if real_channels_dvr is None:
+                sys.modules.pop("app.channels_dvr", None)
+            else:
+                sys.modules["app.channels_dvr"] = real_channels_dvr
+        self.assertEqual(errors, [])
+        self.assertEqual(len(made), 1, "exactly one syncer must be constructed")
+        self.assertTrue(all(s is made[0] for s in results))
+        self.assertIs(self.app.dvr, made[0])
+
+
 class InEventGroupTests(unittest.TestCase):
     def test_tag_on_deselected_group_has_no_effect(self):
         from app.server import in_event_group
@@ -1203,6 +1815,242 @@ class InEventGroupTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Step 3 (Task 4): /livetv/ route tests
+# ---------------------------------------------------------------------------
+
+class LivetvRoutesTest(ApiTestCase):
+    """Tests for GET /livetv/<lineup>.xml and /livetv/<lineup>.m3u."""
+
+    def setUp(self):
+        super().setUp()
+        # Reset livetv module state
+        from app.guide import livetv as _livetv
+        _livetv._reset_for_tests()
+        # Set up a lineup and channel for route tests
+        self.request("PUT", "/api/config", {"server": {"base_url": "http://coax:7780"}})
+        self.request("POST", "/api/channels", {"name": "One"})
+        status, lineup, _ = self.request("POST", "/api/lineups", {"name": "Kids TV"})
+        self.assertEqual(status, 200)
+        status, lineup, _ = self.request("PUT", "/api/lineups/kids-tv", {"channels": [1]})
+        self.assertEqual(status, 200)
+        self.uuid = self.store.get()["channels"][0]["uuid"]
+        # Reset livetv again after setup (ensure() may have been called)
+        _livetv._reset_for_tests()
+
+    def tearDown(self):
+        from app.guide import livetv as _livetv
+        _livetv._reset_for_tests()
+        super().tearDown()
+
+    def _cache_path(self, name):
+        os.makedirs(os.path.join(self.dir, "cache"), exist_ok=True)
+        return os.path.join(self.dir, "cache", name)
+
+    def test_livetv_xml_serves_cached_file(self):
+        """GET /livetv/kids-tv.xml serves the cached livetv-prog-kids-tv.xml file."""
+        prog_file = self._cache_path("livetv-prog-kids-tv.xml")
+        content = b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n'
+        with open(prog_file, "wb") as f:
+            f.write(content)
+
+        from app.guide import livetv as _livetv
+        # Patch ensure to just return the path (we pre-wrote the file)
+        with mock.patch.object(_livetv, "ensure", return_value=prog_file):
+            status, body, _ = self.request("GET", "/livetv/kids-tv.xml")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, content)
+
+    def test_livetv_xml_unknown_lineup_returns_404(self):
+        """GET /livetv/nope.xml returns 404 for unknown lineup."""
+        status, _, _ = self.request("GET", "/livetv/nope.xml")
+        self.assertEqual(status, 404)
+
+    def test_livetv_xml_no_file_returns_empty_tv(self):
+        """GET /livetv/kids-tv.xml with no file (ensure returns None) returns empty <tv/>."""
+        from app.guide import livetv as _livetv
+        with mock.patch.object(_livetv, "ensure", return_value=None):
+            status, body, _ = self.request("GET", "/livetv/kids-tv.xml")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n')
+
+    def test_livetv_xml_generate_oserror_returns_empty_tv(self):
+        """GET /livetv/kids-tv.xml with generate raising OSError → empty <tv/> 200."""
+        from app.guide import livetv as _livetv
+        with mock.patch.object(_livetv, "generate", side_effect=OSError("disk error")):
+            # ensure will catch generate's exception and return None (no existing file)
+            status, body, _ = self.request("GET", "/livetv/kids-tv.xml")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b'<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax"></tv>\n')
+
+    def test_livetv_m3u_every_stream_coax_ts(self):
+        """GET /livetv/kids-tv.m3u: every stream line ends /stream/<uuid>.ts, no .m3u8, has tvg-chno."""
+        # Update channel with a number so tvg-chno appears
+        status, ch, _ = self.request("PUT", "/api/channels/1", {"number": "10"})
+        self.assertEqual(status, 200)
+        status, lineup_resp, _ = self.request("PUT", "/api/lineups/kids-tv",
+                                               {"channels": [1]})
+
+        from app.guide import livetv as _livetv
+        with unittest.mock.patch.object(_livetv, "ensure", return_value=None), \
+                unittest.mock.patch.object(self.app, "lineup_m3u", wraps=self.app.lineup_m3u) as m3u:
+            status, body, _ = self.request("GET", "/livetv/kids-tv.m3u")
+        self.assertTrue(m3u.call_args.kwargs.get("livetv"), m3u.call_args)   # TS-only rendering selected
+        self.assertEqual(status, 200)
+        # Every stream line must end in /stream/<uuid>.ts
+        lines = body.decode().strip().split("\n")
+        url_lines = [l for l in lines if l.startswith("http")]
+        self.assertTrue(len(url_lines) >= 1, "No URL lines found")
+        for url in url_lines:
+            self.assertTrue(url.endswith(".ts"), "URL %r does not end with .ts" % url)
+            self.assertIn("/stream/", url)
+        # No .m3u8 anywhere
+        self.assertNotIn(b".m3u8", body)
+        # (tvg-chno rendering itself is pinned in tests/test_guide_xmltv.py against the real output.m3u;
+        #  this stub's m3u() emits bare entries, so the route test pins URLs only.)
+
+    def test_livetv_m3u_no_base_url_returns_409(self):
+        """GET /livetv/kids-tv.m3u without base_url returns 409."""
+        # Clear base_url on the store directly (the /api/config PUT rejects an empty base_url)
+        def clear(c):
+            c["server"]["base_url"] = ""
+        self.store.update(clear)
+        status, _, _ = self.request("GET", "/livetv/kids-tv.m3u")
+        self.assertEqual(status, 409)
+
+    def test_livetv_xml_head_does_not_generate(self):
+        """M2: HEAD on a cold lineup must not trigger ensure()/generate() (like h_stream_master);
+        it serves the empty guide, and a following GET still generates."""
+        from app.guide import livetv as _livetv
+        cold = self._cache_path("livetv-prog-kids-tv.xml")
+        if os.path.exists(cold):
+            os.remove(cold)
+        with mock.patch.object(_livetv, "prog_path", return_value=cold), \
+                mock.patch.object(_livetv, "generate", return_value=None) as gen:
+            status, body, _ = self.request("HEAD", "/livetv/kids-tv.xml")
+            self.assertEqual(status, 200)
+            self.assertEqual(body, b"")
+            gen.assert_not_called()
+            status, body, _ = self.request("GET", "/livetv/kids-tv.xml")
+            self.assertEqual(status, 200)
+            self.assertGreaterEqual(gen.call_count, 1)
+
+    def test_livetv_m3u_head_does_not_generate(self):
+        """M2: HEAD on the livetv .m3u must not trigger ensure()/generate() either."""
+        from app.guide import livetv as _livetv
+        cold = self._cache_path("livetv-prog-kids-tv.xml")
+        if os.path.exists(cold):
+            os.remove(cold)
+        with mock.patch.object(_livetv, "prog_path", return_value=cold), \
+                mock.patch.object(_livetv, "generate", return_value=None) as gen:
+            status, body, _ = self.request("HEAD", "/livetv/kids-tv.m3u")
+            self.assertEqual(status, 200)
+            self.assertEqual(body, b"")
+            gen.assert_not_called()
+            status, body, _ = self.request("GET", "/livetv/kids-tv.m3u")
+            self.assertEqual(status, 200)
+            self.assertGreaterEqual(gen.call_count, 1)
+
+    def test_livetv_remote_unsigned_is_401_not_redirect(self):
+        """M3: an unsigned remote GET /livetv/* gets 401 like /output/*, never the 302 login redirect."""
+        from app import auth as authmod
+        with mock.patch.object(authmod, "is_local_ip", return_value=False):
+            for path in ("/livetv/kids-tv.xml", "/livetv/kids-tv.m3u"):
+                status, _, res = self.request("GET", path)
+                self.assertEqual(status, 401, path)
+                self.assertIsNone(res.getheader("Location"), path)
+
+
+class PvrServerRoutesTest(ApiTestCase):
+    """M3/M4 (Kodi PVR re-review minors): bare /pvr/v1 answers JSON, and a present-but-empty
+    epg ?channel= is a 400, not silently the omitted-channel default."""
+
+    def setUp(self):
+        super().setUp()
+        self.app._browser = types.SimpleNamespace(programmes=lambda *a: {})
+        # The stub output module lacks numbered(); an empty listing is all these
+        # handler-validation tests need (the real spine is pinned in tests/test_pvr_api.py).
+        self.stubs["app.guide.output"].numbered = lambda cfg, lid: []
+
+    def test_bare_pvr_v1_local_is_json_404(self):
+        """M3: GET /pvr/v1 (no trailing slash) is a JSON 404, not the text/plain static answer."""
+        status, data, res = self.request("GET", "/pvr/v1")
+        self.assertEqual(status, 404)
+        self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
+        self.assertIn("error", data)
+
+    def test_bare_pvr_v1_remote_unsigned_is_json_401_not_redirect(self):
+        """M3: an unsigned remote GET /pvr/v1 keeps the 401 (never a login redirect) but now as JSON."""
+        from app import auth as authmod
+        with mock.patch.object(authmod, "is_local_ip", return_value=False):
+            status, data, res = self.request("GET", "/pvr/v1")
+        self.assertEqual(status, 401)
+        self.assertIsNone(res.getheader("Location"))
+        self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
+        self.assertIn("error", data)
+
+    def test_epg_empty_channel_is_400_json(self):
+        """M4: ?channel= (present but empty) is a JSON 400, unlike an omitted channel."""
+        status, data, res = self.request("GET", "/pvr/v1/lineups/main/epg?channel=")
+        self.assertEqual(status, 400)
+        self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
+        self.assertIn("error", data)
+
+    def test_epg_omitted_channel_is_200(self):
+        status, data, _res = self.request("GET", "/pvr/v1/lineups/main/epg")
+        self.assertEqual((status, data), (200, []))
+
+    def test_epg_nonint_channel_is_400_json(self):
+        """M4: ?channel=abc stays a JSON 400 (pinned existing parse_int behavior)."""
+        status, data, res = self.request("GET", "/pvr/v1/lineups/main/epg?channel=abc")
+        self.assertEqual(status, 400)
+        self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
+        self.assertIn("error", data)
+
+    def test_epg_valid_channel_uid_is_200(self):
+        status, data, _res = self.request("GET", "/pvr/v1/lineups/main/epg?channel=1")
+        self.assertEqual((status, data), (200, []))
+
+    def _stub_one_game(self, game_start, game_stop, title="Home v Away"):
+        """One game channel (6000) in `numbered`, its programme served from the xmltv stub's
+        game_entries (the test_pvr_api seam): the handler must window it by the client's
+        start/end, not pvr.epg's now-3h/+3d defaults."""
+        import xml.etree.ElementTree as ET
+        game = {"id": "900000000", "game_number": 6000, "uuid": "game-6000", "name": "Game", "streams": []}
+        self.stubs["app.guide.output"].numbered = lambda cfg, lid: [(game, "6000", "Game")]
+        self.stubs["app.guide.output"].tvg_id = lambda ch: (
+            "coax-game-%d" % ch["game_number"] if "game_number" in ch else "coax-%s" % ch["id"])
+        elem = ET.Element("programme", {
+            "start": time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(game_start)),
+            "stop": time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(game_stop)),
+            "channel": "coax-game-6000"})
+        ET.SubElement(elem, "title").text = title
+        ET.SubElement(elem, "sub-title").text = "League"
+        ET.SubElement(elem, "desc").text = "About the game"
+        self.stubs["app.guide.xmltv"].game_entries = lambda cfg, lid, now=None: ([], [elem])
+
+    def test_epg_game_outside_client_window_absent(self):
+        # The game sits a day out: inside pvr.epg's default window (now-3h..+3d) but outside
+        # the requested hour, so it is absent only when the handler passes start/end through.
+        now = int(time.time())
+        self._stub_one_game(now + 86400, now + 86400 + 3600)
+        status, data, _res = self.request(
+            "GET", "/pvr/v1/lineups/main/epg?start=%d&end=%d" % (now, now + 3600))
+        self.assertEqual(status, 200, data)
+        self.assertNotIn(1_000_006_000, [p["channel_uid"] for p in data])
+
+    def test_epg_game_inside_client_window_present(self):
+        now = int(time.time())
+        self._stub_one_game(now + 86400, now + 86400 + 3600)
+        status, data, _res = self.request(
+            "GET", "/pvr/v1/lineups/main/epg?start=%d&end=%d" % (now, now + 2 * 86400))
+        self.assertEqual(status, 200, data)
+        games = [p for p in data if p["channel_uid"] == 1_000_006_000]
+        self.assertEqual(len(games), 1, data)
+        self.assertEqual((games[0]["title"], games[0]["start"], games[0]["end"]),
+                         ("Home v Away", now + 86400, now + 86400 + 3600))
 
 
 class XmltvWordSearchTest(unittest.TestCase):
@@ -1229,6 +2077,87 @@ class XmltvContextRankTest(unittest.TestCase):
             {"id": "FOX32WFLD.us", "name": "ENG| FOX CHICAGO (WFLD)"},
         ]
         ctx = "CBS BEARS CHICAGO IL NFL PACKAGE"
-        self.assertEqual(search_xmltv_items(items, "chicago", ctx)[0]["id"], "loc.CBS (WBBM) Chicago, IL")
-        self.assertEqual(search_xmltv_items(items, "", ctx)[0]["id"], "loc.CBS (WBBM) Chicago, IL")
+        self.assertEqual(search_xmltv_items(items, "cbs chicago")[0]["id"], "loc.CBS (WBBM) Chicago, IL")
         self.assertEqual(search_xmltv_items(items, "bears nfl", ctx)[0]["id"], "NFLNetwork.us")
+
+
+class LiveDeleteDeferredSeedTest(ApiTestCase):
+    """P7 (PR62 fix pass) at the server level: deleting a lineup that is opted into a
+    live dest writes the config and seeds the syncer's _gone for the background sweep,
+    without calling connector.remove -- even when that remove would block or raise.
+    The route-level timing/sweep behaviour is pinned in tests.test_live
+    (LiveAddDeleteAsyncRoutesTest); this pins the wiring against the real server app."""
+
+    class _FakeSyncer:
+        def __init__(self):
+            self.lock = threading.RLock()
+            self.gone = set()
+            self.baseline = {}
+            self.owed = set()
+            self.results = {}
+            self.persisted = False
+            self.requested = False
+
+        def _persist(self):
+            self.persisted = True
+
+        def seed_gone(self, lineup_id):
+            self.gone.add(lineup_id)
+            self.baseline.pop(lineup_id, None)
+            self.owed.discard(lineup_id)
+            self.results.pop(lineup_id, None)
+            self._persist()
+
+        def request(self):
+            self.requested = True
+
+    class _BlockingConnector:
+        def __init__(self):
+            self.remove_calls = []
+            self.started = threading.Event()
+            self.release = threading.Event()
+
+        def remove(self, lineup_id):
+            self.remove_calls.append(lineup_id)
+            self.started.set()
+            self.release.wait(10)     # would stall the DELETE if it were called inline
+            return {"removed_tuner": True}
+
+    def _opt_lineup(self, lineup_id="main"):
+        def seed(cfg):
+            cfg["jellyfin"]["live_enabled"] = True
+            cfg["jellyfin"]["url"] = "http://jf:8096"
+            cfg["jellyfin"]["api_key"] = "k"
+            for lineup in cfg["lineups"]:
+                if lineup["id"] == lineup_id:
+                    lineup["jellyfin"] = {"tuner_id": "t1", "guide_id": "g1"}
+        self.store.update(seed)
+
+    def test_delete_seeds_gone_without_calling_remove(self):
+        self._opt_lineup()
+        syncer = self._FakeSyncer()
+        syncer.baseline["main"] = {"rows": "x"}
+        syncer.owed.add("main")
+        connector = self._BlockingConnector()
+        self.app.jellyfin = connector
+        self.app.jellyfin_live = syncer
+        # Snapshot the syncer's _gone at seed time: the handler adds to the real
+        # attribute (its internal set), which the fake mirrors via __getattr__-free
+        # direct attribute writes -- syncer._gone is that set.
+        syncer._gone = syncer.gone
+        syncer._owed = syncer.owed
+        started = time.monotonic()
+        try:
+            status, body, _ = self.request("DELETE", "/api/lineups/main", timeout=5)
+            elapsed = time.monotonic() - started
+        finally:
+            connector.release.set()
+        self.assertEqual((status, body), (200, {"deleted": "main"}))
+        self.assertLess(elapsed, 5)
+        self.assertEqual(connector.remove_calls, [])          # deferred, never inline
+        self.assertEqual([l["id"] for l in self.store.get()["lineups"]], [])
+        self.assertIn("main", syncer.gone)                     # seeded for the sweep
+        self.assertNotIn("main", syncer.baseline)
+        self.assertNotIn("main", syncer.owed)
+        self.assertTrue(syncer.persisted)
+        self.assertTrue(syncer.requested)

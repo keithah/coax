@@ -3,9 +3,12 @@ import { api, routes } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, copyText, fmtInt, fmtAgo, switchHtml } from "../ui.js";
 import { invalidate, loadConfig } from "../state.js";
 
-let root, lineups = [], channels = [], base = "";
+let root, lineups = [], channels = [], base = "", liveCfg = null;   // liveCfg: the loaded config's jellyfin/emby live_enabled gates
 let dvr = {}; // lineup id -> GET /api/lineups/<id>/dvr result (or {error})
 let cols = {}; // lineup id -> GET /api/lineups/<id>/collections result (or {error})
+let live = { jellyfin: {}, emby: {} }; // dest -> lineup id -> GET /api/lineups/<id>/<dest> result (or {error})
+const LIVE_DESTS_UI = { jellyfin: { name: "Jellyfin", badge: "In Jellyfin live" }, emby: { name: "Emby", badge: "In Emby live" } };
+const watchingLive = new Map(); // (dest, lineup id) -> tries left, for watchLive
 const openCols = new Set(); // lineups whose Channel collections list is open
 let loadGen = 0, pageGen = 0, loadFailed = false;   // loadGen: a superseded load never renders; pageGen: loops stop on unmount
 
@@ -42,6 +45,7 @@ export async function mount(el) {
 export function unmount() {
   pageGen++;          // watchCols/matchLineup loops stop at their next check instead of polling a dead page
   watching.clear();
+  watchingLive.clear();   // else a stale entry makes the next mount's watchLive think its loop is running
 }
 
 async function load() {
@@ -50,6 +54,7 @@ async function load() {
     const [l, c, cfg] = await Promise.all([api.listLineups(), api.listChannels().catch(() => []), loadConfig(true).catch(() => null)]);
     if (gen !== loadGen) return;
     lineups = l; channels = c; loadFailed = false;
+    liveCfg = cfg;
     base = (cfg?.server?.base_url || location.origin).replace(/\/+$/, "");
   } catch (e) {
     if (gen !== loadGen) return;
@@ -59,18 +64,65 @@ async function load() {
   }
   render();
   loadDvr(gen);
+  loadLive(gen);
+}
+
+// Is this dest's live gate on in the loaded config? Unknown cfg (loadConfig failed) is
+// treated as on, so a config hiccup never hides live blocks the server would answer for.
+function liveGateOn(dest) {
+  if (!liveCfg) return true;
+  return liveCfg[dest]?.live_enabled === true;
+}
+
+// Does this lineup carry the dest's opt-in block (presence = opted in, even {})?
+function lineupHasDestBlock(l, dest) {
+  return !!l && Object.prototype.hasOwnProperty.call(l, dest);
+}
+
+// Jellyfin/Emby live status per lineup, loaded after the cards like loadDvr (a slow server never blocks the page).
+// A dest whose gate is off needs no status at all for lineups that never opted in (skipped,
+// the card slot stays empty via liveBlock), so the page makes no per-lineup live request a
+// switched-off dest would only stall on. With the gate on, every lineup loads its status —
+// the server answers never-added lineups from local state alone, and the card needs that
+// answer to offer Add at all (without it liveBlock can only show its skeleton).
+// Error isolation is per lineup.
+async function loadLive(gen) {
+  // Both dests in parallel: a slow Jellyfin must not delay Emby's statuses behind its timeout.
+  await Promise.all(["jellyfin", "emby"].map(async (dest) => {
+    const gateOn = liveGateOn(dest);
+    // Prune cache entries for lineups no longer listed, and for skipped ones below:
+    // render() paints the badge straight from this cache, so a stale entry resurrects it.
+    for (const id of Object.keys(live[dest])) if (!lineups.some((l) => l.id === id)) delete live[dest][id];
+    await Promise.all(lineups.map(async (l) => {
+      if (!gateOn && !lineupHasDestBlock(l, dest)) { delete live[dest][l.id]; return; }
+      let got;
+      try { got = await api["lineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); }
+      catch (e) { got = { error: e.message }; }
+      if (gen !== undefined && gen !== loadGen) return;   // stale: neither cache nor card
+      live[dest][l.id] = got;
+      const slot = $(`[data-id="${CSS.escape(l.id)}"] [data-${dest}]`, root);
+      if (slot) slot.innerHTML = liveBlock(l, dest);
+      const badge = $(`[data-id="${CSS.escape(l.id)}"] [data-${dest}-badge]`, root);
+      if (badge) badge.innerHTML = live[dest][l.id]?.in_server ? `<span class="badge badge-ok"><span class="dot"></span>${LIVE_DESTS_UI[dest].badge}</span>` : "";
+    }));
+  }));
 }
 
 // Channels DVR status per lineup, loaded after the cards so a slow DVR never blocks the page.
 async function loadDvr(gen) {
+  for (const id of Object.keys(dvr)) if (!lineups.some((l) => l.id === id)) delete dvr[id];
+  for (const id of Object.keys(cols)) if (!lineups.some((l) => l.id === id)) delete cols[id];
   await Promise.all(lineups.map(async (l) => {
-    try { dvr[l.id] = await api.lineupDvr(l.id); } catch (e) { dvr[l.id] = { error: e.message }; }
+    let got;
+    try { got = await api.lineupDvr(l.id); } catch (e) { got = { error: e.message }; }
     if (gen !== undefined && gen !== loadGen) return;   // a superseded load: do not annotate the new list with it
+    dvr[l.id] = got;
     const slot = $(`[data-id="${CSS.escape(l.id)}"] [data-dvr]`, root);
     if (slot) slot.innerHTML = dvrBlock(l);
     const badge = $(`[data-id="${CSS.escape(l.id)}"] [data-dvr-badge]`, root);
     if (badge) badge.innerHTML = dvr[l.id]?.in_dvr ? `<span class="badge badge-ok"><span class="dot"></span>In Channels DVR</span>` : "";
     if (dvr[l.id]?.in_dvr) await loadCols(l);
+    else if (cols[l.id]) { delete cols[l.id]; paintCols(l); }   // no longer in DVR: no stale collections block
   }));
 }
 
@@ -252,6 +304,91 @@ function dvrBlock(l) {
     <button class="btn btn-primary btn-sm" data-act="dvr">${icon("plug")}${d.in_dvr ? "Update in Channels DVR" : "Add to Channels DVR"}</button></div></div>`;
 }
 
+// One dest's live block on a lineup card (Jellyfin/Emby), cloned from dvrBlock's shape.
+// d keys: dest block, last_sync, live_enabled, dest_url_set, base_url_set, overlap, in_server,
+// tuner_id, guide_id, programmes_at, shadowed, error.
+function liveBlock(l, dest) {
+  const n = LIVE_DESTS_UI[dest].name;
+  // Nothing to show (and no status was fetched) when this dest's gate is off for a
+  // lineup that never opted in: the card slot stays empty instead of repeating a
+  // "live TV is switched off" note for every lineup on the page. The gate check is
+  // guarded (typeof) so an extracted/stubbed copy without the page config still
+  // renders its blocks; in the page, liveCfg is always declared.
+  const cfgNow = typeof liveCfg !== "undefined" ? liveCfg : null;
+  const gateOn = !cfgNow || cfgNow[dest]?.live_enabled === true;
+  const hasDestBlock = !!l && Object.prototype.hasOwnProperty.call(l, dest);
+  if (!gateOn && !hasDestBlock) return "";
+  const d = live[dest][l.id];
+  if (!d) return `<span class="skel" style="width:60%;height:32px"></span>`;
+  if (d.error && !d.dest) return `<p class="faint small" style="color:var(--bad)">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} ${n} live TV status could not load: ${esc(String(d.error).split("\n")[0].slice(0, 160))}</p>`;
+  if (d.live_enabled === false) {
+    // I2 cosmetic: only claim the tuner stays when one was actually made (recorded tuner/guide
+    // ids in the block or the status) -- an empty {} block made nothing, so saying a tuner
+    // stays would be false. Block presence alone still offers Remove below.
+    const blk = d[dest] || {};
+    const hasRecorded = !!(blk.tuner_id || blk.guide_id || d.tuner_id || d.guide_id);
+    const text = `<p class="faint small">${n} live TV is switched off in <a href="#/settings/outputs">Settings</a>: coax does not sync this lineup's live tuner${hasRecorded ? `, but the tuner coax made stays in ${n}` : ""}.</p>`;
+    // I2: paused is not torn down — a present block (even {}) still offers Remove.
+    if (d[dest] == null) return text;
+    return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">${text}<button class="btn btn-ghost btn-sm btn-danger" data-act="${dest}-remove">${icon("trash")}Remove</button></div>`;
+  }
+  if (d.dest_url_set === false || d.base_url_set === false) {
+    const missing = d.dest_url_set === false ? `${n} URL` : "coax base URL";
+    return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap"><p class="faint small">Set the ${missing} in <a href="#/settings/${d.dest_url_set === false ? "outputs" : "general"}">Settings</a> to add this lineup with one click.</p>
+      <button class="btn btn-primary btn-sm" disabled>${icon("plug")}Add to ${n} live TV</button></div>`;
+  }
+  const sync = d.last_sync;
+  const syncText = sync
+    ? `Last synced: ${esc(fmtAgo(sync.at))}${sync.ok ? "" : ` <span class="badge badge-bad" title="${esc(sync.error)}">failed</span>`}`
+    : d[dest]?.added_at ? `Added ${esc(fmtAgo(d[dest].added_at))}` : "";
+  const plain = (e) => /timed out|Max retries|refused|unreachable|Name or service/i.test(e || "")
+    ? `Can't reach ${n}. Check the ${n} URL in Settings and that ${n} is running.`
+    : String(e || "").split("\n")[0].slice(0, 160);
+  const err = d.error && !d.in_server ? `<p class="faint small" style="color:var(--bad)" data-pop="${esc(d.error)}" data-pop-sub="Details (also on the Logs page)">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} ${esc(plain(d.error))}</p>` : "";
+  const shadow = d.shadowed ? `<p class="faint small" style="color:var(--warn)">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} Another guide provider in ${esc(n)} covers all tuners and may shadow coax's guide. coax left it alone — scope or remove it in ${esc(n)}'s dashboard if programs are missing.</p>` : "";
+  const provisioning = d.in_server && !d.programmes_at ? `<span class="faint small">Provisioning… guide programs usually appear within a minute or two.</span>` : "";
+  const hasBlock = !!d[dest];
+  return `${err}${shadow}<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">
+    <span class="faint small">${syncText} ${provisioning}</span>
+    <div class="row" style="flex-wrap:wrap;gap:8px">${hasBlock ? `<button class="btn btn-ghost btn-sm" data-act="${dest}-sync">${icon("refresh")}Sync now</button><button class="btn btn-ghost btn-sm btn-danger" data-act="${dest}-remove">${icon("trash")}Remove</button>` : ""}
+    <button class="btn btn-primary btn-sm" data-act="${dest}">${icon("plug")}${d.in_server ? `Update in ${n} live TV` : `Add to ${n} live TV`}</button></div></div>`;
+}
+
+// Repaint a live block every 2 s while provisioning, for at most 2 minutes (clone of watchCols).
+async function watchLive(l, dest) {
+  const gen = pageGen;
+  const loadAtStart = loadGen;
+  const key = dest + "~" + l.id;
+  const running = watchingLive.has(key);
+  watchingLive.set(key, 60);
+  if (running) return;
+  try {
+    while (watchingLive.get(key) > 0) {
+      await new Promise((done) => setTimeout(done, 2000));
+      if (gen !== pageGen || loadAtStart !== loadGen) return;
+      let got;
+      try { got = await api["lineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); }
+      catch (e) { got = { error: e.message }; }
+      if (gen !== pageGen || loadAtStart !== loadGen) return;   // stale: neither cache nor card (a later render reads the cache)
+      live[dest][l.id] = got;
+      const slot = $(`[data-id="${CSS.escape(l.id)}"] [data-${dest}]`, root);
+      if (slot) slot.innerHTML = liveBlock(l, dest);
+      const badge = $(`[data-id="${CSS.escape(l.id)}"] [data-${dest}-badge]`, root);
+      if (badge) badge.innerHTML = live[dest][l.id]?.in_server ? `<span class="badge badge-ok"><span class="dot"></span>${LIVE_DESTS_UI[dest].badge}</span>` : "";
+      const provisioning = !live[dest][l.id]?.in_server || !live[dest][l.id]?.programmes_at;
+      watchingLive.set(key, provisioning ? watchingLive.get(key) - 1 : 0);
+    }
+  } finally {
+    if (gen === pageGen) {
+      watchingLive.delete(key);
+      // A load landed during this watcher's life: if the entry was refreshed meanwhile
+      // (a newer watchLive call saw it running and returned), restart as the current
+      // generation so polling actually continues instead of stranding the card.
+      if (loadAtStart !== loadGen) watchLive(l, dest);
+    }
+  }
+}
+
 function render() {
   const list = $("#lList", root);
   if (!lineups.length) {
@@ -275,7 +412,7 @@ function render() {
         : `Add a custom M3U source with the playlist URL, and set its XMLTV guide URL for channels without a station ID.`;
     const on = l.enabled !== false;
     return `<article class="card lineup-card${on ? "" : " is-off"}" data-id="${esc(l.id)}">
-      <div class="card-head lineup-head"><div class="lineup-title"><h3 class="ellip" data-pop="${esc(l.name)}">${esc(l.name)}</h3><div class="lineup-pills">${on ? "" : `<span class="badge badge-warn"><span class="dot"></span>Off</span>`}<span class="badge ${guideBadge(g)}">${esc(g)}</span><span data-dvr-badge>${dvr[l.id]?.in_dvr ? `<span class="badge badge-ok"><span class="dot"></span>In Channels DVR</span>` : ""}</span></div></div>
+      <div class="card-head lineup-head"><div class="lineup-title"><h3 class="ellip" data-pop="${esc(l.name)}">${esc(l.name)}</h3><div class="lineup-pills">${on ? "" : `<span class="badge badge-warn"><span class="dot"></span>Off</span>`}<span class="badge ${guideBadge(g)}">${esc(g)}</span><span data-dvr-badge>${dvr[l.id]?.in_dvr ? `<span class="badge badge-ok"><span class="dot"></span>In Channels DVR</span>` : ""}</span><span data-jellyfin-badge>${live.jellyfin[l.id]?.in_server ? `<span class="badge badge-ok"><span class="dot"></span>In Jellyfin live</span>` : ""}</span><span data-emby-badge>${live.emby[l.id]?.in_server ? `<span class="badge badge-ok"><span class="dot"></span>In Emby live</span>` : ""}</span></div></div>
         <div class="row">${switchHtml("", on, "", `data-power aria-label="${esc(l.name)} on or off" title="${on ? "On" : "Off"}"`)}<button class="btn btn-ghost btn-sm btn-icon" data-act="edit" aria-label="Edit ${esc(l.name)}">${icon("edit")}</button><button class="btn btn-ghost btn-sm btn-icon btn-danger" data-act="delete" aria-label="Delete ${esc(l.name)}">${icon("trash")}</button></div></div>
       <div class="card-body stack" style="gap:12px">
         <div class="row" style="gap:24px"><div><div class="stat-label">Channels</div><div class="stat-value">${fmtInt(n)}</div></div><div><div class="stat-label">Enabled</div><div class="stat-value">${fmtInt(enabled)}</div></div><div><div class="stat-label">Id</div><div class="stat-value" style="font-size:14px;margin-top:5px">${esc(l.id)}</div></div></div>
@@ -284,6 +421,8 @@ function render() {
         <p class="faint small">${icon("info", 'style="width:13px;height:13px;vertical-align:-2px"')} ${hint}</p>
         ${l.number_lineup ? `<div class="row" style="flex-wrap:wrap;gap:8px"><button class="btn btn-ghost btn-sm" data-act="match">${icon("wand")}Match ${esc(l.number_lineup_name || "the TV provider's lineup")}</button><span class="faint small" data-match></span></div>` : ""}
         <div class="stack" style="gap:8px;border-top:1px solid var(--border);padding-top:12px" data-dvr>${dvrBlock(l)}</div>
+        <div class="stack" style="gap:8px;border-top:1px solid var(--border);padding-top:12px" data-jellyfin>${liveBlock(l, "jellyfin")}</div>
+        <div class="stack" style="gap:8px;border-top:1px solid var(--border);padding-top:12px" data-emby>${liveBlock(l, "emby")}</div>
         <div data-cols>${collectionsBlock(l)}</div>
       </div></article>`;
   }).join("");
@@ -323,7 +462,29 @@ async function onClick(e) {
         toast("Synced with Channels DVR", r?.guide_started ? "Channels reloaded and guide download started." : "Channels reloaded.", "ok");
       } catch (err) { toastError("Sync failed", err); }
     });
-    await loadDvr();
+    await loadDvr(loadGen);
+  }
+  else if (a.dataset.act === "jellyfin") liveModal(l, "jellyfin");
+  else if (a.dataset.act === "emby") liveModal(l, "emby");
+  else if (a.dataset.act === "jellyfin-sync" || a.dataset.act === "emby-sync") {
+    const dest = a.dataset.act.startsWith("jellyfin") ? "jellyfin" : "emby";
+    const n = LIVE_DESTS_UI[dest].name;
+    await busy(a, async () => {
+      try { await api["syncLineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); toast(`Synced with ${n} live TV`, "", "ok"); }
+      catch (err) { toastError("Sync failed", err); }
+    });
+    await loadLive(loadGen);
+    watchLive(l, dest);
+  }
+  else if (a.dataset.act === "jellyfin-remove" || a.dataset.act === "emby-remove") {
+    const dest = a.dataset.act.startsWith("jellyfin") ? "jellyfin" : "emby";
+    const n = LIVE_DESTS_UI[dest].name;
+    if (!(await confirmDialog({ title: `Remove ${l.name} from ${n} live TV?`, message: `coax deletes the tuner and guide it made in ${n} for this lineup. Channels in coax stay.`, confirm: "Remove", danger: true }))) return;
+    await busy(a, async () => {
+      try { await api["removeLineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); toast(`Removed from ${n} live TV`, l.name, "ok"); }
+      catch (err) { toastError("Remove failed", err); }
+    });
+    await load();
   }
   else if (a.dataset.act === "edit") editModal(l);
   else if (a.dataset.act === "delete") {
@@ -461,5 +622,39 @@ function dvrModal(l) {
       invalidate("lineups");
       await load();
     } catch (err) { toastError("Channels DVR did not accept the source", err); }
+  });
+}
+
+// Add/Update one lineup in Jellyfin/Emby live TV: no options (coax numbers + coax guide, always),
+// an overlap warning when another live lineup shares channels, then provision.
+function liveModal(l, dest) {
+  const n = LIVE_DESTS_UI[dest].name;
+  const d = live[dest][l.id] || {};
+  const overlap = d.overlap || [];
+  const names = overlap.map((cid) => channels.find((c) => String(c.id) === String(cid))?.name || cid).join(", ");
+  const overlapWarn = overlap.length
+    ? `<p class="faint small" style="color:var(--warn)">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} ${overlap.length} ${overlap.length === 1 ? "channel" : "channels"} — ${esc(names)} — ${overlap.length === 1 ? "is" : "are"} also in another ${esc(n)} live lineup. ${esc(n)} picks one tuner for guide matching, so some channels may show the wrong programs there; disjoint lineups are fine.</p>` : "";
+  const m = openModal({
+    title: d.in_server ? `Update ${l.name} in ${n} live TV` : `Add ${l.name} to ${n} live TV`,
+    body: `<div class="stack">
+      ${overlapWarn}
+      <p class="faint small">coax makes one ${esc(n)} tuner for this lineup (your channel numbers) and its guide comes from coax's XMLTV, never ${esc(n)}'s own guide data. After that coax keeps it in step automatically: rename a channel or renumber it and the tuner follows.</p>
+      <p class="faint small">Remove (on the lineup card) deletes only the tuner and guide coax made in ${esc(n)} for this lineup. Nothing else in ${esc(n)} is touched.</p></div>`,
+    foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>${icon("plug")}${d.in_server ? `Update in ${n} live TV` : `Add to ${n} live TV`}</button>`,
+  });
+  $("[data-save]", m.el).onclick = (e) => busy(e.currentTarget, async () => {
+    try {
+      const r = await api["addLineupTo" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id);
+      m.close();
+      // The add is queued server-side now: provisioning runs in the background, so
+      // watchLive below polls the status until the tuner/guide are reported live.
+      toast(r?.queued ? (d.in_server ? `Updating in ${n} live TV` : `Adding to ${n} live TV`)
+                      : (d.in_server ? `Updated in ${n} live TV` : `Added to ${n} live TV`),
+            r?.queued ? "Provisioning in the background; the tuner and guide appear shortly."
+                      : "Tuner created; guide programs usually appear within a minute or two.", "ok", 6000);
+      invalidate("lineups");
+      await load();
+      watchLive(l, dest);
+    } catch (err) { toastError(`Add to ${n} live TV failed`, err); }
   });
 }

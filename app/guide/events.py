@@ -601,7 +601,7 @@ class Sportsdb:
         get_json = schedule._sportsdb_fetch(self.get_json)
         plain = re.sub(r"\s+", " ", re.sub(r"\bv\b\.?", "vs", re.sub(r"\([^)]*\)", " ", name), flags=re.I)).strip()
         lead = re.match(r"^(.*?\b\d{1,4})\b", plain)
-        asks = ["searchevents.php?e=" + urllib.parse.quote(q) for q in dict.fromkeys(
+        asks = ["searchevents.php?e=" + urllib.parse.quote(q, errors="replace") for q in dict.fromkeys(
             [plain] + ([lead.group(1)] if lead and lead.group(1) != plain else []))]
         asks.append("eventsday.php?d=%s&s=Fighting" % when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d"))
         for rest in asks:
@@ -1522,22 +1522,39 @@ def _espn_json(url, timeout=20):
 
 def _game(series, a):
     """One Gracenote airing from /dvr/guide/airings, or None when it is not usable (coax's own XMLTV comes back
-    as source "xmltv:coax" and is never matched)."""
-    if a.get("Source") != "tms" or not a.get("ProgramID") or not isinstance(a.get("Time"), int):
+    as source "xmltv:coax" and is never matched). Every field is type/bounds-validated: one junk airing
+    must degrade to None, never kill the lineup's whole event guide."""
+    if not isinstance(a, dict):
         return None
-    program = ((a.get("Raw") or {}).get("program") or {})
-    teams = [(t.get("name") or "", str(t.get("teamBrandId") or "")) for t in program.get("teams") or []]
-    if len(teams) != 2 and a.get("EventTitle"):
-        teams = [(side, "") for side in _sides(a["EventTitle"])]
-    start = datetime.datetime.fromtimestamp(a["Time"], datetime.timezone.utc)
-    tags = a.get("Tags") or []
-    return {"series": series, "program": a["ProgramID"], "title": a.get("Title") or "",
-            "event": a.get("EventTitle") or "", "summary": a.get("FullSummary") or a.get("Summary") or "",
-            "image": a.get("Image") or "", "start": start,
-            "stop": start + datetime.timedelta(seconds=int(a.get("Duration") or 0) or 3 * 3600),
-            "genres": list(a.get("Genres") or []), "categories": list(a.get("Categories") or []),
+    _time = a.get("Time")
+    if a.get("Source") != "tms" or not isinstance(a.get("ProgramID"), str) or not a.get("ProgramID") \
+            or isinstance(_time, bool) or not isinstance(_time, (int, float)) or not (0 <= _time <= 4102444800):
+        return None
+    _raw = a.get("Raw") if isinstance(a.get("Raw"), dict) else {}
+    program = _raw.get("program") if isinstance(_raw.get("program"), dict) else {}
+    _teams_raw = program.get("teams") if isinstance(program.get("teams"), list) else []
+    teams = [(t.get("name") if isinstance(t.get("name"), str) else "",
+              t.get("teamBrandId") if isinstance(t.get("teamBrandId"), str) else "")
+             for t in _teams_raw if isinstance(t, dict)]
+    _event_title = a.get("EventTitle") if isinstance(a.get("EventTitle"), str) else ""
+    if len(teams) != 2 and _event_title:
+        teams = [(side, "") for side in _sides(_event_title)]
+    start = datetime.datetime.fromtimestamp(_time, datetime.timezone.utc)
+    tags = a.get("Tags") if isinstance(a.get("Tags"), list) else []
+    _dur = a.get("Duration")
+    _dur = _dur if isinstance(_dur, (int, float)) and not isinstance(_dur, bool) and 0 < _dur <= 7 * 86400 else 0
+
+    def _s(v):
+        return v if isinstance(v, str) else ""
+
+    return {"series": series, "program": a["ProgramID"], "title": _s(a.get("Title")),
+            "event": _event_title, "summary": _s(a.get("FullSummary")) or _s(a.get("Summary")),
+            "image": _s(a.get("Image")), "start": start,
+            "stop": start + datetime.timedelta(seconds=int(_dur) or 3 * 3600),
+            "genres": _dedupe_genres(a.get("Genres") if isinstance(a.get("Genres"), list) else []),
+            "categories": _dedupe_genres(a.get("Categories") if isinstance(a.get("Categories"), list) else []),
             "live": "Live" in tags, "new": "New" in tags, "teams": teams,
-            "alt": bool(_ALT_CAST.search(a.get("EventTitle") or ""))}
+            "alt": bool(_ALT_CAST.search(_event_title))}
 
 
 # ----------------------------------------------------------------------
@@ -2239,7 +2256,7 @@ def _find(p, sides, guide, now):
         return {"source": "gracenote", "id": g["program"], "title": g["title"], "name": g["event"] or p["event"],
                 "place": espn["place"] if same else "", "summary": g["summary"], "image": g["image"],
                 "start": g["start"], "stop": g["stop"],
-                "categories": list(dict.fromkeys(g["genres"] + g["categories"])), "live": g["live"],
+                "categories": _dedupe_genres(g["genres"] + g["categories"]), "live": g["live"],
                 "new": g["new"], "game_id": "espn:" + espn["id"] if near else "gracenote:" + g["program"]}
     if espn is None:
         return None
@@ -2412,10 +2429,32 @@ def _stamp(when):
     return when.astimezone(datetime.timezone.utc).strftime("%Y%m%d%H%M%S +0000")
 
 
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+
+
+def _dedupe_genres(values):
+    """Category strings, stripped, deduped case-insensitively (first spelling wins), capped."""
+    out, seen = [], set()
+    for v in values or []:
+        if not isinstance(v, str):
+            continue
+        v = v.strip()
+        if v and v.lower() not in seen:
+            seen.add(v.lower())
+            out.append(v)
+    return out[:20]
+
+
+def _clean_xml(value):
+    """XML 1.0-forbidden characters removed (incl. lone surrogates from JSON \\ud800 escapes):
+    one bad string from a sports page must not make the whole guide unwritable."""
+    return _XML_BAD.sub("", str(value or ""))
+
+
 def _text(parent, tag, text, **attrs):
-    elem = ET.SubElement(parent, tag, attrs)
+    elem = ET.SubElement(parent, tag, {k: _clean_xml(v) for k, v in attrs.items()})
     if text is not None:
-        elem.text = text
+        elem.text = _clean_xml(text)
     return elem
 
 
@@ -2424,8 +2463,9 @@ def _program(cid, start, stop, title, desc="", logo=""):
     _text(elem, "title", title, lang="en")
     if desc:
         _text(elem, "desc", desc, lang="en")
-    if logo:
-        _text(elem, "icon", None, src=logo)
+    from app.guide import xmltv as _xmltv
+    if _xmltv._icon_url(logo):
+        _text(elem, "icon", None, src=_xmltv._icon_url(logo))
     return elem
 
 
@@ -2474,8 +2514,9 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None):
             elem = ET.Element("channel", {"id": f"coax-{cid}"})
             _text(elem, "display-name", (state["title"] or state["label"]) if state is not None
                   else ch.get("name") or "")
-            if logo:
-                _text(elem, "icon", None, src=logo)
+            from app.guide import xmltv as _xmltv
+            if _xmltv._icon_url(logo):
+                _text(elem, "icon", None, src=_xmltv._icon_url(logo))
             channels.append(elem)
         if team is not None:
             if team["status"] in ("unknown_team", "source_down"):
@@ -2645,7 +2686,7 @@ def game_key(game_id, notes=()):
     channel, a slot, another provider's slot), and one recording. Notes that make it another program (a language,
     a fight card's part) keep it apart."""
     other = _distinct_notes(notes)
-    return hashlib.sha1("|".join([game_id] + other).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1("|".join([game_id] + other).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def team_game_id(g):
@@ -2676,7 +2717,7 @@ def _team_airing(team, guide, zone, logo):
         game.update(source="gracenote", id=found["program"], title=found["title"] or game["title"],
                     name=found["event"] or name, summary=found["summary"], image=found["image"] or game["image"],
                     start=found["start"], stop=found["stop"],
-                    categories=list(dict.fromkeys(found["genres"] + found["categories"])),
+                    categories=_dedupe_genres(found["genres"] + found["categories"]),
                     live=found["live"], new=found["new"])
     return game_airing(p, game, guide, zone, logo, team_ids=False)
 
@@ -2707,7 +2748,7 @@ def game_airing(p, game, guide, zone, logo="", team_ids=True):
     return {"title": title, "name": name, "desc": desc,
             "image": game["image"] or logo or guide.espn.logo(p["league"], p), "kickoff": game["start"],
             "start": start, "stop": stop or start + datetime.timedelta(hours=GENERIC_HOURS),
-            "categories": list(dict.fromkeys([c for c in game["categories"] if c] + list(CATEGORIES))),
+            "categories": _dedupe_genres([c for c in game["categories"] if c] + list(CATEGORIES)),
             "live": game["live"], "new": game["new"], "teams": ids,
             "key": game_key(game.get("game_id") or "%s:%s" % (game["source"], game["id"]), p["notes"])}
 
@@ -2723,7 +2764,7 @@ def _airing(p, game, guide, zone):
         key = p["key"] if p["kind"] == "event" else _identity(p["league"], p["label"],
                                                               game["start"].astimezone(zone).date(), p["event"],
                                                               p["notes"])
-        cats = list(dict.fromkeys(game["genres"] + game["categories"] + list(CATEGORIES)))
+        cats = _dedupe_genres(game["genres"] + game["categories"] + list(CATEGORIES))
         return {"title": game["title"] or name, "name": name, "desc": (game["summary"] or name) + notes,
                 "image": game["image"] or guide.espn.logo(p["league"], p), "kickoff": game["start"],
                 "start": game["start"],

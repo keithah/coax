@@ -266,9 +266,18 @@ def copy_language(item):
     return ""
 
 
+def _canon_tmdb(value):
+    """Canonical TMDB id (ASCII digits, leading zeros stripped, non-zero, bounded) or ""."""
+    s = str(value or "").strip()
+    if not re.fullmatch(r"[0-9]+", s):
+        return ""
+    s = s.lstrip("0")
+    return s if 0 < len(s) <= 19 else ""
+
+
 def _title_key(item, kind):
-    tmdb = str(item.get("tmdb") or "").strip()
-    if tmdb and tmdb not in ("0", "None"):
+    tmdb = _canon_tmdb(item.get("tmdb"))
+    if tmdb:
         return (kind, "tmdb", tmdb)
     name = re.sub(r"^\s*[^:|]{1,6}[:|]\s+", "", str(item.get("name") or ""))   # a tag prefix ("4K:", "FR:")
     name = re.sub(r"\(\d{4}\)|\[[^\]]*\]", "", name)
@@ -297,7 +306,8 @@ def _oldest(item):
     except (TypeError, ValueError):
         added = 0
     text = str(item.get("id"))
-    return (added or float("inf"), 0 if text.isdigit() else 1, int(text) if text.isdigit() else 0, text)
+    _digits = text.isascii() and text.isdecimal() and len(text) <= 18
+    return (added or float("inf"), 0 if _digits else 1, int(text) if _digits else 0, text)
 
 
 def best_copies(vod):
@@ -461,27 +471,43 @@ def _store_episodes(provider_id, path, fresh, keep=None):
         catalog.atomic_write_json(path, current)
 
 
+def _se(value):
+    """A season/episode number as a safe int (0 for junk): cached lists are untrusted input.
+    Float-strings ("3.0") parse via float, matching the Plex _int semantics."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        got = int(value)
+    except (TypeError, ValueError, OverflowError):
+        try:
+            got = int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+    return got if abs(got) <= 10 ** 6 else 0
+
+
 def numbered(episodes):
     """A series' episodes with a number each: a panel that leaves out episode_num gets the episode's place in its
     season's list (past the numbers the panel did give), and a show with no season numbers at all is Season 1, not
     Specials."""
-    only_zero = all(not ep.get("season") for ep in episodes)
+    episodes = [ep for ep in (episodes or []) if isinstance(ep, dict)]
+    only_zero = all(not _se(ep.get("season")) for ep in episodes)
     taken, place, out = {}, {}, []
     for ep in episodes:
-        season = 1 if only_zero else ep.get("season") or 0
-        if ep.get("episode"):
-            taken.setdefault(season, set()).add(ep["episode"])
+        season = 1 if only_zero else _se(ep.get("season"))
+        if _se(ep.get("episode")):
+            taken.setdefault(season, set()).add(_se(ep.get("episode")))
     for ep in episodes:
-        season = 1 if only_zero else ep.get("season") or 0
+        season = 1 if only_zero else _se(ep.get("season"))
         place[season] = place.get(season, 0) + 1
-        number = ep.get("episode") or 0
+        number = _se(ep.get("episode"))
         if number <= 0:
             used = taken.setdefault(season, set())
             number = place[season]
             while number in used:
                 number += 1
             used.add(number)
-        if (season, number) != (ep.get("season"), ep.get("episode")):
+        if (season, number) != (_se(ep.get("season")), _se(ep.get("episode"))):
             ep = dict(ep, season=season, episode=number)
         out.append(ep)
     return out

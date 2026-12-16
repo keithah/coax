@@ -20,6 +20,7 @@ Episodes keep the provider's data; their show carries Plex's poster and art.
 import concurrent.futures
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -39,9 +40,36 @@ BACKOFF_FIRST, BACKOFF_MAX = 30.0, 900.0
 SAVE_EVERY = 60.0   # the whole store is rewritten: often enough to lose little, rarely enough to stay cheap
 IDLE_WAIT = 600.0             # an idle worker looks for due retries this often
 TIMEOUT = 15
-ROLES_KEPT, DIRECTORS_KEPT, GENRES_KEPT = 10, 5, 8
+ROLES_KEPT, DIRECTORS_KEPT, GENRES_KEPT, GUIDS_KEPT = 10, 5, 8, 10
 SCALARS = ("summary", "tagline", "studio", "contentRating", "rating", "ratingImage", "audienceRating",
            "audienceRatingImage", "originallyAvailableAt", "year", "duration")
+_STR_SCALARS = ("summary", "tagline", "studio", "contentRating", "ratingImage", "audienceRatingImage",
+                "originallyAvailableAt")
+_NUM_SCALARS = ("rating", "audienceRating", "year", "duration")
+
+
+def _clean_scalars(d):
+    """SCALARS of a dict, per-field typed: string fields str-only, numeric fields finite
+    non-bool numbers (range compared before any float conversion, so a huge int from
+    JSON cannot OverflowError). Shared by extract() and the store cleaner."""
+    out = {}
+    for k in _STR_SCALARS:
+        if isinstance(d.get(k), str) and d.get(k).strip() != "":
+            out[k] = d[k].strip()
+    for k in _NUM_SCALARS:
+        v = d.get(k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        if v == v and abs(v) < 10 ** 15:
+            out[k] = v
+    for k in ("ratingImage", "audienceRatingImage"):
+        # Rating images are https URLs or the known service scheme (rottentomatoes://…):
+        # no other schemes, no whitespace/control/surrogate characters.
+        if k in out and not (re.fullmatch(r"(?:https|rottentomatoes)://\S+", out[k], re.IGNORECASE)
+                             and not any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF
+                                         for c in out[k])):
+            del out[k]
+    return out
 _SPACE = re.compile(r"\s+")
 
 
@@ -49,67 +77,201 @@ class Busy(Exception):
     """Plex's service asked us to slow down (429) or failed (5xx)."""
 
 
+def _canon_tmdb(value):
+    """Canonical TMDB id string (ASCII digits, leading zeros stripped, non-zero, bounded
+    length) or "". No int(): an unbounded digit string must not raise."""
+    s = str(value or "").strip()
+    if not re.fullmatch(r"[0-9]+", s):
+        return ""
+    s = s.lstrip("0")
+    return s if 0 < len(s) <= 19 else ""
+
+
 def key_for(kind, title, year=0, tmdb=""):
     """The cache key of a title: 'movie|tmdb:949', or 'show|t:breaking bad|2008' without a TMDB id."""
-    tmdb = str(tmdb or "").strip()
-    if tmdb.isdigit() and tmdb != "0":
-        return "%s|tmdb:%s" % (kind, tmdb)
+    canon = _canon_tmdb(tmdb)
+    if canon:
+        return "%s|tmdb:%s" % (kind, canon)
     return "%s|t:%s|%s" % (kind, _SPACE.sub(" ", (title or "").strip().lower()), int(year or 0) or "")
 
 
 def _https(url):
     url = (url or "").strip() if isinstance(url, str) else ""
-    return url if url.startswith("https://") else ""
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in url):
+        return ""
+    return url if url.lower().startswith("https://") else ""
 
 
 def extract(item):
     """What the library merges, from one Metadata entry of Plex's service: small and flat."""
-    out = {k: item[k] for k in SCALARS if item.get(k) not in (None, "")}
-    images = {i.get("type"): _https(i.get("url")) for i in item.get("Image") or [] if isinstance(i, dict)}
+    if not isinstance(item, dict):
+        return {}
+
+    def _dicts(key):
+        values = item.get(key)
+        return [v for v in values if isinstance(v, dict)] if isinstance(values, list) else []
+
+    out = _clean_scalars(item)
+    images = {i.get("type"): _https(i.get("url")) for i in _dicts("Image") if isinstance(i.get("type"), str)}
     thumb = _https(item.get("thumb")) or images.get("coverPoster") or ""
     art = _https(item.get("art")) or images.get("background") or ""
     if thumb:
         out["thumb"] = thumb
     if art:
         out["art"] = art
-    genres = [g.get("tag") for g in item.get("Genre") or [] if isinstance(g, dict) and g.get("tag")]
+    genres, _seen = [], set()
+    for g in _dicts("Genre"):
+        if isinstance(g.get("tag"), str) and g.get("tag").strip() \
+                and g.get("tag").strip().lower() not in _seen:
+            _seen.add(g.get("tag").strip().lower())
+            genres.append(g.get("tag").strip())
     if genres:
-        out["Genre"] = genres[:GENRES_KEPT]
+        out["Genre"] = list(dict.fromkeys(genres))[:GENRES_KEPT]
     roles = []
-    for r in item.get("Role") or []:
-        if isinstance(r, dict) and r.get("tag"):
-            roles.append({k: r[k] for k in ("tag", "role") if r.get(k)})
+    for r in _dicts("Role"):
+        if isinstance(r.get("tag"), str) and r.get("tag").strip():
+            entry = {"tag": r["tag"].strip()}
+            if isinstance(r.get("role"), str) and r.get("role").strip():
+                entry["role"] = r["role"].strip()
             if _https(r.get("thumb")):
-                roles[-1]["thumb"] = r["thumb"]
+                entry["thumb"] = _https(r.get("thumb"))   # stored stripped, as checked
+            roles.append(entry)
         if len(roles) >= ROLES_KEPT:
             break
     if roles:
         out["Role"] = roles
-    directors = [{"tag": d["tag"], **({"thumb": d["thumb"]} if _https(d.get("thumb")) else {})}
-                 for d in item.get("Director") or [] if isinstance(d, dict) and d.get("tag")]
+    directors = [{"tag": d["tag"].strip(), **({"thumb": _https(d.get("thumb"))} if _https(d.get("thumb")) else {})}
+                 for d in _dicts("Director") if isinstance(d.get("tag"), str) and d.get("tag").strip()]
     if directors:
         out["Director"] = directors[:DIRECTORS_KEPT]
-    guids = [g.get("id") for g in item.get("Guid") or [] if isinstance(g, dict)
-             and re.match(r"^(imdb|tmdb|tvdb)://\w+$", str(g.get("id") or ""))]
+    guids = []
+    for g in _dicts("Guid"):
+        raw = g.get("id")
+        if not isinstance(raw, str):
+            continue
+        raw = raw.strip()
+        if raw.startswith("tmdb://"):
+            canon = _canon_tmdb(raw[len("tmdb://"):])
+            if canon:
+                guids.append("tmdb://" + canon)
+        elif re.match(r"^(imdb|tvdb)://\w+$", raw):
+            guids.append(raw)
+    guids = list(dict.fromkeys(guids))[:GUIDS_KEPT]   # canonicalization can collapse spellings: dedupe, then cap
     if guids:
         out["Guid"] = guids
-    if str(item.get("guid") or "").startswith("plex://"):
-        out["plex_guid"] = item["guid"]
+    if str(item.get("guid") or "").strip().startswith("plex://"):
+        out["plex_guid"] = str(item.get("guid")).strip()
     return out
 
 
 def best(found, kind, year):
     """The match to keep: the right kind, the year when the provider gave one (a year either side for release
     dates that differ by country), else the service's first answer."""
-    items = [m for m in found if isinstance(m, dict) and m.get("type") == kind]
+    items = [m for m in found if isinstance(m, dict) and m.get("type") == kind] \
+        if isinstance(found, list) else []
     if not items:
         return None
-    if year:
+    want = _safe_year(year)
+    if want:
         for m in items:
-            if abs(int(m.get("year") or 0) - int(year)) <= 1:
+            got = _safe_year(m.get("year"))
+            if got is not None and abs(got - want) <= 1:
                 return m
         return None   # a remake or another title of the same name: no answer beats a wrong poster
     return items[0]
+
+
+def _safe_year(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _clean_entry(value):
+    """One stored item, normalized: numeric finite `at`, `m` a dict of validated shapes or
+    None. Anything else would crash get()/_due()/the library merge on every restart."""
+    if not isinstance(value, dict):
+        return None
+    at = value.get("at")
+    out = dict(value)
+    # Range before isfinite: math.isfinite(10**400) raises OverflowError itself.
+    out["at"] = at if isinstance(at, (int, float)) and not isinstance(at, bool) \
+        and 0 <= at <= 4102444800 and math.isfinite(at) else 0
+    m = value.get("m")
+    if not isinstance(m, dict):
+        out["m"] = None
+        return out
+    m = dict(m)
+    # Whitelist to extract()'s keys only: an unknown key (hand-edited file, older build)
+    # must not make a fieldless entry count as matched forever.
+    _allowed = set(SCALARS) | {"thumb", "art", "Genre", "Guid", "Director", "Role", "plex_guid"}
+    m = {k: v for k, v in m.items() if k in _allowed}
+    # Per-field whitelist matching extract()'s shapes (a wrong shape stored by an older
+    # build, or a hand-edited file, must not crash the library merge or lose fields):
+    for key in ("Genre", "Guid"):   # list[str] in extract's shape
+        vals = m.get(key)
+        if isinstance(vals, list):
+            if key == "Genre":
+                _out, _seen = [], set()
+                for g in vals:
+                    if isinstance(g, str) and g.strip() and g.strip().lower() not in _seen:
+                        _seen.add(g.strip().lower())
+                        _out.append(g.strip())
+                m[key] = _out[:GENRES_KEPT]
+            else:
+                cleaned = []
+                for g in vals:
+                    if not isinstance(g, str):
+                        continue
+                    g = g.strip()
+                    if g.startswith("tmdb://"):
+                        canon = _canon_tmdb(g[len("tmdb://"):])
+                        if canon:
+                            cleaned.append("tmdb://" + canon)
+                    elif re.match(r"^(imdb|tvdb)://\w+$", g):
+                        cleaned.append(g)
+                m[key] = list(dict.fromkeys(cleaned))[:GUIDS_KEPT]
+        elif key in m:
+            m[key] = []
+    for key in ("Director", "Role"):   # rebuilt to extract's entry shape: str tag required
+        vals = m.get(key)
+        rebuilt = []
+        if isinstance(vals, list):
+            for g in vals:
+                if not isinstance(g, dict) or not isinstance(g.get("tag"), str) or not g.get("tag").strip():
+                    continue
+                entry = {"tag": g["tag"].strip()}
+                if isinstance(g.get("role"), str) and g.get("role").strip():
+                    entry["role"] = g["role"].strip()
+                if _https(g.get("thumb") if isinstance(g.get("thumb"), str) else ""):
+                    entry["thumb"] = _https(g.get("thumb"))   # stored stripped, as checked
+                rebuilt.append(entry)
+        if rebuilt or key in m:
+            m[key] = rebuilt[:(ROLES_KEPT if key == "Role" else DIRECTORS_KEPT)]
+    for key in ("thumb", "art"):   # extract guarantees a non-empty https:// here (_https)
+        if key in m:
+            if isinstance(m[key], str):
+                m[key] = m[key].strip()   # strip-then-check, store the stripped value (as plex_guid)
+            if not (isinstance(m[key], str) and m[key] and _https(m[key]) == m[key]):
+                del m[key]
+    if "plex_guid" in m:
+        if isinstance(m["plex_guid"], str):
+            m["plex_guid"] = m["plex_guid"].strip()
+        if not (isinstance(m["plex_guid"], str) and m["plex_guid"].startswith("plex://")):
+            del m["plex_guid"]
+    _scalars = _clean_scalars(m)
+    m.update(_scalars)   # store the stripped/typed values, not the raw ones
+    for key in SCALARS:
+        if key in m and key not in _scalars:
+            del m[key]
+    for key in ("Genre", "Guid", "Director", "Role"):
+        if m.get(key) == []:
+            del m[key]   # an empty list is no field at all (but a legit 0.0 rating counts)
+    # A fully-empty m (nothing survived cleaning) is no match stored: None keeps the
+    # entry due for retry instead of counting it matched forever.
+    out["m"] = m if m else None
+    return out
 
 
 class MetadataSync:
@@ -144,7 +306,11 @@ class MetadataSync:
             with open(self.path) as handle:
                 data = json.load(handle)
             items = data.get("items") if isinstance(data, dict) else None
-            return items if isinstance(items, dict) else {}
+            if not isinstance(items, dict):
+                return {}
+            # Normalize every entry: a corrupt store file must degrade, never kill
+            # get()/_due()/_requeue() (and the worker thread) on every restart.
+            return {k: v for k, v in ((k, _clean_entry(v)) for k, v in items.items()) if v is not None}
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as exc:
@@ -246,7 +412,12 @@ class MetadataSync:
                 return {}
             if resp.status_code != 200:
                 raise requests.RequestException("Plex's metadata service answered %d" % resp.status_code)
-            return (resp.json() or {}).get("MediaContainer") or {}
+            try:
+                data = resp.json()
+            except ValueError:
+                return {}
+            container = data.get("MediaContainer") if isinstance(data, dict) else None
+            return container if isinstance(container, dict) else {}
         finally:
             resp.close()
 
@@ -254,10 +425,11 @@ class MetadataSync:
         """Plex's fields for one title, {} when there is no match. Raises Busy or RequestException."""
         kind = query.get("kind") or "movie"
         number = 1 if kind == "movie" else 2
-        year = int(query.get("year") or 0)
+        year = _safe_year(query.get("year")) or 0
         found = []
-        if str(query.get("tmdb") or "").isdigit():
-            found = self._get("/library/metadata/matches", {"type": number, "guid": "tmdb://%s" % query["tmdb"]},
+        _canon = _canon_tmdb(query.get("tmdb"))
+        if _canon:
+            found = self._get("/library/metadata/matches", {"type": number, "guid": "tmdb://%s" % _canon},
                               token).get("Metadata") or []
             year = 0   # an id match is the title, whatever year the provider wrote
         if not found and query.get("title"):
@@ -271,7 +443,7 @@ class MetadataSync:
         if not (match.get("Genre") or match.get("Role")) and match.get("ratingKey"):
             # the matches answer usually carries everything already; when it is short, ask for the full entry
             detail = self._get("/library/metadata/%s" % match["ratingKey"], None, token).get("Metadata") or []
-            if detail:
+            if isinstance(detail, list) and detail and isinstance(detail[0], dict):
                 match = dict(match, **detail[0])
         return extract(match)
 

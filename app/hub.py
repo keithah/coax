@@ -94,7 +94,7 @@ def url_refs(url):
     out = set()
     for u in (url, _HSX.sub(r"\1.m3u8", url or "", count=1)):
         if u:
-            out.add(hashlib.md5(u.encode()).hexdigest()[:8])
+            out.add(hashlib.md5(u.encode("utf-8", "surrogatepass")).hexdigest()[:8])
     return out
 
 
@@ -274,9 +274,13 @@ def _provider_rank(provider):
 
 
 def _int(value, default=0):
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, str) and len(value.strip()) > 19:
+        return default
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -916,7 +920,11 @@ class Hub:
         try:
             with open(self.loop_state_path(channel_id, instance), encoding="utf-8") as f:
                 state = json.load(f)
-            return state if isinstance(state, dict) else {}
+            if not isinstance(state, dict):
+                return {}
+            if not isinstance(state.get("segs"), list):
+                state = dict(state, segs=[])   # a corrupt state file degrades to no window
+            return state
         except Exception:  # noqa: BLE001
             return {}
 
@@ -1092,6 +1100,8 @@ class Hub:
             live.add(keep_instance)
             for path in _glob.glob(os.path.join(base, "%s*" % uuid)):
                 name = os.path.basename(path)
+                if name != str(uuid) and not (name.startswith(str(uuid) + "~") and name[len(str(uuid)) + 1:].isdigit()):
+                    continue   # a different channel whose uuid merely starts with this one (u1 vs u10)
                 suffix = name[len(str(uuid)):] if name.startswith(str(uuid)) else ""
                 inst = int(suffix[1:]) if suffix.startswith("~") and suffix[1:].isdigit() else 0
                 if inst not in live and os.path.isdir(path):
@@ -1354,6 +1364,20 @@ class Hub:
                         log.warning("[%s] stream %s has no address right now; trying the next stream", session.name, sid)
                         with self._lock:
                             self._mark_bad_locked((pid, str(sid)))
+                        continue
+                    except ValueError as exc:
+                        if "just moved to another line" in str(exc):
+                            raise   # session-level: the outer handler logs and stops this pass
+                        # Candidate-specific refusals: this stream cannot serve right now — next.
+                        # Provider-wide ones (no free line, provider off) are capacity/config
+                        # races, not stream faults: no bad mark (it would hide a healthy stream).
+                        _msg = str(exc)
+                        _provider_wide = "no free line" in _msg or "not enabled" in _msg
+                        log.warning("[%s] stream %s cannot serve this session right now (%s); trying the next stream",
+                                    session.name, sid, exc)
+                        if not _provider_wide:
+                            with self._lock:
+                                self._mark_bad_locked((pid, str(sid)))
                         continue
                     if not said:
                         return   # a hand Switch landed meanwhile and owns the session now: charge nothing

@@ -33,7 +33,7 @@ def entries(config):
 
 def category_id(group):
     """A stable id for a group name: apps keep favorites and hidden categories by id."""
-    return str(zlib.crc32((group or "").encode("utf-8")) % 1000000000)
+    return str(zlib.crc32((group or "").encode("utf-8", "surrogatepass")) % 1000000000)
 
 
 def _group(ch):
@@ -55,7 +55,7 @@ def live_streams(config, category=None):
         out.append({
             "num": int(number),
             "name": name, "stream_type": "live", "stream_id": stream_id(ch),
-            "stream_icon": ch.get("logo") or "", "epg_channel_id": output.tvg_id(ch),
+            "stream_icon": xmltv._icon_url(ch.get("logo")), "epg_channel_id": output.tvg_id(ch),
             "added": "0", "is_adult": 0, "category_id": cat, "category_ids": [int(cat)],
             "custom_sid": "", "tv_archive": 0, "direct_source": "", "tv_archive_duration": 0,
         })
@@ -65,7 +65,8 @@ def live_streams(config, category=None):
 def find(config, channel_id):
     """The channel with this id (stream_id) to play, else None: a listed one, or a source only one. A game channel is found by its number, so one that
     ended since the app read the list is gone."""
-    if str(channel_id).isdigit() and int(channel_id) > GAME_IDS:
+    if str(channel_id).isascii() and str(channel_id).isdecimal() and len(str(channel_id)) <= 18 \
+            and int(channel_id) > GAME_IDS:
         from app.sports import channels
         ch = channels.find(config, uuid="game-%d" % (int(channel_id) - GAME_IDS))
         listed = ch is not None and any(output.carries_games(lu) for lu in config.get("lineups") or [])
@@ -108,14 +109,17 @@ def login_info(base, username, password, timezone="UTC"):
 def m3u_plus(config, base, username, password):
     """get.php: the same channels as an M3U, with stream addresses that carry the login."""
     from urllib.parse import quote
+    base = output._no_surrogates(str(base or ""))   # a surrogate base_url must not crash the playlist encode
     lines, rows = ["#EXTM3U"], entries(config)
     numbers = output.row_numbers(rows)
     for (ch, _n, name), number in zip(rows, numbers):
-        attrs = [("tvg-id", output.tvg_id(ch)), ("tvg-name", name), ("tvg-logo", ch.get("logo") or ""),
+        attrs = [("tvg-id", output.tvg_id(ch)), ("tvg-name", name), ("tvg-logo", xmltv._icon_url(ch.get("logo"))),
                  ("tvg-chno", number), ("group-title", _group(ch))]
         text = " ".join('%s="%s"' % (k, output._attr(v)) for k, v in attrs)
         lines.append("#EXTINF:-1 %s,%s" % (text, output._title(name)))
-        lines.append("%s/live/%s/%s/%s.ts" % (base, quote(username, safe=""), quote(password, safe=""), stream_id(ch)))
+        lines.append("%s/live/%s/%s/%s.ts" % (base, quote(output._no_surrogates(str(username or "")), safe=""),
+                                              quote(output._no_surrogates(str(password or "")), safe=""),
+                                              output._no_surrogates(str(stream_id(ch)))))
     return "\n".join(lines) + "\n"
 
 

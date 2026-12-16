@@ -256,7 +256,8 @@ def clean_opts(cfg, lineup_id, opts):
     if out["numbering"] not in NUMBERING_VALUES:
         raise DvrError("numbering must be empty or 'ignore'", 400)
     if out["numbering"] == "ignore":
-        if not out["start_number"].isdigit():
+        if not (out["start_number"].isascii() and out["start_number"].isdecimal()
+                and len(out["start_number"]) <= 9):
             raise DvrError("start number must be a whole number", 400)
     else:
         out["start_number"] = ""
@@ -278,10 +279,20 @@ def source_payload(cfg, lineup_id, opts, part="ts"):
     from app.guide import output as _output
     source_type = "HLS" if part == "hls" or _output.lineup_direct_hls(cfg, lineup_id) else "MPEG-TS"
     name = opts["name"] + " (HLS)" if part == "hls" else opts["name"]
+    start_number = opts["start_number"]
+    if part == "hls" and opts.get("numbering") == "ignore":
+        # One number space over both sources: DVR counts per source from its start, so the
+        # HLS part must begin after the TS part's entries or both parts' first channels
+        # land on the same number (guide programmes file on the wrong channel).
+        try:
+            _ts_count = len(re.findall(r"^#EXTINF:", _output.m3u(cfg, lineup_id, "ts"), re.M))
+            start_number = str(int(str(start_number or "0")) + _ts_count)
+        except Exception:  # noqa: BLE001 - numbering offset is best-effort; the snapshot mirrors the same rule
+            pass
     return {
         "name": name, "type": source_type, "source": "URL", "url": m3u_url, "text": "",
         "refresh": "24", "limit": opts["limit"], "satip": "",
-        "numbering": opts["numbering"], "start_number": opts["start_number"], "logos": opts["logos"],
+        "numbering": opts["numbering"], "start_number": start_number, "logos": opts["logos"],
         "xmltv_url": "" if guide == "gracenote" else xml_url, "xmltv_refresh": "",
         "guide_preference": "xmltv" if guide == "xmltv" else "gracenote",
     }
@@ -447,7 +458,11 @@ def schedule(cfg, lineup_id, number, start, posted=None):
 def unschedule(cfg, job_id):
     """Delete a Channels DVR recording job (DELETE /dvr/jobs/<id>, the call of Channels DVR's own web UI, which also
     takes a 404 as done)."""
-    _call(cfg, "DELETE", "/dvr/jobs/%s" % quote(str(job_id), safe=""), missing_ok=True)
+    try:
+        _path = "/dvr/jobs/%s" % quote(str(job_id), safe="")
+    except UnicodeError:
+        raise DvrError("invalid recording job id %r" % (job_id,), 400) from None
+    _call(cfg, "DELETE", _path, missing_ok=True)
 
 
 def _game_ids(games):
@@ -688,8 +703,12 @@ def _snapshot(cfg, lineup_id, m3u_func):
                   for ch, _n, name in output.games(cfg, lineup))
     numbers = {cid: n for cid, n in _numbers(text, start).items() if not cid.startswith("coax-game-")} if built else None
     if numbers is not None and "hls" in parts:
-        # One number space over both parts (numbers are computed over the whole lineup, then partitioned).
-        numbers.update({cid: n for cid, n in _numbers(part_texts.get("hls", ""), start).items()
+        # One number space over both parts (numbers are computed over the whole lineup, then partitioned):
+        # the HLS part counts from start + the TS part's entry count, mirroring source_payload.
+        _hls_start = start
+        if start is not None:
+            _hls_start = start + len(re.findall(r"^#EXTINF:", text or "", re.M))
+        numbers.update({cid: n for cid, n in _numbers(part_texts.get("hls", ""), _hls_start).items()
                         if not cid.startswith("coax-game-")})
     # Which part each numbered channel belongs to in THIS snapshot: held-number bookkeeping
     # must classify by the snapshot it compares (old numbers by the old assignment, the

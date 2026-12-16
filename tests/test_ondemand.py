@@ -1129,7 +1129,7 @@ class OnDemandApiTests(ApiTestCase):
     def test_jellyfin_settings_are_kept_and_the_api_key_is_masked(self):
         cfg = self.store.get()
         self.assertEqual(cfg["jellyfin"], {"enabled": False, "url": "", "api_key": "", "token": "", "user": "",
-                                           "folder": "/jellyfin", "jellyfin_folder": "/media/coax"})
+                                           "folder": "/jellyfin", "jellyfin_folder": "/media/coax", "live_enabled": False})
         self.assertEqual(self.request("PUT", "/api/config", {"jellyfin": {"enabled": True}})[0], 400)   # url, key
         status, body, _ = self.request("PUT", "/api/config", {"jellyfin": {
             "enabled": True, "url": "http://10.0.0.9:8096/", "api_key": "abc123", "jellyfin_folder": "/media/coax/"}})
@@ -1141,7 +1141,7 @@ class OnDemandApiTests(ApiTestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(self.store.get()["jellyfin"], {"enabled": True, "url": "http://10.0.0.9:8096",
                                                         "api_key": "abc123", "token": "", "user": "", "folder": "/jf",
-                                                        "jellyfin_folder": "/media/coax"})
+                                                        "jellyfin_folder": "/media/coax", "live_enabled": False})
         self.request("PUT", "/api/config", {"timezone": ""})   # a save without jellyfin keeps it
         self.assertEqual(self.store.get()["jellyfin"]["api_key"], "abc123")
         self.assertEqual(self.request("PUT", "/api/config", {"jellyfin": {"folder": "/"}})[0], 400)
@@ -1149,14 +1149,14 @@ class OnDemandApiTests(ApiTestCase):
     def test_plex_settings_are_kept_by_a_settings_save(self):
         cfg = self.store.get()
         self.assertEqual(cfg["plex"], {"enabled": False, "port": 32499, "identity_dir": "/plex-identity",
-                                       "identity_url": "", "convert": True, "convert_heavy": False,
+                                       "identity_url": "", "live_enabled": False, "convert": True, "convert_heavy": False,
                                        "convert_old_formats": False})
         status, body, _ = self.request("PUT", "/api/config", {"plex": {"identity_url": "http://10.0.0.9:33400/"}})
         self.assertEqual(status, 200, body)
         status, body, _ = self.request("PUT", "/api/config", {"plex": {"enabled": True}})
         self.assertEqual(status, 200, body)
         self.assertEqual(self.store.get()["plex"], {"enabled": True, "port": 32499, "identity_dir": "/plex-identity",
-                                                    "identity_url": "http://10.0.0.9:33400", "convert": True, "convert_heavy": False,
+                                                    "identity_url": "http://10.0.0.9:33400", "live_enabled": False, "convert": True, "convert_heavy": False,
                                        "convert_old_formats": False})
         status, body, _ = self.request("PUT", "/api/config", {"timezone": ""})   # a save without plex keeps it
         self.assertTrue(self.store.get()["plex"]["enabled"])

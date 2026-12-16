@@ -54,6 +54,39 @@ class CleanupTest(unittest.TestCase):
             for path, (_, keep) in files.items():
                 self.assertEqual(os.path.exists(path), keep, path)
 
+    def test_livetv_prog_files_of_existing_lineups_are_kept(self):
+        # livetv-prog-<lineup>.xml is a lineup's programmes file (prog_path), in its own livetv-
+        # namespace: kept however old while the lineup exists, aged out a day after it goes.
+        # xmltv-<lineup>.xml (the plain guide) follows the same rule for every id:
+        # xmltv-prog-main.xml is the pre-rename programmes file of `main` and goes once
+        # old, while xmltv-prog-foo.xml is prog-foo's own guide and stays while it lives.
+        old = 2 * cleanup.DAY
+        with tempfile.TemporaryDirectory() as d:
+            c = os.path.join(d, "data", "cache")
+            names = {"livetv-prog-main.xml": True, "livetv-prog-gone.xml": False,
+                     "xmltv-main.xml": True, "xmltv-gone.xml": False,
+                     "xmltv-prog-main.xml": False, "xmltv-prog-gone.xml": False,
+                     "xmltv-prog-foo.xml": True}
+            for name in names:
+                touch(os.path.join(c, name), old)
+            cleanup.run({"lineups": [{"id": "main"}, {"id": "prog-foo"}]},
+                        os.path.join(d, "data"), tmp_dir=os.path.join(d, "tmp"))
+            for name, keep in names.items():
+                self.assertEqual(os.path.exists(os.path.join(c, name)), keep, name)
+
+    def test_young_files_are_kept_whatever_the_lineup(self):
+        # Nothing is deleted inside a day: a just-deleted lineup's programmes file, its guide and
+        # a legacy xmltv-prog- artifact all survive until they are a day old.
+        with tempfile.TemporaryDirectory() as d:
+            c = os.path.join(d, "data", "cache")
+            names = ("livetv-prog-gone.xml", "xmltv-gone.xml", "xmltv-prog-main.xml")
+            for name in names:
+                touch(os.path.join(c, name), 60)
+            cleanup.run({"lineups": [{"id": "main"}]},
+                        os.path.join(d, "data"), tmp_dir=os.path.join(d, "tmp"))
+            for name in names:
+                self.assertTrue(os.path.exists(os.path.join(c, name)), name)
+
     def test_lineup_numbers_in_use_are_kept_however_old(self):
         old = (cleanup.STALE_DAYS + 1) * cleanup.DAY
         with tempfile.TemporaryDirectory() as d:

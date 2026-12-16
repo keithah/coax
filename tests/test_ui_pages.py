@@ -648,6 +648,56 @@ watchCols({id: 'main'}).then(() => console.log(JSON.stringify(reads)));""" % sel
         self.assertIn('data-pop="Channels DVR answered 404 &lt;html>"', got[0])
         self.assertNotIn("has not gone through", got[1])
 
+    def test_live_block_states(self):
+        stubs = ("const esc = (s) => String(s).replace(/</g, '&lt;'); const icon = () => '';"
+                 "const fmtAgo = () => 'just now';"
+                 "const LIVE_DESTS_UI = { jellyfin: { name: 'Jellyfin', badge: 'In Jellyfin live' } };")
+        base = {"dest_url_set": True, "base_url_set": True, "live_enabled": True, "in_server": False,
+                "error": "", "programmes_at": None, "shadowed": False, "last_sync": None}
+        live = {"jellyfin": {
+            "off": dict(base, live_enabled=False, jellyfin={"tuner_id": "t1"}),
+            "offnone": dict(base, live_enabled=False),
+            "offempty": dict(base, live_enabled=False, jellyfin={}),
+            "plain": dict(base),
+            "prov": dict(base, in_server=True, jellyfin={"tuner_id": "t1", "added_at": "2026-12-09T00:00:00Z"}),
+            "shadow": dict(base, in_server=True, shadowed=True,
+                           jellyfin={"tuner_id": "t1", "added_at": "2026-12-09T00:00:00Z"}),
+        }}
+        got = run(stubs + "const live = %s;" % json.dumps(live) + self.lineups_fn("liveBlock")
+                  + "console.log(JSON.stringify(['off', 'plain', 'prov', 'shadow', 'offnone', 'offempty'].map((k) => liveBlock({id: k}, 'jellyfin'))))")
+        self.assertIn("switched off in", got[0].replace("<a", "<a"))   # live_off text
+        # I2: gate off still offers Remove (tear down while paused) when a block is present, incl. empty.
+        self.assertIn('data-act="jellyfin-remove"', got[0])
+        self.assertIn('data-act="jellyfin-remove"', got[5])
+        # I2 cosmetic: the "tuner stays" claim needs recorded ids -- an empty {} block made no
+        # tuner, so gate-off copy for it must not claim one stays.
+        self.assertIn("the tuner coax made stays in Jellyfin", got[0])
+        self.assertNotIn("the tuner coax made stays", got[5])
+        self.assertNotIn('data-act="jellyfin-remove"', got[4])   # no block: nothing to tear down
+        self.assertNotIn("Sync now", got[0])                      # paused: Remove only, no sync/add
+        self.assertIn("Add to Jellyfin live TV", got[1])
+        self.assertNotIn("Sync now", got[1])                            # no block yet: no sync/remove buttons
+        self.assertIn("Provisioning", got[2])
+        self.assertIn("may shadow coax's guide", got[3])
+        self.assertIn("Sync now", got[3])
+        self.assertIn("Remove", got[3])
+        self.assertNotIn("may shadow", got[1])
+
+    def test_live_settings_and_api_wiring(self):
+        s = source("settings.js")
+        self.assertIn('data-jf="live_enabled"', s)
+        self.assertIn('data-em="live_enabled"', s)
+        self.assertIn("live_enabled: !!jf.live_enabled", s)
+        self.assertIn("live_enabled: !!em.live_enabled", s)
+        self.assertIn("data-jflivesync", s)
+        self.assertIn("data-emlivesync", s)
+        self.assertIn("syncLiveServer", s)
+        a = source("../api.js")
+        for needle in ("/jellyfin/sync", "/jellyfin/remove", "/emby/sync", "/emby/remove",
+                       "/api/jellyfin/live/sync", "/api/emby/live/sync",
+                       "removeLineupJellyfin", "removeLineupEmby", "jellyfinLiveSync", "embyLiveSync"):
+            self.assertIn(needle, a)
+
     def test_clash_title_is_escaped_once(self):
         fn = self.lineups_fn("askClash")
         self.assertIn("title: `“${clash.name}”", fn)
@@ -1126,6 +1176,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
                  "const api = { putConfig: async (b) => ({ server: b.server }) };"
                  "const $ = () => null; const noop = () => {};"
                  "const invalidate = noop, drawSave = noop, toast = noop, loadPlexStatus = noop, loadJellyfinStatus = noop,"
+                 " reloadDvrAdminIfDestChanged = noop,"
                  " loadEmbyStatus = noop, tsdbClearHtml = () => '', keyHint = () => '', keySaved = () => false,"
                  " jfKeySaved = () => false, jfSignedIn = () => false;"
                  "const toastError = (t, e) => calls.push(['error', String(e)]); const warnAt = (...w) => calls.push(['warn', ...w]);"
@@ -1139,6 +1190,253 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         js = source("settings.js")
         self.assertRegex(js, r'warnAt\("guide", "Check XMLTV sources"')
         self.assertNotRegex(js, r'warnAt\("general", "Check XMLTV sources"')
+
+    def test_client_settings_catalog_matches_the_dvr_bundle(self):
+        # The expanded count is pinned, not the literal one: in the Dec 14
+        # re-capture of clientSettings-VomK4BQP.js the catalog array holds 88
+        # literal "{key:" entries and the bundle's own helpers (16 O(...) nav
+        # toggles, 10 G(...), 4 R(...) hero groups of 4, 4 U(...)) expand it to
+        # 134 settings, 118 of them non-deprecated. The earlier "89" was a
+        # miscount of that same bundle.
+        src = source("clientSettingsCatalog.js")
+        settings = re.search(r"^export const SETTINGS = \[.*?^\];$", src, re.S | re.M).group(0)
+        sidebar = re.search(r"^export const SIDEBAR = \[.*?^\];$", src, re.S | re.M).group(0)
+        parts = (settings.replace("export const", "const", 1) + sidebar.replace("export const", "const", 1)
+                 + re.search(r"^export const NAVIGATION_ITEMS_KEY.*?\n", src, re.M).group(0).replace("export const", "const", 1)
+                 + re.search(r"^export const CHANNEL_COLLECTIONS_KEY.*?\n", src, re.M).group(0).replace("export const", "const", 1))
+        got = run(parts + "console.log(JSON.stringify({keys: SETTINGS.map((s) => s.key),"
+                    " sidebar: SIDEBAR.map((s) => s.value),"
+                    " navKey: NAVIGATION_ITEMS_KEY, collectionsKey: CHANNEL_COLLECTIONS_KEY,"
+                    " nonDeprecated: SETTINGS.filter((s) => !s.deprecated).length}));")
+        keys = got["keys"]
+        self.assertEqual(len(keys), 134)
+        self.assertEqual(len(set(keys)), len(keys))          # unique keys
+        self.assertEqual(got["nonDeprecated"], 118)
+        # Present in the module as the dedicated-control keys, and -- as in
+        # the bundle -- not catalog entries: a reset deletes catalog keys
+        # (serverside.sourcelist included) and skips exactly these two.
+        self.assertEqual(got["navKey"], "serverside.navigationitems")
+        self.assertEqual(got["collectionsKey"], "serverside.channelcollections")
+        self.assertNotIn("serverside.navigationitems", keys)
+        self.assertNotIn("serverside.channelcollections", keys)
+        self.assertEqual(got["sidebar"], ["channels:" + name for name in (
+            "Home", "On Now", "Guide", "On Later", "Up Next", "TV Shows", "Movies", "Videos",
+            "Collections", "Playlists", "Recordings", "News", "Sports", "Kids", "Schedule", "Search")])
+
+    def test_settings_dvr_admin_read_sections(self):
+        # Task 5a: the Outputs DVR admin sections are read-only. This runs the page's own builders and
+        # loaders (extracted like the other settings tests) against a fake api that records every call:
+        # sections render from the payloads, a failed read is a per-section callout that breaks nothing
+        # else, and every recorded call is a GET read helper — no write helper is ever reached.
+        js = source("settings.js")
+        for write_helper in ("dvrMaintenance", "dvrRenameClient", "dvrRemoveClient", "dvrSetClientSetting",
+                             "dvrCopyClientSettings", "dvrResetClientSettings", "dvrSetSidebar",
+                             "dvrSetChannelCollections", "dvrBackupCreate", "dvrBackupDelete",
+                             "dvrBackupRestore", "dvrBackupUpload"):
+            self.assertNotIn(write_helper, js)
+        self.assertIn('type="button" class="btn btn-sm" data-dvradmin-refresh="${esc(what)}"', js)
+        self.assertIn('t.closest("[data-dvradmin]")', js)   # admin inputs never enter the draft or mark it dirty
+        save_block = re.search(r"^async function save\(.*?^}\n", js, re.S | re.M).group(0)
+        self.assertNotIn("dvrAdmin", save_block)            # admin state never reaches Settings save()
+
+        catalog = source("clientSettingsCatalog.js")
+        catalog_js = (re.search(r"^export const SETTINGS = \[.*?^\];$", catalog, re.S | re.M).group(0).replace("export const", "const", 1)
+                      + re.search(r"^export const SIDEBAR = \[.*?^\];$", catalog, re.S | re.M).group(0).replace("export const", "const", 1)
+                      + re.search(r"^export const NAVIGATION_ITEMS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1)
+                      + re.search(r"^export const CHANNEL_COLLECTIONS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1))
+        names = ["plural", "loadDvrAdmin", "dvrAdminErrorHtml", "dvrAdminField", "dvrAdminText", "dvrAdminItems",
+                 "dvrAdminHead", "dvrAdminBackupsHtml", "dvrAdminFramesLine", "dvrAdminMaintenanceHtml",
+                 "dvrAdminTrashHtml", "dvrAdminClientId", "dvrAdminClientName", "dvrAdminClientSeen",
+                 "dvrAdminClientMatches", "dvrAdminClientRowHtml", "dvrAdminClientsListHtml", "dvrAdminValueText",
+                 "dvrAdminSettingRow", "dvrAdminListText", "dvrAdminKeyLine", "dvrAdminSettingsHtml",
+                 "dvrAdminClientEditorHtml", "dvrAdminClientsHtml", "dvrAdminEditorCurrent",
+                 "drawDvrAdminBackups", "drawDvrAdminMaintenance", "drawDvrAdminClients",
+                 "drawDvrAdminClientList", "drawDvrAdminTrash"]
+        fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in names)
+        fns += "".join(re.search(r"^async function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
+                       for n in ("loadDvrAdminBackups", "loadDvrAdminMaintenance", "loadDvrAdminClients",
+                                 "loadDvrAdminTrash", "openDvrAdminClient"))
+        stubs = """
+const esc = (s) => String(s ?? "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const icon = () => ""; const fmtAgo = (v) => "ago(" + v + ")";
+let root = {}; const els = {};
+let cfg = { channels_dvr: { url: "http://dvr-a:8089" } };   // the list's DVR, bound into download links
+const $ = (sel) => (els[sel] ??= { innerHTML: "" });
+let dvrAdminStarted = false;
+let dvrAdminBackups = null, dvrAdminBackupsError = "";
+let dvrAdminFrames = null, dvrAdminFramesError = "";
+let dvrAdminMissing = null, dvrAdminMissingError = "";
+let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "";
+let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
+let dvrAdminTrash = null, dvrAdminTrashError = "";
+let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
+const calls = []; let failTrash = false;
+const CLIENTS = { total: 3, clients: [
+  { id: "cid-live", hostname: "Living Room", alias: "Den TV", device: "AppleTV14,1", platform: "tvOS 27", connected: true, seen_at: 1797114000 },
+  { id: "cid-stale", hostname: "Stale Box", device: "FireTV", platform: "Android", connected: false, seen_at: 1700000000 },
+  { id: "cid-old", hostname: "Old iPad", device: "iPad8,6", platform: "iPadOS", connected: false, seen_at: 1600000000 }] };
+const write = (name) => async () => { calls.push("POST " + name); throw new Error("write helper called"); };
+const api = {
+  dvrBackups: async () => { calls.push("GET dvrBackups");
+    return { backups: [{ name: "backup-2026-12-12.zip", time: "2026-12-12T03:00:00Z" },
+      { name: "backup 2026-12-12 & co.zip", time: "2026-12-13T03:00:00Z" }],
+      last_backup: "2026-12-12T03:00:00Z", path: "/mnt/channels-dvr" }; },
+  dvrBackupDownloadURL: (name) => `/api/dvr/backups/download?name=${encodeURIComponent(name)}`,
+  dvrFrames: async () => { calls.push("GET dvrFrames"); return { detected: [{ id: "f1" }, { id: "f2" }], count: 2 }; },
+  dvrMissing: async () => { calls.push("GET dvrMissing"); return [{ id: "m1", path: "/media/gone movie.mp4" }]; },
+  dvrClients: async () => { calls.push("GET dvrClients"); return CLIENTS; },
+  dvrClientSettings: async (cid) => { calls.push("GET dvrClientSettings " + cid);
+    return cid === "global" ? { "general.channelsort": "name", "general.kidsonlymodeenabled": "true" }
+      : { "general.channelsort": "number", "serverside.navigationitems": "channels:Home,channels:Guide", "serverside.channelcollections": "coax-main,kids" }; },
+  dvrTrash: async () => { calls.push("GET dvrTrash"); if (failTrash) throw new Error("trash broke");
+    return [{ Name: "deleted-movie.mp4", deleted: "2026-12-10T00:00:00Z" }]; },
+  dvrMaintenance: write("dvrMaintenance"), dvrRenameClient: write("dvrRenameClient"),
+  dvrRemoveClient: write("dvrRemoveClient"), dvrSetClientSetting: write("dvrSetClientSetting"),
+  dvrCopyClientSettings: write("dvrCopyClientSettings"), dvrResetClientSettings: write("dvrResetClientSettings"),
+  dvrSetSidebar: write("dvrSetSidebar"), dvrSetChannelCollections: write("dvrSetChannelCollections"),
+  dvrBackupCreate: write("dvrBackupCreate"), dvrBackupDelete: write("dvrBackupDelete"),
+  dvrBackupRestore: write("dvrBackupRestore"), dvrBackupUpload: write("dvrBackupUpload"),
+};
+"""
+        script = stubs + catalog_js + fns + """
+(async () => {
+  await loadDvrAdminBackups(); await loadDvrAdminMaintenance(); await loadDvrAdminClients(); await loadDvrAdminTrash();
+  const out = { backups: els["#dvrAdminBackups"].innerHTML, maintenance: els["#dvrAdminMaintenance"].innerHTML,
+    clients: els["#dvrAdminClients"].innerHTML, trashOk: els["#dvrAdminTrash"].innerHTML,
+    search: dvrAdminClientsListHtml(CLIENTS, "stale", "", () => "") };
+  await openDvrAdminClient("cid-live");
+  out.editor = els["#dvrAdminClientList"].innerHTML;
+  await openDvrAdminClient("cid-live");
+  out.closed = els["#dvrAdminClientList"].innerHTML;
+  failTrash = true; await loadDvrAdminTrash();
+  out.trashErr = els["#dvrAdminTrash"].innerHTML;
+  out.backupsAfter = els["#dvrAdminBackups"].innerHTML;
+  out.calls = calls;
+  console.log(JSON.stringify(out));
+})();"""
+        got = run(script)
+        self.assertTrue(got["calls"])
+        self.assertTrue(all(c.startswith("GET ") for c in got["calls"]), got["calls"])
+        self.assertIn("GET dvrClientSettings cid-live", got["calls"])
+        self.assertIn("GET dvrClientSettings global", got["calls"])
+        # Backups: last-backup line and Name|Time|Download table. The download is a plain GET anchor
+        # through api.dvrBackupDownloadURL (encoded name, download attr) — still no write helper called.
+        self.assertIn("Last backup:", got["backups"])
+        self.assertIn("backup-2026-12-12.zip", got["backups"])
+        self.assertIn("2026-12-12T03:00:00Z", got["backups"])
+        self.assertIn('href="/api/dvr/backups/download?name=backup-2026-12-12.zip" download>Download</a>', got["backups"])
+        self.assertIn('href="/api/dvr/backups/download?name=backup%202026-12-12%20%26%20co.zip" download>Download</a>', got["backups"])
+        self.assertNotIn("Downloads are not available yet", got["backups"])
+        self.assertNotIn("Back Up Now", got["backups"])
+        for section, what in ((got["backups"], "backups"), (got["maintenance"], "maintenance"),
+                              (got["clients"], "clients"), (got["trashOk"], "trash")):
+            self.assertIn('type="button" class="btn btn-sm" data-dvradmin-refresh="%s"' % what, section)
+        # Maintenance: frames line + read-only missing list, no checkboxes or action buttons.
+        self.assertIn("Frames: 2 frames detected", got["maintenance"])
+        self.assertIn("Missing content (1)", got["maintenance"])
+        self.assertIn("/media/gone movie.mp4", got["maintenance"])
+        self.assertNotIn("checkbox", got["maintenance"])
+        self.assertEqual(got["maintenance"].count("<button"), 1)   # its Refresh only
+        # Trash: name, deleted date and count.
+        self.assertIn("1 item in Trash", got["trashOk"])
+        self.assertIn("deleted-movie.mp4", got["trashOk"])
+        self.assertIn("2026-12-10T00:00:00Z", got["trashOk"])
+        # Clients: connected first, the rest in a collapsed details; search expands across all.
+        self.assertIn("3 clients in the registry", got["clients"])
+        self.assertIn("Not connected (2) — show", got["clients"])
+        self.assertIn("<details", got["clients"])
+        self.assertNotIn("<details open", got["clients"])
+        self.assertLess(got["clients"].index("Den TV"), got["clients"].index("<details"))
+        self.assertLess(got["clients"].index("<details"), got["clients"].index("Stale Box"))
+        self.assertIn("Stale Box", got["search"])
+        self.assertNotIn("<details", got["search"])
+        # The inline read editor: registry fields, grouped settings (client vs global/default), sidebar
+        # and collections as text — and nothing that looks submittable.
+        ed = got["editor"]
+        for needle in ("Living Room", "Den TV", "AppleTV14,1", "tvOS 27", "Connected:", "Last seen", "ago(",
+                       "general.channelsort", "This client: <strong>number</strong>", "global: name",
+                       "inherits", "global: true", "Sidebar:", "Home, Guide", "set for this client",
+                       "Channel collections:", "coax-main, kids"):
+            self.assertIn(needle, ed)
+        self.assertNotIn("<input", ed)
+        self.assertNotIn("<button", ed)
+        self.assertNotIn("data-dvrclienteditor", got["closed"])   # clicking the row again folds it away
+        # A failed Trash read is its own callout; the other sections still render.
+        self.assertIn("callout", got["trashErr"])
+        self.assertIn("Trash could not be read.", got["trashErr"])
+        self.assertIn("trash broke", got["trashErr"])
+        self.assertIn("backup-2026-12-12.zip", got["backupsAfter"])
+
+    def test_dvr_admin_reads_reload_when_the_saved_dvr_destination_changes(self):
+        # Fable review: the admin panels loaded once per mount, so saving a different
+        # DVR URL left the old server's backups/clients on screen (and its download
+        # links addressing the new server). The reads are keyed by the saved
+        # destination now: a URL (or enabled) change resets and reloads them.
+        js = source("settings.js")
+        save_block = re.search(r"^async function save\(.*?^}\n", js, re.S | re.M).group(0)
+        self.assertIn("reloadDvrAdminIfDestChanged()", save_block)   # save() runs the invalidation
+        fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
+                      for n in ("dvrAdminDest", "resetDvrAdmin", "reloadDvrAdminIfDestChanged", "loadDvrAdmin"))
+        fns += re.search(r"^async function loadDvrAdminBackups\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = """
+let cfg = { channels_dvr: { url: "http://dvr-a:8089", enabled: true } };
+let tab = "outputs", root = {};
+let dvrAdminStarted = false, dvrAdminFor = "";
+let dvrAdminBackups = null, dvrAdminBackupsError = "";
+let dvrAdminFrames = null, dvrAdminFramesError = "";
+let dvrAdminMissing = null, dvrAdminMissingError = "";
+let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "";
+let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
+let dvrAdminTrash = null, dvrAdminTrashError = "";
+let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
+const calls = [];
+const api = { dvrBackups: async () => { calls.push("backups " + cfg.channels_dvr.url);
+  return { backups: [{ name: cfg.channels_dvr.url.includes("dvr-a") ? "A-only.zip" : "B-only.zip" }] }; } };
+const drawDvrAdminBackups = () => {}, drawDvrAdminMaintenance = () => {},
+  drawDvrAdminClients = () => {}, drawDvrAdminTrash = () => {};
+const loadDvrAdminMaintenance = () => calls.push("maintenance " + cfg.channels_dvr.url),
+  loadDvrAdminClients = () => calls.push("clients " + cfg.channels_dvr.url),
+  loadDvrAdminTrash = () => calls.push("trash " + cfg.channels_dvr.url);
+"""
+        got = run(stubs + fns + """
+(async () => {
+  loadDvrAdmin(); await Promise.resolve(); await Promise.resolve();
+  const first = dvrAdminBackups.backups[0].name, afterFirst = calls.length;
+  loadDvrAdmin(); await Promise.resolve();   // same destination: no reload
+  const sameDest = calls.length;
+  cfg.channels_dvr.url = "http://dvr-b:8089";   // what a save of a new DVR URL lands in cfg
+  reloadDvrAdminIfDestChanged(); await Promise.resolve(); await Promise.resolve();
+  const second = dvrAdminBackups.backups[0].name;
+  cfg.channels_dvr.enabled = false; loadDvrAdmin(); await Promise.resolve(); await Promise.resolve();
+  console.log(JSON.stringify({ first, afterFirst, sameDest, second, calls,
+    enabledKey: dvrAdminFor }));
+})();
+""")
+        self.assertEqual(got["first"], "A-only.zip")
+        self.assertEqual(got["sameDest"], got["afterFirst"])       # unchanged destination: loaded once
+        self.assertEqual(got["second"], "B-only.zip")              # new URL: old server's data replaced
+        self.assertIn("backups http://dvr-b:8089", got["calls"])
+        self.assertIn("backups http://dvr-b:8089", got["calls"])
+        self.assertTrue(got["enabledKey"].endswith("|false"))      # toggling enabled also re-keys
+
+
+    def test_web_js_files_parse_and_have_no_python_comments(self):
+        # A `#` comment line in a page module is a SyntaxError that rejects the whole
+        # module before mount() runs (CodeRabbit critical on settings.js). Parse every
+        # web JS file with Node when available, and always guard the line shape.
+        web = os.path.join(os.path.dirname(__file__), "..", "app", "web")
+        files = []
+        for root, _dirs, names in os.walk(web):
+            files += [os.path.join(root, n) for n in names if n.endswith(".js")]
+        self.assertTrue(files)
+        for path in files:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    self.assertIsNone(re.match(r"^\s*#\s", line), "%s: %r" % (path, line))
+        if NODE:
+            for path in files:
+                out = subprocess.run([NODE, "--check", path], capture_output=True, text=True, timeout=30)
+                self.assertEqual(out.returncode, 0, "%s:\n%s" % (path, out.stderr))
 
 
 if __name__ == "__main__":

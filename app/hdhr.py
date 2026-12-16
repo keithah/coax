@@ -6,6 +6,7 @@ Channels play through /stream/<uuid>.ts like the lineup's M3U, so a tune is a hu
 """
 
 import logging
+import re
 import socket
 import struct
 import threading
@@ -20,6 +21,8 @@ from app.providers import is_enabled, usable_lines
 
 log = logging.getLogger("coax.hdhr")
 
+_SURROGATES = re.compile("[\ud800-\udfff]")   # a surrogate in a lineup name must not crash device.xml's encode
+
 UNLIMITED_TUNERS = 10   # what a device says when a provider line has no stream limit (an app needs a number)
 
 
@@ -29,7 +32,7 @@ _ID_CHECK = (0xA, 0x5, 0xF, 0x6, 0x7, 0xC, 0x1, 0xB, 0x9, 0x2, 0x8, 0xD, 0x4, 0x
 def device_id(lineup_id):
     """Eight hex digits, stable per lineup (Plex keeps its DVR setup by device id), with the last digit set so
     the id passes libhdhomerun's hdhomerun_discover_validate_device_id, as a real tuner's does."""
-    n = zlib.crc32(("coax-" + str(lineup_id)).encode("utf-8")) & 0xFFFFFFF0
+    n = zlib.crc32(("coax-" + _SURROGATES.sub("", str(lineup_id))).encode("utf-8")) & 0xFFFFFFF0
     check = 0
     for shift in (28, 20, 12, 4):
         check ^= _ID_CHECK[(n >> shift) & 0xF]
@@ -61,9 +64,9 @@ def enabled_lineups(config):
 
 def discover(config, lineup, base, root=False):
     """root: the device as served at the root, for an address typed without a path."""
-    url = base if root else "%s/hdhr/%s" % (base, lineup["id"])
+    url = _SURROGATES.sub("", base if root else "%s/hdhr/%s" % (base, lineup["id"]))
     return {
-        "FriendlyName": "coax %s" % (lineup.get("name") or lineup["id"]), "Manufacturer": "Silicondust",
+        "FriendlyName": "coax %s" % _SURROGATES.sub("", str(lineup.get("name") or lineup["id"])), "Manufacturer": "Silicondust",
         "ModelNumber": "HDTC-2US", "FirmwareName": "hdhomeruntc_atsc", "FirmwareVersion": "20200101",
         "DeviceID": device_id(lineup["id"]), "DeviceAuth": "coax", "BaseURL": url,
         "LineupURL": url + "/lineup.json", "TunerCount": tuner_count(config),
@@ -71,6 +74,7 @@ def discover(config, lineup, base, root=False):
 
 
 def lineup_json(config, lineup_id, base):
+    base = _SURROGATES.sub("", base)
     rows = output.numbered(config, lineup_id)
     numbers = output.row_numbers(rows)   # Plex keys channels by number
     return [{"GuideNumber": number, "GuideName": name, "URL": "%s/stream/%s.ts" % (base, ch["uuid"])}
@@ -95,7 +99,8 @@ def device_xml(config, lineup, base, root=False):
             '    <serialNumber>%s</serialNumber>\n'
             '    <UDN>uuid:%s</UDN>\n'
             '  </device>\n'
-            '</root>\n') % (escape(d["BaseURL"]), escape(d["FriendlyName"]), d["DeviceID"], d["DeviceID"])
+            '</root>\n') % (escape(_SURROGATES.sub("", d["BaseURL"])), escape(_SURROGATES.sub("", d["FriendlyName"])),
+                            d["DeviceID"], d["DeviceID"])
 
 
 # -- UDP discovery, as a real tuner answers it

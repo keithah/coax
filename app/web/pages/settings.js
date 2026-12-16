@@ -2,6 +2,7 @@
 import { api, routes } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo, openModal } from "../ui.js";
 import { invalidate } from "../state.js";
+import { SETTINGS, SIDEBAR, NAVIGATION_ITEMS_KEY, CHANNEL_COLLECTIONS_KEY } from "./clientSettingsCatalog.js";
 
 const PRESETS = [
   ["off", "Off", "Pass through untouched. No extra CPU or GPU."],
@@ -35,6 +36,17 @@ let zapFound = null;                           // the lineups the last search fo
 let zapPlace = { country: "USA", postal: "" };
 let zapTurn = 0;
 let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
+// Channels DVR admin reads (Outputs tab): each section loads and fails on its own, and none of this state
+// is part of the Settings draft or save(). Read-only.
+let dvrAdminStarted = false;
+let dvrAdminFor = "";   // the saved DVR destination (url|enabled) the admin reads belong to
+let dvrAdminBackups = null, dvrAdminBackupsError = "";
+let dvrAdminFrames = null, dvrAdminFramesError = "";
+let dvrAdminMissing = null, dvrAdminMissingError = "";
+let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "";
+let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
+let dvrAdminTrash = null, dvrAdminTrashError = "";
+let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
 
 // The egress score's own weights, mirrored from app/egress.py WEIGHTS so the help text explains the ranking.
 const WEIGHTS = { stream: 0.70, consistency: 0.135, first_byte: 0.075, headroom: 0.06, recovery: 0.03 };
@@ -52,6 +64,12 @@ export async function mount(el) {
   root = el;
   // The last visit's guide status is old: show it as being read, and drop a read still on its way.
   guideStatus = null; guideFailed = false; guideTurn++; zapTurn++;
+  dvrAdminStarted = false; dvrAdminFor = ""; dvrAdminBackups = null; dvrAdminBackupsError = "";
+  dvrAdminFrames = null; dvrAdminFramesError = ""; dvrAdminMissing = null; dvrAdminMissingError = "";
+  dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = "";
+  dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
+  dvrAdminTrash = null; dvrAdminTrashError = "";
+  for (const k in dvrAdminTurns) dvrAdminTurns[k]++;   // never zero: a pre-remount read must not alias the new load's turn
   const asked = askedTab();
   if (asked) setTab(asked);
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>.</p></div></div>
@@ -73,12 +91,12 @@ export async function mount(el) {
     gracenote_guide: cfg.gracenote?.guide || "",
     timezone: cfg.timezone || "",
     backups: { enabled: cfg.backups?.enabled !== false, time: cfg.backups?.time || "03:30", keep: cfg.backups?.keep ?? 14 },
-    plex: { enabled: cfg.plex?.enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert: cfg.plex?.convert !== false, convert_old_formats: cfg.plex?.convert_old_formats === true, convert_heavy: cfg.plex?.convert_heavy === true },
+    plex: { enabled: cfg.plex?.enabled === true, live_enabled: cfg.plex?.live_enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert: cfg.plex?.convert !== false, convert_old_formats: cfg.plex?.convert_old_formats === true, convert_heavy: cfg.plex?.convert_heavy === true },
     // api_key stays out of the form: the field is for a new key only (empty keeps the saved one).
     thesportsdb_clear: false,    // the "Remove saved key" box: send an empty key, which removes it
     thesportsdb_key: "",    // like api_key: for a new key only (empty keeps the saved one)
-    jellyfin: { enabled: cfg.jellyfin?.enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
-    emby: { enabled: cfg.emby?.enabled === true, url: cfg.emby?.url || "", api_key: "", folder: cfg.emby?.folder ?? "/emby", emby_folder: cfg.emby?.emby_folder ?? "/media/coax" },
+    jellyfin: { enabled: cfg.jellyfin?.enabled === true, live_enabled: cfg.jellyfin?.live_enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
+    emby: { enabled: cfg.emby?.enabled === true, live_enabled: cfg.emby?.live_enabled === true, url: cfg.emby?.url || "", api_key: "", folder: cfg.emby?.folder ?? "/emby", emby_folder: cfg.emby?.emby_folder ?? "/media/coax" },
     // Where provider traffic leaves by. Endpoints are sidecars the user runs (Gluetun or WARP); coax only uses
     // their SOCKS port, so nothing here starts a container.
     egress: {
@@ -144,6 +162,7 @@ function goTab(id) {
   try { history.replaceState(history.state, "", `#/settings/${tab}`); } catch {}
   showTab();
   if (changed && (id === "guide" || id === "outputs")) loadGuide();   // outputs: the Plex guide card
+  if (changed && id === "outputs") loadDvrAdmin();   // the DVR admin reads, once; after that, their own Refresh buttons
   // A warning in the open section must not scroll its field away: only a section change scrolls.
   if (!changed) return;
   // Scrolled down a long section, the next one would open mid-card (or at its end): bring its top into view.
@@ -160,6 +179,331 @@ async function loadGuide() {
   if (turn !== guideTurn) return;
   guideStatus = status; guideFailed = !status; plexGuide = plex; zapStatus = zap;
   if (root === mine) drawGuide();
+}
+// Channels DVR admin reads, in the Outputs tab under the Channels DVR card: backups, maintenance status,
+// clients and their settings, and Trash. Read-only (apart from downloading a backup): every read is a GET
+// through the dvr* helpers in api.js, each section loads and fails on its own (a per-section callout, never
+// the config form), Refresh refetches only its section, and nothing here touches the draft or save().
+// The admin reads belong to the saved DVR destination: keying them by it means saving a
+// different DVR URL (or toggling the DVR on) invalidates the old server's data instead of
+// showing it — with download links and client ids that would now address the new server.
+function dvrAdminDest() {
+  return `${String(cfg?.channels_dvr?.url || "").replace(/\/+$/, "")}|${cfg?.channels_dvr?.enabled !== false}`;
+}
+function resetDvrAdmin() {
+  dvrAdminStarted = false; dvrAdminFor = "";
+  dvrAdminBackups = null; dvrAdminBackupsError = "";
+  dvrAdminFrames = null; dvrAdminFramesError = ""; dvrAdminMissing = null; dvrAdminMissingError = "";
+  dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = "";
+  dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
+  dvrAdminTrash = null; dvrAdminTrashError = "";
+  for (const k in dvrAdminTurns) dvrAdminTurns[k]++;   // an in-flight read for the old server is dropped
+  drawDvrAdminBackups(); drawDvrAdminMaintenance(); drawDvrAdminClients(); drawDvrAdminTrash();
+}
+function reloadDvrAdminIfDestChanged() {
+  if (!dvrAdminStarted || dvrAdminFor === dvrAdminDest()) return;
+  resetDvrAdmin();
+  if (tab === "outputs") loadDvrAdmin();
+}
+function loadDvrAdmin() {
+  const dest = dvrAdminDest();
+  if (dvrAdminStarted && dvrAdminFor === dest) return;
+  if (dvrAdminStarted) resetDvrAdmin();   // the saved destination changed since these reads loaded
+  dvrAdminStarted = true; dvrAdminFor = dest;
+  loadDvrAdminBackups();
+  loadDvrAdminMaintenance();
+  loadDvrAdminClients();
+  loadDvrAdminTrash();
+}
+function dvrAdminErrorHtml(what, message) {
+  return `<div class="callout small">${icon("alert")}<div><b>${esc(what)} could not be read.</b>${message ? ` ${esc(message)}` : ""}</div></div>`;
+}
+function dvrAdminField(item, ...names) {
+  if (item == null) return "";
+  if (typeof item !== "object") return String(item);
+  for (const n of names) if (item[n] != null && item[n] !== "") return String(item[n]);
+  return "";
+}
+function dvrAdminText(v) {
+  if (v == null || v === "") return "";
+  if (typeof v === "object") return dvrAdminField(v, "name", "Name", "time", "Time", "path", "Path", "title", "Title");
+  return String(v);
+}
+function dvrAdminItems(data, ...keys) {
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === "object") for (const k of keys) if (Array.isArray(data[k])) return data[k];
+  return [];
+}
+function dvrAdminHead(title, desc, what) {
+  return `<div class="card-head"><div><h2>${esc(title)}</h2><p class="faint small">${desc}</p></div><button type="button" class="btn btn-sm" data-dvradmin-refresh="${esc(what)}">${icon("refresh")}Refresh</button></div>`;
+}
+function dvrAdminBackupsHtml(data, error) {
+  const head = dvrAdminHead("Channels DVR backups", "The backups Channels DVR keeps of its library and settings, as the DVR lists them. You can download a backup from here. Creating, deleting and restoring a backup are not available here yet — manage those in Channels DVR.", "backups");
+  let body = "";
+  if (error) body = dvrAdminErrorHtml("Backups", error);
+  else if (!data) body = `<p class="faint small" style="margin:0">Reading backups…</p>`;
+  else {
+    const last = dvrAdminText(data.last_backup);
+    const rows = dvrAdminItems(data, "backups", "items").map((b) => {
+      const name = dvrAdminField(b, "name", "Name");
+      const download = name ? `<a href="${esc(api.dvrBackupDownloadURL(name, cfg?.channels_dvr?.url || ""))}" download>Download</a>` : "—";
+      return `<tr><td>${esc(name || "—")}</td><td>${esc(dvrAdminField(b, "time", "Time") || "—")}</td><td>${download}</td></tr>`;
+    }).join("");
+    body = `<p class="small" style="margin:0">Last backup: <strong>${last ? esc(last) : "not reported"}</strong></p>`
+      + (rows ? `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Time</th><th>Download</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="faint small" style="margin:0">No backups listed.</p>`);
+  }
+  return `${head}<div class="card-body stack" style="gap:10px">${body}</div>`;
+}
+function dvrAdminFramesLine(frames) {
+  if (frames == null) return "not read yet";
+  if (typeof frames === "string") return frames;
+  if (Array.isArray(frames)) return `${plural(frames.length, "frame")} detected`;
+  if (typeof frames === "object") {
+    if (typeof frames.count === "number") return `${plural(frames.count, "frame")} detected`;
+    if (Array.isArray(frames.detected)) return `${plural(frames.detected.length, "frame")} detected`;
+    const status = dvrAdminField(frames, "status", "state");
+    if (status) return status;
+  }
+  return "status read from Channels DVR";
+}
+function dvrAdminMaintenanceHtml(frames, framesError, missing, missingError) {
+  const head = dvrAdminHead("Channels DVR maintenance", "What the DVR reports about its upkeep. This is a status list only — there are no maintenance actions to run here yet.", "maintenance");
+  const framesPart = framesError ? dvrAdminErrorHtml("Frames status", framesError)
+    : frames == null ? `<p class="faint small" style="margin:0">Reading frames status…</p>`
+    : `<p class="small" style="margin:0">Frames: ${esc(dvrAdminFramesLine(frames))}</p>`;
+  let missingPart = "";
+  if (missingError) missingPart = dvrAdminErrorHtml("Missing content", missingError);
+  else if (missing == null) missingPart = `<p class="faint small" style="margin:0">Reading missing content…</p>`;
+  else {
+    const items = dvrAdminItems(missing, "missing", "items", "deleted", "files");
+    const rows = items.map((m) => `<div class="small" style="overflow-wrap:anywhere">${esc(dvrAdminField(m, "path", "Path", "name", "Name", "title", "Title", "filename", "FileName", "file", "id", "ID") || "—")}</div>`).join("");
+    missingPart = `<p class="small" style="margin:0"><strong>Missing content (${items.length})</strong></p>`
+      + (rows || `<p class="faint small" style="margin:0">Nothing is missing.</p>`);
+  }
+  return `${head}<div class="card-body stack" style="gap:10px">${framesPart}${missingPart}</div>`;
+}
+function dvrAdminTrashHtml(data, error) {
+  const head = dvrAdminHead("Channels DVR Trash", "Files in the DVR's Trash, most recently deleted first. Emptying Trash and bringing files back are not available here yet — manage Trash in Channels DVR.", "trash");
+  let body = "";
+  if (error) body = dvrAdminErrorHtml("Trash", error);
+  else if (!data) body = `<p class="faint small" style="margin:0">Reading Trash…</p>`;
+  else {
+    const items = dvrAdminItems(data, "trash", "items", "files");   // server caps this at 100 rows
+    const rows = items.map((t) => {
+      const date = dvrAdminField(t, "deleted", "date_deleted", "DateDeleted", "Deleted", "deleted_at", "time", "Time");
+      return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><span style="min-width:0;overflow-wrap:anywhere">${esc(dvrAdminField(t, "Name", "name", "Path", "path", "Title", "title", "FileName", "filename", "file", "id", "ID") || "—")}</span><span class="faint small">${esc(date)}</span></div>`;
+    }).join("");
+    body = `<p class="small" style="margin:0"><strong>${plural(items.length, "item")} in Trash</strong></p>`
+      + (rows || `<p class="faint small" style="margin:0">Trash is empty.</p>`);
+  }
+  return `${head}<div class="card-body stack" style="gap:10px">${body}</div>`;
+}
+function dvrAdminClientId(c) {
+  return dvrAdminField(c, "id", "cid", "ID");
+}
+function dvrAdminClientName(c) {
+  return dvrAdminField(c, "alias", "Alias", "hostname", "device", "id", "cid") || "Unknown client";
+}
+function dvrAdminClientSeen(c) {
+  const v = c && typeof c === "object" ? c.seen_at : null;
+  if (v == null || v === "") return "";
+  if (typeof v === "number" && v > 0) return fmtAgo(new Date(v > 1e11 ? v : v * 1000).toISOString());
+  const s = String(v);
+  if (/^\d+$/.test(s)) { const n = Number(s); return fmtAgo(new Date(n > 1e11 ? n : n * 1000).toISOString()); }
+  return fmtAgo(s);
+}
+function dvrAdminClientMatches(c, q) {
+  const needle = String(q || "").trim().toLowerCase();
+  if (!needle) return true;
+  const hay = ["alias", "Alias", "hostname", "device", "platform", "id", "cid", "machine_id"]
+    .map((k) => String(c && typeof c === "object" ? (c[k] ?? "") : "")).join(" ").toLowerCase();
+  return hay.includes(needle);
+}
+function dvrAdminClientRowHtml(c, editorHtml) {
+  const cid = dvrAdminClientId(c);
+  const name = dvrAdminClientName(c);
+  const sub = [dvrAdminField(c, "device"), dvrAdminField(c, "platform")].filter(Boolean).join(" · ");
+  const seen = dvrAdminClientSeen(c);
+  const conn = c && c.connected ? `<span class="badge badge-ok"><span class="dot"></span>Connected</span>` : `<span class="badge">Not connected</span>`;
+  return `<div><div class="row row-wrap" style="gap:8px;justify-content:space-between;cursor:pointer" data-dvrclient="${esc(cid)}" role="button" tabindex="0" aria-label="Show settings for ${esc(name)}"><div style="min-width:0"><strong>${esc(name)}</strong>${sub ? ` <span class="faint small">${esc(sub)}</span>` : ""}${seen ? `<div class="faint small">Last seen ${esc(seen)}</div>` : ""}</div><div>${conn}</div></div>${editorHtml || ""}</div>`;
+}
+function dvrAdminClientsListHtml(data, q, openCid, editorFor) {
+  if (!data) return `<p class="faint small" style="margin:0">Reading clients…</p>`;
+  const all = dvrAdminItems(data, "clients", "items");
+  if (!all.length) return `<p class="faint small" style="margin:0">No clients in the DVR registry.</p>`;
+  const total = typeof data.total === "number" ? data.total : all.length;
+  const row = (c) => dvrAdminClientRowHtml(c, dvrAdminClientId(c) === openCid ? editorFor(c) : "");
+  const querying = String(q || "").trim();
+  const shown = all.filter((c) => dvrAdminClientMatches(c, q));
+  const intro = `<p class="faint small" style="margin:0">${plural(total, "client")} in the registry — connected first, then most recently seen. Click a client to read its settings.</p>`;
+  if (querying) {
+    if (!shown.length) return `${intro}<p class="faint small" style="margin:0">No clients match “${esc(querying)}”.</p>`;
+    return `${intro}<div class="stack" style="gap:8px">${shown.map(row).join("")}</div>`;
+  }
+  const connected = shown.filter((c) => c && c.connected);
+  const away = shown.filter((c) => !c || !c.connected);
+  let html = intro + (connected.length ? `<div class="stack" style="gap:8px">${connected.map(row).join("")}</div>` : `<p class="faint small" style="margin:0">No client is connected right now.</p>`);
+  if (away.length) html += `<details style="margin-top:10px"><summary>Not connected (${away.length}) — show</summary><div class="stack" style="gap:8px;margin-top:8px">${away.map(row).join("")}</div></details>`;
+  return html;
+}
+function dvrAdminValueText(v) {
+  return v == null || String(v) === "" ? "(empty)" : String(v);
+}
+function dvrAdminSettingRow(entry, mine, glob) {
+  const key = entry.key;
+  const hasMine = !!mine && Object.prototype.hasOwnProperty.call(mine, key);
+  const hasGlob = !!glob && Object.prototype.hasOwnProperty.call(glob, key);
+  const mineText = hasMine ? dvrAdminValueText(mine[key]) : "inherits";
+  const globText = hasGlob ? `global: ${dvrAdminValueText(glob[key])}`
+    : Object.prototype.hasOwnProperty.call(entry, "defaultValue") ? `default: ${dvrAdminValueText(entry.defaultValue)}` : "no global value";
+  return `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div style="min-width:0"><span>${esc(entry.name || key)}</span> <span class="faint small mono">${esc(key)}</span></div><div class="small" style="text-align:right;min-width:0;overflow-wrap:anywhere">This client: <strong>${esc(mineText)}</strong> · ${esc(globText)}</div></div>`;
+}
+function dvrAdminListText(value, labels) {
+  const ids = String(value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!ids.length) return "(empty)";
+  const byValue = new Map((labels || []).map((x) => [x.value, x.label]));
+  return ids.map((id) => byValue.get(id) || id).join(", ");
+}
+function dvrAdminKeyLine(label, key, mine, glob, labels) {
+  const hasMine = !!mine && Object.prototype.hasOwnProperty.call(mine, key);
+  const hasGlob = !!glob && Object.prototype.hasOwnProperty.call(glob, key);
+  let text = "not set", note = "inherits the default";
+  if (hasMine) { text = dvrAdminListText(mine[key], labels); note = "set for this client"; }
+  else if (hasGlob) { text = dvrAdminListText(glob[key], labels); note = "inherited from global"; }
+  return `<p class="small" style="margin:0">${esc(label)}: <strong>${esc(text)}</strong> <span class="faint">(${esc(note)})</span></p>`;
+}
+function dvrAdminSettingsHtml(mine, glob) {
+  const groups = new Map();
+  for (const e of SETTINGS) {
+    const g = (e.path || []).join(" › ") || "General";
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(e);
+  }
+  const known = new Set(SETTINGS.map((e) => e.key));
+  const extra = [...new Set([...Object.keys(mine || {}), ...Object.keys(glob || {})])]
+    .filter((k) => !known.has(k) && k !== NAVIGATION_ITEMS_KEY && k !== CHANNEL_COLLECTIONS_KEY).sort();
+  let html = dvrAdminKeyLine("Sidebar", NAVIGATION_ITEMS_KEY, mine, glob, SIDEBAR)
+    + dvrAdminKeyLine("Channel collections", CHANNEL_COLLECTIONS_KEY, mine, glob, null);
+  for (const [g, entries] of groups) {
+    html += `<div><p class="small" style="margin:0 0 4px"><strong>${esc(g)}</strong></p><div class="stack" style="gap:4px">${entries.map((e) => dvrAdminSettingRow(e, mine, glob)).join("")}</div></div>`;
+  }
+  if (extra.length) {
+    html += `<div><p class="small" style="margin:0 0 4px"><strong>Other settings</strong></p><div class="stack" style="gap:4px">${extra.map((k) => dvrAdminSettingRow({ key: k, name: k }, mine, glob)).join("")}</div></div>`;
+  }
+  return html;
+}
+function dvrAdminClientEditorHtml(c, mine, glob, error, globalError, loading, forCid) {
+  const name = dvrAdminClientName(c);
+  const alias = dvrAdminField(c, "alias", "Alias");
+  const fields = [
+    ["Hostname", dvrAdminField(c, "hostname")],
+    ["Alias", alias],
+    ["Device", dvrAdminField(c, "device")],
+    ["Platform", dvrAdminField(c, "platform")],
+    ["Connected", c && c.connected ? "yes" : "no"],
+    ["Last seen", dvrAdminClientSeen(c)],
+  ].filter(([, v]) => v).map(([k, v]) => `<div class="small">${esc(k)}: <strong>${esc(v)}</strong></div>`).join("");
+  let body = "";
+  if (loading) body = `<p class="faint small" style="margin:0">Reading this client's settings…</p>`;
+  else if (error) body = dvrAdminErrorHtml("Client settings", error);
+  else body = (globalError ? `<p class="small" style="margin:0;color:var(--warn)">Global settings could not be read: ${esc(globalError)}</p>` : "") + dvrAdminSettingsHtml(mine || {}, glob || {});
+  return `<div class="stack" style="gap:8px;margin:8px 0 4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px" data-dvrclienteditor="${esc(forCid || dvrAdminClientId(c))}"><p class="small" style="margin:0"><strong>${esc(name)}</strong></p><div class="row row-wrap" style="gap:6px 14px">${fields}</div>${body}</div>`;
+}
+function dvrAdminClientsHtml(data, error, q, openCid, editorFor) {
+  const head = dvrAdminHead("Channels DVR clients", "Every client in the DVR registry — connected and most recently seen first, the rest folded away. Click a client to read its settings. Changing its settings, renaming it and removing it are not available here yet — manage clients in Channels DVR.", "clients");
+  let body = "";
+  if (error) body = dvrAdminErrorHtml("Clients", error);
+  else body = `<div class="field"><label for="dvrAdminClientSearch">Search clients</label><input class="input" id="dvrAdminClientSearch" data-dvrclientq type="search" value="${esc(q || "")}" placeholder="Name, device or platform" autocomplete="off"></div><div id="dvrAdminClientList">${dvrAdminClientsListHtml(data, q, openCid, editorFor)}</div>`;
+  return `${head}<div class="card-body stack" style="gap:10px">${body}</div>`;
+}
+function dvrAdminEditorCurrent(c) {
+  const cid = dvrAdminClientId(c);
+  if (!cid || cid !== dvrAdminOpenCid) return "";
+  return dvrAdminClientEditorHtml(c, dvrAdminSettings, dvrAdminGlobal, dvrAdminSettingsError, dvrAdminGlobalError, dvrAdminSettingsLoading, cid);
+}
+function drawDvrAdminBackups() {
+  const el = $("#dvrAdminBackups", root);
+  if (el) el.innerHTML = dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError);
+}
+function drawDvrAdminMaintenance() {
+  const el = $("#dvrAdminMaintenance", root);
+  if (el) el.innerHTML = dvrAdminMaintenanceHtml(dvrAdminFrames, dvrAdminFramesError, dvrAdminMissing, dvrAdminMissingError);
+}
+function drawDvrAdminClients() {
+  const el = $("#dvrAdminClients", root);
+  if (el) el.innerHTML = dvrAdminClientsHtml(dvrAdminClients, dvrAdminClientsError, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c));
+}
+function drawDvrAdminClientList() {
+  const el = $("#dvrAdminClientList", root);
+  if (el) el.innerHTML = dvrAdminClientsListHtml(dvrAdminClients, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c));
+}
+function drawDvrAdminTrash() {
+  const el = $("#dvrAdminTrash", root);
+  if (el) el.innerHTML = dvrAdminTrashHtml(dvrAdminTrash, dvrAdminTrashError);
+}
+async function loadDvrAdminBackups() {
+  const mine = root, turn = ++dvrAdminTurns.backups;
+  dvrAdminBackupsError = ""; drawDvrAdminBackups();
+  let got;
+  try { got = await api.dvrBackups(); }
+  catch (e) { if (turn === dvrAdminTurns.backups) dvrAdminBackupsError = e?.message || String(e); }
+  if (turn !== dvrAdminTurns.backups) return;   // stale answers never land in the cache variables
+  if (got !== undefined) dvrAdminBackups = got;
+  if (root === mine) drawDvrAdminBackups();
+}
+async function loadDvrAdminMaintenance() {
+  const mine = root, turn = ++dvrAdminTurns.maintenance;
+  dvrAdminFramesError = ""; dvrAdminMissingError = ""; drawDvrAdminMaintenance();
+  const [f, m] = await Promise.all([
+    api.dvrFrames().then((v) => ({ v })).catch((e) => ({ e })),
+    api.dvrMissing().then((v) => ({ v })).catch((e) => ({ e })),
+  ]);
+  if (turn !== dvrAdminTurns.maintenance) return;
+  if ("e" in f) dvrAdminFramesError = f.e?.message || String(f.e); else dvrAdminFrames = f.v;
+  if ("e" in m) dvrAdminMissingError = m.e?.message || String(m.e); else dvrAdminMissing = m.v;
+  if (root === mine) drawDvrAdminMaintenance();
+}
+async function loadDvrAdminClients() {
+  const mine = root, turn = ++dvrAdminTurns.clients;
+  dvrAdminClientsError = ""; drawDvrAdminClients();
+  let got;
+  try { got = await api.dvrClients(); }
+  catch (e) { if (turn === dvrAdminTurns.clients) dvrAdminClientsError = e?.message || String(e); }
+  if (turn !== dvrAdminTurns.clients) return;
+  if (got !== undefined) dvrAdminClients = got;
+  if (root === mine) drawDvrAdminClients();
+}
+async function loadDvrAdminTrash() {
+  const mine = root, turn = ++dvrAdminTurns.trash;
+  dvrAdminTrashError = ""; drawDvrAdminTrash();
+  let got;
+  try { got = await api.dvrTrash(); }
+  catch (e) { if (turn === dvrAdminTurns.trash) dvrAdminTrashError = e?.message || String(e); }
+  if (turn !== dvrAdminTurns.trash) return;
+  if (got !== undefined) dvrAdminTrash = got;
+  if (root === mine) drawDvrAdminTrash();
+}
+async function openDvrAdminClient(cid) {
+  if (!cid) return;
+  if (dvrAdminOpenCid === cid) {
+    dvrAdminOpenCid = ""; dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null;
+    dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
+    drawDvrAdminClientList();
+    return;
+  }
+  const mine = root, turn = ++dvrAdminTurns.settings;
+  dvrAdminOpenCid = cid; dvrAdminSettingsFor = cid; dvrAdminSettings = null; dvrAdminGlobal = null;
+  dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = true;
+  drawDvrAdminClientList();
+  const [got, glob] = await Promise.all([
+    api.dvrClientSettings(cid).then((v) => ({ v })).catch((e) => ({ e })),
+    api.dvrClientSettings("global").then((v) => ({ v })).catch((e) => ({ e })),
+  ]);
+  if (turn !== dvrAdminTurns.settings || dvrAdminOpenCid !== cid) return;
+  dvrAdminSettingsLoading = false;
+  if ("e" in got) dvrAdminSettingsError = got.e?.message || String(got.e); else dvrAdminSettings = got.v || {};
+  if ("e" in glob) dvrAdminGlobalError = glob.e?.message || String(glob.e); else dvrAdminGlobal = glob.v || {};
+  if (root === mine) drawDvrAdminClientList();
 }
 // The free listings card: the chosen lineups with what each has stored, and the search that adds one.
 const zapKey = (l) => [l.country, l.postal, l.headend, l.lineup, l.device].join("|");
@@ -353,6 +697,11 @@ function render() {
       <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
     </div></section>
 
+    <section class="card" data-tab="outputs" id="dvrAdminBackups" data-dvradmin>${dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError)}</section>
+    <section class="card" data-tab="outputs" id="dvrAdminMaintenance" data-dvradmin>${dvrAdminMaintenanceHtml(dvrAdminFrames, dvrAdminFramesError, dvrAdminMissing, dvrAdminMissingError)}</section>
+    <section class="card" data-tab="outputs" id="dvrAdminClients" data-dvradmin>${dvrAdminClientsHtml(dvrAdminClients, dvrAdminClientsError, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c))}</section>
+    <section class="card" data-tab="outputs" id="dvrAdminTrash" data-dvradmin>${dvrAdminTrashHtml(dvrAdminTrash, dvrAdminTrashError)}</section>
+
     <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Plex</h2><p class="faint small">One Plex sign-in for everything coax does with Plex: guide data from Plex (the card below, any Plex account, no Plex server needed) and serving your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <div class="set-connect">
@@ -361,6 +710,7 @@ function render() {
         </div>
         ${cfg?.plex_available === false ? "" : `
         <label class="switch"><input type="checkbox" data-plx="enabled" ${d.plex.enabled ? "checked" : ""}><span class="track"></span><span>Serve on demand titles to Plex</span></label>
+        <label class="switch"><input type="checkbox" data-plx="live_enabled" ${d.plex.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve Live TV to Plex</span></label>
         <label class="switch"><input type="checkbox" data-plx="convert" ${d.plex.convert ? "checked" : ""}><span class="track"></span><span>Convert for apps that cannot play a title as it is</span></label>
         <label class="switch" ${d.plex.convert ? "" : "hidden"} title="Older formats like AVI and old MPEG-4 video do not play in every player, and a player that cannot read a file just shows an error. With this on, coax converts them for every Plex app, so they play everywhere. Off by default because converting takes GPU or CPU time."><input type="checkbox" data-plx="convert_old_formats" ${d.plex.convert_old_formats ? "checked" : ""}><span class="track"></span><span>Always convert old formats</span></label>
         <label class="switch" ${d.plex.convert ? "" : "hidden"}><input type="checkbox" data-plx="convert_heavy" ${d.plex.convert_heavy ? "checked" : ""}><span class="track"></span><span>Also convert 4K, HDR and Dolby Vision video</span></label>
@@ -372,13 +722,15 @@ function render() {
         </div>
         <div class="small" id="plexStatus"><span class="faint">Checking the Plex server…</span></div>
         <p class="faint small">Watching in a web browser? Chrome, Edge and other Chromium browsers ask before app.plex.tv may reach a server on your network: in the site settings of app.plex.tv, allow Local network access. The Plex apps need nothing.</p>
-        <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex above and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page.</p>`}
+        <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex above and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page. Turn on <b>Serve Live TV to Plex</b> to also offer your lineups as Live TV channels (it works on its own, without the on demand switch, and needs the identity server URL below).</p>`}
       </div></section>
     <section class="card" data-tab="outputs" id="gPlex">${plexGuideHtml(plexGuide, !!d.plex_guide)}</section>
 
-    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
+    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jflivesync>${icon("refresh")}Sync live now</button><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-jf="enabled" ${d.jellyfin.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Jellyfin</span></label>
+        <label class="switch"><input type="checkbox" data-jf="live_enabled" ${d.jellyfin.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve live channels to Jellyfin</span></label>
+          <p class="faint small" style="margin:-4px 0 4px">Uses the same URL and API key. Add lineups on the Lineups page; switching this off pauses live sync, the tuners stay in Jellyfin.</p>
         <div class="form-grid">
           <div class="field"><label for="sJfUrl">Jellyfin URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfUrl" data-jf="url" value="${esc(d.jellyfin.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Jellyfin server.</span></div>
           <div class="field"><label for="sJfKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sJfKey" data-jf="api_key" value="" placeholder="${esc(keyHint("jellyfin"))}"><span class="hint">From Jellyfin's Dashboard, API Keys. ${jfKeySaved() ? "Leave empty to keep the saved key." : ""}</span></div>
@@ -390,9 +742,11 @@ function render() {
         <div class="small" id="jfStatus"><span class="faint">Checking Jellyfin…</span></div>
       </div></section>
 
-    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
+    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emlivesync>${icon("refresh")}Sync live now</button><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
         <label class="switch"><input type="checkbox" data-em="enabled" ${d.emby.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Emby</span></label>
+        <label class="switch"><input type="checkbox" data-em="live_enabled" ${d.emby.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve live channels to Emby</span></label>
+          <p class="faint small" style="margin:-4px 0 4px">Uses the same URL and API key. Add lineups on the Lineups page; switching this off pauses live sync, the tuners stay in Emby.</p>
         <div class="form-grid">
           <div class="field"><label for="sEmUrl">Emby URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmUrl" data-em="url" value="${esc(d.emby.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Emby server.</span></div>
           <div class="field"><label for="sEmKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sEmKey" data-em="api_key" value="" placeholder="${esc(keyHint("emby"))}"><span class="hint">From Emby's Dashboard, API Keys. ${keySaved("emby") ? "Leave empty to keep the saved key." : ""}</span></div>
@@ -464,6 +818,7 @@ function render() {
   drawRail();
   drawGuide();
   if (tab === "guide" || tab === "outputs") loadGuide();   // read only when a section that shows it is open
+  if (tab === "outputs") loadDvrAdmin();   // the DVR admin reads, once; each section has its own Refresh after that
   $$("[data-stab]", root).forEach((b) => b.addEventListener("click", () => goTab(b.dataset.stab)));
   $("#sForm", root).addEventListener("click", (e) => {
     const cp = e.target.closest("[data-copy]");
@@ -540,6 +895,7 @@ async function loadPlexStatus() {
 async function disconnectPlex(btn) {
   const ok = await confirmDialog({ title: "Disconnect from Plex?", message: "coax forgets your Plex sign-in and stops reading Plex's guide. If coax serves the Coax server, it leaves your Plex account and the Plex apps no longer show it. Nothing in your own Plex server changes.", confirm: "Disconnect", danger: true });
   if (!ok) return;
+  stopConnect(); connect = null;   // no poll may finish (and re-claim) after this lands
   await busy(btn, async () => {
     try {
       const r = await api.plexDisconnect();
@@ -626,6 +982,7 @@ const jfSignedIn = () => !!cfg.jellyfin?.token;
 // Connect: a Quick Connect code the user enters in a Jellyfin app (signed in as an administrator); coax polls until
 // it is approved and keeps the token like an API key. The token never reaches this page.
 let jfc = null;   // {id, code, until, timer, state, message}
+let jfConnectGen = 0;   // bumped when a poll completion writes cfg: disconnect compares across its awaits
 function drawJfConnect() {
   const el = $("#jfConnect", root);
   if (!el) return;
@@ -667,6 +1024,7 @@ function pollJfConnect(c) {
     if (c.state === "done") {
       // The server kept the address and token; the page only learns that a token exists.
       cfg.jellyfin = { ...(cfg.jellyfin || {}), url: fixUrl(draft.jellyfin.url), token: "********", user: r.user || "" };
+      jfConnectGen++;
       invalidate("config");
       loadJellyfinStatus();
     }
@@ -676,10 +1034,63 @@ function pollJfConnect(c) {
   }, CONNECT_EVERY);
 }
 async function disconnectJellyfin() {
+  const tokenAtClick = cfg.jellyfin?.token || "";
+  const userAtClick = cfg.jellyfin?.user || "";
+  const genAtClick = jfConnectGen;
   try { await api.jellyfinDisconnect(); }
   catch (e) { toastError("Could not disconnect from Jellyfin", e); return; }
+  if ((cfg.jellyfin?.user || "") !== userAtClick) {
+    // A sign-in landed during the call (the poll callback already wrote cfg): the
+    // server kept that newer token — mirror nothing locally.
+    invalidate("config");
+    drawJfConnect();
+    loadJellyfinStatus();
+    toast("Disconnected from Jellyfin", "A new sign-in landed meanwhile and was kept.", "ok");
+    return;
+  }
+  // Page tokens are masked ("********"), so a sign-in landing during the logout call is
+  // invisible to a token compare: re-read the server config and mirror from ITS token
+  // presence (the server clears only the session it logged out).
+  let fresh = null;
+  try { fresh = (await api.getConfig())?.jellyfin || null; } catch { fresh = null; }
+  if ((cfg.jellyfin?.user || "") !== userAtClick || jfConnectGen !== genAtClick) {
+    // The poll callback landed a sign-in during the re-read: local cfg is fresher than
+    // the snapshot just fetched — mirror nothing, keep the new sign-in.
+    invalidate("config");
+    drawJfConnect();
+    loadJellyfinStatus();
+    toast("Disconnected from Jellyfin", "A new sign-in landed meanwhile and was kept.", "ok");
+    return;
+  }
+  if (fresh && fresh.token) {
+    cfg.jellyfin = { ...(cfg.jellyfin || {}), ...fresh };
+    invalidate("config");
+    drawJfConnect();
+    loadJellyfinStatus();
+    toast("Disconnected from Jellyfin", "A sign-in landed meanwhile and was kept.", "ok");
+    return;
+  }
+  if ((cfg.jellyfin?.token || "") !== tokenAtClick) {
+    invalidate("config");
+    drawJfConnect();
+    loadJellyfinStatus();
+    toast("Disconnected from Jellyfin", "A new sign-in landed meanwhile and was kept.", "ok");
+    return;
+  }
+  if (fresh) cfg.jellyfin = { ...(cfg.jellyfin || {}), ...fresh };
   cfg.jellyfin = { ...(cfg.jellyfin || {}), token: "", user: "" };
-  if (!cfg.jellyfin.api_key) { cfg.jellyfin.enabled = false; const sw = $("[data-jf='enabled']", root); if (sw && !dirty) { sw.checked = false; draft.jellyfin.enabled = false; } }
+  if (!cfg.jellyfin.api_key) {
+    // The server pauses both outputs when no credential remains: mirror both here, or
+    // the live switch stays on over a credential-less config and the next save blocks.
+    // Draft/switches follow unless a new key is typed in the draft (that key would
+    // legitimately re-enable on save) — dirty alone must not strand the switches on.
+    cfg.jellyfin.enabled = false; cfg.jellyfin.live_enabled = false;
+    if (!dirty || !String(draft.jellyfin?.api_key || "").trim()) {
+      draft.jellyfin.enabled = false; draft.jellyfin.live_enabled = false;
+      const sw = $("[data-jf='enabled']", root); if (sw) sw.checked = false;
+      const lw = $("[data-jf='live_enabled']", root); if (lw) lw.checked = false;
+    }
+  }
   drawRail();   // the switch changed after the click's own redraw (the request was still out), so the DVR badge follows here
   invalidate("config");
   jfc = null;
@@ -723,7 +1134,18 @@ async function loadServerStatus(dest) {
   const when = last && !isNaN(last) ? `<span class="faint">Last sync ${esc(last.toLocaleString())}</span>` : "";
   // Switched off and saved: offer to take coax out of the server (only its own libraries and files).
   const remove = !s.enabled && cfg[dest]?.url ? `<div style="margin-top:8px"><button class="btn btn-sm btn-danger" ${SERVER[dest].remove}>${icon("trash")}Remove coax's libraries and files from ${n}</button></div>` : "";
-  el.innerHTML = `<div class="row row-wrap" style="gap:6px">${parts.join("")}${when}</div>${s.error ? `<div style="color:var(--bad);margin-top:6px">${esc(s.error)}</div>` : ""}${remove}`;
+  // Live TV summary (additive key from _media_status): counts, syncing pulse, its own error/shadow lines.
+  const lv = s.live;
+  const liveParts = [];
+  if (lv) {
+    if (lv.enabled) liveParts.push(`<span class="badge">${lv.served.length} of ${lv.lineups.length} live ${lv.lineups.length === 1 ? "lineup" : "lineups"}</span>`);
+    else if (lv.lineups.length) liveParts.push(`<span class="badge">Live TV off</span>`);
+    if (lv.syncing) liveParts.push(`<span class="badge badge-info"><span class="dot pulse"></span>Syncing live</span>`);
+  }
+  const liveError = lv?.error ? `<div style="color:var(--bad);margin-top:6px">${esc(lv.error)}</div>` : "";
+  const liveShadow = lv?.shadowed ? `<div class="faint small" style="color:var(--warn);margin-top:6px">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} Another guide provider in ${esc(n)} covers all tuners and may shadow coax's guide. coax left it alone — scope or remove it in ${esc(n)}'s dashboard if programs are missing.</div>` : "";
+  const liveRow = liveParts.length ? `<div class="row row-wrap" style="gap:6px;margin-top:6px">${liveParts.join("")}</div>` : "";
+  el.innerHTML = `<div class="row row-wrap" style="gap:6px">${parts.join("")}${when}</div>${liveRow}${s.error ? `<div style="color:var(--bad);margin-top:6px">${esc(s.error)}</div>` : ""}${liveError}${liveShadow}${remove}`;
 }
 async function removeServer(dest) {
   const n = SERVER[dest].name;
@@ -742,6 +1164,13 @@ async function syncServer(dest) {
   if (dirty) return toast("Save the settings first", `Sync uses the saved ${n} settings.`, "warn");
   try { await serverApi(dest, "Sync")(); toast(`${n} sync started`, `New titles show in ${n} after its next library scan.`, "ok"); }
   catch (e) { toastError(`Could not start the ${n} sync`, e?.status === 404 ? { message: `${n} is not available in this build.` } : e); }
+  setTimeout(() => loadServerStatus(dest), 1500);
+}
+async function syncLiveServer(dest) {
+  const n = SERVER[dest].name;
+  if (dirty) return toast("Save the settings first", `Live sync uses the saved ${n} settings.`, "warn");
+  try { await serverApi(dest, "LiveSync")(); toast(`${n} live sync started`, ``, "ok"); }
+  catch (e) { toastError(`Could not start the ${n} live sync`, e?.status === 404 ? { message: `${n} live TV is not available in this build.` } : e); }
   setTimeout(() => loadServerStatus(dest), 1500);
 }
 function xsHtml() {
@@ -1060,6 +1489,10 @@ function wire() {
   form.addEventListener("input", (e) => {
     const t = e.target;
     if (t.closest("#tnBody")) return;   // the Tunnel card saves itself (PUT /api/tunnel)
+    if (t.closest("[data-dvradmin]")) {   // the DVR admin reads: a search, never a setting, and never dirty
+      if (t.matches("[data-dvrclientq]")) { dvrAdminClientQ = t.value; drawDvrAdminClientList(); }
+      return;
+    }
     if (t.closest("#gZapFind")) {       // a search, not a setting
       if (t.matches("[data-zappostal]")) zapPlace.postal = t.value; else zapPlace.country = t.value;
       return;
@@ -1118,9 +1551,22 @@ function wire() {
     markDirty();
   });
   form.addEventListener("keydown", (e) => {
+    const dcl = e.target.closest ? e.target.closest("[data-dvrclient]") : null;
+    if (dcl && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openDvrAdminClient(dcl.dataset.dvrclient); return; }
     if (e.key === "Enter" && e.target.matches("[data-zappostal]")) { e.preventDefault(); $("[data-zapfind]", root).click(); }
   });
   form.addEventListener("click", (e) => {
+    const dar = e.target.closest("[data-dvradmin-refresh]");
+    if (dar) {
+      const what = dar.dataset.dvradminRefresh;
+      if (what === "backups") loadDvrAdminBackups();
+      else if (what === "maintenance") loadDvrAdminMaintenance();
+      else if (what === "clients") loadDvrAdminClients();
+      else if (what === "trash") loadDvrAdminTrash();
+      return;
+    }
+    const dcl = e.target.closest("[data-dvrclient]");
+    if (dcl) { openDvrAdminClient(dcl.dataset.dvrclient); return; }
     const zf = e.target.closest("[data-zapfind]");
     if (zf) { busy(zf, findZap); return; }
     const za = e.target.closest("[data-zapadd]");
@@ -1133,8 +1579,12 @@ function wire() {
     if (pd) { disconnectPlex(pd); return; }
     const js = e.target.closest("[data-jfsync]");
     if (js) { busy(js, () => syncServer("jellyfin")); return; }
+    const jls = e.target.closest("[data-jflivesync]");
+    if (jls) { busy(jls, () => syncLiveServer("jellyfin")); return; }
     const es = e.target.closest("[data-emsync]");
     if (es) { busy(es, () => syncServer("emby")); return; }
+    const els = e.target.closest("[data-emlivesync]");
+    if (els) { busy(els, () => syncLiveServer("emby")); return; }
     const ec = e.target.closest("[data-emcheck]");
     if (ec) { busy(ec, () => checkFolder("emby")); return; }
     const er = e.target.closest("[data-emremove]");
@@ -1212,7 +1662,7 @@ async function save() {
   if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
     d.plex.identity_url = fixUrl(d.plex.identity_url);
     if (!urlOk(d.plex.identity_url)) return warnAt("outputs","Plex identity server URL looks wrong", "Use http://IP:33400");
-    if (d.plex.enabled && !d.plex.identity_url) return warnAt("outputs","Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400");
+    if ((d.plex.enabled || d.plex.live_enabled) && !d.plex.identity_url) return warnAt("outputs","Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400");
     if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return warnAt("outputs","Check the Plex port", "A port from 1 to 65535, not coax's own port.");
   }
   const tsdbKey = String(d.thesportsdb_key || "").trim();
@@ -1222,8 +1672,10 @@ async function save() {
   if (!urlOk(jf.url)) return warnAt("outputs","Jellyfin URL looks wrong", "Use http://IP:8096");
   if (jf.enabled && !jf.url) return warnAt("outputs","Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
   if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("outputs","Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
-  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return warnAt("outputs","Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
-  const jellyfin = { enabled: !!jf.enabled, url: jf.url, folder: String(jf.folder).trim(), jellyfin_folder: String(jf.jellyfin_folder).trim() };
+  if ((jf.enabled || jf.live_enabled) && (!String(jf.folder).trim().startsWith("/") || String(jf.folder).trim() === "/" || !String(jf.jellyfin_folder).trim().startsWith("/") || String(jf.jellyfin_folder).trim() === "/")) return warnAt("outputs","Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
+  if (jf.live_enabled && !jf.url) return warnAt("outputs","Jellyfin live TV needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
+  if (jf.live_enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("outputs","Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
+  const jellyfin = { enabled: !!jf.enabled, live_enabled: !!jf.live_enabled, url: jf.url, folder: String(jf.folder).trim(), jellyfin_folder: String(jf.jellyfin_folder).trim() };
   // A new key replaces the saved one. Without one, a masked key is left out (the server keeps the stored one) and a
   // key the server sent in full goes back unchanged.
   const oldKey = String(cfg.jellyfin?.api_key || "");
@@ -1235,8 +1687,10 @@ async function save() {
   if (!urlOk(em.url)) return warnAt("outputs","Emby URL looks wrong", "Use http://IP:8096");
   if (em.enabled && !em.url) return warnAt("outputs","Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
   if (em.enabled && !em.api_key && !keySaved("emby")) return warnAt("outputs","Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
-  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return warnAt("outputs","Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
-  const emby = { enabled: !!em.enabled, url: em.url, folder: String(em.folder).trim(), emby_folder: String(em.emby_folder).trim() };
+  if ((em.enabled || em.live_enabled) && (!String(em.folder).trim().startsWith("/") || String(em.folder).trim() === "/" || !String(em.emby_folder).trim().startsWith("/") || String(em.emby_folder).trim() === "/")) return warnAt("outputs","Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
+  if (em.live_enabled && !em.url) return warnAt("outputs","Emby live TV needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
+  if (em.live_enabled && !em.api_key && !keySaved("emby")) return warnAt("outputs","Emby live TV needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
+  const emby = { enabled: !!em.enabled, live_enabled: !!em.live_enabled, url: em.url, folder: String(em.folder).trim(), emby_folder: String(em.emby_folder).trim() };
   const oldEmbyKey = String(cfg.emby?.api_key || "");
   if (em.api_key) emby.api_key = em.api_key;
   else if (oldEmbyKey && !oldEmbyKey.includes("*")) emby.api_key = oldEmbyKey;
@@ -1254,7 +1708,7 @@ async function save() {
       timezone: (d.timezone || "").trim(),
       gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()), guide: d.gracenote_guide || "" },
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
-      plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy, convert_old_formats: !!d.plex.convert_old_formats },
+      plex: { enabled: !!d.plex.enabled, live_enabled: !!d.plex.live_enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy, convert_old_formats: !!d.plex.convert_old_formats },
       jellyfin,
       emby,
       egress: {
@@ -1278,6 +1732,7 @@ async function save() {
       ...(tsdbKey ? { thesportsdb_key: tsdbKey } : d.thesportsdb_clear ? { thesportsdb_key: "" } : {}),
     });
     invalidate("config");
+    reloadDvrAdminIfDestChanged();   // a DVR URL/enabled change drops the old server's admin reads
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
     savedPlex = JSON.stringify(d.plex);
     // The key fields empty again: a saved key is never shown back.

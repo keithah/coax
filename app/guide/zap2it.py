@@ -91,13 +91,17 @@ def providers(country, postal):
                  backoff=(), timeout=15)
     if not isinstance(data, dict) or not isinstance(data.get("Providers"), list):
         raise Zap2itError("the listings site answered unexpectedly")
+    def _sid(v):
+        return str(v) if isinstance(v, (str, int)) and not isinstance(v, bool) and str(v) else ""
+
     out = []
     for p in data["Providers"]:
-        if p.get("headendId") and p.get("lineupId"):
-            out.append({"country": country, "postal": postal, "headend": str(p["headendId"]),
-                        "lineup": str(p["lineupId"]), "device": str(p.get("device") or ""),
-                        "name": " - ".join(str(p[k]) for k in ("name", "location") if p.get(k)) or str(p["lineupId"]),
-                        "type": str(p.get("type") or "")})
+        if isinstance(p, dict) and _sid(p.get("headendId")) and _sid(p.get("lineupId")):
+            out.append({"country": country, "postal": postal, "headend": _sid(p["headendId"]),
+                        "lineup": _sid(p["lineupId"]), "device": _sid(p.get("device")),
+                        "name": " - ".join(p[k] for k in ("name", "location") if isinstance(p.get(k), str) and p.get(k))
+                        or _sid(p["lineupId"]),
+                        "type": p.get("type") if isinstance(p.get("type"), str) else ""})
     return out
 
 
@@ -106,7 +110,11 @@ def lineups(config):
 
 
 def key_of(lineup):
-    return "|".join(str(lineup.get(k) or "") for k in ("country", "postal", "headend", "lineup", "device"))
+    if not isinstance(lineup, dict):
+        return ""
+    return "|".join(str(lineup.get(k) or "") if isinstance(lineup.get(k), (str, int))
+                    and not isinstance(lineup.get(k), bool) else ""
+                    for k in ("country", "postal", "headend", "lineup", "device"))
 
 
 def path_of(lineup):
@@ -138,24 +146,34 @@ def _save(lineup, data):
 
 def wanted_stations(config):
     """The stations of the enabled channels in the enabled lineups."""
-    listed = {str(c) for lu in config.get("lineups") or [] if lu.get("enabled", True) is not False
-              for c in lu.get("channels") or []}
+    listed = {str(c) for lu in config.get("lineups") or [] if isinstance(lu, dict)
+              and lu.get("enabled", True) is not False
+              for c in (lu.get("channels") if isinstance(lu.get("channels"), list) else [])}
     out = set()
     for ch in config.get("channels") or []:
-        station = str((ch.get("guide") or {}).get("station_id") or "").strip()
+        if not isinstance(ch, dict):
+            continue
+        _guide = ch.get("guide") if isinstance(ch.get("guide"), dict) else {}
+        station = str(_guide.get("station_id") or "").strip()
         if station and ch.get("enabled", True) and str(ch.get("id")) in listed:
             out.add(station)
     return out
 
 
 def _due(kept, wanted, now):
+    def _ts(v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 4102444800 else 0
+
+    def _strs(v):
+        return set(x for x in v if isinstance(x, str)) if isinstance(v, list) else set()
+
     if kept.get("error"):
-        return now - (kept.get("tried") or 0) >= RETRY
+        return now - _ts(kept.get("tried")) >= RETRY
     # a new station counts only when this lineup carries it: else every channel edit would download every lineup
-    new = wanted - set(kept.get("stations") or [])
+    new = wanted - _strs(kept.get("stations"))
     if kept.get("carries") is not None:
-        new &= set(kept["carries"])
-    return now - (kept.get("at") or 0) >= STALE or bool(new)
+        new &= _strs(kept.get("carries"))
+    return now - _ts(kept.get("at")) >= STALE or bool(new)
 
 
 def download(lineup, wanted, zone, now, carries):
@@ -184,12 +202,16 @@ def download(lineup, wanted, zone, now, carries):
                 raise Zap2itError("the listings site answered unexpectedly")
             return found, "the listings site answered unexpectedly", start + n * CHUNK
         for channel in data["channels"]:
+            if not isinstance(channel, dict):
+                continue
             station = str(channel.get("channelId") or "")
             carries.add(station)
             if station not in wanted:
                 continue
-            for event in channel.get("events") or []:
-                at = (station, event.get("startTime"))     # an airing across two requests comes twice
+            for event in (channel.get("events") if isinstance(channel.get("events"), list) else []):
+                if not isinstance(event, dict):
+                    continue
+                at = (station, str(event.get("startTime") or ""))     # an airing across two requests comes twice
                 if at not in seen:
                     seen.add(at)
                     found.setdefault(station, []).append(_slim(event))
@@ -202,13 +224,16 @@ def _later(found, kept, wanted, since):
     airing starting exactly when the fresh one ends is kept)."""
     def span(e):
         return _epoch(e.get("startTime")), _epoch(e.get("endTime"))
-    for station, events in (kept.get("found") or {}).items():
-        if station not in wanted:
+    _kept_found = kept.get("found") if isinstance(kept, dict) else None
+    for station, events in (_kept_found if isinstance(_kept_found, dict) else {}).items():
+        if station not in wanted or not isinstance(events, list):
             continue
-        have = {e.get("startTime") for e in found.get(station, ())}
-        fresh = [span(e) for e in found.get(station, ())]
+        have = {e.get("startTime") for e in found.get(station, ()) if isinstance(e, dict)}
+        fresh = [span(e) for e in found.get(station, ()) if isinstance(e, dict)]
         more = []
         for e in events:
+            if not isinstance(e, dict):
+                continue
             if e.get("startTime") in have or (_epoch(e.get("startTime")) or 0) < since:
                 continue
             start, stop = span(e)
@@ -222,9 +247,11 @@ def _later(found, kept, wanted, since):
 
 def _slim(event):
     """The fields programme_xml reads: every lineup file is loaded whole at each refresh."""
+    if not isinstance(event, dict):
+        return {"program": {}}
     out = {k: event[k] for k in ("startTime", "endTime", "flag", "tags", "filter", "rating", "thumbnail")
            if event.get(k)}
-    program = event.get("program") or {}
+    program = event.get("program") if isinstance(event.get("program"), dict) else {}
     out["program"] = {k: program[k] for k in ("title", "episodeTitle", "shortDesc", "season", "episode", "id")
                       if program.get(k)}
     return out
@@ -238,6 +265,8 @@ def fill(config):
         return False
     stored = False
     for lineup in lineups(config):
+        if not isinstance(lineup, dict):
+            continue
         now = clock()
         kept = load(lineup)
         if not _due(kept, wanted, now):
@@ -309,9 +338,13 @@ def listings(config, now=None):
     now = clock() if now is None else now
     out = {}
     for lineup in lineups(config):
-        for station, events in (load(lineup).get("found") or {}).items():
-            if station not in out:
-                left = [e for e in events if (_epoch(e.get("endTime")) or 0) > now]
+        if not isinstance(lineup, dict):
+            continue
+        _kept = load(lineup)
+        _found = _kept.get("found") if isinstance(_kept, dict) else None
+        for station, events in (_found if isinstance(_found, dict) else {}).items():
+            if station not in out and isinstance(events, list):
+                left = [e for e in events if isinstance(e, dict) and (_epoch(e.get("endTime")) or 0) > now]
                 if left:
                     out[station] = left
     return out
@@ -321,9 +354,12 @@ def status(config):
     """What Settings shows for each lineup."""
     out = []
     for lineup in lineups(config):
+        if not isinstance(lineup, dict):
+            continue
         kept = load(lineup)
+        _found = kept.get("found") if isinstance(kept, dict) else None
         out.append({"key": key_of(lineup), "name": lineup.get("name") or lineup.get("lineup"), "read_at": kept.get("at"),
-                    "stations": len(kept.get("found") or {}), "error": kept.get("error") or ""})
+                    "stations": len(_found) if isinstance(_found, dict) else 0, "error": kept.get("error") or ""})
     return {"lineups": out, "wanted": len(wanted_stations(config))}
 
 
@@ -340,15 +376,40 @@ def _stamp(text):
 
 
 def _image(thumb):
-    if thumb.startswith("http"):
+    if not isinstance(thumb, str):
+        return ""
+    thumb = thumb.strip()
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in thumb):
+        return ""
+    if thumb.lower().startswith(("http://", "https://")):
         return thumb
-    return "https:" + thumb if thumb.startswith("//") else "https://zpmc.tmsimg.com/assets/%s.jpg" % thumb
+    if thumb.startswith("//"):
+        return "https:" + thumb
+    if "://" in thumb or thumb.lower().startswith(("http:", "https:")):
+        return ""   # a junk scheme (http:javascript:…, httpxyz://…) is not a bare asset id
+    return "https://zpmc.tmsimg.com/assets/%s.jpg" % thumb
+
+
+def _season_int(value):
+    """A season/episode number as a safe int (0 for junk/bool/inf/huge): grid JSON is untrusted."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        got = int(value)
+    except (TypeError, ValueError, OverflowError):
+        try:
+            got = int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+    return got if abs(got) <= 10 ** 6 else 0
 
 
 def programme_xml(event):
     """One grid event as an XMLTV <programme> (the caller sets its channel), or None without times or a title."""
+    if not isinstance(event, dict):
+        return None
     start, stop = _stamp(event.get("startTime")), _stamp(event.get("endTime"))
-    program = event.get("program") or {}
+    program = event.get("program") if isinstance(event.get("program"), dict) else {}
     if not start or not stop or not program.get("title"):
         return None
     out = ET.Element("programme", {"start": start, "stop": stop, "channel": ""})
@@ -364,22 +425,29 @@ def programme_xml(event):
         add("sub-title", program["episodeTitle"])
     if program.get("shortDesc"):
         add("desc", program["shortDesc"])
-    for name in event.get("filter") or []:
-        add("category", str(name).replace("filter-", ""))
+    _filters = event.get("filter") if isinstance(event.get("filter"), list) else []
+    _seen_cats = set()
+    for name in _filters:
+        if len(_seen_cats) >= 8:
+            break
+        if not isinstance(name, str):
+            continue
+        _cat = name.replace("filter-", "").strip()
+        if _cat and _cat.lower() not in _seen_cats:
+            _seen_cats.add(_cat.lower())
+            add("category", _cat)
     if event.get("thumbnail"):
         src = _image(str(event["thumbnail"]))
-        if not _XML_BAD.search(src):   # an attribute is not cleaned like text: drop the icon whole instead
+        if src and not _XML_BAD.search(src):   # an attribute is not cleaned like text: drop the icon whole instead
             add("icon", attrs={"src": src})
-    try:
-        season, episode = int(program.get("season")), int(program.get("episode"))
-    except (TypeError, ValueError):
-        season = episode = 0
+    season, episode = _season_int(program.get("season")), _season_int(program.get("episode"))
     if season > 0 and episode > 0:
         add("episode-num", "S%02dE%02d" % (season, episode), {"system": "onscreen"})
         add("episode-num", "%d . %d . " % (season - 1, episode - 1), {"system": "xmltv_ns"})
     if program.get("id"):
         add("episode-num", program["id"], {"system": "dd_progid"})
-    flags, tags = event.get("flag") or [], event.get("tags") or []
+    flags = event.get("flag") if isinstance(event.get("flag"), list) else []
+    tags = event.get("tags") if isinstance(event.get("tags"), list) else []
     if "Stereo" in tags:
         ET.SubElement(add("audio"), "stereo").text = "stereo"
     if "New" not in flags and "Live" not in flags:

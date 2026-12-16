@@ -25,6 +25,7 @@ failed, never an address that could carry a code.
 import logging
 import os
 import threading
+import re
 import time
 import urllib.parse
 import ipaddress
@@ -43,6 +44,7 @@ PRODUCT = "coax"
 TIMEOUT = 15
 DEFAULT_PORT = 32499
 PIN_LIFETIME = 30 * 60        # plex.tv's PINs live about this long; older ones are forgotten
+_SURROGATES = re.compile("[\ud800-\udfff]")   # a surrogate base_url host must not crash requests' URL prepare
 CLAIM_WAIT = 15.0             # seconds the sidecar gets to report itself claimed
 CONTROL_LIBRARIES = (
     # (title, type, agent, scanner, folder inside the sidecar)
@@ -76,7 +78,7 @@ def advertised(cfg):
         port = int(((cfg or {}).get("plex") or {}).get("port") or DEFAULT_PORT)
     except (TypeError, ValueError):
         pass
-    base = (((cfg or {}).get("server") or {}).get("base_url") or "").strip()
+    base = _SURROGATES.sub("", (((cfg or {}).get("server") or {}).get("base_url") or "").strip())
     try:
         host = (urllib.parse.urlsplit(base).hostname or "") if base else ""
     except ValueError:
@@ -148,10 +150,12 @@ def client_id(data_dir):
     try:
         with open(path) as handle:
             value = handle.read().strip()
-        if value:
+        if value and all(32 <= ord(ch) <= 126 for ch in value):
             return value
-    except OSError:
-        pass
+        # Anything else (CR/LF inside, controls, non-ASCII) would break every header:
+        # fall through and regenerate/overwrite instead of returning it forever.
+    except (OSError, UnicodeDecodeError):
+        pass   # a corrupt client-id file regenerates below instead of 500ing every Connect call
     value = "coax-" + uuid.uuid4().hex
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
@@ -178,7 +182,9 @@ class Connector:
         self.on_done = on_done
         self.sleep = sleep
         self._lock = threading.Lock()
+        self._disconnect_lock = threading.Lock()   # serializes disconnect/undo bodies: two racers must not both DELETE the device
         self._pins = {}   # pin id -> {"created", "state", "message", "busy"}
+        self._gen = 0     # bumped by disconnect/sign-out: an in-flight poll finishing after it is superseded
 
     # -- plex.tv
 
@@ -190,6 +196,8 @@ class Connector:
 
     def start(self):
         """A new PIN: {"pin_id", "auth_url"}. Raises ConnectError."""
+        with self._lock:
+            gen0 = self._gen
         try:
             resp = self.http.post(self.plex_tv + "/api/v2/pins", params={"strong": "true"}, headers=self._headers(),
                                   timeout=TIMEOUT)
@@ -199,14 +207,29 @@ class Connector:
             raise ConnectError("plex.tv answered %d to a sign-in request" % resp.status_code)
         try:
             pin = resp.json()
-            pin_id, code = str(pin["id"]), str(pin["code"])
+            _raw_id, _raw_code = pin["id"], pin["code"]
+            if isinstance(_raw_id, bool) or isinstance(_raw_code, bool) \
+                    or not isinstance(_raw_id, (str, int)) or not isinstance(_raw_code, (str, int)) \
+                    or not str(_raw_id) or not str(_raw_code):
+                raise ValueError("bad pin")
+            pin_id, code = str(_raw_id), str(_raw_code)
         except (ValueError, KeyError, TypeError):
+            raise ConnectError("plex.tv answered something that is not a sign-in code") from None
+        try:
+            pin_id.encode("utf-8")
+            code.encode("utf-8")
+        except UnicodeError:
             raise ConnectError("plex.tv answered something that is not a sign-in code") from None
         now = time.time()
         with self._lock:
+            if self._gen != gen0:
+                # Disconnect landed during the plex.tv round-trip: registering this pin
+                # now would resurrect a superseded connect after its pin-clear.
+                raise ConnectError("This sign-in was superseded by Disconnect. Press Connect again.")
             for old in [k for k, v in self._pins.items() if now - v["created"] > PIN_LIFETIME]:
                 del self._pins[old]
-            self._pins[pin_id] = {"created": now, "state": "waiting", "message": "", "busy": False}
+            self._pins[pin_id] = {"created": now, "state": "waiting", "message": "", "busy": False,
+                                  "gen": self._gen}   # registration generation (scoped undo)
         query = urllib.parse.urlencode({"clientID": client_id(self.data_dir), "code": code,
                                         "context[device][product]": PRODUCT})
         return {"pin_id": pin_id, "auth_url": AUTH_PAGE + query}
@@ -225,13 +248,64 @@ class Connector:
                 pin.update(state="error", message="The sign-in expired. Press Connect again.")
                 return {"state": "error", "message": pin["message"]}
             pin["busy"] = True
+            gen0 = self._gen
         try:
             token = self._pin_token(pin_id)
             if not token:
+                # A Disconnect may have landed during the token check: report it now
+                # instead of a misleading waiting (the next poll would only say expired).
+                with self._lock:
+                    _gen_changed = self._gen != gen0
+                    _pin_gone = pin_id not in self._pins
+                if _gen_changed:
+                    return {"state": "error", "message": "This sign-in was superseded by Disconnect. Press Connect again."}
+                if _pin_gone:
+                    return {"state": "error", "message": "This sign-in is unknown or expired. Press Connect again."}
+                if time.time() - pin["created"] > PIN_LIFETIME:
+                    # Lifetime crossed during the token check: expire now, not next poll.
+                    pin.update(state="error", message="The sign-in expired. Press Connect again.")
+                    return {"state": "error", "message": pin["message"]}
                 return {"state": "waiting", "message": "Waiting for you to sign in to Plex."}
-            message, state = self.finish(token), "done"
+            with self._lock:
+                _gen_changed = self._gen != gen0
+                _pin_gone = pin_id not in self._pins
+            if _gen_changed:
+                # Disconnect landed while the pin was being checked: never save/claim.
+                state, message = "error", "This sign-in was superseded by Disconnect. Press Connect again."
+            elif _pin_gone:
+                # Expiry cleanup removed the pin; no Disconnect happened (gen unchanged).
+                state, message = "error", "This sign-in is unknown or expired. Press Connect again."
+            else:
+                message, state = self.finish(token), "done"
+                with self._lock:
+                    _gen_changed = self._gen != gen0
+                    superseded = _gen_changed or pin_id not in self._pins
+                if superseded and _gen_changed:
+                    # Disconnect (a generation bump) landed during setup, but setup
+                    # already claimed/furnished the sidecar: undo it so the disconnect
+                    # stands. Pin-missing alone (expiry cleanup in a later start()) is
+                    # NOT a supersession: finish() succeeded and stands, so the done
+                    # result is reported as-is below.
+                    try:
+                        self._undo_finish()
+                    except Exception:  # noqa: BLE001 - the superseded result still reports correctly
+                        log.exception("Plex: undoing a superseded Connect setup failed")
+                    state, message = "error", "This sign-in was superseded by Disconnect. Press Connect again."
         except ConnectError as exc:
             state, message = "error", str(exc)
+            with self._lock:
+                _gen_changed = self._gen != gen0
+                _superseded = _gen_changed or pin_id not in self._pins
+            if _superseded and _gen_changed:
+                # Setup may have partially claimed before failing: undo like the success
+                # path — only on a real Disconnect (generation change), never on
+                # pin-missing alone, whose real error message stands (see success path).
+                try:
+                    self._undo_finish()
+                except Exception:  # noqa: BLE001 - the superseded result still reports correctly
+                    log.exception("Plex: undoing a superseded Connect setup failed")
+                if "superseded" not in message:
+                    message = "This sign-in was superseded by Disconnect. Press Connect again."
         finally:
             with self._lock:
                 pin["busy"] = False
@@ -256,9 +330,24 @@ class Connector:
         if resp.status_code != 200:
             return None
         try:
-            return (resp.json() or {}).get("authToken") or None
+            data = resp.json()
         except ValueError:
             return None
+        if not isinstance(data, dict):
+            raise ConnectError("plex.tv gave an unusable answer. Press Connect again.")
+        token = data.get("authToken") or None
+        if token:
+            # Only a plain string/int token is usable: anything else (list/dict/bool/
+            # float, or an unencodable string) would crash the claim request (poll
+            # 500, pin stuck, garbage persisted by Account): reject it here.
+            if isinstance(token, bool) or not isinstance(token, (str, int)):
+                raise ConnectError("plex.tv gave an unusable sign-in token. Press Connect again.")
+            token = str(token)
+            if not all(33 <= ord(ch) <= 126 for ch in token):
+                # Printable non-space ASCII only: it travels in an Authorization header,
+                # so CR/LF/control/space/non-ASCII would break (or inject) the header.
+                raise ConnectError("plex.tv gave an unusable sign-in token. Press Connect again.")
+        return token
 
     # -- the sidecar
 
@@ -312,6 +401,8 @@ class Connector:
 
     def finish(self, token):
         """Claim (if needed), name and furnish the sidecar with the user's token. Returns a message for the page."""
+        with self._lock:
+            gen0 = self._gen
         base, identity_dir = self._sidecar()
         did = []
         # A machine Disconnect took out of the account is claimed again whatever it says of itself, unless the
@@ -323,11 +414,18 @@ class Connector:
             resp = self._request("GET", self.plex_tv + "/api/claim/token.json", "plex.tv claim code", token=token,
                                  accept="application/json")
             try:
-                code = (resp.json() or {}).get("token") or ""
+                _data = resp.json()
+                code = _data.get("token") if isinstance(_data, dict) else None
             except ValueError:
-                code = ""
+                code = None
             if not code:
                 raise ConnectError("plex.tv gave no claim code")
+            if isinstance(code, bool) or not isinstance(code, (str, int)):
+                raise ConnectError("plex.tv gave an unusable claim code")
+            try:
+                str(code).encode("utf-8")
+            except UnicodeError:
+                raise ConnectError("plex.tv gave an unusable claim code") from None
             self._request("POST", base + "/myplex/claim", "claiming the Plex sidecar", params={"token": code})
             deadline = time.monotonic() + CLAIM_WAIT
             while not self._claimed(base, identity_dir):
@@ -346,6 +444,12 @@ class Connector:
             address = advertised(self.get_config())
             if address["url"]:
                 self.advertise(address["url"], token)
+        with self._lock:
+            superseded = self._gen != gen0
+        if superseded:
+            # A Disconnect landed during setup (its marker is down): do not clear it —
+            # the claim stands only until the disconnect's own undo runs (poll post-check).
+            raise ConnectError("This sign-in was superseded by Disconnect. Press Connect again.")
         self._forget_disconnect()
         return ("Connected: " + ", ".join(did) + ".") if did else "Connected. The Plex sidecar was already set up."
 
@@ -385,23 +489,42 @@ class Connector:
         except FileNotFoundError:
             pass
 
-    def disconnect(self):
+    def _undo_finish(self, attempt=None):
+        """Undo a finish() a Disconnect superseded mid-flight: this connector's own disconnect.
+        Subclasses whose finish() sets up through another connector override this."""
+        return self.disconnect(force_lookup=True)
+
+    def disconnect(self, force_lookup=False):
+        with self._disconnect_lock:
+            return self._disconnect_body(force_lookup=force_lookup)
+
+    def _disconnect_body(self, force_lookup=False):
         """Remove Coax from the Plex account: the sidecar's device entry on plex.tv is deleted with the sidecar's own
-        token, and coax stops serving it until the next Connect. Returns a message. Raises ConnectError."""
+        token, and coax stops serving it until the next Connect. Returns a message. Raises ConnectError.
+        force_lookup (the superseded-finish undo): look the device up even when the marker says
+        put-aside-and-unlisted — a claim that landed after Disconnect set the marker re-listed it."""
+        with self._lock:
+            self._gen += 1
+            self._pins.clear()   # in-flight polls finish as superseded, never claim/save
         _base, identity_dir = self._sidecar()
         identity = tlsmod.read_identity(identity_dir)
         if not identity.machine_id:
             raise NoSidecar(identity.error or "the Plex sidecar's identity was not found")
         aside = is_disconnected(self.data_dir, identity.machine_id)
-        if not identity.online_token or (aside and not still_listed(self.data_dir)):
+        if not identity.online_token or (aside and not force_lookup and not still_listed(self.data_dir)):
             return "Coax is not connected to Plex."
         try:
             device = self._device(identity, strict=True)
         except Refused:
             device = None   # its token no longer works: it was removed in the Plex account by hand
         if device:
-            self._request("DELETE", self.plex_tv + "/devices/%s.xml" % urllib.parse.quote(device, safe=""),
-                          "removing Coax from your Plex account", token=identity.online_token)
+            try:
+                self._request("DELETE", self.plex_tv + "/devices/%s.xml" % urllib.parse.quote(device, safe=""),
+                              "removing Coax from your Plex account", token=identity.online_token)
+            except ConnectError as exc:
+                if "404" not in str(exc):
+                    raise
+                device = None   # already removed (a concurrent disconnect beat us to it): the goal state
         mark_disconnected(self.data_dir, identity.machine_id)
         log.info("Plex: Disconnect: %s", "Coax removed from the Plex account" if device
                  else "Coax was no longer on the Plex account")

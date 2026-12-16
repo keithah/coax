@@ -37,6 +37,7 @@ import json
 import random
 import logging
 import os
+import posixpath
 import re
 import socket
 import ssl
@@ -92,7 +93,7 @@ PLAYABLE = ("movie", "episode")
 FORWARD_HEADERS = ("Accept", "Accept-Language", "Content-Type", "Range", "User-Agent", "If-None-Match",
                    "If-Modified-Since")
 RETURN_HEADERS = ("Content-Type", "Content-Range", "Accept-Ranges", "Cache-Control", "ETag", "Last-Modified",
-                  "Location", "X-Plex-Protocol")
+                  "Location", "X-Plex-Protocol", "Set-Cookie", "WWW-Authenticate", "Retry-After")
 COMMON_HEADERS = (("X-Plex-Protocol", "1.0"), ("Access-Control-Allow-Origin", "*"),
                   ("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS"),
                   ("Access-Control-Allow-Headers", "*"),
@@ -135,12 +136,17 @@ def wants_json(accept):
     return best == "json"
 
 
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+
+
 def _xml_value(value):
     if value is True:
         return "1"
     if value is False:
         return "0"
-    return str(value)
+    # XML 1.0-forbidden characters (incl. lone surrogates from provider JSON) removed:
+    # one bad title must not make the whole response unparsable.
+    return _XML_BAD.sub("", str(value))
 
 
 def _item_tag(item):
@@ -340,6 +346,171 @@ def _key_of(value):
     return text[at + len(marker):].strip("/").split("/")[0].split("?")[0]
 
 
+LIVETV_REF_MARKERS = ("/livetv/", "device://", "tv.plex.providers.epg.", "tv.plex.grabbers.hdhomerun")
+LIVETV_TRANSCODE_TTL = 7200.0   # a passed-through sidecar transcode session is live this long past its last request
+
+
+def _is_livetv_ref(value):
+    """True when an unquoted uri/key/path names a livetv (Live TV & DVR) item rather than a library title:
+    the sidecar owns those, so the owned queue/decision/transcode routes must not try to resolve them."""
+    if not value:
+        return False
+    text = urllib.parse.unquote(str(value)).lower()
+    # Path-segment match, not a bare substring: a VOD address whose hostname merely
+    # contains "livetv" (livetv.example.com) is a library title, not a Live TV ref.
+    return text.startswith("livetv://") or any(marker in text for marker in LIVETV_REF_MARKERS)
+
+
+def _xml_dict(element):
+    """An XML element as a dict of its attributes and, per child tag, the list of the children's dicts: the
+    shape to_xml and the JSON answer are built from, so a sidecar provider survives either rendering."""
+    children = {}
+    for child in element:
+        children.setdefault(child.tag, []).append(_xml_dict(child))
+    if not element.attrib and not children:
+        return (element.text or "").strip()
+    out = dict(element.attrib)
+    out.update(children)
+    return out
+
+
+def _provider_list(body):
+    """The MediaProvider dicts of a /media/providers answer, JSON or XML as the sidecar sends it."""
+    if not body:
+        return []
+    if body.lstrip()[:1] == b"{":
+        doc = json.loads(body)
+        box = doc.get("MediaContainer") if isinstance(doc, dict) else None
+        return [p for p in (box or {}).get("MediaProvider") or [] if isinstance(p, dict)]
+    root = ET.fromstring(body)
+    # An empty <MediaProvider/> element parses to a str (its text): skip non-dicts like
+    # the JSON branch — one malformed entry must not drop every sidecar provider.
+    return [p for p in (_xml_dict(el) for el in root.findall("MediaProvider")) if isinstance(p, dict)]
+
+
+def _rewritten_location(value, base, host, scheme):
+    """A passthrough Location naming the sidecar itself, rewritten onto the address the client used (the
+    request Host, in the transport scheme it arrived with): the client stays on the facade instead of being
+    dispatched to the sidecar's own origin. Relative locations and foreign hosts pass through untouched."""
+    if not value or not base or not host:
+        return value
+    # The client's Host is unvalidated input: rebuild the authority from hostname[:port]
+    # only (a Host carrying @, path or whitespace tricks must never aim the redirect).
+    host = host.strip()
+    if not host or any(c in host for c in "@/\\") or any(ord(c) <= 32 or ord(c) == 127 for c in host):
+        return value
+    try:
+        host_parts = urllib.parse.urlsplit("//" + host)
+        hostname, port = host_parts.hostname, host_parts.port
+        if not hostname:
+            return value
+        authority_out = ("[%s]" % hostname if ":" in hostname else hostname) + (":%d" % port if port else "")
+    except ValueError:
+        return value
+    got, want = urllib.parse.urlsplit(value), urllib.parse.urlsplit(base)
+    if value.startswith("//") and not got.scheme:
+        got = urllib.parse.urlsplit(value, scheme=want.scheme)   # protocol-relative: same authority test
+    try:
+        def authority(parts):
+            return (parts.scheme.lower(), parts.hostname.lower(),
+                    parts.port or (443 if parts.scheme.lower() == "https" else 80))
+        if not got.scheme or not got.hostname or not want.hostname or authority(got) != authority(want):
+            return value
+    except ValueError:
+        return value
+    return urllib.parse.urlunsplit((scheme, authority_out, got.path, got.query, got.fragment))
+
+
+def _sidecar_queue_id(body):
+    """The sidecar's queue id in a playQueue create answer, structurally where the body is
+    JSON (the PlayQueue object's playQueueID/id, else the container's playQueueID), by the
+    XML attribute forms otherwise. None when no id can be found — callers must not guess."""
+    try:
+        doc = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        doc = None
+    if isinstance(doc, dict):
+        # Exactly the owners _queue_id_rewrite translates — extracting any other id
+        # (container id, top-level id) would register a mapping the body never carries.
+        container = doc.get("MediaContainer") if isinstance(doc.get("MediaContainer"), dict) else {}
+        for owner, keys in ((container.get("PlayQueue"), ("playQueueID", "id")), (container, ("playQueueID",))):
+            if isinstance(owner, dict):
+                for key in keys:
+                    value = owner.get(key)
+                    if value is not None and str(value).isascii() and str(value).isdecimal() \
+                            and len(str(value)) <= 18:
+                        return int(str(value))
+    match = re.search(rb"(playQueueID[\"'=:\s>]*\"?)(\d{1,18})", body) or \
+        re.search(rb"<PlayQueue[^>]*\bid=\"(\d{1,18})\"", body) or \
+        re.search(rb"<PlayQueue[^>]*\bid='(\d{1,18})'", body)
+    return int(match.group(match.lastindex)) if match and match.lastindex else None
+
+
+def _queue_id_rewrite(body, old_id, new_id):
+    """A sidecar playQueue body with its queue id translated to the facade-visible id:
+    the PlayQueue's id and playQueueID (JSON or XML attribute), and any /playQueues/<id>
+    path the body carries. Only occurrences of the sidecar's own id change — a Metadata
+    item's id that happens to equal it is never touched."""
+    if not body or old_id == new_id:
+        return body
+    try:
+        doc = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        doc = None
+    if isinstance(doc, dict):
+        changed = False
+        container = doc.get("MediaContainer") if isinstance(doc.get("MediaContainer"), dict) else {}
+        # The PlayQueue object carries id + playQueueID; the container itself can carry
+        # playQueueID too (its own "id" is not the queue's and is never touched).
+        for owner, keys in ((container.get("PlayQueue"), ("id", "playQueueID")), (container, ("playQueueID",))):
+            if isinstance(owner, dict):
+                for key in keys:
+                    value = owner.get(key)
+                    if value is not None and str(value) == str(old_id):
+                        owner[key] = str(new_id) if isinstance(value, str) else new_id
+                        changed = True
+
+        def walk(node):
+            nonlocal changed
+            if isinstance(node, str):
+                swapped = re.sub(r"(/playQueues/)(\d+)", lambda m: m.group(1) + (str(new_id) if int(m.group(2)) == old_id else m.group(2)), node)
+                changed = changed or swapped != node
+                return swapped
+            if isinstance(node, list):
+                return [walk(item) for item in node]
+            if isinstance(node, dict):
+                return {key: walk(value) for key, value in node.items()}
+            return node
+
+        doc = walk(doc)
+        if changed:
+            return json.dumps(doc, ensure_ascii=True).encode()
+        return body
+    def sub(pattern, src):
+        def repl(match):
+            if int(match.group(2)) != old_id:
+                return match.group(0)
+            tail = match.group(3) if len(match.groups()) > 2 else b""
+            return match.group(1) + str(new_id).encode() + tail
+        return re.sub(pattern, repl, src)
+    body = sub(rb"(playQueueID[\"'=:\s>]*\"?)(\d+)", body)
+    body = sub(rb'(<PlayQueue[^>]*\bid=")(\d+)(")', body)
+    body = sub(rb"(<PlayQueue[^>]*\bid=')(\d+)(')", body)
+    body = sub(rb'(/playQueues/)(\d+)', body)
+    return body
+
+
+def _queue_location_rewrite(value, old_id, new_id):
+    """A Location header with its /playQueues/<id> translated to the facade-visible id."""
+    return re.sub(r"(/playQueues/)(\d+)",
+                  lambda m: m.group(1) + (str(new_id) if int(m.group(2)) == old_id else m.group(2)), value)
+
+
+def _token_hash(token):
+    """A registry binding's fingerprint of a client token (never the token itself)."""
+    return hashlib.sha256(token.encode()).hexdigest() if token else ""
+
+
 def _metadata(doc):
     if not isinstance(doc, dict):
         return []
@@ -497,6 +668,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         if not self.path.startswith("/") or self.path.startswith("//"):
             # Only an origin-form path: anything else ("@host/...", "//host/...", a full URL) could steer the
             # sidecar passthrough to another host.
+            self.close_connection = True   # any declared body stays unread
             return self._send(400, b"", None)
         parsed = urllib.parse.urlsplit(self.path)
         self.route_path = parsed.path or "/"
@@ -506,9 +678,15 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._items = {}
         self._kinds = None
         self.body = b""
+        # Captured once per request: registry checks, bindings and the passthrough base
+        # all use this one sidecar identity, so a mid-request destination change cannot
+        # split a check-then-use across two sidecars.
+        self._identity = self.service.identity_url()
+        self._queue_translation = None
         try:
             length = _int(self.headers.get("Content-Length"), 0)
             if length > MAX_BODY:
+                self.close_connection = True   # body unread: it must not be reparsed as the next request
                 raise Refused(413, "request body is too large")
             if length > 0:
                 self.body = self.rfile.read(length)   # read even when unused: the connection is kept alive
@@ -518,13 +696,40 @@ class PlexHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 raise Refused(503, "Coax is switched off")
             lookup = "GET" if method == "HEAD" else method
-            for methods, pattern, name, needs in self.COMPILED:
-                match = pattern.match(self.route_path)
-                if match and lookup in methods:
+            # Canonical path (decoded + dot-resolved), as the sidecar's own routing sees
+            # it: routes are matched on the raw spelling first, then on this form, so a
+            # non-canonical spelling (/playQueues/, /video/%3A/transcode/...) still lands
+            # on its owned handler (and its livetv registration/translation) instead of
+            # falling through to a raw passthrough the registries never see.
+            gate_path = posixpath.normpath(urllib.parse.unquote(self.route_path))
+            gate_path = "/" + gate_path.lstrip("/")   # normpath preserves exactly-two leading slashes: collapse for prefix checks
+            # Raw non-catch-all first, then the canonical spelling, then raw catch-alls:
+            # a catch-all (/library/.*) must not pre-empt the canonical match — an
+            # encoded %2F in a real path would otherwise land on the empty handler.
+            for candidate, catchall in ((self.route_path, False), (gate_path, None), (self.route_path, True)):
+                matched = None
+                for methods, pattern, name, needs in self.COMPILED:
+                    if catchall is not None and (".*" in pattern.pattern) != catchall:
+                        continue
+                    match = pattern.match(candidate)
+                    if match and lookup in methods:
+                        matched = (name, needs, match)
+                        break
+                if matched:
+                    self.route_path = candidate
+                    name, needs, match = matched
                     if needs:
                         self._authorize()
                     log.debug("Plex: %s %s", method, self.route_path)
                     return getattr(self, name)(*match.groups())
+            # An owned route spelled with escapes (/video/%3A/transcode/...) matches no
+            # pattern above and would fall through to the sidecar passthrough: with live
+            # off, a livetv-referencing transcode/queue request is gated here too.
+            livetv_ref = any(_is_livetv_ref(self.query.get(name)) for name in ("uri", "key", "path"))
+            if not self._live_on() and (gate_path.startswith(
+                    ("/livetv", "/tv.plex.providers.", "/media/grabbers", "/media/subscriptions")) or
+                    (livetv_ref and gate_path.startswith(("/video/:/transcode", "/playQueues")))):
+                raise Refused(404, "Not Found")   # live off: the switch stops livetv serving here too
             return self._passthrough(method)
         except Refused as exc:
             self._send(exc.status, (exc.message + "\n").encode("utf-8"), "text/plain; charset=utf-8")
@@ -622,7 +827,9 @@ class PlexHandler(BaseHTTPRequestHandler):
 
     def _answer(self, doc, status=200):
         if wants_json(self.headers.get("Accept")):
-            body = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            # ensure_ascii: a lone surrogate in a provider title would crash a raw
+            # UTF-8 encode; escaped, the JSON stays valid and round-trips.
+            body = json.dumps(doc, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
             return self._send(status, body, "application/json", (("Cache-Control", "no-cache"),))
         self._send(status, self.service.render_xml(doc), "text/xml;charset=utf-8", (("Cache-Control", "no-cache"),))
 
@@ -712,6 +919,42 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(container(size=0, Metadata=[]))
 
     def h_ack(self, *_args):
+        sidecar_id = None
+        if _args and self.route_path.startswith("/playQueues/"):
+            sidecar_id = self._livetv_queue(_args[0], _token_hash(authmod.token_of(self.headers, self.query)))
+        if sidecar_id is not None:
+            status = self._queue_passthrough(int(_args[0]), sidecar_id)
+            if isinstance(status, tuple):
+                status = status[0]
+            # Only a whole-queue DELETE forgets the routing; deleting one item of the
+            # queue (/playQueues/<id>/items/...) leaves the queue itself live.
+            if re.fullmatch(r"/playQueues/\d+/?", self.route_path or "") and \
+                    (status is None or status < 400 or status == 404):
+                with self.service._livetv_lock:
+                    self.service._livetv_queues.pop(int(_args[0]), None)
+            return status
+        if _args and re.fullmatch(r"/playQueues/\d+(?:/.*)?", self.route_path or ""):
+            # A known livetv queue (whole queue or any item sub-path) addressed with
+            # another client's token (or none): the generic parts-ack would fake a
+            # change that never reached the sidecar — 404 instead.
+            with self.service._livetv_lock:
+                entry = self.service._livetv_queues.get(int(_args[0]))
+            if entry is not None and entry[0] > time.monotonic():
+                raise Refused(404, "Not Found")
+        if _args and re.fullmatch(r"/playQueues/\d+/?", self.route_path or ""):
+            # A whole-queue DELETE of a local VOD queue forgets it (item deletes above
+            # leave the queue live, as with livetv queues) — but only for a title this
+            # client's grant may play: queues carry no owner, so the kind check h_queue
+            # applies is what stops one client's token deleting another's TV queue.
+            queue = self.service.queues.get(int(_args[0]))
+            if queue is not None:
+                try:
+                    item = _metadata(self._item(queue[0]))[0]
+                except Exception:  # noqa: BLE001 - unresolvable queue: forget nothing
+                    item = None
+                if item is None or not self._kind_allowed({"type": item.get("type")}):
+                    raise Refused(404, "Not Found")
+                self.service.queues.forget(int(_args[0]))
         self._answer(container())
 
     def h_empty(self, *_args):
@@ -721,6 +964,11 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._answer(container(size=0, Hub=[]))
 
     def _directories(self):
+        if getattr(self.service, "library", None) is None:
+            # The library failed to load at startup (main logs it and keeps the listener;
+            # the self.library property would 503): providers/discovery must still answer
+            # — Live TV rides the sidecar merge below.
+            return [], {"MediaContainer": {"size": 0, "Directory": []}}
         doc = self.library.sections()
         return [d for d in (doc.get("MediaContainer") or {}).get("Directory") or []
                 if self._allowed(d.get("key"))], doc
@@ -743,21 +991,74 @@ class PlexHandler(BaseHTTPRequestHandler):
         if directories:
             directories.insert(0, {"hubKey": "/hubs", "title": "Home"})
         identity = self.service.identity()
+        providers = [{"identifier": "com.plexapp.plugins.library", "title": "Library", "types": "video",
+                      "protocols": "stream", "Feature": [
+                          {"key": "/library/sections", "type": "content", "Directory": directories},
+                          {"key": "/hubs/search", "type": "search"},
+                          {"key": "/library/metadata", "type": "metadata"},
+                          {"key": "/hubs/promoted", "type": "promoted"},
+                          {"key": "/hubs/continueWatching", "type": "continuewatching"},
+                          {"flavor": "universal", "key": "/playQueues", "type": "playqueue"},
+                          {"key": "/:/timeline", "type": "timeline", "scrobbleKey": "/:/scrobble",
+                           "unscrobbleKey": "/:/unscrobble"},
+                          {"key": "/library/search", "type": "universalsearch"}]}]
+        providers += self._sidecar_providers()
         self._answer(container(
-            size=1, friendlyName=identity.friendly_name, machineIdentifier=identity.machine_id,
+            size=len(providers), friendlyName=identity.friendly_name, machineIdentifier=identity.machine_id,
             version=self.service.version(), platform="Linux", myPlex=True, myPlexSigninState="ok",
-            allowSync=False, **self._transcoder_attrs(),
-            MediaProvider=[{"identifier": "com.plexapp.plugins.library", "title": "Library", "types": "video",
-                            "protocols": "stream", "Feature": [
-                                {"key": "/library/sections", "type": "content", "Directory": directories},
-                                {"key": "/hubs/search", "type": "search"},
-                                {"key": "/library/metadata", "type": "metadata"},
-                                {"key": "/hubs/promoted", "type": "promoted"},
-                                {"key": "/hubs/continueWatching", "type": "continuewatching"},
-                                {"flavor": "universal", "key": "/playQueues", "type": "playqueue"},
-                                {"key": "/:/timeline", "type": "timeline", "scrobbleKey": "/:/scrobble",
-                                 "unscrobbleKey": "/:/unscrobble"},
-                                {"key": "/library/search", "type": "universalsearch"}]}]))
+            allowSync=False, **self._transcoder_attrs(), MediaProvider=providers))
+
+    def _sidecar_providers(self):
+        """The sidecar's own MediaProvider entries (its Live TV providers), asked with the client's token and
+        its Accept, after coax's library provider and deduped by identifier. Any failure degrades to
+        library-only with a warning: /media/providers must never 503 over the sidecar's livetv list."""
+        if not self._live_on():
+            return []   # live TV is switched off: the sidecar's providers stay unserved, and no
+            # providers answer pays a sidecar round-trip for a list nobody may see
+        base = self._sidecar_identity()
+        if not base:
+            log.warning("Plex: live providers unavailable (no sidecar address)")
+            return []
+        headers = {}
+        token = authmod.token_of(self.headers, self.query)
+        if token:
+            headers["X-Plex-Token"] = token
+        accept = self.headers.get("Accept")
+        if accept:
+            headers["Accept"] = accept
+        try:
+            resp = self.service.http.get(base + "/media/providers", headers=headers, timeout=5,
+                                         allow_redirects=False, stream=True)
+        except Exception as exc:  # noqa: BLE001 - degraded below, never raised into the answer
+            log.warning("Plex: live providers unavailable (%s)", exc.__class__.__name__)
+            return []
+        try:
+            if resp.status_code != 200:
+                log.warning("Plex: live providers unavailable (sidecar answered %d)", resp.status_code)
+                return []
+            # Bounded read: a hanging/trickling sidecar must not grow this without limit
+            # (the 5 s timeout is per-read, not total). Oversized degrades like any failure.
+            buf = bytearray()
+            for chunk in resp.iter_content(64 * 1024):
+                buf += chunk
+                if len(buf) > 2 * 1024 * 1024:
+                    log.warning("Plex: live providers unavailable (sidecar answer too large)")
+                    return []
+            seen = {"com.plexapp.plugins.library"}   # coax's own entry stays first and wins
+            providers = []
+            for provider in _provider_list(bytes(buf)):
+                identifier = provider.get("identifier")
+                if identifier:
+                    if identifier in seen:
+                        continue
+                    seen.add(identifier)
+                providers.append(provider)
+            return providers
+        except Exception as exc:  # noqa: BLE001 - degraded below, never raised into the answer
+            log.warning("Plex: live providers unavailable (%s)", exc.__class__.__name__)
+            return []
+        finally:
+            resp.close()
 
     # -- library
     def h_sections(self):
@@ -1036,7 +1337,7 @@ class PlexHandler(BaseHTTPRequestHandler):
     def _image(self, key, which):
         finder = getattr(self.library, "image_url", None)
         target = finder(key, which) if callable(finder) else None
-        if target and str(target).startswith(("http://", "https://")):
+        if target and str(target).lower().startswith(("http://", "https://")):
             try:
                 body, content_type = self.service.small_image(target, which in ("art", "backdrop"))
                 return self._send(200, body, content_type, (("Cache-Control", "max-age=86400"),))
@@ -1049,6 +1350,168 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._send(200, BLANK_PNG, "image/png", (("Cache-Control", "max-age=3600"),))
 
     # -- playback
+    def _live_on(self):
+        """Plex Live TV is switched on (the one gate every livetv forwarding path shares)."""
+        return self.service.settings().get("live_enabled") is True
+
+    def _livetv_request(self):
+        """The request names a livetv item (uri, key or path) while Plex Live TV is switched
+        on: the sidecar's own playback, passed through with the client's token rather than
+        resolved against coax's library. Live off, livetv refs fall through to the owned
+        routes (which cannot resolve them) — the switch stops new livetv playback here even
+        though the sidecar's own objects remain for direct clients."""
+        if not self._live_on():
+            return False
+        return any(_is_livetv_ref(self.query.get(name)) for name in ("uri", "key", "path"))
+
+    def _livetv_ref_on(self, value):
+        return self._live_on() and _is_livetv_ref(value)
+
+    def _sidecar_identity(self):
+        """The sidecar destination captured at dispatch for this request (see _dispatch)."""
+        return getattr(self, "_identity", None) or self.service.identity_url()
+
+    def _session_lock(self, sid):
+        """The lock serializing one sidecar session's start/stop passthroughs: a stop in
+        flight to the sidecar must land before a replacement start for the same
+        client-chosen session id is forwarded, or the delayed stop kills the new tune
+        remotely while the facade routing rightly survives it. Handing out a lock pins it
+        (refcount): eviction only ever drops zero-ref locks, so a lock fetched by one
+        thread can never be replaced under it by another thread's spray of session ids —
+        pair with _release_session_lock."""
+        with self.service._livetv_lock:
+            locks = self.service._livetv_session_locks
+            refs = self.service._livetv_session_lock_refs
+            lock = locks.get(sid)
+            if lock is None:
+                lock = locks[sid] = threading.Lock()
+            refs[sid] = refs.get(sid, 0) + 1
+            if len(locks) > 256:
+                for old in [k for k in locks if k != sid and not refs.get(k)]:
+                    locks.pop(old, None)
+                    if len(locks) <= 128:
+                        break
+            return lock
+
+    def _release_session_lock(self, sid, lock):
+        lock.release()
+        with self.service._livetv_lock:
+            refs = self.service._livetv_session_lock_refs
+            if refs.get(sid, 0) <= 1:
+                refs.pop(sid, None)
+            else:
+                refs[sid] -= 1
+
+    def _livetv_passthrough(self):
+        sid = self._session_id()
+        # Pings do not take the session lock: they create nothing, and holding the lock
+        # across a slow ping would make the owner's stop wait on it (up to the read
+        # timeout) before it is even forwarded. Starts/decisions serialize against stops.
+        lock = self._session_lock(sid) if sid and "/ping" not in (self.route_path or "") else None
+        if lock is not None:
+            lock.acquire()
+        try:
+            return self._livetv_passthrough_locked(sid)
+        finally:
+            if lock is not None:
+                self._release_session_lock(sid, lock)
+
+    def _livetv_passthrough_locked(self, sid):
+        """A livetv decision/start/ping: remember its transcode session, pass the request
+        through, and roll the registration back if the sidecar rejects or never answers —
+        so the session's header and segment fetches and its session-only ping/stop — none
+        of which name the livetv item — pass through too instead of meeting coax's own
+        (unknown-session) 404, without routing a phantom session for two hours."""
+        # Registered before the response is sent (a fast client can issue its first segment
+        # fetch on another connection before this thread records anything), and rolled back
+        # when the sidecar rejects or never answers — no phantom session is routed for 2 h.
+        # A session coax itself owns is never registered here: a livetv-marked request naming
+        # it must not reroute coax's own conversion fetches to the sidecar.
+        registered = bool(sid) and self.service.transcoder.get(sid) is None
+        was_registered = False
+        refused_other = False
+        mine = None
+        if registered:
+            now = time.monotonic()
+            # Bound to the creating client's token: follow-ups (segments/ping/stop) must
+            # present the same token — a session id alone is not a credential.
+            mine = (now + LIVETV_TRANSCODE_TTL, _token_hash(authmod.token_of(self.headers, self.query)),
+                    self._sidecar_identity())
+            with self.service._livetv_lock:
+                sessions = self.service._livetv_transcodes
+                # An established (unexpired, same-sidecar) session keeps its routing on a
+                # failed ping; an expired or previous-destination leftover does not — this
+                # call's registration is rolled back. Another client's live binding on this
+                # sidecar is never overwritten: session ids are client-chosen, and rebinding
+                # would hand their segments to this token (and was_registered would then
+                # block the rollback restore).
+                existing = sessions.get(sid)
+                if existing is not None and existing[0] > now and existing[2] == mine[2] and existing[1] != mine[1]:
+                    registered = False
+                    refused_other = True
+                else:
+                    was_registered = existing is not None and existing[0] > now and existing[2] == mine[2]
+                    sessions.pop(sid, None)   # reinserted at the end: dict order stays least-recently-used first
+                    sessions[sid] = mine
+                    if len(sessions) > 1024:   # clients that vanish without a stop: drop the expired, then the LRU
+                        for old in [s for s, (until, _h, _i) in sessions.items() if until <= now] or list(sessions)[:512]:
+                            sessions.pop(old, None)
+
+        def _rollback():
+            # Only this call's own registration is undone: an overlapping start that
+            # registered the same session after us (newer deadline) keeps its routing.
+            if registered and not was_registered:
+                with self.service._livetv_lock:
+                    if self.service._livetv_transcodes.get(sid) == mine:
+                        self.service._livetv_transcodes.pop(sid, None)
+
+        if refused_other:
+            # Another client's live session on this sidecar: do not forward the start
+            # (the sidecar would hand the session to this token, hijacking the owner's
+            # tune even though the facade routing stays theirs). Ack locally, like a
+            # foreign stop; the owner's segments keep routing below.
+            self._answer(container())
+            return 200
+        try:
+            status = self._passthrough(self.command)
+        except Exception:
+            _rollback()
+            raise
+        if status is not None and status >= 400:
+            _rollback()
+        return status
+
+    def _foreign_transcode(self, sid, token_hash=""):
+        """This transcode session is one the facade passed through for the sidecar (see _livetv_passthrough)
+        for this same client token: the request is its header/segment/ping/stop traffic, still the
+        sidecar's. A live one is renewed. A session coax itself owns always wins — the registry
+        entry is dropped, never rerouted."""
+        if not self._live_on():
+            return False   # live switched off: cached sessions stop being forwarded too
+        with self.service._livetv_lock:
+            if self.service.transcoder.get(sid) is not None:
+                self.service._livetv_transcodes.pop(sid, None)
+                return False
+            sessions = self.service._livetv_transcodes
+            entry = sessions.get(sid)
+            if entry is None:
+                return False
+            until, bound_hash, identity = entry
+            now = time.monotonic()
+            if until <= now:
+                sessions.pop(sid, None)
+                return False
+            if identity != self._sidecar_identity():
+                # Bound to another sidecar destination: never route to this one — and
+                # never pop: this request may be a stale in-flight one for the old
+                # destination while the entry now belongs to a newer tune on this one.
+                return False
+            if bound_hash != token_hash:
+                return False   # another client's session (or tokenless): not yours to fetch/renew
+            sessions.pop(sid, None)   # reinserted at the end (least-recently-used first, for eviction)
+            sessions[sid] = (now + LIVETV_TRANSCODE_TTL, token_hash, identity)
+            return True
+
     def _playable(self, key):
         doc = self._item(key)
         item = _metadata(doc)[0]   # one Media per title (tiers are separate titles): nothing to choose
@@ -1057,7 +1520,17 @@ class PlexHandler(BaseHTTPRequestHandler):
             raise Refused(404, "Not Found")
         return item, part
 
+    def _refuse_if_vod_off(self):
+        """Live-only mode (VOD off, Live TV on): local playback routes refuse outright —
+        defense in depth behind the empty library snapshot, so no cached snapshot or
+        direct part id can start local playback while the listener stays up for Live TV."""
+        if not self.service.settings().get("enabled"):
+            raise Refused(404, "Not Found")
+
     def h_decision(self):
+        if self._livetv_request():
+            return self._livetv_passthrough()
+        self._refuse_if_vod_off()
         key = _key_of(self.query.get("path"))
         _item, part = self._playable(key)
         # The wait is bounded (another title's probe can hold the one probe lock for a minute). Past it the
@@ -1218,18 +1691,27 @@ class PlexHandler(BaseHTTPRequestHandler):
                 continue
             entry = dict(entry, decision=decision, selected=True, protocol=protocol)
             streams = []
+            _vpos = _apos = -1   # rendered positions per kind, in library order
             for stream in entry.get("Stream") or []:
                 stream = dict(stream)
                 kind = stream.get("streamType")
                 if kind == 1:
-                    if str(stream.get("index")) != str(the_plan.get("video_index")) and \
+                    _vpos += 1
+                    if the_plan.get("video_pos") is not None:
+                        if _vpos != the_plan["video_pos"]:
+                            continue   # exactly the picked video (duplicates share its index but not its place)
+                    elif str(stream.get("index")) != str(the_plan.get("video_index")) and \
                             the_plan.get("video_index") is not None:
                         continue
                     stream.update(decision=the_plan["video"], location="segments-video")
                     if the_plan["video"] == "transcode":
                         stream.update(codec="h264", height=the_plan["height"], bitrate=the_plan["bitrate"])
                 elif kind == 2:
-                    if str(stream.get("index")) != str(the_plan.get("audio_index")):
+                    _apos += 1
+                    if the_plan.get("audio_pos") is not None:
+                        if _apos != the_plan["audio_pos"]:
+                            continue   # exactly the picked audio track
+                    elif str(stream.get("index")) != str(the_plan.get("audio_index")):
                         continue
                     stream.update(decision="copy" if the_plan["audio"] == "copy" else "transcode",
                                   location="segments-audio", selected=True)
@@ -1264,29 +1746,36 @@ class PlexHandler(BaseHTTPRequestHandler):
     def _client_name(self, fields):
         return fields.get("X-Plex-Device-Name") or fields.get("X-Plex-Product") or self.client_address[0]
 
-    def _started_conversion(self, sid, viewer, client_id):
+    def _started_conversion(self, sid, viewer, client_id, kind=None):
         """True when this request comes from whoever started conversion `sid`: the same token (by its hash), else the
         same Plex app at the same address. Segment addresses carry no token: then the same address. When a token
         is sent and an owner is recorded, a mismatched token needs the same app at the same address AND a token
         the sidecar still honors (Dec 2026 review): behind one NAT the client-supplied identifier alone let a
-        revoked household member spoof the owner's app; a re-signed-in owner (new token, same app) still works."""
+        revoked household member spoof the owner's app; a re-signed-in owner (new token, same app) still works.
+        With a token and a kind, the grant must also cover that kind (ping/stop/start parity with file fetches)."""
         token = authmod.token_of(self.headers, self.query)
         address = self.client_address[0]
         if not token:
-            return address == viewer
-        owner = self.service.conversion_owner(sid)
-        if owner is not None and owner == authmod.token_hash(token):
-            return True
-        if address != viewer or self._client_key() != (client_id or viewer):
-            return False
-        if owner is None:
-            return True
-        try:
-            return bool(self.service.auth.authorize(token).valid)
-        except authmod.Unavailable:
-            return False
+            ok = address == viewer
+        else:
+            owner = self.service.conversion_owner(sid)
+            if owner is not None and owner == authmod.token_hash(token):
+                ok = True
+            elif address != viewer or self._client_key() != (client_id or viewer):
+                ok = False
+            elif owner is None:
+                ok = True
+            else:
+                try:
+                    ok = bool(self.service.auth.authorize(token).valid)
+                except authmod.Unavailable:
+                    ok = False
+        return ok and (kind is None or not token or self._kind_allowed({"type": kind}))
 
     def h_transcode_start(self, extension):
+        if self._livetv_request():
+            return self._livetv_passthrough()
+        self._refuse_if_vod_off()
         key = _key_of(self.query.get("path"))
         item, part = self._playable(key)
         sid = self._session_id()
@@ -1314,8 +1803,9 @@ class PlexHandler(BaseHTTPRequestHandler):
         if item.get("grandparentTitle"):
             title = "%s %s" % (item["grandparentTitle"], title)
         running = self.service.transcoder.get(sid)
-        if running is not None and not self._started_conversion(sid, running.viewer, running.client_id):
+        if running is not None and not self._started_conversion(sid, running.viewer, running.client_id, kind=item.get("type")):
             raise Refused(404, "Not Found")   # someone else's: never restarted or taken over
+        self._refuse_if_vod_off()   # rechecked after the long facts probe: VOD may have switched off during it
         self.service.own_conversion(sid, authmod.token_of(self.headers, self.query))
         session = self.service.transcoder.start(
             sid, self.service.vod_url(info), self.client_address[0], the_plan, protocol, offset, title,
@@ -1329,10 +1819,21 @@ class PlexHandler(BaseHTTPRequestHandler):
                    (("Cache-Control", "no-cache"),))
 
     def h_transcode_file(self, sid, _stream, name):
-        transcoder = self.service.transcoder
         token = authmod.token_of(self.headers, self.query)
         if token:
-            self._authorize()   # before anything is revived
+            # Authorize first, livetv segments included: a token the sidecar no longer
+            # honors (or auth unavailable) must not ride the registry passthrough or
+            # renew it — the registry binding alone is not re-authorization.
+            self._authorize()
+        if self._foreign_transcode(sid, _token_hash(token)):
+            # The registering client's own segment traffic (token-bound at registration):
+            # forwarded to the sidecar, which serves its session.
+            return self._passthrough(self.command)
+        if not self.service.settings().get("enabled"):
+            # VOD off (live-only listener): local conversions are not served or revived
+            # either — the empty library snapshot only stops new ones from starting.
+            raise Refused(404, "Not Found")
+        transcoder = self.service.transcoder
         session = transcoder.get(sid)
         if session is None:
             chunk = re.match(r"^chunk-\d+-(\d+)\.m4s$", name)
@@ -1380,20 +1881,72 @@ class PlexHandler(BaseHTTPRequestHandler):
         self._send(200, body, content_type, (("Cache-Control", "no-cache"),))
 
     def h_transcode_ping(self):
+        if self._livetv_request():
+            return self._livetv_passthrough()
         sid = self._session_id()
+        if self._foreign_transcode(sid, _token_hash(authmod.token_of(self.headers, self.query))):
+            return self._passthrough(self.command)
         session = self.service.transcoder.get(sid)
-        if session is not None and self._started_conversion(sid, session.viewer, session.client_id):
+        # VOD off (live-only listener): a local conversion's segments are already refused,
+        # and its ping must not keep renewing the idle clock either — it winds down unused.
+        if session is not None and self.service.settings().get("enabled") and \
+                self._started_conversion(sid, session.viewer, session.client_id, kind=session.kind):
             session.touch()
         self._answer(container())
 
+    def _livetv_stop(self, sid):
+        """Forward a livetv transcode stop; forget the session only once the sidecar confirms
+        it stopped (or is already gone). A transport failure raises before that, keeping the
+        routing so the client's retry — and its segment fetches — still reach the session.
+        Another client's live session is neither forwarded-to nor forgotten: the stop is
+        acknowledged locally and the owner's routing stands. Serialized per session id
+        against starts (see _session_lock), so a delayed stop cannot land on the sidecar
+        after a replacement tune for the same id has started there."""
+        lock = self._session_lock(sid) if sid else None
+        if lock is not None:
+            lock.acquire()
+        try:
+            mine = _token_hash(authmod.token_of(self.headers, self.query))
+            identity = self._sidecar_identity()
+            with self.service._livetv_lock:
+                entry = self.service._livetv_transcodes.get(sid)
+                if entry is not None and entry[0] > time.monotonic() and entry[2] != identity:
+                    # Bound to another sidecar: forward nothing to this one — and pop
+                    # nothing: a stale stop for the old destination must not erase a
+                    # newer binding registered under the same session id.
+                    self._answer(container())
+                    return 200
+                if entry is not None and entry[0] > time.monotonic() and entry[1] != mine:
+                    self._answer(container())
+                    return 200
+            status = self._passthrough(self.command)
+            if status is None or status < 400 or status == 404:
+                with self.service._livetv_lock:
+                    # Pop by sid+token+identity (not tuple equality): segment renewals
+                    # rewrite the deadline mid-stop and must not resurrect the entry. A
+                    # replacement tune cannot have registered meanwhile — the session
+                    # lock is held across this stop — so this cannot pop its entry.
+                    current = self.service._livetv_transcodes.get(sid)
+                    if current is not None and current[1] == mine and current[2] == identity:
+                        self.service._livetv_transcodes.pop(sid, None)
+            return status
+        finally:
+            if lock is not None:
+                self._release_session_lock(sid, lock)
+
     def h_transcode_stop(self):
+        if self._livetv_request():
+            return self._livetv_stop(self._session_id())
         sid = self._session_id()
+        if self._foreign_transcode(sid, _token_hash(authmod.token_of(self.headers, self.query))):
+            return self._livetv_stop(sid)
         session = self.service.transcoder.get(sid)
-        if session is None or self._started_conversion(sid, session.viewer, session.client_id):
+        if session is None or self._started_conversion(sid, session.viewer, session.client_id, kind=session.kind):
             self.service.transcoder.stop(sid)
         self._answer(container())
 
     def h_part(self, part_id):
+        self._refuse_if_vod_off()
         info = self.library.part(int(part_id))
         if not info:
             raise Refused(404, "Not Found")
@@ -1443,7 +1996,78 @@ class PlexHandler(BaseHTTPRequestHandler):
                          playQueueSourceURI="library://x/item/" + urllib.parse.quote("/library/metadata/" + context_key, safe=""),
                          playQueueTotalCount=len(listed), playQueueVersion=1, Metadata=listed)
 
+    def _livetv_queue(self, queue_id, token_hash=""):
+        """The sidecar's own queue id for a facade-visible livetv queue id, or None.
+
+        Clients only ever see visible ids, allocated from the same counter as coax's local
+        VOD queues (h_queue_create translates the sidecar's id onto one), so the two
+        backends' queues share no namespace and neither can shadow the other. The mapping
+        is bound to the creating client's token, like the transcode sessions."""
+        if not self._live_on():
+            return None
+        try:
+            numeric = int(queue_id)
+        except (TypeError, ValueError):
+            return None
+        now = time.monotonic()
+        with self.service._livetv_lock:
+            entry = self.service._livetv_queues.get(numeric)
+            if entry is None:
+                return None
+            until, bound_hash, sidecar_id, identity = entry
+            if until <= now:
+                self.service._livetv_queues.pop(numeric, None)
+                return None
+            if identity != self._sidecar_identity():
+                # Bound to another sidecar destination: never address this one with the
+                # old raw id — and never pop: a stale in-flight request for the old
+                # destination must not erase a newer binding under the same visible id.
+                return None
+            if bound_hash != token_hash:
+                return None   # another client's queue (or tokenless): not yours to follow up
+            self.service._livetv_queues.pop(numeric, None)   # renew: a queue in use stays routed
+            self.service._livetv_queues[numeric] = (now + LIVETV_TRANSCODE_TTL, token_hash, sidecar_id, identity)
+        return sidecar_id
+
+    def _queue_passthrough(self, visible_id, sidecar_id):
+        """A livetv queue follow-up: pass it through with the sidecar's own id in the path,
+        and translate the id back in the answer body (queue answers are small, so the
+        bounded capture is safe for GET/PUT/DELETE alike)."""
+        path = re.sub(r"^(/playQueues/)\d+", r"\g<1>%d" % sidecar_id, self.route_path or "", count=1)
+        self._queue_translation = (sidecar_id, visible_id)
+        return self._passthrough(self.command, capture_body=True, path=path,
+                                 on_captured=lambda body: _queue_id_rewrite(body, sidecar_id, visible_id))
+
     def h_queue_create(self):
+        if self._livetv_request():
+            def _remember(body):
+                sidecar_id = _sidecar_queue_id(body)
+                if sidecar_id is None:
+                    # Fail closed: a successful create we cannot translate would hand the
+                    # client the sidecar's raw id with no registry entry — its follow-ups
+                    # would 404 locally or shadow a local queue. Refuse instead.
+                    raise Refused(502, "the Plex sidecar did not answer")
+                # The client sees a facade-visible id from coax's own queue counter, never
+                # the sidecar's raw id: the two backends allocate independently and their
+                # raw ids can collide (a local VOD queue at the same number would shadow
+                # this live queue's follow-ups). The mapping lives only in this registry.
+                visible_id = self.service.queues.allocate()
+                now = time.monotonic()
+                bound = _token_hash(authmod.token_of(self.headers, self.query))
+                with self.service._livetv_lock:
+                    queues = self.service._livetv_queues
+                    queues.pop(visible_id, None)
+                    queues[visible_id] = (now + LIVETV_TRANSCODE_TTL, bound, sidecar_id,
+                                          self._sidecar_identity())
+                    if len(queues) > 1024:   # undeleted queues must not accumulate forever
+                        for old in [q for q, (u, _h, _s, _i) in queues.items() if u <= now] or list(queues)[:512]:
+                            queues.pop(old, None)
+                self._queue_translation = (sidecar_id, visible_id)   # _passthrough rewrites Location with it
+                return _queue_id_rewrite(body, sidecar_id, visible_id)
+
+            status, _body = self._passthrough(self.command, capture_body=True, on_captured=_remember)
+            return status
+        self._refuse_if_vod_off()   # before any title resolution or facts probe touches a VOD stream
         uri_key = _key_of(self.query.get("uri"))
         chosen = _key_of(self.query.get("key")) or uri_key or self._first_of_list(self.query.get("uri"))
         if not chosen:
@@ -1487,6 +2111,9 @@ class PlexHandler(BaseHTTPRequestHandler):
         return str(items[0].get("ratingKey") or "") if items else ""
 
     def h_queue(self, queue_id):
+        sidecar_id = self._livetv_queue(queue_id, _token_hash(authmod.token_of(self.headers, self.query)))
+        if sidecar_id is not None:
+            return self._queue_passthrough(int(queue_id), sidecar_id)
         queue = self.service.queues.get(int(queue_id))
         if queue is None:
             raise Refused(404, "Not Found")
@@ -1518,23 +2145,45 @@ class PlexHandler(BaseHTTPRequestHandler):
     def h_progress(self):
         """/:/progress: an app saving where it is in a title (or 0 to start over). Only the resume point changes:
         unlike a timeline it says nothing about the player, so no conversion or connection is touched."""
+        if self._livetv_ref_on(self.query.get("key")):
+            return self._passthrough(self.command)
         key = self._state_key()
         if key is not None:
-            time_ms = _int(self.query.get("time"))
+            time_ms = _int(self.query.get("time")) or 0
             if time_ms > 0:
                 self.service.views.timeline(key, "playing", time_ms, _int(self.query.get("duration")) or None)
             else:
                 self.service.views.forget_place(key)
         self.h_ack()
 
+    def _livetv_state_report(self):
+        """A scrobble/unscrobble/remove-from-continue naming a livetv item: forward it live-on
+        (like progress/timeline), ack locally live-off. True when handled here."""
+        if not any(_is_livetv_ref(self.query.get(name)) for name in ("key", "uri", "ratingKey")):
+            return False
+        if self._live_on():
+            self._passthrough(self.command)
+        else:
+            self._answer(container())
+        return True
+
     def h_remove_continue(self):
         """Remove from Continue Watching: the title's resume point goes, its watched count stays."""
+        if self._livetv_state_report():
+            return
         key = self._state_key()
         if key is not None:
             self.service.views.forget_place(key)
         self.h_ack()
 
     def h_timeline(self):
+        if _is_livetv_ref(self.query.get("key")):
+            if self._live_on():
+                return self._passthrough(self.command)
+            # A late livetv event with live switched off: acknowledge it and touch
+            # nothing local (the owned stopped handling would stop_viewer the client,
+            # potentially killing a VOD conversion it started since).
+            return self._answer(container())
         key = self._state_key()
         if key is not None:
             self.service.views.timeline(key, self.query.get("state"), _int(self.query.get("time")),
@@ -1552,33 +2201,36 @@ class PlexHandler(BaseHTTPRequestHandler):
             # asks elsewhere in the file (it was scrubbed while paused), when it plays on. Ending the play here cut
             # those answers part way, again on every paused report, so a fast-forward made while paused was cut too.
             self.service.transcoder.pause_viewer(ip, client)
-            self.service._paused[client or ip] = time.monotonic()
-            while len(self.service._paused) > 256:
-                self.service._paused.pop(next(iter(self.service._paused)))
+            with self.service._paused_lock:
+                self.service._paused[client or ip] = time.monotonic()
+                while len(self.service._paused) > 256:
+                    self.service._paused.pop(next(iter(self.service._paused), None), None)
             plays = getattr(self.service, "plays", None)
             if plays is not None and hasattr(plays, "app_paused"):   # its line goes back soon after the reads stop
                 plays.app_paused(self.client_address[0], self._timeline_files(key))
         else:
-            if self.service._paused.pop(client or ip, None) is not None:
+            with self.service._paused_lock:
+                was_paused = self.service._paused.pop(client or ip, None) is not None
+            if was_paused:
                 plays = getattr(self.service, "plays", None)
                 if plays is not None and hasattr(plays, "app_paused"):
                     plays.app_paused(self.client_address[0], self._timeline_files(key), paused=False)
         if self.query.get("state") == "stopped":
             # The player closed: its conversion and its provider line go at once, not after the idle wait. Only the
-            # title it names: the report can arrive after the next title started.
+            # title it names: the report can arrive after the next title started. An unknown or
+            # livetv-shaped title resolves to no files and stops NOTHING local — never every
+            # conversion/play this viewer has (the next title may already be playing).
             plays = getattr(self.service, "plays", None)
             files = self._timeline_files(key)
             if files:
                 self.service.transcoder.stop_titles(ip, client, [
                     "/vod/%s/%s/%s." % (pid, "e" if kind in ("e", "episode") else "m", item) for pid, kind, item in files])
-            else:
-                self.service.transcoder.stop_viewer(ip, client)
-            if files and plays is not None and hasattr(plays, "stopped_title"):
-                # The title ends now, whichever player reads it (Strimr hands it to Native Player and reports the
-                # stop when the viewer backs out), and that player's stray reads of it are refused.
-                plays.stopped_title(self.client_address[0], files)
-            if plays is not None and hasattr(plays, "stop_idle"):
-                plays.stop_idle(self.client_address[0], files=files or None)
+                if plays is not None and hasattr(plays, "stopped_title"):
+                    # The title ends now, whichever player reads it (Strimr hands it to Native Player and reports the
+                    # stop when the viewer backs out), and that player's stray reads of it are refused.
+                    plays.stopped_title(self.client_address[0], files)
+                if plays is not None and hasattr(plays, "stop_idle"):
+                    plays.stop_idle(self.client_address[0], files=files)
         self._answer(container())
 
     def _state_keys(self):
@@ -1598,19 +2250,23 @@ class PlexHandler(BaseHTTPRequestHandler):
         return []
 
     def h_scrobble(self):
+        if self._livetv_state_report():
+            return
         self.service.views.scrobble(*self._state_keys())
         self._answer(container())
 
     def h_unscrobble(self):
+        if self._livetv_state_report():
+            return
         self.service.views.unscrobble(*self._state_keys())
         self._answer(container())
 
     # -- everything else: the sidecar
-    def _passthrough(self, method):
-        base = self.service.identity_url()
+    def _passthrough(self, method, capture_body=False, on_captured=None, path=None):
+        base = self._sidecar_identity()
         if not base:
             raise Refused(503, "the Plex sidecar address is not set")
-        url = base + self.route_path + ("?" + self.raw_query if self.raw_query else "")
+        url = base + (path or self.route_path) + ("?" + self.raw_query if self.raw_query else "")
         want, got = urllib3.util.parse_url(base), urllib3.util.parse_url(url)
         if (got.scheme, got.host, got.port, got.auth) != (want.scheme, want.host, want.port, None):
             raise Refused(400, "Bad Request")   # only ever the sidecar
@@ -1632,12 +2288,75 @@ class PlexHandler(BaseHTTPRequestHandler):
             for key, value in COMMON_HEADERS:
                 if key not in resp.headers:
                     self.send_header(key, value)
+            pending_location = None
             for key in RETURN_HEADERS:
-                if resp.headers.get(key):
-                    self.send_header(key, resp.headers[key])
+                if key == "Set-Cookie":
+                    _raw = getattr(resp, "raw", None)
+                    _cookies = _raw.headers.getlist("Set-Cookie") if _raw is not None and hasattr(_raw.headers, "getlist") else []
+                    if not _cookies and resp.headers.get("Set-Cookie"):
+                        _cookies = [resp.headers["Set-Cookie"]]
+                    for cookie in _cookies:   # every cookie, not just the first
+                        self.send_header(key, cookie)
+                    continue
+                value = resp.headers.get(key)
+                if value:
+                    if key == "Location":
+                        value = _rewritten_location(
+                            value, base, (self.headers.get("Host") or "").strip(),
+                            "https" if isinstance(getattr(self, "connection", None), ssl.SSLSocket) else "http")
+                        if capture_body and on_captured is not None:
+                            # Held until the captured body is translated: a queue create's
+                            # Location naming the raw sidecar id must carry the visible id
+                            # (set via _queue_translation by the capture callback) or the
+                            # client follows it around the registry entirely.
+                            pending_location = value
+                            continue
+                    self.send_header(key, value)
+            # Every other X-Plex-* answer header rides along too: the livetv tune answer's
+            # X-Plex-Activity is what a client waits on ("No activity" without it), and
+            # dropping response headers the client reads breaks passthrough calls silently.
+            sent = {key.lower() for key, _value in COMMON_HEADERS} | {key.lower() for key in RETURN_HEADERS}
+            for key, value in resp.headers.items():
+                if key.lower().startswith("x-plex-") and key.lower() not in sent:
+                    self.send_header(key, value)
+                    sent.add(key.lower())
             length = resp.headers.get("Content-Length")
             encoded = resp.headers.get("Content-Encoding") not in (None, "", "identity")
-            if length and not encoded and method != "HEAD":
+            captured = None
+            if capture_body:
+                # Bounded read (play queue creates are small): an oversized or broken
+                # sidecar answer is a clean 502 — headers are still only buffered here,
+                # so clearing them makes the dispatcher's error answer the only status line.
+                buf = bytearray()
+                try:
+                    for chunk in resp.iter_content(64 * 1024):
+                        buf += chunk
+                        if len(buf) > 1024 * 1024:
+                            self._headers_buffer = []
+                            raise Refused(502, "the Plex sidecar did not answer")
+                except requests.RequestException:
+                    self._headers_buffer = []
+                    raise Refused(502, "the Plex sidecar did not answer")
+                captured = bytes(buf)
+                if on_captured is not None and resp.status_code < 400:
+                    # Before anything reaches the client: no follow-up can race it. A bytes
+                    # return replaces the captured body (queue-id translation). A Refused
+                    # here (an untranslatable success) fails closed with a clean error.
+                    try:
+                        replaced = on_captured(captured)
+                    except Refused:
+                        self._headers_buffer = []
+                        raise
+                    if isinstance(replaced, (bytes, bytearray)):
+                        captured = bytes(replaced)
+            if pending_location is not None:
+                pair = getattr(self, "_queue_translation", None)
+                if pair:
+                    pending_location = _queue_location_rewrite(pending_location, pair[0], pair[1])
+                self.send_header("Location", pending_location)
+            if captured is not None:
+                self.send_header("Content-Length", str(len(captured)))
+            elif length and not encoded and method != "HEAD":
                 self.send_header("Content-Length", length)
             elif method == "HEAD":
                 if length:
@@ -1646,9 +2365,22 @@ class PlexHandler(BaseHTTPRequestHandler):
                 self.close_connection = True   # length unknown (or decompressed): the end of the body is the close
                 self.send_header("Connection", "close")
             self.end_headers()
+            if captured is not None:
+                if method != "HEAD":
+                    self.wfile.write(captured)
+                return resp.status_code, captured
             if method != "HEAD":
-                for chunk in resp.iter_content(64 * 1024):
-                    self.wfile.write(chunk)
+                try:
+                    for chunk in resp.iter_content(64 * 1024):
+                        self.wfile.write(chunk)
+                except (requests.RequestException, OSError) as exc:
+                    # Headers (and maybe body bytes) are already on the wire: abort the
+                    # connection instead of letting _dispatch emit a second 500 response
+                    # into the middle of this body.
+                    self.close_connection = True
+                    log.warning("Plex: sidecar body broke mid-stream on %s %s: %s",
+                                method, self.route_path, exc.__class__.__name__)
+            return resp.status_code
         finally:
             resp.close()
 
@@ -1740,6 +2472,16 @@ class PlexService:
         self._owners_lock = threading.Lock()
         self.detail_gate = DetailGate()
         self._paused = {}   # client (or address) -> when it last reported paused
+        self._paused_lock = threading.Lock()   # guards _paused: timeline handlers run concurrently
+        self._livetv_transcodes = {}   # sidecar transcode session id -> (deadline, token hash, sidecar identity):
+        # its segment, header, ping and stop requests name no livetv ref, so they pass
+        # through by this registry alone; a changed sidecar destination invalidates entries
+        self._livetv_lock = threading.Lock()   # guards those registries: handler threads share them concurrently
+        self._livetv_session_locks = {}   # session id -> Lock serializing its start/stop passthroughs
+        self._livetv_session_lock_refs = {}   # session id -> handed-out count: only zero-ref locks are evictable
+        self._livetv_queues = {}   # facade-visible queue id -> (deadline, token hash, sidecar queue id, identity):
+        # livetv creates through this facade, translated onto coax's queue counter so the
+        # sidecar's raw ids never collide with local VOD queues (bounded/TTL, _livetv_lock)
         self._images_made = 0
         self.connector = connectmod.Connector(self.settings, data_dir, on_done=self._connected,
                                               get_config=self.get_config, on_disconnect=self._disconnected)
@@ -1748,6 +2490,7 @@ class PlexService:
         self._httpd = None
         self._port = None
         self._viewers = set()           # addresses that played through this listener, ended when it closes
+        self._vod_was_on = True         # last reconcile's VOD switch: live-only stops fire on the transition only
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stopping = threading.Event()
@@ -1819,7 +2562,7 @@ class PlexService:
         POSTER_WIDTH wide, a backdrop at most BACKDROP_WIDTH. Shrunk once (ffmpeg) and kept in
         <data>/cache/plex-images; a small picture is passed as it is. Raises Refused like fetch_image."""
         width = BACKDROP_WIDTH if wide else POSTER_WIDTH
-        name = hashlib.sha256(("%d %s" % (width, url)).encode("utf-8")).hexdigest() + ".jpg"
+        name = hashlib.sha256(("%d %s" % (width, url)).encode("utf-8", "surrogatepass")).hexdigest() + ".jpg"
         folder = os.path.join(self.data_dir, "cache", "plex-images")
         cached = os.path.join(folder, name)
         try:
@@ -1994,15 +2737,28 @@ class PlexService:
         plex = self.settings()
         port = _int(plex.get("port"), DEFAULT_PORT) or DEFAULT_PORT
         with self._lock:
-            if not plex.get("enabled"):
+            if not plex.get("enabled") and plex.get("live_enabled") is not True:
+                # Live TV runs on live_enabled alone (config validation requires the identity
+                # URL for either switch): with VOD off but live on, the listener still runs
+                # and serves the merged Live TV providers; both off is the only closed state.
                 self.reason = "switched off in Settings"
-                self._close_locked()
+                self._close_locked()   # _vod_was_on stays: a pre-timeline conversion can survive this close, and the next live-only entry must still stop it
                 return
             machine = self.certs.identity.machine_id
             if connectmod.is_disconnected(self.data_dir, machine):
                 self.reason = DISCONNECTED
                 self._close_locked()
                 return
+            if not plex.get("enabled"):
+                # Live-only: the listener stays up for Live TV, but VOD playback does not —
+                # stop local conversions on the transition (they would hold provider
+                # lines and their pings could otherwise keep them alive indefinitely).
+                # Once per transition, not per reconcile round.
+                if self._vod_was_on:
+                    self._stop_local_viewers()
+                self._vod_was_on = False
+            else:
+                self._vod_was_on = True
             if self._httpd is not None and self._port != port:
                 self._close_locked()
             if self._httpd is not None:
@@ -2017,9 +2773,17 @@ class PlexService:
                 self.reason = "cannot listen on port %d: %s" % (port, exc)
                 log.error("Plex: %s", self.reason)
                 return
+            try:
+                threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.5}, name="plex-https",
+                                 daemon=True).start()
+            except RuntimeError as exc:
+                # Thread never started: do not record the listener as running (the next
+                # reconcile must retry, not early-return on a bound-but-dead socket).
+                httpd.server_close()
+                self.reason = "cannot start the Plex listener thread: %s" % exc
+                log.error("Plex: %s", self.reason)
+                return
             self._httpd, self._port, self.reason = httpd, port, ""
-            threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.5}, name="plex-https",
-                             daemon=True).start()
             log.info("Plex: serving %s on port %d", self.certs.identity.friendly_name, port)
 
     def _close(self):
@@ -2035,15 +2799,39 @@ class PlexService:
             # Closing the listener leaves accepted connections open: the apps already playing stop now as well, and
             # their conversions and provider lines go with them.
             viewers, self._viewers = self._viewers, set()
-            for viewer in viewers:
+            self._stop_local_viewers(viewers)
+
+    def _stop_local_viewers(self, viewers=None):
+        """Stop local conversions/plays. viewers=None (the live-only switch): stop every
+        conversion outright — including pre-timeline sessions never added to _viewers —
+        but NOT plays by client IP: Plays.stop_viewer(ip) would end non-Plex plays from
+        the same household address too; Plex part plays wind down via the VOD-off part
+        refusals and their own idle timers. An explicit viewers set (listener close):
+        stop those viewers outright, plays included, over a snapshot (the set is live)."""
+        if viewers is None:
+            try:
+                self.transcoder.stop_all()
+            except Exception:  # noqa: BLE001
+                log.exception("Plex: stopping all conversions at shutdown/live-only switch failed")
+            return
+        for viewer in list(viewers):
+            try:
                 self.transcoder.stop_viewer(viewer)
-                if self.plays is not None and hasattr(self.plays, "stop_viewer"):
+            except Exception:  # noqa: BLE001 - stopping playback must never break reconcile/close
+                log.exception("Plex: stopping a conversion at shutdown/live-only switch failed")
+            if self.plays is not None and hasattr(self.plays, "stop_viewer"):
+                try:
                     self.plays.stop_viewer(viewer)
+                except Exception:  # noqa: BLE001
+                    log.exception("Plex: stopping a VOD play at shutdown/live-only switch failed")
 
     def advertise(self):
         """Keep the sidecar's customConnections on http://<Base URL host>:<plex.port> while Plex is on and connected:
         set after Connect, at startup and whenever Base URL or the port changes; a failure is retried each round."""
-        if not self.settings().get("enabled") or not self.identity_url() or not self.connected():
+        # Live-only mode advertises too: apps must be told the facade's address to reach
+        # its Live TV providers (the library snapshot stays empty while VOD is off).
+        if not (self.settings().get("enabled") or self.settings().get("live_enabled") is True) \
+                or not self.identity_url() or not self.connected():
             return
         url = connectmod.advertised(self.get_config())["url"]
         last, ok = self._advertised

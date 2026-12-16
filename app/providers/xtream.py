@@ -89,9 +89,11 @@ def id_text(value):
 
 
 def to_int(value, default=0):
+    if isinstance(value, bool):
+        return default
     try:
         return int(float(text(value)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -328,9 +330,18 @@ def _year(item):
 
 
 def _tmdb(item):
-    """The panel's TMDB id, digits only ("" when missing, 0 or junk)."""
-    value = text(item.get("tmdb_id") or item.get("tmdb")).strip()
-    return value if value.isdigit() and value.strip("0") else ""
+    """The panel's TMDB id, ASCII digits only, canonical ("" when missing, 0 or junk).
+    Each candidate key is tried in order: a junk tmdb_id does not hide a good tmdb."""
+    for raw in (item.get("tmdb_id"), item.get("tmdb")):
+        if isinstance(raw, bool):
+            continue
+        value = text(raw).strip()
+        if not re.fullmatch(r"[0-9]+", value):
+            continue
+        value = value.lstrip("0")
+        if 0 < len(value) <= 19:
+            return value
+    return ""
 
 
 _EXT_RE = re.compile(r"[a-z0-9]{2,5}\Z")
@@ -403,8 +414,13 @@ def get_series_episodes(provider, series_id):
             if not isinstance(ep, dict) or not _clean_id(id_text(ep.get("id"))):
                 continue
             season = to_int(ep.get("season"), to_int(season_key, 0))
+            if abs(season) > 10 ** 6:
+                season = 0
+            _epnum = to_int(ep.get("episode_num"))
+            if abs(_epnum) > 10 ** 6:
+                _epnum = 0
             info = ep.get("info") if isinstance(ep.get("info"), dict) else {}
-            out.append({"id": _clean_id(id_text(ep.get("id"))), "season": season, "episode": to_int(ep.get("episode_num")),
+            out.append({"id": _clean_id(id_text(ep.get("id"))), "season": season, "episode": _epnum,
                         "title": text(ep.get("title")), "ext": _ext(ep.get("container_extension")),
                         "plot": text(info.get("plot")), "image": text(info.get("movie_image")),
                         "air": text(info.get("air_date") or info.get("releasedate")),

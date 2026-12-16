@@ -34,13 +34,24 @@ from app import guide
 
 log = logging.getLogger("coax.guide.xmltv")
 
-_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
 
 
 def _xml_text(value):
     """A name or logo for the guide file: characters XML 1.0 forbids removed (a strict reader rejects the
     whole file over one such character in a channel name or icon)."""
     return _XML_BAD.sub("", str(value or ""))
+
+
+def _icon_url(value):
+    """An icon/logo URL safe to emit: http(s) only, no whitespace/control/surrogate chars
+    ("" otherwise: a junk scheme from a provider/DVR image field is dropped, not emitted)."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in value):
+        return ""
+    return value if value.lower().startswith(("http://", "https://")) else ""
 
 GZIP_MAGIC = b"\x1f\x8b"
 DOWNLOAD_TIMEOUT = (15, 120)      # connect, read (seconds)
@@ -125,11 +136,31 @@ def _write_json_atomic(path, data):
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-", suffix=".json")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
+            json.dump(data, f, ensure_ascii=True)   # ascii: a surrogate id must not crash the strict UTF-8 write
         _atomic_replace(tmp, path)
     except BaseException:
         _unlink(tmp)
         raise
+
+
+def _same_file(path, other):
+    """True when two files already on disk hold identical bytes (chunked, so a whole guide is never
+    read into memory at once). A missing or unreadable file is never the same."""
+    try:
+        if os.path.getsize(path) != os.path.getsize(other):
+            return False
+    except OSError:
+        return False
+    try:
+        with open(path, "rb") as a, open(other, "rb") as b:
+            while True:
+                chunk_a, chunk_b = a.read(256 * 1024), b.read(256 * 1024)
+                if chunk_a != chunk_b:
+                    return False
+                if not chunk_a:
+                    return True
+    except OSError:
+        return False
 
 
 def _unlink(path):
@@ -301,7 +332,12 @@ class _LineupWriter:
         self.covered = set()       # coax channel ids with at least one program
 
     def finish(self, final_path):
-        """Assemble the lineup file and move it into place atomically."""
+        """Assemble the lineup file and move it into place atomically, unless it is already there byte for byte.
+
+        An unchanged guide keeps its old file (and mtime): replacing it anyway would look like a fresh
+        guide to every mtime-keyed consumer — the livetv programmes cache key, the live syncer's
+        snapshot — and churn one more rebuild and provisioning out of a refresh that changed nothing.
+        """
         self.channels.close()
         self.programmes.close()
         folder = os.path.dirname(final_path)
@@ -314,7 +350,9 @@ class _LineupWriter:
                     with open(part, encoding="utf-8") as f:
                         shutil.copyfileobj(f, out)
                 out.write("</tv>\n")
-            _atomic_replace(tmp, final_path)
+            if not _same_file(tmp, final_path):
+                _atomic_replace(tmp, final_path)
+            _unlink(tmp)      # already gone after os.replace; a no-op then
         except BaseException:
             _unlink(tmp)
             raise
@@ -322,12 +360,23 @@ class _LineupWriter:
             self.discard()
 
     def absorb(self, stage):
-        """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage."""
+        """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.
+        A copy failure midway (disk full) truncates both fragments back to the pre-absorb
+        positions before re-raising: a partial fragment must never reach finish()."""
         stage.channels.close()
         stage.programmes.close()
-        for part, out in ((stage.channels_path, self.channels), (stage.programmes_path, self.programmes)):
-            with open(part, encoding="utf-8") as f:
-                shutil.copyfileobj(f, out)
+        _mark = (self.channels.tell(), self.programmes.tell(), self.channel_count, self.programme_count)
+        try:
+            for part, out in ((stage.channels_path, self.channels), (stage.programmes_path, self.programmes)):
+                with open(part, encoding="utf-8") as f:
+                    shutil.copyfileobj(f, out)
+        except Exception:
+            _cpos, _ppos, self.channel_count, self.programme_count = _mark
+            self.channels.seek(_cpos)
+            self.channels.truncate(_cpos)
+            self.programmes.seek(_ppos)
+            self.programmes.truncate(_ppos)
+            raise
         self.channel_count += stage.channel_count
         self.programme_count += stage.programme_count
         self.listed |= stage.listed
@@ -358,9 +407,22 @@ class _LineupWriter:
         _unlink(self.programmes_path)
 
 
+def _scrub_icons(elem):
+    """Every <icon> under elem through _icon_url: a valid src is rewritten clean, an invalid one drops the element."""
+    for parent in list(elem.iter()):
+        for child in list(parent):
+            if child.tag == "icon":
+                clean = _icon_url(child.get("src") or "")
+                if clean:
+                    child.set("src", _xml_text(clean))
+                else:
+                    parent.remove(child)
+
+
 def _serialize(elem, coax_id, attribute):
     """Copy of a top-level element with its channel reference renamed to coax-<id>."""
     elem.set(attribute, f"coax-{coax_id}")
+    _scrub_icons(elem)
     elem.tail = "\n"
     return "  " + ET.tostring(elem, encoding="unicode")
 
@@ -396,7 +458,7 @@ def parse_source(stream, wanted, route, sink=None):
                 if xid not in seen_ids:
                     icon = elem.find("icon")
                     seen_ids[xid] = {"id": xid, "names": names,
-                                     "icon": icon.get("src", "") if icon is not None else ""}
+                                     "icon": _icon_url(icon.get("src", "") if icon is not None else "")}
                     available.append(seen_ids[xid])
                 else:
                     have = seen_ids[xid]["names"]
@@ -593,8 +655,14 @@ def _refresh(config, sinks):
                 summary["lineups"][lineup_id] = {
                     "ok": False, "error": "kept the previous guide; failed: " + ", ".join(bad)}
                 continue
-            _add_events(config, lineup_id, writer, event_guide)
-            _add_games(config, lineup_id, writer)
+            try:
+                _add_events(config, lineup_id, writer, event_guide)
+                _add_games(config, lineup_id, writer)
+            except Exception as e:  # noqa: BLE001 - one lineup's bad write discards only its own guide
+                log.warning("XMLTV guide for lineup %s not rebuilt; kept the previous one (%s)", lineup_id, e)
+                writer.discard()
+                summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
+                continue
             written[lineup_id] = writer
         # zap2it's and then Plex's fill come last, for what is still empty, and only for the lineups being written.
         _add_zap2it(config, written)
@@ -621,8 +689,8 @@ def _add_channel(writer, coax_id, ch):
         return
     elem = ET.Element("channel", {"id": ""})
     ET.SubElement(elem, "display-name").text = _xml_text(ch.get("name"))
-    if ch.get("logo"):
-        ET.SubElement(elem, "icon", {"src": _xml_text(ch["logo"])})
+    if _icon_url(ch.get("logo")):
+        ET.SubElement(elem, "icon", {"src": _xml_text(_icon_url(ch.get("logo")))})
     writer.channels.write(_serialize(elem, coax_id, "id"))
     writer.channel_count += 1
     writer.listed.add(coax_id)
@@ -751,14 +819,41 @@ def _add_events(config, lineup_id, writer, event_guide=None):
     hidden = {"coax-%s" % ch.get("id") for ch in config.get("channels") or [] if _is_event_channel(config, ch)}
     channels = [c for c in channels if c.get("id") not in hidden]
     programs = [p for p in programs if p.get("channel") not in hidden]
+    _written_ch = _written_pr = 0
+    _failed_ch = set()
+    _written_pr_cids = set()
     for elem, out in [(c, writer.channels) for c in channels] + [(p, writer.programmes) for p in programs]:
         elem.tail = "\n"
-        out.write("  " + ET.tostring(elem, encoding="unicode"))
-    writer.channel_count += len(channels)
-    writer.programme_count += len(programs)
-    for program in programs:    # a channel with an airing has its guide: nothing after this fills it in
-        cid = str(program.get("channel") or "")
-        if cid.startswith("coax-") and cid[5:].isdigit():
+        if out is writer.programmes and elem.get("channel") in _failed_ch:
+            continue   # its <channel> never landed: an orphan programme would reference nothing
+        try:
+            text = ET.tostring(elem, encoding="unicode")
+        except Exception:  # noqa: BLE001 - one bad element must not abort the whole lineup guide
+            log.exception("event guide element for lineup %s could not be written; skipped", lineup_id)
+            if out is writer.channels:
+                _failed_ch.add(elem.get("id"))
+            continue
+        try:
+            out.write("  " + text)
+        except Exception:  # noqa: BLE001 - a failed write aborts this writer's publish downstream
+            if out is writer.channels:
+                _failed_ch.add(elem.get("id"))
+            raise
+        if out is writer.channels:
+            _written_ch += 1
+            _cid = str(elem.get("id") or "")
+            if _cid.startswith("coax-") and _cid[5:].isascii() and _cid[5:].isdecimal() \
+                    and len(_cid[5:]) <= 18:
+                writer.listed.add(int(_cid[5:]))   # dedup for later fills, as parse_source does
+        else:
+            _written_pr += 1
+            _written_pr_cids.add(elem.get("channel"))
+    writer.channel_count += _written_ch
+    writer.programme_count += _written_pr
+    for cid in _written_pr_cids:    # only programmes actually written mark their channel covered
+        cid = str(cid or "")
+        if cid.startswith("coax-") and cid[5:].isascii() and cid[5:].isdecimal() \
+                and len(cid[5:]) <= 18:
             writer.covered.add(int(cid[5:]))
 
 
@@ -787,8 +882,8 @@ def game_entries(config, lineup_id, now=None):
     from app.guide import events, output
     from app.sports import channels as games, guide as sports
     lineup = output.find_lineup(config, lineup_id)
-    if lineup is None or not output.carries_games(lineup):
-        return [], []
+    if lineup is None or not output.carries_games(lineup) or output.lineup_direct_hls(config, lineup_id):
+        return [], []   # an all-HLS lineup carries no games in its playlist (games() agrees)
     zone = events._zone(config)
     when = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc)  # noqa: E731
     chans, programs = [], []
@@ -796,8 +891,8 @@ def game_entries(config, lineup_id, now=None):
         g, cid, logo = ch["game"], "game-%d" % ch["game_number"], ch.get("logo") or ""
         elem = ET.Element("channel", {"id": "coax-" + cid})
         events._text(elem, "display-name", ch.get("name") or "")
-        if logo:
-            events._text(elem, "icon", None, src=logo)
+        if _icon_url(logo):
+            events._text(elem, "icon", None, src=_icon_url(logo))
         chans.append(elem)
         league = (g.get("league") or {}).get("name") or ch.get("name") or ""
         cats = [c for c in ("Sports event", SPORT_CATEGORY.get(g.get("sport"), g.get("sport"))) if c]
@@ -846,11 +941,28 @@ def _add_games(config, lineup_id, writer, strict=False):
             raise
         log.exception("game channel guide entries for lineup %s failed", lineup_id)
         return
+    _written_ch = _written_pr = 0
+    _failed_ch = set()
     for elem, out in [(c, writer.channels) for c in chans] + [(p, writer.programmes) for p in programs]:
         elem.tail = "\n"
-        out.write("  " + ET.tostring(elem, encoding="unicode"))
-    writer.channel_count += len(chans)
-    writer.programme_count += len(programs)
+        if out is writer.programmes and elem.get("channel") in _failed_ch:
+            continue   # its <channel> never landed: skip the orphan programme too
+        try:
+            text = ET.tostring(elem, encoding="unicode")
+        except Exception:  # noqa: BLE001 - strict callers keep their old file; others skip the one bad element
+            if strict:
+                raise
+            log.exception("game guide element for lineup %s could not be written; skipped", lineup_id)
+            if out is writer.channels:
+                _failed_ch.add(elem.get("id"))
+            continue
+        out.write("  " + text)   # write errors abort this writer (no partial fragment is published)
+        if out is writer.channels:
+            _written_ch += 1
+        else:
+            _written_pr += 1
+    writer.channel_count += _written_ch
+    writer.programme_count += _written_pr
 
 
 def refresh_events(config):
@@ -904,10 +1016,12 @@ def _rewrite_events(config, lineup_id, path):
                 if depth != 1:
                     continue
                 if elem.tag == "channel" and elem.get("id") not in drop and not _game(elem.get("id")):
+                    _scrub_icons(elem)
                     elem.tail = "\n"
                     writer.channels.write("  " + ET.tostring(elem, encoding="unicode"))
                     writer.channel_count += 1
                 elif elem.tag == "programme" and elem.get("channel") not in drop and not _game(elem.get("channel")):
+                    _scrub_icons(elem)
                     elem.tail = "\n"
                     writer.programmes.write("  " + ET.tostring(elem, encoding="unicode"))
                     writer.programme_count += 1

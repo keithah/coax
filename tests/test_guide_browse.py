@@ -794,15 +794,18 @@ class RowsTest(GuideCase):
         self.browser.prepare()
         self.assertEqual(len(builds), 2)
 
-    def test_prepare_tries_a_failed_build_once(self):
+    def test_prepare_retries_a_failed_build_on_the_next_tick(self):
         self.catalog("p1", stream("1", "Raccoon News"))
         self.keys()
         self.index("events")
         with mock.patch.object(browse, "_build", side_effect=RuntimeError("no")) as build:
             with self.assertRaises(RuntimeError):
                 self.browser.prepare()
-            self.browser.prepare()
-        self.assertEqual(build.call_count, 1)
+            # Stamps are only marked once a build lands, so the next tick retries it
+            # (a request would rebuild anyway; prepare must not skip the warm-up forever).
+            with self.assertRaises(RuntimeError):
+                self.browser.prepare()
+        self.assertEqual(build.call_count, 2)
         self.assertEqual(self.keys(), ["s:p1/1"])
 
     def test_prepare_is_quiet_with_nothing_to_show(self):
@@ -1020,7 +1023,7 @@ class GridTest(GuideCase):
         self.rows()
         self.damage("xmltv-p1")
         # As when a file is replaced between building the rows and reading their programs.
-        with mock.patch.object(self.browser, "_all_rows", lambda built=self.browser._built.rows: built), \
+        with mock.patch.object(self.browser, "_all_rows", lambda built=self.browser._built[False].rows: built), \
                 self.assertLogs("coax.guide.index", "WARNING"):
             self.assertEqual([len(r["programs"]) for r in self.grid()["rows"]], [0, 1])
             self.assertEqual(self.found("cats"), ["s:p2/1"])
@@ -2162,6 +2165,159 @@ class AiringsTest(GuideCase):
         for reader in opened:
             with self.assertRaises(sqlite3.ProgrammingError):
                 reader._db.execute("SELECT 1")
+
+
+class ProgrammesCoreTest(GuideCase):
+    """Browser.programmes(lineup_id, start, stop) — windowed core."""
+
+    def test_programmes_intersects_rows_with_listed_channels(self):
+        """Channel 1 in 'main', channel 2 only in 'other'; programmes('main') keys == {1} only."""
+        self.config["channels"] = [
+            channel(1, "Raccoon News", guide={"mode": "xmltv", "xmltv_id": "ch1", "xmltv_provider": "p1"}),
+            channel(2, "Cat Court",    guide={"mode": "xmltv", "xmltv_id": "ch2", "xmltv_provider": "p1"}),
+        ]
+        self.config["lineups"][0]["channels"] = [1]   # main
+        self.config["lineups"][1]["channels"] = [2]   # other
+        self.write("xmltv-p1", {
+            "ch1": [(NOW - 600, NOW + 3600, "Raccoon Hour")],
+            "ch2": [(NOW - 600, NOW + 3600, "Cat Hour")],
+        })
+        result = self.browser.programmes("main", NOW - 600, NOW + 3600)
+        self.assertEqual(set(result.keys()), {1})
+
+    def test_programmes_batches_reader_per_source(self):
+        """Two channels sharing the same (source, channel) entry cause exactly one Reader.programs call."""
+        self.config["channels"] = [
+            channel(1, "Raccoon News", guide={"mode": "xmltv", "xmltv_id": "shared", "xmltv_provider": "p1"}),
+            channel(2, "Cat Court",    guide={"mode": "xmltv", "xmltv_id": "shared", "xmltv_provider": "p1"}),
+        ]
+        self.config["lineups"][0]["channels"] = [1, 2]
+        self.write("xmltv-p1", {"shared": [(NOW - 600, NOW + 3600, "Raccoon Hour")]})
+        start, stop = NOW - 600, NOW + 3600
+        with mock.patch.object(index.Reader, "programs", autospec=True,
+                               side_effect=index.Reader.programs) as asked:
+            result = self.browser.programmes("main", start, stop)
+        self.assertEqual(asked.call_count, 1)
+        _reader, _channels, s, e = asked.call_args[0]
+        self.assertEqual((s, e), (start, stop))
+        self.assertIn(1, result)
+        self.assertIn(2, result)
+
+    def test_programmes_filters_dvr_filler(self):
+        """DVR filler is dropped per channel; a non-DVR channel with the same title is returned unfiltered."""
+        dvr_key = MAIN + "/coax-1"
+        self.config["channels"] = [
+            channel(1, "Raccoon News"),
+            channel(2, "Cat Court", guide={"mode": "xmltv", "xmltv_id": "cc", "xmltv_provider": "p1"}),
+        ]
+        self.config["lineups"][0]["channels"] = [1, 2]
+        # DVR index: two filler programs + one real episode for coax channel 1
+        self.write("dvr", {
+            dvr_key: [
+                (NOW - 600, NOW + 600,  "No event scheduled", ""),
+                (NOW + 600, NOW + 1800, "Raccoon News", ""),
+                (NOW + 1800, NOW + 3600, "Top Story", "The Big Raccoon"),
+            ],
+        }, {dvr_key: dvr("1", "Raccoon News", station="123")})
+        # XMLTV index for coax channel 2 (title matches channel name — not filtered, not DVR)
+        self.write("xmltv-p1", {"cc": [(NOW - 600, NOW + 3600, "Cat Court", "")]})
+        start, stop = NOW - 600, NOW + 3600
+        # Capture raw Reader.programs results to verify filler is in the index file
+        raw_results = {}
+        real_programs = index.Reader.programs
+
+        def capture(reader_self, channels, s, e):
+            result = real_programs(reader_self, channels, s, e)
+            for ch, progs in result.items():
+                raw_results[ch] = progs
+            return result
+
+        with mock.patch.object(index.Reader, "programs", autospec=True, side_effect=capture):
+            result = self.browser.programmes("main", start, stop)
+        # Raw DVR index still has all three programs (file is not modified)
+        self.assertEqual(len(raw_results.get(dvr_key, [])), 3)
+        # Channel 1 (DVR): only the real episode survives filler filtering
+        self.assertIn(1, result)
+        self.assertEqual(len(result[1]), 1)
+        self.assertEqual(result[1][0].title, "Top Story")
+        # Channel 2 (XMLTV): returned unfiltered even though title == channel name
+        self.assertIn(2, result)
+        self.assertEqual(len(result[2]), 1)
+        self.assertEqual(result[2][0].title, "Cat Court")
+
+    def test_programmes_missing_index_gives_no_entry(self):
+        """When a channel's source index is damaged, the channel is absent from the dict (no exception)."""
+        self.config["channels"] = [
+            channel(1, "Raccoon News", guide={"mode": "xmltv", "xmltv_id": "ch1", "xmltv_provider": "p1"}),
+        ]
+        self.config["lineups"][0]["channels"] = [1]
+        self.write("xmltv-p1", {"ch1": [(NOW - 600, NOW + 3600, "Raccoon Hour")]})
+        rows = self.browser._all_rows()   # build while the index is good
+        self.damage("xmltv-p1")
+        with mock.patch.object(self.browser, "_all_rows", return_value=rows), \
+                self.assertLogs("coax.guide.index", "WARNING"):
+            result = self.browser.programmes("main", NOW - 600, NOW + 3600)
+        self.assertNotIn(1, result)
+
+    def test_programmes_unknown_lineup_raises(self):
+        """Unknown lineup_id propagates KeyError from listed_channels."""
+        with self.assertRaises(KeyError):
+            self.browser.programmes("nonexistent", NOW, NOW + 3600)
+
+    def _hidden_in_dvr(self):
+        """Channel 1 is listed in "main" but its only Channels DVR copy is disabled there; its programmes come
+        from its own XMLTV guide."""
+        self.config["channels"] = [channel(1, "Raccoon News", guide={
+            "mode": "xmltv", "xmltv_id": "rn.us", "xmltv_provider": "p1"})]
+        self.config["lineups"][0]["channels"] = [1]
+        self.dvr({MAIN + "/coax-1": dvr("1", "Raccoon News", enabled=False)})
+        self.write("xmltv-p1", {"rn.us": [(NOW - 600, NOW + 3600, "Raccoon Hour")]})
+
+    def test_programmes_include_dvr_hidden_by_default_but_guide_rows_hide_it(self):
+        """The export keeps a listed channel whose only DVR copy is disabled; the Guide page still has no row."""
+        self._hidden_in_dvr()
+        self.assertEqual(self.keys(), [])                    # the page hides it
+        result = self.browser.programmes("main", NOW - 600, NOW + 3600)     # the export default keeps it
+        self.assertEqual([p.title for p in result[1]], ["Raccoon Hour"])
+        self.assertEqual(self.keys(), [])                    # and the page still hides it after the export built
+
+    def test_programmes_without_include_dvr_hidden_omits_the_channel(self):
+        """include_dvr_hidden=False is the Guide page's view: no programmes for the DVR-disabled channel."""
+        self._hidden_in_dvr()
+        self.assertEqual(self.browser.programmes("main", NOW - 600, NOW + 3600, include_dvr_hidden=False), {})
+
+    def test_built_cache_key_separates_include_dvr_hidden(self):
+        """One cache slot per variant, two row sets: _Built.same() must not serve export rows to the page or the
+        reverse, and building one variant must not evict the other (the alternation would rebuild every time)."""
+        self._hidden_in_dvr()
+        page = browse._Built(self.config, {}, NOW, {}, [], False)
+        export = browse._Built(self.config, {}, NOW, {}, [], True)
+        self.assertTrue(page.same(self.config, {}))
+        self.assertFalse(page.same(self.config, {}, True))
+        self.assertFalse(export.same(self.config, {}))
+        self.assertTrue(export.same(self.config, {}, True))
+        self.browser.programmes("main", NOW - 600, NOW + 3600)      # builds and caches the export rows
+        export = self.browser._built[True]
+        self.assertTrue(export.same(self.config, export.stamps, True))
+        self.assertFalse(export.same(self.config, export.stamps))
+        self.assertEqual(self.keys(), [])       # the page builds its own rows without it rather than reusing the export rows
+        self.assertFalse(self.browser._built[False].include_dvr_hidden)
+        self.assertIs(self.browser._built[True], export)   # and the export rows stay cached for the next export
+
+    def test_livetv_generate_includes_dvr_disabled_channel(self):
+        """livetv.generate (which calls programmes() with no flag) writes <programme> for the DVR-disabled
+        channel, and the Guide page still has no row for it."""
+        self._hidden_in_dvr()
+        from app.guide import livetv
+        with mock.patch.object(guide, "CACHE_DIR", self.cache):
+            path = livetv.generate("main", self.config, self.browser, now=NOW)
+        self.assertIsNotNone(path)
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('<programme start=', text)
+        self.assertIn('channel="coax-1"', text)
+        self.assertIn("<title>Raccoon Hour</title>", text)
+        self.assertEqual(self.keys(), [])                    # the page rows still hide it
 
 
 class WatchFeedsTest(GuideCase):

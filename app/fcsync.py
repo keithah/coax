@@ -18,6 +18,14 @@ log = logging.getLogger("coax.fcsync")
 
 PERIOD = 6 * 3600   # reconcile every 6 hours even without a change (FC may have turned channels off)
 RETRY = 60          # after a failed sync, try again this soon (channels not yet turned on or resolved wait on it)
+# Bridged channels join the resolve loop only to capture their preview's DRM fields (the bridge plays them, so
+# their play addresses are not needed): at most this many per reconcile pass, on top of each resolve's own
+# pairing read, so a first pass never bursts through every bridged channel FC offers. The resolve loop had no
+# budget before -- it was simply sequential in this thread -- so non-bridged channels keep their old behaviour
+# (re-resolved every pass: a play address can move) and only these extra capture resolves are capped. Deferred
+# channels wait for the next pass (periodic, on wake, or RETRY after a failure elsewhere); deferral is no error.
+BRIDGED_RESOLVE_PER_RUN = 25
+CAPTURE_TTL = 7 * 24 * 3600   # a bridged channel's Kodi capture (preview/license addresses) is re-resolved once older than this
 
 
 def desired(cfg, provider_id):
@@ -58,14 +66,35 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _captured(entry, now=None):
+    """Whether a resolved entry already carries a fresh capture (fastchannels.resolve, since
+    the Kodi handoff capture): a preview address, a license address, or the unpaired mark,
+    stamped (captured_at) within CAPTURE_TTL. An entry without any of them is uncaptured and
+    is re-resolved: written before the capture existed (play address and XMLTV id only), it
+    is re-resolved once to upgrade it; written after a TRANSIENT pairing failure, resolve
+    deliberately left it uncaptured (no license fields, no drm_unfetchable -- see
+    fastchannels._manifest_paired's tri-state), so it is retried on the next pass, still
+    bounded by BRIDGED_RESOLVE_PER_RUN. A capture older than the TTL (or unstamped, from
+    before resolve stamped definite outcomes) is stale: preview/license addresses rotate,
+    and a bridged channel that stays bridged must re-resolve eventually or Kodi keeps the
+    stale handoff forever. A channel that stops being bridged is re-resolved every pass
+    again like any other, so a stale capture is never pinned by this either way."""
+    if not isinstance(entry, dict) or not any(k in entry for k in ("preview_url", "license_url", "drm_unfetchable")):
+        return False
+    stamp = entry.get("captured_at")
+    return isinstance(stamp, (int, float)) and 0 <= (time.time() if now is None else now) - stamp < CAPTURE_TTL
+
+
 def _patch(provider, fc_id, on, name):
     """Turn one FC channel on or off. Returns "" or an error text."""
-    url = fastchannels.base(provider) + "/api/channels/%s" % quote(fc_id, safe="")
     verb = "on" if on else "off"
     try:
+        url = fastchannels.base(provider) + "/api/channels/%s" % quote(fc_id, safe="")
         resp = net.send("PATCH", url, provider, json_body={"is_enabled": on}, label="FastChannels channel")
     except ProviderError as exc:
         return "could not turn %s %s: %s" % (name, verb, exc)
+    except UnicodeError:
+        return "could not turn %s %s: channel id cannot be encoded" % (name, verb)
     try:
         if resp.status_code >= 400:
             return "FastChannels did not turn %s %s: HTTP %d" % (name, verb, resp.status_code)
@@ -84,12 +113,16 @@ def reconcile(provider, cfg, gen=None):
     sync = {"at": _now(), "error": "", "enabled": 0, "disabled": 0}
     errors = []
     new_owned = None
+    capture_cursor = None   # loaded from the saved state below; saved back only when loaded/advanced
     try:
         channels = fastchannels.list_channels(provider)
         by_id = {str(c.get("id")): c for c in channels}
         fc_enabled = {i: bool(c.get("is_enabled")) for i, c in by_id.items()}
         with fastchannels.state_lock(pid):
-            owned = {str(i) for i in fastchannels.load_state(pid)["owned"]}
+            loaded = fastchannels.load_state(pid)
+            owned = {str(i) for i in loaded["owned"]}
+            resolved_before = loaded["resolved"]   # what this pass may skip re-resolving (bridged captures)
+            capture_cursor = loaded.get("capture_cursor") or 0   # where this pass's capture budget starts
         # A bridged channel coax plays at the provider's DRM bridge is not DRM to coax: FC must keep it on.
         at_bridge = fastchannels.bridged(provider)
         drm = {i for i, c in by_id.items() if fastchannels.drm(c) and i not in at_bridge}
@@ -107,6 +140,8 @@ def reconcile(provider, cfg, gen=None):
                      "(the mark lapses after a week; Unblock on the Status card clears it while the stream is blocked)",
                      ", ".join("%s (%s)" % (by_id[i].get("name") or i, i) for i in seen))
         for fc_id in sorted(steps["enable"]):
+            if fastchannels.resets(pid) != gen:
+                break   # repointed mid-sync: like the resolve loop, write nothing more to the old server
             name = by_id[fc_id].get("name") or fc_id
             if fc_id in owned:
                 log.warning("FastChannels turned off %s (channel %s), which a coax channel uses (%s); turning it "
@@ -119,6 +154,8 @@ def reconcile(provider, cfg, gen=None):
             else:
                 sync["enabled"] += 1
         for fc_id in sorted(steps["disable"]):
+            if fastchannels.resets(pid) != gen:
+                break
             name = by_id[fc_id].get("name") or fc_id
             error = _patch(provider, fc_id, False, name)
             if error:
@@ -129,12 +166,53 @@ def reconcile(provider, cfg, gen=None):
         # The card counts what coax has on in FC now: an owned id FC does not list (kept in case it comes back) is
         # not a channel turned on there.
         sync["owned"] = len({i for i in new_owned if i in by_id})
+        # Persist owned now, before the long resolve loop: a shutdown mid-pass must not
+        # lose the ids this pass enabled remotely (they would leak ON in FC, unowned —
+        # plan() only disables ids the persisted owned set remembers).
+        try:
+            with fastchannels.state_lock(pid):
+                if fastchannels.resets(pid) == gen:
+                    mid = fastchannels.load_state(pid)
+                    mid["owned"] = sorted(new_owned)
+                    # The server those ids were just turned on at, saved with them: a stop
+                    # before the final save (provider removed, process stopped during the
+                    # resolve loop) must still find the address release() turns them off at.
+                    mid["provider"], mid["server"] = str(pid), fastchannels.base(provider)
+                    fastchannels.save_state(pid, mid)
+        except Exception:  # noqa: BLE001 - the final save below still records it
+            log.exception("could not persist FastChannels owned ids mid-reconcile")
         missing = sorted(wanted - set(by_id))
         if missing:
             log.warning("FastChannels no longer lists channel(s) %s used by coax channels", ", ".join(missing))
-        for fc_id in sorted((wanted & set(by_id)) - set(at_bridge)):   # the bridge plays the others
+        # This pass's capture budget, taken from a rotating start over the uncaptured bridged
+        # channels: a sorted prefix that fails transiently every pass must not spend the whole
+        # budget forever and starve the channels after it (they would never be attempted).
+        # The cursor persists in the provider state and advances past this pass's slice.
+        capture_cursor = int(capture_cursor or 0)
+        eligible = sorted(i for i in (wanted & set(by_id))
+                          if i in at_bridge and not _captured(resolved_before.get(i)))
+        bridged_attempt = set()
+        if eligible:
+            start = capture_cursor % len(eligible)
+            rotated = eligible[start:] + eligible[:start]
+            bridged_attempt = set(rotated[:BRIDGED_RESOLVE_PER_RUN])
+            capture_cursor = (start + BRIDGED_RESOLVE_PER_RUN) % len(eligible)
+        for fc_id in sorted(wanted & set(by_id)):
             if fastchannels.resets(pid) != gen:
                 break                                   # another server now: no old play addresses into its state
+            if fc_id in at_bridge:
+                # The bridge plays it; resolving it is only for the preview capture fastchannels.resolve keeps
+                # (license address and friends for the catalog's drm block). An already-captured entry is not
+                # re-fetched, and this pass's capture budget bounds the rest, one sequential resolve at a time
+                # in this thread, exactly as the loop below always ran. A failure is recorded per channel
+                # (below) and never stops the pass; a definite pairing failure is resolve's drm_unfetchable
+                # record (captured, never retried), while a transient one leaves the entry uncaptured
+                # (play address and guide id only), so this loop retries it on the next pass under the same
+                # per-run budget.
+                if _captured(resolved_before.get(fc_id)):
+                    continue
+                if fc_id not in bridged_attempt:
+                    continue
             try:
                 fastchannels.resolve(provider, fc_id, gen=gen)   # FC's play address can move; tuning then needs no retry
             except ProviderError as exc:
@@ -156,7 +234,12 @@ def reconcile(provider, cfg, gen=None):
             if new_owned is not None:
                 state["owned"] = sorted(new_owned)
             state["in_use"] = sorted(used(cfg, pid))
-            state["provider"], state["server"] = str(pid), fastchannels.base(provider)
+            state["provider"] = str(pid)
+            if fastchannels.base(provider):
+                state["server"] = fastchannels.base(provider)   # keep last-known: a cleared address must not erase it
+                state.pop("no_server_reported", None)   # address is back: a future loss reports again, once
+            if capture_cursor is not None:
+                state["capture_cursor"] = capture_cursor
             state["sync"] = sync
             fastchannels.save_state(pid, state)
     except Exception:  # noqa: BLE001
@@ -169,13 +252,29 @@ def release(provider_id, forget=False):
     from it any more. A channel turned on by hand was never coax's and stays on. Uses the address the last sync saw.
     forget: the provider was deleted, so its state file goes once nothing is left to turn off. Returns an error text."""
     pid = str(provider_id)
+    gen = fastchannels.resets(pid)   # the incarnation this release belongs to (see reconcile)
     with fastchannels.state_lock(pid):
         state = fastchannels.load_state(pid)
     owned = {str(i) for i in state["owned"]}
+    if owned and not state["server"]:
+        # Owned channels but no recorded server to turn them off at: forgetting the
+        # state would silently leak them ON in FC. Keep the record and report once,
+        # terminally (no error return: reconcile would retry this permanent case
+        # every minute forever without ever being able to fix it).
+        if not state.get("no_server_reported"):
+            log.warning("FastChannels provider %s: %d owned channel(s) recorded with no server address; "
+                        "cannot turn them off (state kept)", pid, len(owned))
+            with fastchannels.state_lock(pid):
+                _s = fastchannels.load_state(pid)
+                if fastchannels.resets(pid) == gen:
+                    _s["no_server_reported"] = True
+                    fastchannels.save_state(pid, _s)
+        return ""
     if not owned or not state["server"]:
         if forget:
             with fastchannels.state_lock(pid):
-                fastchannels.forget(pid)
+                if fastchannels.resets(pid) == gen:
+                    fastchannels.forget(pid)
         return ""
     provider = {"id": pid, "type": "fastchannels", "server": state["server"]}
     errors, left, done = [], set(), 0
@@ -200,6 +299,8 @@ def release(provider_id, forget=False):
     if errors:
         log.warning("FastChannels release of provider %s: %s", pid, "; ".join(errors))
     with fastchannels.state_lock(pid):
+        if fastchannels.resets(pid) != gen:
+            return "; ".join(errors)   # repointed mid-release: the new server's state is not ours to rewrite/forget
         if forget and not left:
             fastchannels.forget(pid)
         else:
@@ -227,11 +328,15 @@ def guide_fills(cfg, provider_id, resolved):
         if not ref or ref.get("provider") != provider_id or ref.get("stream_id") is None:
             continue
         g = channel.get("guide") or {}
-        xmltv_id = ((resolved or {}).get(str(ref["stream_id"])) or {}).get("xmltv_id") or ""
+        entry = (resolved or {}).get(str(ref["stream_id"])) or {}
+        xmltv_id = entry.get("xmltv_id") or ""
         hint = str(g.get("xmltv_id") or "").strip()
         # A Gracenote-mode guide whose only XMLTV id is this FC channel's own (the Auto-match hint a channel created
         # from an already resolved FC stream carries) is no guide yet: it is filled like an empty one.
-        own_hint = (hint and hint == xmltv_id and g.get("mode") == "gracenote"
+        # "hints" names this stream's other own ids (a preview-resolved id a channel was created
+        # with before the catalog aligned tvg_id with fc_tvg): those are replaceable hints too.
+        own_hints = {str(h) for h in entry.get("hints") or []}
+        own_hint = (hint and (hint == xmltv_id or hint in own_hints) and g.get("mode") == "gracenote"
                     and g.get("xmltv_provider") == provider_id)
         if str(g.get("station_id") or "").strip() or (hint and not own_hint):
             continue
@@ -242,15 +347,39 @@ def guide_fills(cfg, provider_id, resolved):
 
 def guide_ids(provider_id):
     """{fc_id: {"xmltv_id"}} for guide_fills: each resolved channel's, and each bridged one's FC guide id from the
-    catalog (the bridge plays those, so they are never resolved). A bridged channel only the bridge names has none
-    yet: a bridge id is never saved as a guide."""
+    catalog (a bridged channel not captured yet: reconcile resolves bridged channels for capture at most
+    BRIDGED_RESOLVE_PER_RUN per pass). A bridged channel only the bridge names has none yet: a bridge id is never
+    saved as a guide."""
     state = fastchannels.load_state(provider_id)
     ids = dict(state["resolved"])
     if state["bridged"]:
         from app.providers import catalog
+        catalogued = set()
         for s in (catalog.load(provider_id) or {}).get("streams") or []:
-            if s.get("stream_id") in state["bridged"] and s.get("fc_tvg"):
-                ids.setdefault(s["stream_id"], {"xmltv_id": s["fc_tvg"]})
+            if s.get("stream_id") in state["bridged"]:
+                catalogued.add(s["stream_id"])
+                # The catalog's FC id (feed-first) wins over a preview-resolved id: a
+                # preview id the feed never names has no programmes in any guide index,
+                # and saving it as the guide would lose the channel's listings for good.
+                # While the catalog carries no fc_tvg (feed down or absent), the preview
+                # id is withheld entirely — a later pass with the feed back fills it.
+                if s.get("fc_tvg"):
+                    entry = {"xmltv_id": s["fc_tvg"]}
+                    # Ids a channel created from this stream may already carry as its hint
+                    # (the catalog tvg-id before it aligned with fc_tvg, and the preview-
+                    # resolved id): guide_fills treats them as this stream's own replaceable
+                    # hint, so a channel seeded with one still gets the feed's guide.
+                    hints = [h for h in (s.get("tvg_id") or "", s.get("bridge_tvg") or "",
+                                         (state["resolved"].get(s["stream_id"]) or {}).get("xmltv_id") or "")
+                             if h and h != s["fc_tvg"]]
+                    if hints:
+                        entry["hints"] = sorted(set(hints))
+                    ids[s["stream_id"]] = entry
+                else:
+                    ids.pop(s["stream_id"], None)
+        for sid in list(state["bridged"]):
+            if sid not in catalogued:
+                ids.pop(sid, None)   # no catalog row at all: the preview id alone never fills
     return ids
 
 
@@ -284,8 +413,33 @@ def _fc_providers(cfg):
 
 
 def _fingerprint(cfg):
-    """What a reconcile depends on in the config: each switched-on FC provider's address and desired ids."""
-    return {p.get("id"): (p.get("server"), frozenset(desired(cfg, p.get("id")))) for p in _fc_providers(cfg)}
+    """What a reconcile depends on in the config: each switched-on FC provider's address, its DRM
+    bridge line's address (bridged() reads it: adding/removing the bridge line must schedule a
+    pass), and desired ids."""
+    def _bridge_server(p):
+        line = fastchannels.bridge_line(p)
+        return (line.get("server") or "").strip() if line else ""
+
+    def _main_slice(p):
+        # fill_guides depends on each channel's main ref + guide emptiness: reordering
+        # streams or clearing a guide must schedule a pass (desired() is a set: blind).
+        out = []
+        for ch in cfg.get("channels") or []:
+            ref = _main_ref(ch)
+            if not ref or ref.get("provider") != p.get("id"):
+                continue
+            g = ch.get("guide") or {}
+            # A guide fill writes exactly this shape (xmltv mode + this provider): normalize
+            # it to a marker so fill's own save does not schedule a redundant reconcile,
+            # while a user clearing/changing the guide still differs and schedules.
+            _filled = g.get("mode") == "xmltv" and g.get("xmltv_provider") == p.get("id") and g.get("xmltv_id")
+            out.append((ch.get("id"), str(ref.get("stream_id")), g.get("mode") or "",
+                        "filled" if _filled else (g.get("xmltv_id") or ""), g.get("station_id") or "",
+                        g.get("xmltv_provider") or ""))
+        return tuple(out)
+    return {p.get("id"): (p.get("server"), _bridge_server(p), frozenset(desired(cfg, p.get("id"))),
+                          frozenset(used(cfg, p.get("id"))), _main_slice(p))
+            for p in _fc_providers(cfg)}
 
 
 class FcSync:

@@ -27,7 +27,9 @@ import gzip
 import hashlib
 import json
 import logging
+import math
 import os
+import re
 import tempfile
 import threading
 import time
@@ -122,6 +124,12 @@ def account_token():
 
 
 def save_account(token):
+    token = str(token or "")
+    if not token or not all(33 <= ord(ch) <= 126 for ch in token):
+        # Defense in depth (the Connect poll validates first): a token travels in an
+        # Authorization header at every later fetch, so an unusable one is never kept.
+        log.warning("Plex guide: refusing to keep an unusable sign-in token")
+        return
     path = account_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     # a file of its own for each write (two sign-ins may finish at once), made readable by coax only
@@ -159,7 +167,7 @@ def address(plex, wanted, source_id=None):
     """What stands in for the source's URL: the lineup, the stations read from it and how many of their days are
     stored. The search index is rebuilt when it changes, so a station picked a minute ago, or the days a fill just
     brought, are not left out for hours."""
-    keys = hashlib.sha1("\n".join(sorted(wanted)).encode("utf-8")).hexdigest()[:12]
+    keys = hashlib.sha1("\n".join(sorted(wanted)).encode("utf-8", "surrogatepass")).hexdigest()[:12]
     stored = 0
     if source_id:
         try:
@@ -196,7 +204,10 @@ def _write_json(path, data, opener=open):
     os.close(fd)
     try:
         with opener(tmp, "wt", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+            # ensure_ascii: a lone-surrogate string from Plex JSON (\ud800 escapes) would
+            # crash a raw UTF-8 write and poison storage forever; escaped, it round-trips
+            # and the XML cleaning at write time removes it.
+            json.dump(data, f, ensure_ascii=True, separators=(",", ":"))
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -220,10 +231,27 @@ def _days(now):
 # The service's answers, reduced
 # ----------------------------------------------------------------------
 
+def _container(answer):
+    """The MediaContainer dict of a service answer ({} for any other shape: the service is
+    undocumented, a wrong-shaped 200 must degrade to empty, never raise AttributeError)."""
+    if not isinstance(answer, dict):
+        return {}
+    container = answer.get("MediaContainer")
+    return container if isinstance(container, dict) else {}
+
+
+def _dict_items(container, key):
+    """The dict items of a container list field ([] for any other shape)."""
+    items = container.get(key) if isinstance(container, dict) else None
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
 def _stations(answer):
     """[{"id", "names", "icon"}] from a lineup's channel list."""
     out, seen = [], set()
-    for ch in ((answer or {}).get("MediaContainer") or {}).get("Channel") or []:
+    for ch in _dict_items(_container(answer), "Channel"):
         key = str(ch.get("gridKey") or "")
         if not key or key in seen:
             continue
@@ -238,25 +266,58 @@ def _stations(answer):
 
 
 def _int(value):
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
-    except (TypeError, ValueError):
-        return None
+    except (TypeError, ValueError, OverflowError):
+        try:
+            return int(float(value))   # float-strings ("2.0") parse like the sibling helpers
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
+def _icon_url(value):
+    """A station/programme icon URL: http(s) only, no whitespace/control/surrogate chars."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in value):
+        return ""
+    return value if value.lower().startswith(("http://", "https://")) else ""
+
+
+def _num(value):
+    """A finite stored timestamp (0 for anything else: a corrupt kept file must not crash readers).
+    Range-checked BEFORE isfinite: math.isfinite(10**400) itself raises OverflowError."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if not (0 <= value <= 4102444800):
+        return 0
+    return value if math.isfinite(value) else 0
+
+
+def _kept_stations(raw):
+    """Kept station dicts of usable shape (str id + list names), others dropped."""
+    if not isinstance(raw, list):
+        return []
+    return [s for s in raw if isinstance(s, dict) and isinstance(s.get("id"), str) and s.get("id")
+            and isinstance(s.get("names"), list)]
 
 
 def _programs(answer):
     """One day's airings, each what its <programme> needs."""
     out = []
-    for item in ((answer or {}).get("MediaContainer") or {}).get("Metadata") or []:
+    for item in _dict_items(_container(answer), "Metadata"):
         show, title = str(item.get("grandparentTitle") or "").strip(), str(item.get("title") or "").strip()
         kind = item.get("type")
-        genres = [str(g.get("tag")) for g in item.get("Genre") or [] if isinstance(g, dict) and g.get("tag")]
+        genres = [g.get("tag") for g in _dict_items(item, "Genre") if isinstance(g.get("tag"), str) and g.get("tag")]
         aired = "".join(c for c in str(item.get("originallyAvailableAt") or "")[:10] if c.isdigit())
         year = str(item.get("year") or "")
         icon = item.get("grandparentThumb") or item.get("thumb") or ""
         if not icon:
-            for image in item.get("Image") or []:
-                if isinstance(image, dict) and image.get("type") == "coverPoster":
+            for image in _dict_items(item, "Image"):
+                if image.get("type") == "coverPoster":
                     icon = image.get("url") or ""
                     break
         base = {
@@ -272,7 +333,7 @@ def _programs(answer):
         }
         if not base["title"]:
             continue
-        for media in item.get("Media") or []:
+        for media in _dict_items(item, "Media"):
             start, stop = _int(media.get("beginsAt")), _int(media.get("endsAt"))
             if start is None or stop is None or stop <= start:
                 continue
@@ -289,29 +350,38 @@ def _stamp(ts):
     return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
 
 
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+
+
+def _clean_xml(value):
+    """XML 1.0-forbidden characters removed (incl. lone surrogates from JSON \\ud800 escapes):
+    one bad string from Plex's JSON must not make the whole guide file unparsable."""
+    return _XML_BAD.sub("", str(value or ""))
+
+
 def _channel_xml(station):
-    elem = ET.Element("channel", {"id": station["id"]})
+    elem = ET.Element("channel", {"id": _clean_xml(station["id"])})
     for name in station["names"]:
-        ET.SubElement(elem, "display-name").text = name
-    if station.get("icon"):
-        ET.SubElement(elem, "icon", {"src": station["icon"]})
+        ET.SubElement(elem, "display-name").text = _clean_xml(name)
+    if _icon_url(station.get("icon")):
+        ET.SubElement(elem, "icon", {"src": _clean_xml(_icon_url(station.get("icon")))})
     return elem
 
 
 def programme_xml(key, p):
     """One stored program as an XMLTV <programme> of channel `key`."""
-    elem = ET.Element("programme", {"start": _stamp(p["start"]), "stop": _stamp(p["stop"]), "channel": key})
-    ET.SubElement(elem, "title").text = p["title"]
+    elem = ET.Element("programme", {"start": _stamp(p["start"]), "stop": _stamp(p["stop"]), "channel": _clean_xml(key)})
+    ET.SubElement(elem, "title").text = _clean_xml(p["title"])
     if p.get("sub"):
-        ET.SubElement(elem, "sub-title").text = p["sub"]
+        ET.SubElement(elem, "sub-title").text = _clean_xml(p["sub"])
     if p.get("desc"):
-        ET.SubElement(elem, "desc").text = p["desc"]
+        ET.SubElement(elem, "desc").text = _clean_xml(p["desc"])
     if p.get("date"):
-        ET.SubElement(elem, "date").text = p["date"]
+        ET.SubElement(elem, "date").text = _clean_xml(p["date"])
     for genre in p.get("genres") or []:
-        ET.SubElement(elem, "category").text = genre
-    if p.get("icon"):
-        ET.SubElement(elem, "icon", {"src": p["icon"]})
+        ET.SubElement(elem, "category").text = _clean_xml(genre)
+    if _icon_url(p.get("icon")):
+        ET.SubElement(elem, "icon", {"src": _clean_xml(_icon_url(p.get("icon")))})
     season, episode = p.get("season"), p.get("episode")
     if episode is not None and episode > 0:
         has_season = season is not None and season > 0
@@ -326,7 +396,7 @@ def programme_xml(key, p):
     if p.get("live"):
         ET.SubElement(elem, "live")
     if p.get("rating"):
-        ET.SubElement(ET.SubElement(elem, "rating"), "value").text = p["rating"]
+        ET.SubElement(ET.SubElement(elem, "rating"), "value").text = _clean_xml(p["rating"])
     return elem
 
 
@@ -411,7 +481,7 @@ def _region_list(answer):
     """[{"id", "call_sign", "names"}] of a lineup's channels: the names a channel may go by, not the network it
     carries (every affiliate of a network would otherwise be a candidate for the network's name)."""
     out = []
-    for ch in ((answer or {}).get("MediaContainer") or {}).get("Channel") or []:
+    for ch in _dict_items(_container(answer), "Channel"):
         key = str(ch.get("gridKey") or "")
         if not key:
             continue
@@ -438,22 +508,23 @@ def region_stations(config, token, now=None):
     if not regions:
         return []
     path = stations_path(ENRICH)
-    kept = _read_json(path) or {}
-    same = kept.get("regions") == [list(r) for r in regions] and isinstance(kept.get("stations"), list)
-    if same and (not token or now - (kept.get("read_at") or 0) < STATIONS_AGE):
-        return kept["stations"]
+    kept = _read_json(path)
+    kept = kept if isinstance(kept, dict) else {}
+    kept_stations = _kept_stations(kept.get("stations"))
+    same = kept.get("regions") == [list(r) for r in regions] and bool(kept_stations)
+    if same and (not token or now - _num(kept.get("read_at")) < STATIONS_AGE):
+        return kept_stations
     if not token:
         log.info("Plex guide: Plex is not connected, so its stations cannot be read")
         return []
     if _resting(None, now):         # nothing is asked after a refusal: the last list, as when the service fails
-        return kept["stations"] if same else []
+        return kept_stations if same else []
     began = time.monotonic()
     try:
         stations = {}
         for country, postal in regions:
             _turn()
-            lineups = ((fetch("/lineups", {"country": country, "postalCode": postal}, token) or {})
-                       .get("MediaContainer") or {}).get("Lineup") or []
+            lineups = _dict_items(_container(fetch("/lineups", {"country": country, "postalCode": postal}, token)), "Lineup")
             for lineup in lineups:
                 lineup_id = guide.check_id(str(lineup.get("id") or ""), "Plex lineup id")
                 _turn()
@@ -467,7 +538,7 @@ def region_stations(config, token, now=None):
             _rest[EVERYONE] = now + (time.monotonic() - began) + REST    # from the refusal, as in _ask
         log.warning("Plex guide: the region's stations were not read (%s)%s", e,
                     "; using the last list" if same else "")
-        return kept["stations"] if same else []
+        return kept_stations if same else []
     found = sorted(stations.values(), key=lambda s: s["id"])
     _write_json(path, {"regions": [list(r) for r in regions], "read_at": now, "stations": found})
     return found
@@ -484,9 +555,54 @@ def _keys(source_id, wanted):
 
 
 def _load(source_id, key):
-    """{day: {"read_at", "programs"}} of one station, {} when nothing is stored."""
+    """{day: {"read_at", "programs"}} of one station, {} when nothing is stored. Kept shapes
+    are normalized here (the one read path): a corrupt kept file must degrade to empty days,
+    never crash store_day/_todo/_read_today with AttributeError/TypeError."""
     kept = _read_json(os.path.join(store_dir(source_id), station_file(key)), gzip.open)
-    return kept["days"] if isinstance(kept, dict) and isinstance(kept.get("days"), dict) else {}
+    days = kept.get("days") if isinstance(kept, dict) else None
+    if not isinstance(days, dict):
+        return {}
+    out = {}
+    for day, have in days.items():
+        if not isinstance(have, dict):
+            continue
+        programs = have.get("programs")
+        out[day] = {"read_at": _num(have.get("read_at")),
+                    "programs": [_clean_program(p) for p in programs if _clean_program(p) is not None]
+                    if isinstance(programs, list) else []}
+    return out
+
+
+def _clean_program(p):
+    """One kept program, normalized to what programme_xml requires (str title, sane finite
+    start<stop in gmtime range, int-or-None season/episode, list-of-str genres) or None to drop.
+    A corrupt kept entry must degrade away here, never crash build() on every refresh."""
+    if not isinstance(p, dict) or not isinstance(p.get("title"), str):
+        return None
+    start, stop = p.get("start"), p.get("stop")
+    if isinstance(start, bool) or isinstance(stop, bool) \
+            or not isinstance(start, (int, float)) or not isinstance(stop, (int, float)) \
+            or not (0 <= start < stop <= 4102444800) \
+            or not math.isfinite(start) or not math.isfinite(stop):
+        return None
+    out = dict(p)
+    out["start"], out["stop"] = start, stop
+    for key in ("sub", "desc", "date", "icon", "rating"):
+        if not isinstance(out.get(key), str):
+            out[key] = str(out.get(key) or "")
+    out["icon"] = _icon_url(out.get("icon"))
+    genres = out.get("genres")
+    _gout, _gseen = [], set()
+    if isinstance(genres, list):
+        for g in genres:
+            if isinstance(g, str) and g.strip() and g.strip().lower() not in _gseen:
+                _gseen.add(g.strip().lower())
+                _gout.append(g.strip())
+    out["genres"] = _gout[:8]
+    for key in ("season", "episode"):
+        _v = None if out.get(key) is None else _int(out.get(key))
+        out[key] = _v if _v is not None and abs(_v) <= 10 ** 6 else None
+    return out
 
 
 def _save(source_id, key, days):
@@ -497,7 +613,8 @@ def store_day(source_id, key, day, programs, now):
     """Keep one day of one station. An empty answer for a day that had programs is taken as a hiccup: they stay."""
     with _store_lock:
         days = _load(source_id, key)
-        have = days.get(day) or {}
+        have = days.get(day)
+        have = have if isinstance(have, dict) else {}
         days[day] = {"read_at": now, "programs": programs or have.get("programs") or []}
         _save(source_id, key, days)
 
@@ -533,7 +650,7 @@ def _todo(source_id, keys, now, today_only=False):
         have = stores[key].get(day)
         if not isinstance(have, dict):
             return True
-        return now - (have.get("read_at") or 0) > (NEAR_AGE if day == today else FAR_AGE)
+        return now - _num(have.get("read_at")) > (NEAR_AGE if day == today else FAR_AGE)
 
     return [(key, day) for day in (days[:1] if today_only else days) for key in keys if stale(key, day)]
 
@@ -588,9 +705,10 @@ def _station_list(source_id, lineup, token):
         except PlexGuideError as e:
             why = str(e)
     kept = _read_json(path)
-    if kept and kept.get("lineup") == lineup and kept.get("stations"):
+    kept_stations = _kept_stations(kept.get("stations")) if isinstance(kept, dict) else []
+    if isinstance(kept, dict) and kept.get("lineup") == lineup and kept_stations:
         log.warning("Plex guide %s: station list not read (%s); using the last one", source_id, why)
-        return kept["stations"]
+        return kept_stations
     raise PlexGuideError("the Plex lineup's stations could not be read: %s" % why)
 
 
@@ -604,10 +722,20 @@ def _read_today(source_id, wanted, now):
     for key in keys:
         with _store_lock:
             days = _load(source_id, key)
+        if not isinstance(days, dict):
+            days = {}
         by_start = {}
         for day in sorted(days):
-            for p in days[day].get("programs") or []:
-                by_start.setdefault(p["start"], p)
+            day_data = days.get(day)
+            plist = day_data.get("programs") if isinstance(day_data, dict) else None
+            if not isinstance(plist, list):
+                continue
+            for p in plist:
+                if isinstance(p, dict) and isinstance(p.get("start"), (int, float)) \
+                        and not isinstance(p.get("start"), bool) and math.isfinite(p["start"]) \
+                        and isinstance(p.get("stop"), (int, float)) \
+                        and not isinstance(p.get("stop"), bool) and math.isfinite(p["stop"]):
+                    by_start.setdefault(p["start"], p)
         programs[key] = [by_start[start] for start in sorted(by_start)]
     return keys, programs, asked, failed
 

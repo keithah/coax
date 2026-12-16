@@ -40,7 +40,21 @@ def results_path():
 
 def load():
     kept = plexguide._read_json(results_path())
-    return kept if isinstance(kept, dict) else {}
+    if not isinstance(kept, dict):
+        return {}
+    # Entries of usable shape only (dict with str verdict/key): station_of calls .get on
+    # them, and a missing/non-str sig simply never equals the computed one (no match).
+    # `at` is normalized to a finite number: judge_channels subtracts it from now.
+    out = {}
+    for k, v in kept.items():
+        if not isinstance(v, dict) or not isinstance(v.get("verdict"), str) \
+                or not isinstance(v.get("key"), str):
+            continue
+        entry = dict(v)
+        if "at" in entry:
+            entry["at"] = plexguide._num(entry.get("at"))
+        out[k] = entry
+    return out
 
 
 def save(results):
@@ -52,7 +66,7 @@ def _sig(ch):
     g = ch.get("guide") or {}
     parts = [str(ch.get("name") or "")] + [str(g.get(k) or "") for k in ("call_sign", "station_id", "xmltv_id",
                                                                          "xmltv_provider")]
-    return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1("\n".join(parts).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def station_of(ch, results):
@@ -126,9 +140,11 @@ def status(config):
     by what was found. matched and suggested: [{"id", "name", "station"}]; different, none and waiting (not judged
     yet, or changed since) are counts. A station set by hand counts as matched. Reads nothing from the service."""
     from app.guide import xmltv
-    kept = plexguide._read_json(plexguide.stations_path(plexguide.ENRICH)) or {}
-    titles = {s.get("id"): (s.get("names") or [s.get("call_sign") or ""])[0]
-              for s in kept.get("stations") or [] if isinstance(s, dict)}
+    kept = plexguide._read_json(plexguide.stations_path(plexguide.ENRICH))
+    kept = kept if isinstance(kept, dict) else {}
+    titles = {s.get("id"): ((s.get("names") if isinstance(s.get("names"), list) else [])
+                             or [s.get("call_sign") or ""])[0]
+              for s in plexguide._kept_stations(kept.get("stations"))}
     results = load()
     # via: which sign-in the guide reads with, "account" (the kept Connect to Plex sign-in), "server" (the Plex
     # server's own, connected before sign-ins were kept) or "" (none).

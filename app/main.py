@@ -76,6 +76,16 @@ def start_dvr_sync(store, m3u_func=None, on_pushed=None):
         return None
 
 
+def start_live_sync(store, dest, connector, prog_sync=None):
+    """Keep one dest's (Jellyfin/Emby) live tuners in step with config changes and provider refreshes."""
+    try:
+        livetv = importlib.import_module("app.livetv")
+        return livetv.LiveSyncer(store, dest, connector, prog_sync=prog_sync).register()
+    except Exception:  # noqa: BLE001 - coax works without the live syncer; the Add button still provisions
+        log.exception("%s live sync failed to start", dest)
+        return None
+
+
 def start_dvrmon(store, data_dir):
     """Watch Channels DVR activity, recordings and tuners for the Status page and keep the viewing history. It reads
     the current config on every call, so it follows the Channels DVR URL set or cleared in Settings."""
@@ -265,7 +275,16 @@ def main(argv=None):
     except Exception:  # noqa: BLE001 - coax works without the FastChannels sync
         log.exception("FastChannels sync failed to start")
         app.fcsync = None
-    app.guide = start_guide(store, lambda: app.browser.prepare())     # the browser is made in the timer's thread
+    def _guide_prepare():     # the browser is made in the timer's thread; livetv documents follow the same cadence
+        try:
+            app.browser.prepare()
+        except Exception:     # noqa: BLE001 - a failed warm-up must not skip the livetv documents this tick
+            log.exception("guide browser warm-up failed; preparing livetv guides anyway")
+        try:
+            importlib.import_module("app.guide.livetv").prepare_lineups(store.get(), app.browser, get_cfg=store.get)
+        except Exception:     # noqa: BLE001 - livetv preparation failure stays this tick's problem only
+            log.exception("livetv guide preparation failed")
+    app.guide = start_guide(store, _guide_prepare)
     app.sports = start_sports(store, app.health)
     try:
         vod = importlib.import_module("app.vod")
@@ -288,6 +307,17 @@ def main(argv=None):
         except Exception:  # noqa: BLE001 - coax works without Jellyfin and Emby
             log.exception("%s on demand failed to start", cls)
             setattr(app, dest, None)
+    # Settle one lineup's livetv programmes doc before its snapshot is taken (the same
+    # settler the server's lazy syncer wires; see app.livetv.make_prog_sync). Guarded like
+    # every other optional start here: a livetv import failure must never stop coax from
+    # binding its HTTP listener — live sync then simply settles on later passes.
+    try:
+        _prog_sync = importlib.import_module("app.livetv").make_prog_sync(lambda: app.browser, store.get)
+    except Exception:  # noqa: BLE001 - coax works without the settler
+        log.exception("the live programmes settler could not be wired; live sync proceeds unsettled")
+        _prog_sync = None
+    app.jellyfin_live = start_live_sync(store, "jellyfin", app.jellyfin, prog_sync=_prog_sync) if app.jellyfin else None
+    app.emby_live = start_live_sync(store, "emby", app.emby, prog_sync=_prog_sync) if app.emby else None
     try:
         importlib.import_module("app.snapshots").start(store)
     except Exception:  # noqa: BLE001 - backups are optional
@@ -344,7 +374,7 @@ def main(argv=None):
         if app.tunnel is not None:
             app.tunnel.stop()
         if app.fcsync is not None:
-            app.fcsync.stop()
+            app.fcsync.stop(timeout=30)   # bounded join: a mid-pass thread still finishes its save
         if app.guide is not None:
             app.guide.stop()
         if app.plex is not None:
@@ -352,6 +382,9 @@ def main(argv=None):
         for server in (app.jellyfin, app.emby):
             if server is not None:
                 server.stop()
+        for live in (app.jellyfin_live, app.emby_live):
+            if live is not None:
+                live.stop()
         try:
             scheduler = sys.modules.get("app.providers.scheduler")
             if scheduler is not None and callable(getattr(scheduler, "stop", None)):

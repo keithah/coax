@@ -96,15 +96,27 @@ def clean_query(term):
 
 def _station(raw, outside=False):
     """Normalize one station record from Channels DVR."""
-    image = raw.get("preferredImage") or {}
+    if not isinstance(raw, dict):
+        raw = {}
+
+    def _s(k):
+        v = raw.get(k)
+        return v if isinstance(v, str) else ""
+
+    image = raw.get("preferredImage") if isinstance(raw.get("preferredImage"), dict) else {}
     return {
-        "station_id": str(raw.get("stationId") or ""),
-        "call_sign": raw.get("callSign") or "",
-        "name": raw.get("name") or "",
-        "type": raw.get("type") or "",
-        "affiliate": raw.get("affiliateCallSign") or "",
-        "langs": [l for l in (raw.get("bcastLangs") or []) if isinstance(l, str)],
-        "logo": (image.get("uri") or "") if isinstance(image, dict) else "",
+        "station_id": str(raw.get("stationId") or "") if isinstance(raw.get("stationId"), (str, int)) \
+            and not isinstance(raw.get("stationId"), bool) else "",
+        "call_sign": _s("callSign"),
+        "name": _s("name"),
+        "type": _s("type"),
+        "affiliate": _s("affiliateCallSign"),
+        "langs": [l for l in (raw.get("bcastLangs") if isinstance(raw.get("bcastLangs"), list) else [])
+                  if isinstance(l, str)],
+        "logo": image.get("uri").strip() if isinstance(image.get("uri"), str)
+        and image.get("uri").strip().lower().startswith(("http://", "https://"))
+        and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF
+                    for c in image.get("uri").strip()) else "",
         "lineups": [],
         "countries": [],
         "outside": outside,
@@ -134,10 +146,12 @@ def search(cdvr_url, query):
         except GracenoteError as e:      # one form failing does not lose the others
             failed = e
             continue
-        for r in result if isinstance(result, list) else []:
-            if isinstance(r, dict) and r.get("stationId") and str(r["stationId"]) not in seen:
-                seen.add(str(r["stationId"]))
-                out.append(_station(r, outside=True))
+        for r in (result if isinstance(result, list) else []):
+            if isinstance(r, dict):
+                _st = _station(r, outside=True)
+                if _st["station_id"] and _st["station_id"] not in seen:
+                    seen.add(_st["station_id"])
+                    out.append(_st)
     if not out and failed is not None:
         raise failed
     return out
@@ -164,7 +178,10 @@ def build_index(cdvr_url, country, postal):
                              "Check the postal code (UK uses the outward code only, e.g. SW1A).")
     stations = {}
     for lineup in lineups:
-        lineup_id = lineup.get("lineupId")
+        if not isinstance(lineup, dict):
+            continue
+        _lid = lineup.get("lineupId")
+        lineup_id = str(_lid) if isinstance(_lid, (str, int)) and not isinstance(_lid, bool) and str(_lid) else ""
         if not lineup_id:
             continue
         label = f"{lineup.get('name') or lineup_id} {lineup.get('location') or ''}".strip()
@@ -175,10 +192,13 @@ def build_index(cdvr_url, country, postal):
         except GracenoteError as e:
             log.warning("Skipping lineup %s: %s", lineup_id, e)
             continue
-        for raw in carried:
-            if not isinstance(raw, dict) or not raw.get("stationId"):
+        for raw in carried if isinstance(carried, list) else []:
+            if not isinstance(raw, dict):
                 continue
-            st = stations.setdefault(str(raw["stationId"]), _station(raw))
+            _st = _station(raw)
+            if not _st["station_id"]:
+                continue
+            st = stations.setdefault(_st["station_id"], _st)
             if label not in st["lineups"]:
                 st["lineups"].append(label)
 
@@ -221,14 +241,17 @@ def build_index(cdvr_url, country, postal):
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         for aff, found in pool.map(network, sorted(nets)):
             for net in found:
-                if net["type"] != "Digital Broadcast Network" or net["station_id"] in stations:
+                if net["type"] != "Digital Broadcast Network" or not net["station_id"] \
+                        or net["station_id"] in stations:
                     continue
                 net = dict(net, outside=False, lineups=sorted(nets[aff]))
                 stations[net["station_id"]] = net
 
     # An unknown postal code silently returns only nationwide satellite lineups.
-    local = any((lu.get("type") or "").upper() in ("OTA", "CABLE", "VMVPD")
-                and not (lu.get("lineupId") or "").endswith("-AFN-X")
+    local = any(isinstance(lu, dict)
+                and (lu.get("type") if isinstance(lu.get("type"), str) else "").upper() in ("OTA", "CABLE", "VMVPD")
+                and not (str(lu.get("lineupId")) if isinstance(lu.get("lineupId"), (str, int))
+                         and not isinstance(lu.get("lineupId"), bool) else "").endswith("-AFN-X")
                 for lu in lineups)
     for st in stations.values():
         st["countries"] = [country]
@@ -264,9 +287,13 @@ def load_index(cdvr_url, country, postal, cache_dir=None, rebuild=False):
         try:
             with open(path, encoding="utf-8") as f:
                 index = json.load(f)
-            if time.time() - index.get("built", 0) < INDEX_MAX_AGE and "stations" in index:
+            if not isinstance(index, dict):
+                raise ValueError("index cache is not an object")
+            _built = index.get("built")
+            _built = _built if isinstance(_built, (int, float)) and not isinstance(_built, bool) else 0
+            if time.time() - _built < INDEX_MAX_AGE and isinstance(index.get("stations"), dict):
                 return index
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):
             pass
     index = build_index(cdvr_url, country, postal)
     try:
@@ -301,13 +328,18 @@ def tv_lineups(cdvr_url, countries):
             failed = e
             continue
         for lu in found if isinstance(found, list) else []:
-            lid = lu.get("lineupId")
-            if not lid or lid in seen or (lu.get("type") or "").upper() == "OTA":
+            if not isinstance(lu, dict):
+                continue
+            _lid = lu.get("lineupId")
+            lid = str(_lid) if isinstance(_lid, (str, int)) and not isinstance(_lid, bool) and str(_lid) else ""
+            _type = lu.get("type") if isinstance(lu.get("type"), str) else ""
+            if not lid or lid in seen or _type.upper() == "OTA":
                 continue
             seen.add(lid)
-            name, where = lu.get("name") or lid, lu.get("location") or ""
+            name = lu.get("name") if isinstance(lu.get("name"), str) and lu.get("name") else lid
+            where = lu.get("location") if isinstance(lu.get("location"), str) else ""
             out.append({"id": lid, "name": name if where in name else f"{name} {where}".strip(),
-                        "type": lu.get("type") or ""})
+                        "type": _type})
     if failed and not out:
         raise failed
     return out
@@ -325,19 +357,24 @@ def fetch_numbers(cdvr_url, lineup_id, cache_dir=None, timeout=TIMEOUT):
     rows = _get_json(f"{_base(cdvr_url)}/dvr/guide/stations/{urllib.parse.quote(lineup_id)}", timeout) or []
     stations, calls, station_calls, affiliates, hd_numbers = {}, {}, {}, {}, set()
     for r in rows if isinstance(rows, list) else []:
-        num = str(r.get("channel") or "").strip() if isinstance(r, dict) else ""
-        if not re.match(r"^\d+(\.\d+)?$", num):
+        if not isinstance(r, dict):
             continue
-        sid = str(r.get("stationId") or "")
+        num = str(r.get("channel") or "").strip()
+        if not re.match(r"^[0-9]{1,9}(\.[0-9]{1,6})?$", num):
+            continue
+        _sid_raw = r.get("stationId")
+        sid = str(_sid_raw) if isinstance(_sid_raw, (str, int)) and not isinstance(_sid_raw, bool) else ""
         stations.setdefault(sid, num)
-        if str((r.get("videoQuality") or {}).get("videoType") or "").upper() == "HDTV":
+        _vq = r.get("videoQuality") if isinstance(r.get("videoQuality"), dict) else {}
+        if str(_vq.get("videoType") or "").upper() == "HDTV":
             # The lineup's own SD/HD marker: catches feeds the callsign heuristic misses (TMS Pacific
             # pairs like HISTP 62 SDTV / HSTRYHP 1478 HDTV, where the HD suffix is HP, not HD).
             hd_numbers.add(num)
-        if r.get("callSign"):
-            calls.setdefault(str(r["callSign"]).upper(), num)
-            station_calls.setdefault(sid, str(r["callSign"]).upper())
-        if r.get("affiliateId"):   # KTVU is FOX here: the network's own station is found beside it
+        if isinstance(r.get("callSign"), str) and r.get("callSign"):
+            calls.setdefault(r["callSign"].upper(), num)
+            station_calls.setdefault(sid, r["callSign"].upper())
+        if isinstance(r.get("affiliateId"), (str, int)) and not isinstance(r.get("affiliateId"), bool) \
+                and str(r.get("affiliateId")):   # KTVU is FOX here: the network's own station is found beside it
             aid = str(r["affiliateId"])
             affiliates[aid] = min(affiliates.get(aid, num), num, key=float)
     if not stations:
@@ -380,6 +417,17 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
                 if not all(isinstance(k, str) and isinstance(v, str)
                            for k, v in data.setdefault(key, {}).items()):
                     raise TypeError(f"{key} is not a map of strings")
+            # Number values must be in the format fetch_numbers writes: a hand-edited cache
+            # with a non-numeric number would crash number_for's float() on every read.
+            _num_ok = lambda v: isinstance(v, str) and re.fullmatch(r"[0-9]{1,9}(\.[0-9]{1,6})?", v or "") is not None
+            if not all(_num_ok(v) for v in data["stations"].values()) \
+                    or not all(_num_ok(v) for v in data["calls"].values()) \
+                    or not all(_num_ok(v) for v in data["affiliates"].values()):
+                raise TypeError("channel numbers are not numeric")
+            if isinstance(data.get("hd"), list):
+                data["hd"] = [v for v in data["hd"] if _num_ok(v)]
+            elif "hd" in data:
+                data["hd"] = []
             # The numbers of HD feeds: the lineup's own HDTV markers from fetch_numbers, plus the
             # callsign-derived set (CNNHD, KTVU-DT) for caches written before the marker was stored.
             # Where a network has an SD and an HD number, the HD one is used (_hd_first).
@@ -505,22 +553,26 @@ def lineup_index(cdvr_url, countries, cache_dir=None, rebuild=False):
             log.warning("No lineups for %s %s: %s", country, postal, e)
             problems.append(f"{country} {postal}: {e}")
             continue
-        total += index.get("lineups", 0)
+        total += index.get("lineups") if isinstance(index.get("lineups"), (int, float)) \
+            and not isinstance(index.get("lineups"), bool) else 0
         if not index.get("local", True):
             problems.append(f"{country} {postal}: only nationwide satellite lineups were found; "
                             "the postal code may be wrong.")
         for sid, st in index["stations"].items():
-            have = merged.get(sid)
-            if have is None:
-                merged[sid] = dict(st, lineups=list(st["lineups"]),
-                                   countries=list(st.get("countries") or [country]))
+            if not isinstance(st, dict):
                 continue
-            have["lineups"] += [x for x in st["lineups"] if x not in have["lineups"]]
-            for c in st.get("countries") or [country]:
+            _lus = st.get("lineups") if isinstance(st.get("lineups"), list) else []
+            have = merged.get(sid)
+            _countries = st.get("countries") if isinstance(st.get("countries"), list) else [country]
+            if have is None:
+                merged[sid] = dict(st, lineups=list(_lus), countries=list(_countries))
+                continue
+            have["lineups"] += [x for x in _lus if x not in have["lineups"]]
+            for c in _countries:
                 if c not in have["countries"]:
                     have["countries"].append(c)
             for key in ("name", "type", "call_sign", "logo"):
-                have[key] = have[key] or st.get(key, "")
+                have[key] = have.get(key) or st.get(key, "")
     if countries and not merged and problems:
         raise GracenoteError("Gracenote returned no lineups for any selected country: "
                              + "; ".join(problems))
@@ -760,6 +812,23 @@ class Matcher:
             self.stations = list(stations.values())
         else:
             self.stations = list(stations or [])
+            self.by_id = {s["station_id"]: s for s in self.stations}
+        # Junk cache entries (non-dict, non-str fields) are dropped: matching reads str fields unguarded.
+        # Kept stations get their list/str fields coerced to the shapes matching tolerates.
+        _cleaned = []
+        for s in self.stations:
+            if not isinstance(s, dict) or not isinstance(s.get("station_id"), str) or not s.get("station_id") \
+                    or not isinstance(s.get("call_sign"), str) or not isinstance(s.get("name"), str):
+                continue
+            s = dict(s)
+            s["lineups"] = s.get("lineups") if isinstance(s.get("lineups"), list) else []
+            s["langs"] = s.get("langs") if isinstance(s.get("langs"), list) else []
+            for _k in ("type", "affiliate", "logo"):
+                if not isinstance(s.get(_k), str):
+                    s[_k] = ""
+            _cleaned.append(s)
+        self.stations = _cleaned
+        if isinstance(stations, dict):
             self.by_id = {s["station_id"]: s for s in self.stations}
         # A lineup can still carry a retired or placeholder record: by_id keeps it, matching never offers it.
         self.stations = [s for s in self.stations if not retired(s)]
@@ -1026,7 +1095,13 @@ def cached_matcher(countries, cache_dir=None):
             stations = {}
             for p, _ in key:
                 with open(p, encoding="utf-8") as f:
-                    stations.update(json.load(f).get("stations") or {})
+                    _data = json.load(f)
+                if not isinstance(_data, dict):
+                    raise ValueError("lineup index cache is not an object")
+                _stations = _data.get("stations") or {}
+                if not isinstance(_stations, dict):
+                    raise ValueError("lineup index cache stations is not an object")
+                stations.update(_stations)
             _cached.update(key=key, matcher=Matcher(stations))
         return _cached["matcher"]
     except (OSError, ValueError) as e:
