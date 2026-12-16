@@ -115,7 +115,7 @@ def _write_json_atomic(path, data):
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-", suffix=".json")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
+            json.dump(data, f, ensure_ascii=True)   # ascii: a surrogate id must not crash the strict UTF-8 write
         _atomic_replace(tmp, path)
     except BaseException:
         _unlink(tmp)

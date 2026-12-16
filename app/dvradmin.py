@@ -31,6 +31,7 @@ of the downloaded zip. Those four remain core+routes only, no UI yet.
 """
 
 import logging
+import re
 import tempfile
 import threading
 import time
@@ -44,6 +45,14 @@ from app import channels_dvr
 
 log = logging.getLogger("coax.dvr")
 
+_SURROGATES = re.compile("[\ud800-\udfff]")
+
+
+def _has_surrogate(value):
+    """Lone surrogates pass every char check below but crash quote()/urlencode()'s UTF-8
+    encode (a 500, not a 400): validators reject them, DVR-returned paths strip them."""
+    return isinstance(value, str) and _SURROGATES.search(value) is not None
+
 CLIENTS_PATH = "/dvr/clients/info"
 
 
@@ -55,7 +64,7 @@ def backups_list(cfg, call=None):
     info = call(cfg, "GET", "/dvr")
     info = info if isinstance(info, dict) else {}
     path = info.get("path") or ""
-    database = str(path).rstrip("/") + "/Database"
+    database = _SURROGATES.sub("", str(path).rstrip("/")) + "/Database"   # a surrogate DVR path must not crash urlencode
     rows = call(cfg, "GET", "/backups?" + urlencode({"Path": database, "stats": "false"}))
     backups = [{"name": row.get("Name"), "time": row.get("Time")} if isinstance(row, dict)
                else {"name": None, "time": None} for row in (rows or [])]
@@ -274,7 +283,7 @@ def _cid(cid):
     ``/``, ``\\`` or NUL, and neither ``.`` nor ``..`` (``"global"`` passes like any id).
     Anything else is a DvrError 400 before any DVR call."""
     if not isinstance(cid, str) or not cid or len(cid) > 128 or "/" in cid or "\\" in cid \
-            or "\x00" in cid or cid in (".", ".."):
+            or "\x00" in cid or cid in (".", "..") or _has_surrogate(cid):
         raise channels_dvr.DvrError("invalid Channels DVR client id %r" % (cid,), 400)
     return cid
 
@@ -288,7 +297,7 @@ def _key(key):
     and stays, so ordinary dotted keys reach the DVR byte-identical. Anything else is a
     DvrError 400 before any DVR call."""
     if not isinstance(key, str) or not key or len(key) > 200 or "/" in key \
-            or key in (".", "..") \
+            or key in (".", "..") or _has_surrogate(key) \
             or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in key):
         raise channels_dvr.DvrError("invalid client setting key %r" % (key,), 400)
     return key
@@ -329,6 +338,8 @@ def set_client_setting(cfg, cid, key, value, call=None):
     key = _key(key)
     if value is not None and not isinstance(value, str):
         raise channels_dvr.DvrError("client setting value must be a string or null", 400)
+    if _has_surrogate(value):
+        raise channels_dvr.DvrError("invalid client setting value %r" % (value,), 400)
     if value in (".", ".."):
         # quote(value, safe="") leaves dots bare (unreserved), so a dot-segment value
         # would rewrite the request path itself instead of naming a value under the key.
@@ -395,8 +406,8 @@ def copy_settings(cfg, src, dst, call=None):
     for key in sorted(source):
         try:
             set_client_setting(cfg, dst, key, _setting_string(source[key]), call=call)
-        except channels_dvr.DvrError as exc:
-            failures.append({"key": key, "error": exc.message})
+        except (channels_dvr.DvrError, UnicodeError) as exc:   # never raises: one bad key/value must not strand the rest
+            failures.append({"key": key, "error": getattr(exc, "message", str(exc))})
         else:
             applied.append(key)
     return {"applied": applied, "failures": failures}
@@ -424,8 +435,8 @@ def reset_settings(cfg, cid, call=None):
             continue
         try:
             set_client_setting(cfg, cid, key, None, call=call)
-        except channels_dvr.DvrError as exc:
-            failures.append({"key": key, "error": exc.message})
+        except (channels_dvr.DvrError, UnicodeError) as exc:   # never raises: one bad key/value must not strand the rest
+            failures.append({"key": key, "error": getattr(exc, "message", str(exc))})
         else:
             reset.append(key)
     skipped = [key for key in (NAVIGATION_ITEMS_KEY, CHANNEL_COLLECTIONS_KEY) if key in current]
@@ -485,7 +496,7 @@ def _backup_name(name):
     backup filename like ``backup-2026-12-11.zip``; spaces are fine, they are urlencoded.
     Anything else is a DvrError 400 before any DVR call."""
     if not isinstance(name, str) or not name or "/" in name or ".." in name \
-            or name == "." \
+            or name == "." or _has_surrogate(name) \
             or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
         raise channels_dvr.DvrError("invalid Channels DVR backup name %r" % (name,), 400)
     return name

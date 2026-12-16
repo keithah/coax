@@ -32,7 +32,7 @@ _ID_CHECK = (0xA, 0x5, 0xF, 0x6, 0x7, 0xC, 0x1, 0xB, 0x9, 0x2, 0x8, 0xD, 0x4, 0x
 def device_id(lineup_id):
     """Eight hex digits, stable per lineup (Plex keeps its DVR setup by device id), with the last digit set so
     the id passes libhdhomerun's hdhomerun_discover_validate_device_id, as a real tuner's does."""
-    n = zlib.crc32(("coax-" + str(lineup_id)).encode("utf-8")) & 0xFFFFFFF0
+    n = zlib.crc32(("coax-" + _SURROGATES.sub("", str(lineup_id))).encode("utf-8")) & 0xFFFFFFF0
     check = 0
     for shift in (28, 20, 12, 4):
         check ^= _ID_CHECK[(n >> shift) & 0xF]

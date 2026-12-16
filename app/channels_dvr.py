@@ -455,7 +455,11 @@ def schedule(cfg, lineup_id, number, start, posted=None):
 def unschedule(cfg, job_id):
     """Delete a Channels DVR recording job (DELETE /dvr/jobs/<id>, the call of Channels DVR's own web UI, which also
     takes a 404 as done)."""
-    _call(cfg, "DELETE", "/dvr/jobs/%s" % quote(str(job_id), safe=""), missing_ok=True)
+    try:
+        _path = "/dvr/jobs/%s" % quote(str(job_id), safe="")
+    except UnicodeError:
+        raise DvrError("invalid recording job id %r" % (job_id,), 400) from None
+    _call(cfg, "DELETE", _path, missing_ok=True)
 
 
 def _game_ids(games):

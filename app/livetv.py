@@ -861,8 +861,9 @@ class LiveSyncer:
         try:
             return self._add_locked(lineup_id)
         except jellyfinmod.JellyfinError as exc:
-            if exc.status == 409 and "changed during provisioning" in str(exc):
-                raise   # the recheck already discarded owed deliberately (lineup no longer opted in)
+            if exc.status == 409 and ("changed during provisioning" in str(exc)
+                                      or "switched off during provisioning" in str(exc)):
+                raise   # the recheck already recorded owed/results deliberately (discard or gate pause)
             with self._state_lock:
                 self._owed.add(lineup_id)
                 self._persist_locked()
