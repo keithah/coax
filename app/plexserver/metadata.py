@@ -63,9 +63,11 @@ def _clean_scalars(d):
         if v == v and abs(v) < 10 ** 15:
             out[k] = v
     for k in ("ratingImage", "audienceRatingImage"):
-        # Rating images are https URLs or service scheme identifiers (rottentomatoes://…):
-        # either way no whitespace/control/surrogates, and a scheme with //.
-        if k in out and not re.fullmatch(r"[a-z][a-z0-9+.-]*://\S+", out[k]):
+        # Rating images are https URLs or the known service scheme (rottentomatoes://…):
+        # no other schemes, no whitespace/control/surrogate characters.
+        if k in out and not (re.fullmatch(r"(?:https|rottentomatoes)://\S+", out[k])
+                             and not any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF
+                                         for c in out[k])):
             del out[k]
     return out
 _SPACE = re.compile(r"\s+")
@@ -97,7 +99,7 @@ def _https(url):
     url = (url or "").strip() if isinstance(url, str) else ""
     if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in url):
         return ""
-    return url if url.startswith("https://") else ""
+    return url if url.lower().startswith("https://") else ""
 
 
 def extract(item):

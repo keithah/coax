@@ -468,12 +468,13 @@ def _se(value):
     if isinstance(value, bool):
         return 0
     try:
-        return int(value)
+        got = int(value)
     except (TypeError, ValueError, OverflowError):
         try:
-            return int(float(value))
+            got = int(float(value))
         except (TypeError, ValueError, OverflowError):
             return 0
+    return got if abs(got) <= 10 ** 6 else 0
 
 
 def numbered(episodes):

@@ -2231,7 +2231,7 @@ def _find(p, sides, guide, now):
         return {"source": "gracenote", "id": g["program"], "title": g["title"], "name": g["event"] or p["event"],
                 "place": espn["place"] if same else "", "summary": g["summary"], "image": g["image"],
                 "start": g["start"], "stop": g["stop"],
-                "categories": list(dict.fromkeys(g["genres"] + g["categories"])), "live": g["live"],
+                "categories": _dedupe_genres(g["genres"] + g["categories"]), "live": g["live"],
                 "new": g["new"], "game_id": "espn:" + espn["id"] if near else "gracenote:" + g["program"]}
     if espn is None:
         return None
@@ -2405,6 +2405,19 @@ def _stamp(when):
 
 
 _XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+
+
+def _dedupe_genres(values):
+    """Category strings, stripped, deduped case-insensitively (first spelling wins)."""
+    out, seen = [], set()
+    for v in values or []:
+        if not isinstance(v, str):
+            continue
+        v = v.strip()
+        if v and v.lower() not in seen:
+            seen.add(v.lower())
+            out.append(v)
+    return out
 
 
 def _clean_xml(value):
@@ -2677,7 +2690,7 @@ def _team_airing(team, guide, zone, logo):
         game.update(source="gracenote", id=found["program"], title=found["title"] or game["title"],
                     name=found["event"] or name, summary=found["summary"], image=found["image"] or game["image"],
                     start=found["start"], stop=found["stop"],
-                    categories=list(dict.fromkeys(found["genres"] + found["categories"])),
+                    categories=_dedupe_genres(found["genres"] + found["categories"]),
                     live=found["live"], new=found["new"])
     return game_airing(p, game, guide, zone, logo, team_ids=False)
 
@@ -2708,7 +2721,7 @@ def game_airing(p, game, guide, zone, logo="", team_ids=True):
     return {"title": title, "name": name, "desc": desc,
             "image": game["image"] or logo or guide.espn.logo(p["league"], p), "kickoff": game["start"],
             "start": start, "stop": stop or start + datetime.timedelta(hours=GENERIC_HOURS),
-            "categories": list(dict.fromkeys([c for c in game["categories"] if c] + list(CATEGORIES))),
+            "categories": _dedupe_genres([c for c in game["categories"] if c] + list(CATEGORIES)),
             "live": game["live"], "new": game["new"], "teams": ids,
             "key": game_key(game.get("game_id") or "%s:%s" % (game["source"], game["id"]), p["notes"])}
 
@@ -2724,7 +2737,7 @@ def _airing(p, game, guide, zone):
         key = p["key"] if p["kind"] == "event" else _identity(p["league"], p["label"],
                                                               game["start"].astimezone(zone).date(), p["event"],
                                                               p["notes"])
-        cats = list(dict.fromkeys(game["genres"] + game["categories"] + list(CATEGORIES)))
+        cats = _dedupe_genres(game["genres"] + game["categories"] + list(CATEGORIES))
         return {"title": game["title"] or name, "name": name, "desc": (game["summary"] or name) + notes,
                 "image": game["image"] or guide.espn.logo(p["league"], p), "kickoff": game["start"],
                 "start": game["start"],

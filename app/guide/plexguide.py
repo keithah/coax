@@ -271,7 +271,20 @@ def _int(value):
     try:
         return int(value)
     except (TypeError, ValueError, OverflowError):
-        return None
+        try:
+            return int(float(value))   # float-strings ("2.0") parse like the sibling helpers
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
+def _icon_url(value):
+    """A station/programme icon URL: http(s) only, no whitespace/control/surrogate chars."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in value):
+        return ""
+    return value if value.lower().startswith(("http://", "https://")) else ""
 
 
 def _num(value):
@@ -350,8 +363,8 @@ def _channel_xml(station):
     elem = ET.Element("channel", {"id": _clean_xml(station["id"])})
     for name in station["names"]:
         ET.SubElement(elem, "display-name").text = _clean_xml(name)
-    if station.get("icon"):
-        ET.SubElement(elem, "icon", {"src": _clean_xml(station["icon"])})
+    if _icon_url(station.get("icon")):
+        ET.SubElement(elem, "icon", {"src": _clean_xml(_icon_url(station.get("icon")))})
     return elem
 
 
@@ -367,8 +380,8 @@ def programme_xml(key, p):
         ET.SubElement(elem, "date").text = _clean_xml(p["date"])
     for genre in p.get("genres") or []:
         ET.SubElement(elem, "category").text = _clean_xml(genre)
-    if p.get("icon"):
-        ET.SubElement(elem, "icon", {"src": _clean_xml(p["icon"])})
+    if _icon_url(p.get("icon")):
+        ET.SubElement(elem, "icon", {"src": _clean_xml(_icon_url(p.get("icon")))})
     season, episode = p.get("season"), p.get("episode")
     if episode is not None and episode > 0:
         has_season = season is not None and season > 0
@@ -577,6 +590,7 @@ def _clean_program(p):
     for key in ("sub", "desc", "date", "icon", "rating"):
         if not isinstance(out.get(key), str):
             out[key] = str(out.get(key) or "")
+    out["icon"] = _icon_url(out.get("icon"))
     genres = out.get("genres")
     _gout, _gseen = [], set()
     if isinstance(genres, list):
@@ -586,7 +600,8 @@ def _clean_program(p):
                 _gout.append(g.strip())
     out["genres"] = _gout
     for key in ("season", "episode"):
-        out[key] = None if out.get(key) is None else _int(out.get(key))
+        _v = None if out.get(key) is None else _int(out.get(key))
+        out[key] = _v if _v is not None and abs(_v) <= 10 ** 6 else None
     return out
 
 

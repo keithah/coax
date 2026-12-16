@@ -340,22 +340,32 @@ def _stamp(text):
 
 
 def _image(thumb):
-    if thumb.startswith("http"):
+    if not isinstance(thumb, str):
+        return ""
+    thumb = thumb.strip()
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in thumb):
+        return ""
+    if thumb.lower().startswith(("http://", "https://")):
         return thumb
-    return "https:" + thumb if thumb.startswith("//") else "https://zpmc.tmsimg.com/assets/%s.jpg" % thumb
+    if thumb.startswith("//"):
+        return "https:" + thumb
+    if "://" in thumb or thumb.lower().startswith(("http:", "https:")):
+        return ""   # a junk scheme (http:javascript:…, httpxyz://…) is not a bare asset id
+    return "https://zpmc.tmsimg.com/assets/%s.jpg" % thumb
 
 
 def _season_int(value):
-    """A season/episode number as a safe int (0 for junk/bool/inf): grid JSON is untrusted."""
+    """A season/episode number as a safe int (0 for junk/bool/inf/huge): grid JSON is untrusted."""
     if isinstance(value, bool):
         return 0
     try:
-        return int(value)
+        got = int(value)
     except (TypeError, ValueError, OverflowError):
         try:
-            return int(float(value))
+            got = int(float(value))
         except (TypeError, ValueError, OverflowError):
             return 0
+    return got if abs(got) <= 10 ** 6 else 0
 
 
 def programme_xml(event):

@@ -1336,7 +1336,7 @@ class PlexHandler(BaseHTTPRequestHandler):
     def _image(self, key, which):
         finder = getattr(self.library, "image_url", None)
         target = finder(key, which) if callable(finder) else None
-        if target and str(target).startswith(("http://", "https://")):
+        if target and str(target).lower().startswith(("http://", "https://")):
             try:
                 body, content_type = self.service.small_image(target, which in ("art", "backdrop"))
                 return self._send(200, body, content_type, (("Cache-Control", "max-age=86400"),))
