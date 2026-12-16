@@ -41,6 +41,14 @@ class StatusCardFixes(unittest.TestCase):
         self.hub.feed_disabled(1, "p1", "B")
         self.assertEqual(tuple(self.session.cur_key), ("p1", "C"))
 
+    def test_a_stream_re_enabled_before_the_notification_keeps_playing(self):
+        # Rounds 27/31: the notification from an earlier disable arrives after a later save
+        # re-enabled the stream: feed_disabled reads the current config, sees B enabled again,
+        # and the session playing it is not moved.
+        self.assertEqual(self.session.stream_id, "B")
+        self.assertIsNone(self.hub.feed_disabled(1, "p1", "B"))
+        self.assertEqual(tuple(self.session.cur_key), ("p1", "B"))
+
     def test_the_badge_counts_the_stream_playing_now_in_the_current_order(self):
         self.assertEqual(self.card()["stream_no"], 2)        # the tune skipped blocked A: not "Main stream"
         streams = self.cfg["channels"][0]["streams"]

@@ -221,7 +221,7 @@ def _claim_pool(rows, reserved=(), whole=False):
     return out
 
 
-def numbered(config, lineup_id):
+def numbered(config, lineup_id, stations_out=None):
     """(channel, channel number, name) for each channel m3u() lists for a lineup, in its order. A lineup with a start
     number numbers its channels in its own order from there; a lineup with a TV lineup (number_lineup) takes that
     lineup's numbers (_real_numbers); else a channel keeps its own number ("" for none)."""
@@ -233,7 +233,8 @@ def numbered(config, lineup_id):
              and bool((config.get("sports") or {}).get("guide")))
     if lineup.get("number_lineup"):
         reserved = set()
-        return _claim_pool(_real_numbers(config, lineup, entries, reserved_out=reserved) + games(config, lineup),
+        return _claim_pool(_real_numbers(config, lineup, entries, reserved_out=reserved,
+                                          stations_out=stations_out) + games(config, lineup),
                            reserved, whole)
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
@@ -312,7 +313,7 @@ def grouped(config, lineup_id):
                                     if g))) for ch, _p, _n in entries]
 
 
-def _real_numbers(config, lineup, entries, carried=None, reserved_out=None):
+def _real_numbers(config, lineup, entries, carried=None, reserved_out=None, stations_out=None):
     """Numbers from a real TV lineup (number_lineup, e.g. Xfinity), claimed in this order, each in coax order:
 
     1. a channel on an HDHomeRun tuner keeps the tuner's number (unless the lineup's tuner_numbers is off);
@@ -331,6 +332,8 @@ def _real_numbers(config, lineup, entries, carried=None, reserved_out=None):
     from app.guide import gracenote
     cdvr = ((config.get("channels_dvr") or {}).get("url") or "").strip()
     numbers = gracenote.lineup_numbers(cdvr, lineup["number_lineup"])
+    if stations_out is not None:
+        stations_out.append(bool(numbers.get("stations")))   # the one read numbering itself used
     if not numbers.get("stations"):
         if reserved_out is not None:
             from app.sports import guide as _sports

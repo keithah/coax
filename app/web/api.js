@@ -34,6 +34,8 @@ export const routes = {
   channelsBulkUpdate: () => "/api/channels/bulk-update",
   channelsBulkDelete: () => "/api/channels/bulk-delete",
   channelsReorder: () => "/api/channels/reorder",
+  channelsStreamOrders: () => "/api/channels/stream-orders",
+  lineupView: () => "/api/lineupview",
   channelsAutonumber: () => "/api/channels/auto-number",
   channelsApply: () => "/api/channels/apply",
   automatchStart: () => "/api/automatch/start",
@@ -278,6 +280,9 @@ export const api = {
   bulkUpdate: (ids, set) => post(routes.channelsBulkUpdate(), { ids, set }),
   bulkDelete: (ids) => post(routes.channelsBulkDelete(), { ids }),
   reorder: (ids) => post(routes.channelsReorder(), { ids }),
+  lineupView: () => get(routes.lineupView(), { timeout: 60000 }),
+  // items: [{id, was: [ref], streams: [ref]}], ref {provider, stream_id}; {updated: [ids], stale: [ids]}
+  streamOrders: (items) => post(routes.channelsStreamOrders(), { items }),
   autonumber: (body) => post(routes.channelsAutonumber(), body),
   // Auto-match runs as a background job (start + poll): {channel_id: {guide: [...], backups: [...]}}
   automatchStart: (ids) => post(routes.automatchStart(), { ids }),

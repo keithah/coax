@@ -12,6 +12,7 @@ DVR endpoints used (all JSON, values are strings):
   GET  /providers/m3u/sources/{key}            read a source
   POST /providers/m3u/sources/{key}/refresh    reload the source's channel list
   GET  /dvr/lineups                            {"M3U-<key>": "<lineup id>", ...}
+  GET  /devices                                every source and its channels (devices: the Channels page's check)
   PUT  /dvr/lineups/{lineup id}                download guide data for that lineup
   PUT  /dvr/guide?force=true                   refresh every guide source (after a renumber, see force_guide)
   GET  /devices/M3U-{key}/channels             the channels the DVR has for a source (a new game channel, see has_channels)
@@ -43,7 +44,7 @@ LOOKUP_DELAY = 2.0        # seconds between lookups (tests set 0)
 TUNERS = "6"
 TICK_SECONDS = 300        # the syncer looks again this often with no config change (game channels come and go, a dated stream name ages out)
 GAME_CHECK_DELAY = 60     # a new game channel's programs are looked for in Channels DVR this long after its download
-GUIDE_STATE_FILE = "dvr_guide.json"   # an owed whole-guide refresh and freed numbers, kept across restarts
+GUIDE_STATE_FILE = "dvr_guide.json"   # owed whole-guide refreshes, freed numbers, refused parts and their held numbers, kept across restarts
 
 # DVR guide options and how they map to lineup["guide"] in the config.
 GUIDE_OPTIONS = ("gracenote", "xmltv", "gracenote_xmltv")
@@ -89,6 +90,63 @@ def _parts(cfg, lineup_id):
 
 
 HDHR_PROVIDER_ID = "dvr-hdhr"   # the managed provider id for Channels DVR's own HDHomeRun tuners
+
+
+def _clash_candidates(cfg, lineup):
+    """Other lineups whose source keys could ever meet this one's: source keys strip every
+    non-alphanumeric from the id and a split part appends "hls", so only strip-equal ids or an
+    id + the "hls" suffix can collide. Checking just those keeps _parts (catalog reads) rare."""
+    mine = re.sub(r"[^A-Za-z0-9]", "", str(lineup["id"]))
+    for other in cfg.get("lineups") or []:
+        if other["id"] == lineup["id"]:
+            continue
+        theirs = re.sub(r"[^A-Za-z0-9]", "", str(other["id"]))
+        if theirs == mine or theirs == mine + "hls" or mine == theirs + "hls":
+            yield other
+
+
+def source_clashes(cfg, lineup):
+    """All (source key, other lineup id) collisions for this lineup: "news-hls" beside split
+    "news" would PUT two playlists to one DVR source (last write wins). The lineup must already
+    be in cfg["lineups"]. Point-in-time: split status follows catalogs and channels, so callers
+    recheck at each write."""
+    candidates = list(_clash_candidates(cfg, lineup))
+    if not candidates:
+        return set()   # no id relation can collide: skip this lineup's own _parts (a catalog read)
+    mine = {source_key(lineup["id"], part) for part in _parts(cfg, lineup["id"])}
+    out = set()
+    for other in candidates:
+        for part in _parts(cfg, other["id"]):
+            key = source_key(other["id"], part)
+            if key in mine:
+                out.add((key, other["id"]))
+    return out
+
+
+def source_clash(cfg, lineup):
+    """The first source_clashes entry (sorted), or None."""
+    clashes = source_clashes(cfg, lineup)
+    return sorted(clashes)[0] if clashes else None
+
+
+def part_source_clash(cfg, lineup, part):
+    """(key, other id) when writing this part's source would overwrite another lineup's part.
+    This lineup's TS part owns the key against another lineup's HLS part (the HLS writer is
+    refused on its side). Strip-equal ids share one key per part: the earlier lineup in the
+    config owns each part (TS and HLS alike), later ones are refused — never both sides."""
+    key = source_key(lineup["id"], part)
+    for other in _clash_candidates(cfg, lineup):
+        for opart in _parts(cfg, other["id"]):
+            if source_key(other["id"], opart) != key:
+                continue
+            if part == "ts" and opart == "hls":
+                continue
+            if part == opart:
+                ids = [l["id"] for l in cfg.get("lineups") or []]
+                if ids.index(other["id"]) > ids.index(lineup["id"]):
+                    continue   # this lineup is earlier for the shared key: it keeps the part
+            return key, other["id"]
+    return None
 
 
 def sync_hdhr_provider(store, cfg):
@@ -249,6 +307,32 @@ def _call(cfg, method, path, body=None, timeout=TIMEOUT, missing_ok=False):
         return resp.json()
     except ValueError:
         return resp.text
+
+
+def devices(cfg):
+    """Every source Channels DVR has, with its channels (GET /devices). Raises DvrError."""
+    answer = _call(cfg, "GET", "/devices")
+    if answer is None:      # Channels DVR sends null for an empty list
+        return []
+    if not isinstance(answer, list):
+        raise DvrError("Channels DVR did not answer /devices with a list")
+    out = []
+    for d in answer:
+        if not isinstance(d, dict) or not str(d.get("DeviceID") or "").strip():
+            # Without a DeviceID the view would index the source under "None" and could report an
+            # installed lineup as not added; an identified source may still have no channels.
+            raise DvrError("Channels DVR did not answer /devices with device records")
+        channels = d.get("Channels")
+        if channels is None:
+            channels = []
+        # An HDHomeRun tuner's channels carry no ID: their GuideNumber is their identity, so either counts.
+        if not isinstance(channels, list) or not all(isinstance(c, dict) for c in channels) \
+                or not all(str(c.get("ID") or c.get("GuideNumber") or "").strip() for c in channels):
+            # A source whose channels could not be read must not look like a source with none:
+            # every expected channel would read as missing and offer a Sync that fixes nothing.
+            raise DvrError("Channels DVR did not answer /devices with channel lists")
+        out.append(dict(d, Channels=channels))
+    return out
 
 
 def refresh_source(cfg, lineup_id, part="ts"):
@@ -439,6 +523,12 @@ def add_or_update(store, lineup_id, opts):
     opts = clean_opts(cfg, lineup_id, opts)
     require_on(cfg)
     base_url(cfg)
+    for part in _parts(cfg, lineup_id):
+        clash = part_source_clash(cfg, _find_lineup(cfg, lineup_id), part)
+        if clash:
+            raise DvrError("lineup %s would share Channels DVR source %s with lineup %s; "
+                           "delete one lineup and recreate it under another id" % (lineup_id, clash[0], clash[1]),
+                           status=400)
 
     # Save the guide choice first so the playlist the DVR is about to read matches it.
     wanted_guide = GUIDE_TO_LINEUP[opts["guide"]]
@@ -470,6 +560,10 @@ def add_or_update(store, lineup_id, opts):
         lineup["dvr"] = {"key": key, "name": opts["name"], "limit": opts["limit"], "numbering": opts["numbering"],
                          "start_number": opts["start_number"], "logos": opts["logos"],
                          "added_at": previous.get("added_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        if hls_payload is not None:
+            lineup["dvr"]["hls_key"] = device_id(lineup_id, "hls")   # recorded association for the view's retired-part claim
+        elif previous.get("hls_key"):
+            lineup["dvr"]["hls_key"] = previous["hls_key"]   # the HLS source stays in the DVR when split turns off
     store.update(save)
     refresh_source(cfg, lineup_id)
     if hls_payload is not None:
@@ -589,10 +683,21 @@ def _snapshot(cfg, lineup_id, m3u_func):
         # One number space over both parts (numbers are computed over the whole lineup, then partitioned).
         numbers.update({cid: n for cid, n in _numbers(part_texts.get("hls", ""), start).items()
                         if not cid.startswith("coax-game-")})
+    # Which part each numbered channel belongs to in THIS snapshot: held-number bookkeeping
+    # must classify by the snapshot it compares (old numbers by the old assignment, the
+    # refused write by the new one), not by whatever the config says when the pass runs.
+    channel_parts = {}
+    if numbers is not None:
+        by_tvg = {output.tvg_id(ch): ch for ch in cfg.get("channels") or []}
+        for cid in numbers:
+            ch = by_tvg.get(cid)
+            if ch is not None:
+                channel_parts[cid] = "hls" if len(parts) > 1 and output._channel_hls_served(cfg, lineup, ch) else "ts"
     return {"m3u": text, "channels": visible, "listed": set(members), "guide": lineup.get("guide"), "guide_fields": guide_fields,
             "events": event_entries, "base_url": (cfg.get("server") or {}).get("base_url"), "source_type": source_type,
             "part_m3u": part_texts or None, "part_types": part_types,
             "games": games, "plex_guide": bool((cfg.get("plex_guide") or {}).get("enabled")),
+            "channel_parts": channel_parts,
             "numbers": numbers}    # None: unknown, the caller keeps the last
 
 
@@ -630,8 +735,9 @@ class Syncer:
     """Keeps Channels DVR sources in step with coax. Register with store.listeners.append(syncer.on_change)."""
 
     def __init__(self, store, debounce=3.0, m3u_func=None, xmltv_refresh=None, start=True, events_refresh=None,
-                 collections_sync=None, resolve=None):
+                 collections_sync=None, resolve=None, on_pushed=None):
         self.store = store
+        self.on_pushed = on_pushed or (lambda: None)   # called after a pass or Sync now actually pushed to the DVR
         self.resolve = resolve or _default_resolve
         self.collections_sync = collections_sync or _default_collections_sync
         self.debounce = debounce
@@ -645,6 +751,8 @@ class Syncer:
         self._due = None
         self._stop = False
         self.baseline = {}                   # lineup id -> snapshot last synced
+        self._refused = {}                   # lineup id -> parts whose write a source clash refused (retried once it clears)
+        self._held_numbers = {}              # lineup id -> part -> channel id -> last applied number while refused
         self.collection_errors = {}          # lineup id -> last Channel collections error ("" when fine)
         self._running = 0                    # passes running now (background and Sync now)
         self.results = {}                    # lineup id -> last sync result for the UI
@@ -654,7 +762,7 @@ class Syncer:
         # Whole-guide refresh state, on disk so a restart keeps it: lineups owed one (it failed), and numbers a
         # channel left since the last one ({number: channel id}, every lineup: DVR numbers are one space).
         self._guide_state_path = os.path.join(os.path.dirname(store.path), GUIDE_STATE_FILE)
-        self._owed, self._freed = self._load_guide_state()
+        self._owed, self._freed, self._refused, self._held_numbers = self._load_guide_state()
         self._saved_guide_state = self._guide_state()
         # Why the last whole-guide refresh failed; warned once per streak. One owed from before a restart keeps the card warning.
         self._refresh_error = "Not sent yet: coax restarted before Channels DVR took it." if self._owed else ""
@@ -728,6 +836,25 @@ class Syncer:
         with self.lock:
             self.baseline[lineup_id] = self._settle(lineup_id, _snapshot(cfg, lineup_id, self.m3u_func))
 
+    @staticmethod
+    def _did_push(result):
+        """Whether a pass wrote to Channels DVR: a source rewrite, or any part's refresh was
+        attempted or completed (a lost response may still have landed, and a later part failing
+        must not hide an earlier part's change from the push hook). The public refreshed flag,
+        by contrast, counts only completed refreshes."""
+        r = result or {}
+        return bool(r.get("refreshed") or r.get("refreshed_ts") or r.get("refreshed_hls")
+                    or r.get("_attempted_ts") or r.get("_attempted_hls")
+                    or r.get("source_updated") or r.get("_source_write"))
+
+    def _fire_pushed(self):
+        """After anything actually pushed: drop the lineup view's cached Devices answer. The hook
+        only drops a cache, so a failure here must never fail the sync that pushed."""
+        try:
+            self.on_pushed()
+        except Exception:  # noqa: BLE001
+            log.exception("Channels DVR sync push hook failed")
+
     def _settle(self, lineup_id, snap):
         """A snapshot whose playlist failed has unknown numbers: it keeps the last known ones."""
         if snap["numbers"] is None:
@@ -756,11 +883,25 @@ class Syncer:
         if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
             return   # switched off is a pause: baselines are kept, so switching on pushes what changed meanwhile
         with self.lock:
+            state_changed = False
             for lineup_id in list(self.baseline):
                 if lineup_id not in lineups:
                     gone = self.baseline.pop(lineup_id, None) or {}
+                    if self._refused.pop(lineup_id, None) is not None:
+                        state_changed = True
+                    if self._held_numbers.pop(lineup_id, None) is not None:
+                        state_changed = True   # un-added/deleted: no retry will ever land its renumber
                     # Its numbers are freed: another lineup's channel landing on one gets its old programs.
                     self._freed.update(_owners((gone.get("numbers") or {}).items()))
+            live_ids = {l["id"] for l in cfg.get("lineups") or []}
+            for lineup_id in [k for k in self._refused if k not in live_ids]:
+                del self._refused[lineup_id]
+                state_changed = True
+            for lineup_id in [k for k in self._held_numbers if k not in live_ids]:
+                del self._held_numbers[lineup_id]
+                state_changed = True
+            if state_changed:
+                self._save_guide_state()   # once for the whole prune, not per lineup
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
         renumbered = []
         for lineup_id in lineups:
@@ -769,6 +910,11 @@ class Syncer:
             result = self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}
             if result.get("renumbered"):
                 renumbered.append(lineup_id)
+            if self._did_push(result):
+                # Drop the lineup view's cached answer as each lineup's push lands, not once at
+                # pass end: a long pass (several lineups, a guide rebuild) must not leave the
+                # page comparing against pre-push DVR state until its next 300 s follow.
+                self._fire_pushed()
             if came and not result.get("guide_started"):
                 self._check_games(cfg, lineup_id, came)
         self._force_guide(cfg, renumbered)
@@ -900,7 +1046,10 @@ class Syncer:
             log.exception("held recordings could not be scheduled")
 
     def _guide_state(self):
-        return {"owed": sorted(self._owed), "freed": dict(self._freed)}
+        return {"owed": sorted(self._owed), "freed": dict(self._freed),
+                "refused": {lid: sorted(parts) for lid, parts in self._refused.items() if parts},
+                "held_numbers": {lid: {p: dict(nums) for p, nums in parts.items() if nums}
+                                 for lid, parts in self._held_numbers.items() if parts}}
 
     def _load_guide_state(self):
         try:
@@ -910,12 +1059,22 @@ class Syncer:
             if not (isinstance(owed, list) and all(isinstance(x, str) for x in owed) and isinstance(freed, dict)
                     and all(isinstance(v, str) for v in freed.values())):
                 raise ValueError("not a guide state")
-            return set(owed), dict(freed)
+            refused_raw = data.get("refused") or {}
+            refused = ({str(k): {p for p in v if p in ("ts", "hls")}
+                        for k, v in refused_raw.items() if isinstance(v, list)}
+                       if isinstance(refused_raw, dict) else {})
+            held_raw = data.get("held_numbers") or {}
+            held = ({str(k): {p: {str(cid): str(num) for cid, num in nums.items()}
+                              for p, nums in parts.items() if p in ("ts", "hls") and isinstance(nums, dict)}
+                     for k, parts in held_raw.items() if isinstance(parts, dict)}
+                    if isinstance(held_raw, dict) else {})
+            return set(owed), dict(freed), {k: v for k, v in refused.items() if v}, \
+                {k: {p: n for p, n in parts.items() if n} for k, parts in held.items() if parts}
         except FileNotFoundError:
-            return set(), {}
+            return set(), {}, {}, {}
         except (OSError, ValueError, AttributeError, TypeError):
             log.exception("could not read %s; no whole-guide refresh owed", self._guide_state_path)
-            return set(), {}
+            return set(), {}, {}, {}
 
     def _save_guide_state(self):
         state = self._guide_state()
@@ -961,6 +1120,8 @@ class Syncer:
             self._running += 1
         try:
             result = self._sync(cfg, lineup_id, force=True)
+            if self._did_push(result):
+                self._fire_pushed()   # right after the sync, before the slow guide/collections work
             self._force_guide(cfg, [lineup_id] if (result or {}).get("renumbered") else [])
             self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
         finally:
@@ -998,6 +1159,22 @@ class Syncer:
                 old_part_m3u = old.get("part_m3u") or {}
                 new_part_m3u = new.get("part_m3u") or {}
                 part_playlist_changed = {p: force or old_part_m3u.get(p) != new_part_m3u.get(p) for p in parts}
+                # Parts a previous pass refused (source clash) whose clash has now cleared: rewrite
+                # them this pass even though the snapshot itself did not change.
+                retry_parts = {p for p in self._refused.get(lineup_id, ())
+                               if p in parts and part_source_clash(cfg, lineup, p) is None}
+                stale_refused = {p for p in self._refused.get(lineup_id, ()) if p not in parts}
+                if stale_refused:
+                    self._refused[lineup_id] -= stale_refused
+                    if not self._refused[lineup_id]:
+                        del self._refused[lineup_id]
+                    held_now = self._held_numbers.get(lineup_id)
+                    if held_now:
+                        for stale_part in stale_refused:
+                            held_now.pop(stale_part, None)
+                        if not held_now:
+                            self._held_numbers.pop(lineup_id, None)
+                    self._save_guide_state()
                 # A source added before the tuner count was fixed at TUNERS is rewritten once.
                 old_limit = bool(lineup.get("dvr")) and lineup["dvr"].get("limit") != TUNERS
                 # New DVR numbering (an Add/Update whose reload failed) renumbers without a new playlist.
@@ -1012,11 +1189,12 @@ class Syncer:
                 events_only = not full_guide and games_changed
                 guide_changed = full_guide or events_only
                 if not (settings_changed or type_changed or playlist_changed or guide_changed or old_limit
-                        or split_changed or any(part_type_changed.values()) or any(part_playlist_changed.values())):
+                        or split_changed or retry_parts or any(part_type_changed.values())
+                        or any(part_playlist_changed.values())):
                     return None
                 if tick and untagged_event and not (
                         settings_changed or type_changed or old_limit or playlist_changed
-                        or split_changed or any(part_playlist_changed.values())
+                        or split_changed or retry_parts or any(part_playlist_changed.values())
                         or bool(new["listed"] - old.get("listed", set()))
                         or old.get("guide_fields") != new["guide_fields"] or games_changed):
                     # Only a channel's event entry moved with the clock (a dated name aging out): a full
@@ -1054,30 +1232,125 @@ class Syncer:
                 came = {dvr_id for key, dvr_id in _game_ids(new["games"]).items() if key not in was}
                 if events_only:
                     rebuild()    # local and cheap, so first: the file is ready whenever the DVR reads it
+                # A part whose key another lineup owns is refused without aborting the pass: the
+                # other parts still land (written and reloaded), the result records the refusal,
+                # and the baseline still advances so the next pass does not re-PUT every tick.
+                refused_parts = set()
+
+                def channel_part(ch):
+                    from app.guide import output as _output
+                    return "hls" if len(parts) > 1 and _output._channel_hls_served(cfg, lineup, ch) else "ts"
+
+                def record_held(part, was_refused):
+                    # The numbers the DVR holds for the channels this (refused) part would write
+                    # now, recorded with the refusal itself: a restart between the refusal save
+                    # and the end-of-pass record would otherwise lose the renumber the retry
+                    # must force-refresh the guide for. Selection is by the NEW snapshot's part
+                    # assignment (a channel that migrated parts belongs to the write that will
+                    # carry it), values are the OLD snapshot's numbers (what the DVR has).
+                    # A channel with no entry yet is added on any refused pass — including one
+                    # that migrated INTO this part after the first refusal — except when its old
+                    # part was itself refused before this pass: the baseline advanced past its
+                    # number while refused, so the DVR never applied it and recording it would
+                    # force a needless refresh (the first applied number already held stands).
+                    from app.guide import output as _output
+                    by_tvg = {_output.tvg_id(ch): ch for ch in cfg.get("channels") or []}
+                    held = self._held_numbers.setdefault(lineup_id, {})
+                    new_parts = new.get("channel_parts") or {}
+                    old_parts = old.get("channel_parts") or {}
+                    for cid, num in (old.get("numbers") or {}).items():
+                        if cid in held.get(part, {}):
+                            continue
+                        sel = new_parts.get(cid)
+                        if sel is None:
+                            ch = by_tvg.get(cid)
+                            if ch is None:
+                                continue
+                            sel = channel_part(ch)
+                        if sel != part:
+                            continue
+                        old_part = old_parts.get(cid)
+                        if old_part is None:
+                            ch = by_tvg.get(cid)
+                            if ch is None:
+                                continue
+                            old_part = channel_part(ch)
+                        if old_part in was_refused:
+                            continue
+                        held.setdefault(part, {})[cid] = num
+
+                def refuse(part, clash, verb):
+                    was_refused = set(self._refused.get(lineup_id, ()))
+                    fresh = part not in was_refused
+                    refused_parts.add(part)
+                    self._refused.setdefault(lineup_id, set()).add(part)
+                    record_held(part, was_refused)
+                    self._save_guide_state()   # persisted together: a restart must not strand the owed write
+                    result.update(ok=False, error="lineup %s would share Channels DVR source %s with lineup %s; "
+                                                  "refusing to %s it (delete one lineup and recreate it under "
+                                                  "another id)" % (lineup_id, clash[0], clash[1], verb))
+                    if fresh:
+                        log.warning("Channels DVR sync for lineup %s: %s", lineup_id, result["error"])
+
                 if lineup.get("dvr") and (settings_changed or type_changed or old_limit or split_changed
-                                          or any(part_type_changed.values())):
+                                          or retry_parts or any(part_type_changed.values())):
                     stored = dict(lineup["dvr"], guide=LINEUP_TO_GUIDE.get(lineup.get("guide"), "gracenote_xmltv"))
                     opts = clean_opts(cfg, lineup_id, stored)
                     for part in parts:
                         # Guide mode, URLs, source type, split shape or the tuner count changed: rewrite
-                        # this part's source with the stored options.
-                        if settings_changed or type_changed or old_limit or split_changed or part_type_changed.get(part):
-                            _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id, part),
-                                  source_payload(cfg, lineup_id, opts, part))
-                            result["source_updated"] = True
-                refresh_source(cfg, lineup_id)
-                if "hls" in parts and (part_playlist_changed.get("hls") or split_changed
+                        # this part's source with the stored options (or retry a refused part).
+                        if not (settings_changed or type_changed or old_limit or split_changed
+                                or part in retry_parts or part_type_changed.get(part)):
+                            continue
+                        part_clash = part_source_clash(cfg, lineup, part)
+                        if part_clash:
+                            refuse(part, part_clash, "write")
+                            continue
+                        result["_source_write"] = True   # before the PUT: a lost response may still have landed
+                        _call(cfg, "PUT", "/providers/m3u/sources/%s" % source_key(lineup_id, part),
+                              source_payload(cfg, lineup_id, opts, part))
+                        result["source_updated"] = True
+                        self._fire_pushed()   # this source may have changed: drop the cached answer now
+                # Recorded before each call: a refresh that times out here may still have been
+                # carried out at the DVR, and its change must not hide behind the failure.
+                ts_clash = part_source_clash(cfg, lineup, "ts") if "ts" not in refused_parts else None
+                if ts_clash:
+                    refuse("ts", ts_clash, "reload")
+                if "ts" not in refused_parts:
+                    result["_attempted_ts"] = True   # before the call: a lost response may still have landed
+                    refresh_source(cfg, lineup_id)
+                    result["refreshed_ts"] = True   # completed: the public refreshed result counts only these
+                    self._fire_pushed()   # per source request, not per pass: partial pushes show at once
+                if "hls" in parts and (part_playlist_changed.get("hls") or split_changed or "hls" in retry_parts
                                        or settings_changed or type_changed or old_limit):
-                    refresh_source(cfg, lineup_id, "hls")
+                    if "hls" not in refused_parts:
+                        hls_clash = part_source_clash(cfg, lineup, "hls")
+                        if hls_clash:
+                            refuse("hls", hls_clash, "reload")
+                    if "hls" not in refused_parts:
+                        result["_attempted_hls"] = True   # before the call, as for TS above
+                        refresh_source(cfg, lineup_id, "hls")
+                        result["refreshed_hls"] = True
+                        # Record the association automatic sync created (as Add does), so the
+                        # lineup view still claims this source after the HLS part is retired.
+                        hls_device = device_id(lineup_id, "hls")
+                        if (lineup.get("dvr") or {}).get("hls_key") != hls_device:
+                            def mark_hls(c, _lid=lineup_id, _key=hls_device):
+                                _find_lineup(c, _lid).setdefault("dvr", {})["hls_key"] = _key
+                            self.store.update(mark_hls)
+                        self._fire_pushed()
                 if old_limit:
                     # Only once the source is reloaded: a failed sync rewrites it again on the next try.
                     def mark(c):
                         _find_lineup(c, lineup_id).setdefault("dvr", {})["limit"] = TUNERS
                     self.store.update(mark)
-                result["refreshed"] = True
-                log.info("Channels DVR source %s reloaded", source_key(lineup_id))
-                hls_guide = "hls" in parts and (full_guide or part_playlist_changed.get("hls") or split_changed)
-                if guide_changed or hls_guide:
+                result["refreshed"] = bool(result.get("refreshed_ts") or result.get("refreshed_hls"))
+                if result["refreshed"]:
+                    log.info("Channels DVR source %s reloaded", source_key(lineup_id))
+                guide_attempted, guide_ok = set(), set()
+                hls_guide = "hls" in parts and "hls" not in refused_parts and (
+                    full_guide or "hls" in retry_parts or part_playlist_changed.get("hls") or split_changed)
+                if guide_changed or hls_guide or "ts" in retry_parts:
                     if full_guide:
                         rebuild()    # downloads every source: only once the reload worked (a failed pass is retried)
                     if came:
@@ -1090,17 +1363,77 @@ class Syncer:
                                         source_key(lineup_id), exc.message)
                         self._guide_check.setdefault(lineup_id, set()).update(came)
                         self._check_later(lineup_id)
-                    if guide_changed:
-                        result["guide_lineup"] = download_guide(cfg, lineup_id, stations=full_guide)
+                    if (guide_changed or "ts" in retry_parts) and "ts" not in refused_parts:
+                        guide_attempted.add("ts")
+                        result["guide_lineup"] = download_guide(
+                            cfg, lineup_id, stations=full_guide or "ts" in retry_parts)
+                        if result["guide_lineup"]:
+                            guide_ok.add("ts")
                         result["guide_started"] = bool(result["guide_lineup"])
                         if result["guide_started"]:
                             log.info("Channels DVR guide download started for %s", source_key(lineup_id))
                     if hls_guide:
-                        if download_guide(cfg, lineup_id, stations=full_guide, part="hls"):
+                        guide_attempted.add("hls")
+                        if download_guide(cfg, lineup_id, stations=full_guide or "hls" in retry_parts, part="hls"):
+                            guide_ok.add("hls")
                             result["guide_started"] = True
                             log.info("Channels DVR guide download started for %s", source_key(lineup_id, "hls"))
+                # Held numbers for still-owed parts were recorded by refuse() above, at the
+                # first refusal from the then-baseline (the last applied numbers).
+                # Only a part whose guide download actually started counts: an empty answer keeps
+                # the marker (and the held record) for the next retry, but must not re-fire a
+                # whole-guide refresh on every tick while the DVR keeps answering empty.
+                held_moved = any(new["numbers"].get(cid) != num
+                                 for part in (retry_parts - refused_parts) & guide_ok
+                                 for cid, num in (self._held_numbers.get(lineup_id) or {}).get(part, {}).items())
+                # A retried part's marker clears only now — after its PUT, reload and a guide
+                # download that actually started — so a failure anywhere keeps it owed.
+                for part in retry_parts:
+                    if part not in refused_parts and (part not in guide_attempted or part in guide_ok) \
+                            and lineup_id in self._refused:
+                        self._refused[lineup_id].discard(part)
+                        held_now = self._held_numbers.get(lineup_id)
+                        if held_now:
+                            held_now.pop(part, None)
+                if lineup_id in self._refused and not self._refused[lineup_id]:
+                    del self._refused[lineup_id]
+                if self._held_numbers.get(lineup_id) == {}:
+                    self._held_numbers.pop(lineup_id, None)
                 # Only for a pass that got this far: a failed one is retried whole, renumber included.
-                result["renumbered"] = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"])
+                # The baseline compare counts only parts this pass actually applied: a renumber
+                # inside a refused part never reached the DVR, so it must not force a whole-guide
+                # refresh (held_moved above catches it on the retry pass that lands the part).
+                if refused_parts:
+                    from app.guide import output as _output
+                    by_tvg = {_output.tvg_id(ch): ch for ch in cfg.get("channels") or []}
+
+                    def applied(nums, snap):
+                        # Each snapshot classified by its own part assignment: a channel that
+                        # migrated into a refused part is excluded from the new map, one that
+                        # migrated out of it is excluded from the old map.
+                        snap_parts = (snap or {}).get("channel_parts") or {}
+                        out = {}
+                        for cid, num in (nums or {}).items():
+                            part = snap_parts.get(cid)
+                            if part is None:
+                                ch = by_tvg.get(cid)
+                                if ch is None:
+                                    continue
+                                part = channel_part(ch)
+                            if part not in refused_parts:
+                                out[cid] = num
+                        return out
+
+                    moved = self._moved(lineup_id, applied(old.get("numbers"), old),
+                                        applied(new["numbers"], new))
+                else:
+                    moved = self._moved(lineup_id, old.get("numbers") or {}, new["numbers"])
+                result["renumbered"] = moved or held_moved
+                if result["renumbered"]:
+                    # Owed before the save below: clearing the refused/held records must not
+                    # strand the refresh if coax restarts before _force_guide runs.
+                    self._owed.add(lineup_id)
+                self._save_guide_state()
                 self.baseline[lineup_id] = new
             except DvrError as exc:
                 result.update(ok=False, error=exc.message)
@@ -1108,7 +1441,15 @@ class Syncer:
             except Exception as exc:  # noqa: BLE001 - the syncer must never raise
                 result.update(ok=False, error=str(exc))
                 log.exception("Channels DVR sync for lineup %s failed", lineup_id)
-            self.results[lineup_id] = result
+            # The public refreshed flag counts completed refreshes (attempted ones are internal,
+            # for _did_push): recomputed here, after the except blocks, so a part that completed
+            # before a later part failed still reports refreshed (the per-part flags are stripped).
+            result["refreshed"] = bool(result.get("refreshed_ts") or result.get("refreshed_hls"))
+            # The per-part flags above exist only so _did_push can see a partial push on the dict
+            # this pass returns; the stored (and API-returned) result keeps the public shape.
+            self.results[lineup_id] = {k: v for k, v in result.items()
+                                       if k not in ("refreshed_ts", "refreshed_hls", "_attempted_ts",
+                                                    "_attempted_hls", "_source_write")}
             return copy.deepcopy(result)
 
     def _moved(self, lineup_id, was, now):
@@ -1132,15 +1473,35 @@ class Syncer:
                 lineup = next((l for l in self.store.get().get("lineups") or [] if l.get("id") == lineup_id), {})
                 if before is None and lineup.get("dvr"):
                     self.baseline[lineup_id] = {}
+                # The Add may have written a source before failing (even before saving its settings,
+                # so lineup.get("dvr") can still be empty): the lineup view's cached Devices answer
+                # is stale either way, and a spurious drop only costs one re-read.
+                self._fire_pushed()
                 raise
             self.mark_synced(lineup_id)
+            # A renumber held while a part was refused is invisible to the baseline compare
+            # (the refused pass already advanced it): the held record is the last applied
+            # numbers, so a difference from what this Add just wrote still owes the refresh.
+            # The obligation is recorded in _owed BEFORE the records are cleared and saved
+            # (as _sync does): a restart between the clear and _force_guide must not lose it.
+            held_now = self._held_numbers.get(lineup_id) or {}
+            held_moved = any(self.baseline[lineup_id]["numbers"].get(cid) != num
+                             for nums in held_now.values() for cid, num in nums.items())
+            # A new numbering mode or start number renumbers the source in the DVR, and a new source can land on
+            # numbers another lineup has or left.
+            moved = held_moved or self._moved(lineup_id, (before or {}).get("numbers") or {},
+                                              self.baseline[lineup_id]["numbers"])
+            if moved:
+                self._owed.add(lineup_id)
+            refused_gone = self._refused.pop(lineup_id, None)   # both pops run: either record alone
+            held_gone = self._held_numbers.pop(lineup_id, None)  # must clear with a successful Add
+            if moved or refused_gone is not None or held_gone is not None:
+                self._save_guide_state()   # owed refresh + cleared records persist together
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],
                                        "source_updated": True}
-            # A new numbering mode or start number renumbers the source in the DVR, and a new source can land on
-            # numbers another lineup has or left.
-            moved = self._moved(lineup_id, (before or {}).get("numbers") or {}, self.baseline[lineup_id]["numbers"])
             self._force_guide(self.store.get(), [lineup_id] if moved else [])
+            self._fire_pushed()   # an Add pushes a source too: the lineup view's cache is stale now
             return result
 
     def last_result(self, lineup_id):

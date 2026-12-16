@@ -1765,7 +1765,7 @@ class DvrLazyInitTests(ApiTestCase):
         made = []
 
         class FakeSyncer:
-            def __init__(self, store, start=False, m3u_func=None):
+            def __init__(self, store, start=False, m3u_func=None, on_pushed=None):
                 made.append(self)
                 time.sleep(0.02)                    # widen the race window
 
