@@ -1103,7 +1103,8 @@ class Library:
         """The highest item id coax holds for this provider (kept as it grows; worked out once)."""
         with self._state_lock:
             if "max_id" not in st:
-                st["max_id"] = max([int(v) for v in st["files"].values() if str(v).isdigit()] or [0])
+                st["max_id"] = max([int(v) for v in st["files"].values()
+                                    if str(v).isascii() and str(v).isdecimal() and len(str(v)) <= 18] or [0])
             return st["max_id"]
 
     def _search_handle(self, pid):

@@ -93,7 +93,7 @@ def providers(country, postal):
         raise Zap2itError("the listings site answered unexpectedly")
     out = []
     for p in data["Providers"]:
-        if p.get("headendId") and p.get("lineupId"):
+        if isinstance(p, dict) and p.get("headendId") and p.get("lineupId"):
             out.append({"country": country, "postal": postal, "headend": str(p["headendId"]),
                         "lineup": str(p["lineupId"]), "device": str(p.get("device") or ""),
                         "name": " - ".join(str(p[k]) for k in ("name", "location") if p.get(k)) or str(p["lineupId"]),
@@ -184,12 +184,16 @@ def download(lineup, wanted, zone, now, carries):
                 raise Zap2itError("the listings site answered unexpectedly")
             return found, "the listings site answered unexpectedly", start + n * CHUNK
         for channel in data["channels"]:
+            if not isinstance(channel, dict):
+                continue
             station = str(channel.get("channelId") or "")
             carries.add(station)
             if station not in wanted:
                 continue
-            for event in channel.get("events") or []:
-                at = (station, event.get("startTime"))     # an airing across two requests comes twice
+            for event in (channel.get("events") if isinstance(channel.get("events"), list) else []):
+                if not isinstance(event, dict):
+                    continue
+                at = (station, str(event.get("startTime") or ""))     # an airing across two requests comes twice
                 if at not in seen:
                     seen.add(at)
                     found.setdefault(station, []).append(_slim(event))
@@ -202,13 +206,16 @@ def _later(found, kept, wanted, since):
     airing starting exactly when the fresh one ends is kept)."""
     def span(e):
         return _epoch(e.get("startTime")), _epoch(e.get("endTime"))
-    for station, events in (kept.get("found") or {}).items():
-        if station not in wanted:
+    _kept_found = kept.get("found") if isinstance(kept, dict) else None
+    for station, events in (_kept_found if isinstance(_kept_found, dict) else {}).items():
+        if station not in wanted or not isinstance(events, list):
             continue
-        have = {e.get("startTime") for e in found.get(station, ())}
-        fresh = [span(e) for e in found.get(station, ())]
+        have = {e.get("startTime") for e in found.get(station, ()) if isinstance(e, dict)}
+        fresh = [span(e) for e in found.get(station, ()) if isinstance(e, dict)]
         more = []
         for e in events:
+            if not isinstance(e, dict):
+                continue
             if e.get("startTime") in have or (_epoch(e.get("startTime")) or 0) < since:
                 continue
             start, stop = span(e)
@@ -222,6 +229,8 @@ def _later(found, kept, wanted, since):
 
 def _slim(event):
     """The fields programme_xml reads: every lineup file is loaded whole at each refresh."""
+    if not isinstance(event, dict):
+        return {"program": {}}
     out = {k: event[k] for k in ("startTime", "endTime", "flag", "tags", "filter", "rating", "thumbnail")
            if event.get(k)}
     program = event.get("program") if isinstance(event.get("program"), dict) else {}
@@ -309,9 +318,13 @@ def listings(config, now=None):
     now = clock() if now is None else now
     out = {}
     for lineup in lineups(config):
-        for station, events in (load(lineup).get("found") or {}).items():
-            if station not in out:
-                left = [e for e in events if (_epoch(e.get("endTime")) or 0) > now]
+        if not isinstance(lineup, dict):
+            continue
+        _kept = load(lineup)
+        _found = _kept.get("found") if isinstance(_kept, dict) else None
+        for station, events in (_found if isinstance(_found, dict) else {}).items():
+            if station not in out and isinstance(events, list):
+                left = [e for e in events if isinstance(e, dict) and (_epoch(e.get("endTime")) or 0) > now]
                 if left:
                     out[station] = left
     return out

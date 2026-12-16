@@ -679,8 +679,10 @@ def _programme_elem(p, coax_id):
         raw_season = parts[0] if parts else ""
         raw_ep = parts[1] if len(parts) > 1 else ""
 
-        has_season = raw_season.isdigit() and int(raw_season) > 0   # season 0 (S00 specials) has no xmltv_ns season part
-        has_episode = raw_ep.isdigit() and int(raw_ep) > 0   # episode 0 would emit a -1 index the reader then drops
+        has_season = raw_season.isascii() and raw_season.isdecimal() and len(raw_season) <= 9 \
+            and int(raw_season) > 0   # season 0 (S00 specials) has no xmltv_ns season part
+        has_episode = raw_ep.isascii() and raw_ep.isdecimal() and len(raw_ep) <= 9 \
+            and int(raw_ep) > 0   # episode 0 would emit a -1 index the reader then drops
 
         if has_season or has_episode:
             # xmltv_ns: 0-based, "season.episode." with blanks for unknowns.

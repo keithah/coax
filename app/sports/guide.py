@@ -165,7 +165,8 @@ def _stem(game):
 
 def _card_numbers(title):
     """The event numbers a title carries ("UFC 334" -> {334}), from its stem (card-part words removed)."""
-    return {int(w) for w in common._key(common._CARD_PART.sub(" ", title or "")).split() if w.isdigit()}
+    return {int(w) for w in common._key(common._CARD_PART.sub(" ", title or "")).split()
+            if w.isascii() and w.isdecimal() and len(w) <= 9}
 
 
 def cards(games):

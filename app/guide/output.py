@@ -57,7 +57,7 @@ def _name_key(value):
     text = "".join(ch for ch in text if not unicodedata.combining(ch)).casefold().translate(_FOLD)
     key = []
     for part in re.findall(r"\d+|\D", text):
-        if part.isdecimal():   # not isdigit: ❶ is a digit int() cannot read
+        if part.isdecimal() and len(part) <= 18:   # not isdigit: ❶ is a digit int() cannot read; unbounded runs neither
             key.append((2, int(part), ""))
         elif part.isspace():
             key.append((0, 0, " "))
@@ -161,12 +161,16 @@ def unique_numbers(numbers, keep=bool, floor=0):
     """Each number kept when keep(number) and no earlier one has it; the rest get whole numbers above the highest
     whole part in the list (and above floor), so no two channels share one. For outputs that need a number on
     every channel."""
-    top = max((int(n.split(".")[0]) for n in numbers if n.split(".")[0].isdigit()), default=0)
+    def _whole_int(s):
+        return int(s) if s.isascii() and s.isdecimal() and len(s) <= 18 else None
+
+    top = max((v for n in numbers if (v := _whole_int(n.split(".")[0])) is not None), default=0)
     top = max(top, floor)
     seen, out = set(), []
     for n in numbers:
         whole, dot, frac = n.partition(".")
-        key = (int(whole) if whole.isdigit() else whole, frac)   # "01" and "1" are one number
+        _wi = _whole_int(whole)
+        key = (_wi if _wi is not None else whole, frac)   # "01" and "1" are one number
         if keep(n) and key not in seen:
             seen.add(key)
         else:
@@ -212,7 +216,7 @@ def _claim_pool(rows, reserved=(), whole=False):
 
     def key_of(n):
         whole, _dot, frac = n.partition(".")
-        return (int(whole), frac) if whole.isdigit() else None
+        return (int(whole), frac) if whole.isascii() and whole.isdecimal() and len(whole) <= 18 else None
 
     # Reserved numbers (a TV lineup's station numbers, the pool) are never bump targets either, even when
     # the channel holding one is not in these rows (source-only channels are numbered but not emitted).

@@ -437,11 +437,12 @@ def _sidecar_queue_id(body):
             if isinstance(owner, dict):
                 for key in keys:
                     value = owner.get(key)
-                    if value is not None and str(value).isdigit():
+                    if value is not None and str(value).isascii() and str(value).isdecimal() \
+                            and len(str(value)) <= 18:
                         return int(str(value))
-    match = re.search(rb"(playQueueID[\"'=:\s>]*\"?)(\d+)", body) or \
-        re.search(rb"<PlayQueue[^>]*\bid=\"(\d+)\"", body) or \
-        re.search(rb"<PlayQueue[^>]*\bid='(\d+)'", body)
+    match = re.search(rb"(playQueueID[\"'=:\s>]*\"?)(\d{1,18})", body) or \
+        re.search(rb"<PlayQueue[^>]*\bid=\"(\d{1,18})\"", body) or \
+        re.search(rb"<PlayQueue[^>]*\bid='(\d{1,18})'", body)
     return int(match.group(match.lastindex)) if match and match.lastindex else None
 
 

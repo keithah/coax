@@ -173,7 +173,7 @@ def validate_endpoint(endpoint):
     if not socks:
         return "a SOCKS address is required, for example 127.0.0.1:1080"
     host, _, port = socks.rpartition(":")
-    if not host or not port.isdigit() or not (0 < int(port) < 65536):
+    if not host or len(port) > 5 or not port.isascii() or not port.isdecimal() or not (0 < int(port) < 65536):
         return "the SOCKS address must be host:port, for example 127.0.0.1:1080"
     # A sidecar endpoint is reached on the loopback when coax runs on the host, or by container name when coax runs
     # in Docker. Anything else would be a proxy on another machine, which is a different trust decision, so it is

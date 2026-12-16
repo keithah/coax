@@ -306,7 +306,8 @@ def _oldest(item):
     except (TypeError, ValueError):
         added = 0
     text = str(item.get("id"))
-    return (added or float("inf"), 0 if text.isdigit() else 1, int(text) if text.isdigit() else 0, text)
+    _digits = text.isascii() and text.isdecimal() and len(text) <= 18
+    return (added or float("inf"), 0 if _digits else 1, int(text) if _digits else 0, text)
 
 
 def best_copies(vod):

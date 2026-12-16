@@ -1519,13 +1519,15 @@ def _game(series, a):
     if not isinstance(a, dict):
         return None
     _time = a.get("Time")
-    if a.get("Source") != "tms" or not a.get("ProgramID") or isinstance(_time, bool) \
-            or not isinstance(_time, (int, float)) or not (0 <= _time <= 4102444800):
+    if a.get("Source") != "tms" or not isinstance(a.get("ProgramID"), str) or not a.get("ProgramID") \
+            or isinstance(_time, bool) or not isinstance(_time, (int, float)) or not (0 <= _time <= 4102444800):
         return None
     _raw = a.get("Raw") if isinstance(a.get("Raw"), dict) else {}
     program = _raw.get("program") if isinstance(_raw.get("program"), dict) else {}
-    teams = [(t.get("name") if isinstance(t.get("name"), str) else "", str(t.get("teamBrandId") or ""))
-             for t in (program.get("teams") or []) if isinstance(t, dict)]
+    _teams_raw = program.get("teams") if isinstance(program.get("teams"), list) else []
+    teams = [(t.get("name") if isinstance(t.get("name"), str) else "",
+              t.get("teamBrandId") if isinstance(t.get("teamBrandId"), str) else "")
+             for t in _teams_raw if isinstance(t, dict)]
     _event_title = a.get("EventTitle") if isinstance(a.get("EventTitle"), str) else ""
     if len(teams) != 2 and _event_title:
         teams = [(side, "") for side in _sides(_event_title)]
@@ -1544,7 +1546,7 @@ def _game(series, a):
             "genres": _dedupe_genres(a.get("Genres") if isinstance(a.get("Genres"), list) else []),
             "categories": _dedupe_genres(a.get("Categories") if isinstance(a.get("Categories"), list) else []),
             "live": "Live" in tags, "new": "New" in tags, "teams": teams,
-            "alt": bool(_ALT_CAST.search(a.get("EventTitle") or ""))}
+            "alt": bool(_ALT_CAST.search(_event_title))}
 
 
 # ----------------------------------------------------------------------

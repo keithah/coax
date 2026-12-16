@@ -95,15 +95,24 @@ def clean_query(term):
 
 def _station(raw, outside=False):
     """Normalize one station record from Channels DVR."""
-    image = raw.get("preferredImage") or {}
+    if not isinstance(raw, dict):
+        raw = {}
+
+    def _s(k):
+        v = raw.get(k)
+        return v if isinstance(v, str) else ""
+
+    image = raw.get("preferredImage") if isinstance(raw.get("preferredImage"), dict) else {}
     return {
-        "station_id": str(raw.get("stationId") or ""),
-        "call_sign": raw.get("callSign") or "",
-        "name": raw.get("name") or "",
-        "type": raw.get("type") or "",
-        "affiliate": raw.get("affiliateCallSign") or "",
-        "langs": [l for l in (raw.get("bcastLangs") or []) if isinstance(l, str)],
-        "logo": (image.get("uri") or "") if isinstance(image, dict) else "",
+        "station_id": str(raw.get("stationId") or "") if isinstance(raw.get("stationId"), (str, int)) \
+            and not isinstance(raw.get("stationId"), bool) else "",
+        "call_sign": _s("callSign"),
+        "name": _s("name"),
+        "type": _s("type"),
+        "affiliate": _s("affiliateCallSign"),
+        "langs": [l for l in (raw.get("bcastLangs") if isinstance(raw.get("bcastLangs"), list) else [])
+                  if isinstance(l, str)],
+        "logo": image.get("uri") if isinstance(image.get("uri"), str) else "",
         "lineups": [],
         "countries": [],
         "outside": outside,
@@ -163,7 +172,10 @@ def build_index(cdvr_url, country, postal):
                              "Check the postal code (UK uses the outward code only, e.g. SW1A).")
     stations = {}
     for lineup in lineups:
-        lineup_id = lineup.get("lineupId")
+        if not isinstance(lineup, dict):
+            continue
+        _lid = lineup.get("lineupId")
+        lineup_id = str(_lid) if isinstance(_lid, (str, int)) and not isinstance(_lid, bool) and str(_lid) else ""
         if not lineup_id:
             continue
         label = f"{lineup.get('name') or lineup_id} {lineup.get('location') or ''}".strip()
@@ -174,7 +186,7 @@ def build_index(cdvr_url, country, postal):
         except GracenoteError as e:
             log.warning("Skipping lineup %s: %s", lineup_id, e)
             continue
-        for raw in carried:
+        for raw in carried if isinstance(carried, list) else []:
             if not isinstance(raw, dict) or not raw.get("stationId"):
                 continue
             st = stations.setdefault(str(raw["stationId"]), _station(raw))
@@ -300,13 +312,18 @@ def tv_lineups(cdvr_url, countries):
             failed = e
             continue
         for lu in found if isinstance(found, list) else []:
-            lid = lu.get("lineupId")
-            if not lid or lid in seen or (lu.get("type") or "").upper() == "OTA":
+            if not isinstance(lu, dict):
+                continue
+            _lid = lu.get("lineupId")
+            lid = str(_lid) if isinstance(_lid, (str, int)) and not isinstance(_lid, bool) and str(_lid) else ""
+            _type = lu.get("type") if isinstance(lu.get("type"), str) else ""
+            if not lid or lid in seen or _type.upper() == "OTA":
                 continue
             seen.add(lid)
-            name, where = lu.get("name") or lid, lu.get("location") or ""
+            name = lu.get("name") if isinstance(lu.get("name"), str) and lu.get("name") else lid
+            where = lu.get("location") if isinstance(lu.get("location"), str) else ""
             out.append({"id": lid, "name": name if where in name else f"{name} {where}".strip(),
-                        "type": lu.get("type") or ""})
+                        "type": _type})
     if failed and not out:
         raise failed
     return out
@@ -324,12 +341,15 @@ def fetch_numbers(cdvr_url, lineup_id, cache_dir=None, timeout=TIMEOUT):
     rows = _get_json(f"{_base(cdvr_url)}/dvr/guide/stations/{urllib.parse.quote(lineup_id)}", timeout) or []
     stations, calls, station_calls, affiliates, hd_numbers = {}, {}, {}, {}, set()
     for r in rows if isinstance(rows, list) else []:
-        num = str(r.get("channel") or "").strip() if isinstance(r, dict) else ""
+        if not isinstance(r, dict):
+            continue
+        num = str(r.get("channel") or "").strip()
         if not re.match(r"^\d+(\.\d+)?$", num):
             continue
         sid = str(r.get("stationId") or "")
         stations.setdefault(sid, num)
-        if str((r.get("videoQuality") or {}).get("videoType") or "").upper() == "HDTV":
+        _vq = r.get("videoQuality") if isinstance(r.get("videoQuality"), dict) else {}
+        if str(_vq.get("videoType") or "").upper() == "HDTV":
             # The lineup's own SD/HD marker: catches feeds the callsign heuristic misses (TMS Pacific
             # pairs like HISTP 62 SDTV / HSTRYHP 1478 HDTV, where the HD suffix is HP, not HD).
             hd_numbers.add(num)
