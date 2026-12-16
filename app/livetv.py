@@ -883,8 +883,22 @@ class LiveSyncer:
             # stops here — no guide refresh or snapshot is spent on a dead provision.
             _entry_lu = next((l for l in refresh_cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
             if _entry_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _entry_lu:
+                # Mirror the later rechecks: deliberate discard (generation-guarded),
+                # so no dead owed/results survive for a lineup that is no longer opted in.
+                with self._state_lock:
+                    if self._queue_gen.get(lineup_id, 0) == queued_at_start:
+                        self._owed.discard(lineup_id)
+                    self.results.pop(lineup_id, None)
+                    self._persist_locked()
                 raise jellyfinmod.JellyfinError("lineup changed during provisioning; retrying", 409)
             if not live_on(refresh_cfg, self.dest):
+                # Gate-off pause (mirror _sync entry): owed + result recorded for the gate-on pass.
+                with self._state_lock:
+                    if self._queue_gen.get(lineup_id, 0) == queued_at_start:
+                        self._owed.add(lineup_id)
+                    self.results[lineup_id] = {"at": _iso_now(), "ok": False,
+                                               "error": "live TV switched off during provisioning", "created": False}
+                    self._persist_locked()
                 raise jellyfinmod.JellyfinError("live TV switched off during provisioning; retrying", 409)
             built_from = _sans_xml(self.snapshot_func(refresh_cfg, lineup_id))   # as in _sync
             try:

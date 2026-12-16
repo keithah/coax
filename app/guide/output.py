@@ -473,12 +473,13 @@ def m3u(config, lineup_id, part=None, livetv=False):
         # forwarded in the master. Everything else keeps the historical preference: tuner-direct,
         # else coax's MPEG-TS stream. When livetv=True both branches are skipped: every URL is
         # {base}/stream/<uuid>.ts so the playlist is always coax-only.
+        _uuid = _no_surrogates(str(ch["uuid"]))   # a surrogate uuid must not crash the playlist encode
         if livetv:
-            lines.append(f"{base_url}/stream/{ch['uuid']}.ts")
+            lines.append(f"{base_url}/stream/{_uuid}.ts")
         elif served:
-            lines.append(f"{base_url}/stream/{ch['uuid']}.m3u8")
+            lines.append(f"{base_url}/stream/{_uuid}.m3u8")
         else:
-            lines.append(direct_url(config, ch) or f"{base_url}/stream/{ch['uuid']}.ts")
+            lines.append(direct_url(config, ch) or f"{base_url}/stream/{_uuid}.ts")
     return "\n".join(lines) + "\n"
 
 
@@ -498,7 +499,7 @@ def direct_url(config, ch):
         return ""
     from app.providers import hdhomerun
     try:
-        return hdhomerun.stream_url(providers[main["provider"]], main["stream_id"])
+        return _no_surrogates(hdhomerun.stream_url(providers[main["provider"]], main["stream_id"]))
     except Exception as exc:  # noqa: BLE001 - no address: coax's own stream URL instead
         log.warning("no tuner address for channel %s on provider %s (%s); it plays through coax",
                     ch.get("id"), main["provider"], exc)

@@ -5202,12 +5202,13 @@ class Handler(BaseHTTPRequestHandler):
         """A one-entry playlist for VLC: coax's own address for this feed in MPEG-TS, no provider address or login."""
         row, _feed, target, name = self._watch_target()
         name = re.sub("[\ud800-\udfff]", "", str(name or ""))   # a surrogate name must not crash the playlist encode
-        base = ((self.app.store.get().get("server") or {}).get("base_url") or "").strip().rstrip("/")
+        base = re.sub("[\ud800-\udfff]", "", ((self.app.store.get().get("server") or {}).get("base_url") or "").strip().rstrip("/"))
         if not base:
             raise ApiError(409, "Set the Base URL in coax Settings first", {"reason": "cannot_play"})
         pair = ("provider", "stream_id") if target.get("kind") == "stream" else ("device", "number")
         url = "%s/api/watch?%s" % (base, urllib.parse.urlencode(
-            {"row": row, **{k: target.get(k) for k in pair}, "format": "ts"}))
+            {"row": re.sub("[\ud800-\udfff]", "", str(row or "")),
+             **{k: re.sub("[\ud800-\udfff]", "", str(target.get(k) or "")) for k in pair}, "format": "ts"}))
         body = "#EXTM3U\n#EXTINF:-1,%s\n%s\n" % (name, url)
         plain = re.sub(r'[^A-Za-z0-9 ._()&+-]', "_", name).strip() or "watch"
         disposition = 'attachment; filename="%s.m3u"; filename*=UTF-8\'\'%s' % (

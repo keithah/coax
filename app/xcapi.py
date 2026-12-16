@@ -108,6 +108,7 @@ def login_info(base, username, password, timezone="UTC"):
 def m3u_plus(config, base, username, password):
     """get.php: the same channels as an M3U, with stream addresses that carry the login."""
     from urllib.parse import quote
+    base = output._no_surrogates(str(base or ""))   # a surrogate base_url must not crash the playlist encode
     lines, rows = ["#EXTM3U"], entries(config)
     numbers = output.row_numbers(rows)
     for (ch, _n, name), number in zip(rows, numbers):
@@ -115,7 +116,9 @@ def m3u_plus(config, base, username, password):
                  ("tvg-chno", number), ("group-title", _group(ch))]
         text = " ".join('%s="%s"' % (k, output._attr(v)) for k, v in attrs)
         lines.append("#EXTINF:-1 %s,%s" % (text, output._title(name)))
-        lines.append("%s/live/%s/%s/%s.ts" % (base, quote(username, safe=""), quote(password, safe=""), stream_id(ch)))
+        lines.append("%s/live/%s/%s/%s.ts" % (base, quote(output._no_surrogates(str(username or "")), safe=""),
+                                              quote(output._no_surrogates(str(password or "")), safe=""),
+                                              output._no_surrogates(str(stream_id(ch)))))
     return "\n".join(lines) + "\n"
 
 

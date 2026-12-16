@@ -1341,6 +1341,10 @@ class Library:
         return out
 
     def _write_one(self, rel, content):
+        # A surrogate in a title/id/base must not abort the whole publish: strip it from
+        # both the path and the .strm content (the URL then simply 404s at play time).
+        rel = re.sub("[\ud800-\udfff]", "", rel)
+        content = re.sub("[\ud800-\udfff]", "", content)
         full = os.path.join(self.imports_dir, *rel.split("/"))
         _makedirs(os.path.dirname(full))
         tmp = full + ".tmp"
@@ -1474,7 +1478,7 @@ class Library:
         ok, why = imports_ready(self.imports_dir)
         if not ok:
             raise RuntimeError(why)
-        base = ((cfg.get("server") or {}).get("base_url") or "").strip().rstrip("/")
+        base = re.sub("[\ud800-\udfff]", "", ((cfg.get("server") or {}).get("base_url") or "").strip().rstrip("/"))
         if not base:
             raise RuntimeError("set coax's Base URL in Settings first: the Stream Files point at it")
         self._migrate(cfg, pid)

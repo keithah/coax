@@ -238,6 +238,15 @@ class Connector:
         try:
             token = self._pin_token(pin_id)
             if not token:
+                # A Disconnect may have landed during the token check: report it now
+                # instead of a misleading waiting (the next poll would only say expired).
+                with self._lock:
+                    _gen_changed = self._gen != gen0
+                    _pin_gone = pin_id not in self._pins
+                if _gen_changed:
+                    return {"state": "error", "message": "This sign-in was superseded by Disconnect. Press Connect again."}
+                if _pin_gone:
+                    return {"state": "error", "message": "This sign-in is unknown or expired. Press Connect again."}
                 return {"state": "waiting", "message": "Waiting for you to sign in to Plex."}
             with self._lock:
                 _gen_changed = self._gen != gen0
