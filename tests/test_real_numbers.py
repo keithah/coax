@@ -400,7 +400,7 @@ class MatchTheLineupTest(unittest.TestCase):
                     {"stream_id": "9", "name": "US: ESPN", "group": "US"},
                     {"stream_id": "10", "name": "US: CNN HD", "group": "US"},
                     {"stream_id": "11", "name": "UK: AMC", "group": "US"},            # another country: never
-                    {"stream_id": "12", "name": "US: Sundance TV", "group": "US"},    # similar name only: doubtful
+                    {"stream_id": "12", "name": "US: Sundance TVE", "group": "US"},   # similar name only: doubtful
                     {"stream_id": "13", "name": "US: Raccoon Network", "group": "Other"}]},   # group not picked
                 "p4": {"groups": ["FC"], "streams": [
                     {"stream_id": "f1", "name": "CNN", "group": "FC", "station_id": "58646"}]}}

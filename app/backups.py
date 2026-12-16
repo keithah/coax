@@ -25,7 +25,11 @@ REGIONS = {"EAST": "EAST", "EASTERN": "EAST", "WEST": "WEST", "WESTERN": "WEST",
            "MOUNTAIN": "MOUNTAIN", "CENTRAL": "CENTRAL"}
 # Words that don't change which channel it is ("FOX NEWS CHANNEL" = "FOX NEWS").
 FILLER = {"CHANNEL", "NETWORK", "TV", "THE"}
-PREFIX = re.compile(r"^(?:[^|]{0,20}\||\s*[A-Za-z]{2,4}(?:\.[A-Za-z])?\s*:)\s*")
+GLUED = re.compile(r"([A-Z]{3,}?)(TV|CHANNEL|NETWORK)")
+# Also a bare country word, as some panels write it: "USA  NFL RED ZONE" (two spaces), "US NFL RedZone" ("USA Network"
+# keeps its USA: one space after USA is the name)
+PREFIX = re.compile(r"^(?:[^|]{0,20}\||\s*[A-Za-z]{2,4}(?:\.[A-Za-z])?\s*:|\s*USA\s{2,}|\s*US\s+(?=\S))\s*")
+TAG = re.compile(r"\s*\([A-Z]\)\s*$")   # a panel's one-letter source tag: "US Cooking Channel (S)"
 PAREN_CODE = re.compile(r"\(([A-Z][A-Z0-9]{2,7})(?:-[A-Z0-9]{1,4})?\)")
 # Free ad-supported services: their look-alikes ("NHL" for NHL Network) are backups only by Gracenote station.
 FAST = re.compile(r"\b(?:pluto|tubi|xumo|samsung|plex(?: ?tv)?|roku|stirr|lg channels|freevee|freestream|local now"
@@ -46,7 +50,7 @@ QUALITY_STEP = 0.005  # tiny penalty per quality rank so better feeds sort first
 def clean(name):
     """Upper-case name without a provider prefix like "US|"; folds superscripts (ᴿᴬᵂ -> RAW)."""
     s = unicodedata.normalize("NFKC", name or "")
-    return PREFIX.sub("", s).upper()
+    return TAG.sub("", PREFIX.sub("", s)).upper()
 
 
 def describe(name):
@@ -56,13 +60,15 @@ def describe(name):
         if m.group(1) not in QUALITY and m.group(1) not in REGIONS:
             code = m.group(1)
             break
-    words = re.findall(r"[A-Z0-9]+", s.replace("&", " AND ").replace("+", " PLUS "))
+    # "Crime + Investigation" is Crime & Investigation; a "+" ending a name stays PLUS (AMC+ is not AMC)
+    words = re.findall(r"[A-Z0-9]+", re.sub(r"\s\+\s", " AND ", s).replace("&", " AND ").replace("+", " PLUS "))
     region, key = "EAST", []
     for w in words:
         if w in REGIONS:
             region = REGIONS[w]
         elif w not in QUALITY:
-            key.append(w)
+            glued = GLUED.fullmatch(w)   # "SUNDANCETV" is Sundance TV ("HGTV", "MTV" are too short to split)
+            key.extend(glued.groups() if glued else (w,))
     core = [w for w in key if w not in FILLER] or key
     q = 3
     if "FHD" in words or "1080P" in words or "1080" in words:
@@ -76,7 +82,10 @@ def describe(name):
     if "SD" in words:
         q = 5
     compact = "".join(core)
+    # "ESPN News" is ESPNews: a letter doubled where two words meet is read once (only for names this long)
+    squeezed = re.sub(r"(.)\1+", r"\1", compact)
     return dict(key=tuple(sorted(core)), compact=compact, region=region, code=code, q=q,
+                squeezed=squeezed if len(squeezed) >= 6 else compact,
                 words=set(words), nums=tuple(re.findall(r"\d+", compact)))
 
 
@@ -116,6 +125,14 @@ def names_agree(a, b):
         and difflib.SequenceMatcher(None, a["compact"], b["compact"]).ratio() >= 0.5)
 
 
+def _same_name(a, b):
+    return bool(a["key"]) and (a["key"] == b["key"] or a["compact"] == b["compact"] or a["squeezed"] == b["squeezed"])
+
+
+OTHER_COAST = "same name, other coast feed"
+FAST_COPY = "same name on a free streaming service"
+
+
 def find_backups(ref_names, ref_tvgs, current_ids, streams):
     """[(stream, reason, sure, best)] for other feeds of this channel, best first.
 
@@ -148,8 +165,8 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
                 hit = None   # "KTLA-D2", "WCBS-DT2": the station's subchannel, another channel ("KTLA-FHD" stays)
             if hit:
                 why, sure = f"same call sign {hit}", True
-        elif d["key"] and any(d["key"] == r["key"] or d["compact"] == r["compact"] for r in refs):
-            same = [r for r in refs if d["key"] == r["key"] or d["compact"] == r["compact"]]
+        elif any(_same_name(d, r) for r in refs):
+            same = [r for r in refs if _same_name(d, r)]
             if all(filler_only(r, d) for r in same):
                 why = "same name apart from Channel, Network or TV"
             else:

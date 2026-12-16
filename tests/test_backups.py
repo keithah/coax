@@ -223,5 +223,19 @@ class TunerCallSignTests(unittest.TestCase):
         self.assertEqual(sure("WCBS-DT2", ("hd", "2.2")), [])                  # the subchannel, never WCBS
 
 
+class HandKeptLineupTests(unittest.TestCase):
+    """Rules read from a lineup kept by hand (Dec 16, 2026)."""
+
+    def test_names_as_panels_write_them(self):
+        cats = {"p2": catalog(("1", "USA  NFL RED ZONE", "United States", ""), ("2", "US Cooking Channel (S)", "US", ""),
+                              ("3", "ESPNews HD", "Sports", ""), ("4", "SundanceTV HD", "Movies", ""),
+                              ("5", "Crime + Investigation HD", "Docs", ""), ("6", "Network", "Docs", ""))}
+        for name, sid in (("NFL Redzone", "1"), ("Cooking Channel", "2"), ("ESPN News", "3"), ("Sundance TV", "4"),
+                          ("Crime & Investigation Network", "5")):
+            self.assertEqual([r["stream_id"] for r in backups.suggest(channel(name), cats) if r["sure"]], [sid], name)
+        self.assertEqual(backups.suggest(channel("USA Network"), cats), [])    # "USA " with one space is the name
+        self.assertNotEqual(backups.describe("AMC+")["key"], backups.describe("AMC")["key"])
+
+
 if __name__ == "__main__":
     unittest.main()
