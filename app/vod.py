@@ -315,8 +315,10 @@ def group_label(provider, group):
 
 
 def _genres(text):
+    if not isinstance(text, str):
+        return []
     return list(dict.fromkeys(
-        g.strip() for g in re.split(r"[,/|]", text or "") if g.strip()))[:5]
+        g.strip() for g in re.split(r"[,/|]", text) if g.strip()))[:5]
 
 
 def _year(text):
@@ -469,8 +471,9 @@ def plan(provider, vod, episodes, base, keep=None):
             out.picked_keys.add("s:%s" % show["id"])
         seen = set()
         added = show.get("modified") or 0
-        for ep in sorted(episodes.get(show["id"]) or [], key=lambda e: (e.get("season") or 0, e.get("episode") or 0)):
-            season, number = int(ep.get("season") or 0), int(ep.get("episode") or 0)
+        for ep in sorted((e for e in (episodes.get(show["id"]) or []) if isinstance(e, dict)),
+                         key=lambda e: (_number(e.get("season")), _number(e.get("episode")))):
+            season, number = _number(ep.get("season")), _number(ep.get("episode"))
             if number <= 0 or (season, number) in seen:
                 continue
             seen.add((season, number))
@@ -611,7 +614,7 @@ TMDB_GENRES = {
 
 def needs_lookup(meta):
     """True when the provider left out something a library item should have: the TMDB id, the poster or the plot."""
-    return not (meta.get("tmdb") and meta.get("image") and meta.get("plot"))
+    return not (meta.get("tmdb") and _clean_image(meta.get("image")) and meta.get("plot"))
 
 
 def _canon_tmdb(value):
@@ -638,7 +641,7 @@ def with_tmdb(meta, found):
     if len(_poster) <= 1 or not _poster.startswith("/") or \
             any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in _poster):
         _poster = ""
-    if not str(out.get("image") or "").strip() and _poster:
+    if not _clean_image(out.get("image")) and _poster:
         out["image"] = POSTER % _poster
     if not out.get("year"):
         year = _year(found.get("release_date") or found.get("first_air_date"))
@@ -743,6 +746,8 @@ def _clean_image(value):
 
 def _number(value):
     """A season or episode number for a name, 0 when the provider's value is not a number."""
+    if isinstance(value, bool):
+        return 0
     try:
         return int(value or 0)
     except (TypeError, ValueError, OverflowError):
@@ -1126,8 +1131,9 @@ class Library:
         if found:
             show["tmdb"] = _canon_tmdb(found.get("id"))
             if not show.get("genres") and isinstance(found.get("genre_ids"), list):
-                show["genres"] = [TMDB_GENRES[g] for g in found["genre_ids"]
-                                  if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES][:5]
+                show["genres"] = list(dict.fromkeys(
+                    TMDB_GENRES[g] for g in found["genre_ids"]
+                    if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES))[:5]
         hidden_ok = True
         try:
             self._call(cfg, "PUT", "/dvr/groups/%s" % gid, show_body(show, found), timeout=CREATE_TIMEOUT)

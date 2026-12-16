@@ -459,9 +459,12 @@ class Episodes:
             if isinstance(eps, list):
                 seen = set()
                 for ep in eps:
+                    if isinstance(ep.get("season") if isinstance(ep, dict) else None, bool) \
+                            or isinstance(ep.get("episode") if isinstance(ep, dict) else None, bool):
+                        continue
                     try:
                         key = (int(ep.get("season") or 0), int(ep.get("episode") or 0))
-                    except (TypeError, ValueError, AttributeError):
+                    except (TypeError, ValueError, AttributeError, OverflowError):
                         continue
                     if key[1] > 0:
                         seen.add(key)

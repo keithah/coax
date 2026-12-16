@@ -122,6 +122,8 @@ def _tmdb_id(value):
 
 
 def _int(value, default=0):
+    if isinstance(value, bool):
+        return default
     try:
         return int(float(value))
     except (TypeError, ValueError, OverflowError):
@@ -129,8 +131,10 @@ def _int(value, default=0):
 
 
 def _genres(text):
+    if not isinstance(text, str):
+        return ()
     return tuple(sys.intern(g) for g in dict.fromkeys(
-        g.strip() for g in _GENRE_SPLIT.split(text or "") if g.strip()))[:5]
+        g.strip() for g in _GENRE_SPLIT.split(text) if g.strip()))[:5]
 
 
 def _date(text):
@@ -140,7 +144,11 @@ def _date(text):
 
 
 def _web(url):
-    url = (url or "").strip()
+    if not isinstance(url, str):
+        return ""
+    url = url.strip()
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in url):
+        return ""
     return url if url.lower().startswith(("http://", "https://")) else ""
 
 
@@ -303,6 +311,8 @@ def _leaf_ids(show, raw):
     building it: the id index of a whole catalog holds numbers, not titles and plots."""
     seen, ids = set(), []
     for ep in raw or []:
+        if not isinstance(ep, dict):
+            continue
         number, index = _int(ep.get("season")), _int(ep.get("episode"))
         if index <= 0 or (number, index) in seen or ep.get("id") is None:
             continue

@@ -90,6 +90,8 @@ def key_for(kind, title, year=0, tmdb=""):
 
 def _https(url):
     url = (url or "").strip() if isinstance(url, str) else ""
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in url):
+        return ""
     return url if url.startswith("https://") else ""
 
 

@@ -200,9 +200,11 @@ def plan(provider, vod, episodes, base, dest="jellyfin"):
         eps, seen = {}, set()
         for ep in sorted((e for e in (episodes.get(show["id"]) or []) if isinstance(e, dict)),
                          key=lambda e: (_num(e.get("season")), _num(e.get("episode")))):
+            if isinstance(ep.get("season"), bool) or isinstance(ep.get("episode"), bool):
+                continue
             try:
                 season, number = int(ep.get("season") or 0), int(ep.get("episode") or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             if number <= 0 or (season, number) in seen or ep.get("id") is None:
                 continue

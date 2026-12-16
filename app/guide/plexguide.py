@@ -578,7 +578,8 @@ def _clean_program(p):
         if not isinstance(out.get(key), str):
             out[key] = str(out.get(key) or "")
     genres = out.get("genres")
-    out["genres"] = [g for g in genres if isinstance(g, str)] if isinstance(genres, list) else []
+    out["genres"] = list(dict.fromkeys(
+        g.strip() for g in genres if isinstance(g, str) and g.strip())) if isinstance(genres, list) else []
     for key in ("season", "episode"):
         out[key] = None if out.get(key) is None else _int(out.get(key))
     return out
