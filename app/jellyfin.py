@@ -40,6 +40,7 @@ import collections
 import itertools
 import json
 import logging
+import math
 import os
 import posixpath
 import re
@@ -339,17 +340,20 @@ class Jellyfin:
             data["error"] = ""
         if not isinstance(data.get("device_id"), str):
             data["device_id"] = ""   # empty regenerates on next use; a list/dict would corrupt the auth header
+        else:
+            data["device_id"] = data["device_id"].strip()   # whitespace-only regenerates too
         for entry in data["livetv"].values():
             for k in ("url", "xmltv_url", "tuner_id", "guide_id", "name", "error", "dest_url",
                       "base_url", "added_at", "programmes_at", "updated_at"):
-                if k in entry and not isinstance(entry[k], str):
-                    entry[k] = ""
+                if k in entry:
+                    entry[k] = entry[k].strip() if isinstance(entry[k], str) else ""
             for k in ("urls", "guide_paths"):
                 if k in entry:
                     vals = entry[k]
-                    entry[k] = [v for v in vals if isinstance(v, str)] if isinstance(vals, list) else []
+                    entry[k] = [v.strip() for v in vals if isinstance(v, str)] \
+                        if isinstance(vals, list) else []
             if "shadowed" in entry:
-                entry["shadowed"] = bool(entry["shadowed"])
+                entry["shadowed"] = entry["shadowed"] is True
         for key in ("files", "series_left"):
             if key in data:
                 data[key] = _num(data[key])
@@ -461,7 +465,7 @@ class Jellyfin:
                 return "", ""
         else:
             chosen = block or entry
-        return chosen.get("tuner_id") or "", chosen.get("guide_id") or ""
+        return _str_or_empty(chosen.get("tuner_id")), _str_or_empty(chosen.get("guide_id"))
 
     def _live_save(self, lineup_id, dest_url=None, **fields):
         """Merge fields into state["livetv"][lineup_id] and the lineup block (ids/name), then persist both.
@@ -543,8 +547,8 @@ class Jellyfin:
         # Urls saved by earlier attempts (state entry + block), captured before any save
         # below can overwrite them: adoption searches these even after a Base URL change.
         _blk0 = (lineup.get(self.DEST) or {})
-        _saved_tuner_urls = {u for u in [entry.get("url") or "", _blk0.get("url") or "", *(entry.get("urls") or [])] if u}
-        _saved_guide_paths = {u for u in [entry.get("xmltv_url") or "", _blk0.get("xmltv_url") or "", *(entry.get("guide_paths") or [])] if u}
+        _saved_tuner_urls = {u for u in [entry.get("url") or "", _str_or_empty(_blk0.get("url")), *(entry.get("urls") or [])] if u}
+        _saved_guide_paths = {u for u in [entry.get("xmltv_url") or "", _str_or_empty(_blk0.get("xmltv_url")), *(entry.get("guide_paths") or [])] if u}
         initial_had_block = self.DEST in lineup
 
         def _still_same_lineup():
@@ -763,9 +767,9 @@ class Jellyfin:
                         computed_m3u, computed_xml = _live_urls(cfg, lineup_id)
                     except JellyfinError:
                         computed_m3u = computed_xml = ""
-                    tuner_urls = {u for u in [entry0.get("url") or "", before_blk.get("url") or "", computed_m3u,
+                    tuner_urls = {u for u in [entry0.get("url") or "", _str_or_empty(before_blk.get("url")), computed_m3u,
                                               *(entry0.get("urls") or [])] if u}
-                    guide_urls = {u for u in [entry0.get("xmltv_url") or "", before_blk.get("xmltv_url") or "", computed_xml,
+                    guide_urls = {u for u in [entry0.get("xmltv_url") or "", _str_or_empty(before_blk.get("xmltv_url")), computed_xml,
                                               *(entry0.get("guide_paths") or [])] if u}
                     try:
                         conf = self._live_config(settings)
@@ -1529,13 +1533,13 @@ class Jellyfin:
 
     def device_id(self):
         """This install's DeviceId for Jellyfin, made once and kept in the state file."""
-        if not self.state.get("device_id"):
+        if not str(self.state.get("device_id") or "").strip():
             self.state["device_id"] = uuid.uuid4().hex
             try:
                 self._save()
             except OSError as exc:
                 self.log.warning(self.LABEL + ": could not save its state: %s", exc)
-        return self.state["device_id"]
+        return str(self.state["device_id"]).strip()
 
     def quick_connect(self, url):
         """Start a Quick Connect sign-in at url: {"id", "code"}; the user enters the code in a Jellyfin app (or
@@ -1744,6 +1748,11 @@ def _iso(when):
 
 def _num(value):
     try:
-        return float(value or 0)
+        got = float(value or 0)
     except (TypeError, ValueError, OverflowError):
         return 0.0
+    return got if math.isfinite(got) else 0.0
+
+
+def _str_or_empty(value):
+    return value if isinstance(value, str) else ""

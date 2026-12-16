@@ -121,12 +121,12 @@ def extract(item):
                  for d in _dicts("Director") if isinstance(d.get("tag"), str) and d.get("tag").strip()]
     if directors:
         out["Director"] = directors[:DIRECTORS_KEPT]
-    guids = [g.get("id") for g in _dicts("Guid")
-             if isinstance(g.get("id"), str) and re.match(r"^(imdb|tmdb|tvdb)://\w+$", g.get("id"))]
+    guids = [g.get("id").strip() for g in _dicts("Guid")
+             if isinstance(g.get("id"), str) and re.match(r"^(imdb|tmdb|tvdb)://\w+$", g.get("id").strip())]
     if guids:
         out["Guid"] = guids
-    if str(item.get("guid") or "").startswith("plex://"):
-        out["plex_guid"] = item["guid"]
+    if str(item.get("guid") or "").strip().startswith("plex://"):
+        out["plex_guid"] = str(item.get("guid")).strip()
     return out
 
 
@@ -181,7 +181,8 @@ def _clean_entry(value):
             if key == "Genre":
                 m[key] = [g.strip() for g in vals if isinstance(g, str) and g.strip()]
             else:
-                m[key] = [g for g in vals if isinstance(g, str) and re.match(r"^(imdb|tmdb|tvdb)://\w+$", g)]
+                m[key] = [g.strip() for g in vals
+                          if isinstance(g, str) and re.match(r"^(imdb|tmdb|tvdb)://\w+$", g.strip())]
         elif key in m:
             m[key] = []
     for key in ("Director", "Role"):   # rebuilt to extract's entry shape: str tag required
@@ -202,8 +203,11 @@ def _clean_entry(value):
     for key in ("thumb", "art"):   # extract guarantees a non-empty https:// here (_https)
         if key in m and not (isinstance(m[key], str) and m[key] and _https(m[key]) == m[key]):
             del m[key]
-    if "plex_guid" in m and not (isinstance(m["plex_guid"], str) and m["plex_guid"].startswith("plex://")):
-        del m["plex_guid"]
+    if "plex_guid" in m:
+        if isinstance(m["plex_guid"], str):
+            m["plex_guid"] = m["plex_guid"].strip()
+        if not (isinstance(m["plex_guid"], str) and m["plex_guid"].startswith("plex://")):
+            del m["plex_guid"]
     _scalars = _clean_scalars(m)
     m.update(_scalars)   # store the stripped/typed values, not the raw ones
     for key in SCALARS:

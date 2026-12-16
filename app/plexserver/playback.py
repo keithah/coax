@@ -82,8 +82,17 @@ def _clean_stream(s):
     finite bounded numbers): a corrupt kept entry drops the bad field, never crashes play."""
     s = dict(s)
     for k in ("codec", "pixelFormat", "type", "codec_type", "colorTrc", "profile", "videoCodec",
-              "container", "audioCodec", "videoProfile", "audioProfile", "videoResolution", "videoFrameRate"):
-        if k in s and not isinstance(s[k], str):
+              "container", "audioCodec", "videoProfile", "audioProfile", "videoResolution", "videoFrameRate",
+              "colorSpace", "colorPrimaries", "chromaLocation", "language", "languageCode", "title",
+              "audioChannelLayout", "displayTitle", "streamIdentifier",
+              "pixel_format", "color_space", "color_trc", "color_primaries", "channel_layout"):
+        if k in s:
+            if isinstance(s[k], str):
+                s[k] = s[k].strip()
+            else:
+                del s[k]
+    for k in ("default", "selected", "forced", "DOVIPresent"):
+        if k in s and not isinstance(s[k], bool):
             del s[k]
     for k in ("height", "width", "bitrate", "frameRate", "bitDepth", "index", "id", "channels", "sampleRate",
               "samplingRate", "level", "codedWidth", "codedHeight", "streamType", "duration", "size"):
@@ -278,7 +287,7 @@ class Facts:
                 if not isinstance(entry, dict):
                     continue
                 entry = _clean_stream(entry)   # top-level scalars too (container/duration/...): consumers trust their types
-                for field in ("streams", "video", "audio", "subtitles"):
+                for field in ("streams", "video", "audio", "subtitles", "subtitle"):
                     if field in entry:
                         vals = entry[field]
                         entry[field] = [_clean_stream(s) for s in vals if isinstance(s, dict)] \
