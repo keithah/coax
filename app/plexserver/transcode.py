@@ -167,9 +167,12 @@ def _pick_audio(audio, wanted=None, index=None, video_count=0):
     if index is not None:
         want = _int(index)
         if want is not None:
-            for n, stream in enumerate(audio):
-                if _eff(n, stream) == want:
-                    return stream
+            matches = [s for n, s in enumerate(audio) if _eff(n, s) == want]
+            if matches:
+                # Duplicate effective indices: the selected/default track wins (the
+                # library renders only one selected, and apps choose by that index).
+                return next((s for s in matches if s.get("selected")), None) \
+                    or next((s for s in matches if s.get("default")), None) or matches[0]
     if wanted:
         for stream in audio:
             if str(stream.get("id")) == str(wanted):
@@ -237,9 +240,17 @@ def plan(facts, query, fields):
     width = _int(video.get("width")) or _int(facts.get("width")) or 0
     # Re-encoding 4K, HDR or Dolby Vision video is the heavy kind of conversion (Settings decides if coax may).
     heavy = not copy_video and (hdr or (source_height or 0) >= 1600 or width >= 3000)
+    # Effective indices (the library's synthesized ones), not raw fields: downstream
+    # maps/decisions must name the rendered track even when the facts carry no index.
+    _apos = next((n for n, s in enumerate(_auds) if s is audio), None)
+    _aidx = None
+    if audio is not None:
+        _aidx = _int(audio.get("index"))
+        if _aidx is None and _apos is not None:
+            _aidx = len(_vids) + _apos
     return {"video": "copy" if copy_video else "transcode", "audio": audio_mode, "height": height, "heavy": heavy,
             "bitrate": int(bitrate), "tonemap": hdr and not copy_video, "hdr": hdr,
-            "video_index": video.get("index"), "audio_index": (audio or {}).get("index"),
+            "video_index": _int(video.get("index"), 0) if _vids else None, "audio_index": _aidx,
             "audio_id": (audio or {}).get("id"), "source_video": codec, "source_audio": audio_codec,
             "fps": _fps(video.get("frameRate") or video.get("frame_rate") or video.get("fps")
                         or video.get("r_frame_rate"))}

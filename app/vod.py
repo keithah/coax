@@ -568,15 +568,21 @@ def show_body(show, tmdb=None):
     def _s(v):
         return v if isinstance(v, str) else ""
 
+    def _path(v):
+        v = _s(v).strip()
+        return v if v.startswith("/") else ""
+
     release = _s(show.get("release")) or _s(tmdb.get("first_air_date"))
     _genres = show.get("genres")
-    if not (isinstance(_genres, list) and _genres and all(isinstance(g, str) for g in _genres)):
+    _genres = [g.strip() for g in _genres if isinstance(g, str) and g.strip()][:5] \
+        if isinstance(_genres, list) else []
+    if not _genres:
         _genres = [TMDB_GENRES[g] for g in (tmdb.get("genre_ids") if isinstance(tmdb.get("genre_ids"), list) else [])
                    if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES][:5]
     body = {"Name": show["name"], "Categories": ["Show", "Series"],
             "Summary": _s(show.get("plot")) or _s(tmdb.get("overview")),
-            "Image": _s(show.get("image")) or ((POSTER % tmdb["poster_path"]) if _s(tmdb.get("poster_path")) else ""),
-            "FanArt": _s(show.get("fanart")) or ((FANART % tmdb["backdrop_path"]) if _s(tmdb.get("backdrop_path")) else ""),
+            "Image": _s(show.get("image")) or ((POSTER % _path(tmdb.get("poster_path"))) if _path(tmdb.get("poster_path")) else ""),
+            "FanArt": _s(show.get("fanart")) or ((FANART % _path(tmdb.get("backdrop_path"))) if _path(tmdb.get("backdrop_path")) else ""),
             "Genres": _genres}
     year = _year(release) or _year(show.get("year"))
     if year:
@@ -621,8 +627,9 @@ def with_tmdb(meta, found):
     out["tmdb"] = _canon_tmdb(found.get("id"))
     if not out.get("plot") and isinstance(found.get("overview"), str):
         out["plot"] = found["overview"]
-    if not out.get("image") and isinstance(found.get("poster_path"), str) and found.get("poster_path"):
-        out["image"] = POSTER % found["poster_path"]
+    _poster = found.get("poster_path").strip() if isinstance(found.get("poster_path"), str) else ""
+    if not out.get("image") and _poster.startswith("/"):
+        out["image"] = POSTER % _poster
     if not out.get("year"):
         year = _year(found.get("release_date") or found.get("first_air_date"))
         out["year"] = str(year) if year else ""
