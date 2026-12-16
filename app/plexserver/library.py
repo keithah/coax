@@ -109,6 +109,13 @@ def _title_sort(title):
     return _ARTICLE.sub("", title or "").strip() or (title or "")
 
 
+def _tmdb_id(value):
+    """A usable TMDB id: stripped digits, not all-zero (mirrors metadata key_for; a padded
+    or garbage id would emit an invalid tmdb:// Guid and skip the id-based metadata lookup)."""
+    s = str(value or "").strip()
+    return s if s.isdigit() and s != "0" else ""
+
+
 def _int(value, default=0):
     try:
         return int(float(value))
@@ -154,7 +161,7 @@ class Movie:
         self.logo = _web(item.get("logo"))
         self.backdrop = _web(item.get("backdrop"))
         self.genres = _genres(item.get("genre"))
-        self.tmdb = str(item.get("tmdb") or "")
+        self.tmdb = _tmdb_id(item.get("tmdb"))
         self.secs = _int(item.get("secs"))
         self.first = str(item.get("first_id", self.id))   # the oldest copy's id: a better duplicate moves nothing
         self.key = stable_id(NS_MOVIE, pid, "m", self.first)
@@ -190,7 +197,7 @@ class Show:
         self.logo = _web(item.get("logo"))
         self.backdrop = _web(item.get("backdrop"))
         self.genres = _genres(item.get("genre"))
-        self.tmdb = str(item.get("tmdb") or "")
+        self.tmdb = _tmdb_id(item.get("tmdb"))
         self.release = _date(item.get("release"))
         self.first = str(item.get("first_id", self.id))   # the oldest copy's id: a better duplicate moves nothing
         self.key = stable_id(NS_SHOW, self.pid, "s", self.first)

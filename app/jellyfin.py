@@ -327,15 +327,15 @@ class Jellyfin:
         # coerce wrong shapes away (provider/kind/group names str-or-None, counts numeric).
         for entry in data["folders"].values():
             for k in ("provider", "kind", "group"):
-                if k in entry and not isinstance(entry[k], str):
-                    entry[k] = None
+                if k in entry:
+                    entry[k] = entry[k].strip() if isinstance(entry[k], str) else None
             for k in ("files", "titles", "waiting"):
                 if k in entry:
                     entry[k] = _num(entry[k])
         for entry in data["libraries"].values():
             for k in ("folder", "path", "kind", "provider", "group"):
-                if k in entry and not isinstance(entry[k], str):
-                    entry[k] = ""
+                if k in entry:
+                    entry[k] = entry[k].strip() if isinstance(entry[k], str) else ""
         if "error" in data and not isinstance(data["error"], str):
             data["error"] = ""
         if not isinstance(data.get("device_id"), str):
@@ -1755,4 +1755,4 @@ def _num(value):
 
 
 def _str_or_empty(value):
-    return value if isinstance(value, str) else ""
+    return value.strip() if isinstance(value, str) else ""

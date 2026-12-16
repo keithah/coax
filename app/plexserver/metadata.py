@@ -201,8 +201,11 @@ def _clean_entry(value):
         if rebuilt or key in m:
             m[key] = rebuilt
     for key in ("thumb", "art"):   # extract guarantees a non-empty https:// here (_https)
-        if key in m and not (isinstance(m[key], str) and m[key] and _https(m[key]) == m[key]):
-            del m[key]
+        if key in m:
+            if isinstance(m[key], str):
+                m[key] = m[key].strip()   # strip-then-check, store the stripped value (as plex_guid)
+            if not (isinstance(m[key], str) and m[key] and _https(m[key]) == m[key]):
+                del m[key]
     if "plex_guid" in m:
         if isinstance(m["plex_guid"], str):
             m["plex_guid"] = m["plex_guid"].strip()

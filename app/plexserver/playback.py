@@ -84,7 +84,7 @@ def _clean_stream(s):
     for k in ("codec", "pixelFormat", "type", "codec_type", "colorTrc", "profile", "videoCodec",
               "container", "audioCodec", "videoProfile", "audioProfile", "videoResolution", "videoFrameRate",
               "colorSpace", "colorPrimaries", "chromaLocation", "language", "languageCode", "title",
-              "audioChannelLayout", "displayTitle", "streamIdentifier",
+              "audioChannelLayout", "displayTitle", "streamIdentifier", "layout",
               "pixel_format", "color_space", "color_trc", "color_primaries", "channel_layout"):
         if k in s:
             if isinstance(s[k], str):
@@ -95,10 +95,18 @@ def _clean_stream(s):
         if k in s and not isinstance(s[k], bool):
             del s[k]
     for k in ("height", "width", "bitrate", "frameRate", "bitDepth", "index", "id", "channels", "sampleRate",
-              "samplingRate", "level", "codedWidth", "codedHeight", "streamType", "duration", "size"):
+              "samplingRate", "sample_rate", "duration_ms", "level", "codedWidth", "codedHeight",
+              "streamType", "duration", "size"):
         if k in s:
             v = s[k]
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not (abs(v) < 10 ** 12):
+                del s[k]
+    for k in ("frame_rate", "fps", "r_frame_rate"):   # str (incl. "30000/1001") or finite number, never bool/container
+        if k in s:
+            v = s[k]
+            if isinstance(v, str):
+                s[k] = v.strip()
+            elif isinstance(v, bool) or not isinstance(v, (int, float)) or not (abs(v) < 10 ** 12):
                 del s[k]
     return s
 
