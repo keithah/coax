@@ -345,6 +345,19 @@ def _image(thumb):
     return "https:" + thumb if thumb.startswith("//") else "https://zpmc.tmsimg.com/assets/%s.jpg" % thumb
 
 
+def _season_int(value):
+    """A season/episode number as a safe int (0 for junk/bool/inf): grid JSON is untrusted."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        try:
+            return int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+
 def programme_xml(event):
     """One grid event as an XMLTV <programme> (the caller sets its channel), or None without times or a title."""
     start, stop = _stamp(event.get("startTime")), _stamp(event.get("endTime"))
@@ -370,10 +383,7 @@ def programme_xml(event):
         src = _image(str(event["thumbnail"]))
         if not _XML_BAD.search(src):   # an attribute is not cleaned like text: drop the icon whole instead
             add("icon", attrs={"src": src})
-    try:
-        season, episode = int(program.get("season")), int(program.get("episode"))
-    except (TypeError, ValueError):
-        season = episode = 0
+    season, episode = _season_int(program.get("season")), _season_int(program.get("episode"))
     if season > 0 and episode > 0:
         add("episode-num", "S%02dE%02d" % (season, episode), {"system": "onscreen"})
         add("episode-num", "%d . %d . " % (season - 1, episode - 1), {"system": "xmltv_ns"})

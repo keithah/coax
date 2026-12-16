@@ -317,8 +317,13 @@ def group_label(provider, group):
 def _genres(text):
     if not isinstance(text, str):
         return []
-    return list(dict.fromkeys(
-        g.strip() for g in re.split(r"[,/|]", text) if g.strip()))[:5]
+    out, seen = [], set()
+    for g in re.split(r"[,/|]", text):
+        g = g.strip()
+        if g and g.lower() not in seen:
+            seen.add(g.lower())
+            out.append(g)
+    return out[:5]
 
 
 def _year(text):
@@ -328,7 +333,7 @@ def _year(text):
 
 def episode_title(title, season, number):
     """The episode's own name from a panel title like 'Show - S01E02 - Name' ('' when it is only the show)."""
-    text = (title or "").strip()
+    text = title.strip() if isinstance(title, str) else ""
     stripped = _EP_TAG.sub("", text, count=1).strip(" -–:.")
     if stripped != text:
         return stripped
@@ -582,8 +587,7 @@ def show_body(show, tmdb=None):
 
     release = _s(show.get("release")) or _s(tmdb.get("first_air_date"))
     _genres = show.get("genres")
-    _genres = list(dict.fromkeys(
-        g.strip() for g in _genres if isinstance(g, str) and g.strip()))[:5] \
+    _genres = _dedupe_ci([g.strip() for g in _genres if isinstance(g, str) and g.strip()])[:5] \
         if isinstance(_genres, list) else []
     if not _genres:
         _genres = list(dict.fromkeys(
@@ -733,6 +737,16 @@ class _Preempted(Exception):
 CATALOG_NAMES_EVERY = 600.0   # seconds before a changed catalog's names are read again
 
 
+def _dedupe_ci(values):
+    """First spelling wins, duplicates by lower-case dropped (genre names)."""
+    out, seen = [], set()
+    for v in values:
+        if v.lower() not in seen:
+            seen.add(v.lower())
+            out.append(v)
+    return out
+
+
 def _clean_image(value):
     """A provider image URL safe to hand the DVR: stripped str with no whitespace/control/
     surrogate characters ("" otherwise, so the TMDB poster path can still fill it)."""
@@ -741,7 +755,7 @@ def _clean_image(value):
     value = value.strip()
     if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in value):
         return ""
-    return value
+    return value if value.lower().startswith(("http://", "https://")) else ""
 
 
 def _number(value):
@@ -751,7 +765,10 @@ def _number(value):
     try:
         return int(value or 0)
     except (TypeError, ValueError, OverflowError):
-        return 0
+        try:
+            return int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return 0
 
 
 class Library:

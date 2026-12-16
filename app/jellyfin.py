@@ -205,7 +205,10 @@ def plan(provider, vod, episodes, base, dest="jellyfin"):
             try:
                 season, number = int(ep.get("season") or 0), int(ep.get("episode") or 0)
             except (TypeError, ValueError, OverflowError):
-                continue
+                try:
+                    season, number = int(float(ep.get("season"))), int(float(ep.get("episode")))
+                except (TypeError, ValueError, OverflowError):
+                    continue
             if number <= 0 or (season, number) in seen or ep.get("id") is None:
                 continue
             seen.add((season, number))

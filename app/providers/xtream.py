@@ -89,9 +89,11 @@ def id_text(value):
 
 
 def to_int(value, default=0):
+    if isinstance(value, bool):
+        return default
     try:
         return int(float(text(value)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 

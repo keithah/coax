@@ -62,6 +62,11 @@ def _clean_scalars(d):
             continue
         if v == v and abs(v) < 10 ** 15:
             out[k] = v
+    for k in ("ratingImage", "audienceRatingImage"):
+        # Rating images are https URLs or service scheme identifiers (rottentomatoes://…):
+        # either way no whitespace/control/surrogates, and a scheme with //.
+        if k in out and not re.fullmatch(r"[a-z][a-z0-9+.-]*://\S+", out[k]):
+            del out[k]
     return out
 _SPACE = re.compile(r"\s+")
 
@@ -112,8 +117,12 @@ def extract(item):
         out["thumb"] = thumb
     if art:
         out["art"] = art
-    genres = [g.get("tag").strip() for g in _dicts("Genre")
-              if isinstance(g.get("tag"), str) and g.get("tag").strip()]
+    genres, _seen = [], set()
+    for g in _dicts("Genre"):
+        if isinstance(g.get("tag"), str) and g.get("tag").strip() \
+                and g.get("tag").strip().lower() not in _seen:
+            _seen.add(g.get("tag").strip().lower())
+            genres.append(g.get("tag").strip())
     if genres:
         out["Genre"] = list(dict.fromkeys(genres))[:GENRES_KEPT]
     roles = []
@@ -202,8 +211,12 @@ def _clean_entry(value):
         vals = m.get(key)
         if isinstance(vals, list):
             if key == "Genre":
-                m[key] = list(dict.fromkeys(
-                    g.strip() for g in vals if isinstance(g, str) and g.strip()))[:GENRES_KEPT]
+                _out, _seen = [], set()
+                for g in vals:
+                    if isinstance(g, str) and g.strip() and g.strip().lower() not in _seen:
+                        _seen.add(g.strip().lower())
+                        _out.append(g.strip())
+                m[key] = _out[:GENRES_KEPT]
             else:
                 cleaned = []
                 for g in vals:

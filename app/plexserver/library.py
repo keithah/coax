@@ -133,13 +133,20 @@ def _int(value, default=0):
 def _genres(text):
     if not isinstance(text, str):
         return ()
-    return tuple(sys.intern(g) for g in dict.fromkeys(
-        g.strip() for g in _GENRE_SPLIT.split(text) if g.strip()))[:5]
+    out, seen = [], set()
+    for g in _GENRE_SPLIT.split(text):
+        g = g.strip()
+        if g and g.lower() not in seen:
+            seen.add(g.lower())
+            out.append(sys.intern(g))
+    return tuple(out)[:5]
 
 
 def _date(text):
     """A provider date as Plex's originallyAvailableAt (YYYY-MM-DD), or ''."""
-    match = re.search(r"((?:19|20)\d\d)-(\d\d)-(\d\d)", text or "")
+    if not isinstance(text, str):
+        return ""
+    match = re.search(r"((?:19|20)\d\d)-(\d\d)-(\d\d)", text)
     return match.group(0) if match else ""
 
 
@@ -170,7 +177,7 @@ class Movie:
         self.sort = _norm(title)
         self.hay = ("%s %s" % (self.sort, year or "")).strip()
         self.added = added
-        self.ext = (item.get("ext") or "mp4").lower()
+        self.ext = str(item.get("ext") or "mp4").lower()
         self.plot = item.get("plot") or ""
         self.logo = _web(item.get("logo"))
         self.backdrop = _web(item.get("backdrop"))
@@ -262,7 +269,7 @@ class Episode:
         self.image = _web(ep.get("image"))
         self.air = _date(ep.get("air"))
         self.secs = _int(ep.get("secs"))
-        self.ext = (ep.get("ext") or "mp4").lower()
+        self.ext = str(ep.get("ext") or "mp4").lower()
         pid = season.show.pid
         self.key = stable_id(NS_EPISODE, pid, "e", self.id)
         self.part = stable_id(NS_PART, pid, "e", self.id)

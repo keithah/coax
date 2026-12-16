@@ -463,13 +463,17 @@ def _store_episodes(provider_id, path, fresh, keep=None):
 
 
 def _se(value):
-    """A season/episode number as a safe int (0 for junk): cached lists are untrusted input."""
+    """A season/episode number as a safe int (0 for junk): cached lists are untrusted input.
+    Float-strings ("3.0") parse via float, matching the Plex _int semantics."""
     if isinstance(value, bool):
         return 0
     try:
         return int(value)
     except (TypeError, ValueError, OverflowError):
-        return 0
+        try:
+            return int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return 0
 
 
 def numbered(episodes):

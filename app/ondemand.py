@@ -110,9 +110,10 @@ class Catalogs:
 
 def _num(value):
     try:
-        return float(value or 0)
-    except (TypeError, ValueError):
+        got = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
         return 0.0
+    return got if abs(got) < 1e15 else 0.0   # finite only (inf/nan sort poison)
 
 
 DESTS = ("channels", "plex", "jellyfin", "emby")
@@ -465,7 +466,10 @@ class Episodes:
                     try:
                         key = (int(ep.get("season") or 0), int(ep.get("episode") or 0))
                     except (TypeError, ValueError, AttributeError, OverflowError):
-                        continue
+                        try:
+                            key = (int(float(ep.get("season"))), int(float(ep.get("episode"))))
+                        except (TypeError, ValueError, AttributeError, OverflowError):
+                            continue
                     if key[1] > 0:
                         seen.add(key)
                 out[str(sid)] = len(seen)
