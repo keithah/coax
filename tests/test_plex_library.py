@@ -336,7 +336,7 @@ class FakeDetails:
     def want(self, keys):
         pass
 
-    def set_catalog(self, catalog):
+    def set_catalog(self, catalog, prune=True):
         self.catalog = catalog
 
 

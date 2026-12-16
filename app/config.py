@@ -462,8 +462,8 @@ def _url(value, what, required=False):
     if required:
         _require(value.strip() != "", "%s is required" % what)
     if value.strip():
-        _require(re.match(r"^https?://[^\s/]+", value.strip()) is not None,
-                 "%s must start with http:// or https://" % what)
+        _require(not any(c.isspace() for c in value) and re.match(r"^https?://[^\s/]+", value.strip()) is not None,
+                 "%s must start with http:// or https:// and contain no whitespace" % what)
 
 
 def _media_folders(settings, dest):
@@ -541,6 +541,8 @@ def validate(cfg):
     server = cfg.get("server")
     _require(isinstance(server, dict), "server must be an object")
     _int_in(server.get("port"), 1, 65535, "server.port")
+    # Deliberately no 7781 check here: a stored config on the tunnel port must still start
+    # (the tunnel bind then fails and is swallowed); the save path refuses it (server.py).
     _url(server.get("base_url", ""), "server.base_url")
     _num_in(server.get("new_client_behind_seconds"), 0, 600, "server.new_client_behind_seconds")
     _num_in(server.get("channel_shutdown_delay"), 0, 3600, "server.channel_shutdown_delay")
@@ -569,7 +571,7 @@ def validate(cfg):
     _require(isinstance(plex.get("convert", True), bool), "plex.convert must be true or false")
     _require(isinstance(plex.get("convert_old_formats", False), bool), "plex.convert_old_formats must be true or false")
     _int_in(plex.get("port"), 1, 65535, "plex.port")
-    if plex_available():   # without Plex nothing listens on plex.port, and Settings does not show it
+    if plex_available():   # without Plex nothing listens on plex.port (settled contract, pinned by tests)
         _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
     _str(plex.get("identity_dir"), "plex.identity_dir")
     _url(plex.get("identity_url", ""), "plex.identity_url", required=plex["enabled"])
@@ -657,6 +659,11 @@ def validate(cfg):
             line_ids.add(lid)
             for key in ("name", "server", "username", "password", "search", "replace"):
                 _str(line.get(key), "%s line %s: %s" % (label, lid, key))
+            if (line.get("server") or "").strip():
+                _require(not any(c.isspace() for c in line["server"]),
+                         "%s line %s: server must contain no whitespace" % (label, lid))
+                if "://" in line["server"]:
+                    _url(line["server"], "%s line %s: server" % (label, lid))
             _int_in(line.get("max_streams"), 0, 1000, "%s line %s: max streams" % (label, lid))
             if provider["type"] == "xtream":
                 _require(line["username"].strip() != "", "%s line %s: username is required" % (label, lid))
@@ -981,6 +988,8 @@ class ConfigStore:
         self.data_dir = os.path.dirname(os.path.abspath(path))
         self._lock = threading.RLock()
         self._cfg = None
+        self._unseen = None       # the config listeners last saw, while a newer one waits to be delivered
+        self._notifying = False   # one thread delivers at a time, so listeners see saves in commit order
         # Change hooks: each is called as listener(old_cfg, new_cfg) after update() or replace() swaps in a config.
         self.listeners = []
 
@@ -1056,7 +1065,9 @@ class ConfigStore:
             validate(cfg)
             self._write(cfg)
             old, self._cfg = self._cfg, cfg
-        self._notify(old, cfg)
+            if self._unseen is None:
+                self._unseen = old
+        self._notify()
         return result
 
     def replace(self, new_cfg):
@@ -1077,16 +1088,33 @@ class ConfigStore:
             validate(new_cfg)
             self._write(new_cfg)
             old, self._cfg = self._cfg, new_cfg
-        self._notify(old, new_cfg)
+            if self._unseen is None:
+                self._unseen = old
+        self._notify()
         return new_cfg
 
-    def _notify(self, old_cfg, new_cfg):
-        """Tell every listener about a new config. A failing listener is logged, never raised."""
-        for listener in list(self.listeners):
+    def _notify(self):
+        """Tell every listener about the newest config. A failing listener is logged, never raised.
+        Listeners apply the pair they are given, so the pair always runs from the config they last saw
+        to the newest one: a late delivery cannot flip state back, and a change is never lost behind
+        an unrelated save (free -> off, then off -> off). One thread delivers at a time; a save that
+        lands meanwhile (another thread's, or a listener's own) is delivered by that thread next,
+        without waiting for it, so a listener blocked on a lock the saver holds cannot deadlock."""
+        while True:
+            with self._lock:
+                if self._notifying or self._unseen is None:
+                    return
+                old_cfg, self._unseen, new_cfg = self._unseen, None, self._cfg
+                self._notifying = True
             try:
-                listener(old_cfg, new_cfg)
-            except Exception:  # noqa: BLE001
-                log.exception("config listener failed")
+                for listener in list(self.listeners):
+                    try:
+                        listener(old_cfg, new_cfg)
+                    except Exception:  # noqa: BLE001
+                        log.exception("config listener failed")
+            finally:
+                with self._lock:
+                    self._notifying = False
 
     def _ensure_mode(self):
         try:

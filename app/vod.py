@@ -1073,8 +1073,10 @@ class Library:
             if not show.get("genres") and found.get("genre_ids"):
                 show["genres"] = [TMDB_GENRES[g] for g in found["genre_ids"] if g in TMDB_GENRES][:5]
         hidden_ok = True
+        named_ok = False
         try:
             self._call(cfg, "PUT", "/dvr/groups/%s" % gid, show_body(show, found), timeout=CREATE_TIMEOUT)
+            named_ok = True
             if gid not in pl.visible_shows:
                 hidden_ok = False
                 self._call(cfg, "PUT", "/dvr/groups/%s/visibility/hidden" % gid, timeout=CREATE_TIMEOUT)
@@ -1082,8 +1084,18 @@ class Library:
         except Exception as exc:  # noqa: BLE001 - its TMDB match below still names it
             log.warning("VOD: could not name show %s in Channels DVR: %s", show["name"], exc)
         with self._state_lock:
-            st["groups"][gid] = 1
-            if gid not in pl.visible_shows and hidden_ok:   # else _visibility hides it on the next sync
+            st["groups"][gid] = 1   # it exists, named or not: a show deleted in Channels DVR is found by this
+            if named_ok:
+                unnamed = st.get("unnamed_groups") or []
+                if gid in unnamed:
+                    unnamed.remove(gid)
+            else:
+                # Not named: remembered and retried from _visibility (only first-episode creation
+                # calls this otherwise, so a failed naming would never be tried again).
+                unnamed = st.setdefault("unnamed_groups", [])
+                if gid not in unnamed:
+                    unnamed.append(gid)
+            if named_ok and gid not in pl.visible_shows and hidden_ok:   # else _visibility hides it on the next sync
                 hidden = st.setdefault("hidden_shows", [])
                 if gid not in hidden:
                     hidden.append(gid)
@@ -1092,6 +1104,10 @@ class Library:
     def _visibility(self, cfg, pid, pl):
         """Show or hide existing items when a group's choice changed. Only changes are sent."""
         st = self._pstate(pid)
+        for gid in list(st.get("unnamed_groups") or []):   # naming a show failed earlier: try again now
+            if gid in pl.shows:
+                self._new_show(cfg, pid, pl, gid)
+            st = self._pstate(pid)
         files = {fid: rel for rel, fid in st["files"].items() if rel in pl.files}
         want = {fid for fid, rel in files.items() if rel not in pl.visible}
         done = set(st.get("hidden") or []) & set(files)
@@ -1157,7 +1173,11 @@ class Library:
             try:
                 self._call(cfg, "DELETE", "/dvr/groups/%s" % gid)
             except Exception as exc:  # noqa: BLE001
-                log.warning("VOD: could not delete show %s from Channels DVR: %s", gid, exc)
+                if "answered 404 " not in str(exc):
+                    # Still in Channels DVR: keep it in state so the next sync retries the delete
+                    # (popping here orphaned the show permanently).
+                    log.warning("VOD: could not delete show %s from Channels DVR: %s", gid, exc)
+                    continue
             with self._state_lock:
                 st["groups"].pop(gid, None)
                 st["todo"].pop("g:" + gid, None)
@@ -1398,7 +1418,12 @@ class Library:
                     if any(m in str(item.get("path") or "") for m in marks) and item.get("id"):
                         ids.append(str(item["id"]))
             ids = list(dict.fromkeys(ids))
-            self._pool(CREATE_WORKERS, lambda fid: self._delete_file(cfg, fid), ids)
+            done = self._pool(CREATE_WORKERS, lambda fid: self._delete_file(cfg, fid), ids)
+            if not all(ok is True for ok in done):
+                # Some old-layout items survive in Channels DVR: keep the folders (and the hidden
+                # state) so the next sync retries instead of orphaning the items permanently.
+                log.warning("VOD provider %s: earlier scanned layout not fully removed; keeping it for the next sync", pid)
+                return
         for root in old:
             shutil.rmtree(root, ignore_errors=True)
             parent = os.path.dirname(root)
@@ -1461,7 +1486,6 @@ class Library:
         if (provider.get("type") or "xtream") == "xtream" and \
                 (vod is None or age is None or (hours is not None and age >= hours)):
             vod = vodcat.refresh(provider)
-        vod = vod or {}
         all_m, all_s = add_all(provider)
         pick_m, pick_s = picks(provider)
         if not (all_m or all_s or pick_m or pick_s):
@@ -1470,6 +1494,11 @@ class Library:
             if self.state.get(pid, {}).get("files") or self.state.get(pid, {}).get("collections"):
                 self.remove(pid, cfg)   # the last title was taken out: clear Channels DVR and the files
             return
+        if vod is None:
+            # Missing/unreadable cached catalog (non-Xtream providers have no refresh here):
+            # publishing an empty plan would delete the whole DVR library. Keep it, retry later.
+            # Below the no-picks cleanup, which needs no catalog and must still run.
+            raise RuntimeError("provider %s VOD catalog is missing or unreadable; keeping the library" % pid)
         ok, why = imports_ready(self.imports_dir)
         if not ok:
             raise RuntimeError(why)
@@ -1759,18 +1788,25 @@ class Library:
                 self._save_state()
                 raise RuntimeError("%d titles could not be removed from Channels DVR; coax tries again in 10 minutes"
                                    % failed)
+            failed_groups = {}
             try:
-                for gid in st.get("groups") or {}:
+                for gid, gval in (st.get("groups") or {}).items():
                     try:
                         self._call(cfg, "DELETE", "/dvr/groups/%s" % gid)
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        if "answered 404 " not in str(exc):
+                            failed_groups[gid] = gval   # kept in the leftover state: retried next run
                 self._drop_collections(cfg, st)
             except Exception as exc:  # noqa: BLE001
                 log.warning("VOD: could not remove provider %s from Channels DVR: %s", pid, exc)
-                if st.get("collections") or st.get("section"):   # their ids are kept: tried again next run
-                    leftover = {"collections": st.get("collections"), "section": st.get("section"),
-                                "last_try": time.time()}
+            if failed_groups or st.get("collections") or st.get("section"):
+                leftover = {"last_try": time.time()}
+                if failed_groups:
+                    leftover["groups"] = failed_groups
+                if st.get("collections"):
+                    leftover["collections"] = st.get("collections")
+                if st.get("section"):
+                    leftover["section"] = st.get("section")
         deleted = []
         if os.path.isdir(self.imports_dir):
             _written, deleted = self._write(pid, {})

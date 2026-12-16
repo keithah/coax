@@ -330,6 +330,8 @@ class FeedHealth:
             keys = [_key(s) for s in streams]
             if old not in keys or new not in keys or keys.index(new) < keys.index(old):
                 return None
+            if len(set(keys)) != len(keys):
+                return None   # duplicated refs: key-based reordering would delete copies — leave the order alone
             if self._fc_main(cfg, ch) == old:
                 return None   # an FC main stream is never moved down
             if self._top_main(cfg, ch) == old and new[0] != old[0]:
@@ -362,7 +364,7 @@ class FeedHealth:
             log.warning("[%s] %s", done["name"], text)
             with self.lock:
                 self._note("promoted" if order[0] != keys[0] else "reordered", ch, done["name"], new, text,
-                           {"order": [list(k) for k in keys], "after": [list(k) for k in order]}, now)
+                           {"order": [list(k) for k in keys], "after": [list(k) for k in order], "block": None}, now)
         deferred.append(promote_write)
 
     RANK_W = {"desync": 100.0, "drm": 100.0, "placeholder": 20.0, "dead": 10.0, "novideo": 8.0, "frozen": 5.0,
@@ -498,6 +500,11 @@ class FeedHealth:
                 fc = top   # kept first while paused: told like a paused FC main
             done.update(old=keys, new=new, name=chan.get("name"), fc=fc,
                         main_old=live[0] if live else None, main_new=order[0] if order else None)
+            if len(set(keys)) != len(keys):
+                # Duplicated refs: key-based rebuilds delete copies and merge flags — the block
+                # stands but the stored streams stay exactly as they are (no reorder, no move).
+                done.update(new=keys, main_new=done["main_old"])
+                return True
             if new == keys:
                 return True
             by = {_key(s): s for s in streams}
@@ -523,7 +530,8 @@ class FeedHealth:
             log.warning("[%s] %s", done["name"], text)
             with self.lock:
                 self._note("promoted" if main_new != main_old else "blocked", ch, done["name"], bad, text,
-                           {"order": [list(k) for k in old], "after": [list(k) for k in new]}, now)
+                           {"order": [list(k) for k in old], "after": [list(k) for k in new],
+                            "block": [now, now + dur, kind]}, now)
         deferred.append(fix_write)
 
     # -- the bell -----------------------------------------------------------------------------------
@@ -606,8 +614,20 @@ class FeedHealth:
             rec = self.feeds.get(self._k(channel_id, key))
             if rec:
                 now = time.time()
-                rec["blocks"] = [[b[0], min(b[1], now), b[2]] for b in rec.get("blocks", [])]
-                self._forgive(channel_id, key, rec)
+                blk = (note.get("undo") or {}).get("block", "legacy")
+                if blk is None:
+                    pass   # a promotion note created no block: undoing it lifts nothing
+                elif blk == "legacy":
+                    # Notes from before block identity was recorded: all blocks lift, as before.
+                    rec["blocks"] = [[b[0], min(b[1], now), b[2]] for b in rec.get("blocks", [])]
+                    self._forgive(channel_id, key, rec)
+                else:
+                    # Cap only the block this note created; forgive (clear strikes) only when no
+                    # other live block remains, so a fresh block is never lifted by an old note.
+                    rec["blocks"] = [[b[0], min(b[1], now) if (b[0] == blk[0] and b[2] == blk[2]) else b[1], b[2]]
+                                     for b in rec.get("blocks", [])]
+                    if not any(b[1] > now for b in rec["blocks"]):
+                        self._forgive(channel_id, key, rec)
             note["undone"] = True
             note["read"] = True
             _save(self.npath, self.notes)

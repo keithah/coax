@@ -108,6 +108,10 @@ function topList(list, name) {
 }
 
 function drawTable(rows, total) {
+  if (view.offset >= total) {
+    const clamped = total ? Math.floor((total - 1) / LIMIT) * LIMIT : 0;
+    if (clamped !== view.offset) { view.offset = clamped; load(); return; }   // total shrank under us: refetch the clamped page instead of rendering an empty one
+  }
   $("#dvrCount", root).textContent = `${fmtInt(total)} session${total === 1 ? "" : "s"}`;
   $("#dvrTable", root).innerHTML = rows.length ? `<table class="table dvr-hist"><thead><tr><th>When</th><th>Device</th><th>What</th><th>Channel</th><th>Watched</th></tr></thead><tbody>${rows.map((r) => {
     const when = new Date((r.started || 0) * 1000);
@@ -118,7 +122,6 @@ function drawTable(rows, total) {
       <td class="ellip">${esc(r.channel_name || r.channel || "")}</td>
       <td class="num nowrap">${fmtDuration(r.watched_s)}</td></tr>`;
   }).join("")}</tbody></table>` : `<p class="faint small" style="padding:16px">No sessions match.</p>`;
-  if (view.offset >= total) view.offset = total ? Math.floor((total - 1) / LIMIT) * LIMIT : 0;   // never show a range past the end
   const end = Math.min(view.offset + LIMIT, total);
   $("#dvrPager", root).innerHTML = total > LIMIT ? `<span class="num">${fmtInt(view.offset + 1)} to ${fmtInt(end)} of ${fmtInt(total)}</span>
     <span style="margin-left:auto"></span><button type="button" class="btn btn-sm" data-page="-1"${view.offset ? "" : " disabled"}>Previous</button><button type="button" class="btn btn-sm" data-page="1"${end < total ? "" : " disabled"}>Next</button>` : "";

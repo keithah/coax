@@ -13,7 +13,7 @@ const SESSIONS = [["practice", "Practice"], ["sprint", "Sprint"], ["qualifying",
 
 // view: schedule, browse or focus (one league or club alone, from the address); focus: {kind, key, data}
 export const st = {};
-let root, asks = 0, dayAsks = 0;
+let root, asks = 0, dayAsks = 0, visitSeq = 0;   // bumped on mount/unmount: a save landing after leaving touches no visit state
 
 function reset() {
   Object.assign(st, { view: "schedule", sport: null, day: null, browse: null, focus: null,
@@ -23,6 +23,7 @@ reset();
 
 export async function mount(el) {
   root = el;
+  visitSeq++;
   dayAsks++;      // a day asked by an earlier mount never lands here
   reset();
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Schedules</div><h1>Sports</h1></div></div>
@@ -79,7 +80,7 @@ export function follow() {
   return at.focus ? openFocus(at.focus.kind, at.focus.key) : showView(at.view);
 }
 
-export function unmount() { hideRefused(); panel?.close(); root = null; }
+export function unmount() { visitSeq++; hideRefused(); panel?.close(); root = null; }
 
 function onClick(e) {
   if (e.target.closest("a")) return;      // the play icon opens the watch page itself
@@ -209,13 +210,27 @@ export async function search(text) {
   draw();
 }
 
+// A save started in an earlier visit has landed. Nothing of its answer is drawn, but the visit showing now may have
+// read before it was stored, so that visit asks again. True when the save's own visit is gone.
+function staleVisit(visit, filter) {
+  if (visit === visitSeq) return false;
+  if (root) {
+    const now = visitSeq;
+    if (filter && st.filter) api.sportsFilter().then((f) => { if (now === visitSeq) { st.filter = f; drawFilter(); } }).catch(() => {});
+    reload().catch(() => {});
+  }
+  return true;
+}
+
 export async function pin(sport, on) {
+  const visit = visitSeq;
   try {
     const r = await api.sportsPin(sport, on);
+    if (staleVisit(visit)) return;
     const pinned = new Set(r.pinned || []);
     for (const s of st.day?.sports || []) s.pinned = pinned.has(s.sport);
-  } catch (e) { toastError("Could not pin the sport", e); }
-  draw();
+  } catch (e) { if (visit === visitSeq) toastError("Could not pin the sport", e); }
+  if (visit === visitSeq) draw();
 }
 
 // Off-season off (the default): only sports, leagues and clubs with games in the next 14 days. On: the rest too, marked.
@@ -315,10 +330,13 @@ export async function pickSearch(dim, text) {
 
 // One change, applied by the server to its current filter, so quick clicks or another device lose nothing.
 async function saveFilter(change) {
+  const visit = visitSeq;
   try {
     const r = await api.sportsFilterSave(change);
+    if (staleVisit(visit, true)) return false;   // left (and maybe returned) meanwhile: touch no visit state
     st.filter.filter = r.filter;
-  } catch (e) { toastError("Could not save the filter", e); }
+  } catch (e) { if (visit === visitSeq) toastError("Could not save the filter", e); }
+  if (visit !== visitSeq) return false;
   drawFilter();
   await reload();
   return true;
@@ -336,18 +354,23 @@ export const unpick = (dim, item) => pick(dim, item, false);
 
 // Pin a league or club (page only): it shows first on the day and in Browse.
 export async function favorite(kind, key, on) {
-  try { await api.sportsFavorite(kind, key, on); await reload(); } catch (e) { toastError(`Could not pin the ${kind === "team" ? "club" : "league"}`, e); }
+  const visit = visitSeq;
+  try { await api.sportsFavorite(kind, key, on); if (!staleVisit(visit)) await reload(); }
+  catch (e) { if (visit === visitSeq) toastError(`Could not pin the ${kind === "team" ? "club" : "league"}`, e); }
 }
 
 // A refused switch flips back, and the server's message pops up beside the switch that was clicked (input). True when saved.
 // sessions: the sessions a motorsport league is followed for, when one of its boxes was the change.
 export async function setGuide(kind, key, on, input, sessions) {
+  const visit = visitSeq;
   try {
     const r = await api.sportsGuide(kind, key, on, sessions);
+    if (staleVisit(visit)) return false;
     if (r?.counter) st.counter = r.counter;
     await reload();
     return true;
   } catch (e) {
+    if (visit !== visitSeq) return false;
     if (input) input.checked = !input.checked;
     showRefused(input?.closest(".switch, .sp-session"), e.message);
     return false;

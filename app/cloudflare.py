@@ -18,6 +18,24 @@ class CloudflareError(Exception):
     pass
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects: this credentialed client should never follow one to another origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+_READ_LIMIT = 2 * 1024 * 1024
+
+
+def _read_capped(resp):
+    data = resp.read(_READ_LIMIT + 1)
+    if len(data) > _READ_LIMIT:
+        raise CloudflareError("Cloudflare answer is larger than %d bytes" % _READ_LIMIT)
+    return data
+
+
 def _call(token, method, path, body=None, **params):
     """(HTTP status, parsed answer). Never raises for an HTTP error; raises CloudflareError when unreachable."""
     url = API + path + ("?" + urllib.parse.urlencode(params) if params else "")
@@ -25,12 +43,12 @@ def _call(token, method, path, body=None, **params):
     req = urllib.request.Request(url, data=data, method=method, headers={
         "Authorization": "Bearer " + token, "Content-Type": "application/json", "User-Agent": "coax"})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            return resp.status, json.loads(resp.read() or b"{}")
+        with _OPENER.open(req, timeout=TIMEOUT) as resp:
+            return resp.status, json.loads(_read_capped(resp) or b"{}")
     except urllib.error.HTTPError as exc:
         try:
-            return exc.code, json.loads(exc.read() or b"{}")
-        except ValueError:
+            return exc.code, json.loads(_read_capped(exc) or b"{}")
+        except (ValueError, CloudflareError):
             return exc.code, {}
     except (OSError, ValueError) as exc:
         raise CloudflareError("cannot reach Cloudflare: %s" % exc) from None

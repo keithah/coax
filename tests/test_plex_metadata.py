@@ -135,6 +135,14 @@ class SyncTests(Case):
         self.sync.set_catalog(self.catalog())
         self.assertEqual(self.sync.run_batch("server-token"), 1)
 
+    def test_a_catalog_that_could_not_be_read_keeps_the_stored_details(self):
+        self.sync.set_catalog(self.catalog())
+        self.sync.run_batch("server-token")
+        self.sync.set_catalog({}, prune=False)
+        self.assertEqual(self.sync.get("movie|tmdb:949")["studio"], "Warner Bros. Pictures")
+        self.sync.set_catalog({})   # read and empty: gone for good
+        self.assertIsNone(self.sync.get("movie|tmdb:949"))
+
     def test_store_survives_a_restart(self):
         self.sync.set_catalog(self.catalog())
         self.sync.run_batch("server-token")

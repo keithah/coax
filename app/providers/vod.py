@@ -353,7 +353,8 @@ def summary(provider_id):
     vod = load(provider_id)   # a catalog from before the summary existed
     if vod is None:
         return None
-    data = dict(group_counts(vod), fetched_at=vod.get("fetched_at"))
+    data = dict(group_counts(vod), fetched_at=vod.get("fetched_at"),
+                totals={kind: len(vod.get(kind) or []) for kind in ("movies", "series")})
     catalog.atomic_write_json(cache_path(provider_id, "-groups"), data)
     return data
 
@@ -366,9 +367,15 @@ def save(provider_id, vod):
     """Write a VOD catalog and its summary, unless it lost more than half its titles (a panel hiccup: a short
     answer would otherwise delete Stream Files, and with them Channels DVR's watch state)."""
     previous = summary(provider_id) or {}
+    totals = previous.get("totals") or {}
+    unique = best_copies(dict(vod))   # unique titles, the unit summary() and load() count in
     for kind in ("movies", "series"):
-        before = sum(g.get("count") or 0 for g in previous.get(kind) or [])
-        after = len(vod.get(kind) or [])
+        # Unique titles before, never the per-group sum: a title in several groups would
+        # otherwise make every later save look like a >50% shrink and freeze the catalog.
+        before = totals.get(kind)
+        if before is None:
+            before = sum(g.get("count") or 0 for g in previous.get(kind) or [])
+        after = len(unique.get(kind) or [])
         if before and after < before * SHRINK_LIMIT:
             first = previous.get("shrink_seen") or time.time()
             if time.time() - first < SHRINK_ACCEPT:   # still short three days on: the provider really cut it
@@ -379,7 +386,8 @@ def save(provider_id, vod):
     data.update(vod)
     catalog.atomic_write_json(cache_path(provider_id), data)
     catalog.atomic_write_json(cache_path(provider_id, "-groups"),
-                              dict(group_counts(data), fetched_at=data["fetched_at"]))
+                              dict(group_counts(data), fetched_at=data["fetched_at"],
+                                   totals={kind: len(unique.get(kind) or []) for kind in ("movies", "series")}))
     urls = {"m:" + str(m["id"]): m["url"] for m in data.get("movies") or [] if m.get("url")}
     urls.update({"e:" + str(e["id"]): e["url"] for eps in (data.get("episodes") or {}).values() for e in eps
                  if e.get("url")})

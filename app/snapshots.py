@@ -23,6 +23,7 @@ Restoring first saves the current state as a "pre-restore" backup, so a restore 
 Older backups that are a plain config.json are still listed and restore the config only.
 """
 
+import contextlib
 import io
 import json
 import logging
@@ -37,6 +38,12 @@ from app import config as configmod
 log = logging.getLogger("coax.backups")
 NAME = re.compile(r"^config-\d{8}-\d{6}(?:-\d+)?-(auto|manual|pre-restore)\.(json|tar\.gz)$")
 _lock = threading.Lock()
+_STOP = threading.Event()
+
+
+def stop():
+    """Ask the daily-backup loop to end (shutdown): it checks between checks."""
+    _STOP.set()
 CACHE_FILES = ("plex-viewstate.json", "plex-client-id")   # kept as they are in data/cache
 
 
@@ -163,13 +170,10 @@ def delete(store, name):
 
 def _write_file(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".restore-tmp"
-    with open(tmp, "wb") as handle:
-        handle.write(data)
-    os.replace(tmp, path)
+    configmod.atomic_write(path, data)   # 0600 + fsync, like every other sensitive write
 
 
-def restore(store, name, on_data_restored=None, writers=None):
+def restore(store, name, on_data_restored=None, writers=None, lock=None):
     """Replace the live data with a backup. The current state is backed up first. `writers` maps a file in the
     backup to a function that takes it over instead of a plain write (the Plex watch state, kept in memory too)."""
     path = _path(store, name)
@@ -189,27 +193,38 @@ def restore(store, name, on_data_restored=None, writers=None):
     safety = create(store, "pre-restore")
     store.replace(data)
     d = store.data_dir
-    for arc, blob in extras.items():
-        if arc == "feedhealth.json":
-            target = os.path.join(d, "cache", "feedhealth.json")
-        elif arc in DATA_FILES:
-            target = os.path.join(d, arc)
-        else:
-            target = os.path.join(d, "cache", arc)
-        try:
-            if writers and arc in writers:
-                writers[arc](blob)
+    written, errors = [], {}
+    # `lock` (Smart Standby's, when the caller passes it) is held across the extras write and
+    # the reload callback: a problem() landing in between would otherwise overwrite the
+    # restored feedhealth file with stale in-memory state, or be overwritten by the swap.
+    with lock if lock is not None else contextlib.nullcontext():
+        for arc, blob in extras.items():
+            if arc == "feedhealth.json":
+                target = os.path.join(d, "cache", "feedhealth.json")
+            elif arc in DATA_FILES:
+                target = os.path.join(d, arc)
             else:
-                _write_file(target, blob)
-        except (OSError, ValueError) as exc:
-            log.warning("could not restore %s: %s", arc, exc)
-    if extras and on_data_restored is not None:
-        try:
-            on_data_restored()
-        except Exception:  # noqa: BLE001
-            log.exception("reloading restored data failed")
+                target = os.path.join(d, "cache", arc)
+            try:
+                if writers and arc in writers:
+                    writers[arc](blob)
+                else:
+                    _write_file(target, blob)
+                written.append(arc)
+            except Exception as exc:  # noqa: BLE001 - reported per file below; the restore continues
+                log.warning("could not restore %s: %s", arc, exc)
+                errors[arc] = str(exc)
+        if extras and on_data_restored is not None:
+            try:
+                on_data_restored()
+            except Exception:  # noqa: BLE001
+                log.exception("reloading restored data failed")
     log.warning("restored from %s (previous state saved as %s)", name, safety["name"])
-    return {"restored": name, "pre_restore": safety["name"], "files": sorted(["config.json"] + list(extras))}
+    result = {"restored": name, "pre_restore": safety["name"], "files": sorted(["config.json"] + written)}
+    if errors:
+        result["errors"] = errors
+        log.warning("restore of %s incomplete: %s", name, ", ".join(sorted(errors)))
+    return result
 
 
 def prune(store, keep):
@@ -236,7 +251,7 @@ def start(store, interval=30):
     """Daily backup at the configured time (container local time). Runs once per day; if coax was
     down at that time, it runs on the next check after it. Never raises."""
     def loop():
-        while True:
+        while not _STOP.is_set():
             try:
                 s = settings(store.get())
                 if s["enabled"] and time.strftime("%H:%M") >= s["time"] and not _done_today(store):
@@ -244,6 +259,6 @@ def start(store, interval=30):
                     prune(store, s["keep"])
             except Exception:  # noqa: BLE001 - backups never take coax down
                 log.exception("scheduled backup failed")
-            time.sleep(interval)
+            _STOP.wait(interval)
     threading.Thread(target=loop, name="coax-backups", daemon=True).start()
     log.info("backups: daily, kept in %s", folder(store))

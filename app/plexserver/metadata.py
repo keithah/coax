@@ -185,10 +185,15 @@ class MetadataSync:
 
     # -- what to ask for
 
-    def set_catalog(self, catalog):
-        """Every title the library holds: {key: {"kind", "title", "year", "tmdb"}}. Rebuilds the queue."""
+    def set_catalog(self, catalog, prune=True):
+        """Every title the library holds: {key: {"kind", "title", "year", "tmdb"}}. Rebuilds the queue.
+        prune=False when a provider's catalog could not be read: its titles are missing, not gone."""
         with self._lock:
             self._catalog = dict(catalog)
+            kept = {k: v for k, v in self._items.items() if k in self._catalog}   # titles gone for good leave the cache too
+            if prune and len(kept) != len(self._items):
+                self._items = kept
+                self._dirty = True
         self._requeue()
         self._wake.set()
 

@@ -362,7 +362,9 @@ def download_guide(cfg, lineup_id, tries=None, stations=True, part="ts"):
         # A source with stations and XMLTV is listed under its XMLTV lineup, but the DVR keeps the stations' programs
         # in X-M3U. Without this a changed station kept the old station's programs until the DVR's own daily fetch.
         # Not for a change of game channels only (stations=False). A failure fails the sync, so it is tried again.
-        if stations and dvr_lineup != STATIONS_LINEUP and (_find_lineup(cfg, lineup_id) or {}).get("guide") == "both":
+        guide_mode = (_find_lineup(cfg, lineup_id) or {}).get("guide")
+        if stations and dvr_lineup != STATIONS_LINEUP and \
+                (guide_mode in ("both", "per-channel", None) or str(dvr_lineup).startswith("XMLTV-")):
             _call(cfg, "PUT", "/dvr/lineups/%s" % STATIONS_LINEUP, timeout=REFRESH_TIMEOUT, missing_ok=True)
     return dvr_lineup
 
@@ -572,12 +574,18 @@ def add_or_update(store, lineup_id, opts):
     try:
         dvr_lineup = download_guide(cfg, lineup_id)
     except DvrError as exc:
+        # The source is saved in the DVR and the config, but the guide download failed (busy/
+        # unreachable): surface it instead of marking the Add synced — the caller's baseline
+        # stays behind, so the next pass retries source and guide. An empty lineup id (the DVR
+        # has none yet) below stays non-fatal by design.
         log.warning("guide download for %s did not start: %s", key, exc.message)
+        raise
     if hls_payload is not None:
         try:
             download_guide(cfg, lineup_id, part="hls")
         except DvrError as exc:
             log.warning("guide download for %s did not start: %s", source_key(lineup_id, "hls"), exc.message)
+            raise
     if not dvr_lineup:
         log.info("Channels DVR has no guide lineup for %s yet; it will fetch the guide on its own", key)
 
@@ -762,6 +770,9 @@ class Syncer:
         # Whole-guide refresh state, on disk so a restart keeps it: lineups owed one (it failed), and numbers a
         # channel left since the last one ({number: channel id}, every lineup: DVR numbers are one space).
         self._guide_state_path = os.path.join(os.path.dirname(store.path), GUIDE_STATE_FILE)
+        # Lineups whose pass failed after a renumber reached the DVR: written to disk with the owed ones, so a
+        # restart pays the refresh, but never paid by this process (its stale baseline retries the whole pass).
+        self._pending = set()
         self._owed, self._freed, self._refused, self._held_numbers = self._load_guide_state()
         self._saved_guide_state = self._guide_state()
         # Why the last whole-guide refresh failed; warned once per streak. One owed from before a restart keeps the card warning.
@@ -1046,7 +1057,7 @@ class Syncer:
             log.exception("held recordings could not be scheduled")
 
     def _guide_state(self):
-        return {"owed": sorted(self._owed), "freed": dict(self._freed),
+        return {"owed": sorted(self._owed | self._pending), "freed": dict(self._freed),
                 "refused": {lid: sorted(parts) for lid, parts in self._refused.items() if parts},
                 "held_numbers": {lid: {p: dict(nums) for p, nums in parts.items() if nums}
                                  for lid, parts in self._held_numbers.items() if parts}}
@@ -1224,9 +1235,18 @@ class Syncer:
                         # rewrites the event entries, so it satisfies an events-only lineup in the same pass.
                         rebuilt.append("full" if full_guide else "events")
                         try:
-                            (self.xmltv_refresh if full_guide else self.events_refresh)(cfg)
+                            summary = (self.xmltv_refresh if full_guide else self.events_refresh)(cfg)
                         except Exception as exc:  # noqa: BLE001
                             log.warning("XMLTV refresh before the DVR guide download failed: %s", exc)
+                            return
+                        # The refreshes report a kept old file as ok=False instead of raising: fail
+                        # the pass whole (baseline unchanged, retried) instead of downloading the
+                        # stale guide as success and never retrying the update.
+                        lineups = summary.get("lineups") if isinstance(summary, dict) else None
+                        entry = lineups.get(lineup_id) if isinstance(lineups, dict) else None
+                        if isinstance(entry, dict) and entry.get("ok") is False:
+                            raise DvrError("guide rebuild for lineup %s failed: %s"
+                                           % (lineup_id, entry.get("error") or "kept the previous guide"))
                 # The game channels that came: Channels DVR must know them before it downloads their programs.
                 was = _game_ids(old.get("games"))
                 came = {dvr_id for key, dvr_id in _game_ids(new["games"]).items() if key not in was}
@@ -1433,6 +1453,7 @@ class Syncer:
                     # Owed before the save below: clearing the refused/held records must not
                     # strand the refresh if coax restarts before _force_guide runs.
                     self._owed.add(lineup_id)
+                self._pending.discard(lineup_id)   # this pass succeeded: its own compare above decides
                 self._save_guide_state()
                 self.baseline[lineup_id] = new
             except DvrError as exc:
@@ -1441,6 +1462,8 @@ class Syncer:
             except Exception as exc:  # noqa: BLE001 - the syncer must never raise
                 result.update(ok=False, error=str(exc))
                 log.exception("Channels DVR sync for lineup %s failed", lineup_id)
+            if not result["ok"] and (result.get("_attempted_ts") or result.get("_attempted_hls")):
+                self._owe_if_moved(lineup_id)   # the reload may have landed before the pass failed
             # The public refreshed flag counts completed refreshes (attempted ones are internal,
             # for _did_push): recomputed here, after the except blocks, so a part that completed
             # before a later part failed still reports refreshed (the per-part flags are stripped).
@@ -1459,6 +1482,20 @@ class Syncer:
                   for cid, num in (snap.get("numbers") or {}).items()]
         return _renumbered(was, now, self._freed, others)
 
+    def _owe_if_moved(self, lineup_id):
+        """A pass that failed after its source reached Channels DVR: a renumber it applied still owes the
+        whole-guide refresh. The baseline stays behind, so this process retries the pass whole and sends the
+        refresh when it succeeds; a restart builds the baseline from the saved config and would forget the move,
+        so the lineup goes to disk as owed (and only there: see _pending). Call under self.lock."""
+        try:
+            now = _snapshot(self.store.get(), lineup_id, self.m3u_func)["numbers"]
+            was = (self.baseline.get(lineup_id) or {}).get("numbers") or {}
+            if now is not None and self._moved(lineup_id, was, now):
+                self._pending.add(lineup_id)
+                self._save_guide_state()
+        except Exception:  # noqa: BLE001 - bookkeeping on a failure path: the failure itself is what is reported
+            log.exception("could not record the owed guide refresh for lineup %s", lineup_id)
+
     def add(self, lineup_id, opts):
         """add_or_update under the sync lock, then remember the synced state so the hook does not repeat it. A new
         source or numbering that moves channel numbers sends the whole-guide refresh (and any owed one); a first Add
@@ -1473,6 +1510,8 @@ class Syncer:
                 lineup = next((l for l in self.store.get().get("lineups") or [] if l.get("id") == lineup_id), {})
                 if before is None and lineup.get("dvr"):
                     self.baseline[lineup_id] = {}
+                if lineup.get("dvr"):   # saved only once the source was in the DVR
+                    self._owe_if_moved(lineup_id)
                 # The Add may have written a source before failing (even before saving its settings,
                 # so lineup.get("dvr") can still be empty): the lineup view's cached Devices answer
                 # is stale either way, and a spurious drop only costs one re-read.
@@ -1495,8 +1534,8 @@ class Syncer:
                 self._owed.add(lineup_id)
             refused_gone = self._refused.pop(lineup_id, None)   # both pops run: either record alone
             held_gone = self._held_numbers.pop(lineup_id, None)  # must clear with a successful Add
-            if moved or refused_gone is not None or held_gone is not None:
-                self._save_guide_state()   # owed refresh + cleared records persist together
+            self._pending.discard(lineup_id)
+            self._save_guide_state()   # owed refresh + cleared records persist together (no write when nothing changed)
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],
                                        "source_updated": True}
