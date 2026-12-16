@@ -1285,8 +1285,9 @@ return { title: m.options.title, body: m.options.body, airing, watch: asked[0].p
   parts: Object.fromEntries(["steps", "head", "now", "feeds", "buttons", "more"].map((n) => [n, part(m, n)])) };""" % (
             json.dumps(row(on, plays=True)), json.dumps(self.INFO)))
         self.assertEqual(got["title"], "Watch")
-        self.assertRegex(got["body"], r'(?s)data-part="steps".*data-part="head".*data-part="now".*data-part="feeds".*data-part="buttons"'
-                                      r'.*data-slot.*data-how.*>Stats</button>.*data-panel.*data-part="more"')
+        # DOM order (tab order): steps, player block, side parts, more — the wide layout's visual order.
+        self.assertRegex(got["body"], r'(?s)data-part="steps".*data-slot.*data-how.*>Stats</button>.*data-panel'
+                                      r'.*data-part="head".*data-part="now".*data-part="feeds".*data-part="buttons".*data-part="more"')
         parts = got["parts"]
         self.assertRegex(parts["steps"], r"(?s)data-step=\"-1\".*Prev.*2 of 498.*data-step=\"1\".*Next")
         self.assertRegex(parts["head"], r"(?s)Raccoon Network HD.*coax · News")

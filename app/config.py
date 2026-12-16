@@ -541,7 +541,8 @@ def validate(cfg):
     server = cfg.get("server")
     _require(isinstance(server, dict), "server must be an object")
     _int_in(server.get("port"), 1, 65535, "server.port")
-    _require(server["port"] != 7781, "server.port must not be 7781 (the tunnel listener)")
+    # Deliberately no 7781 check here: a stored config on the tunnel port must still start
+    # (the tunnel bind then fails and is swallowed); the save path refuses it (server.py).
     _url(server.get("base_url", ""), "server.base_url")
     _num_in(server.get("new_client_behind_seconds"), 0, 600, "server.new_client_behind_seconds")
     _num_in(server.get("channel_shutdown_delay"), 0, 3600, "server.channel_shutdown_delay")
@@ -570,7 +571,8 @@ def validate(cfg):
     _require(isinstance(plex.get("convert", True), bool), "plex.convert must be true or false")
     _require(isinstance(plex.get("convert_old_formats", False), bool), "plex.convert_old_formats must be true or false")
     _int_in(plex.get("port"), 1, 65535, "plex.port")
-    _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
+    if plex_available():   # without Plex nothing listens on plex.port (settled contract, pinned by tests)
+        _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
     _str(plex.get("identity_dir"), "plex.identity_dir")
     _url(plex.get("identity_url", ""), "plex.identity_url", required=plex["enabled"])
     if plex["enabled"]:
