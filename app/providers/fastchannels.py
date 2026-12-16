@@ -40,11 +40,17 @@ def _abs_url(root, play):
     scheme, anything else joins with exactly one slash."""
     if not play:
         return play or ""
-    parts = urlsplit(play)
-    if parts.scheme:
+    try:
+        parts = urlsplit(play)
+    except ValueError:
+        parts = None   # malformed (bad IPv6 literal etc.): treat as relative, join below
+    if parts is not None and parts.scheme:
         return play
     if play.startswith("//"):
-        return urlsplit(root).scheme + ":" + play
+        try:
+            return urlsplit(root).scheme + ":" + play
+        except ValueError:
+            return play
     return root.rstrip("/") + "/" + play.lstrip("/")
 
 import requests

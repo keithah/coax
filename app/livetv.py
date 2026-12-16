@@ -828,6 +828,14 @@ class LiveSyncer:
             # remote writes (a Base URL change mid-flight must stay owed for the next pass).
             # The programmes document is settled first, as in _sync (see _settle_prog).
             self._settle_prog(lineup_id)
+            # Final opt-in recheck before the remote call, as in _sync.
+            _now_cfg = self.store.get()
+            _now_lu = next((l for l in _now_cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
+            if _now_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _now_lu \
+                    or not live_on(_now_cfg, self.dest):
+                self._owed.discard(lineup_id)
+                self._persist()
+                raise jellyfinmod.JellyfinError("lineup changed during provisioning; retrying", 409)
             with self._state_lock:
                 cfg_gen_at_applied = self._cfg_gen
             applied = self.snapshot_func(self.store.get(), lineup_id)

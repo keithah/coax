@@ -586,7 +586,7 @@ class Jellyfin:
                 raise JellyfinError("%s changed during provisioning; retrying" % lineup_id, 409)
             self._live_save(lineup_id, dest_url=dest_url, **tuner_fields)
             entry = dict(self.state["livetv"][lineup_id])
-            entry.setdefault("added_at", now)
+            entry.setdefault("added_at", initial_added or now)   # adopt the Add-route block stamp: one incarnation, one stamp
             stamped_added.append(entry["added_at"])
             self._live_save(lineup_id, dest_url=dest_url, added_at=entry["added_at"])
 

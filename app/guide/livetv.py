@@ -528,7 +528,10 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
     # rows and names must be one config, or a mid-render flip mixes two). The kwarg is
     # passed only when the callable accepts it (test stubs may not) — decided by
     # signature, never by retrying after a TypeError from inside the call.
-    _prog_params = inspect.signature(browser.programmes).parameters
+    try:
+        _prog_params = inspect.signature(browser.programmes).parameters
+    except (TypeError, ValueError):
+        _prog_params = {}   # signature-less callable: no snapshot kwarg (never mask a call error as a retry)
     if ("cfg" in _prog_params and _prog_params["cfg"].kind is not inspect.Parameter.POSITIONAL_ONLY) or \
             any(p.kind is inspect.Parameter.VAR_KEYWORD for p in _prog_params.values()):
         found = browser.programmes(lineup_id, window_start, window_stop, cfg=cfg)

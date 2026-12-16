@@ -277,7 +277,10 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
         # Signature-decided (never retry after a TypeError from inside the call, which
         # would mask a real bug and drop the anchor): stubs without `now` get the old call.
         import inspect
-        _params = inspect.signature(fn).parameters
+        try:
+            _params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            _params = {}   # signature-less callable: no `now` kwarg (never mask a call error as a retry)
         if ("now" in _params and _params["now"].kind is not inspect.Parameter.POSITIONAL_ONLY) or \
                 any(p.kind is inspect.Parameter.VAR_KEYWORD for p in _params.values()):
             _chans, progs = fn(cfg, lineup_id, now=anchor)

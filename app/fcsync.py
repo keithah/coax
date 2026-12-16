@@ -253,8 +253,12 @@ def release(provider_id, forget=False):
     owned = {str(i) for i in state["owned"]}
     if owned and not state["server"]:
         # Owned channels but no recorded server to turn them off at: forgetting the
-        # state would silently leak them ON in FC. Keep the record, report the problem.
-        return "FastChannels provider %s: owned channels recorded with no server address; cannot turn them off" % pid
+        # state would silently leak them ON in FC. Keep the record and report once,
+        # terminally (no error return: reconcile would retry this permanent case
+        # every minute forever without ever being able to fix it).
+        log.warning("FastChannels provider %s: %d owned channel(s) recorded with no server address; "
+                    "cannot turn them off (state kept)", pid, len(owned))
+        return ""
     if not owned or not state["server"]:
         if forget:
             with fastchannels.state_lock(pid):
@@ -419,7 +423,7 @@ def _fingerprint(cfg):
             # A guide fill writes exactly this shape (xmltv mode + this provider): normalize
             # it to a marker so fill's own save does not schedule a redundant reconcile,
             # while a user clearing/changing the guide still differs and schedules.
-            _filled = g.get("xmltv_provider") == p.get("id") and g.get("xmltv_id")
+            _filled = g.get("mode") == "xmltv" and g.get("xmltv_provider") == p.get("id") and g.get("xmltv_id")
             out.append((ch.get("id"), str(ref.get("stream_id")), g.get("mode") or "",
                         "filled" if _filled else (g.get("xmltv_id") or ""), g.get("station_id") or ""))
         return tuple(out)

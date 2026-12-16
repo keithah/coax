@@ -431,7 +431,13 @@ class Browser:
                 return
             built = self._built.get(False) or next(iter(self._built.values()))
         stamps = _index_stamps(self._get_config())
-        if stamps != self._prepared and any(built.stamps.get(source) != stamp for source, stamp in stamps.items()):
+        # Union of keys: a source removed (disabled) must count as changed too, or the
+        # stamp mismatch never converges and the tick re-stats forever without rebuilding.
+        _sources = set(stamps) | {k for k in built.stamps
+                                  if isinstance(k, str) and (k in ("dvr", "events") or k.startswith("xmltv-"))}
+        _changed = stamps != self._prepared and any(
+            built.stamps.get(source) != stamps.get(source) for source in _sources)
+        if _changed:
             self._all_rows()
             self._prepared = stamps   # only once the build landed: a failed build retries next tick
 

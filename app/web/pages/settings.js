@@ -1031,8 +1031,18 @@ function pollJfConnect(c) {
 }
 async function disconnectJellyfin() {
   const tokenAtClick = cfg.jellyfin?.token || "";
+  const userAtClick = cfg.jellyfin?.user || "";
   try { await api.jellyfinDisconnect(); }
   catch (e) { toastError("Could not disconnect from Jellyfin", e); return; }
+  if ((cfg.jellyfin?.user || "") !== userAtClick) {
+    // A sign-in landed during the call (the poll callback already wrote cfg): the
+    // server kept that newer token — mirror nothing locally.
+    invalidate("config");
+    drawJfConnect();
+    loadJellyfinStatus();
+    toast("Disconnected from Jellyfin", "A new sign-in landed meanwhile and was kept.", "ok");
+    return;
+  }
   // Page tokens are masked ("********"), so a sign-in landing during the logout call is
   // invisible to a token compare: re-read the server config and mirror from ITS token
   // presence (the server clears only the session it logged out).
