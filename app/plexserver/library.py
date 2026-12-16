@@ -2019,7 +2019,7 @@ def _genre_tag(name):
 
 def genre_id(name):
     """A genre's stable id for the genre filter (Plex apps send the id, not the name)."""
-    return int.from_bytes(hashlib.sha1(name.lower().encode("utf-8")).digest()[:4], "big") % 900000 + 100000
+    return int.from_bytes(hashlib.sha1(name.lower().encode("utf-8", "surrogatepass")).digest()[:4], "big") % 900000 + 100000
 
 
 def _first_character(sort):
@@ -2052,7 +2052,7 @@ def _page_fields(page):
 
 def _tag_id(name):
     """A stable id for a person's tag (Role, Director), as PMS gives each one."""
-    return int.from_bytes(hashlib.sha1(name.lower().encode("utf-8")).digest()[:4], "big") % 9000000 + 1000000
+    return int.from_bytes(hashlib.sha1(name.lower().encode("utf-8", "surrogatepass")).digest()[:4], "big") % 9000000 + 1000000
 
 
 def _list_meta(section):

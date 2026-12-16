@@ -214,7 +214,8 @@ class Connector:
                 raise ConnectError("This sign-in was superseded by Disconnect. Press Connect again.")
             for old in [k for k, v in self._pins.items() if now - v["created"] > PIN_LIFETIME]:
                 del self._pins[old]
-            self._pins[pin_id] = {"created": now, "state": "waiting", "message": "", "busy": False}
+            self._pins[pin_id] = {"created": now, "state": "waiting", "message": "", "busy": False,
+                                  "gen": self._gen}   # registration generation (scoped undo)
         query = urllib.parse.urlencode({"clientID": client_id(self.data_dir), "code": code,
                                         "context[device][product]": PRODUCT})
         return {"pin_id": pin_id, "auth_url": AUTH_PAGE + query}

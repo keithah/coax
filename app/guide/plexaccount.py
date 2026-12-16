@@ -30,6 +30,7 @@ class Account(connect.Connector):
         self.undo_setup = undo_setup   # undoes setup()'s claim through the SERVER's connector (see _undo_finish)
         self._undo_lock = threading.Lock()   # serializes _undo_finish bodies (check + sign_out + undo + stamp)
         self._undone = set()                 # finish attempts already undone (per attempt, never overwritten)
+        self._attempt_gen = {}               # finish attempt -> generation its finish started at (scoped undo)
         self._finish_attempt = 0
         self._tls = threading.local()        # the attempt THIS poll thread's finish() ran (poll's undo carry)
 
@@ -56,7 +57,16 @@ class Account(connect.Connector):
                         return None
                 if attempt in self._undone or attempt < self._finish_attempt:
                     return None
-            self.sign_out()
+            # Scoped sign-out: forget the token and cancel only pins registered at or
+            # before this attempt's starting generation. A pin registered after the
+            # Disconnect that superseded this attempt (a fresh Connect, which has not
+            # reached finish() yet so the attempt guard cannot see it) must survive.
+            with self._lock:
+                gen0 = self._attempt_gen.get(attempt, self._gen)
+                for pid in [k for k, v in self._pins.items() if v.get("gen", 0) <= gen0]:
+                    del self._pins[pid]
+                self._gen += 1
+            plexguide.forget_account()
             result = self.undo_setup() if self.undo_setup is not None else None
             with self._lock:
                 self._undone.add(attempt)
@@ -70,6 +80,9 @@ class Account(connect.Connector):
                 gen0 = self._gen
                 self._finish_attempt += 1
                 attempt = self._finish_attempt
+                self._attempt_gen[attempt] = gen0
+                for old in [k for k in self._attempt_gen if k < attempt - 2]:
+                    del self._attempt_gen[old]
         self._tls.attempt = attempt   # poll()'s post-check undo resolves to THIS attempt
         plexguide.save_account(token)
         try:

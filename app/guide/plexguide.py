@@ -160,7 +160,7 @@ def address(plex, wanted, source_id=None):
     """What stands in for the source's URL: the lineup, the stations read from it and how many of their days are
     stored. The search index is rebuilt when it changes, so a station picked a minute ago, or the days a fill just
     brought, are not left out for hours."""
-    keys = hashlib.sha1("\n".join(sorted(wanted)).encode("utf-8")).hexdigest()[:12]
+    keys = hashlib.sha1("\n".join(sorted(wanted)).encode("utf-8", "surrogatepass")).hexdigest()[:12]
     stored = 0
     if source_id:
         try:

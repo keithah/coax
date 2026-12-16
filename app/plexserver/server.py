@@ -2552,7 +2552,7 @@ class PlexService:
         POSTER_WIDTH wide, a backdrop at most BACKDROP_WIDTH. Shrunk once (ffmpeg) and kept in
         <data>/cache/plex-images; a small picture is passed as it is. Raises Refused like fetch_image."""
         width = BACKDROP_WIDTH if wide else POSTER_WIDTH
-        name = hashlib.sha256(("%d %s" % (width, url)).encode("utf-8")).hexdigest() + ".jpg"
+        name = hashlib.sha256(("%d %s" % (width, url)).encode("utf-8", "surrogatepass")).hexdigest() + ".jpg"
         folder = os.path.join(self.data_dir, "cache", "plex-images")
         cached = os.path.join(folder, name)
         try:

@@ -52,7 +52,7 @@ def _sig(ch):
     g = ch.get("guide") or {}
     parts = [str(ch.get("name") or "")] + [str(g.get(k) or "") for k in ("call_sign", "station_id", "xmltv_id",
                                                                          "xmltv_provider")]
-    return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1("\n".join(parts).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def station_of(ch, results):
