@@ -40,7 +40,12 @@ def results_path():
 
 def load():
     kept = plexguide._read_json(results_path())
-    return kept if isinstance(kept, dict) else {}
+    if not isinstance(kept, dict):
+        return {}
+    # Entries of usable shape only (dict with str verdict/key): station_of calls .get on
+    # them, and a missing/non-str sig simply never equals the computed one (no match).
+    return {k: v for k, v in kept.items() if isinstance(v, dict)
+            and isinstance(v.get("verdict"), str) and isinstance(v.get("key"), str)}
 
 
 def save(results):
@@ -126,11 +131,11 @@ def status(config):
     by what was found. matched and suggested: [{"id", "name", "station"}]; different, none and waiting (not judged
     yet, or changed since) are counts. A station set by hand counts as matched. Reads nothing from the service."""
     from app.guide import xmltv
-    kept = plexguide._read_json(plexguide.stations_path(plexguide.ENRICH)) or {}
+    kept = plexguide._read_json(plexguide.stations_path(plexguide.ENRICH))
+    kept = kept if isinstance(kept, dict) else {}
     titles = {s.get("id"): ((s.get("names") if isinstance(s.get("names"), list) else [])
                              or [s.get("call_sign") or ""])[0]
-              for s in kept.get("stations") or []
-              if isinstance(s, dict) and isinstance(s.get("id"), str)}
+              for s in plexguide._kept_stations(kept.get("stations"))}
     results = load()
     # via: which sign-in the guide reads with, "account" (the kept Connect to Plex sign-in), "server" (the Plex
     # server's own, connected before sign-ins were kept) or "" (none).

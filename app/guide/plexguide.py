@@ -552,7 +552,32 @@ def _load(source_id, key):
             continue
         programs = have.get("programs")
         out[day] = {"read_at": _num(have.get("read_at")),
-                    "programs": programs if isinstance(programs, list) else []}
+                    "programs": [_clean_program(p) for p in programs if _clean_program(p) is not None]
+                    if isinstance(programs, list) else []}
+    return out
+
+
+def _clean_program(p):
+    """One kept program, normalized to what programme_xml requires (str title, sane finite
+    start<stop in gmtime range, int-or-None season/episode, list-of-str genres) or None to drop.
+    A corrupt kept entry must degrade away here, never crash build() on every refresh."""
+    if not isinstance(p, dict) or not isinstance(p.get("title"), str):
+        return None
+    start, stop = p.get("start"), p.get("stop")
+    if isinstance(start, bool) or isinstance(stop, bool) \
+            or not isinstance(start, (int, float)) or not isinstance(stop, (int, float)) \
+            or not math.isfinite(start) or not math.isfinite(stop) \
+            or not (0 <= start < stop <= 4102444800):
+        return None
+    out = dict(p)
+    out["start"], out["stop"] = start, stop
+    for key in ("sub", "desc", "date", "icon", "rating"):
+        if not isinstance(out.get(key), str):
+            out[key] = str(out.get(key) or "")
+    genres = out.get("genres")
+    out["genres"] = [g for g in genres if isinstance(g, str)] if isinstance(genres, list) else []
+    for key in ("season", "episode"):
+        out[key] = None if out.get(key) is None else _int(out.get(key))
     return out
 
 

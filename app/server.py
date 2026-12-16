@@ -1927,18 +1927,16 @@ class Handler(BaseHTTPRequestHandler):
             from app.guide import output as _output
             for line in text.splitlines():
                 line = line.strip()
-                _attrs = _output._hls_attrs(line[len("#EXT-X-MEDIA:"):]) if line.startswith("#EXT-X-MEDIA:") else {}
-                if _attrs.get("TYPE") in ("SUBTITLES", "AUDIO"):
-                    uri = _attrs.get("URI")
-                    if uri:
-                        abs_uri = urllib.parse.urljoin(url, uri)
-                        quoted = 'URI="%s"' % uri
-                        if quoted in line:
-                            lines.append(line.replace(quoted, 'URI="%s"' % abs_uri, 1))
-                        elif ("URI=%s" % uri) in line:
-                            lines.append(line.replace("URI=%s" % uri, "URI=%s" % abs_uri, 1))
-                        else:
-                            lines.append(line)
+                _spans = _output._hls_attr_spans(line[len("#EXT-X-MEDIA:"):]) \
+                    if line.startswith("#EXT-X-MEDIA:") else {}
+                if (_spans.get("TYPE") or ("",))[0] in ("SUBTITLES", "AUDIO"):
+                    _uri = _spans.get("URI")
+                    if _uri and _uri[0]:
+                        abs_uri = urllib.parse.urljoin(url, _uri[0])
+                        _off = len("#EXT-X-MEDIA:")
+                        lines.append(line[:_off + _uri[1]] + abs_uri + line[_off + _uri[2]:])
+                    # No URI span: drop the rendition rather than forward a relative URI
+                    # (it would resolve against the served master and 404).
         except Exception:  # noqa: BLE001 - renditions are an enhancement, never fatal
             lines = []
         cache[url] = (time.time(), lines)

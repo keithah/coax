@@ -631,20 +631,41 @@ def variant_playlist(state):
     return "\n".join(lines) + "\n"
 
 
-def _hls_attrs(text):
-    """One HLS tag's attributes, parsed quote-aware: a NAME="TYPE=AUDIO" value is data,
-    never an attribute (a substring test would name the wrong rendition group)."""
-    attrs, i, n = {}, 0, len(text)
-    while i < n:
-        m = re.match(r'\s*([A-Za-z0-9-]+)=("[^"]*"|[^,]*)', text[i:])
+def _hls_attr_spans(text):
+    """{KEY: (value, start, end)} of one HLS tag's attributes, parsed quote-aware (commas
+    inside quotes don't split; a NAME="TYPE=AUDIO" value is data, never an attribute).
+    start/end span the value CONTENT in text, so a caller can replace exactly that span."""
+    spans = {}
+    parts, start, in_quote = [], 0, False
+    for idx, ch in enumerate(text):
+        if ch == '"':
+            in_quote = not in_quote
+        elif ch == "," and not in_quote:
+            parts.append((start, text[start:idx]))
+            start = idx + 1
+    parts.append((start, text[start:]))
+    for off, seg in parts:
+        m = re.match(r'\s*([A-Za-z0-9-]+)\s*=\s*("[^"]*"|[^,]*)', seg)
         if not m:
-            break
-        value = m.group(2)
-        attrs[m.group(1).upper()] = value[1:-1] if value.startswith('"') else value.strip()
-        i += m.end()
-        if i < n and text[i] == ",":
-            i += 1
-    return attrs
+            continue
+        key = m.group(1).upper()
+        raw = m.group(2)
+        vs, ve = off + m.start(2), off + m.end(2)
+        if raw.startswith('"') and len(raw) >= 2:
+            value, vs, ve = raw[1:-1], vs + 1, ve - 1
+        else:
+            value = raw.strip()
+            lead = len(raw) - len(raw.lstrip())
+            vs += lead
+            ve = vs + len(value)
+        if key not in spans:
+            spans[key] = (value, vs, ve)
+    return spans
+
+
+def _hls_attrs(text):
+    """One HLS tag's attributes (values only; see _hls_attr_spans for replacement spans)."""
+    return {k: v[0] for k, v in _hls_attr_spans(text).items()}
 
 
 def _media_groups(lines, kind):

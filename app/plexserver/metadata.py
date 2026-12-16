@@ -143,12 +143,31 @@ def _clean_entry(value):
         out["m"] = None
         return out
     m = dict(m)
-    for key in ("Genre", "Director", "Role"):
+    # Per-field whitelist matching extract()'s shapes (a wrong shape stored by an older
+    # build, or a hand-edited file, must not crash the library merge or lose fields):
+    for key in ("Genre", "Guid"):   # list[str] in extract's shape
+        vals = m.get(key)
+        if isinstance(vals, list):
+            if key == "Genre":
+                m[key] = [g for g in vals if isinstance(g, str)]
+            else:
+                m[key] = [g for g in vals if isinstance(g, str) and re.match(r"^(imdb|tmdb|tvdb)://\w+$", g)]
+        elif key in m:
+            m[key] = []
+    for key in ("Director", "Role"):   # list[dict with str tag] in extract's shape
         vals = m.get(key)
         if isinstance(vals, list):
             m[key] = [g for g in vals if isinstance(g, dict) and isinstance(g.get("tag"), str)]
         elif key in m:
             m[key] = []
+    for key in ("plex_guid", "thumb", "art"):   # str scalars in extract's shape
+        if key in m and not isinstance(m[key], str):
+            del m[key]
+    if isinstance(m.get("plex_guid"), str) and not m["plex_guid"].startswith("plex://"):
+        del m["plex_guid"]
+    for key in SCALARS:
+        if key in m and not isinstance(m[key], (str, int, float)):
+            del m[key]
     out["m"] = m
     return out
 
