@@ -11,6 +11,7 @@ for a code, the browser signs in on app.plex.tv, coax polls until plex.tv hands 
 Disconnect (app.server) forgets the token and takes the server out of the account.
 """
 import logging
+import threading
 
 from app.guide import plexguide
 from app.plexserver import connect
@@ -27,27 +28,36 @@ class Account(connect.Connector):
         super().__init__(lambda: {}, data_dir, session=session, plex_tv=plex_tv, on_done=on_done)
         self.setup = setup
         self.undo_setup = undo_setup   # undoes setup()'s claim through the SERVER's connector (see _undo_finish)
+        self._undo_lock = threading.Lock()   # serializes _undo_finish bodies (check + sign_out + undo + stamp)
+        self._undo_stamp = -1                # finish attempt already undone
+        self._finish_attempt = 0
 
-    def _undo_finish(self):
+    def _undo_finish(self, attempt=None):
         # Our finish() sets up through the Plex server's connector (a different instance
         # whose disconnect() is the undo that matters, plus forgetting the kept token).
-        # Stamp-guarded: finish()'s except path and poll()'s post-check can both reach
-        # here for one superseded connect — undo exactly once per generation, or the
-        # second undo's sign_out pin-clear can wipe a pin created in between. The stamp
-        # is the generation AFTER sign_out()'s own bump (set only on success, so a
-        # failed undo_setup stays retryable by the other caller).
-        with self._lock:
-            if getattr(self, "_undo_stamp", -1) == self._gen:
-                return None
-        self.sign_out()
-        result = self.undo_setup() if self.undo_setup is not None else None
-        with self._lock:
-            self._undo_stamp = self._gen
-        return result
+        # Attempt-keyed and serialized: finish()'s except path and poll()'s post-check
+        # can both reach here for one superseded connect — undo exactly once FOR THAT
+        # ATTEMPT (a later attempt whose claim lands after this undo must still undo),
+        # and never two undos concurrently (the second sign_out would wipe a pin
+        # created in between). The stamp is set only on success, so a failed
+        # undo_setup stays retryable by the other caller.
+        with self._undo_lock:
+            with self._lock:
+                if attempt is None:
+                    attempt = self._finish_attempt
+                if self._undo_stamp == attempt:
+                    return None
+            self.sign_out()
+            result = self.undo_setup() if self.undo_setup is not None else None
+            with self._lock:
+                self._undo_stamp = attempt
+            return result
 
     def finish(self, token):
         with self._lock:
             gen0 = self._gen
+            self._finish_attempt += 1
+            attempt = self._finish_attempt
         plexguide.save_account(token)
         try:
             message = self.setup(token) if self.setup is not None else None
@@ -56,7 +66,7 @@ class Account(connect.Connector):
                 superseded = self._gen != gen0
             if superseded:
                 try:
-                    self._undo_finish()
+                    self._undo_finish(attempt)
                 except Exception:  # noqa: BLE001 - reporting the supersession still matters most
                     log.exception("Plex: undoing a superseded Connect setup failed")
                 raise connect.ConnectError("This sign-in was superseded by Disconnect. Press Connect again.") from None

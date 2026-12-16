@@ -422,7 +422,7 @@ class Connector:
         except FileNotFoundError:
             pass
 
-    def _undo_finish(self):
+    def _undo_finish(self, attempt=None):
         """Undo a finish() a Disconnect superseded mid-flight: this connector's own disconnect.
         Subclasses whose finish() sets up through another connector override this."""
         return self.disconnect(force_lookup=True)
