@@ -5660,6 +5660,13 @@ class Handler(BaseHTTPRequestHandler):
             suggest = None
         if callable(suggest):
             catalogs = self._picked_catalogs(cfg)
+            # Streams of the Auto-match regions' countries only (a US channel once took "Nat Geo Wild HD" from a UK
+            # group); a stream with no country mark counts, as in Match the TV lineup.
+            match = lazy("app.guide.match")
+            allowed = match.regions(cfg)
+            for cat in catalogs.values():
+                cat["streams"] = [s for s in cat["streams"]
+                                  if match.country(s.get("name"), s.get("group")) in (None, *allowed)]
             if job:
                 job["phase"], job["done"] = "backups", len(channels_all)
             for n, channel in enumerate(channels_all, 1):
