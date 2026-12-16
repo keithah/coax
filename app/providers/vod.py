@@ -462,27 +462,38 @@ def _store_episodes(provider_id, path, fresh, keep=None):
         catalog.atomic_write_json(path, current)
 
 
+def _se(value):
+    """A season/episode number as a safe int (0 for junk): cached lists are untrusted input."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def numbered(episodes):
     """A series' episodes with a number each: a panel that leaves out episode_num gets the episode's place in its
     season's list (past the numbers the panel did give), and a show with no season numbers at all is Season 1, not
     Specials."""
-    only_zero = all(not ep.get("season") for ep in episodes)
+    episodes = [ep for ep in (episodes or []) if isinstance(ep, dict)]
+    only_zero = all(not _se(ep.get("season")) for ep in episodes)
     taken, place, out = {}, {}, []
     for ep in episodes:
-        season = 1 if only_zero else ep.get("season") or 0
-        if ep.get("episode"):
-            taken.setdefault(season, set()).add(ep["episode"])
+        season = 1 if only_zero else _se(ep.get("season"))
+        if _se(ep.get("episode")):
+            taken.setdefault(season, set()).add(_se(ep.get("episode")))
     for ep in episodes:
-        season = 1 if only_zero else ep.get("season") or 0
+        season = 1 if only_zero else _se(ep.get("season"))
         place[season] = place.get(season, 0) + 1
-        number = ep.get("episode") or 0
+        number = _se(ep.get("episode"))
         if number <= 0:
             used = taken.setdefault(season, set())
             number = place[season]
             while number in used:
                 number += 1
             used.add(number)
-        if (season, number) != (ep.get("season"), ep.get("episode")):
+        if (season, number) != (_se(ep.get("season")), _se(ep.get("episode"))):
             ep = dict(ep, season=season, episode=number)
         out.append(ep)
     return out

@@ -129,7 +129,8 @@ def _int(value, default=0):
 
 
 def _genres(text):
-    return tuple(sys.intern(g.strip()) for g in _GENRE_SPLIT.split(text or "") if g.strip())[:5]
+    return tuple(sys.intern(g) for g in dict.fromkeys(
+        g.strip() for g in _GENRE_SPLIT.split(text or "") if g.strip()))[:5]
 
 
 def _date(text):
@@ -274,7 +275,8 @@ class Episodes:
         self.complete = complete
         self.failed_at = 0.0
         seasons, seen = {}, set()
-        for ep in sorted(raw or [], key=lambda e: (_int(e.get("season")), _int(e.get("episode")))):
+        for ep in sorted((e for e in (raw or []) if isinstance(e, dict)),
+                         key=lambda e: (_int(e.get("season")), _int(e.get("episode")))):
             number, index = _int(ep.get("season")), _int(ep.get("episode"))
             if index <= 0 or (number, index) in seen or ep.get("id") is None:
                 continue

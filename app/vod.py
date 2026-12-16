@@ -315,7 +315,8 @@ def group_label(provider, group):
 
 
 def _genres(text):
-    return [g.strip() for g in re.split(r"[,/|]", text or "") if g.strip()][:5]
+    return list(dict.fromkeys(
+        g.strip() for g in re.split(r"[,/|]", text or "") if g.strip()))[:5]
 
 
 def _year(text):
@@ -533,8 +534,8 @@ def file_body(rel, content, meta, hidden, now=None):
               "Duration": max(1, int(meta.get("secs") or 0))}   # the DVR requires these; a match sets the runtime
     if meta.get("plot"):
         airing["Summary"] = meta["plot"]
-    if meta.get("image"):
-        airing["Image"] = meta["image"]
+    if _clean_image(meta.get("image")):
+        airing["Image"] = _clean_image(meta.get("image"))
     if meta["kind"] == "movie":
         group = "movies"
         airing.update(Title=meta["title"], Categories=["Movie"])
@@ -587,8 +588,8 @@ def show_body(show, tmdb=None):
             if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES))[:5]
     body = {"Name": show["name"], "Categories": ["Show", "Series"],
             "Summary": _s(show.get("plot")) or _s(tmdb.get("overview")),
-            "Image": _s(show.get("image")).strip() or ((POSTER % _path(tmdb.get("poster_path"))) if _path(tmdb.get("poster_path")) else ""),
-            "FanArt": _s(show.get("fanart")).strip() or ((FANART % _path(tmdb.get("backdrop_path"))) if _path(tmdb.get("backdrop_path")) else ""),
+            "Image": _clean_image(show.get("image")) or ((POSTER % _path(tmdb.get("poster_path"))) if _path(tmdb.get("poster_path")) else ""),
+            "FanArt": _clean_image(show.get("fanart")) or ((FANART % _path(tmdb.get("backdrop_path"))) if _path(tmdb.get("backdrop_path")) else ""),
             "Genres": _genres}
     year = _year(release) or _year(show.get("year"))
     if year:
@@ -729,11 +730,22 @@ class _Preempted(Exception):
 CATALOG_NAMES_EVERY = 600.0   # seconds before a changed catalog's names are read again
 
 
+def _clean_image(value):
+    """A provider image URL safe to hand the DVR: stripped str with no whitespace/control/
+    surrogate characters ("" otherwise, so the TMDB poster path can still fill it)."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in value):
+        return ""
+    return value
+
+
 def _number(value):
     """A season or episode number for a name, 0 when the provider's value is not a number."""
     try:
         return int(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -1543,7 +1555,7 @@ class Library:
         # last_modified): recently added and airing shows land in the first batch.
         shows = sorted((s for s in vod.get("series") or [] if wanted.intersection(s.get("groups") or [])
                         or (str(s.get("id")) in pick_s and avail.intersection(s.get("groups") or []))),
-                       key=lambda s: (str(s.get("id")) not in pick_s, -(s.get("modified") or 0)))
+                       key=lambda s: (str(s.get("id")) not in pick_s, -_number(s.get("modified"))))
         st = self._pstate(pid)
         known = vodcat.episodes_for(provider, shows, fetch=False) if shows else {}
         # A picked show's episodes are read now (a few calls), so it does not wait for the next batch.

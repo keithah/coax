@@ -198,7 +198,8 @@ def plan(provider, vod, episodes, base, dest="jellyfin"):
     for _rank, name, show in shows.values():
         b = bucket("series")
         eps, seen = {}, set()
-        for ep in sorted(episodes.get(show["id"]) or [], key=lambda e: (e.get("season") or 0, e.get("episode") or 0)):
+        for ep in sorted((e for e in (episodes.get(show["id"]) or []) if isinstance(e, dict)),
+                         key=lambda e: (_num(e.get("season")), _num(e.get("episode")))):
             try:
                 season, number = int(ep.get("season") or 0), int(ep.get("episode") or 0)
             except (TypeError, ValueError):

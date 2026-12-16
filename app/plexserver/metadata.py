@@ -113,7 +113,7 @@ def extract(item):
     genres = [g.get("tag").strip() for g in _dicts("Genre")
               if isinstance(g.get("tag"), str) and g.get("tag").strip()]
     if genres:
-        out["Genre"] = genres[:GENRES_KEPT]
+        out["Genre"] = list(dict.fromkeys(genres))[:GENRES_KEPT]
     roles = []
     for r in _dicts("Role"):
         if isinstance(r.get("tag"), str) and r.get("tag").strip():
@@ -200,7 +200,8 @@ def _clean_entry(value):
         vals = m.get(key)
         if isinstance(vals, list):
             if key == "Genre":
-                m[key] = [g.strip() for g in vals if isinstance(g, str) and g.strip()][:GENRES_KEPT]
+                m[key] = list(dict.fromkeys(
+                    g.strip() for g in vals if isinstance(g, str) and g.strip()))[:GENRES_KEPT]
             else:
                 cleaned = []
                 for g in vals:
