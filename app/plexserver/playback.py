@@ -94,9 +94,9 @@ def _clean_stream(s):
     for k in ("default", "selected", "forced", "DOVIPresent"):
         if k in s and not isinstance(s[k], bool):
             del s[k]
-    for k in ("height", "width", "bitrate", "frameRate", "bitDepth", "index", "id", "channels", "sampleRate",
-              "samplingRate", "sample_rate", "duration_ms", "level", "codedWidth", "codedHeight",
-              "streamType", "duration", "size"):
+    for k in ("height", "width", "bitrate", "frameRate", "bitDepth", "bit_depth", "index", "id", "channels",
+              "sampleRate", "samplingRate", "sample_rate", "sampling_rate", "duration_ms", "level",
+              "codedWidth", "codedHeight", "streamType", "duration", "size"):
         if k in s:
             v = s[k]
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not (abs(v) < 10 ** 12):

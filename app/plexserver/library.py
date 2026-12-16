@@ -110,10 +110,13 @@ def _title_sort(title):
 
 
 def _tmdb_id(value):
-    """A usable TMDB id: stripped digits, not all-zero (mirrors metadata key_for; a padded
-    or garbage id would emit an invalid tmdb:// Guid and skip the id-based metadata lookup)."""
+    """A usable TMDB id: ASCII digits only, int-normalized, not zero (mirrors metadata
+    key_for; a padded/garbage/all-zero id would emit an invalid tmdb:// Guid, split
+    dedup, and skip the id-based metadata lookup)."""
     s = str(value or "").strip()
-    return s if s.isdigit() and s != "0" else ""
+    if not re.fullmatch(r"[0-9]+", s):
+        return ""
+    return str(int(s)) if int(s) else ""
 
 
 def _int(value, default=0):

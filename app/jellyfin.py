@@ -336,8 +336,12 @@ class Jellyfin:
             for k in ("folder", "path", "kind", "provider", "group"):
                 if k in entry:
                     entry[k] = entry[k].strip() if isinstance(entry[k], str) else ""
-        if "error" in data and not isinstance(data["error"], str):
+        if isinstance(data.get("error"), str):
+            data["error"] = data["error"].strip()
+        elif "error" in data:
             data["error"] = ""
+        if "refresh_due" in data:
+            data["refresh_due"] = data["refresh_due"] is True
         if not isinstance(data.get("device_id"), str):
             data["device_id"] = ""   # empty regenerates on next use; a list/dict would corrupt the auth header
         else:
@@ -491,8 +495,8 @@ class Jellyfin:
             # different incarnation (same-id lineup deleted and recreated while a late
             # save — programme poll, audit hook — was in flight): the recreated lineup
             # would gain the old incarnation's ids/opt-in without ever provisioning.
-            _cur_added = str(block.get("added_at") or "")
-            _ent_added = str(entry.get("added_at") or "")
+            _cur_added = _str_or_empty(block.get("added_at"))
+            _ent_added = _str_or_empty(entry.get("added_at"))
             if _cur_added and _ent_added and _cur_added != _ent_added:
                 return
             for key in ("tuner_id", "guide_id", "name", "added_at", "dest_url"):
@@ -542,7 +546,7 @@ class Jellyfin:
         # the one captured here (or the one this provision itself stamps further down;
         # a block absent at the start is fine — its blot write creates it, and a
         # recreation's fresh {} opt-in is exactly what the queued provision wants).
-        initial_added = str(((lineup.get(self.DEST) or {}).get("added_at") or ""))
+        initial_added = _str_or_empty((lineup.get(self.DEST) or {}).get("added_at"))
         stamped_added = []
         # Urls saved by earlier attempts (state entry + block), captured before any save
         # below can overwrite them: adoption searches these even after a Base URL change.
@@ -557,7 +561,7 @@ class Jellyfin:
                 return False
             if initial_had_block and self.DEST not in lu:
                 return False   # the opt-in block we started from was stripped mid-provision
-            cur = str(((lu.get(self.DEST) or {}).get("added_at") or ""))
+            cur = _str_or_empty((lu.get(self.DEST) or {}).get("added_at"))
             return cur == initial_added or cur in stamped_added
         created = not recorded_tuner
         try:
@@ -790,7 +794,7 @@ class Jellyfin:
                             tuner_id = next((t.get("Id") or "" for t in conf["TunerHosts"] if t.get("Url") in tuner_urls), tuner_id)
                         if not guide_id or guide_id not in {p.get("Id") for p in conf["ListingProviders"]}:
                             guide_id = next((p.get("Id") or "" for p in conf["ListingProviders"] if p.get("Path") in guide_urls), guide_id)
-            before_added = str((self.state.get("livetv", {}).get(lineup_id) or {}).get("added_at") or "")
+            before_added = _str_or_empty((self.state.get("livetv", {}).get(lineup_id) or {}).get("added_at"))
             if not tuner_id and not guide_id:
                 lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True)
                 had_block = lineup is not None and self.DEST in lineup
@@ -835,7 +839,7 @@ class Jellyfin:
                     return False, self.DEST in lu
                 # A newer incarnation (added_at past the one Remove started with, e.g.
                 # recreated and re-provisioned while deletes ran) keeps its block.
-                blk_added = str(blk.get("added_at") or "")
+                blk_added = _str_or_empty(blk.get("added_at"))
                 if blk_added and before_added and blk_added != before_added:
                     outcome["r"] = (False, True)
                     return False, True

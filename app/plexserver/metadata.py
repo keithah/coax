@@ -73,8 +73,8 @@ class Busy(Exception):
 def key_for(kind, title, year=0, tmdb=""):
     """The cache key of a title: 'movie|tmdb:949', or 'show|t:breaking bad|2008' without a TMDB id."""
     tmdb = str(tmdb or "").strip()
-    if tmdb.isdigit() and tmdb != "0":
-        return "%s|tmdb:%s" % (kind, tmdb)
+    if re.fullmatch(r"[0-9]+", tmdb) and int(tmdb):
+        return "%s|tmdb:%s" % (kind, int(tmdb))
     return "%s|t:%s|%s" % (kind, _SPACE.sub(" ", (title or "").strip().lower()), int(year or 0) or "")
 
 

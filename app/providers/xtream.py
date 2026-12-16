@@ -7,6 +7,7 @@ normalized to plain strings before it reaches the catalog.
 
 import json
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
@@ -327,9 +328,11 @@ def _year(item):
 
 
 def _tmdb(item):
-    """The panel's TMDB id, digits only ("" when missing, 0 or junk)."""
+    """The panel's TMDB id, ASCII digits only, int-normalized ("" when missing, 0 or junk)."""
     value = text(item.get("tmdb_id") or item.get("tmdb")).strip()
-    return value if value.isdigit() and value.strip("0") else ""
+    if not re.fullmatch(r"[0-9]+", value):
+        return ""
+    return str(int(value)) if int(value) else ""
 
 
 def get_vod_streams(provider):

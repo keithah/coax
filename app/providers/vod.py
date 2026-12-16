@@ -268,8 +268,8 @@ def copy_language(item):
 
 def _title_key(item, kind):
     tmdb = str(item.get("tmdb") or "").strip()
-    if tmdb and tmdb not in ("0", "None"):
-        return (kind, "tmdb", tmdb)
+    if re.fullmatch(r"[0-9]+", tmdb) and int(tmdb):
+        return (kind, "tmdb", str(int(tmdb)))
     name = re.sub(r"^\s*[^:|]{1,6}[:|]\s+", "", str(item.get("name") or ""))   # a tag prefix ("4K:", "FR:")
     name = re.sub(r"\(\d{4}\)|\[[^\]]*\]", "", name)
     norm = re.sub(r"[^a-z0-9]", "", name.lower())
