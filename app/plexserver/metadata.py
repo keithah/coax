@@ -40,7 +40,7 @@ BACKOFF_FIRST, BACKOFF_MAX = 30.0, 900.0
 SAVE_EVERY = 60.0   # the whole store is rewritten: often enough to lose little, rarely enough to stay cheap
 IDLE_WAIT = 600.0             # an idle worker looks for due retries this often
 TIMEOUT = 15
-ROLES_KEPT, DIRECTORS_KEPT, GENRES_KEPT = 10, 5, 8
+ROLES_KEPT, DIRECTORS_KEPT, GENRES_KEPT, GUIDS_KEPT = 10, 5, 8, 10
 SCALARS = ("summary", "tagline", "studio", "contentRating", "rating", "ratingImage", "audienceRating",
            "audienceRatingImage", "originallyAvailableAt", "year", "duration")
 _STR_SCALARS = ("summary", "tagline", "studio", "contentRating", "ratingImage", "audienceRatingImage",
@@ -143,7 +143,7 @@ def extract(item):
                 guids.append("tmdb://" + canon)
         elif re.match(r"^(imdb|tvdb)://\w+$", raw):
             guids.append(raw)
-    guids = list(dict.fromkeys(guids))   # canonicalization can collapse spellings: dedupe
+    guids = list(dict.fromkeys(guids))[:GUIDS_KEPT]   # canonicalization can collapse spellings: dedupe, then cap
     if guids:
         out["Guid"] = guids
     if str(item.get("guid") or "").strip().startswith("plex://"):
@@ -200,7 +200,7 @@ def _clean_entry(value):
         vals = m.get(key)
         if isinstance(vals, list):
             if key == "Genre":
-                m[key] = [g.strip() for g in vals if isinstance(g, str) and g.strip()]
+                m[key] = [g.strip() for g in vals if isinstance(g, str) and g.strip()][:GENRES_KEPT]
             else:
                 cleaned = []
                 for g in vals:
@@ -213,7 +213,7 @@ def _clean_entry(value):
                             cleaned.append("tmdb://" + canon)
                     elif re.match(r"^(imdb|tvdb)://\w+$", g):
                         cleaned.append(g)
-                m[key] = list(dict.fromkeys(cleaned))
+                m[key] = list(dict.fromkeys(cleaned))[:GUIDS_KEPT]
         elif key in m:
             m[key] = []
     for key in ("Director", "Role"):   # rebuilt to extract's entry shape: str tag required
@@ -230,7 +230,7 @@ def _clean_entry(value):
                     entry["thumb"] = _https(g.get("thumb"))   # stored stripped, as checked
                 rebuilt.append(entry)
         if rebuilt or key in m:
-            m[key] = rebuilt
+            m[key] = rebuilt[:(ROLES_KEPT if key == "Role" else DIRECTORS_KEPT)]
     for key in ("thumb", "art"):   # extract guarantees a non-empty https:// here (_https)
         if key in m:
             if isinstance(m[key], str):

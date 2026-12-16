@@ -569,12 +569,15 @@ def show_body(show, tmdb=None):
         return v if isinstance(v, str) else ""
 
     release = _s(show.get("release")) or _s(tmdb.get("first_air_date"))
+    _genres = show.get("genres")
+    if not (isinstance(_genres, list) and _genres and all(isinstance(g, str) for g in _genres)):
+        _genres = [TMDB_GENRES[g] for g in (tmdb.get("genre_ids") if isinstance(tmdb.get("genre_ids"), list) else [])
+                   if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES][:5]
     body = {"Name": show["name"], "Categories": ["Show", "Series"],
             "Summary": _s(show.get("plot")) or _s(tmdb.get("overview")),
             "Image": _s(show.get("image")) or ((POSTER % tmdb["poster_path"]) if _s(tmdb.get("poster_path")) else ""),
             "FanArt": _s(show.get("fanart")) or ((FANART % tmdb["backdrop_path"]) if _s(tmdb.get("backdrop_path")) else ""),
-            "Genres": show.get("genres") or [TMDB_GENRES[g] for g in (tmdb.get("genre_ids") if isinstance(tmdb.get("genre_ids"), list) else [])
-                                             if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES][:5]}
+            "Genres": _genres}
     year = _year(release) or _year(show.get("year"))
     if year:
         body["ReleaseYear"] = year
@@ -618,7 +621,7 @@ def with_tmdb(meta, found):
     out["tmdb"] = _canon_tmdb(found.get("id"))
     if not out.get("plot") and isinstance(found.get("overview"), str):
         out["plot"] = found["overview"]
-    if not out.get("image") and isinstance(found.get("poster_path"), str):
+    if not out.get("image") and isinstance(found.get("poster_path"), str) and found.get("poster_path"):
         out["image"] = POSTER % found["poster_path"]
     if not out.get("year"):
         year = _year(found.get("release_date") or found.get("first_air_date"))

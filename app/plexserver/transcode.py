@@ -157,21 +157,30 @@ def _video_stream(streams):
     return next((s for s in streams or [] if _stream_kind(s) == "video"), None)
 
 
-def _pick_audio(audio, wanted=None, index=None):
-    """The audio track from an already-classified audio list."""
-    if index is not None:   # the track's place in the file, which coax's ids for it map to
-        for stream in audio:
-            if str(stream.get("index")) == str(index):
-                return stream
+def _pick_audio(audio, wanted=None, index=None, video_count=0):
+    """The audio track from an already-classified audio list. Index comparison is
+    int-coerced with the library's synthesized fallback (len(video)+position) for
+    tracks without one, so the track the app chose is the track transcoded."""
+    def _eff(n, s):
+        v = _int(s.get("index"))
+        return v if v is not None else video_count + n
+    if index is not None:
+        want = _int(index)
+        if want is not None:
+            for n, stream in enumerate(audio):
+                if _eff(n, stream) == want:
+                    return stream
     if wanted:
         for stream in audio:
             if str(stream.get("id")) == str(wanted):
                 return stream
-    return next((s for s in audio if s.get("selected")), None) or (audio[0] if audio else None)
+    return next((s for s in audio if s.get("selected")), None) \
+        or next((s for s in audio if s.get("default")), None) \
+        or (audio[0] if audio else None)
 
 
-def _audio_stream(streams, wanted=None, index=None):
-    return _pick_audio([s for s in streams or [] if _stream_kind(s) == "audio"], wanted, index)
+def _audio_stream(streams, wanted=None, index=None, video_count=0):
+    return _pick_audio([s for s in streams or [] if _stream_kind(s) == "audio"], wanted, index, video_count)
 
 
 def plan(facts, query, fields):
@@ -187,7 +196,8 @@ def plan(facts, query, fields):
     _auds = [s for s in (facts.get("audio") or []) if isinstance(s, dict)] + \
         [s for s in streams if _stream_kind(s) == "audio"]
     video = _vids[0] if _vids else {}
-    audio = _pick_audio(_auds, query.get("audioStreamID"), query.get("audioIndex")) if _auds else None
+    audio = _pick_audio(_auds, query.get("audioStreamID"), query.get("audioIndex"),
+                        video_count=len(_vids)) if _auds else None
     extra = fields.get("X-Plex-Client-Profile-Extra") or ""
     takes_video = {"h264"} | ({"hevc"} if "hevc" in profile_codecs(extra, "videoCodec") else set())
     takes_audio = {"aac"} | ({"ac3"} if "ac3" in profile_codecs(extra, "audioCodec") else set())
