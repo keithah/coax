@@ -5675,8 +5675,12 @@ class Handler(BaseHTTPRequestHandler):
                 if channel["id"] in event_ids:
                     continue
                 try:
-                    out[str(channel["id"])]["backups"] = list(
-                        suggest(copy.deepcopy(channel), catalogs) or [])
+                    found = list(call_flexible(suggest, copy.deepcopy(channel), catalogs, limit=1000) or [])
+                    fill = getattr(backups, "fill_iptv", None)
+                    if fill:
+                        found = fill(found, cfg["providers"], channel["name"],
+                                     [r["provider"] for r in channel["streams"] if not r.get("disabled")])
+                    out[str(channel["id"])]["backups"] = found[:getattr(backups, "MAX_SUGGESTIONS", 10)]
                 except Exception as exc:  # noqa: BLE001 - one channel never stops the batch
                     log.warning("automatch: backup suggestions for %s failed: %s", channel["name"], exc)
                     out[str(channel["id"])]["backups_error"] = str(exc)
@@ -5809,7 +5813,7 @@ class Handler(BaseHTTPRequestHandler):
             for f in found:
                 picks = [s for s in (f["sure"] or f["doubt"])
                          if (s["provider"], s["stream_id"]) not in taken | gone and s["provider"] in known]
-                picks = picks if f["sure"] else picks[:1]     # one doubtful stream, the best still free
+                picks = backups.fill_iptv(picks, c["providers"], f["name"]) if f["sure"] else picks[:1]     # one doubtful stream, the best still free
                 if not picks:
                     continue
                 top = picks[0]

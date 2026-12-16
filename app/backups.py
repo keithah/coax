@@ -307,6 +307,36 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
     return results[:max(0, int(limit))]
 
 
+IPTV = ("xtream", "m3u")
+
+
+FEEDS = 2   # a channel's stream and one backup
+
+
+def fill_iptv(results, providers, name, have=()):
+    """Suggestions where IPTV only fills the gap to FEEDS feeds: FastChannels and tuner feeds (the channel's own and
+    the sure suggestions) count first, so with two of them no IPTV stream is suggested, with one a single one. Read
+    from a lineup kept by hand: FastChannels feeds and one IPTV copy at most, the extra copies removed (the others are
+    the same feed under another quality word or panel). The IPTV ones kept are from the highest providers on the
+    Providers page, one per provider before a second from any (another panel fails apart), the copy named just the
+    channel ("US: ESPN" over "US: ESPN FHD") first, then the best score. Doubtful suggestions stay as they are. providers: the config's providers, in Providers page order. have: provider
+    ids of the channel's streams."""
+    types = {str(p["id"]): p.get("type") for p in providers}
+    rank = {str(p["id"]): i for i, p in enumerate(providers)}
+    is_iptv = lambda pid: types.get(str(pid)) in IPTV
+    iptv = lambda r: is_iptv(r["provider"]) and r.get("sure")
+    feeds = len(list(have)) + sum(1 for r in results if r.get("sure") and not is_iptv(r["provider"]))
+    own = describe(name or "")["compact"]
+
+    def order(r):
+        d = describe(r["name"])
+        return rank.get(str(r["provider"]), len(rank)), d["compact"] != own or d["q"] != 3, -r["score"]
+    ranked, seen = sorted((r for r in results if iptv(r)), key=order), set()
+    firsts = [r for r in ranked if not (str(r["provider"]) in seen or seen.add(str(r["provider"])))]
+    keep = (firsts + [r for r in ranked if r not in firsts])[:max(0, FEEDS - feeds)]   # another panel before a 2nd copy
+    return [r for r in results if not iptv(r) or r in keep]
+
+
 def for_lineup(stations, catalogs, used=(), first=(), allowed=None, progress=None):
     """Streams for the stations of a real TV lineup that no channel has yet (Auto-match the other way round: from
     the lineup to the catalogs).

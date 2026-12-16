@@ -239,6 +239,18 @@ class HandKeptLineupTests(unittest.TestCase):
         self.assertEqual(backups.suggest(channel("USA Network"), cats), [])    # "USA " with one space is the name
         self.assertNotEqual(backups.describe("AMC+")["key"], backups.describe("AMC")["key"])
 
+    def test_iptv_only_fills_the_gap_to_two_feeds(self):
+        providers = [{"id": "fc", "type": "fastchannels"}, {"id": "tps", "type": "xtream"}, {"id": "pia", "type": "xtream"}]
+        cats = {"fc": catalog(("1", "ESPN", "ESPN", "")),
+                "tps": catalog(("2", "US: ESPN FHD", "USA | Sports", ""), ("3", "US: ESPN", "USA | Sports", "")),
+                "pia": catalog(("4", "US: ESPN", "US Sports", ""))}
+        found = backups.suggest(channel("ESPN"), cats)
+        self.assertEqual(keys(backups.fill_iptv(found, providers, "ESPN")), [("fc", "1"), ("tps", "3")])  # the plain copy
+        self.assertEqual(keys(backups.fill_iptv(found, providers, "ESPN", have=["fc"])), [("fc", "1")])
+        self.assertEqual(keys(backups.fill_iptv(found, providers, "ESPN", have=["fc", "tps"])), [("fc", "1")])
+        no_fc = [r for r in found if r["provider"] != "fc"]
+        self.assertEqual(keys(backups.fill_iptv(no_fc, providers, "ESPN")), [("tps", "3"), ("pia", "4")])
+
 
 if __name__ == "__main__":
     unittest.main()
