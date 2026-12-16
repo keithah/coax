@@ -123,6 +123,12 @@ def account_token():
 
 
 def save_account(token):
+    token = str(token or "")
+    if not token or not all(33 <= ord(ch) <= 126 for ch in token):
+        # Defense in depth (the Connect poll validates first): a token travels in an
+        # Authorization header at every later fetch, so an unusable one is never kept.
+        log.warning("Plex guide: refusing to keep an unusable sign-in token")
+        return
     path = account_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     # a file of its own for each write (two sign-ins may finish at once), made readable by coax only
@@ -224,10 +230,27 @@ def _days(now):
 # The service's answers, reduced
 # ----------------------------------------------------------------------
 
+def _container(answer):
+    """The MediaContainer dict of a service answer ({} for any other shape: the service is
+    undocumented, a wrong-shaped 200 must degrade to empty, never raise AttributeError)."""
+    if not isinstance(answer, dict):
+        return {}
+    container = answer.get("MediaContainer")
+    return container if isinstance(container, dict) else {}
+
+
+def _dict_items(container, key):
+    """The dict items of a container list field ([] for any other shape)."""
+    items = container.get(key) if isinstance(container, dict) else None
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
 def _stations(answer):
     """[{"id", "names", "icon"}] from a lineup's channel list."""
     out, seen = [], set()
-    for ch in ((answer or {}).get("MediaContainer") or {}).get("Channel") or []:
+    for ch in _dict_items(_container(answer), "Channel"):
         key = str(ch.get("gridKey") or "")
         if not key or key in seen:
             continue
@@ -251,16 +274,16 @@ def _int(value):
 def _programs(answer):
     """One day's airings, each what its <programme> needs."""
     out = []
-    for item in ((answer or {}).get("MediaContainer") or {}).get("Metadata") or []:
+    for item in _dict_items(_container(answer), "Metadata"):
         show, title = str(item.get("grandparentTitle") or "").strip(), str(item.get("title") or "").strip()
         kind = item.get("type")
-        genres = [str(g.get("tag")) for g in item.get("Genre") or [] if isinstance(g, dict) and g.get("tag")]
+        genres = [str(g.get("tag")) for g in _dict_items(item, "Genre") if g.get("tag")]
         aired = "".join(c for c in str(item.get("originallyAvailableAt") or "")[:10] if c.isdigit())
         year = str(item.get("year") or "")
         icon = item.get("grandparentThumb") or item.get("thumb") or ""
         if not icon:
-            for image in item.get("Image") or []:
-                if isinstance(image, dict) and image.get("type") == "coverPoster":
+            for image in _dict_items(item, "Image"):
+                if image.get("type") == "coverPoster":
                     icon = image.get("url") or ""
                     break
         base = {
@@ -276,7 +299,7 @@ def _programs(answer):
         }
         if not base["title"]:
             continue
-        for media in item.get("Media") or []:
+        for media in _dict_items(item, "Media"):
             start, stop = _int(media.get("beginsAt")), _int(media.get("endsAt"))
             if start is None or stop is None or stop <= start:
                 continue
@@ -424,7 +447,7 @@ def _region_list(answer):
     """[{"id", "call_sign", "names"}] of a lineup's channels: the names a channel may go by, not the network it
     carries (every affiliate of a network would otherwise be a candidate for the network's name)."""
     out = []
-    for ch in ((answer or {}).get("MediaContainer") or {}).get("Channel") or []:
+    for ch in _dict_items(_container(answer), "Channel"):
         key = str(ch.get("gridKey") or "")
         if not key:
             continue
@@ -465,8 +488,7 @@ def region_stations(config, token, now=None):
         stations = {}
         for country, postal in regions:
             _turn()
-            lineups = ((fetch("/lineups", {"country": country, "postalCode": postal}, token) or {})
-                       .get("MediaContainer") or {}).get("Lineup") or []
+            lineups = _dict_items(_container(fetch("/lineups", {"country": country, "postalCode": postal}, token)), "Lineup")
             for lineup in lineups:
                 lineup_id = guide.check_id(str(lineup.get("id") or ""), "Plex lineup id")
                 _turn()

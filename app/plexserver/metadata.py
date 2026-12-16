@@ -101,15 +101,25 @@ def extract(item):
 def best(found, kind, year):
     """The match to keep: the right kind, the year when the provider gave one (a year either side for release
     dates that differ by country), else the service's first answer."""
-    items = [m for m in found if isinstance(m, dict) and m.get("type") == kind]
+    items = [m for m in found if isinstance(m, dict) and m.get("type") == kind] \
+        if isinstance(found, list) else []
     if not items:
         return None
-    if year:
+    want = _safe_year(year)
+    if want:
         for m in items:
-            if abs(int(m.get("year") or 0) - int(year)) <= 1:
+            got = _safe_year(m.get("year"))
+            if got is not None and abs(got - want) <= 1:
                 return m
         return None   # a remake or another title of the same name: no answer beats a wrong poster
     return items[0]
+
+
+def _safe_year(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 class MetadataSync:
@@ -241,7 +251,12 @@ class MetadataSync:
                 return {}
             if resp.status_code != 200:
                 raise requests.RequestException("Plex's metadata service answered %d" % resp.status_code)
-            return (resp.json() or {}).get("MediaContainer") or {}
+            try:
+                data = resp.json()
+            except ValueError:
+                return {}
+            container = data.get("MediaContainer") if isinstance(data, dict) else None
+            return container if isinstance(container, dict) else {}
         finally:
             resp.close()
 
@@ -249,7 +264,7 @@ class MetadataSync:
         """Plex's fields for one title, {} when there is no match. Raises Busy or RequestException."""
         kind = query.get("kind") or "movie"
         number = 1 if kind == "movie" else 2
-        year = int(query.get("year") or 0)
+        year = _safe_year(query.get("year")) or 0
         found = []
         if str(query.get("tmdb") or "").isdigit():
             found = self._get("/library/metadata/matches", {"type": number, "guid": "tmdb://%s" % query["tmdb"]},
@@ -266,7 +281,7 @@ class MetadataSync:
         if not (match.get("Genre") or match.get("Role")) and match.get("ratingKey"):
             # the matches answer usually carries everything already; when it is short, ask for the full entry
             detail = self._get("/library/metadata/%s" % match["ratingKey"], None, token).get("Metadata") or []
-            if detail:
+            if isinstance(detail, list) and detail and isinstance(detail[0], dict):
                 match = dict(match, **detail[0])
         return extract(match)
 

@@ -631,16 +631,35 @@ def variant_playlist(state):
     return "\n".join(lines) + "\n"
 
 
+def _hls_attrs(text):
+    """One HLS tag's attributes, parsed quote-aware: a NAME="TYPE=AUDIO" value is data,
+    never an attribute (a substring test would name the wrong rendition group)."""
+    attrs, i, n = {}, 0, len(text)
+    while i < n:
+        m = re.match(r'\s*([A-Za-z0-9-]+)=("[^"]*"|[^,]*)', text[i:])
+        if not m:
+            break
+        value = m.group(2)
+        attrs[m.group(1).upper()] = value[1:-1] if value.startswith('"') else value.strip()
+        i += m.end()
+        if i < n and text[i] == ",":
+            i += 1
+    return attrs
+
+
 def _media_groups(lines, kind):
     """GROUP-ID values of the forwarded EXT-X-MEDIA lines of one TYPE (SUBTITLES/AUDIO), in
     order of first appearance: what the variant's SUBTITLES=/AUDIO= must name, nothing assumed."""
     groups = []
     for line in lines or []:
-        if not line.startswith("#EXT-X-MEDIA:") or ("TYPE=" + kind) not in line:
+        if not isinstance(line, str) or not line.startswith("#EXT-X-MEDIA:"):
             continue
-        m = re.search(r'\bGROUP-ID="([^"]+)"', line)
-        if m and m.group(1) not in groups:
-            groups.append(m.group(1))
+        attrs = _hls_attrs(line[len("#EXT-X-MEDIA:"):])
+        if attrs.get("TYPE") != kind:
+            continue
+        gid = attrs.get("GROUP-ID")
+        if gid and gid not in groups:
+            groups.append(gid)
     return groups
 
 
@@ -662,9 +681,17 @@ def master_playlist(media_lines, bandwidth=0, resolution="", variant="/stream/va
     lines = ["#EXTM3U", "#EXT-X-VERSION:3"]
     lines.extend(_media)
     resolution = _no_surrogates(str(resolution or ""))
-    variant = _no_surrogates(str(variant or ""))
+    if not re.fullmatch(r"\d+x\d+", resolution):
+        resolution = ""   # anything else would inject playlist lines/attributes
+    variant = re.sub(r"[\r\n\x00-\x1f\x7f]", "", _no_surrogates(str(variant or "")))
     res = f",RESOLUTION={resolution}" if resolution else ""
-    attrs = f"BANDWIDTH={int(bandwidth or 8000000)}{res}"
+    try:
+        _bw = int(bandwidth)
+    except (TypeError, ValueError):
+        _bw = 0
+    if isinstance(bandwidth, bool) or _bw <= 0:
+        _bw = 8000000
+    attrs = f"BANDWIDTH={_bw}{res}"
     for kind in ("AUDIO", "SUBTITLES"):
         groups = _media_groups(_media, kind)
         if groups:

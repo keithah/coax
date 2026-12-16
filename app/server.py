@@ -1926,7 +1926,8 @@ class Handler(BaseHTTPRequestHandler):
                 r.close()
             for line in text.splitlines():
                 line = line.strip()
-                if line.startswith("#EXT-X-MEDIA:") and ("TYPE=SUBTITLES" in line or "TYPE=AUDIO" in line):
+                if line.startswith("#EXT-X-MEDIA:") and re.search(
+                        r'(?:^|,)\s*TYPE=(?:"(?:SUBTITLES|AUDIO)"|(?:SUBTITLES|AUDIO)(?:,|$))', line):
                     m = re.search(r'URI="([^"]+)"', line)
                     if m:
                         abs_uri = urllib.parse.urljoin(url, m.group(1))

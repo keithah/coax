@@ -343,10 +343,10 @@ class Connector:
             if isinstance(token, bool) or not isinstance(token, (str, int)):
                 raise ConnectError("plex.tv gave an unusable sign-in token. Press Connect again.")
             token = str(token)
-            try:
-                token.encode("utf-8")
-            except UnicodeError:
-                raise ConnectError("plex.tv gave an unusable sign-in token. Press Connect again.") from None
+            if not all(33 <= ord(ch) <= 126 for ch in token):
+                # Printable non-space ASCII only: it travels in an Authorization header,
+                # so CR/LF/control/space/non-ASCII would break (or inject) the header.
+                raise ConnectError("plex.tv gave an unusable sign-in token. Press Connect again.")
         return token
 
     # -- the sidecar
