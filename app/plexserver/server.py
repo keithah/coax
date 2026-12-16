@@ -1690,18 +1690,27 @@ class PlexHandler(BaseHTTPRequestHandler):
                 continue
             entry = dict(entry, decision=decision, selected=True, protocol=protocol)
             streams = []
+            _vpos = _apos = -1   # rendered positions per kind, in library order
             for stream in entry.get("Stream") or []:
                 stream = dict(stream)
                 kind = stream.get("streamType")
                 if kind == 1:
-                    if str(stream.get("index")) != str(the_plan.get("video_index")) and \
+                    _vpos += 1
+                    if the_plan.get("video_pos") is not None:
+                        if _vpos != the_plan["video_pos"]:
+                            continue   # exactly the picked video (duplicates share its index but not its place)
+                    elif str(stream.get("index")) != str(the_plan.get("video_index")) and \
                             the_plan.get("video_index") is not None:
                         continue
                     stream.update(decision=the_plan["video"], location="segments-video")
                     if the_plan["video"] == "transcode":
                         stream.update(codec="h264", height=the_plan["height"], bitrate=the_plan["bitrate"])
                 elif kind == 2:
-                    if str(stream.get("index")) != str(the_plan.get("audio_index")):
+                    _apos += 1
+                    if the_plan.get("audio_pos") is not None:
+                        if _apos != the_plan["audio_pos"]:
+                            continue   # exactly the picked audio track
+                    elif str(stream.get("index")) != str(the_plan.get("audio_index")):
                         continue
                     stream.update(decision="copy" if the_plan["audio"] == "copy" else "transcode",
                                   location="segments-audio", selected=True)

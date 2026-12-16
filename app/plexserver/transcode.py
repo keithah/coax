@@ -157,26 +157,47 @@ def _video_stream(streams):
     return next((s for s in streams or [] if _stream_kind(s) == "video"), None)
 
 
-def _pick_audio(audio, wanted=None, index=None, video_count=0):
-    """The audio track from an already-classified audio list. Index comparison is
-    int-coerced with the library's synthesized fallback (len(video)+position) for
-    tracks without one, so the track the app chose is the track transcoded."""
-    def _eff(n, s):
-        v = _int(s.get("index"))
-        return v if v is not None else video_count + n
-    if index is not None:
-        want = _int(index)
-        if want is not None:
-            matches = [s for n, s in enumerate(audio) if _eff(n, s) == want]
-            if matches:
-                # Duplicate effective indices: the selected/default track wins (the
-                # library renders only one selected, and apps choose by that index).
-                return next((s for s in matches if s.get("selected")), None) \
-                    or next((s for s in matches if s.get("default")), None) or matches[0]
+def _effective_indices(videos, audios):
+    """Rendered indices (library._streams parity): explicit valid indices kept, missing/
+    invalid/colliding ones synthesized (video: position; audio: len(video)+position,
+    bumped past anything already used) - never negative, never colliding."""
+    used, out_v = set(), []
+    for n, v in enumerate(videos):
+        idx = _int(v.get("index"))
+        if idx is None or not (0 <= idx < 10 ** 9) or idx in used:
+            idx = n
+            while idx in used:
+                idx += 1
+        used.add(idx)
+        out_v.append(idx)
+    out_a = []
+    for n, a in enumerate(audios):
+        idx = _int(a.get("index"))
+        if idx is None or not (0 <= idx < 10 ** 9) or idx in used:
+            idx = len(videos) + n
+            while idx in used:
+                idx += 1
+        used.add(idx)
+        out_a.append(idx)
+    return out_v, out_a
+
+
+def _pick_audio(audio, wanted=None, index=None, video_count=0, videos=()):
+    """The audio track from an already-classified audio list. An explicit wanted ID
+    (identity) wins over the index; index matching uses effective (synthesized)
+    indices, preferring selected/default among duplicates."""
     if wanted:
         for stream in audio:
             if str(stream.get("id")) == str(wanted):
                 return stream
+    if index is not None:
+        want = _int(index)
+        if want is not None:
+            _v, effs = _effective_indices(list(videos), list(audio))
+            matches = [s for s, e in zip(audio, effs) if e == want]
+            if matches:
+                return next((s for s in matches if s.get("selected")), None) \
+                    or next((s for s in matches if s.get("default")), None) or matches[0]
     return next((s for s in audio if s.get("selected")), None) \
         or next((s for s in audio if s.get("default")), None) \
         or (audio[0] if audio else None)
@@ -200,7 +221,7 @@ def plan(facts, query, fields):
         [s for s in streams if _stream_kind(s) == "audio"]
     video = _vids[0] if _vids else {}
     audio = _pick_audio(_auds, query.get("audioStreamID"), query.get("audioIndex"),
-                        video_count=len(_vids)) if _auds else None
+                        videos=_vids) if _auds else None
     extra = fields.get("X-Plex-Client-Profile-Extra") or ""
     takes_video = {"h264"} | ({"hevc"} if "hevc" in profile_codecs(extra, "videoCodec") else set())
     takes_audio = {"aac"} | ({"ac3"} if "ac3" in profile_codecs(extra, "audioCodec") else set())
@@ -242,15 +263,14 @@ def plan(facts, query, fields):
     heavy = not copy_video and (hdr or (source_height or 0) >= 1600 or width >= 3000)
     # Effective indices (the library's synthesized ones), not raw fields: downstream
     # maps/decisions must name the rendered track even when the facts carry no index.
+    # Positions ride along so _conversion can dedupe to exactly the picked streams.
     _apos = next((n for n, s in enumerate(_auds) if s is audio), None)
-    _aidx = None
-    if audio is not None:
-        _aidx = _int(audio.get("index"))
-        if _aidx is None and _apos is not None:
-            _aidx = len(_vids) + _apos
+    _vidxs, _aidxs = _effective_indices(_vids, _auds)
+    _aidx = _aidxs[_apos] if audio is not None and _apos is not None else None
     return {"video": "copy" if copy_video else "transcode", "audio": audio_mode, "height": height, "heavy": heavy,
             "bitrate": int(bitrate), "tonemap": hdr and not copy_video, "hdr": hdr,
-            "video_index": _int(video.get("index"), 0) if _vids else None, "audio_index": _aidx,
+            "video_index": _vidxs[0] if _vids else None, "audio_index": _aidx,
+            "video_pos": 0 if _vids else None, "audio_pos": _apos,
             "audio_id": (audio or {}).get("id"), "source_video": codec, "source_audio": audio_codec,
             "fps": _fps(video.get("frameRate") or video.get("frame_rate") or video.get("fps")
                         or video.get("r_frame_rate"))}

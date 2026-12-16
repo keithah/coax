@@ -570,7 +570,11 @@ def show_body(show, tmdb=None):
 
     def _path(v):
         v = _s(v).strip()
-        return v if v.startswith("/") else ""
+        if len(v) <= 1 or not v.startswith("/"):
+            return ""
+        if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in v):
+            return ""
+        return v
 
     release = _s(show.get("release")) or _s(tmdb.get("first_air_date"))
     _genres = show.get("genres")
@@ -579,10 +583,11 @@ def show_body(show, tmdb=None):
     if not _genres:
         _genres = [TMDB_GENRES[g] for g in (tmdb.get("genre_ids") if isinstance(tmdb.get("genre_ids"), list) else [])
                    if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES][:5]
+    _genres = list(dict.fromkeys(_genres))
     body = {"Name": show["name"], "Categories": ["Show", "Series"],
             "Summary": _s(show.get("plot")) or _s(tmdb.get("overview")),
-            "Image": _s(show.get("image")) or ((POSTER % _path(tmdb.get("poster_path"))) if _path(tmdb.get("poster_path")) else ""),
-            "FanArt": _s(show.get("fanart")) or ((FANART % _path(tmdb.get("backdrop_path"))) if _path(tmdb.get("backdrop_path")) else ""),
+            "Image": _s(show.get("image")).strip() or ((POSTER % _path(tmdb.get("poster_path"))) if _path(tmdb.get("poster_path")) else ""),
+            "FanArt": _s(show.get("fanart")).strip() or ((FANART % _path(tmdb.get("backdrop_path"))) if _path(tmdb.get("backdrop_path")) else ""),
             "Genres": _genres}
     year = _year(release) or _year(show.get("year"))
     if year:
@@ -628,14 +633,18 @@ def with_tmdb(meta, found):
     if not out.get("plot") and isinstance(found.get("overview"), str):
         out["plot"] = found["overview"]
     _poster = found.get("poster_path").strip() if isinstance(found.get("poster_path"), str) else ""
-    if not out.get("image") and _poster.startswith("/"):
+    if len(_poster) <= 1 or not _poster.startswith("/") or \
+            any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in _poster):
+        _poster = ""
+    if not str(out.get("image") or "").strip() and _poster:
         out["image"] = POSTER % _poster
     if not out.get("year"):
         year = _year(found.get("release_date") or found.get("first_air_date"))
         out["year"] = str(year) if year else ""
     if not out.get("genres") and isinstance(found.get("genre_ids"), list):
-        out["genres"] = [TMDB_GENRES[g] for g in found["genre_ids"]
-                         if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES][:5]
+        out["genres"] = list(dict.fromkeys(
+            TMDB_GENRES[g] for g in found["genre_ids"]
+            if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES))[:5]
     return out
 
 

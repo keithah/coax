@@ -1152,8 +1152,14 @@ class PlexLibrary:
         out, pid, kind, item_id = [], part["provider_id"], part["kind"], part["item_id"]
         first_audio = self._preferred_audio(audio)
         spoken = self._language_names()
+        used = set()   # rendered indices in use: synthesized ones bump past explicit collisions
         for n, v in enumerate(video):
-            index = _int(_get(v, "index"), n)
+            index = _int(_get(v, "index"), None)
+            if index is None or not (0 <= index < 10 ** 9) or index in used:
+                index = n
+                while index in used:
+                    index += 1
+            used.add(index)
             codec = _codec(_get(v, "codec") or "")
             s = {"id": stable_id(NS_VIDEO, pid, kind, item_id, index), "streamType": 1, "index": index,
                  "codec": codec, "default": n == 0 or bool(_get(v, "default")),
@@ -1167,7 +1173,12 @@ class PlexLibrary:
                 s["frameRate"] = round(rate, 3)
             out.append(s)
         for n, a in enumerate(audio):
-            index = _int(_get(a, "index"), len(video) + n)
+            index = _int(_get(a, "index"), None)
+            if index is None or not (0 <= index < 10 ** 9) or index in used:
+                index = len(video) + n
+                while index in used:
+                    index += 1
+            used.add(index)
             codec = _codec(_get(a, "codec") or "")
             title = _audio_title(a, codec)
             s = {"id": stable_id(NS_AUDIO, pid, kind, item_id, index), "streamType": 2, "index": index,
@@ -1179,7 +1190,12 @@ class PlexLibrary:
                          ("title", "title")))
             out.append(s)
         for n, t in enumerate(subs):
-            index = _int(_get(t, "index"), len(video) + len(audio) + n)
+            index = _int(_get(t, "index"), None)
+            if index is None or not (0 <= index < 10 ** 9) or index in used:
+                index = len(video) + len(audio) + n
+                while index in used:
+                    index += 1
+            used.add(index)
             codec = _codec(_get(t, "codec") or "")
             title = _get(t, "title") or _language_label(_get(t, "languageCode", "language")) or "Subtitle"
             s = {"id": stable_id(NS_SUB, pid, kind, item_id, index), "streamType": 3, "index": index,

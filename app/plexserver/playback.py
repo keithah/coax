@@ -99,7 +99,8 @@ def _clean_stream(s):
               "codedWidth", "codedHeight", "streamType", "duration", "size"):
         if k in s:
             v = s[k]
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not (abs(v) < 10 ** 12):
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not (abs(v) < 10 ** 12) \
+                    or (k == "index" and not (0 <= v < 10 ** 9)):
                 del s[k]
     for k in ("frame_rate", "fps", "r_frame_rate"):   # str (incl. "30000/1001") or finite number, never bool/container
         if k in s:
