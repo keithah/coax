@@ -1356,8 +1356,10 @@ class PlexLibrary:
         bounds = []
         for key, value in filters.items():
             field, op = key.rstrip("<>"), key[len(key.rstrip("<>")):]
+            _val = str(value)
+            _digits = _val[1:] if _val.startswith("-") else _val
             if field in ("updatedAt", "addedAt", "lastViewedAt", "viewCount") and op in (">>", "<<", ">", "<") \
-                    and str(value).lstrip("-").isdecimal():
+                    and _digits.isdecimal():
                 bounds.append((field, op, int(value)))
         if bounds:
             def value_of(item, field):

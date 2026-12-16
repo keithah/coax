@@ -454,7 +454,12 @@ class Jellyfin:
             for key in ("tuner_id", "guide_id", "name", "added_at", "dest_url"):
                 # Mirror the state entry, including an explicit "" clear (a recreated tuner
                 # clearing guide_id): copying only truthy values would leave the stale Id
-                # in the block beside the new tuner.
+                # in the block beside the new tuner. added_at mirrors only when this save
+                # explicitly stamps it: a stale state stamp must not be mirrored onto an
+                # unstamped block (it would fake this incarnation's stamp and trip the
+                # provision incarnation guard on the next check).
+                if key == "added_at" and "added_at" not in fields:
+                    continue
                 if key in entry and entry[key] is not None:
                     block[key] = entry[key]
             if block:

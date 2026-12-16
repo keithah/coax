@@ -232,7 +232,9 @@ def reconcile(provider, cfg, gen=None):
             if new_owned is not None:
                 state["owned"] = sorted(new_owned)
             state["in_use"] = sorted(used(cfg, pid))
-            state["provider"], state["server"] = str(pid), fastchannels.base(provider)
+            state["provider"] = str(pid)
+            if fastchannels.base(provider):
+                state["server"] = fastchannels.base(provider)   # keep last-known: a cleared address must not erase it
             if capture_cursor is not None:
                 state["capture_cursor"] = capture_cursor
             state["sync"] = sync
@@ -256,8 +258,14 @@ def release(provider_id, forget=False):
         # state would silently leak them ON in FC. Keep the record and report once,
         # terminally (no error return: reconcile would retry this permanent case
         # every minute forever without ever being able to fix it).
-        log.warning("FastChannels provider %s: %d owned channel(s) recorded with no server address; "
-                    "cannot turn them off (state kept)", pid, len(owned))
+        if not state.get("no_server_reported"):
+            log.warning("FastChannels provider %s: %d owned channel(s) recorded with no server address; "
+                        "cannot turn them off (state kept)", pid, len(owned))
+            with fastchannels.state_lock(pid):
+                _s = fastchannels.load_state(pid)
+                if fastchannels.resets(pid) == gen:
+                    _s["no_server_reported"] = True
+                    fastchannels.save_state(pid, _s)
         return ""
     if not owned or not state["server"]:
         if forget:
@@ -414,8 +422,6 @@ def _fingerprint(cfg):
         # streams or clearing a guide must schedule a pass (desired() is a set: blind).
         out = []
         for ch in cfg.get("channels") or []:
-            if ch.get("enabled") is False:
-                continue
             ref = _main_ref(ch)
             if not ref or ref.get("provider") != p.get("id"):
                 continue
@@ -425,7 +431,8 @@ def _fingerprint(cfg):
             # while a user clearing/changing the guide still differs and schedules.
             _filled = g.get("mode") == "xmltv" and g.get("xmltv_provider") == p.get("id") and g.get("xmltv_id")
             out.append((ch.get("id"), str(ref.get("stream_id")), g.get("mode") or "",
-                        "filled" if _filled else (g.get("xmltv_id") or ""), g.get("station_id") or ""))
+                        "filled" if _filled else (g.get("xmltv_id") or ""), g.get("station_id") or "",
+                        g.get("xmltv_provider") or ""))
         return tuple(out)
     return {p.get("id"): (p.get("server"), _bridge_server(p), frozenset(desired(cfg, p.get("id"))),
                           frozenset(used(cfg, p.get("id"))), _main_slice(p))

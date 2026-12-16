@@ -433,10 +433,15 @@ class Browser:
         stamps = _index_stamps(self._get_config())
         # Union of keys: a source removed (disabled) must count as changed too, or the
         # stamp mismatch never converges and the tick re-stats forever without rebuilding.
-        _sources = set(stamps) | {k for k in built.stamps
-                                  if isinstance(k, str) and (k in ("dvr", "events") or k.startswith("xmltv-"))}
-        _changed = stamps != self._prepared and any(
-            built.stamps.get(source) != stamps.get(source) for source in _sources)
+        _index_keys = {k for k in built.stamps
+                       if isinstance(k, str) and (k in ("dvr", "events") or k.startswith("xmltv-"))}
+        _sources = set(stamps) | _index_keys
+        # A removed source (disabled/deleted) counts as changed even when its stamp was
+        # None; a merely added source with no index yet does not (value compare covers it
+        # once a file lands, and _prepared convergence below handles the rest).
+        _changed = stamps != self._prepared and (
+            any(built.stamps.get(source) != stamps.get(source) for source in _sources)
+            or bool(_index_keys - set(stamps)))
         if _changed:
             self._all_rows()
             self._prepared = stamps   # only once the build landed: a failed build retries next tick

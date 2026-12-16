@@ -836,12 +836,18 @@ class LiveSyncer:
             # The programmes document is settled first, as in _sync (see _settle_prog).
             self._settle_prog(lineup_id)
             # Final opt-in recheck before the remote call, as in _sync.
+            with self._state_lock:
+                _queued_now = self._queue_gen.get(lineup_id, 0)
             _now_cfg = self.store.get()
             _now_lu = next((l for l in _now_cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
             if _now_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _now_lu \
                     or not live_on(_now_cfg, self.dest):
-                self._owed.discard(lineup_id)
-                self._persist()
+                with self._state_lock:
+                    # Only when no newer queue() landed in between (its generation moved):
+                    # a re-Add queued after this recheck keeps its owed debt.
+                    if self._queue_gen.get(lineup_id, 0) == _queued_now:
+                        self._owed.discard(lineup_id)
+                    self._persist_locked()
                 raise jellyfinmod.JellyfinError("lineup changed during provisioning; retrying", 409)
             with self._state_lock:
                 cfg_gen_at_applied = self._cfg_gen

@@ -2756,9 +2756,17 @@ class PlexService:
                 self.reason = "cannot listen on port %d: %s" % (port, exc)
                 log.error("Plex: %s", self.reason)
                 return
+            try:
+                threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.5}, name="plex-https",
+                                 daemon=True).start()
+            except RuntimeError as exc:
+                # Thread never started: do not record the listener as running (the next
+                # reconcile must retry, not early-return on a bound-but-dead socket).
+                httpd.server_close()
+                self.reason = "cannot start the Plex listener thread: %s" % exc
+                log.error("Plex: %s", self.reason)
+                return
             self._httpd, self._port, self.reason = httpd, port, ""
-            threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.5}, name="plex-https",
-                             daemon=True).start()
             log.info("Plex: serving %s on port %d", self.certs.identity.friendly_name, port)
 
     def _close(self):
