@@ -265,6 +265,8 @@ def _stations(answer):
 
 
 def _int(value):
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -474,15 +476,18 @@ def region_stations(config, token, now=None):
     if not regions:
         return []
     path = stations_path(ENRICH)
-    kept = _read_json(path) or {}
-    same = kept.get("regions") == [list(r) for r in regions] and isinstance(kept.get("stations"), list)
-    if same and (not token or now - (kept.get("read_at") or 0) < STATIONS_AGE):
-        return kept["stations"]
+    kept = _read_json(path)
+    kept = kept if isinstance(kept, dict) else {}
+    kept_stations = [s for s in kept.get("stations") or [] if isinstance(s, dict) and s.get("id")] \
+        if isinstance(kept.get("stations"), list) else []
+    same = kept.get("regions") == [list(r) for r in regions] and bool(kept_stations)
+    if same and (not token or now - (_int(kept.get("read_at")) or 0) < STATIONS_AGE):
+        return kept_stations
     if not token:
         log.info("Plex guide: Plex is not connected, so its stations cannot be read")
         return []
     if _resting(None, now):         # nothing is asked after a refusal: the last list, as when the service fails
-        return kept["stations"] if same else []
+        return kept_stations if same else []
     began = time.monotonic()
     try:
         stations = {}
@@ -623,9 +628,11 @@ def _station_list(source_id, lineup, token):
         except PlexGuideError as e:
             why = str(e)
     kept = _read_json(path)
-    if kept and kept.get("lineup") == lineup and kept.get("stations"):
+    kept_stations = [s for s in kept.get("stations") or [] if isinstance(s, dict) and s.get("id")] \
+        if isinstance(kept, dict) and isinstance(kept.get("stations"), list) else []
+    if isinstance(kept, dict) and kept.get("lineup") == lineup and kept_stations:
         log.warning("Plex guide %s: station list not read (%s); using the last one", source_id, why)
-        return kept["stations"]
+        return kept_stations
     raise PlexGuideError("the Plex lineup's stations could not be read: %s" % why)
 
 
@@ -639,10 +646,18 @@ def _read_today(source_id, wanted, now):
     for key in keys:
         with _store_lock:
             days = _load(source_id, key)
+        if not isinstance(days, dict):
+            days = {}
         by_start = {}
         for day in sorted(days):
-            for p in days[day].get("programs") or []:
-                by_start.setdefault(p["start"], p)
+            day_data = days.get(day)
+            plist = day_data.get("programs") if isinstance(day_data, dict) else None
+            if not isinstance(plist, list):
+                continue
+            for p in plist:
+                if isinstance(p, dict) and isinstance(p.get("start"), (int, float)) \
+                        and not isinstance(p.get("start"), bool):
+                    by_start.setdefault(p["start"], p)
         programs[key] = [by_start[start] for start in sorted(by_start)]
     return keys, programs, asked, failed
 

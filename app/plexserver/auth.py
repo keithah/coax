@@ -72,8 +72,8 @@ class Authorizer:
 
     def authorize(self, token):
         """Grant for a token. Raises Unavailable when the sidecar cannot be asked."""
-        if not token:
-            return DENIED
+        if not isinstance(token, str) or not token or not all(33 <= ord(ch) <= 126 for ch in token):
+            return DENIED   # an exotic token (non-Latin-1/control) can never be a Plex token, and would crash header prep
         # The canary gate comes before the cache: a sidecar recreated with its allowed networks set must not
         # serve cached grants until the next uncached check notices. The check is throttled to once a minute
         # internally, so asking here costs a clock read on the common path. (Dec 2026 review) Through a brief
@@ -111,6 +111,8 @@ class Authorizer:
             grant = self._ask(token)
         except Unavailable as exc:
             error = exc
+        except Exception as exc:  # noqa: BLE001 - never leak the flight: cleanup below must always run
+            error = Unavailable("the Plex sidecar did not answer (%s)" % exc.__class__.__name__)
         with self._lock:
             del self._flights[key]
             flight[1], flight[2] = grant, error

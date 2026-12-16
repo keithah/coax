@@ -1924,10 +1924,11 @@ class Handler(BaseHTTPRequestHandler):
                 text = _net.read_body(r, deadline, "master playlist", limit=1 << 20).decode("utf-8", "replace")
             finally:
                 r.close()
+            from app.guide import output as _output
             for line in text.splitlines():
                 line = line.strip()
-                if line.startswith("#EXT-X-MEDIA:") and re.search(
-                        r'(?:^|,)\s*TYPE=(?:"(?:SUBTITLES|AUDIO)"|(?:SUBTITLES|AUDIO)(?:,|$))', line):
+                if line.startswith("#EXT-X-MEDIA:") and _output._hls_attrs(
+                        line[len("#EXT-X-MEDIA:"):]).get("TYPE") in ("SUBTITLES", "AUDIO"):
                     m = re.search(r'URI="([^"]+)"', line)
                     if m:
                         abs_uri = urllib.parse.urljoin(url, m.group(1))

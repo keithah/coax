@@ -64,21 +64,28 @@ def _https(url):
 
 def extract(item):
     """What the library merges, from one Metadata entry of Plex's service: small and flat."""
+    if not isinstance(item, dict):
+        return {}
+
+    def _dicts(key):
+        values = item.get(key)
+        return [v for v in values if isinstance(v, dict)] if isinstance(values, list) else []
+
     out = {k: item[k] for k in SCALARS if item.get(k) not in (None, "")}
-    images = {i.get("type"): _https(i.get("url")) for i in item.get("Image") or [] if isinstance(i, dict)}
+    images = {i.get("type"): _https(i.get("url")) for i in _dicts("Image")}
     thumb = _https(item.get("thumb")) or images.get("coverPoster") or ""
     art = _https(item.get("art")) or images.get("background") or ""
     if thumb:
         out["thumb"] = thumb
     if art:
         out["art"] = art
-    genres = [g.get("tag") for g in item.get("Genre") or [] if isinstance(g, dict) and g.get("tag")]
+    genres = [g.get("tag") for g in _dicts("Genre") if isinstance(g.get("tag"), str) and g.get("tag")]
     if genres:
         out["Genre"] = genres[:GENRES_KEPT]
     roles = []
-    for r in item.get("Role") or []:
-        if isinstance(r, dict) and r.get("tag"):
-            roles.append({k: r[k] for k in ("tag", "role") if r.get(k)})
+    for r in _dicts("Role"):
+        if isinstance(r.get("tag"), str) and r.get("tag"):
+            roles.append({k: r[k] for k in ("tag", "role") if isinstance(r.get(k), str) and r.get(k)})
             if _https(r.get("thumb")):
                 roles[-1]["thumb"] = r["thumb"]
         if len(roles) >= ROLES_KEPT:
@@ -86,11 +93,11 @@ def extract(item):
     if roles:
         out["Role"] = roles
     directors = [{"tag": d["tag"], **({"thumb": d["thumb"]} if _https(d.get("thumb")) else {})}
-                 for d in item.get("Director") or [] if isinstance(d, dict) and d.get("tag")]
+                 for d in _dicts("Director") if isinstance(d.get("tag"), str) and d.get("tag")]
     if directors:
         out["Director"] = directors[:DIRECTORS_KEPT]
-    guids = [g.get("id") for g in item.get("Guid") or [] if isinstance(g, dict)
-             and re.match(r"^(imdb|tmdb|tvdb)://\w+$", str(g.get("id") or ""))]
+    guids = [g.get("id") for g in _dicts("Guid")
+             if isinstance(g.get("id"), str) and re.match(r"^(imdb|tmdb|tvdb)://\w+$", g.get("id"))]
     if guids:
         out["Guid"] = guids
     if str(item.get("guid") or "").startswith("plex://"):
@@ -154,7 +161,9 @@ class MetadataSync:
             with open(self.path) as handle:
                 data = json.load(handle)
             items = data.get("items") if isinstance(data, dict) else None
-            return items if isinstance(items, dict) else {}
+            if not isinstance(items, dict):
+                return {}
+            return {k: v for k, v in items.items() if isinstance(v, dict)}   # a non-dict entry would kill get()/_due() forever
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as exc:
