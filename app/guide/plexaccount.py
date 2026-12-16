@@ -61,11 +61,13 @@ class Account(connect.Connector):
             # before this attempt's starting generation. A pin registered after the
             # Disconnect that superseded this attempt (a fresh Connect, which has not
             # reached finish() yet so the attempt guard cannot see it) must survive.
+            # NO generation bump: deleting this attempt's pin already supersedes its
+            # poll (pin-missing), and a global bump would falsely supersede the fresh
+            # post-Disconnect Connect's start/poll as well.
             with self._lock:
                 gen0 = self._attempt_gen.get(attempt, self._gen)
                 for pid in [k for k, v in self._pins.items() if v.get("gen", 0) <= gen0]:
                     del self._pins[pid]
-                self._gen += 1
             plexguide.forget_account()
             result = self.undo_setup() if self.undo_setup is not None else None
             with self._lock:

@@ -234,7 +234,7 @@ class Writer:
             return
         data = {k: v if k in ("id", "device") else self._clean(k, v) for k, v in data.items()}     # those two are keys
         self._db.execute("INSERT OR REPLACE INTO channel (id, data) VALUES (?, ?)",
-                         (str(channel), json.dumps(data, ensure_ascii=False)))
+                         (str(channel), json.dumps(data, ensure_ascii=True)))   # ascii: surrogate-safe sqlite storage
 
     def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id="", episode=""):
         if not self._stored(channel):

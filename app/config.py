@@ -1132,7 +1132,7 @@ class ConfigStore:
             pass
 
     def _write(self, cfg):
-        data = (json.dumps(cfg, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        data = (json.dumps(cfg, indent=2, ensure_ascii=True) + "\n").encode("utf-8")   # ascii: a surrogate in a name must not abort the save
         if os.path.exists(self.path):
             # Keep one rolling backup of the previous good file.
             try:

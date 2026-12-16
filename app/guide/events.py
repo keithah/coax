@@ -1221,7 +1221,7 @@ class Guide:
             try:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path + ".tmp", "w", encoding="utf-8") as f:
-                    json.dump(known, f, ensure_ascii=False, sort_keys=True)
+                    json.dump(known, f, ensure_ascii=True, sort_keys=True)   # ascii: a surrogate team name must not crash the write
                 os.replace(path + ".tmp", path)
             except OSError as exc:
                 log.warning("could not keep the Gracenote team list: %s", exc)

@@ -622,6 +622,16 @@ class LiveSyncer:
                     self.results.pop(lineup_id, None)   # deleted lineup keeps no stale error in summaries
                 self._persist()
         for lineup_id in opted:
+            # Gate flipped off mid-pass: stop here (as the gone sweep does). Continuing
+            # would only mark unchanged lineups owed at _sync's entry recheck — debt
+            # the gate-on pass then pays with a re-provision for nothing.
+            try:
+                _gate_on = live_on(self.store.get(), self.dest)
+            except Exception:  # noqa: BLE001 - _sync's own re-read handles an unreadable config
+                _gate_on = True
+            if not _gate_on:
+                log.info("%s live sync pass stopped: live TV switched off", self.dest)
+                break
             self._sync(cfg, lineup_id, force=False, tick=tick, refreshed=refreshed)
 
     def _settle_prog(self, lineup_id):
