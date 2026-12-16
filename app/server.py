@@ -5201,6 +5201,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_watch_m3u(self):
         """A one-entry playlist for VLC: coax's own address for this feed in MPEG-TS, no provider address or login."""
         row, _feed, target, name = self._watch_target()
+        name = re.sub("[\ud800-\udfff]", "", str(name or ""))   # a surrogate name must not crash the playlist encode
         base = ((self.app.store.get().get("server") or {}).get("base_url") or "").strip().rstrip("/")
         if not base:
             raise ApiError(409, "Set the Base URL in coax Settings first", {"reason": "cannot_play"})

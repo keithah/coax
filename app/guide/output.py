@@ -442,7 +442,7 @@ def m3u(config, lineup_id, part=None, livetv=False):
     lineup = find_lineup(config, lineup_id)
     if lineup is None:
         raise KeyError(f"unknown lineup: {lineup_id}")
-    base_url = ((config.get("server") or {}).get("base_url") or "").strip().rstrip("/")
+    base_url = _no_surrogates(((config.get("server") or {}).get("base_url") or "").strip().rstrip("/"))
     lines = ["#EXTM3U"]
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
     for ch, number, name in numbered(config, lineup_id):

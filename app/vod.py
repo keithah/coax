@@ -118,6 +118,7 @@ def _makedirs(path):
 def safe_name(text, limit=150):
     """A file or folder name every file system takes: no path or reserved characters, ':' as ' -'."""
     text = _BAD_CHARS.sub("", (text or "").replace(":", " -"))
+    text = re.sub("[\ud800-\udfff]", "", text)   # a surrogate title must not crash the length loop or the filesystem
     text = " ".join(text.split()).strip(" .")
     while len(text.encode("utf-8")) > limit:
         text = text[:-1]

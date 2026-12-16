@@ -33,7 +33,7 @@ def entries(config):
 
 def category_id(group):
     """A stable id for a group name: apps keep favorites and hidden categories by id."""
-    return str(zlib.crc32((group or "").encode("utf-8")) % 1000000000)
+    return str(zlib.crc32((group or "").encode("utf-8", "surrogatepass")) % 1000000000)
 
 
 def _group(ch):

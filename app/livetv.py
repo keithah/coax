@@ -879,6 +879,13 @@ class LiveSyncer:
             queued_at_start = self._queue_gen.get(lineup_id, 0)
             refresh_failed = False
             refresh_cfg = self.store.get()
+            # Entry recheck (mirror _sync): a lineup gone/not opted in, or the gate off,
+            # stops here — no guide refresh or snapshot is spent on a dead provision.
+            _entry_lu = next((l for l in refresh_cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
+            if _entry_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _entry_lu:
+                raise jellyfinmod.JellyfinError("lineup changed during provisioning; retrying", 409)
+            if not live_on(refresh_cfg, self.dest):
+                raise jellyfinmod.JellyfinError("live TV switched off during provisioning; retrying", 409)
             built_from = _sans_xml(self.snapshot_func(refresh_cfg, lineup_id))   # as in _sync
             try:
                 summary = self.xmltv_refresh(refresh_cfg)

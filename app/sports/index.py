@@ -865,7 +865,26 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
     return {"leagues": leagues, "teams": teams, "aliases": aliases, "games": games, "filed": espn_filed}
 
 
+_SURROGATES = re.compile("[\ud800-\udfff]")
+
+
+def _strip_surr(value):
+    """Provider JSON can carry lone surrogates (\\ud800 escapes) in names: sqlite's UTF-8
+    encode rejects them, failing every refresh. Strip them before storing (keys and values)."""
+    if isinstance(value, str):
+        return _SURROGATES.sub("", value)
+    if isinstance(value, dict):
+        return {_strip_surr(k): _strip_surr(v) for k, v in value.items()}
+    if isinstance(value, tuple):
+        return tuple(_strip_surr(v) for v in value)
+    if isinstance(value, list):
+        return [_strip_surr(v) for v in value]
+    return value
+
+
 def _write(raw, fetched, meta, matched, built):
+    raw, fetched, meta, matched, built = (_strip_surr(raw), _strip_surr(fetched), _strip_surr(meta),
+                                          _strip_surr(matched), _strip_surr(built))
     folder = guide.cache_dir()
     os.makedirs(folder, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-sports-", suffix=".db")

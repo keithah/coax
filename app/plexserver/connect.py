@@ -240,10 +240,14 @@ class Connector:
             if not token:
                 return {"state": "waiting", "message": "Waiting for you to sign in to Plex."}
             with self._lock:
-                superseded = self._gen != gen0 or pin_id not in self._pins
-            if superseded:
+                _gen_changed = self._gen != gen0
+                _pin_gone = pin_id not in self._pins
+            if _gen_changed:
                 # Disconnect landed while the pin was being checked: never save/claim.
                 state, message = "error", "This sign-in was superseded by Disconnect. Press Connect again."
+            elif _pin_gone:
+                # Expiry cleanup removed the pin; no Disconnect happened (gen unchanged).
+                state, message = "error", "This sign-in is unknown or expired. Press Connect again."
             else:
                 message, state = self.finish(token), "done"
                 with self._lock:

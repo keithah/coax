@@ -64,9 +64,9 @@ def enabled_lineups(config):
 
 def discover(config, lineup, base, root=False):
     """root: the device as served at the root, for an address typed without a path."""
-    url = base if root else "%s/hdhr/%s" % (base, lineup["id"])
+    url = _SURROGATES.sub("", base if root else "%s/hdhr/%s" % (base, lineup["id"]))
     return {
-        "FriendlyName": "coax %s" % (lineup.get("name") or lineup["id"]), "Manufacturer": "Silicondust",
+        "FriendlyName": "coax %s" % _SURROGATES.sub("", str(lineup.get("name") or lineup["id"])), "Manufacturer": "Silicondust",
         "ModelNumber": "HDTC-2US", "FirmwareName": "hdhomeruntc_atsc", "FirmwareVersion": "20200101",
         "DeviceID": device_id(lineup["id"]), "DeviceAuth": "coax", "BaseURL": url,
         "LineupURL": url + "/lineup.json", "TunerCount": tuner_count(config),
@@ -74,6 +74,7 @@ def discover(config, lineup, base, root=False):
 
 
 def lineup_json(config, lineup_id, base):
+    base = _SURROGATES.sub("", base)
     rows = output.numbered(config, lineup_id)
     numbers = output.row_numbers(rows)   # Plex keys channels by number
     return [{"GuideNumber": number, "GuideName": name, "URL": "%s/stream/%s.ts" % (base, ch["uuid"])}
