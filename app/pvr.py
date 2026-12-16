@@ -12,6 +12,8 @@ import importlib
 import logging
 import time
 
+from app.guide import xmltv
+
 log = logging.getLogger("coax.pvr")
 
 # Game channels keep their pool number (6000-6299); their PVR uid is 1_000_000_000 + that
@@ -172,7 +174,7 @@ def channels(cfg, lineup_id, catalog_lookup=None, output=None):
             "uid": channel_uid(ch, output),
             "number": "" if number is None else str(number),
             "name": name or ch.get("name") or "",
-            "logo": output.xmltv._icon_url(ch.get("logo")),
+            "logo": xmltv._icon_url(ch.get("logo")),
             "group": groups[0] if groups else "",
             "groups": groups,
             "stream_url": desc["url"],
