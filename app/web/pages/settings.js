@@ -1033,15 +1033,27 @@ async function disconnectJellyfin() {
   const tokenAtClick = cfg.jellyfin?.token || "";
   try { await api.jellyfinDisconnect(); }
   catch (e) { toastError("Could not disconnect from Jellyfin", e); return; }
+  // Page tokens are masked ("********"), so a sign-in landing during the logout call is
+  // invisible to a token compare: re-read the server config and mirror from ITS token
+  // presence (the server clears only the session it logged out).
+  let fresh = null;
+  try { fresh = (await api.getConfig())?.jellyfin || null; } catch { fresh = null; }
+  if (fresh && fresh.token) {
+    cfg.jellyfin = { ...(cfg.jellyfin || {}), ...fresh };
+    invalidate("config");
+    drawJfConnect();
+    loadJellyfinStatus();
+    toast("Disconnected from Jellyfin", "A sign-in landed meanwhile and was kept.", "ok");
+    return;
+  }
   if ((cfg.jellyfin?.token || "") !== tokenAtClick) {
-    // A sign-in landed during the logout call: the server deliberately kept that newer
-    // token (its disconnect clears only the session it logged out) — mirror nothing.
     invalidate("config");
     drawJfConnect();
     loadJellyfinStatus();
     toast("Disconnected from Jellyfin", "A new sign-in landed meanwhile and was kept.", "ok");
     return;
   }
+  if (fresh) cfg.jellyfin = { ...(cfg.jellyfin || {}), ...fresh };
   cfg.jellyfin = { ...(cfg.jellyfin || {}), token: "", user: "" };
   if (!cfg.jellyfin.api_key) {
     // The server pauses both outputs when no credential remains: mirror both here, or

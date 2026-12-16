@@ -404,7 +404,27 @@ def _fingerprint(cfg):
     def _bridge_server(p):
         line = fastchannels.bridge_line(p)
         return (line.get("server") or "").strip() if line else ""
-    return {p.get("id"): (p.get("server"), _bridge_server(p), frozenset(desired(cfg, p.get("id"))))
+
+    def _main_slice(p):
+        # fill_guides depends on each channel's main ref + guide emptiness: reordering
+        # streams or clearing a guide must schedule a pass (desired() is a set: blind).
+        out = []
+        for ch in cfg.get("channels") or []:
+            if ch.get("enabled") is False:
+                continue
+            ref = _main_ref(ch)
+            if not ref or ref.get("provider") != p.get("id"):
+                continue
+            g = ch.get("guide") or {}
+            # A guide fill writes exactly this shape (xmltv mode + this provider): normalize
+            # it to a marker so fill's own save does not schedule a redundant reconcile,
+            # while a user clearing/changing the guide still differs and schedules.
+            _filled = g.get("xmltv_provider") == p.get("id") and g.get("xmltv_id")
+            out.append((ch.get("id"), str(ref.get("stream_id")), g.get("mode") or "",
+                        "filled" if _filled else (g.get("xmltv_id") or ""), g.get("station_id") or ""))
+        return tuple(out)
+    return {p.get("id"): (p.get("server"), _bridge_server(p), frozenset(desired(cfg, p.get("id"))),
+                          frozenset(used(cfg, p.get("id"))), _main_slice(p))
             for p in _fc_providers(cfg)}
 
 

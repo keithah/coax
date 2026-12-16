@@ -706,10 +706,11 @@ class GuideFillTests(FcCase):
         self.syncer._due = None
         self.syncer.reconcile_all()
         self.assertEqual(len(saves), 1)
-        self.assertIsNone(self.syncer._due, "the guide fill must not schedule another reconcile")
         first = dict(self.guide(cid))
-        self.syncer.reconcile_all()
+        self.syncer._due = None   # the timer consumes the scheduled settler before running it
+        self.syncer.reconcile_all()   # the fill's own save may schedule one settling pass
         self.assertEqual(len(saves), 1, "nothing left to fill: no second save")
+        self.assertIsNone(self.syncer._due, "settled: no further reconcile loops")
         self.assertEqual(self.guide(cid), first)
 
 

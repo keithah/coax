@@ -6345,7 +6345,9 @@ class Handler(BaseHTTPRequestHandler):
         def _opt_in(c):
             lu = next((l for l in c.get("lineups") or [] if l.get("id") == lineup_id), None)
             if lu is not None and block_key not in lu:
-                lu[block_key] = {}
+                # Stamped at opt-in: incarnation checks (provision guards, remove
+                # mirror) distinguish this block from a later recreation's {}.
+                lu[block_key] = {"added_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         self.app.store.update(_opt_in)
         find_lineup(self.app.store.get(), lineup_id)   # deleted again mid-Add: 404, never queued
         syncer.queue(lineup_id)
@@ -6361,10 +6363,12 @@ class Handler(BaseHTTPRequestHandler):
         lineup = find_lineup(cfg, lineup_id)
         if lazy("app.guide.livetv").DEST_BLOCKS[dest] not in lineup:
             raise ApiError(400, "this lineup is not in %s live TV" % ondemand.LABELS[dest])
-        result = syncer.sync_now(lineup_id)
+        result = self._live_call(syncer.sync_now, lineup_id)
         if result is None:
             raise ApiError(409, "the lineup changed during the sync; retry")
         if result and not result.get("ok"):
+            if "changed during" in str(result.get("error") or ""):
+                raise ApiError(409, "the lineup changed during the sync; retry")
             raise ApiError(502, result.get("error") or "%s live sync failed" % ondemand.LABELS[dest])
         return result
 

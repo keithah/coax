@@ -278,7 +278,8 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
         # would mask a real bug and drop the anchor): stubs without `now` get the old call.
         import inspect
         _params = inspect.signature(fn).parameters
-        if "now" in _params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in _params.values()):
+        if ("now" in _params and _params["now"].kind is not inspect.Parameter.POSITIONAL_ONLY) or \
+                any(p.kind is inspect.Parameter.VAR_KEYWORD for p in _params.values()):
             _chans, progs = fn(cfg, lineup_id, now=anchor)
         else:
             _chans, progs = fn(cfg, lineup_id)

@@ -161,14 +161,16 @@ def _cache_key(lineup_id, cfg, browser=None):
         # Per-provider event_groups tags decide slot/team treatment (source-only, events) -> guide content.
         # Type and selected groups feed the same decisions (FastChannels station selection,
         # event_group source-only treatment): both belong in the fingerprint.
-        event_groups_fp = {str(p.get("id")): (p.get("type"), p.get("groups"), p.get("event_groups"))
+        event_groups_fp = {str(p.get("id")): (p.get("type"), p.get("groups"), p.get("event_groups"),
+                                             p.get("transcode_input") is True)
                            for p in providers}
         regions = (cfg.get("gracenote") or {}).get("regions")
         sports_guide = (cfg.get("sports") or {}).get("guide")
 
         config_blob = json.dumps(
             {"lineup": lineup, "channels": channels_data, "providers": provider_ids,
-             "event_groups": event_groups_fp, "regions": regions, "sports_guide": sports_guide},
+             "event_groups": event_groups_fp, "regions": regions, "sports_guide": sports_guide,
+             "transcode_off": (cfg.get("transcode") or "off") == "off"},
             sort_keys=True, separators=(",", ":"),
         ).encode()
         config_hash = hashlib.sha256(config_blob).hexdigest()
@@ -527,7 +529,8 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
     # passed only when the callable accepts it (test stubs may not) — decided by
     # signature, never by retrying after a TypeError from inside the call.
     _prog_params = inspect.signature(browser.programmes).parameters
-    if "cfg" in _prog_params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in _prog_params.values()):
+    if ("cfg" in _prog_params and _prog_params["cfg"].kind is not inspect.Parameter.POSITIONAL_ONLY) or \
+            any(p.kind is inspect.Parameter.VAR_KEYWORD for p in _prog_params.values()):
         found = browser.programmes(lineup_id, window_start, window_stop, cfg=cfg)
     else:
         found = browser.programmes(lineup_id, window_start, window_stop)
@@ -674,7 +677,7 @@ def _programme_elem(p, coax_id):
         raw_ep = parts[1] if len(parts) > 1 else ""
 
         has_season = raw_season.isdigit() and int(raw_season) > 0   # season 0 (S00 specials) has no xmltv_ns season part
-        has_episode = raw_ep.isdigit()
+        has_episode = raw_ep.isdigit() and int(raw_ep) > 0   # episode 0 would emit a -1 index the reader then drops
 
         if has_season or has_episode:
             # xmltv_ns: 0-based, "season.episode." with blanks for unknowns.

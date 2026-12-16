@@ -2725,13 +2725,11 @@ class PlexService:
                 # URL for either switch): with VOD off but live on, the listener still runs
                 # and serves the merged Live TV providers; both off is the only closed state.
                 self.reason = "switched off in Settings"
-                self._vod_was_on = False
-                self._close_locked()
+                self._close_locked()   # _vod_was_on stays: a pre-timeline conversion can survive this close, and the next live-only entry must still stop it
                 return
             machine = self.certs.identity.machine_id
             if connectmod.is_disconnected(self.data_dir, machine):
                 self.reason = DISCONNECTED
-                self._vod_was_on = False
                 self._close_locked()
                 return
             if not plex.get("enabled"):

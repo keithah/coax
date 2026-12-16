@@ -497,13 +497,17 @@ class Jellyfin:
         stamped_added = []
         # Urls saved by earlier attempts (state entry + block), captured before any save
         # below can overwrite them: adoption searches these even after a Base URL change.
-        _saved_tuner_urls = {u for u in (entry.get("url") or "", (lineup.get(self.DEST) or {}).get("url") or "") if u}
-        _saved_guide_paths = {u for u in (entry.get("xmltv_url") or "", (lineup.get(self.DEST) or {}).get("xmltv_url") or "") if u}
+        _blk0 = (lineup.get(self.DEST) or {})
+        _saved_tuner_urls = {u for u in [entry.get("url") or "", _blk0.get("url") or "", *(entry.get("urls") or [])] if u}
+        _saved_guide_paths = {u for u in [entry.get("xmltv_url") or "", _blk0.get("xmltv_url") or "", *(entry.get("guide_paths") or [])] if u}
+        initial_had_block = self.DEST in lineup
 
         def _still_same_lineup():
             lu = _find_live_lineup(self.store.get(), lineup_id, missing_ok=True)
             if lu is None:
                 return False
+            if initial_had_block and self.DEST not in lu:
+                return False   # the opt-in block we started from was stripped mid-provision
             cur = str(((lu.get(self.DEST) or {}).get("added_at") or ""))
             return cur == initial_added or cur in stamped_added
         created = not recorded_tuner
@@ -538,16 +542,13 @@ class Jellyfin:
             # authorized for the urls adopted from it.
             if not _still_same_lineup():
                 raise JellyfinError("%s changed during provisioning; retrying" % lineup_id, 409)
-            # Only first-attempt urls are pre-saved: overwriting a previous attempt's
-            # saved Url/Path here would lose the only pointer to a committed-but-lost
-            # object after a Base URL change (adoption above searches the saved ones).
-            _pre = {}
-            if not _saved_tuner_urls:
-                _pre["url"] = m3u_url
-            if not _saved_guide_paths:
-                _pre["xmltv_url"] = xml_url
+            # Urls accumulate across attempts (state-only lists): every Url a create was
+            # ever attempted/committed at stays searchable by adoption after Base URL
+            # changes — a single overwritten slot loses the committed object each hop.
             self._live_save(lineup_id, dest_url=dest_url,
-                            tuner_id=recorded_tuner, guide_id=recorded_guide, **_pre)
+                            tuner_id=recorded_tuner, guide_id=recorded_guide,
+                            urls=sorted(_saved_tuner_urls | {m3u_url}),
+                            guide_paths=sorted(_saved_guide_paths | {xml_url}))
             answer = self._live_call(settings, "POST", "/LiveTv/TunerHosts", body=payload, timeout=LIBRARY_TIMEOUT)
             tuner_id = (answer or {}).get("Id") if isinstance(answer, dict) else None
             if not tuner_id:
@@ -635,20 +636,20 @@ class Jellyfin:
         """Poll until the server reports guide programmes (its saves queue the guide refresh). Bounded; None on timeout.
         Channel evidence is scoped to this tuner when items carry a TunerId; server-wide
         GuideInfo dates alone never confirm THIS lineup's guide."""
+        seen_scoped = False   # latched: once scoped channels appear, GuideInfo never confirms later attempts
         for attempt in range(GUIDE_POLL_TRIES):
             try:
                 channels = self._live_call(settings, "GET", "/LiveTv/Channels")
                 if isinstance(channels, dict):
                     channels = channels.get("Items") or []
-                scoped_miss = False
-                if channels:
-                    if tuner_id and any(isinstance(c, dict) and "TunerId" in c for c in channels):
-                        if any(isinstance(c, dict) and c.get("TunerId") == tuner_id for c in channels):
-                            return _iso(time.time())
-                        scoped_miss = True   # scoped channels exist but none is ours: no GuideInfo confirm below
-                    else:
+                if channels and tuner_id and any(isinstance(c, dict) and "TunerId" in c for c in channels):
+                    seen_scoped = True
+                    if any(isinstance(c, dict) and c.get("TunerId") == tuner_id for c in channels):
                         return _iso(time.time())
-                if scoped_miss:
+                    # Scoped channels exist but none is ours: skip GuideInfo this attempt.
+                elif channels:
+                    return _iso(time.time())
+                if seen_scoped:
                     info = None
                 else:
                     info = self._live_call(settings, "GET", "/LiveTv/GuideInfo")
@@ -711,8 +712,10 @@ class Jellyfin:
                         computed_m3u, computed_xml = _live_urls(cfg, lineup_id)
                     except JellyfinError:
                         computed_m3u = computed_xml = ""
-                    tuner_urls = {u for u in (entry0.get("url") or "", before_blk.get("url") or "", computed_m3u) if u}
-                    guide_urls = {u for u in (entry0.get("xmltv_url") or "", before_blk.get("xmltv_url") or "", computed_xml) if u}
+                    tuner_urls = {u for u in [entry0.get("url") or "", before_blk.get("url") or "", computed_m3u,
+                                              *(entry0.get("urls") or [])] if u}
+                    guide_urls = {u for u in [entry0.get("xmltv_url") or "", before_blk.get("xmltv_url") or "", computed_xml,
+                                              *(entry0.get("guide_paths") or [])] if u}
                     try:
                         conf = self._live_config(settings)
                     except JellyfinError:
@@ -853,6 +856,11 @@ class Jellyfin:
                 _m3u_url, xml_url = _live_urls(cfg, lineup_id)
             except JellyfinError:
                 xml_url = ""
+        _own_xmls = {u for u in (xml_url, entry.get("xmltv_url") or "") if u}
+        try:
+            _own_xmls.add(_live_urls(cfg, lineup_id)[1])
+        except JellyfinError:
+            pass
         for p in conf["ListingProviders"]:
             if guide_id and p.get("Id") == guide_id:
                 continue
@@ -861,7 +869,7 @@ class Jellyfin:
             # alone proves ownership -- also when the recorded guide_id is stale and the guide
             # was recreated server-side under a new Id (M5 residual: Id mismatch must not
             # resurrect the self-shadow), or when the provider carries no Id.
-            if xml_url and (p.get("Path") == xml_url or p.get("Url") == xml_url):
+            if p.get("Path") in _own_xmls or p.get("Url") in _own_xmls:
                 continue
             if p.get("EnableAllTuners") or (tuner_id and tuner_id in (p.get("EnabledTuners") or [])):
                 out["shadowed"] = True

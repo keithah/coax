@@ -110,6 +110,8 @@ async function loadLive(gen) {
 
 // Channels DVR status per lineup, loaded after the cards so a slow DVR never blocks the page.
 async function loadDvr(gen) {
+  for (const id of Object.keys(dvr)) if (!lineups.some((l) => l.id === id)) delete dvr[id];
+  for (const id of Object.keys(cols)) if (!lineups.some((l) => l.id === id)) delete cols[id];
   await Promise.all(lineups.map(async (l) => {
     let got;
     try { got = await api.lineupDvr(l.id); } catch (e) { got = { error: e.message }; }
@@ -120,6 +122,7 @@ async function loadDvr(gen) {
     const badge = $(`[data-id="${CSS.escape(l.id)}"] [data-dvr-badge]`, root);
     if (badge) badge.innerHTML = dvr[l.id]?.in_dvr ? `<span class="badge badge-ok"><span class="dot"></span>In Channels DVR</span>` : "";
     if (dvr[l.id]?.in_dvr) await loadCols(l);
+    else if (cols[l.id]) { delete cols[l.id]; paintCols(l); }   // no longer in DVR: no stale collections block
   }));
 }
 
@@ -375,7 +378,15 @@ async function watchLive(l, dest) {
       const provisioning = !live[dest][l.id]?.in_server || !live[dest][l.id]?.programmes_at;
       watchingLive.set(key, provisioning ? watchingLive.get(key) - 1 : 0);
     }
-  } finally { if (gen === pageGen) watchingLive.delete(key); }
+  } finally {
+    if (gen === pageGen) {
+      watchingLive.delete(key);
+      // A load landed during this watcher's life: if the entry was refreshed meanwhile
+      // (a newer watchLive call saw it running and returned), restart as the current
+      // generation so polling actually continues instead of stranding the card.
+      if (loadAtStart !== loadGen) watchLive(l, dest);
+    }
+  }
 }
 
 function render() {

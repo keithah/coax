@@ -383,6 +383,11 @@ class LiveSyncer:
             for key in ("url", "token", "api_key", "live_enabled", "enabled"):
                 if old_dest.get(key) != new_dest.get(key):
                     return True
+            if (old_cfg.get("sports") or {}).get("guide") != (new_cfg.get("sports") or {}).get("guide"):
+                # Follows change the game channels file ASYNC (the sports thread replans
+                # ~0.25 s later): both snapshots here would read the same current file
+                # and compare equal, suppressing the very wakeup the replan needs.
+                return True
             old_opted = {l["id"] for l in livetvdocs.dest_lineups(old_cfg, self.dest)}
             new_opted = {l["id"] for l in livetvdocs.dest_lineups(new_cfg, self.dest)}
             if old_opted != new_opted:

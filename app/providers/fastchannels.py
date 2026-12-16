@@ -31,7 +31,21 @@ import os
 import re
 import threading
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
+
+
+def _abs_url(root, play):
+    """play made absolute against the provider base: a scheme at the START means absolute
+    (a :// deeper in the string is just a query value), protocol-relative takes the base
+    scheme, anything else joins with exactly one slash."""
+    if not play:
+        return play or ""
+    parts = urlsplit(play)
+    if parts.scheme:
+        return play
+    if play.startswith("//"):
+        return urlsplit(root).scheme + ":" + play
+    return root.rstrip("/") + "/" + play.lstrip("/")
 
 import requests
 
@@ -515,8 +529,7 @@ def fetch_catalog(provider, save=True):
             # FC's own id first: the channel's guide is FC's; the bridge's tvg-id only for one FC's feed leaves out.
             "tvg_id": catalog_guide,
             "station_id": str(channel.get("gracenote_id") or ""),
-            "url": (root + play if play.startswith("/")
-                    else root.rstrip("/") + "/" + play) if play and "://" not in play else play,
+            "url": _abs_url(root, play),
             "format": "hls",
             "fc_state": reason,
             # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
@@ -733,10 +746,7 @@ def stream_url(provider, stream_id, line=None):
         except ProviderError:
             _down[pid] = time.monotonic() + DOWN_FOR
             raise
-    if "://" in play:
-        return play
-    root = base(provider)
-    return root + play if play.startswith("/") else root.rstrip("/") + "/" + play
+    return _abs_url(base(provider), play)
 
 
 def test_connection(provider):
