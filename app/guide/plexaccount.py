@@ -48,7 +48,12 @@ class Account(connect.Connector):
         with self._undo_lock:
             with self._lock:
                 if attempt is None:
-                    attempt = getattr(self._tls, "attempt", None) or self._finish_attempt
+                    # poll()'s post-check carries the attempt THIS thread's finish() ran.
+                    # No thread-local attempt (this thread never ran finish): no-op —
+                    # never fall back to "the latest", which may be an innocent connect.
+                    attempt = getattr(self._tls, "attempt", None)
+                    if attempt is None:
+                        return None
                 if attempt in self._undone or attempt < self._finish_attempt:
                     return None
             self.sign_out()
@@ -57,11 +62,20 @@ class Account(connect.Connector):
                 self._undone.add(attempt)
             return result
 
+    def start(self):
+        # Pin registration takes _undo_lock briefly: a pin created while a superseded
+        # undo runs must land AFTER its sign_out pin-clear, never be wiped by it.
+        with self._undo_lock:
+            return super().start()
+
     def finish(self, token):
-        with self._lock:
-            gen0 = self._gen
-            self._finish_attempt += 1
-            attempt = self._finish_attempt
+        # Attempt registration likewise waits out an in-flight undo: a connect that
+        # registers during undo_setup must not be silently undone by it.
+        with self._undo_lock:
+            with self._lock:
+                gen0 = self._gen
+                self._finish_attempt += 1
+                attempt = self._finish_attempt
         self._tls.attempt = attempt   # poll()'s post-check undo resolves to THIS attempt
         plexguide.save_account(token)
         try:

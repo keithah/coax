@@ -769,6 +769,27 @@ class LiveSyncer:
                 with self._state_lock:
                     cfg_gen_at_applied = self._cfg_gen
                 applied = self.snapshot_func(self.store.get(), lineup_id)
+                # The snapshot took seconds (numbered rows + catalogs): recheck opt-in
+                # and the gate immediately before the remote call, or a flip during
+                # the snapshot provisions while live TV is off / without consent.
+                _now_cfg = self.store.get()
+                _now_lu = next((l for l in _now_cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
+                if _now_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _now_lu:
+                    result.update(ok=False, error="lineup changed during provisioning")
+                    with self._state_lock:
+                        if self._queue_gen.get(lineup_id, 0) == queued_at_start:
+                            self._owed.discard(lineup_id)
+                        self.results.pop(lineup_id, None)
+                        self._persist_locked()
+                    return copy.deepcopy(result)
+                if not live_on(_now_cfg, self.dest):
+                    result.update(ok=False, error="live TV switched off during provisioning")
+                    with self._state_lock:
+                        if self._queue_gen.get(lineup_id, 0) == queued_at_start:
+                            self._owed.add(lineup_id)
+                        self.results[lineup_id] = result
+                        self._persist_locked()
+                    return copy.deepcopy(result)
                 answer = self.connector.provision(lineup_id)
                 result["created"] = bool((answer or {}).get("created"))
                 keep_owed = refresh_failed or built_from != _sans_xml(applied) or \
@@ -887,6 +908,19 @@ class LiveSyncer:
             with self._state_lock:
                 cfg_gen_at_applied = self._cfg_gen
             applied = self.snapshot_func(self.store.get(), lineup_id)
+            # Snapshot window recheck (as in _sync): opt-in and gate, immediately
+            # before the remote call.
+            _now_cfg = self.store.get()
+            _now_lu = next((l for l in _now_cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
+            if _now_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _now_lu:
+                with self._state_lock:
+                    if self._queue_gen.get(lineup_id, 0) == _queued_now:
+                        self._owed.discard(lineup_id)
+                    self._persist_locked()
+                raise jellyfinmod.JellyfinError("lineup changed during provisioning; retrying", 409)
+            if not live_on(_now_cfg, self.dest):
+                self._persist()
+                raise jellyfinmod.JellyfinError("live TV switched off during provisioning; retrying", 409)
             try:
                 answer = self.connector.provision(lineup_id)
             except Exception:
