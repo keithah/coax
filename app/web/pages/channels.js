@@ -6,7 +6,7 @@ import { newDraft, keepOnServer } from "../autosave.js";
 import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, refocus, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, confidenceHtml, fmtInt, fmtAgo } from "../ui.js";
 import { loadProviders, loadLineups, loadConfig, invalidate, normalizeGroups, normalizePage, providerName, pct, HIGH, LOW } from "../state.js";
-import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst, gridRowHtml, isPlayable, liveBackups, effectiveFirst } from "./lineupview.js";
+import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst, gridRowHtml, isPlayable, liveBackups, effectiveFirst, providerRank } from "./lineupview.js";
 
 const PER_PAGE = 100;
 
@@ -2484,7 +2484,11 @@ function streamsModal(c) {
     if (add) {
       const s = JSON.parse(add.dataset.add);
       if (streams.some((x) => refKey(x) === refKey(s))) { toast("Already in the list", s.name, "info", 2000); return; }
-      streams.push(s); draw();
+      // Ahead of the first stream of a provider type the hub plays later (an FC stream above IPTV), so a stream
+      // that becomes Primary is at the top, not under the streams it outranks.
+      const rank = (x) => providerRank(S.providers.find((p) => String(p.id) === String(x.provider))?.type);
+      const at = streams.findIndex((x) => rank(x) > rank(s));
+      at < 0 ? streams.push(s) : streams.splice(at, 0, s); draw();
     }
   });
   let seq = 0;
