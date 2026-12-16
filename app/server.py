@@ -5752,7 +5752,7 @@ class Handler(BaseHTTPRequestHandler):
                               "and run Auto-match once")
         have = set()
         for ch in cfg["channels"]:
-            n = (gracenote.number_for(numbers, ch["guide"])
+            n = (gracenote.number_for(numbers, ch["guide"], matcher)
                  or gracenote.number_by_name(numbers, matcher, ch["guide"], ch.get("name") or ""))
             if n:
                 have.add(n)
