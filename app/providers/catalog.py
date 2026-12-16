@@ -111,6 +111,9 @@ def fetch(provider):
     if kind == "hdhomerun":
         from . import hdhomerun
         return hdhomerun.fetch_catalog(provider)
+    if kind == "dvrhdhr":
+        from . import dvrhdhr
+        return dvrhdhr.fetch_catalog(provider)
     raise ProviderError("unknown provider type %r" % kind)
 
 

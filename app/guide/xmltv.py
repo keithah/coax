@@ -55,6 +55,7 @@ def _icon_url(value):
 
 GZIP_MAGIC = b"\x1f\x8b"
 DOWNLOAD_TIMEOUT = (15, 120)      # connect, read (seconds)
+DOWNLOAD_LIMIT = 512 * 1024 * 1024   # overall byte cap on a guide download (see download())
 GUIDE_MODES = ("xmltv", "both")
 
 _refresh_lock = threading.Lock()
@@ -94,9 +95,18 @@ def download(url, dest_path, user_agent=None, provider=None):
     with requests.get(url, headers=headers, stream=True, timeout=DOWNLOAD_TIMEOUT,
                       proxies=proxies) as response:
         response.raise_for_status()
+        # Overall bounds, not just per-recv: a trickling or endless body otherwise holds the
+        # refresh (and its lock) forever and fills the disk. Real guides are tens of MB.
+        deadline = time.monotonic() + 900
+        size = 0
         with open(dest_path, "wb") as f:
             for chunk in response.iter_content(chunk_size=256 * 1024):
                 if chunk:
+                    size += len(chunk)
+                    if size > DOWNLOAD_LIMIT:
+                        raise OSError("guide download is larger than %d bytes; refusing it" % DOWNLOAD_LIMIT)
+                    if time.monotonic() > deadline:
+                        raise OSError("guide download took too long (overall deadline exceeded)")
                     f.write(chunk)
 
 

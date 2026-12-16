@@ -1117,7 +1117,7 @@ if SEGSTORE:
 def save():
     try:
         with sl:
-            with open(st + ".tmp", "w") as f:
+            with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                 json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "tgt": tgt, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:

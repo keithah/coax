@@ -259,5 +259,43 @@ class SportsConfigTest(unittest.TestCase):
                 self.assertEqual(json.load(f)["sports"]["guide"], [{"kind": "team", "key": "a/b/c"}])
 
 
+class NotifyOrderTest(unittest.TestCase):
+    """Listeners get each save once, in commit order, as (what they last saw, the newest)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = configmod.ConfigStore(os.path.join(self.tmp.name, "config.json"))
+        self.store.get()
+
+    def set_zone(self, zone):
+        self.store.update(lambda c: c["server"].__setitem__("timezone", zone))
+
+    def test_a_save_made_by_a_listener_is_delivered_after_the_one_it_answers(self):
+        seen = []
+        zone = lambda c: c["server"].get("timezone")
+        def first(old, new):
+            if zone(new) == "UTC":
+                self.set_zone("Europe/London")
+        self.store.listeners += [first, lambda old, new: seen.append((zone(old), zone(new)))]
+        start = zone(self.store.get())
+        self.set_zone("UTC")
+        self.assertEqual(seen, [(start, "UTC"), ("UTC", "Europe/London")])
+
+    def test_a_change_waiting_behind_a_delivery_is_not_lost(self):
+        # Another thread is delivering: this save's change (not just the newest pair) reaches the listeners.
+        seen = []
+        zone = lambda c: c["server"].get("timezone")
+        self.store.listeners.append(lambda old, new: seen.append((zone(old), zone(new))))
+        start = zone(self.store.get())
+        self.store._notifying = True
+        self.set_zone("UTC")
+        self.store.update(lambda c: None)   # an unrelated save
+        self.assertEqual(seen, [])
+        self.store._notifying = False
+        self.store._notify()                # the delivering thread's next round
+        self.assertEqual(seen, [(start, "UTC")])
+
+
 if __name__ == "__main__":
     unittest.main()

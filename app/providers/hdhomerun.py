@@ -6,9 +6,10 @@ M3U hands Channels DVR that address so the video never passes through coax (guid
 """
 
 import logging
+import time
 import urllib.parse
 
-from .net import ProviderError, get
+from .net import ProviderError, get, get_json
 
 log = logging.getLogger("coax.providers.hdhomerun")
 
@@ -30,13 +31,12 @@ def stream_url(provider, stream_id):
 
 
 def fetch_catalog(provider):
-    resp = get(base(provider) + "/lineup.json", provider, label="HDHomeRun lineup")
+    deadline = time.monotonic() + 120
     try:
-        data = resp.json()
+        data = get_json(lambda: get(base(provider) + "/lineup.json", provider, label="HDHomeRun lineup", stream=True,
+                                    deadline=deadline), deadline, "HDHomeRun lineup")
     except ValueError:
         raise ProviderError("HDHomeRun lineup did not answer JSON; is the address an HDHomeRun tuner?")
-    finally:
-        resp.close()
     if not isinstance(data, list):
         raise ProviderError("HDHomeRun lineup did not answer a channel list; is the address an HDHomeRun tuner?")
     streams = []
@@ -57,11 +57,9 @@ def _tuners(provider):
     beside Channels DVR's own tuner source) is never asked for a fifth tune it cannot give.
     Best effort: a lineup the tuner answers without discover still lists its channels."""
     try:
-        resp = get(base(provider) + "/discover.json", provider, label="HDHomeRun discover")
-        try:
-            data = resp.json()
-        finally:
-            resp.close()
+        deadline = time.monotonic() + 30
+        data = get_json(lambda: get(base(provider) + "/discover.json", provider, label="HDHomeRun discover",
+                                    stream=True, deadline=deadline), deadline, "HDHomeRun discover")
     except Exception as e:  # noqa: BLE001 - the count is a cap, not the catalog; unknown stays uncapped
         log.warning("HDHomeRun discover.json not read, tuner count unknown: %s", e)
         return 0

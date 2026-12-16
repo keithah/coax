@@ -66,12 +66,13 @@ class GracenoteUnreachable(GracenoteError):
 
 def _get_json(url, timeout=TIMEOUT):
     """GET a JSON document. Tests replace this function."""
+    from app.providers.net import read_within
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read().decode("utf-8", "replace")
+            body = read_within(response, timeout, "Channels DVR JSON", limit=16 << 20).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:200] if e.fp else ""
+        detail = e.read(4096).decode("utf-8", "replace")[:200] if e.fp else ""
         raise GracenoteError(f"HTTP {e.code} from Channels DVR: {detail}".strip()) from None
     except (urllib.error.URLError, OSError) as e:
         reason = getattr(e, "reason", e)
@@ -456,7 +457,11 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
                 log.warning("Could not refresh the channel numbers of lineup %s: %s", lineup_id, e)
             finally:
                 _numbers_busy.discard(lineup_id)
-        threading.Thread(target=refresh, daemon=True, name="lineup-numbers").start()
+        try:
+            threading.Thread(target=refresh, daemon=True, name="lineup-numbers").start()
+        except RuntimeError as exc:   # thread creation refused: freeing the busy flag must not leak
+            _numbers_busy.discard(lineup_id)
+            log.warning("Could not start the channel-numbers refresh for lineup %s: %s", lineup_id, exc)
     return data
 
 

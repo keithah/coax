@@ -1351,6 +1351,7 @@ function wireDrag() {
     const h = e.target.closest("[data-drag]");
     if (!h || !e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
     e.preventDefault();
+    if (e.repeat) return;   // one save per deliberate press: key-repeat would fire unserialized orders
     const tr = h.closest("tr");
     let sib = tr;   // the next other channel: past game rows and this channel's own row in another lineup
     do sib = e.key === "ArrowUp" ? sib.previousElementSibling : sib.nextElementSibling;
@@ -1360,7 +1361,8 @@ function wireDrag() {
   });
 }
 async function moveChannel(fromId, toId, before, refocus = false) {
-  if (fromId === toId) return;
+  if (!S || fromId === toId) return;
+  const st = S;
   const prev = S.channels.slice();
   const from = S.channels.findIndex((c) => c.id === fromId);
   if (from < 0) return;   // the dragged channel was removed by a refresh meanwhile: save nothing
@@ -1373,8 +1375,10 @@ async function moveChannel(fromId, toId, before, refocus = false) {
   if (refocus) $(`tr[data-id="${fromId}"] [data-drag]`, root)?.focus();
   try {
     await api.reorder(S.channels.map((c) => c.id));
+    if (S !== st) { if (S) reload(true); return; }   // left and maybe returned: the new visit refreshes itself
     loadView();
   } catch (e) {
+    if (S !== st) { if (S) reload(true); return; }   // never roll back (or toast into) another visit
     S.channels = prev;
     renderRows();
     toastError("Could not save the new order", e);
@@ -1383,9 +1387,11 @@ async function moveChannel(fromId, toId, before, refocus = false) {
 
 // ---------- Bulk ----------
 async function bulkSet(set) {
+  const st = S;
   const ids = [...S.selected];
   try {
     await api.bulkUpdate(ids, set);
+    if (S !== st) { if (S) reload(true); return; }
     ids.forEach((id) => Object.assign(chById(id) || {}, set));
     toast("Updated", `${ids.length} channel${ids.length === 1 ? "" : "s"}`, "ok");
     renderFrame();
@@ -1393,11 +1399,13 @@ async function bulkSet(set) {
   } catch (e) { toastError("Bulk update failed", e); }
 }
 async function deleteSelected() {
+  const st = S;
   const ids = [...S.selected];
   const ok = await confirmDialog({ title: `Delete ${ids.length} channel${ids.length === 1 ? "" : "s"}?`, message: "They disappear from every lineup. Channel ids are never reused.", confirm: "Delete", danger: true });
-  if (!ok) return;
+  if (!ok || S !== st) return;
   try {
     await api.bulkDelete(ids);
+    if (S !== st) { if (S) reload(true); return; }
     const gone = new Set(ids);   // the captured ids: a view arriving meanwhile may have pruned S.selected
     S.channels = S.channels.filter((c) => !gone.has(c.id));
     ids.forEach((id) => S.pending.delete(id));

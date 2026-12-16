@@ -15,7 +15,7 @@ left-out copies' keys and parts answer with it. A copy in another language than 
 labeled ("Up (FR)"). Details are looked up by the title without its labels.
 
 Plex's own details (posters, summaries, ratings, cast) come from metadata.py's store when it has them, through
-`details` (get(key), want(keys), set_catalog(catalog)); the provider's data fills in until then and for episodes.
+`details` (get(key), want(keys), set_catalog(catalog, prune)); the provider's data fills in until then and for episodes.
 
 Answers are plain dicts shaped like Plex Media Server's JSON ({"MediaContainer": {...}}); to_xml() renders the same
 dict as PMS XML, since Plex apps ask for both. Field names and nesting follow what stock Plex apps expect, as WonkVOD
@@ -439,6 +439,11 @@ class PlexLibrary:
         with self._build_lock:
             self._snap = self._build(self._snap)
             self._checked = time.monotonic()
+        if self.facts is not None and hasattr(self.facts, "prune"):
+            try:
+                self.facts.prune({str(k) for k in self._snap.by_key})
+            except Exception:  # noqa: BLE001 - the cache prune is a bonus; the library serves without it
+                log.exception("Plex library: could not prune the media facts cache")
 
     def _current(self):
         snap = self._snap
@@ -498,6 +503,7 @@ class PlexLibrary:
         plex_cfg = (self.get_config() or {}).get("plex") or {}
         providers = self._providers() if plex_cfg.get("enabled", True) else []
         snap.stamps["__plex_enabled__"] = bool(plex_cfg.get("enabled", True))
+        unread = False
         for provider in providers:
             pid = str(provider["id"])
             signature = self._signature(provider)
@@ -507,6 +513,8 @@ class PlexLibrary:
             else:
                 movies, shows = self._read_provider(provider, signature[0], vodlib, vodcat)
             snap.per_pid[pid] = (movies, shows)
+            if not (movies or shows) and any(signature[1][:6]):
+                unread = True   # groups chosen, nothing read (catalog missing or unreadable): details keep their cache
             snap.movies.extend(movies)
             snap.shows.extend(shows)
         for item in snap.movies + snap.shows:
@@ -537,7 +545,8 @@ class PlexLibrary:
         if self.details is not None:
             try:
                 self.details.set_catalog({t.meta_key: {"kind": t.kind, "title": t.plain, "year": t.year,
-                                                        "tmdb": t.tmdb} for t in snap.movies + snap.shows})
+                                                        "tmdb": t.tmdb} for t in snap.movies + snap.shows},
+                                         prune=not unread)
             except Exception:  # noqa: BLE001 - details are a bonus; the library serves without them
                 log.exception("Plex library: could not hand the titles to the details worker")
         return snap

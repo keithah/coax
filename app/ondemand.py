@@ -428,6 +428,10 @@ def apply_availability(vod, groups, by_key):
 
 
 class Episodes:
+    def forget(self, pid):
+        with self._lock:
+            self._by_pid.pop(str(pid), None)
+            self._by_pid.pop(pid, None)
     """How many episodes each series has, as the library files them (positive numbers, one per season and episode),
     from the episode cache (Xtream) or the provider's catalog (M3U); read again when the file changes."""
 

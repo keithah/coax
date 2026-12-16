@@ -8,12 +8,14 @@ const SPARK_N = 40;
 const VOD_RATE_MS = 60000;   // an on demand play's bitrate is its average over this long
 const DVR_MS = 5000;         // Channels DVR monitor: asked at most this often
 let dvrAt = 0, dvrBusy = false, dvrMount = 0;
+let pollGen = 0, pollBusy = false;   // one main poll at a time; a poll from an earlier mount never renders
 let dvrPlays = [], shown = null;   // Channels DVR's plays, and coax's sessions and on demand plays: one grid, two reads
 let root, timer, logTimer, history = new Map(), lastBytes = new Map(), logSeq = null, logLines = [], failed = false, follow = true, net = null;
 
 export async function mount(el) {
   root = el;
   dvrMount++; dvrBusy = false;   // a read started by an earlier mount must neither render here nor block this mount's own read
+  pollGen++; pollBusy = false;
   logPollGen++; logPolling = false;   // the same, for the log tail: this mount's first fetch must not be skipped
   history = new Map(); lastBytes = new Map(); logSeq = null; logLines = []; follow = true; dvrAt = 0; dvrPlays = []; shown = null;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Live</div><h1>Status</h1><p class="sub">Sessions, connection slots and provider health, updated every few seconds.</p></div></div>
@@ -49,7 +51,7 @@ export async function mount(el) {
   timer = setInterval(poll, POLL_MS);
   logTimer = setInterval(pollLog, POLL_MS);
 }
-export function unmount() { clearInterval(timer); clearInterval(logTimer); window.removeEventListener("coax:network", onNet); }
+export function unmount() { pollGen++; clearInterval(timer); clearInterval(logTimer); window.removeEventListener("coax:network", onNet); }
 function onNet(e) { net = e.detail; drawNet(); }
 
 function drawNet() {
@@ -63,15 +65,19 @@ function drawNet() {
 }
 
 async function poll() {
+  if (pollBusy) return;   // a slow status read outlasts the interval: never run two at once
+  const gen = pollGen;
+  pollBusy = true;
+  try {
   pollDvr();
   let s;
   try { s = await api.status(); failed = false; }
   catch (e) {
-    if (!failed) toastError("Status unavailable", e);
+    if (gen === pollGen && !failed) toastError("Status unavailable", e);
     failed = true;
     return;
   }
-  if (!root.isConnected) return;
+  if (gen !== pollGen || !root.isConnected) return;
   const sessions = s.sessions || [];
   const now = Date.now();
   for (const x of sessions) {
@@ -117,6 +123,7 @@ async function poll() {
   drawSessions(sessions, plays);
   drawLines(lines);
   drawRefresh(s.refresh || {});
+  } finally { if (gen === pollGen) pollBusy = false; }   // an older mount's poll never frees its successor's flag
 }
 const kpi = (label, value, ic, sub) => `<div class="card kpi"><div class="kpi-icon">${icon(ic)}</div><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="faint small">${esc(sub)}</div></div>`;
 
@@ -203,6 +210,9 @@ function focusOf(card) {
   if (!a || !card.contains(a)) return null;
   if (a.hasAttribute("data-feeds-toggle")) return { toggle: true };
   if (a.hasAttribute("data-dvr-stop")) return { dvr: a.dataset.dvrStop };
+  if (a.hasAttribute("data-stop")) return { stop: a.dataset.stop, ip: a.dataset.ip || "", p: a.dataset.p || "",
+    k: a.dataset.k || "", i: a.dataset.i || "", ch: a.dataset.ch || "", inst: a.dataset.inst || "" };
+  if (a.hasAttribute("data-job")) return { job: a.dataset.job, jobId: a.dataset.id || "" };
   const role = FOCUS_ROLES.find((r) => a.hasAttribute(r));
   const row = a.closest(".feed");
   return role && row ? { role, p: row.dataset.p, s: row.dataset.s } : null;
@@ -211,6 +221,13 @@ function refocus(card, f) {
   if (!f) return;
   if (f.toggle) return card.querySelector("[data-feeds-toggle]")?.focus({ preventScroll: true });
   if (f.dvr) return card.querySelector(`[data-dvr-stop="${CSS.escape(f.dvr)}"]`)?.focus({ preventScroll: true });
+  if (f.stop) {
+    const sel = f.stop === "vod"
+      ? `[data-stop="vod"][data-ip="${CSS.escape(f.ip)}"][data-p="${CSS.escape(f.p)}"][data-k="${CSS.escape(f.k)}"][data-i="${CSS.escape(f.i)}"]`
+      : `[data-stop="channel"][data-ch="${CSS.escape(f.ch)}"][data-inst="${CSS.escape(f.inst)}"]`;
+    return card.querySelector(sel)?.focus({ preventScroll: true });
+  }
+  if (f.job) return card.querySelector(`[data-job="${CSS.escape(f.job)}"][data-id="${CSS.escape(f.jobId)}"]`)?.focus({ preventScroll: true });
   const row = [...card.querySelectorAll(".feed")].find((r) => r.dataset.p === f.p && r.dataset.s === f.s);
   row?.querySelector(`[${f.role}]`)?.focus({ preventScroll: true });   // never pull a scrolled page back to the card
 }
@@ -376,6 +393,7 @@ function onFeedKey(e) {
   const h = e.target.closest("[data-feed-drag]");
   if (!h || !e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
   e.preventDefault();
+  if (e.repeat) return;   // one save per deliberate press: key-repeat would fire unserialized orders
   const row = h.closest(".feed"), list = row.parentElement;
   const sib = e.key === "ArrowUp" ? row.previousElementSibling : row.nextElementSibling;
   if (!sib || !sib.classList.contains("feed")) return;
@@ -545,7 +563,12 @@ async function pollDvr(force = false) {
   if (!on) { $("#dvrNote", root).textContent = ""; return; }
   $("#dvrNote", root).textContent = d.stale ? `Channels DVR is not answering${d.at ? `, last read ${fmtAgo(new Date(d.at * 1000).toISOString())}` : ""}` : "";
   const body = dvrCardHtml(d), el = $("#dvrBody", root);
-  if (el._html !== body) { el.innerHTML = body; el._html = body; }
+  if (el._html !== body) {
+    const a = document.activeElement;
+    const jobKey = a && el.contains(a) && a.hasAttribute("data-job") ? [a.dataset.job, a.dataset.id || ""] : null;
+    el.innerHTML = body; el._html = body;
+    if (jobKey) el.querySelector(`[data-job="${CSS.escape(jobKey[0])}"][data-id="${CSS.escape(jobKey[1])}"]`)?.focus({ preventScroll: true });
+  }
 }
 const art = (p) => p ? location.origin + p : "";   // logo() takes only absolute addresses; these are coax's own
 const clock = (s) => {

@@ -1649,6 +1649,14 @@ class ShrinkTests(unittest.TestCase):
         vodcat.save("p1", {"movies": movies[:30], "series": []})
         self.assertEqual(len(vodcat.load("p1")["movies"]), 30)
 
+    def test_identical_multi_group_catalog_is_not_a_shrink(self):
+        # Round 47: the guard compares unique titles, not per-group sums (300 group-hits here).
+        movies = [{"id": str(i), "name": "M %d" % i, "groups": ["A", "B", "C"]} for i in range(100)]
+        vodcat.save("p1", {"movies": movies, "series": []})
+        vodcat.save("p1", {"movies": movies, "series": []})   # identical: must not refuse
+        with self.assertRaises(vodcat.ProviderError):
+            vodcat.save("p1", {"movies": movies[:30], "series": []})   # a real shrink still refuses
+
 
 class LibraryTests(unittest.TestCase):
     def setUp(self):

@@ -872,10 +872,10 @@ const alsoHtml = (also) => (!also.length ? "" : `<div class="gd-also"><h4>Also l
 // parts are drawn one by one: the player's element stays where it is, so what plays never restarts.
 const WATCH_PARTS = ["head", "now", "feeds", "buttons"];
 const watchBody = () => `<div class="gd-w"><div class="gd-w-steps" data-part="steps"></div>
-  <div class="gd-w-cols"><div class="gd-w-side">${WATCH_PARTS.map((name) => `<div class="gd-w-${name}" data-part="${name}"></div>`).join("")}</div>
-  <div class="gd-w-main"><div class="gd-w-slot" data-slot></div>
+  <div class="gd-w-cols"><div class="gd-w-main"><div class="gd-w-slot" data-slot></div>
   <p class="gd-w-how small"><span data-how></span><button class="btn btn-ghost btn-sm" data-stats aria-expanded="false">Stats</button></p>
-  <div class="gd-w-stats small" data-panel role="status" hidden></div></div></div>
+  <div class="gd-w-stats small" data-panel role="status" hidden></div></div>
+  <div class="gd-w-side">${WATCH_PARTS.map((name) => `<div class="gd-w-${name}" data-part="${name}"></div>`).join("")}</div></div>
   <div class="gd-w-more" data-part="more"></div></div>`;
 const part = (W, name) => $(`[data-part="${name}"]`, W.m.body);
 const isLive = () => !!S.player && ["loading", "playing"].includes(S.player.state);

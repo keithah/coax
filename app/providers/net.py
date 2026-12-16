@@ -1,8 +1,10 @@
 """Shared HTTP helpers for provider downloads: retries, backoff, user agent, redaction."""
 
+import json
 import logging
 import re
 import time
+import urllib.parse
 
 import requests
 
@@ -92,18 +94,32 @@ def user_agent(provider):
 
 
 def secrets_of(provider):
-    """Every password configured on the provider, for redaction."""
-    return [line.get("password") or "" for line in provider.get("lines") or []]
+    """Every credential configured on the provider (line usernames and passwords, plus any
+    username/password/token in its M3U address), for redaction."""
+    out = []
+    for line in provider.get("lines") or []:
+        out += [line.get("password") or "", line.get("username") or ""]
+    try:
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(provider.get("m3u_url") or "").query)
+        for key in ("username", "user", "password", "pass", "token", "api_key"):
+            out += query.get(key) or []
+    except Exception:  # noqa: BLE001 - a malformed address adds nothing; patterns below still mask
+        pass
+    return out
 
 
-_QUERY_PASSWORD = re.compile(r"(password=)[^&\s'\"]*", re.IGNORECASE)
+_QUERY_PASSWORD = re.compile(r"((?:password|token|api_key|username)=)[^&\s'\"]*", re.IGNORECASE)
+_PATH_CREDENTIALS = re.compile(r"(/(?:live|movie|series)/)[^/\s'\"]+/[^/\s'\"]+/", re.IGNORECASE)
 
 
 def redact(text, secrets=()):
-    """Remove passwords from text that may contain URLs (error messages, logs)."""
+    """Remove credentials from text that may contain URLs (error messages, logs): query and
+    Xtream path credentials by pattern, then any configured secret (passwords and usernames)
+    of 4+ characters wherever it appears."""
     text = _QUERY_PASSWORD.sub(r"\1********", str(text))
+    text = _PATH_CREDENTIALS.sub(r"\1********/", text)
     for secret in secrets:
-        # Very short secrets would mangle unrelated text; the query rule covers most cases.
+        # Very short secrets would mangle unrelated text; the pattern rules cover most cases.
         if secret and len(secret) >= 4:
             text = text.replace(secret, "********")
     return text
@@ -220,6 +236,31 @@ def read_within(response, seconds, label, limit=64 << 20):
             raise OSError("%s response is larger than %d bytes" % (label, limit))
         if time.monotonic() > end:
             raise TimeoutError("%s took longer than %d s" % (label, seconds))
+
+
+def read_json(resp, deadline, label, limit=64 << 20):
+    """Parse a streamed response body as JSON within an overall deadline and byte limit.
+    Raises ValueError on bad JSON, ProviderError on deadline/limit (via read_body)."""
+    return json.loads(read_body(resp, deadline, label, limit).decode("utf-8", "replace"))
+
+
+def get_json(fetch, deadline, label):
+    """fetch() (a streamed get()) and its bounded JSON body as one step: a body that stalls or breaks after
+    the headers is asked for again like a failed request, and ends as a ProviderError. Bad JSON (ValueError),
+    the deadline and the byte limit are final."""
+    for attempt in range(1, RETRIES + 1):
+        resp = fetch()
+        try:
+            return read_json(resp, deadline, label)
+        except (ProviderError, ValueError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - urllib3 raises its own errors from a raw read
+            if attempt == RETRIES:
+                raise ProviderError("%s failed after %d attempts: %s: %s" % (label, RETRIES, type(exc).__name__, exc))
+            log.warning("%s body not read (attempt %d/%d): %s; asking again", label, attempt, RETRIES,
+                        type(exc).__name__)
+        finally:
+            resp.close()
 
 
 def read_body(resp, deadline, label, limit=None):

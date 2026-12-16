@@ -1234,7 +1234,11 @@ class Handler(BaseHTTPRequestHandler):
         account. Sets self.user (None when not signed in) and self.via."""
         if self.server.tunnel:
             self.via = "tunnel"
-        elif authmod.is_local_ip(self.client_address[0]):
+        elif authmod.is_local_ip(self.client_address[0]) \
+                and not (self.headers.get("X-Forwarded-For") or self.headers.get("X-Real-IP")):
+            # A proxy in front of 7780 would make every visitor look like the proxy's LAN address:
+            # forwarded-for/real-ip headers mean the peer is not the visitor, so fail closed to a
+            # signed-in account instead of granting local admin to whoever the proxy forwards.
             self.via, self.user = "local", "local"
             return
         else:
@@ -1436,7 +1440,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_bytes(status, (message + "\n").encode("utf-8"), "text/plain; charset=utf-8",
                              {"Cache-Control": "no-store"})
 
-    def _body(self):
+    def _body(self, limit=None):
         length = self.headers.get("Content-Length")
         if not length:
             return {}
@@ -1444,7 +1448,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(length)
         except ValueError:
             raise bad_request("invalid Content-Length")
-        if length < 0 or length > MAX_BODY:
+        if length < 0 or length > (limit or MAX_BODY):
             raise ApiError(413, "request body is too large")
         raw = self.rfile.read(length)
         if not raw.strip():
@@ -1455,8 +1459,8 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("request body is not valid JSON: %s" % exc)
         return data
 
-    def _body_object(self):
-        data = self._body()
+    def _body_object(self, limit=None):
+        data = self._body(limit)
         if not isinstance(data, dict):
             raise bad_request("request body must be a JSON object")
         return data
@@ -1498,12 +1502,14 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ plain routes
     # -- sign-in, accounts, audit
     def h_auth_login(self):
-        body = self._body_object()
         ip = self.client_address[0]
-        if self.app.users.empty():
-            raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
+        # Counted before the body is read: an unauthenticated client trickling a near-16MB body
+        # must hit the limit (and a small body cap) before any thread time is spent on it.
         if not self.app.fails.attempt(ip):   # checked and counted at once, before the slow check
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
+        body = self._body_object(limit=64 * 1024)
+        if self.app.users.empty():
+            raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
         name, token = self.app.users.login(body.get("name"), body.get("password"), self.app.sessions.create)
         if not name:
             # Only a real account's name: a password typed into the name field never reaches the log.
@@ -2044,16 +2050,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.via != "tunnel":   # port 7780 reached from outside: its stream addresses would be the LAN Base URL
             raise ApiError(401, "away from home, Xtream Codes goes through the Cloudflare Tunnel")
         ip = self.client_address[0]
-        # Not attempt(): an app sends many correct requests at once, which attempt() would count until one clears
-        # them. A wrong one is counted; guessing 16 random characters gets nowhere in the gap.
-        if self.app.xc_fails.blocked(ip):
+        # Reserved before the check, refunded on success: parallel bursts cannot each pass the
+        # limit together, while many parallel correct app requests never accumulate a count.
+        if not self.app.xc_fails.reserve(ip):
             raise ApiError(429, "too many failed sign-ins")
         name = self.app.users.check_app(username, password)   # fast: app passwords are long and random
         if not name:
-            self.app.xc_fails.failed(ip)
             self._audit("login_failed", name=self.app.users.find_name(username) or "(unknown)", via_app=True)
             raise ApiError(401, "wrong user name or app password")
-        self.app.xc_fails.clear(ip)
+        self.app.xc_fails.refund(ip)
         self.user = name     # audit rows name the account
 
     def _xc_config(self):
@@ -2582,6 +2587,7 @@ class Handler(BaseHTTPRequestHandler):
         detached, stuck = self.app.store.update(mutate)
         self.app.catalogs.invalidate(provider_id)
         self.app.ondemand_titles.forget(provider_id)
+        self.app.ondemand_episodes.forget(provider_id)
 
         def drop_provider(pending):
             changed = False
@@ -6468,7 +6474,8 @@ class Handler(BaseHTTPRequestHandler):
             views = getattr(plex, "views", None) if plex is not None else None
             writers = {"plex-viewstate.json": views.restore} if hasattr(views, "restore") else None
             result = lazy("app.snapshots").restore(self.app.store, name, on_data_restored=self._reload_health,
-                                                    writers=writers)
+                                                    writers=writers,
+                                                    lock=getattr(self.app.health, "lock", None))
             self.app.forget_suggestions()
             return result
         except FileNotFoundError:
@@ -6487,8 +6494,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _reload_health(self):
         if self.app.health is not None:
-            fresh = type(self.app.health)(self.app.store, self.app.store.data_dir)
+            # Constructed under the lock (restore holds it too): no problem() can land between
+            # the read and the swap and be silently overwritten by it.
             with self.app.health.lock:
+                fresh = type(self.app.health)(self.app.store, self.app.store.data_dir)
                 self.app.health.feeds, self.app.health.notes, self.app.health.pending = fresh.feeds, fresh.notes, {}
 
     def h_backup_delete(self, name):

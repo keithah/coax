@@ -287,6 +287,31 @@ class FailLimit:
             self.fails[key] = times + [now]
         return True
 
+    def reserve(self, ip):
+        """Count one try before a slow check (like attempt), so parallel tries cannot pass the
+        limit together; refund() gives exactly this try back on success/next. True when allowed."""
+        key, now = self.key(ip), time.monotonic()
+        with self.lock:
+            times = self._recent(key, now)
+            if len(times) >= FAIL_LIMIT:
+                return False
+            if len(self.fails) > 4096:
+                self.fails = {k: v for k, v in self.fails.items() if now - v[-1] < FAIL_WINDOW}
+            self.fails[key] = times + [now]
+        return True
+
+    def refund(self, ip):
+        """Give back one reserved try (a successful check whose reserved count should not stand)."""
+        key = self.key(ip)
+        with self.lock:
+            times = self.fails.get(key) or []
+            if times:
+                times.pop()
+                if times:
+                    self.fails[key] = times
+                else:
+                    self.fails.pop(key, None)
+
     def failed(self, ip):
         ip = self.key(ip)
         now = time.monotonic()

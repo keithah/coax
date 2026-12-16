@@ -567,6 +567,11 @@ class Monitor:
                 self._failing.add(name)
                 log.info("dvrmon: could not read %s: %s", PATHS[name], clean(exc))
             return hit[1] if hit else None
+        # One malformed entry must not wedge every later poll on this cached answer: keep dicts only.
+        if isinstance(value, list):
+            value = [row for row in value if isinstance(row, dict)]
+        elif name == "channels" and isinstance(value, dict):
+            value = {k: v for k, v in value.items() if isinstance(v, dict)}
         self._failing.discard(name)
         expires = now + TTL[name]
         if name == "now":   # read again as soon as a current program ends, on a channel someone watches: the end
@@ -783,13 +788,19 @@ class Monitor:
         except (OSError, ValueError) as exc:
             log.info("dvrmon: could not read open sessions (%s)", type(exc).__name__)
             opened = {}
-        seen = {(r.get("key"), r.get("started"), r.get("ended")) for r in self._load() if isinstance(r, dict)}
+        # History may already hold this session closed later than the checkpoint (the append
+        # landed, the checkpoint replace did not): superseded by (key, started) with ended >=.
+        latest = {}
+        for r in self._load():
+            if isinstance(r, dict) and isinstance(r.get("started"), (int, float)) and isinstance(r.get("ended"), (int, float)):
+                k = (r.get("key"), r.get("started"))
+                latest[k] = max(latest.get(k, r["ended"]), r["ended"])
         left = []
         for r in (opened.values() if isinstance(opened, dict) else []):
             if not (isinstance(r, dict) and isinstance(r.get("started"), (int, float))
                     and isinstance(r.get("ended"), (int, float))):
                 continue
-            if (r.get("key"), r.get("started"), r.get("ended")) in seen:
+            if latest.get((r.get("key"), r.get("started")), -1) >= r["ended"]:
                 continue    # written before the restart: the checkpoint is simply stale
             try:
                 self._write(r)

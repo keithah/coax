@@ -737,8 +737,18 @@ def _web_text(url, timeout=10):
     """A web page's text (at most 4 MB), asked for under coax's own name."""
     import urllib.request
     request = urllib.request.Request(url, headers={"User-Agent": "coax", "Accept": "text/html"})
+    end = time.monotonic() + timeout * 3
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read(4 << 20).decode("utf-8", "replace")
+        parts, size = [], 0
+        while size <= (4 << 20):
+            chunk = response.read(65536)
+            if not chunk:
+                break
+            parts.append(chunk)
+            size += len(chunk)
+            if time.monotonic() > end:
+                raise TimeoutError("web page took too long (overall deadline exceeded)")
+        return b"".join(parts)[:4 << 20].decode("utf-8", "replace")
 
 
 class Sherdog:
@@ -1219,10 +1229,8 @@ class Guide:
                     changed = True
         if changed:
             try:
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path + ".tmp", "w", encoding="utf-8") as f:
-                    json.dump(known, f, ensure_ascii=True, sort_keys=True)   # ascii: a surrogate team name must not crash the write
-                os.replace(path + ".tmp", path)
+                from app.providers import catalog
+                catalog.atomic_write_json(path, known)   # unique temp + replace: concurrent Guides can't corrupt it
             except OSError as exc:
                 log.warning("could not keep the Gracenote team list: %s", exc)
         return known
@@ -1413,11 +1421,8 @@ class Espn:
             log.warning("ESPN team list %s not read (%s)%s", path, exc, "; using the last copy" if stored else "")
             return (stored or {}).get("teams") or []
         try:
-            os.makedirs(os.path.dirname(cache), exist_ok=True)
-            tmp = cache + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"fetched_at": _time_now(), "teams": teams}, f)
-            os.replace(tmp, cache)
+            from app.providers import catalog
+            catalog.atomic_write_json(cache, {"fetched_at": _time_now(), "teams": teams})
         except OSError as exc:
             log.warning("could not keep the ESPN team list %s: %s", path, exc)
         return teams
@@ -1507,9 +1512,12 @@ def _time_ok(stamp, days):
 def _espn_json(url, timeout=20):
     import json
     import urllib.request
+    from app.providers.net import read_within
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8", "replace"))
+        # Overall deadline + byte cap: the socket timeout alone bounds one recv, so a
+        # trickling server could hold the caller (and its locks) indefinitely.
+        return json.loads(read_within(response, timeout, "ESPN JSON").decode("utf-8", "replace"))
 
 
 def _game(series, a):

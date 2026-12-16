@@ -84,6 +84,8 @@ PIECE_HOLD = 48 * 1024 * 1024   # a piece with an end is brought in whole (up to
                                 # as it plays, while the connection moves on to other reads
 PLAY_HOLD = 512 * 1024 * 1024  # the least one play may keep in memory for its players (its own limit is its read-ahead
                                 # plus two pieces, Play.hold_limit): past that the read its player has
+AGGREGATE_HOLD = 2 * 1024 * 1024 * 1024   # across all concurrent plays: hold_limit/ahead_for divide it by the play count
+MAX_WANTS = 64                            # concurrent reads one play serves at once; beyond it a new read ends at once (its player asks again)
 STALE_READ = 5.0                # stopped taking longest (this long at least) is given up, and it asks again if it cares
 JOIN = 24 * 1024 * 1024      # the connection reads on (rather than moving) to a read starting this far ahead of it
 READ_THROUGH = 64 * 1024 * 1024   # a provider that ignores byte ranges is read from its start up to this far, no more
@@ -376,8 +378,16 @@ class Play:
                 self.cond.wait(0.02)
 
     def hold_limit(self):
-        """The most this play keeps in memory for its players: its read-ahead plus two pieces, PLAY_HOLD at least."""
-        return max(PLAY_HOLD, self.ahead + 2 * PIECE_HOLD, self.hold_floor)
+        """The most this play keeps in memory for its players: its read-ahead plus two pieces, PLAY_HOLD at least,
+        capped by this play's share of the aggregate budget across concurrent plays."""
+        base = max(PLAY_HOLD, self.ahead + 2 * PIECE_HOLD, self.hold_floor)
+        try:
+            plays = sum(1 for p in list(self.plays._plays.values()) if not p.stopped)
+        except Exception:  # noqa: BLE001 - a racing dict resize: the uncapped limit stands
+            plays = 1
+        if plays > 1:
+            base = min(base, max(64 * 1024 * 1024, AGGREGATE_HOLD // plays))
+        return base
 
     def keeps_line_for(self):
         """Seconds it keeps its line once nothing wants bytes from the provider (see LINGER). 0 for a title left."""
@@ -491,7 +501,7 @@ class Plays:
         except Exception:  # noqa: BLE001 - a racing dict resize: the plain length is close enough
             plays = len(self._plays)
         if plays > 1:
-            ahead = min(ahead, max(AHEAD_MIN, AHEAD_MAX // plays))
+            ahead = min(ahead, max(16 * 1024 * 1024, AHEAD_MAX // plays))
         # A smaller fetch window must not evict a buffered paused response built under the larger one
         # (CodeRabbit review, PR #43): keep the previous eviction threshold as a floor until the buffer drains.
         new_limit = max(PLAY_HOLD, ahead + 2 * PIECE_HOLD)
@@ -1220,6 +1230,9 @@ class Plays:
         want.handler = handler
         want.whole = whole
         with play.cond:
+            if len(play.wants) >= MAX_WANTS:
+                want.done = True   # at the cap: this read ends at once (its player asks again later)
+                return want
             have = len(play.head)
             if start < have:   # the beginning is in memory: only the rest needs the connection (which is just past it)
                 last = have - 1 if end is None else min(end, have - 1)

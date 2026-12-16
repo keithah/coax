@@ -344,14 +344,29 @@ def _tmdb(item):
     return ""
 
 
+_EXT_RE = re.compile(r"[a-z0-9]{2,5}\Z")
+_ID_RE = re.compile(r"[A-Za-z0-9_-]+\Z")
+
+
+def _ext(value):
+    """A container extension the /vod/ route can address ([a-z0-9]{2,5}); anything else is mp4."""
+    v = text(value).lower()
+    return v if _EXT_RE.fullmatch(v) else "mp4"
+
+
+def _clean_id(sid):
+    """An item id the /vod/ route can address ([A-Za-z0-9_-]+); "" when the panel's id is not."""
+    return sid if sid and _ID_RE.fullmatch(sid) else ""
+
+
 def get_vod_streams(provider):
     """Every movie: {"id", "name", "ext", "categories", "year", "tmdb", "logo", "added", "plot", "genre"}."""
     out = []
     for item in _as_list(_api(provider, "get_vod_streams", VOD_DEADLINE), "Xtream get_vod_streams"):
-        sid = id_text(item.get("stream_id"))
+        sid = _clean_id(id_text(item.get("stream_id")))
         if not sid:
             continue
-        out.append({"id": sid, "name": text(item.get("name")), "ext": text(item.get("container_extension")) or "mp4",
+        out.append({"id": sid, "name": text(item.get("name")), "ext": _ext(item.get("container_extension")),
                     "categories": _category_ids(item), "year": _year(item),
                     "tmdb": _tmdb(item), "logo": text(item.get("stream_icon")),
                     "added": to_int(item.get("added")), "plot": text(item.get("plot")),
@@ -364,7 +379,7 @@ def get_series(provider):
     "release"}."""
     out = []
     for item in _as_list(_api(provider, "get_series", VOD_DEADLINE), "Xtream get_series"):
-        sid = id_text(item.get("series_id"))
+        sid = _clean_id(id_text(item.get("series_id")))
         if not sid:
             continue
         backdrop = item.get("backdrop_path")
@@ -396,7 +411,7 @@ def get_series_episodes(provider, series_id):
     out = []
     for season_key, group in groups:
         for ep in group if isinstance(group, list) else []:
-            if not isinstance(ep, dict) or not id_text(ep.get("id")):
+            if not isinstance(ep, dict) or not _clean_id(id_text(ep.get("id"))):
                 continue
             season = to_int(ep.get("season"), to_int(season_key, 0))
             if abs(season) > 10 ** 6:
@@ -405,8 +420,8 @@ def get_series_episodes(provider, series_id):
             if abs(_epnum) > 10 ** 6:
                 _epnum = 0
             info = ep.get("info") if isinstance(ep.get("info"), dict) else {}
-            out.append({"id": id_text(ep.get("id")), "season": season, "episode": _epnum,
-                        "title": text(ep.get("title")), "ext": text(ep.get("container_extension")) or "mp4",
+            out.append({"id": _clean_id(id_text(ep.get("id"))), "season": season, "episode": _epnum,
+                        "title": text(ep.get("title")), "ext": _ext(ep.get("container_extension")),
                         "plot": text(info.get("plot")), "image": text(info.get("movie_image")),
                         "air": text(info.get("air_date") or info.get("releasedate")),
                         "secs": to_int(info.get("duration_secs"))})

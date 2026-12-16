@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 
@@ -50,7 +51,23 @@ def path():
     return os.path.join(configmod.DATA_DIR, FILE)
 
 
+def _recovered_next_id():
+    """A safe next_id floor when the stored counter is lost: above every channel id history files
+    show was ever handed out, so ids are never reused (that would pass blocks/history between games)."""
+    floor = FIRST_ID
+    try:
+        folder = os.path.join(configmod.DATA_DIR, "cache", "history")
+        for name in os.listdir(folder):
+            m = re.fullmatch(r"(\d+)\.jsonl", name)
+            if m:
+                floor = max(floor, int(m.group(1)) + 1)
+    except OSError:
+        pass
+    return floor
+
+
 def _load():
+    corrupt = False
     try:
         with open(path(), encoding="utf-8") as f:
             data = json.load(f)
@@ -59,12 +76,22 @@ def _load():
     except (OSError, ValueError):
         log.exception("could not read %s; no game channels until the next plan", path())
         data = {}
+        corrupt = True
     if not isinstance(data, dict):
         data = {}
+    if corrupt:
+        try:
+            shutil.copyfile(path(), path() + ".bad")   # kept for inspection; never silently overwritten
+        except OSError:
+            pass
     next_id = data.get("next_id")
+    if not (isinstance(next_id, int) and next_id > FIRST_ID):
+        next_id = _recovered_next_id()
+    else:
+        next_id = max(next_id, _recovered_next_id()) if corrupt else next_id
     return {"channels": data.get("channels") if isinstance(data.get("channels"), dict) else {},
             "notified": data.get("notified") if isinstance(data.get("notified"), dict) else {},
-            "next_id": next_id if isinstance(next_id, int) and next_id > FIRST_ID else FIRST_ID}
+            "next_id": next_id}
 
 
 def _renamed(stored):

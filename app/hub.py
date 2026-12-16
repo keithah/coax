@@ -414,6 +414,7 @@ class Session:
         self.spawned_at = time.monotonic()
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, start_new_session=True, bufsize=0, env=env)
+        self.proc = proc   # before its log reader starts: _pump_stderr only acts on the current process's lines
         threading.Thread(target=self._pump_stderr, args=(proc,), daemon=True,
                          name="coax-log-%s" % self.channel_id).start()
         return proc
@@ -426,7 +427,10 @@ class Session:
                     # Control fields are parsed from the UNMASKED line (CodeRabbit review, PR #43): a learned
                     # secret that happens to be a substring of a control phrase ("stream" in "switching to
                     # stream") must not hide the failover from _watch. Masking applies only to logged/shown text.
-                    self._watch(decoded)
+                    # A superseded engine's buffered lines must not drive the successor session: only
+                    # the still-current process's lines run control actions (the line is still logged).
+                    if proc is self.proc:
+                        self._watch(decoded)
                     line = _redact(decoded)
                     log.info("[%s] %s", self.name, self.hub._label(decoded, line))
         except Exception:  # noqa: BLE001
@@ -1274,7 +1278,8 @@ class Hub:
 
     def _remember(self, url, provider_id, line_id, stream_id):
         if len(self._refs) > 5000:
-            self._refs.clear()
+            for ref in list(self._refs)[:2500]:   # evict the oldest half, never live sessions' refs wholesale
+                self._refs.pop(ref, None)   # two tunes may prune at once
         for ref in url_refs(url):
             self._refs[ref] = (provider_id, line_id, str(stream_id))
 
@@ -1350,9 +1355,9 @@ class Hub:
                             self._mark_bad_locked(old)   # it failed: try it last for a while, as an engine failover does
                     pid = str(provider.get("id"))
                     try:
-                        self.switch(session.channel_id, session.instance, pid, sid,
-                                    "Stream %s failed; switched to stream %s with a new engine" % (old[1], sid),
-                                    session=session)
+                        said = self.switch(session.channel_id, session.instance, pid, sid,
+                                           "Stream %s failed; switched to stream %s with a new engine" % (old[1], sid),
+                                           session=session, expect_cur=old)
                     except NoAddress:
                         # No address now: tried last for a while, so the next stream in the order (the engine's
                         # own, if it is of its format) is not hidden behind it.
@@ -1374,6 +1379,8 @@ class Hub:
                             with self._lock:
                                 self._mark_bad_locked((pid, str(sid)))
                         continue
+                    if not said:
+                        return   # a hand Switch landed meanwhile and owns the session now: charge nothing
                     if charge:
                         self._health("problem", session.channel_id, old, "dead")
                     self._health("switched", session.channel_id, old, (pid, sid))   # only a switch that happened
@@ -1516,6 +1523,8 @@ class Hub:
                 with self._lock:
                     if session.closed:
                         return False
+                    if not attempt and getattr(session, "fresh", False):
+                        return False   # a hand Switch already owns the session: move no reservation under it
                     if attempt:
                         # A Switch during the wait for the watch owns the session's slot and address now: leave them.
                         if (session.provider_id, session.line_id, session.url) != before:
@@ -1560,7 +1569,14 @@ class Hub:
                 session.line_id, session.line_name = old_line
                 self._hold_locked(session, old)
             return False
-        session.url = url
+        # A hand Switch during the lock-free URL build owns the session now (it changed the
+        # address and set fresh, under the session lock): assigning our URL would silently
+        # overwrite it and spawn the old stream as if switched to. Leave its state untouched.
+        with session._lock:
+            if before is None or (session.provider_id, session.url) != (before[0], before[2]) \
+                    or getattr(session, "fresh", False):
+                return False
+            session.url = url
         self._remember(url, session.provider_id, session.line_id, sid_)
         # The new engine starts on the stream that was playing, so a move to another line never rubber-bands.
         with self._lock:
@@ -1796,6 +1812,8 @@ class Hub:
         # A stop already under way on another thread returns at once: wait until that one has killed and released.
         if not self.released_within([watch], 2 * STOP_TIMEOUT + 1.0):
             log.warning("[%s] %s is still stopping; its line stays busy", for_name, watch.name)
+            with self._lock:
+                watch.claimed = False   # a later tune may wait for this same dying watch instead of stopping another
             self._done_evicting(provider_ids, owner)
             return False
         return True
@@ -1994,7 +2012,8 @@ class Hub:
                 out.append((url, route))
                 for ref in url_refs(url):
                     if len(self._ref_routes) > 5000:
-                        self._ref_routes.clear()
+                        for old_ref in list(self._ref_routes)[:2500]:
+                            self._ref_routes.pop(old_ref, None)
                     self._ref_routes[ref] = route
         return out
 
@@ -2174,7 +2193,8 @@ class Hub:
         s.close()
         return s.name
 
-    def switch(self, channel_id, instance, provider_id, stream_id, why=None, *, session=None, expect_disabled=None):
+    def switch(self, channel_id, instance, provider_id, stream_id, why=None, *, session=None, expect_disabled=None,
+               expect_cur=None):
         """Move a playing session to another stream of its channel now (the Switch button).
         session: move only this session (a new DVR connection can take a closed one's instance number)."""
         provider_id, stream_id = str(provider_id), str(stream_id)
@@ -2265,6 +2285,14 @@ class Hub:
                 if not same and not reuse:
                     self._drop_locked(s, new_key)
                 raise LookupError("this channel is not playing")
+            if expect_cur is not None and (not s.cur_key
+                                           or (str(s.cur_key[0]), str(s.cur_key[1]))
+                                           != (str(expect_cur[0]), str(expect_cur[1]))):
+                # The session moved to another stream since the caller planned this switch
+                # (a hand Switch landed meanwhile): leave it where it is (return "" = no move).
+                if not same and not reuse:
+                    self._drop_locked(s, new_key)
+                return ""
             if expect_disabled is not None:
                 # Revalidated under the lock on a fresh read: a re-enable that committed after
                 # feed_disabled's own check keeps playback where it is (return "" = no move).
