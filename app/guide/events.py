@@ -601,7 +601,7 @@ class Sportsdb:
         get_json = schedule._sportsdb_fetch(self.get_json)
         plain = re.sub(r"\s+", " ", re.sub(r"\bv\b\.?", "vs", re.sub(r"\([^)]*\)", " ", name), flags=re.I)).strip()
         lead = re.match(r"^(.*?\b\d{1,4})\b", plain)
-        asks = ["searchevents.php?e=" + urllib.parse.quote(q) for q in dict.fromkeys(
+        asks = ["searchevents.php?e=" + urllib.parse.quote(q, errors="replace") for q in dict.fromkeys(
             [plain] + ([lead.group(1)] if lead and lead.group(1) != plain else []))]
         asks.append("eventsday.php?d=%s&s=Fighting" % when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d"))
         for rest in asks:
@@ -2646,7 +2646,7 @@ def game_key(game_id, notes=()):
     channel, a slot, another provider's slot), and one recording. Notes that make it another program (a language,
     a fight card's part) keep it apart."""
     other = _distinct_notes(notes)
-    return hashlib.sha1("|".join([game_id] + other).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1("|".join([game_id] + other).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def team_game_id(g):

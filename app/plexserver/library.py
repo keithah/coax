@@ -1546,7 +1546,7 @@ class PlexLibrary:
                 rating = (self._meta(item) or {}).get("contentRating")
                 if rating:
                     counts[rating] = counts.get(rating, 0) + 1
-            directories = [{"fastKey": base + "/all?contentRating=%s" % urllib.parse.quote(r), "key": r,
+            directories = [{"fastKey": base + "/all?contentRating=%s" % urllib.parse.quote(_XML_BAD.sub("", str(r))), "key": r,
                             "title": r, "type": "contentRating", "size": counts[r]} for r in sorted(counts)]
         elif index == "location":
             directories = [{"key": base + "/all", "title": section.title}]

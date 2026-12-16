@@ -815,7 +815,10 @@ def parse_multipart(stream, content_length, boundary):
     by the caller (close them). Truncated or malformed input is a DvrError 400 (any
     spools created along the way are closed)."""
     if isinstance(boundary, str):
-        boundary = boundary.encode("utf-8")
+        try:
+            boundary = boundary.encode("utf-8")
+        except UnicodeError:
+            raise channels_dvr.DvrError("multipart boundary is invalid", 400) from None
     elif isinstance(boundary, (bytes, bytearray)):
         boundary = bytes(boundary)
     else:
@@ -1027,7 +1030,8 @@ def backup_restore_upload(cfg, fileobj, filename, confirm=False, call=None,
             "the Channels DVR changed while the backup was uploading; reload and retry", 409)
     if confirm is not True:
         raise channels_dvr.DvrError("restoring a Channels DVR backup needs confirm", 400)
-    if not isinstance(filename, str) or not filename or any(ord(c) < 32 or ord(c) == 127 for c in filename):
+    if not isinstance(filename, str) or not filename or _has_surrogate(filename) \
+            or any(ord(c) < 32 or ord(c) == 127 for c in filename):
         raise channels_dvr.DvrError("invalid Channels DVR backup filename %r" % (filename,), 400)
     call = call or channels_dvr._call
     with _restore_lock():

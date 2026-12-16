@@ -67,7 +67,7 @@ def part_key(info):
 
 
 def _stable_id(text):
-    return int(hashlib.sha1(text.encode("utf-8")).hexdigest()[:12], 16) % 10 ** 12 + 10 ** 12
+    return int(hashlib.sha1(text.encode("utf-8", "surrogatepass")).hexdigest()[:12], 16) % 10 ** 12 + 10 ** 12
 
 
 def _num(value, kind=int):
