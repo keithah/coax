@@ -853,8 +853,7 @@ class LiveSyncer:
                 _queued_now = self._queue_gen.get(lineup_id, 0)
             _now_cfg = self.store.get()
             _now_lu = next((l for l in _now_cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
-            if _now_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _now_lu \
-                    or not live_on(_now_cfg, self.dest):
+            if _now_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _now_lu:
                 with self._state_lock:
                     # Only when no newer queue() landed in between (its generation moved):
                     # a re-Add queued after this recheck keeps its owed debt.
@@ -862,6 +861,11 @@ class LiveSyncer:
                         self._owed.discard(lineup_id)
                     self._persist_locked()
                 raise jellyfinmod.JellyfinError("lineup changed during provisioning; retrying", 409)
+            if not live_on(_now_cfg, self.dest):
+                # Gate flipped off mid-provision: a pause, not a discard — owed stays for
+                # the gate-on pass (mirror _sync's split).
+                self._persist()
+                raise jellyfinmod.JellyfinError("live TV switched off during provisioning; retrying", 409)
             with self._state_lock:
                 cfg_gen_at_applied = self._cfg_gen
             applied = self.snapshot_func(self.store.get(), lineup_id)

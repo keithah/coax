@@ -250,6 +250,16 @@ class Connector:
                     state, message = "error", "This sign-in was superseded by Disconnect. Press Connect again."
         except ConnectError as exc:
             state, message = "error", str(exc)
+            with self._lock:
+                _superseded = self._gen != gen0 or pin_id not in self._pins
+            if _superseded:
+                # Setup may have partially claimed before failing: undo like the success path.
+                try:
+                    self._undo_finish()
+                except Exception:  # noqa: BLE001 - the superseded result still reports correctly
+                    log.exception("Plex: undoing a superseded Connect setup failed")
+                if "superseded" not in message:
+                    message = "This sign-in was superseded by Disconnect. Press Connect again."
         finally:
             with self._lock:
                 pin["busy"] = False
@@ -414,11 +424,13 @@ class Connector:
     def _undo_finish(self):
         """Undo a finish() a Disconnect superseded mid-flight: this connector's own disconnect.
         Subclasses whose finish() sets up through another connector override this."""
-        return self.disconnect()
+        return self.disconnect(force_lookup=True)
 
-    def disconnect(self):
+    def disconnect(self, force_lookup=False):
         """Remove Coax from the Plex account: the sidecar's device entry on plex.tv is deleted with the sidecar's own
-        token, and coax stops serving it until the next Connect. Returns a message. Raises ConnectError."""
+        token, and coax stops serving it until the next Connect. Returns a message. Raises ConnectError.
+        force_lookup (the superseded-finish undo): look the device up even when the marker says
+        put-aside-and-unlisted — a claim that landed after Disconnect set the marker re-listed it."""
         with self._lock:
             self._gen += 1
             self._pins.clear()   # in-flight polls finish as superseded, never claim/save
@@ -427,7 +439,7 @@ class Connector:
         if not identity.machine_id:
             raise NoSidecar(identity.error or "the Plex sidecar's identity was not found")
         aside = is_disconnected(self.data_dir, identity.machine_id)
-        if not identity.online_token or (aside and not still_listed(self.data_dir)):
+        if not identity.online_token or (aside and not force_lookup and not still_listed(self.data_dir)):
             return "Coax is not connected to Plex."
         try:
             device = self._device(identity, strict=True)

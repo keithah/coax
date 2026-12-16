@@ -331,7 +331,7 @@ class App:
             if self._plex_account is None:
                 self._plex_account = lazy("app.guide.plexaccount").Account(
                     self.store.data_dir, on_done=lambda: wake_scheduler(guide=True), setup=self._plex_setup,
-                    undo_setup=lambda: self.plex.connector.disconnect() if self.plex is not None else None)
+                    undo_setup=lambda: self.plex.connector.disconnect(force_lookup=True) if self.plex is not None else None)
             return self._plex_account
 
     def _plex_setup(self, token):

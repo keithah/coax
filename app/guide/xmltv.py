@@ -610,8 +610,14 @@ def _refresh(config, sinks):
                 summary["lineups"][lineup_id] = {
                     "ok": False, "error": "kept the previous guide; failed: " + ", ".join(bad)}
                 continue
-            _add_events(config, lineup_id, writer, event_guide)
-            _add_games(config, lineup_id, writer)
+            try:
+                _add_events(config, lineup_id, writer, event_guide)
+                _add_games(config, lineup_id, writer)
+            except Exception as e:  # noqa: BLE001 - one lineup's bad write discards only its own guide
+                log.warning("XMLTV guide for lineup %s not rebuilt; kept the previous one (%s)", lineup_id, e)
+                writer.discard()
+                summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
+                continue
             written[lineup_id] = writer
         # zap2it's and then Plex's fill come last, for what is still empty, and only for the lineups being written.
         _add_zap2it(config, written)
@@ -770,6 +776,7 @@ def _add_events(config, lineup_id, writer, event_guide=None):
     programs = [p for p in programs if p.get("channel") not in hidden]
     _written_ch = _written_pr = 0
     _failed_ch = set()
+    _written_pr_cids = set()
     for elem, out in [(c, writer.channels) for c in channels] + [(p, writer.programmes) for p in programs]:
         elem.tail = "\n"
         if out is writer.programmes and elem.get("channel") in _failed_ch:
@@ -791,11 +798,12 @@ def _add_events(config, lineup_id, writer, event_guide=None):
             _written_ch += 1
         else:
             _written_pr += 1
+            _written_pr_cids.add(elem.get("channel"))
     writer.channel_count += _written_ch
     writer.programme_count += _written_pr
-    for program in programs:    # a channel with an airing has its guide: nothing after this fills it in
-        cid = str(program.get("channel") or "")
-        if cid.startswith("coax-") and cid[5:].isdigit() and cid not in _failed_ch:
+    for cid in _written_pr_cids:    # only programmes actually written mark their channel covered
+        cid = str(cid or "")
+        if cid.startswith("coax-") and cid[5:].isdigit():
             writer.covered.add(int(cid[5:]))
 
 
