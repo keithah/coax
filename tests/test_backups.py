@@ -260,6 +260,8 @@ class HandKeptLineupTests(unittest.TestCase):
         self.assertEqual(keys(backups.fill_iptv(found, providers, "ESPN", have=["fc", "tps"])), [("fc", "1")])
         no_fc = [r for r in found if r["provider"] != "fc"]
         self.assertEqual(keys(backups.fill_iptv(no_fc, providers, "ESPN")), [("tps", "3"), ("pia", "4")])
+        # an existing IPTV provider counts: do not add a second from it while another provider is free
+        self.assertEqual(keys(backups.fill_iptv(no_fc, providers, "ESPN", have=["tps"])), [("pia", "4")])
 
 
 if __name__ == "__main__":

@@ -342,7 +342,8 @@ def fill_iptv(results, providers, name, have=()):
     def order(r):
         d = describe(r["name"])
         return rank.get(str(r["provider"]), len(rank)), d["compact"] != own or d["q"] != 3, -r["score"]
-    ranked, seen = sorted((r for r in results if iptv(r)), key=order), set()
+    ranked = sorted((r for r in results if iptv(r)), key=order)
+    seen = {str(p) for p in have if is_iptv(p)}   # a provider already on the channel counts (no second copy before a free one)
     firsts = [r for r in ranked if not (str(r["provider"]) in seen or seen.add(str(r["provider"])))]
     keep = (firsts + [r for r in ranked if r not in firsts])[:max(0, FEEDS - feeds)]   # another panel before a 2nd copy
     return [r for r in results if not iptv(r) or r in keep]

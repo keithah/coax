@@ -5663,7 +5663,7 @@ class Handler(BaseHTTPRequestHandler):
             # Streams of the Auto-match regions' countries only (a US channel once took "Nat Geo Wild HD" from a UK
             # group); a stream with no country mark counts, as in Match the TV lineup.
             match = lazy("app.guide.match")
-            allowed = match.regions(cfg)
+            allowed = {c for c, _ in countries} if countries else match.regions(cfg)
             for cat in catalogs.values():
                 cat["streams"] = [s for s in cat["streams"]
                                   if match.country(s.get("name"), s.get("group")) in (None, *allowed)]
@@ -5678,8 +5678,10 @@ class Handler(BaseHTTPRequestHandler):
                     found = list(call_flexible(suggest, copy.deepcopy(channel), catalogs, limit=1000) or [])
                     fill = getattr(backups, "fill_iptv", None)
                     if fill:
-                        found = fill(found, cfg["providers"], channel["name"],
-                                     [r["provider"] for r in channel["streams"] if not r.get("disabled")])
+                        off = {str(p["id"]) for p in cfg["providers"] if p.get("enabled", True) is False}
+                        have = [r["provider"] for r in channel["streams"]
+                                if not r.get("disabled") and str(r["provider"]) not in off]
+                        found = fill(found, cfg["providers"], channel["name"], have)
                     out[str(channel["id"])]["backups"] = found[:getattr(backups, "MAX_SUGGESTIONS", 10)]
                 except Exception as exc:  # noqa: BLE001 - one channel never stops the batch
                     log.warning("automatch: backup suggestions for %s failed: %s", channel["name"], exc)

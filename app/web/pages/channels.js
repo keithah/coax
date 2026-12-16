@@ -2485,9 +2485,13 @@ function streamsModal(c) {
       const s = JSON.parse(add.dataset.add);
       if (streams.some((x) => refKey(x) === refKey(s))) { toast("Already in the list", s.name, "info", 2000); return; }
       // Ahead of the first stream of a provider type the hub plays later (an FC stream above IPTV), so a stream
-      // that becomes Primary is at the top, not under the streams it outranks.
+      // that becomes Primary is at the top, not under the streams it outranks. Keep same-rank streams in their
+      // existing order (a later add goes after them, not before).
       const rank = (x) => providerRank(S.providers.find((p) => String(p.id) === String(x.provider))?.type);
-      const at = streams.findIndex((x) => rank(x) > rank(s));
+      const sr = rank(s);
+      let at = -1;
+      for (let i = streams.length - 1; i >= 0; i--) if (rank(streams[i]) === sr) { at = i + 1; break; }
+      if (at < 0) at = streams.findIndex((x) => rank(x) > sr);
       at < 0 ? streams.push(s) : streams.splice(at, 0, s); draw();
     }
   });
