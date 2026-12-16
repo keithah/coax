@@ -655,12 +655,18 @@ def master_playlist(media_lines, bandwidth=0, resolution="", variant="/stream/va
     the server passes the absolute form. Rendition groups actually forwarded are associated
     on the variant (SUBTITLES= for TYPE=SUBTITLES, AUDIO= for TYPE=AUDIO — one group each;
     a variant names at most one group per kind, so the first forwarded group wins)."""
+    # Strip surrogates ONCE and scan the stripped lines: group ids interpolated into the
+    # STREAM-INF line come from _media_groups, so scanning the originals would leak one in.
+    _media = [_no_surrogates(line.decode("utf-8", "replace") if isinstance(line, bytes) else str(line))
+              for line in (media_lines or [])]
     lines = ["#EXTM3U", "#EXT-X-VERSION:3"]
-    lines.extend(_no_surrogates(str(line)) for line in (media_lines or []))   # a surrogate upstream URI must not 500 the master
+    lines.extend(_media)
+    resolution = _no_surrogates(str(resolution or ""))
+    variant = _no_surrogates(str(variant or ""))
     res = f",RESOLUTION={resolution}" if resolution else ""
     attrs = f"BANDWIDTH={int(bandwidth or 8000000)}{res}"
     for kind in ("AUDIO", "SUBTITLES"):
-        groups = _media_groups(media_lines, kind)
+        groups = _media_groups(_media, kind)
         if groups:
             attrs += f',{kind}="{groups[0]}"'
     lines.append(f"#EXT-X-STREAM-INF:{attrs}")

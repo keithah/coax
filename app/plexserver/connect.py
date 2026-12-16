@@ -150,8 +150,10 @@ def client_id(data_dir):
     try:
         with open(path) as handle:
             value = handle.read().strip()
-        if value:
+        if value and all(32 <= ord(ch) <= 126 for ch in value):
             return value
+        # Anything else (CR/LF inside, controls, non-ASCII) would break every header:
+        # fall through and regenerate/overwrite instead of returning it forever.
     except (OSError, UnicodeDecodeError):
         pass   # a corrupt client-id file regenerates below instead of 500ing every Connect call
     value = "coax-" + uuid.uuid4().hex
@@ -328,12 +330,18 @@ class Connector:
         if resp.status_code != 200:
             return None
         try:
-            token = (resp.json() or {}).get("authToken") or None
+            data = resp.json()
         except ValueError:
             return None
+        if not isinstance(data, dict):
+            raise ConnectError("plex.tv gave an unusable answer. Press Connect again.")
+        token = data.get("authToken") or None
         if token:
-            # An unencodable token would crash the claim request (poll 500, pin stuck,
-            # and Account would already have persisted the garbage): reject it here.
+            # Only a plain string/int token is usable: anything else (list/dict/bool/
+            # float, or an unencodable string) would crash the claim request (poll
+            # 500, pin stuck, garbage persisted by Account): reject it here.
+            if isinstance(token, bool) or not isinstance(token, (str, int)):
+                raise ConnectError("plex.tv gave an unusable sign-in token. Press Connect again.")
             token = str(token)
             try:
                 token.encode("utf-8")
@@ -406,11 +414,14 @@ class Connector:
             resp = self._request("GET", self.plex_tv + "/api/claim/token.json", "plex.tv claim code", token=token,
                                  accept="application/json")
             try:
-                code = (resp.json() or {}).get("token") or ""
+                _data = resp.json()
+                code = _data.get("token") if isinstance(_data, dict) else None
             except ValueError:
-                code = ""
+                code = None
             if not code:
                 raise ConnectError("plex.tv gave no claim code")
+            if isinstance(code, bool) or not isinstance(code, (str, int)):
+                raise ConnectError("plex.tv gave an unusable claim code")
             try:
                 str(code).encode("utf-8")
             except UnicodeError:
