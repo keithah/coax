@@ -912,7 +912,11 @@ class Hub:
         try:
             with open(self.loop_state_path(channel_id, instance), encoding="utf-8") as f:
                 state = json.load(f)
-            return state if isinstance(state, dict) else {}
+            if not isinstance(state, dict):
+                return {}
+            if not isinstance(state.get("segs"), list):
+                state = dict(state, segs=[])   # a corrupt state file degrades to no window
+            return state
         except Exception:  # noqa: BLE001
             return {}
 

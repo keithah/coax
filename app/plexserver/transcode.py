@@ -130,16 +130,20 @@ def can_direct_play(query, fields, media):
 
 
 def _height_of(resolution):
+    if not isinstance(resolution, str):
+        return None
     match = re.match(r"^\s*(\d+)\s*x\s*(\d+)\s*$", resolution or "")
-    return int(match.group(2)) if match else None
+    if not match or len(match.group(2)) > 10:
+        return None
+    return int(match.group(2))
 
 
 def _video_stream(streams):
-    return next((s for s in streams or [] if s.get("streamType") == 1), None)
+    return next((s for s in streams or [] if isinstance(s, dict) and s.get("streamType") == 1), None)
 
 
 def _audio_stream(streams, wanted=None, index=None):
-    audio = [s for s in streams or [] if s.get("streamType") == 2]
+    audio = [s for s in streams or [] if isinstance(s, dict) and s.get("streamType") == 2]
     if index is not None:   # the track's place in the file, which coax's ids for it map to
         for stream in audio:
             if str(stream.get("index")) == str(index):
@@ -209,7 +213,7 @@ def session_id(text):
 def _int(value, default=None):
     try:
         return int(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 

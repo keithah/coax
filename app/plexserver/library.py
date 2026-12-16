@@ -54,6 +54,7 @@ import hashlib
 import heapq
 import itertools
 import logging
+import math
 import os
 import re
 import sys
@@ -2082,25 +2083,25 @@ def _get(d, *names):
 
 
 def _float(value):
-    if isinstance(value, str) and "/" in value:   # ffprobe's "30000/1001"
-        num, _, den = value.partition("/")
-        try:
-            return float(num) / float(den) if float(den) else 0.0
-        except ValueError:
-            return 0.0
+    # finite-checked below: inf/nan would emit invalid JSON tokens (Infinity/NaN)
     try:
-        return float(value or 0)
-    except OverflowError:
+        if isinstance(value, str) and "/" in value:   # ffprobe's "30000/1001"
+            num, _, den = value.partition("/")
+            got = float(num) / float(den) if float(den) else 0.0
+        else:
+            got = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
         return 0.0
-    except (TypeError, ValueError):
-        return 0.0
+    return got if math.isfinite(got) else 0.0
 
 
 def _streams(facts):
-    video = list(facts.get("video") or [])
-    audio = list(facts.get("audio") or [])
-    subs = list(facts.get("subtitles") or facts.get("subtitle") or [])
-    for s in facts.get("streams") or []:
+    def _dicts(values):
+        return [s for s in values if isinstance(s, dict)] if isinstance(values, list) else []
+    video = _dicts(facts.get("video"))
+    audio = _dicts(facts.get("audio"))
+    subs = _dicts(facts.get("subtitles") or facts.get("subtitle"))
+    for s in _dicts(facts.get("streams")):
         # the server's prober stores Plex's own shape (streamType 1/2/3); ffprobe's shape uses codec_type
         kind = {1: "video", 2: "audio", 3: "subtitle"}.get(_int(s.get("streamType")), "") or \
             str(s.get("type") or s.get("codec_type") or "").lower()

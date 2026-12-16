@@ -1984,7 +1984,12 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             # The loop's target duration when its state already says one (a short-segment feed must not
             # announce 6, then 2 in the next playlist — #48 review); 6 while nothing is known.
-            target = max(1, int(state.get("tgt") or 6))
+            try:
+                target = max(1, int(state.get("tgt") or 6))
+            except (TypeError, ValueError, OverflowError):
+                target = 6
+            if target > 3600:
+                target = 6
             body = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:%d\n"
                     "#EXT-X-MEDIA-SEQUENCE:0\n" % target)
         self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")

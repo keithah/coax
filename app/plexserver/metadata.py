@@ -192,7 +192,8 @@ def _clean_entry(value):
                 if _https(g.get("thumb") if isinstance(g.get("thumb"), str) else ""):
                     entry["thumb"] = g["thumb"]
                 rebuilt.append(entry)
-        m[key] = rebuilt
+        if rebuilt or key in m:
+            m[key] = rebuilt
     for key in ("thumb", "art"):   # extract guarantees https:// here (_https)
         if key in m and _https(m[key] if isinstance(m[key], str) else "") != m.get(key):
             del m[key]
@@ -202,7 +203,9 @@ def _clean_entry(value):
     for key in SCALARS:
         if key in m and key not in _scalars:
             del m[key]
-    out["m"] = m
+    # A fully-empty m (nothing survived cleaning) is no match stored: None keeps the
+    # entry due for retry instead of counting it matched forever.
+    out["m"] = m if any(m.values()) else None
     return out
 
 

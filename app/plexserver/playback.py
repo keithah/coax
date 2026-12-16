@@ -235,7 +235,22 @@ class Facts:
         try:
             with open(self.path, "rb") as handle:
                 data = json.loads(handle.read() or b"{}")
-            return data if isinstance(data, dict) else {}
+            if not isinstance(data, dict):
+                return {}
+            # Normalize entries: one corrupt facts entry must not crash library rendering
+            # for every title (streams lists hold dicts only, as the prober writes them).
+            out = {}
+            for key, entry in data.items():
+                if not isinstance(entry, dict):
+                    continue
+                entry = dict(entry)
+                for field in ("streams", "video", "audio", "subtitles"):
+                    if field in entry:
+                        vals = entry[field]
+                        entry[field] = [s for s in vals if isinstance(s, dict)] \
+                            if isinstance(vals, list) else []
+                out[key] = entry
+            return out
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as exc:

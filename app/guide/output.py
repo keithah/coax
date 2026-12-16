@@ -1,6 +1,7 @@
 """Lineup output for Channels DVR: the M3U playlist and the cached XMLTV file path."""
 
 import logging
+import math
 import re
 import unicodedata
 
@@ -609,18 +610,36 @@ def variant_playlist(state):
     that does not continue the one before it (another stream after a failover or a Switch, or the engine
     restarted): it gets EXT-X-DISCONTINUITY, and "dseq" counts those that already left the window.
     """
-    segs = state.get("segs") or []
+    state = state if isinstance(state, dict) else {}
+    segs = []
+    for e in state.get("segs") or []:
+        if not isinstance(e, (list, tuple)) or len(e) < 2:
+            continue
+        seq, dur = e[0], e[1]
+        if isinstance(seq, bool) or isinstance(dur, bool) \
+                or not isinstance(seq, (int, float)) or not isinstance(dur, (int, float)) \
+                or not (0 <= seq < 10 ** 15) or not (0 < dur < 3600) \
+                or not math.isfinite(seq) or not math.isfinite(dur):
+            continue
+        segs.append(e)
     if not segs:
         return None
     first = int(segs[0][0])
-    target = state.get("tgt") or max((float(e[1]) for e in segs), default=6)
+    _tgt = state.get("tgt")
+    target = _tgt if isinstance(_tgt, (int, float)) and not isinstance(_tgt, bool) \
+        and 0 < _tgt < 3600 and math.isfinite(_tgt) \
+        else max((float(e[1]) for e in segs), default=6)
     # EXT-X-MAP needs version 6+ (without EXT-X-I-FRAMES-ONLY); plain TS segments stay at 3.
     version = 6 if state.get("init") else 3
     lines = ["#EXTM3U", f"#EXT-X-VERSION:{version}",
              f"#EXT-X-TARGETDURATION:{max(1, int(target))}",
              f"#EXT-X-MEDIA-SEQUENCE:{first}"]
     if state.get("dseq") or any(len(e) > 2 for e in segs):
-        lines.append(f"#EXT-X-DISCONTINUITY-SEQUENCE:{int(state.get('dseq') or 0)}")
+        try:
+            _dseq = int(state.get("dseq") or 0)
+        except (TypeError, ValueError, OverflowError):
+            _dseq = 0
+        lines.append(f"#EXT-X-DISCONTINUITY-SEQUENCE:{_dseq if 0 <= _dseq < 10 ** 15 else 0}")
     if state.get("init"):
         lines.append('#EXT-X-MAP:URI="init.mp4"')
     for e in segs:
@@ -651,7 +670,7 @@ def _hls_attr_spans(text):
         key = m.group(1).upper()
         raw = m.group(2)
         vs, ve = off + m.start(2), off + m.end(2)
-        if raw.startswith('"') and len(raw) >= 2:
+        if raw.startswith('"') and raw.endswith('"') and len(raw) >= 2:
             value, vs, ve = raw[1:-1], vs + 1, ve - 1
         else:
             value = raw.strip()
@@ -708,9 +727,9 @@ def master_playlist(media_lines, bandwidth=0, resolution="", variant="/stream/va
     res = f",RESOLUTION={resolution}" if resolution else ""
     try:
         _bw = int(bandwidth)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         _bw = 0
-    if isinstance(bandwidth, bool) or _bw <= 0:
+    if isinstance(bandwidth, bool) or _bw <= 0 or _bw > 10 ** 12:
         _bw = 8000000
     attrs = f"BANDWIDTH={_bw}{res}"
     for kind in ("AUDIO", "SUBTITLES"):
