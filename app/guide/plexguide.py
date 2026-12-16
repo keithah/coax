@@ -197,7 +197,10 @@ def _write_json(path, data, opener=open):
     os.close(fd)
     try:
         with opener(tmp, "wt", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+            # ensure_ascii: a lone-surrogate string from Plex JSON (\ud800 escapes) would
+            # crash a raw UTF-8 write and poison storage forever; escaped, it round-trips
+            # and the XML cleaning at write time removes it.
+            json.dump(data, f, ensure_ascii=True, separators=(",", ":"))
         os.replace(tmp, path)
     except BaseException:
         try:

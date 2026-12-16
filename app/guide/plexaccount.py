@@ -62,12 +62,6 @@ class Account(connect.Connector):
                 self._undone.add(attempt)
             return result
 
-    def start(self):
-        # Pin registration takes _undo_lock briefly: a pin created while a superseded
-        # undo runs must land AFTER its sign_out pin-clear, never be wiped by it.
-        with self._undo_lock:
-            return super().start()
-
     def finish(self, token):
         # Attempt registration likewise waits out an in-flight undo: a connect that
         # registers during undo_setup must not be silently undone by it.

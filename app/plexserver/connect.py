@@ -192,6 +192,8 @@ class Connector:
 
     def start(self):
         """A new PIN: {"pin_id", "auth_url"}. Raises ConnectError."""
+        with self._lock:
+            gen0 = self._gen
         try:
             resp = self.http.post(self.plex_tv + "/api/v2/pins", params={"strong": "true"}, headers=self._headers(),
                                   timeout=TIMEOUT)
@@ -206,6 +208,10 @@ class Connector:
             raise ConnectError("plex.tv answered something that is not a sign-in code") from None
         now = time.time()
         with self._lock:
+            if self._gen != gen0:
+                # Disconnect landed during the plex.tv round-trip: registering this pin
+                # now would resurrect a superseded connect after its pin-clear.
+                raise ConnectError("This sign-in was superseded by Disconnect. Press Connect again.")
             for old in [k for k, v in self._pins.items() if now - v["created"] > PIN_LIFETIME]:
                 del self._pins[old]
             self._pins[pin_id] = {"created": now, "state": "waiting", "message": "", "busy": False}

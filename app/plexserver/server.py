@@ -136,12 +136,17 @@ def wants_json(accept):
     return best == "json"
 
 
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+
+
 def _xml_value(value):
     if value is True:
         return "1"
     if value is False:
         return "0"
-    return str(value)
+    # XML 1.0-forbidden characters (incl. lone surrogates from provider JSON) removed:
+    # one bad title must not make the whole response unparsable.
+    return _XML_BAD.sub("", str(value))
 
 
 def _item_tag(item):
@@ -478,7 +483,7 @@ def _queue_id_rewrite(body, old_id, new_id):
 
         doc = walk(doc)
         if changed:
-            return json.dumps(doc, ensure_ascii=False).encode()
+            return json.dumps(doc, ensure_ascii=True).encode()
         return body
     def sub(pattern, src):
         def repl(match):
@@ -821,7 +826,9 @@ class PlexHandler(BaseHTTPRequestHandler):
 
     def _answer(self, doc, status=200):
         if wants_json(self.headers.get("Accept")):
-            body = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            # ensure_ascii: a lone surrogate in a provider title would crash a raw
+            # UTF-8 encode; escaped, the JSON stays valid and round-trips.
+            body = json.dumps(doc, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
             return self._send(status, body, "application/json", (("Cache-Control", "no-cache"),))
         self._send(status, self.service.render_xml(doc), "text/xml;charset=utf-8", (("Cache-Control", "no-cache"),))
 

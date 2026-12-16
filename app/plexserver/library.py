@@ -89,12 +89,12 @@ HUB_SIZE = 10               # titles per home or section hub (Plex apps fetch mo
 
 _ARTICLE = re.compile(r"^(the|a|an)\s+", re.IGNORECASE)
 _GENRE_SPLIT = re.compile(r"[,/|]")
-_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
 
 
 def stable_id(namespace, *parts):
     """A deterministic id in a namespace: never moves across restarts, never meets another namespace's."""
-    digest = hashlib.sha1("\x00".join(str(p) for p in parts).encode("utf-8")).digest()
+    digest = hashlib.sha1("\x00".join(str(p) for p in parts).encode("utf-8", "surrogatepass")).digest()
     return namespace * _SPAN + int.from_bytes(digest[:8], "big") % _SPAN
 
 
