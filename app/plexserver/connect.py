@@ -244,7 +244,7 @@ class Connector:
                     # Disconnect landed during setup, but setup already claimed/furnished
                     # the sidecar: undo it so the disconnect stands.
                     try:
-                        self.disconnect()
+                        self._undo_finish()
                     except Exception:  # noqa: BLE001 - the superseded result still reports correctly
                         log.exception("Plex: undoing a superseded Connect setup failed")
                     state, message = "error", "This sign-in was superseded by Disconnect. Press Connect again."
@@ -330,6 +330,8 @@ class Connector:
 
     def finish(self, token):
         """Claim (if needed), name and furnish the sidecar with the user's token. Returns a message for the page."""
+        with self._lock:
+            gen0 = self._gen
         base, identity_dir = self._sidecar()
         did = []
         # A machine Disconnect took out of the account is claimed again whatever it says of itself, unless the
@@ -364,6 +366,12 @@ class Connector:
             address = advertised(self.get_config())
             if address["url"]:
                 self.advertise(address["url"], token)
+        with self._lock:
+            superseded = self._gen != gen0
+        if superseded:
+            # A Disconnect landed during setup (its marker is down): do not clear it —
+            # the claim stands only until the disconnect's own undo runs (poll post-check).
+            raise ConnectError("This sign-in was superseded by Disconnect. Press Connect again.")
         self._forget_disconnect()
         return ("Connected: " + ", ".join(did) + ".") if did else "Connected. The Plex sidecar was already set up."
 
@@ -402,6 +410,11 @@ class Connector:
             os.remove(_marker(self.data_dir))
         except FileNotFoundError:
             pass
+
+    def _undo_finish(self):
+        """Undo a finish() a Disconnect superseded mid-flight: this connector's own disconnect.
+        Subclasses whose finish() sets up through another connector override this."""
+        return self.disconnect()
 
     def disconnect(self):
         """Remove Coax from the Plex account: the sidecar's device entry on plex.tv is deleted with the sidecar's own

@@ -769,13 +769,24 @@ def _add_events(config, lineup_id, writer, event_guide=None):
     channels = [c for c in channels if c.get("id") not in hidden]
     programs = [p for p in programs if p.get("channel") not in hidden]
     _written_ch = _written_pr = 0
+    _failed_ch = set()
     for elem, out in [(c, writer.channels) for c in channels] + [(p, writer.programmes) for p in programs]:
         elem.tail = "\n"
+        if out is writer.programmes and elem.get("channel") in _failed_ch:
+            continue   # its <channel> never landed: an orphan programme would reference nothing
         try:
-            out.write("  " + ET.tostring(elem, encoding="unicode"))
+            text = ET.tostring(elem, encoding="unicode")
         except Exception:  # noqa: BLE001 - one bad element must not abort the whole lineup guide
             log.exception("event guide element for lineup %s could not be written; skipped", lineup_id)
+            if out is writer.channels:
+                _failed_ch.add(elem.get("id"))
             continue
+        try:
+            out.write("  " + text)
+        except Exception:  # noqa: BLE001 - a failed write aborts this writer's publish downstream
+            if out is writer.channels:
+                _failed_ch.add(elem.get("id"))
+            raise
         if out is writer.channels:
             _written_ch += 1
         else:
@@ -784,7 +795,7 @@ def _add_events(config, lineup_id, writer, event_guide=None):
     writer.programme_count += _written_pr
     for program in programs:    # a channel with an airing has its guide: nothing after this fills it in
         cid = str(program.get("channel") or "")
-        if cid.startswith("coax-") and cid[5:].isdigit():
+        if cid.startswith("coax-") and cid[5:].isdigit() and cid not in _failed_ch:
             writer.covered.add(int(cid[5:]))
 
 
@@ -873,15 +884,21 @@ def _add_games(config, lineup_id, writer, strict=False):
         log.exception("game channel guide entries for lineup %s failed", lineup_id)
         return
     _written_ch = _written_pr = 0
+    _failed_ch = set()
     for elem, out in [(c, writer.channels) for c in chans] + [(p, writer.programmes) for p in programs]:
         elem.tail = "\n"
+        if out is writer.programmes and elem.get("channel") in _failed_ch:
+            continue   # its <channel> never landed: skip the orphan programme too
         try:
-            out.write("  " + ET.tostring(elem, encoding="unicode"))
+            text = ET.tostring(elem, encoding="unicode")
         except Exception:  # noqa: BLE001 - strict callers keep their old file; others skip the one bad element
             if strict:
                 raise
             log.exception("game guide element for lineup %s could not be written; skipped", lineup_id)
+            if out is writer.channels:
+                _failed_ch.add(elem.get("id"))
             continue
+        out.write("  " + text)   # write errors abort this writer (no partial fragment is published)
         if out is writer.channels:
             _written_ch += 1
         else:

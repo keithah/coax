@@ -732,8 +732,7 @@ class LiveSyncer:
                 # provisioning it would write a dest block back without consent.
                 _now_cfg = self.store.get()
                 _now_lu = next((l for l in _now_cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
-                if _now_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _now_lu \
-                        or not live_on(_now_cfg, self.dest):
+                if _now_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _now_lu:
                     result.update(ok=False, error="lineup changed during provisioning")
                     with self._state_lock:
                         # Mirror _add_locked: a lineup no longer opted in keeps no owed
@@ -742,6 +741,12 @@ class LiveSyncer:
                             self._owed.discard(lineup_id)
                         self.results.pop(lineup_id, None)
                         self._persist_locked()
+                    return copy.deepcopy(result)
+                if not live_on(_now_cfg, self.dest):
+                    # Gate flipped off mid-provision: a pause, not a discard — the owed
+                    # debt and result survive for the gate-on pass (pause semantics).
+                    result.update(ok=False, error="live TV switched off during provisioning")
+                    self.results[lineup_id] = result
                     return copy.deepcopy(result)
                 with self._state_lock:
                     cfg_gen_at_applied = self._cfg_gen

@@ -23,15 +23,34 @@ class Account(connect.Connector):
     up; it may raise connect.ConnectError. `on_done()` runs once signed in (a guide refresh, so the matching
     starts), also when the server could not be set up."""
 
-    def __init__(self, data_dir, session=None, on_done=None, setup=None, plex_tv=connect.PLEX_TV):
+    def __init__(self, data_dir, session=None, on_done=None, setup=None, plex_tv=connect.PLEX_TV, undo_setup=None):
         super().__init__(lambda: {}, data_dir, session=session, plex_tv=plex_tv, on_done=on_done)
         self.setup = setup
+        self.undo_setup = undo_setup   # undoes setup()'s claim through the SERVER's connector (see _undo_finish)
+
+    def _undo_finish(self):
+        # Our finish() sets up through the Plex server's connector (a different instance
+        # whose disconnect() is the undo that matters, plus forgetting the kept token).
+        self.sign_out()
+        if self.undo_setup is not None:
+            return self.undo_setup()
+        return None
 
     def finish(self, token):
+        with self._lock:
+            gen0 = self._gen
         plexguide.save_account(token)
         try:
             message = self.setup(token) if self.setup is not None else None
         except connect.ConnectError as exc:
+            with self._lock:
+                superseded = self._gen != gen0
+            if superseded:
+                try:
+                    self._undo_finish()
+                except Exception:  # noqa: BLE001 - reporting the supersession still matters most
+                    log.exception("Plex: undoing a superseded Connect setup failed")
+                raise connect.ConnectError("This sign-in was superseded by Disconnect. Press Connect again.") from None
             if self.on_done is not None:
                 self.on_done()      # poll() only runs it after a clean finish; the sign-in itself worked
             raise connect.ConnectError("Signed in to Plex, but the Coax server could not be set up: %s" % exc) from None
