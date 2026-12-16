@@ -136,6 +136,23 @@ class FeedHealthTest(unittest.TestCase):
         self.assertEqual(ids(st), ["main", "b2"])
         self.assertFalse(h.is_blocked(5, K("main")))
 
+    def test_undoing_an_old_note_does_not_lift_a_fresh_block(self):
+        # Round 47: undo caps only the block its note created; a later block on the same
+        # stream (and its strikes) survives undoing the older note.
+        st, h = self.make("main", "b2")
+        h.problem(5, K("main"), "placeholder", now=1000)
+        rec = h.feeds[h._k(5, K("main"))]
+        rec["blocks"] = [[1000, 1000, "placeholder"]]   # the first block has since expired
+        h.problem(5, K("main"), "placeholder", now=2000)
+        self.assertTrue(h.is_blocked(5, K("main"), now=2000))
+        items = h.list()["items"]
+        with mock.patch("time.time", return_value=2000):
+            h.undo(items[1]["id"])   # the older note
+            self.assertTrue(h.is_blocked(5, K("main"), now=2000))
+            items = h.list()["items"]
+            h.undo(items[0]["id"])   # the note that created the live block
+        self.assertFalse(h.is_blocked(5, K("main"), now=2000))
+
     def test_dismiss_and_clear(self):
         st, h = self.make("main", "b2", "b3")
         h.problem(5, K("b2"), "placeholder", now=1000)
