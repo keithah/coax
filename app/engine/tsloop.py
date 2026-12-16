@@ -102,7 +102,7 @@ RST = os.environ.get("COAX_RESTART") == "1"
 RSW = 60 if RST else 4
 
 def ref(u):
-    return hashlib.md5((u or "").encode()).hexdigest()[:8]
+    return hashlib.md5((u or "").encode("utf-8", "surrogatepass")).hexdigest()[:8]
 
 def iapi(path):
     # coax's internal API (served on 127.0.0.1 only, no key)

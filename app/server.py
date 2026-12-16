@@ -6790,7 +6790,7 @@ class Handler(BaseHTTPRequestHandler):
         lines = self.app.log_buffer.tail(0, 0)["lines"]
         text = "".join("%s %-7s %s: %s\n" % (l["ts"], l["level"], l["name"], l["msg"]) for l in lines)
         name = "coax-log-%s.txt" % time.strftime("%Y%m%d-%H%M%S")
-        self._send_bytes(200, text.encode("utf-8"), "text/plain; charset=utf-8",
+        self._send_bytes(200, text.encode("utf-8", "replace"), "text/plain; charset=utf-8",
                          {"Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store"})
 
 

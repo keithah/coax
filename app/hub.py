@@ -94,7 +94,7 @@ def url_refs(url):
     out = set()
     for u in (url, _HSX.sub(r"\1.m3u8", url or "", count=1)):
         if u:
-            out.add(hashlib.md5(u.encode()).hexdigest()[:8])
+            out.add(hashlib.md5(u.encode("utf-8", "surrogatepass")).hexdigest()[:8])
     return out
 
 

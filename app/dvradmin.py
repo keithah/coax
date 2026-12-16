@@ -173,7 +173,7 @@ def prune_missing(cfg, ids, call=None):
     pruned == [] — every requested id reports not_pruned."""
     channels_dvr.require_on(cfg)
     if not isinstance(ids, list) or not ids or \
-            any(not isinstance(item, str) or not item for item in ids):
+            any(not isinstance(item, str) or not item or _has_surrogate(item) for item in ids):
         raise channels_dvr.DvrError("prune-deleted needs a non-empty list of ids", 400)
     requested = list(dict.fromkeys(ids))
     call = call or channels_dvr._call
@@ -308,7 +308,7 @@ def _alias(alias):
     this purpose), at most 128 chars like a client id, with no NUL/control characters.
     Unlike ``_cid`` it may contain ``/`` and ``\\``: the alias travels in a JSON body
     (``{"Alias": …}``), never in a path segment. Anything else is a DvrError 400."""
-    if not isinstance(alias, str) or not alias.strip() or len(alias) > 128 \
+    if not isinstance(alias, str) or not alias.strip() or len(alias) > 128 or _has_surrogate(alias) \
             or any(ord(ch) < 32 or ord(ch) == 127 for ch in alias):
         raise channels_dvr.DvrError("invalid Channels DVR client alias %r" % (alias,), 400)
     return alias

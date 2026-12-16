@@ -208,6 +208,11 @@ class Connector:
             pin_id, code = str(pin["id"]), str(pin["code"])
         except (ValueError, KeyError, TypeError):
             raise ConnectError("plex.tv answered something that is not a sign-in code") from None
+        try:
+            pin_id.encode("utf-8")
+            code.encode("utf-8")
+        except UnicodeError:
+            raise ConnectError("plex.tv answered something that is not a sign-in code") from None
         now = time.time()
         with self._lock:
             if self._gen != gen0:

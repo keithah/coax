@@ -1043,7 +1043,7 @@ class Library:
         from urllib.parse import quote
         title = untier(meta["title"])
         try:
-            results = self._call(cfg, "GET", "/dvr/files/%s/matches/tmdb/movies?q=%s" % (handle, quote(title)))
+            results = self._call(cfg, "GET", "/dvr/files/%s/matches/tmdb/movies?q=%s" % (handle, quote(title, errors="replace")))
         except Exception as exc:  # noqa: BLE001
             log.debug("VOD: TMDB search for %s failed: %s", title, exc)
             return None
@@ -1056,7 +1056,7 @@ class Library:
         from urllib.parse import quote
         name = untier(show["name"])
         try:
-            results = self._call(cfg, "GET", "/dvr/groups/%s/matches/tmdb?q=%s" % (gid, quote(name)))
+            results = self._call(cfg, "GET", "/dvr/groups/%s/matches/tmdb?q=%s" % (gid, quote(name, errors="replace")))
         except Exception as exc:  # noqa: BLE001
             log.debug("VOD: TMDB search for %s failed: %s", name, exc)
             return None
@@ -1218,10 +1218,10 @@ class Library:
                     have = set(cur.get("Labels") or ())
                     for label in want:
                         if label not in have:
-                            self._call(cfg, "PUT", "/dvr/files/%s/labels/%s" % (fid, quote(label, safe="")))
+                            self._call(cfg, "PUT", "/dvr/files/%s/labels/%s" % (fid, quote(label, safe="", errors="replace")))
                     for label in set(mine.get(fid) or ()) - set(want):
                         if label in have:
-                            self._call(cfg, "DELETE", "/dvr/files/%s/labels/%s" % (fid, quote(label, safe="")))
+                            self._call(cfg, "DELETE", "/dvr/files/%s/labels/%s" % (fid, quote(label, safe="", errors="replace")))
             except Exception as exc:  # noqa: BLE001 - tried again in an hour (a 404 here: no label calls)
                 failed.append(str(exc))
                 resting[fid] = time.time()
@@ -1255,14 +1255,14 @@ class Library:
                     if found is None:
                         from urllib.parse import quote
                         found = best_match(self._call(cfg, "GET", "/dvr/files/%s/matches/tmdb/movies?q=%s"
-                                                      % (ident, quote(title))), title, year)
+                                                      % (ident, quote(title, errors="replace"))), title, year)
                     if found is None:
                         return False
                     tmdb = found["id"]
                 self._call(cfg, "PUT", "/dvr/files/%s/matches/tmdb/movies/%s" % (ident, tmdb), timeout=120)
                 return True
             from urllib.parse import quote
-            results = self._call(cfg, "GET", "/dvr/groups/%s/matches/tmdb?q=%s" % (ident, quote(title))) or []
+            results = self._call(cfg, "GET", "/dvr/groups/%s/matches/tmdb?q=%s" % (ident, quote(title, errors="replace"))) or []
             if tmdb:
                 found = next((r for r in results if isinstance(r, dict) and str(r.get("id")) == str(tmdb)), None) \
                     or {"id": int(tmdb)}
