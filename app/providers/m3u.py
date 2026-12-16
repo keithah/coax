@@ -237,6 +237,7 @@ def iter_text_lines(chunks):
     """
     decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
     inflater = None
+    inflated = 0
     started = False
     pending = ""
     head = b""
@@ -252,7 +253,17 @@ def iter_text_lines(chunks):
             if chunk[:2] == b"\x1f\x8b":
                 inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
         if inflater is not None:
-            chunk = inflater.decompress(chunk)
+            # Count decompressed bytes: the caller's cap counts compressed input, and a crafted
+            # gzip expands ~1000:1 past it. Slice with max_length so output stays bounded too.
+            parts = []
+            while chunk:
+                piece = inflater.decompress(chunk, 1 << 20)
+                parts.append(piece)
+                inflated += len(piece)
+                if inflated > DOWNLOAD_CAP:
+                    raise ProviderError("M3U playlist decompresses past %d bytes; refusing it" % DOWNLOAD_CAP)
+                chunk = inflater.unconsumed_tail
+            chunk = b"".join(parts)
         pending += decoder.decode(chunk)
         parts = _NEWLINE.split(pending)
         # A CRLF split across chunks yields one extra empty line, which the parser skips.

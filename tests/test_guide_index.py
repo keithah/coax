@@ -368,6 +368,7 @@ class LoginsTest(unittest.TestCase):
                 ("Cats", "Cats"), ("ab", "ab"), ("24/7 Cats", "24/7 Cats"), ("Fate//Zero: A", "Fate//Zero: A"),
                 ("http://host.example/x", ""), ("Cats rtmp://host.example/a b/c", "Cats"),
                 ("host.example/live/someuser/somepass/1.ts", ""), ("/ab/p w/1/1.ts", ""), (None, ""),
+                ("somepass", ""), ("The password is somepass today", ""), ("someuser:somepass@host.example/x", ""),
                 ("host.example/get.php?username=x&password=y", "")):
             with self.subTest(text=text):
                 self.assertEqual(self.logins.text(text), want)

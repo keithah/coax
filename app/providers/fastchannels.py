@@ -32,7 +32,7 @@ from urllib.parse import quote
 import requests
 
 from . import catalog, m3u
-from .net import ProviderError, get, read_body
+from .net import ProviderError, get, read_body, read_json
 
 log = logging.getLogger("coax.providers")
 
@@ -136,9 +136,11 @@ def _get(provider, path, label, params=None, deadline=None, stream=False):
 
 
 def _get_json(provider, path, label, params=None, deadline=None):
-    resp = _get(provider, path, label, params=params, deadline=deadline)
+    if deadline is None:
+        deadline = time.monotonic() + 120
+    resp = _get(provider, path, label, params=params, deadline=deadline, stream=True)
     try:
-        return resp.json()
+        return read_json(resp, deadline, label)
     except ValueError:
         raise ProviderError("%s did not answer JSON; is the address a FastChannels server?" % label)
     finally:
@@ -150,9 +152,10 @@ def list_channels(provider):
     FC's own DRM flag, so the catalog and the syncer treat it as DRM."""
     channels = []
     page = 1
+    deadline = time.monotonic() + 600   # one overall budget for the whole paged read
     while page <= MAX_PAGES:
         data = _get_json(provider, "/api/channels", "FastChannels channels",
-                         params={"page": page, "per_page": PER_PAGE})
+                         params={"page": page, "per_page": PER_PAGE}, deadline=deadline)
         if not isinstance(data, dict) or not isinstance(data.get("channels"), list):
             raise ProviderError("FastChannels channels answered an unexpected shape")
         channels.extend(c for c in data["channels"] if isinstance(c, dict))

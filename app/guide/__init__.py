@@ -73,13 +73,21 @@ class Logins:
         # A short one can be in any word: it counts only as a whole part of the URL.
         self._parts = re.compile("|".join(
             re.escape(s) if len(s) >= 6 else r"(?<![^/?&=:@])%s(?![^/?&=:@#])" % re.escape(s) for s in self._secrets))
+        # For free text (text()): only a long secret standing alone counts — a short one, or
+        # one merely inside a longer word ("somepassage"), is ordinary text, not a login.
+        long_secrets = [s for s in self._secrets if len(s) >= 6]
+        self._long_parts = re.compile(r"(?<![\w/-])(?:%s)(?![\w/-])" % "|".join(map(re.escape, long_secrets))) \
+            if long_secrets else None
 
     def text(self, text):
         """The text without URLs, and "" when a login is left in it, also an encoded one or an encoded URL."""
         text = no_url(text or "")
-        return "" if any("://" in form or (any(p in form for p in self._paths) and self._path.search(form))
-                         or ("=" in form and _LOGIN.search(form))
-                         for form in _forms(text)) else text
+        for form in _forms(text):
+            if "://" in form or (any(p in form for p in self._paths) and self._path.search(form)) \
+                    or ("=" in form and _LOGIN.search(form)) \
+                    or (self._long_parts is not None and self._long_parts.search(form)):
+                return ""
+        return text
 
     def link(self, url):
         """The address of a picture, "" when it has a login in it."""

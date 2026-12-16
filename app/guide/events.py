@@ -737,8 +737,18 @@ def _web_text(url, timeout=10):
     """A web page's text (at most 4 MB), asked for under coax's own name."""
     import urllib.request
     request = urllib.request.Request(url, headers={"User-Agent": "coax", "Accept": "text/html"})
+    end = time.monotonic() + timeout * 3
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read(4 << 20).decode("utf-8", "replace")
+        parts, size = [], 0
+        while size <= (4 << 20):
+            chunk = response.read(65536)
+            if not chunk:
+                break
+            parts.append(chunk)
+            size += len(chunk)
+            if time.monotonic() > end:
+                raise TimeoutError("web page took too long (overall deadline exceeded)")
+        return b"".join(parts)[:4 << 20].decode("utf-8", "replace")
 
 
 class Sherdog:
@@ -1507,9 +1517,12 @@ def _time_ok(stamp, days):
 def _espn_json(url, timeout=20):
     import json
     import urllib.request
+    from app.providers.net import read_within
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8", "replace"))
+        # Overall deadline + byte cap: the socket timeout alone bounds one recv, so a
+        # trickling server could hold the caller (and its locks) indefinitely.
+        return json.loads(read_within(response, timeout, "ESPN JSON").decode("utf-8", "replace"))
 
 
 def _game(series, a):
