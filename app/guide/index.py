@@ -28,6 +28,14 @@ from app import guide
 
 log = logging.getLogger("coax.guide.index")
 
+_SURROGATES = re.compile("[\ud800-\udfff]")
+
+
+def _no_surrogates(text):
+    """Lone surrogates (from JSON \\ud800 escapes in guide data) crash sqlite's UTF-8 encode:
+    one poisoned title fails the whole batched commit. Strip them from stored text."""
+    return _SURROGATES.sub("", str(text))
+
 KEEP_BEFORE = 3 * 3600
 KEEP_AHEAD = 14 * 86400
 FRESH_SECONDS = 4 * 3600
@@ -250,9 +258,11 @@ class Writer:
             return
         if stop is not None and stop <= self.now - KEEP_BEFORE:
             return
-        self._rows.append((str(channel), start, stop, title, self.logins.text(subtitle),
-                           self.logins.text(desc)[:DESC_MAX], self.logins.link(image), one_program_id(program_id),
-                           str(episode or "")[:16]))
+        self._rows.append((_no_surrogates(channel), start, stop, _no_surrogates(title),
+                           _no_surrogates(self.logins.text(subtitle)),
+                           _no_surrogates(self.logins.text(desc)[:DESC_MAX]), _no_surrogates(self.logins.link(image)),
+                           _no_surrogates(one_program_id(program_id)),
+                           _no_surrogates(episode or "")[:16]))
         self.programs += 1
         if len(self._rows) >= BATCH:
             self._flush()

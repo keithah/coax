@@ -1426,7 +1426,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
 
     def _send_json(self, status, payload):
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=True).encode("utf-8")   # ascii: a surrogate in a name/config value must not 500 the endpoint
         self._send_bytes(status, body, "application/json; charset=utf-8", {"Cache-Control": "no-store"})
 
     def _send_error(self, status, message, as_json=True):

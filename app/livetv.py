@@ -526,6 +526,15 @@ class LiveSyncer:
             for lineup_id in baseline_ids:
                 if lineup_id in opted:
                     continue
+                # Gate flipped off mid-sweep: stop discarding baselines/owed (a pause,
+                # like the gone sweep and the opted loop below); the gate-on pass redoes it.
+                try:
+                    _gate_on = live_on(self.store.get(), self.dest)
+                except Exception:  # noqa: BLE001 - unreadable config: keep the snapshot view
+                    _gate_on = True
+                if not _gate_on:
+                    log.info("%s live baseline sweep stopped: live TV switched off", self.dest)
+                    break
                 if str(lineup_id) in existing:
                     # Still exists but no longer opted in (block stripped): provenance unknown, hands off.
                     # Re-read opted fresh first: an Add that landed (block + queue marking)
