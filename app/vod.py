@@ -578,12 +578,13 @@ def show_body(show, tmdb=None):
 
     release = _s(show.get("release")) or _s(tmdb.get("first_air_date"))
     _genres = show.get("genres")
-    _genres = [g.strip() for g in _genres if isinstance(g, str) and g.strip()][:5] \
+    _genres = list(dict.fromkeys(
+        g.strip() for g in _genres if isinstance(g, str) and g.strip()))[:5] \
         if isinstance(_genres, list) else []
     if not _genres:
-        _genres = [TMDB_GENRES[g] for g in (tmdb.get("genre_ids") if isinstance(tmdb.get("genre_ids"), list) else [])
-                   if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES][:5]
-    _genres = list(dict.fromkeys(_genres))
+        _genres = list(dict.fromkeys(
+            TMDB_GENRES[g] for g in (tmdb.get("genre_ids") if isinstance(tmdb.get("genre_ids"), list) else [])
+            if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES))[:5]
     body = {"Name": show["name"], "Categories": ["Show", "Series"],
             "Summary": _s(show.get("plot")) or _s(tmdb.get("overview")),
             "Image": _s(show.get("image")).strip() or ((POSTER % _path(tmdb.get("poster_path"))) if _path(tmdb.get("poster_path")) else ""),

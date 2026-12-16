@@ -153,10 +153,6 @@ def _stream_kind(s):
     return t if t in ("video", "audio", "subtitle", "subtitles") else ""
 
 
-def _video_stream(streams):
-    return next((s for s in streams or [] if _stream_kind(s) == "video"), None)
-
-
 def _effective_indices(videos, audios):
     """Rendered indices (library._streams parity): explicit valid indices kept, missing/
     invalid/colliding ones synthesized (video: position; audio: len(video)+position,
@@ -182,7 +178,7 @@ def _effective_indices(videos, audios):
     return out_v, out_a
 
 
-def _pick_audio(audio, wanted=None, index=None, video_count=0, videos=()):
+def _pick_audio(audio, wanted=None, index=None, videos=()):
     """The audio track from an already-classified audio list. An explicit wanted ID
     (identity) wins over the index; index matching uses effective (synthesized)
     indices, preferring selected/default among duplicates."""
@@ -201,10 +197,6 @@ def _pick_audio(audio, wanted=None, index=None, video_count=0, videos=()):
     return next((s for s in audio if s.get("selected")), None) \
         or next((s for s in audio if s.get("default")), None) \
         or (audio[0] if audio else None)
-
-
-def _audio_stream(streams, wanted=None, index=None, video_count=0):
-    return _pick_audio([s for s in streams or [] if _stream_kind(s) == "audio"], wanted, index, video_count)
 
 
 def plan(facts, query, fields):
