@@ -1048,6 +1048,15 @@ async function disconnectJellyfin() {
   // presence (the server clears only the session it logged out).
   let fresh = null;
   try { fresh = (await api.getConfig())?.jellyfin || null; } catch { fresh = null; }
+  if ((cfg.jellyfin?.user || "") !== userAtClick) {
+    // The poll callback landed a sign-in during the re-read: local cfg is fresher than
+    // the snapshot just fetched — mirror nothing, keep the new sign-in.
+    invalidate("config");
+    drawJfConnect();
+    loadJellyfinStatus();
+    toast("Disconnected from Jellyfin", "A new sign-in landed meanwhile and was kept.", "ok");
+    return;
+  }
   if (fresh && fresh.token) {
     cfg.jellyfin = { ...(cfg.jellyfin || {}), ...fresh };
     invalidate("config");

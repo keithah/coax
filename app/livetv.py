@@ -789,6 +789,13 @@ class LiveSyncer:
         the lineup owed for the next pass instead of escaping with nothing recorded."""
         try:
             return self._add_locked(lineup_id)
+        except jellyfinmod.JellyfinError as exc:
+            if exc.status == 409 and "changed during provisioning" in str(exc):
+                raise   # the recheck already discarded owed deliberately (lineup no longer opted in)
+            with self._state_lock:
+                self._owed.add(lineup_id)
+                self._persist_locked()
+            raise
         except Exception:
             with self._state_lock:
                 self._owed.add(lineup_id)

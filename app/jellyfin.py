@@ -586,7 +586,10 @@ class Jellyfin:
                 raise JellyfinError("%s changed during provisioning; retrying" % lineup_id, 409)
             self._live_save(lineup_id, dest_url=dest_url, **tuner_fields)
             entry = dict(self.state["livetv"][lineup_id])
-            entry.setdefault("added_at", initial_added or now)   # adopt the Add-route block stamp: one incarnation, one stamp
+            if initial_added:
+                entry["added_at"] = initial_added   # adopt the Add-route block stamp: one incarnation, one stamp
+            else:
+                entry.setdefault("added_at", now)
             stamped_added.append(entry["added_at"])
             self._live_save(lineup_id, dest_url=dest_url, added_at=entry["added_at"])
 
@@ -642,6 +645,9 @@ class Jellyfin:
                 channels = self._live_call(settings, "GET", "/LiveTv/Channels")
                 if isinstance(channels, dict):
                     channels = channels.get("Items") or []
+                if channels is not None and not isinstance(channels, list):
+                    seen_scoped = True   # garbage shape: never confirm via GuideInfo either
+                    channels = []
                 if channels and tuner_id and any(isinstance(c, dict) and "TunerId" in c for c in channels):
                     seen_scoped = True
                     if any(isinstance(c, dict) and c.get("TunerId") == tuner_id for c in channels):

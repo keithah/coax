@@ -1357,7 +1357,7 @@ class PlexLibrary:
         for key, value in filters.items():
             field, op = key.rstrip("<>"), key[len(key.rstrip("<>")):]
             if field in ("updatedAt", "addedAt", "lastViewedAt", "viewCount") and op in (">>", "<<", ">", "<") \
-                    and str(value).lstrip("-").isdigit():
+                    and str(value).lstrip("-").isdecimal():
                 bounds.append((field, op, int(value)))
         if bounds:
             def value_of(item, field):
@@ -1373,7 +1373,7 @@ class PlexLibrary:
             return items
         viewed = self._viewed_by_show() if unwatched else None
         wanted = {genre.lower()}
-        if genre.isdigit():
+        if genre.isdecimal():
             known = self._genre_names.get(int(genre))
             wanted.add(known or next((g.lower() for g in self._all_genres(items) if str(genre_id(g)) == genre), genre))
         out = []

@@ -48,9 +48,10 @@ def _abs_url(root, play):
         return play
     if play.startswith("//"):
         try:
-            return urlsplit(root).scheme + ":" + play
+            scheme = urlsplit(root).scheme
         except ValueError:
             return play
+        return scheme + ":" + play if scheme else play
     return root.rstrip("/") + "/" + play.lstrip("/")
 
 import requests
@@ -275,8 +276,7 @@ def bridge_entries(provider):
         # An error or proxy page, or a bridge still starting: not a list of no channels.
         raise ProviderError("the DRM bridge answered with something other than a playlist")
     entries = m3u.parse_bytes(body)["entries"]
-    return {(e["num"], e["tvg_name"] or e["name"]): (e["url"] if "://" in e["url"] else root + "/" + e["url"].lstrip("/"),
-                                                     e["tvg_id"])
+    return {(e["num"], e["tvg_name"] or e["name"]): (_abs_url(root, e["url"]), e["tvg_id"])
             for e in entries if e["num"] and e["url"]}
 
 
@@ -444,8 +444,7 @@ def _catalog_drm(root, resolved):
         # The same resolution the pairing probe used: absolute as supplied, anything else
         # (root-relative or bare) joined onto the provider base — never a bare relative
         # string handed to Kodi as if it were an address.
-        block["manifest_url"] = manifest if "://" in manifest else \
-            root + (manifest if manifest.startswith("/") else "/" + manifest)
+        block["manifest_url"] = _abs_url(root, manifest)
     block["license_url"] = license_url
     kind = resolved.get("license_type")
     if isinstance(kind, str) and kind.strip():
@@ -529,7 +528,7 @@ def fetch_catalog(provider, save=True):
             "stream_id": sid,
             "name": channel.get("name") or sid,
             "group": group,
-            "logo": root + logo if logo.startswith("/") else logo,
+            "logo": _abs_url(root, logo) if logo else logo,
             "num": str(channel.get("number") or ""),
             # Number and name both: a renumber between the two reads must not give a channel another one's guide.
             # FC's own id first: the channel's guide is FC's; the bridge's tvg-id only for one FC's feed leaves out.
@@ -612,7 +611,7 @@ def _manifest_paired(provider, url, deadline):
     end = time.monotonic() + DRM_PAIR_DEADLINE
     if deadline is not None:
         end = min(end, deadline)
-    absolute = url if "://" in url else base(provider) + (url if url.startswith("/") else "/" + url)
+    absolute = _abs_url(base(provider), url)
     try:
         resp = get(absolute, provider, label="FastChannels DRM manifest check", deadline=end, stream=True)
     except ProviderError as exc:

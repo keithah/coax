@@ -144,15 +144,16 @@ async function send(url, init, timeout) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
   let res;
+  let text;
   try {
     res = await fetch(url, { ...init, signal: ctrl.signal, cache: "no-store" });
+    text = await res.text();   // timeout covers the body too: a trickling answer still aborts
   } catch (e) {
-    clearTimeout(timer);
     const msg = e.name === "AbortError" ? "The server took too long to answer." : "Could not reach the coax server.";
     throw new ApiError(msg, 0, null);
+  } finally {
+    clearTimeout(timer);
   }
-  clearTimeout(timer);
-  const text = await res.text();
   let data = null;
   if (text) {
     try { data = JSON.parse(text); } catch { data = text; }

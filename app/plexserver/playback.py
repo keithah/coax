@@ -286,7 +286,12 @@ class Facts:
                     return None
                 self._background = True
         if not wait:
-            threading.Thread(target=self._run_background, args=(info,), name="plex-probe", daemon=True).start()
+            try:
+                threading.Thread(target=self._run_background, args=(info,), name="plex-probe", daemon=True).start()
+            except RuntimeError:
+                with self._lock:
+                    self._background = False   # thread never started: do not wedge background probing forever
+                log.warning("Plex: could not start the background facts probe; it will retry on a later read")
             return None
         # Bounded wait for the one-probe lock (Dec 2026 review): unbounded, one title's 60 s probe (or a queue
         # of them) stalled decisions for unrelated titles and piled up handler threads. Past the bound the
@@ -370,9 +375,13 @@ class Facts:
         if now - self._saved < SAVE_EVERY:
             if not self._flush_pending:
                 self._flush_pending = True
-                timer = threading.Timer(max(SAVE_EVERY - (now - self._saved), 0.1), self._flush_deferred)
-                timer.daemon = True
-                timer.start()
+                try:
+                    timer = threading.Timer(max(SAVE_EVERY - (now - self._saved), 0.1), self._flush_deferred)
+                    timer.daemon = True
+                    timer.start()
+                except RuntimeError:
+                    self._flush_pending = False   # deferred save never scheduled: retry on the next probe
+                    log.warning("Plex: could not schedule the deferred facts save; it will retry on a later probe")
             return
         self._saved = now
         self._flush_pending = False
