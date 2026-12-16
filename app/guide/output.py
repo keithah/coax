@@ -658,8 +658,8 @@ def _media_groups(lines, kind):
         if attrs.get("TYPE") != kind:
             continue
         gid = attrs.get("GROUP-ID")
-        if gid and gid not in groups:
-            groups.append(gid)
+        if gid and '"' not in gid and all(32 <= ord(ch) <= 126 for ch in gid) and gid not in groups:
+            groups.append(gid)   # a quote/control in an unquoted GROUP-ID would malform STREAM-INF
     return groups
 
 

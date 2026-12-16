@@ -20,6 +20,7 @@ Episodes keep the provider's data; their show carries Plex's poster and art.
 import concurrent.futures
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -72,7 +73,7 @@ def extract(item):
         return [v for v in values if isinstance(v, dict)] if isinstance(values, list) else []
 
     out = {k: item[k] for k in SCALARS if item.get(k) not in (None, "")}
-    images = {i.get("type"): _https(i.get("url")) for i in _dicts("Image")}
+    images = {i.get("type"): _https(i.get("url")) for i in _dicts("Image") if isinstance(i.get("type"), str)}
     thumb = _https(item.get("thumb")) or images.get("coverPoster") or ""
     art = _https(item.get("art")) or images.get("background") or ""
     if thumb:
@@ -129,6 +130,29 @@ def _safe_year(value):
         return None
 
 
+def _clean_entry(value):
+    """One stored item, normalized: numeric finite `at`, `m` a dict of validated shapes or
+    None. Anything else would crash get()/_due()/the library merge on every restart."""
+    if not isinstance(value, dict):
+        return None
+    at = value.get("at")
+    out = dict(value)
+    out["at"] = at if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else 0
+    m = value.get("m")
+    if not isinstance(m, dict):
+        out["m"] = None
+        return out
+    m = dict(m)
+    for key in ("Genre", "Director", "Role"):
+        vals = m.get(key)
+        if isinstance(vals, list):
+            m[key] = [g for g in vals if isinstance(g, dict) and isinstance(g.get("tag"), str)]
+        elif key in m:
+            m[key] = []
+    out["m"] = m
+    return out
+
+
 class MetadataSync:
     def __init__(self, path, get_token, session=None, service=SERVICE, client_id="coax-metadata", pause=PAUSE,
                  clock=time.time):
@@ -163,7 +187,9 @@ class MetadataSync:
             items = data.get("items") if isinstance(data, dict) else None
             if not isinstance(items, dict):
                 return {}
-            return {k: v for k, v in items.items() if isinstance(v, dict)}   # a non-dict entry would kill get()/_due() forever
+            # Normalize every entry: a corrupt store file must degrade, never kill
+            # get()/_due()/_requeue() (and the worker thread) on every restart.
+            return {k: v for k, v in ((k, _clean_entry(v)) for k, v in items.items()) if v is not None}
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as exc:

@@ -1927,12 +1927,18 @@ class Handler(BaseHTTPRequestHandler):
             from app.guide import output as _output
             for line in text.splitlines():
                 line = line.strip()
-                if line.startswith("#EXT-X-MEDIA:") and _output._hls_attrs(
-                        line[len("#EXT-X-MEDIA:"):]).get("TYPE") in ("SUBTITLES", "AUDIO"):
-                    m = re.search(r'URI="([^"]+)"', line)
-                    if m:
-                        abs_uri = urllib.parse.urljoin(url, m.group(1))
-                        lines.append(line[:m.start(1)] + abs_uri + line[m.end(1):])
+                _attrs = _output._hls_attrs(line[len("#EXT-X-MEDIA:"):]) if line.startswith("#EXT-X-MEDIA:") else {}
+                if _attrs.get("TYPE") in ("SUBTITLES", "AUDIO"):
+                    uri = _attrs.get("URI")
+                    if uri:
+                        abs_uri = urllib.parse.urljoin(url, uri)
+                        quoted = 'URI="%s"' % uri
+                        if quoted in line:
+                            lines.append(line.replace(quoted, 'URI="%s"' % abs_uri, 1))
+                        elif ("URI=%s" % uri) in line:
+                            lines.append(line.replace("URI=%s" % uri, "URI=%s" % abs_uri, 1))
+                        else:
+                            lines.append(line)
         except Exception:  # noqa: BLE001 - renditions are an enhancement, never fatal
             lines = []
         cache[url] = (time.time(), lines)

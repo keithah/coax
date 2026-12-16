@@ -27,6 +27,7 @@ import gzip
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -269,8 +270,23 @@ def _int(value):
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _num(value):
+    """A finite stored timestamp (0 for anything else: a corrupt kept file must not crash readers)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return value if math.isfinite(value) else 0
+
+
+def _kept_stations(raw):
+    """Kept station dicts of usable shape (str id + list names), others dropped."""
+    if not isinstance(raw, list):
+        return []
+    return [s for s in raw if isinstance(s, dict) and isinstance(s.get("id"), str) and s.get("id")
+            and isinstance(s.get("names"), list)]
 
 
 def _programs(answer):
@@ -478,8 +494,7 @@ def region_stations(config, token, now=None):
     path = stations_path(ENRICH)
     kept = _read_json(path)
     kept = kept if isinstance(kept, dict) else {}
-    kept_stations = [s for s in kept.get("stations") or [] if isinstance(s, dict) and s.get("id")] \
-        if isinstance(kept.get("stations"), list) else []
+    kept_stations = _kept_stations(kept.get("stations"))
     same = kept.get("regions") == [list(r) for r in regions] and bool(kept_stations)
     if same and (not token or now - (_int(kept.get("read_at")) or 0) < STATIONS_AGE):
         return kept_stations
@@ -507,7 +522,7 @@ def region_stations(config, token, now=None):
             _rest[EVERYONE] = now + (time.monotonic() - began) + REST    # from the refusal, as in _ask
         log.warning("Plex guide: the region's stations were not read (%s)%s", e,
                     "; using the last list" if same else "")
-        return kept["stations"] if same else []
+        return kept_stations if same else []
     found = sorted(stations.values(), key=lambda s: s["id"])
     _write_json(path, {"regions": [list(r) for r in regions], "read_at": now, "stations": found})
     return found
@@ -524,9 +539,21 @@ def _keys(source_id, wanted):
 
 
 def _load(source_id, key):
-    """{day: {"read_at", "programs"}} of one station, {} when nothing is stored."""
+    """{day: {"read_at", "programs"}} of one station, {} when nothing is stored. Kept shapes
+    are normalized here (the one read path): a corrupt kept file must degrade to empty days,
+    never crash store_day/_todo/_read_today with AttributeError/TypeError."""
     kept = _read_json(os.path.join(store_dir(source_id), station_file(key)), gzip.open)
-    return kept["days"] if isinstance(kept, dict) and isinstance(kept.get("days"), dict) else {}
+    days = kept.get("days") if isinstance(kept, dict) else None
+    if not isinstance(days, dict):
+        return {}
+    out = {}
+    for day, have in days.items():
+        if not isinstance(have, dict):
+            continue
+        programs = have.get("programs")
+        out[day] = {"read_at": _num(have.get("read_at")),
+                    "programs": programs if isinstance(programs, list) else []}
+    return out
 
 
 def _save(source_id, key, days):
@@ -537,7 +564,8 @@ def store_day(source_id, key, day, programs, now):
     """Keep one day of one station. An empty answer for a day that had programs is taken as a hiccup: they stay."""
     with _store_lock:
         days = _load(source_id, key)
-        have = days.get(day) or {}
+        have = days.get(day)
+        have = have if isinstance(have, dict) else {}
         days[day] = {"read_at": now, "programs": programs or have.get("programs") or []}
         _save(source_id, key, days)
 
@@ -573,7 +601,7 @@ def _todo(source_id, keys, now, today_only=False):
         have = stores[key].get(day)
         if not isinstance(have, dict):
             return True
-        return now - (have.get("read_at") or 0) > (NEAR_AGE if day == today else FAR_AGE)
+        return now - _num(have.get("read_at")) > (NEAR_AGE if day == today else FAR_AGE)
 
     return [(key, day) for day in (days[:1] if today_only else days) for key in keys if stale(key, day)]
 
@@ -628,8 +656,7 @@ def _station_list(source_id, lineup, token):
         except PlexGuideError as e:
             why = str(e)
     kept = _read_json(path)
-    kept_stations = [s for s in kept.get("stations") or [] if isinstance(s, dict) and s.get("id")] \
-        if isinstance(kept, dict) and isinstance(kept.get("stations"), list) else []
+    kept_stations = _kept_stations(kept.get("stations")) if isinstance(kept, dict) else []
     if isinstance(kept, dict) and kept.get("lineup") == lineup and kept_stations:
         log.warning("Plex guide %s: station list not read (%s); using the last one", source_id, why)
         return kept_stations
@@ -656,7 +683,9 @@ def _read_today(source_id, wanted, now):
                 continue
             for p in plist:
                 if isinstance(p, dict) and isinstance(p.get("start"), (int, float)) \
-                        and not isinstance(p.get("start"), bool):
+                        and not isinstance(p.get("start"), bool) and math.isfinite(p["start"]) \
+                        and isinstance(p.get("stop"), (int, float)) \
+                        and not isinstance(p.get("stop"), bool) and math.isfinite(p["stop"]):
                     by_start.setdefault(p["start"], p)
         programs[key] = [by_start[start] for start in sorted(by_start)]
     return keys, programs, asked, failed

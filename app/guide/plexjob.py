@@ -127,8 +127,10 @@ def status(config):
     yet, or changed since) are counts. A station set by hand counts as matched. Reads nothing from the service."""
     from app.guide import xmltv
     kept = plexguide._read_json(plexguide.stations_path(plexguide.ENRICH)) or {}
-    titles = {s.get("id"): (s.get("names") or [s.get("call_sign") or ""])[0]
-              for s in kept.get("stations") or [] if isinstance(s, dict)}
+    titles = {s.get("id"): ((s.get("names") if isinstance(s.get("names"), list) else [])
+                             or [s.get("call_sign") or ""])[0]
+              for s in kept.get("stations") or []
+              if isinstance(s, dict) and isinstance(s.get("id"), str)}
     results = load()
     # via: which sign-in the guide reads with, "account" (the kept Connect to Plex sign-in), "server" (the Plex
     # server's own, connected before sign-ins were kept) or "" (none).

@@ -111,7 +111,7 @@ def _title_sort(title):
 def _int(value, default=0):
     try:
         return int(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
