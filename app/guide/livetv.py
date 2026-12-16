@@ -765,6 +765,7 @@ def _write_fallback(f, cfg, lineup_id, channels, window_start, window_stop):
                         except (ValueError, TypeError):
                             pass
                         if keep:
+                            xmltv._scrub_icons(elem)
                             elem.tail = "\n"
                             f.write("  " + ET.tostring(elem, encoding="unicode"))
                 elem.clear()

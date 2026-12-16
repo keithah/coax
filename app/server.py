@@ -4201,7 +4201,8 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(cid, bool) or not isinstance(cid, (int, str)) or not str(cid).strip():
                 raise bad_request("channel_id is required")
             cid = str(cid).strip()
-            if isinstance(inst, bool) or not str(inst).isdigit():
+            if isinstance(inst, bool) or not str(inst).strip().isascii() \
+                    or not str(inst).strip().isdecimal() or len(str(inst).strip()) > 9:
                 raise bad_request("instance must be a number")
             try:
                 name = hub.stop(cid, int(inst))
@@ -5943,10 +5944,14 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 lineup = {"id": final, "name": name.strip(), "guide": body.get("guide") or "per-channel",
                           "sort": body.get("sort") if body.get("sort") in configmod.LINEUP_SORTS else "manual",
-                          "start_number": int(body["start_number"]) if str(body.get("start_number") or "").strip().isdigit() else None,
+                          "start_number": int(str(body["start_number"]).strip()) if str(body.get("start_number") or "").strip().isascii()
+                          and str(body.get("start_number") or "").strip().isdecimal()
+                          and len(str(body.get("start_number") or "").strip()) <= 9 else None,
                           "number_lineup": number_lineup,
                           "number_lineup_name": self._tv_name(body) if number_lineup else "",
-                          "block_start": (int(body["block_start"]) or None) if str(body.get("block_start") or "").strip().isdigit() else None,
+                          "block_start": (int(str(body["block_start"]).strip()) or None) if str(body.get("block_start") or "").strip().isascii()
+                          and str(body.get("block_start") or "").strip().isdecimal()
+                          and len(str(body.get("block_start") or "").strip()) <= 9 else None,
                           "tuner_numbers": body.get("tuner_numbers") is not False,
                           "direct_hls": body.get("direct_hls") is True,
                           "channels": members}
@@ -6030,7 +6035,8 @@ class Handler(BaseHTTPRequestHandler):
                 lineup["number_lineup_name"] = self._tv_name(body)
             if "block_start" in body:
                 bs = body["block_start"]
-                if bs not in (None, "") and not str(bs).strip().isdigit():
+                if bs not in (None, "") and not (str(bs).strip().isascii() and str(bs).strip().isdecimal()
+                                                and len(str(bs).strip()) <= 9):
                     raise bad_request("block start must be a whole number")
                 lineup["block_start"] = None if bs in (None, "") else (int(str(bs).strip()) or None)   # 0: the default
             if "tuner_numbers" in body:

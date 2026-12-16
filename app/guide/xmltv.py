@@ -397,9 +397,22 @@ class _LineupWriter:
         _unlink(self.programmes_path)
 
 
+def _scrub_icons(elem):
+    """Every <icon> under elem through _icon_url: a valid src is rewritten clean, an invalid one drops the element."""
+    for parent in list(elem.iter()):
+        for child in list(parent):
+            if child.tag == "icon":
+                clean = _icon_url(child.get("src") or "")
+                if clean:
+                    child.set("src", _xml_text(clean))
+                else:
+                    parent.remove(child)
+
+
 def _serialize(elem, coax_id, attribute):
     """Copy of a top-level element with its channel reference renamed to coax-<id>."""
     elem.set(attribute, f"coax-{coax_id}")
+    _scrub_icons(elem)
     elem.tail = "\n"
     return "  " + ET.tostring(elem, encoding="unicode")
 

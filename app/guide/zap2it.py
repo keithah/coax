@@ -91,13 +91,17 @@ def providers(country, postal):
                  backoff=(), timeout=15)
     if not isinstance(data, dict) or not isinstance(data.get("Providers"), list):
         raise Zap2itError("the listings site answered unexpectedly")
+    def _sid(v):
+        return str(v) if isinstance(v, (str, int)) and not isinstance(v, bool) and str(v) else ""
+
     out = []
     for p in data["Providers"]:
-        if isinstance(p, dict) and p.get("headendId") and p.get("lineupId"):
-            out.append({"country": country, "postal": postal, "headend": str(p["headendId"]),
-                        "lineup": str(p["lineupId"]), "device": str(p.get("device") or ""),
-                        "name": " - ".join(str(p[k]) for k in ("name", "location") if p.get(k)) or str(p["lineupId"]),
-                        "type": str(p.get("type") or "")})
+        if isinstance(p, dict) and _sid(p.get("headendId")) and _sid(p.get("lineupId")):
+            out.append({"country": country, "postal": postal, "headend": _sid(p["headendId"]),
+                        "lineup": _sid(p["lineupId"]), "device": _sid(p.get("device")),
+                        "name": " - ".join(p[k] for k in ("name", "location") if isinstance(p.get(k), str) and p.get(k))
+                        or _sid(p["lineupId"]),
+                        "type": p.get("type") if isinstance(p.get("type"), str) else ""})
     return out
 
 
@@ -106,7 +110,11 @@ def lineups(config):
 
 
 def key_of(lineup):
-    return "|".join(str(lineup.get(k) or "") for k in ("country", "postal", "headend", "lineup", "device"))
+    if not isinstance(lineup, dict):
+        return ""
+    return "|".join(str(lineup.get(k) or "") if isinstance(lineup.get(k), (str, int))
+                    and not isinstance(lineup.get(k), bool) else ""
+                    for k in ("country", "postal", "headend", "lineup", "device"))
 
 
 def path_of(lineup):
@@ -138,11 +146,15 @@ def _save(lineup, data):
 
 def wanted_stations(config):
     """The stations of the enabled channels in the enabled lineups."""
-    listed = {str(c) for lu in config.get("lineups") or [] if lu.get("enabled", True) is not False
-              for c in lu.get("channels") or []}
+    listed = {str(c) for lu in config.get("lineups") or [] if isinstance(lu, dict)
+              and lu.get("enabled", True) is not False
+              for c in (lu.get("channels") if isinstance(lu.get("channels"), list) else [])}
     out = set()
     for ch in config.get("channels") or []:
-        station = str((ch.get("guide") or {}).get("station_id") or "").strip()
+        if not isinstance(ch, dict):
+            continue
+        _guide = ch.get("guide") if isinstance(ch.get("guide"), dict) else {}
+        station = str(_guide.get("station_id") or "").strip()
         if station and ch.get("enabled", True) and str(ch.get("id")) in listed:
             out.add(station)
     return out
@@ -247,6 +259,8 @@ def fill(config):
         return False
     stored = False
     for lineup in lineups(config):
+        if not isinstance(lineup, dict):
+            continue
         now = clock()
         kept = load(lineup)
         if not _due(kept, wanted, now):
@@ -334,9 +348,12 @@ def status(config):
     """What Settings shows for each lineup."""
     out = []
     for lineup in lineups(config):
+        if not isinstance(lineup, dict):
+            continue
         kept = load(lineup)
+        _found = kept.get("found") if isinstance(kept, dict) else None
         out.append({"key": key_of(lineup), "name": lineup.get("name") or lineup.get("lineup"), "read_at": kept.get("at"),
-                    "stations": len(kept.get("found") or {}), "error": kept.get("error") or ""})
+                    "stations": len(_found) if isinstance(_found, dict) else 0, "error": kept.get("error") or ""})
     return {"lineups": out, "wanted": len(wanted_stations(config))}
 
 

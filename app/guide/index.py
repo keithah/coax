@@ -643,8 +643,10 @@ class Sink:
         names = [n for n in ((d.text or "").strip() for d in elem.findall("display-name")) if n]
         have = self._channels.get(xid)
         if have is None:
+            from app.guide import xmltv as _xmltv
             icon = elem.find("icon")
-            self._channels[xid] = {"names": names, "icon": icon.get("src", "") if icon is not None else ""}
+            self._channels[xid] = {"names": names,
+                                   "icon": _xmltv._icon_url(icon.get("src", "") if icon is not None else "")}
         else:
             have["names"].extend(n for n in names if n not in have["names"])
         self._keys.pop(xid, None)
@@ -669,6 +671,7 @@ class Sink:
         subtitle = clean((elem.findtext("sub-title") or "").strip())[:TITLE_MAX]
         if match.is_filler_keys(title, self._name_keys(xid), subtitle):
             return
+        from app.guide import xmltv as _xmltv
         icon = elem.find("icon")
         progid = ""
         nums = elem.findall("episode-num")
@@ -678,7 +681,7 @@ class Sink:
                 break
         self._writer.program(
             xid, start, parse_time(elem.get("stop")), title, subtitle, (elem.findtext("desc") or "").strip(),
-            icon.get("src", "") if icon is not None else "", progid, episode_number(nums))
+            _xmltv._icon_url(icon.get("src", "") if icon is not None else ""), progid, episode_number(nums))
 
     def commit(self):
         if self._closed:

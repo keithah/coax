@@ -997,7 +997,7 @@ class Library:
                 return
             with self._state_lock:
                 st["files"][rel] = fid
-                if fid.isdigit():
+                if fid.isascii() and fid.isdecimal() and len(fid) <= 18:
                     st["max_id"] = max(int(fid), st.get("max_id") or 0)
                 st.setdefault("labels", {})[fid] = list(body.get("Labels") or [])
                 if body.get("VisibilityMode") == "hidden":
