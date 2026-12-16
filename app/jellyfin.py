@@ -960,6 +960,9 @@ class Jellyfin:
         existing = self._existing(folder) if os.path.isdir(folder) else {}
         written = deleted = 0
         for rel, content in files.items():
+            # A surrogate in a title/id/base must not abort the whole pass (vod._write_one mirror).
+            rel = re.sub("[\ud800-\udfff]", "", rel)
+            content = re.sub("[\ud800-\udfff]", "", content)
             full = os.path.join(folder, *rel.split("/"))
             if rel in existing:
                 try:

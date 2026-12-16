@@ -927,23 +927,28 @@ class LiveSyncer:
             # remote writes (a Base URL change mid-flight must stay owed for the next pass).
             # The programmes document is settled first, as in _sync (see _settle_prog).
             self._settle_prog(lineup_id)
-            # Final opt-in recheck before the remote call, as in _sync.
-            with self._state_lock:
-                _queued_now = self._queue_gen.get(lineup_id, 0)
+            # Final opt-in recheck before the remote call, as in _sync. Discard/record
+            # guards compare against queued_at_start (pass start), never a generation
+            # captured after the refresh: a queue() landing during the refresh is newer
+            # debt this recheck must not erase (as _sync's queued_at_start guards).
             _now_cfg = self.store.get()
             _now_lu = next((l for l in _now_cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
             if _now_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _now_lu:
                 with self._state_lock:
-                    # Only when no newer queue() landed in between (its generation moved):
-                    # a re-Add queued after this recheck keeps its owed debt.
-                    if self._queue_gen.get(lineup_id, 0) == _queued_now:
+                    if self._queue_gen.get(lineup_id, 0) == queued_at_start:
                         self._owed.discard(lineup_id)
+                    self.results.pop(lineup_id, None)
                     self._persist_locked()
                 raise jellyfinmod.JellyfinError("lineup changed during provisioning; retrying", 409)
             if not live_on(_now_cfg, self.dest):
-                # Gate flipped off mid-provision: a pause, not a discard — owed stays for
-                # the gate-on pass (mirror _sync's split).
-                self._persist()
+                # Gate flipped off mid-provision: a pause, not a discard — owed + result
+                # recorded for the gate-on pass (mirror _sync's split).
+                with self._state_lock:
+                    if self._queue_gen.get(lineup_id, 0) == queued_at_start:
+                        self._owed.add(lineup_id)
+                    self.results[lineup_id] = {"at": _iso_now(), "ok": False,
+                                               "error": "live TV switched off during provisioning", "created": False}
+                    self._persist_locked()
                 raise jellyfinmod.JellyfinError("live TV switched off during provisioning; retrying", 409)
             with self._state_lock:
                 cfg_gen_at_applied = self._cfg_gen
@@ -954,12 +959,18 @@ class LiveSyncer:
             _now_lu = next((l for l in _now_cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
             if _now_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _now_lu:
                 with self._state_lock:
-                    if self._queue_gen.get(lineup_id, 0) == _queued_now:
+                    if self._queue_gen.get(lineup_id, 0) == queued_at_start:
                         self._owed.discard(lineup_id)
+                    self.results.pop(lineup_id, None)
                     self._persist_locked()
                 raise jellyfinmod.JellyfinError("lineup changed during provisioning; retrying", 409)
             if not live_on(_now_cfg, self.dest):
-                self._persist()
+                with self._state_lock:
+                    if self._queue_gen.get(lineup_id, 0) == queued_at_start:
+                        self._owed.add(lineup_id)
+                    self.results[lineup_id] = {"at": _iso_now(), "ok": False,
+                                               "error": "live TV switched off during provisioning", "created": False}
+                    self._persist_locked()
                 raise jellyfinmod.JellyfinError("live TV switched off during provisioning; retrying", 409)
             try:
                 answer = self.connector.provision(lineup_id)

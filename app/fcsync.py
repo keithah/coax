@@ -87,12 +87,14 @@ def _captured(entry, now=None):
 
 def _patch(provider, fc_id, on, name):
     """Turn one FC channel on or off. Returns "" or an error text."""
-    url = fastchannels.base(provider) + "/api/channels/%s" % quote(fc_id, safe="")
     verb = "on" if on else "off"
     try:
+        url = fastchannels.base(provider) + "/api/channels/%s" % quote(fc_id, safe="")
         resp = net.send("PATCH", url, provider, json_body={"is_enabled": on}, label="FastChannels channel")
     except ProviderError as exc:
         return "could not turn %s %s: %s" % (name, verb, exc)
+    except UnicodeError:
+        return "could not turn %s %s: channel id cannot be encoded" % (name, verb)
     try:
         if resp.status_code >= 400:
             return "FastChannels did not turn %s %s: HTTP %d" % (name, verb, resp.status_code)

@@ -640,7 +640,11 @@ def resolve(provider, fc_id, deadline=None, gen=None):
     """Ask FC for a channel's play address and XMLTV id, and keep them in the state (not when gen, a resets() count
     from before, moved: the address is the old server's)."""
     fc_id = str(fc_id)
-    data = _get_json(provider, "/api/channels/%s/preview" % quote(fc_id, safe=""), "FastChannels preview",
+    try:
+        _path = "/api/channels/%s/preview" % quote(fc_id, safe="")
+    except UnicodeError:
+        raise ProviderError("FastChannels channel id cannot be encoded") from None
+    data = _get_json(provider, _path, "FastChannels preview",
                      params={"detect": 0}, deadline=deadline)
     _down.pop(str(provider.get("id")), None)
     play = data.get("play_url") if isinstance(data, dict) else ""

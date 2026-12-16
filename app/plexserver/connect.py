@@ -25,6 +25,7 @@ failed, never an address that could carry a code.
 import logging
 import os
 import threading
+import re
 import time
 import urllib.parse
 import ipaddress
@@ -43,6 +44,7 @@ PRODUCT = "coax"
 TIMEOUT = 15
 DEFAULT_PORT = 32499
 PIN_LIFETIME = 30 * 60        # plex.tv's PINs live about this long; older ones are forgotten
+_SURROGATES = re.compile("[\ud800-\udfff]")   # a surrogate base_url host must not crash requests' URL prepare
 CLAIM_WAIT = 15.0             # seconds the sidecar gets to report itself claimed
 CONTROL_LIBRARIES = (
     # (title, type, agent, scanner, folder inside the sidecar)
@@ -76,7 +78,7 @@ def advertised(cfg):
         port = int(((cfg or {}).get("plex") or {}).get("port") or DEFAULT_PORT)
     except (TypeError, ValueError):
         pass
-    base = (((cfg or {}).get("server") or {}).get("base_url") or "").strip()
+    base = _SURROGATES.sub("", (((cfg or {}).get("server") or {}).get("base_url") or "").strip())
     try:
         host = (urllib.parse.urlsplit(base).hostname or "") if base else ""
     except ValueError:
@@ -247,6 +249,10 @@ class Connector:
                     return {"state": "error", "message": "This sign-in was superseded by Disconnect. Press Connect again."}
                 if _pin_gone:
                     return {"state": "error", "message": "This sign-in is unknown or expired. Press Connect again."}
+                if time.time() - pin["created"] > PIN_LIFETIME:
+                    # Lifetime crossed during the token check: expire now, not next poll.
+                    pin.update(state="error", message="The sign-in expired. Press Connect again.")
+                    return {"state": "error", "message": pin["message"]}
                 return {"state": "waiting", "message": "Waiting for you to sign in to Plex."}
             with self._lock:
                 _gen_changed = self._gen != gen0
