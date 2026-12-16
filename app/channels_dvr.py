@@ -362,7 +362,9 @@ def download_guide(cfg, lineup_id, tries=None, stations=True, part="ts"):
         # A source with stations and XMLTV is listed under its XMLTV lineup, but the DVR keeps the stations' programs
         # in X-M3U. Without this a changed station kept the old station's programs until the DVR's own daily fetch.
         # Not for a change of game channels only (stations=False). A failure fails the sync, so it is tried again.
-        if stations and dvr_lineup != STATIONS_LINEUP and (_find_lineup(cfg, lineup_id) or {}).get("guide") == "both":
+        guide_mode = (_find_lineup(cfg, lineup_id) or {}).get("guide")
+        if stations and dvr_lineup != STATIONS_LINEUP and \
+                (guide_mode in ("both", "per-channel", None) or str(dvr_lineup).startswith("XMLTV-")):
             _call(cfg, "PUT", "/dvr/lineups/%s" % STATIONS_LINEUP, timeout=REFRESH_TIMEOUT, missing_ok=True)
     return dvr_lineup
 
@@ -572,12 +574,18 @@ def add_or_update(store, lineup_id, opts):
     try:
         dvr_lineup = download_guide(cfg, lineup_id)
     except DvrError as exc:
+        # The source is saved in the DVR and the config, but the guide download failed (busy/
+        # unreachable): surface it instead of marking the Add synced — the caller's baseline
+        # stays behind, so the next pass retries source and guide. An empty lineup id (the DVR
+        # has none yet) below stays non-fatal by design.
         log.warning("guide download for %s did not start: %s", key, exc.message)
+        raise
     if hls_payload is not None:
         try:
             download_guide(cfg, lineup_id, part="hls")
         except DvrError as exc:
             log.warning("guide download for %s did not start: %s", source_key(lineup_id, "hls"), exc.message)
+            raise
     if not dvr_lineup:
         log.info("Channels DVR has no guide lineup for %s yet; it will fetch the guide on its own", key)
 
@@ -1224,9 +1232,18 @@ class Syncer:
                         # rewrites the event entries, so it satisfies an events-only lineup in the same pass.
                         rebuilt.append("full" if full_guide else "events")
                         try:
-                            (self.xmltv_refresh if full_guide else self.events_refresh)(cfg)
+                            summary = (self.xmltv_refresh if full_guide else self.events_refresh)(cfg)
                         except Exception as exc:  # noqa: BLE001
                             log.warning("XMLTV refresh before the DVR guide download failed: %s", exc)
+                            return
+                        # The refreshes report a kept old file as ok=False instead of raising: fail
+                        # the pass whole (baseline unchanged, retried) instead of downloading the
+                        # stale guide as success and never retrying the update.
+                        lineups = summary.get("lineups") if isinstance(summary, dict) else None
+                        entry = lineups.get(lineup_id) if isinstance(lineups, dict) else None
+                        if isinstance(entry, dict) and entry.get("ok") is False:
+                            raise DvrError("guide rebuild for lineup %s failed: %s"
+                                           % (lineup_id, entry.get("error") or "kept the previous guide"))
                 # The game channels that came: Channels DVR must know them before it downloads their programs.
                 was = _game_ids(old.get("games"))
                 came = {dvr_id for key, dvr_id in _game_ids(new["games"]).items() if key not in was}

@@ -841,6 +841,29 @@ class AddTests(DvrTestCase):
         dvr.download_guide(self.store.get(), "cable", stations=False)                        # event slots only
         self.assertNotIn(("PUT", "/dvr/lineups/X-M3U"), self.fake.calls()[before:])
 
+    def test_failed_xmltv_rebuild_fails_the_pass_and_keeps_the_baseline(self):
+        # Round 47: a rebuild reporting ok=False (old file kept) fails the pass whole instead
+        # of downloading the stale guide as success and advancing the baseline past the update.
+        syncer = dvr.Syncer(self.store, start=False,
+                            xmltv_refresh=lambda cfg: {"lineups": {"cable": {"ok": False, "error": "boom"}}})
+        syncer.add("cable", {"guide": "xmltv"})
+        before_m3u = syncer.baseline["cable"]["m3u"]
+        self.store.update(lambda c: next(l for l in c["lineups"] if l["id"] == "cable")["channels"].append(2))
+        syncer.sync_all(tick=True)
+        result = syncer.last_result("cable")
+        self.assertFalse(result["ok"])
+        self.assertIn("boom", result["error"])
+        self.assertEqual(syncer.baseline["cable"]["m3u"], before_m3u)   # unchanged: retried next pass
+
+    def test_add_guide_download_failure_is_not_marked_synced(self):
+        # Round 47: a DvrError from the guide download on Add propagates (source already saved);
+        # the baseline stays behind so the next pass retries instead of believing the guide landed.
+        syncer = dvr.Syncer(self.store, start=False)
+        with mock.patch.object(dvr, "download_guide", side_effect=dvr.DvrError("guide boom")):
+            with self.assertRaises(dvr.DvrError):
+                syncer.add("cable", {"guide": "xmltv"})
+        self.assertEqual(syncer.baseline.get("cable"), {})
+
     def test_request_sequence_and_user_agent(self):
         result = self.add(guide="gracenote")
         calls = self.fake.calls()

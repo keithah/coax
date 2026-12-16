@@ -1006,6 +1006,8 @@ class Library:
                         st["todo"]["f:" + fid] = [meta.get("tmdb") or "", meta.get("title") or "",
                                                   meta.get("year") or ""]
                 found.append(rel)
+        if want:
+            complete = False   # scan stopped (miss limit/stop/error) with rels still unadopted: keep them uncertain
         with self._state_lock:
             if complete:
                 st["uncertain"] = {}
@@ -1157,7 +1159,11 @@ class Library:
             try:
                 self._call(cfg, "DELETE", "/dvr/groups/%s" % gid)
             except Exception as exc:  # noqa: BLE001
-                log.warning("VOD: could not delete show %s from Channels DVR: %s", gid, exc)
+                if "answered 404 " not in str(exc):
+                    # Still in Channels DVR: keep it in state so the next sync retries the delete
+                    # (popping here orphaned the show permanently).
+                    log.warning("VOD: could not delete show %s from Channels DVR: %s", gid, exc)
+                    continue
             with self._state_lock:
                 st["groups"].pop(gid, None)
                 st["todo"].pop("g:" + gid, None)
@@ -1398,7 +1404,12 @@ class Library:
                     if any(m in str(item.get("path") or "") for m in marks) and item.get("id"):
                         ids.append(str(item["id"]))
             ids = list(dict.fromkeys(ids))
-            self._pool(CREATE_WORKERS, lambda fid: self._delete_file(cfg, fid), ids)
+            done = self._pool(CREATE_WORKERS, lambda fid: self._delete_file(cfg, fid), ids)
+            if not all(ok is True for ok in done):
+                # Some old-layout items survive in Channels DVR: keep the folders (and the hidden
+                # state) so the next sync retries instead of orphaning the items permanently.
+                log.warning("VOD provider %s: earlier scanned layout not fully removed; keeping it for the next sync", pid)
+                return
         for root in old:
             shutil.rmtree(root, ignore_errors=True)
             parent = os.path.dirname(root)
@@ -1461,6 +1472,10 @@ class Library:
         if (provider.get("type") or "xtream") == "xtream" and \
                 (vod is None or age is None or (hours is not None and age >= hours)):
             vod = vodcat.refresh(provider)
+        if vod is None:
+            # Missing/unreadable cached catalog (non-Xtream providers have no refresh here):
+            # publishing an empty plan would delete the whole DVR library. Keep it, retry later.
+            raise RuntimeError("provider %s VOD catalog is missing or unreadable; keeping the library" % pid)
         vod = vod or {}
         all_m, all_s = add_all(provider)
         pick_m, pick_s = picks(provider)
@@ -1759,18 +1774,25 @@ class Library:
                 self._save_state()
                 raise RuntimeError("%d titles could not be removed from Channels DVR; coax tries again in 10 minutes"
                                    % failed)
+            failed_groups = {}
             try:
-                for gid in st.get("groups") or {}:
+                for gid, gval in (st.get("groups") or {}).items():
                     try:
                         self._call(cfg, "DELETE", "/dvr/groups/%s" % gid)
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        if "answered 404 " not in str(exc):
+                            failed_groups[gid] = gval   # kept in the leftover state: retried next run
                 self._drop_collections(cfg, st)
             except Exception as exc:  # noqa: BLE001
                 log.warning("VOD: could not remove provider %s from Channels DVR: %s", pid, exc)
-                if st.get("collections") or st.get("section"):   # their ids are kept: tried again next run
-                    leftover = {"collections": st.get("collections"), "section": st.get("section"),
-                                "last_try": time.time()}
+            if failed_groups or st.get("collections") or st.get("section"):
+                leftover = {"last_try": time.time()}
+                if failed_groups:
+                    leftover["groups"] = failed_groups
+                if st.get("collections"):
+                    leftover["collections"] = st.get("collections")
+                if st.get("section"):
+                    leftover["section"] = st.get("section")
         deleted = []
         if os.path.isdir(self.imports_dir):
             _written, deleted = self._write(pid, {})

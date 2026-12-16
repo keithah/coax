@@ -42,6 +42,12 @@ class DvrHdhrTests(unittest.TestCase):
         self.assertEqual(got["streams"][0]["url"],
                          self.fake.url + "/devices/107AD491/channels/2.1/stream.mpg")
 
+    def test_catalog_fetch_dispatches_dvrhdhr(self):
+        # Round 47: catalog.fetch must route dvrhdhr like every other type (the scheduler and
+        # manual refresh go through it; calling fetch_catalog directly bypassed the bug).
+        from app.providers import catalog
+        self.assertEqual(catalog.fetch(self.provider), dvrhdhr.fetch_catalog(self.provider))
+
     def test_stream_url_and_dispatch(self):
         self.assertEqual(providers.stream_url(self.provider, None, "107AD491/2.1"),
                          self.fake.url + "/devices/107AD491/channels/2.1/stream.mpg")
