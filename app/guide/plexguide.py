@@ -311,7 +311,7 @@ def _programs(answer):
     for item in _dict_items(_container(answer), "Metadata"):
         show, title = str(item.get("grandparentTitle") or "").strip(), str(item.get("title") or "").strip()
         kind = item.get("type")
-        genres = [str(g.get("tag")) for g in _dict_items(item, "Genre") if g.get("tag")]
+        genres = [g.get("tag") for g in _dict_items(item, "Genre") if isinstance(g.get("tag"), str) and g.get("tag")]
         aired = "".join(c for c in str(item.get("originallyAvailableAt") or "")[:10] if c.isdigit())
         year = str(item.get("year") or "")
         icon = item.get("grandparentThumb") or item.get("thumb") or ""
@@ -598,7 +598,7 @@ def _clean_program(p):
             if isinstance(g, str) and g.strip() and g.strip().lower() not in _gseen:
                 _gseen.add(g.strip().lower())
                 _gout.append(g.strip())
-    out["genres"] = _gout
+    out["genres"] = _gout[:8]
     for key in ("season", "episode"):
         _v = None if out.get(key) is None else _int(out.get(key))
         out[key] = _v if _v is not None and abs(_v) <= 10 ** 6 else None

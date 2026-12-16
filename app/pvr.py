@@ -172,7 +172,7 @@ def channels(cfg, lineup_id, catalog_lookup=None, output=None):
             "uid": channel_uid(ch, output),
             "number": "" if number is None else str(number),
             "name": name or ch.get("name") or "",
-            "logo": ch.get("logo") or "",
+            "logo": output.xmltv._icon_url(ch.get("logo")),
             "group": groups[0] if groups else "",
             "groups": groups,
             "stream_url": desc["url"],

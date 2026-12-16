@@ -1409,7 +1409,7 @@ class PlexLibrary:
             _val = str(value)
             _digits = _val[1:] if _val.startswith("-") else _val
             if field in ("updatedAt", "addedAt", "lastViewedAt", "viewCount") and op in (">>", "<<", ">", "<") \
-                    and _digits.isdecimal():
+                    and _digits.isdecimal() and len(_digits) <= 18:
                 bounds.append((field, op, int(value)))
         if bounds:
             def value_of(item, field):
@@ -1426,7 +1426,7 @@ class PlexLibrary:
         viewed = self._viewed_by_show() if unwatched else None
         wanted = {genre.lower()}
         if genre.isdecimal():
-            known = self._genre_names.get(int(genre))
+            known = self._genre_names.get(int(genre)) if len(genre) <= 19 else None
             wanted.add(known or next((g.lower() for g in self._all_genres(items) if str(genre_id(g)) == genre), genre))
         out = []
         for item in items:

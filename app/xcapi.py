@@ -55,7 +55,7 @@ def live_streams(config, category=None):
         out.append({
             "num": int(number),
             "name": name, "stream_type": "live", "stream_id": stream_id(ch),
-            "stream_icon": ch.get("logo") or "", "epg_channel_id": output.tvg_id(ch),
+            "stream_icon": xmltv._icon_url(ch.get("logo")), "epg_channel_id": output.tvg_id(ch),
             "added": "0", "is_adult": 0, "category_id": cat, "category_ids": [int(cat)],
             "custom_sid": "", "tv_archive": 0, "direct_source": "", "tv_archive_duration": 0,
         })
@@ -65,7 +65,7 @@ def live_streams(config, category=None):
 def find(config, channel_id):
     """The channel with this id (stream_id) to play, else None: a listed one, or a source only one. A game channel is found by its number, so one that
     ended since the app read the list is gone."""
-    if str(channel_id).isdigit() and int(channel_id) > GAME_IDS:
+    if str(channel_id).isdigit() and len(str(channel_id)) <= 18 and int(channel_id) > GAME_IDS:
         from app.sports import channels
         ch = channels.find(config, uuid="game-%d" % (int(channel_id) - GAME_IDS))
         listed = ch is not None and any(output.carries_games(lu) for lu in config.get("lineups") or [])
@@ -112,7 +112,7 @@ def m3u_plus(config, base, username, password):
     lines, rows = ["#EXTM3U"], entries(config)
     numbers = output.row_numbers(rows)
     for (ch, _n, name), number in zip(rows, numbers):
-        attrs = [("tvg-id", output.tvg_id(ch)), ("tvg-name", name), ("tvg-logo", ch.get("logo") or ""),
+        attrs = [("tvg-id", output.tvg_id(ch)), ("tvg-name", name), ("tvg-logo", xmltv._icon_url(ch.get("logo"))),
                  ("tvg-chno", number), ("group-title", _group(ch))]
         text = " ".join('%s="%s"' % (k, output._attr(v)) for k, v in attrs)
         lines.append("#EXTINF:-1 %s,%s" % (text, output._title(name)))

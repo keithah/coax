@@ -274,9 +274,13 @@ def _provider_rank(provider):
 
 
 def _int(value, default=0):
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, str) and len(value.strip()) > 19:
+        return default
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 

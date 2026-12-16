@@ -1514,19 +1514,33 @@ def _espn_json(url, timeout=20):
 
 def _game(series, a):
     """One Gracenote airing from /dvr/guide/airings, or None when it is not usable (coax's own XMLTV comes back
-    as source "xmltv:coax" and is never matched)."""
-    if a.get("Source") != "tms" or not a.get("ProgramID") or not isinstance(a.get("Time"), int):
+    as source "xmltv:coax" and is never matched). Every field is type/bounds-validated: one junk airing
+    must degrade to None, never kill the lineup's whole event guide."""
+    if not isinstance(a, dict):
         return None
-    program = ((a.get("Raw") or {}).get("program") or {})
-    teams = [(t.get("name") or "", str(t.get("teamBrandId") or "")) for t in program.get("teams") or []]
-    if len(teams) != 2 and a.get("EventTitle"):
-        teams = [(side, "") for side in _sides(a["EventTitle"])]
-    start = datetime.datetime.fromtimestamp(a["Time"], datetime.timezone.utc)
-    tags = a.get("Tags") or []
-    return {"series": series, "program": a["ProgramID"], "title": a.get("Title") or "",
-            "event": a.get("EventTitle") or "", "summary": a.get("FullSummary") or a.get("Summary") or "",
-            "image": a.get("Image") or "", "start": start,
-            "stop": start + datetime.timedelta(seconds=int(a.get("Duration") or 0) or 3 * 3600),
+    _time = a.get("Time")
+    if a.get("Source") != "tms" or not a.get("ProgramID") or isinstance(_time, bool) \
+            or not isinstance(_time, (int, float)) or not (0 <= _time <= 4102444800):
+        return None
+    _raw = a.get("Raw") if isinstance(a.get("Raw"), dict) else {}
+    program = _raw.get("program") if isinstance(_raw.get("program"), dict) else {}
+    teams = [(t.get("name") if isinstance(t.get("name"), str) else "", str(t.get("teamBrandId") or ""))
+             for t in (program.get("teams") or []) if isinstance(t, dict)]
+    _event_title = a.get("EventTitle") if isinstance(a.get("EventTitle"), str) else ""
+    if len(teams) != 2 and _event_title:
+        teams = [(side, "") for side in _sides(_event_title)]
+    start = datetime.datetime.fromtimestamp(_time, datetime.timezone.utc)
+    tags = a.get("Tags") if isinstance(a.get("Tags"), list) else []
+    _dur = a.get("Duration")
+    _dur = _dur if isinstance(_dur, (int, float)) and not isinstance(_dur, bool) and 0 < _dur <= 7 * 86400 else 0
+
+    def _s(v):
+        return v if isinstance(v, str) else ""
+
+    return {"series": series, "program": a["ProgramID"], "title": _s(a.get("Title")),
+            "event": _event_title, "summary": _s(a.get("FullSummary")) or _s(a.get("Summary")),
+            "image": _s(a.get("Image")), "start": start,
+            "stop": start + datetime.timedelta(seconds=int(_dur) or 3 * 3600),
             "genres": _dedupe_genres(a.get("Genres") if isinstance(a.get("Genres"), list) else []),
             "categories": _dedupe_genres(a.get("Categories") if isinstance(a.get("Categories"), list) else []),
             "live": "Live" in tags, "new": "New" in tags, "teams": teams,
@@ -2409,7 +2423,7 @@ _XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
 
 
 def _dedupe_genres(values):
-    """Category strings, stripped, deduped case-insensitively (first spelling wins)."""
+    """Category strings, stripped, deduped case-insensitively (first spelling wins), capped."""
     out, seen = [], set()
     for v in values or []:
         if not isinstance(v, str):
@@ -2418,7 +2432,7 @@ def _dedupe_genres(values):
         if v and v.lower() not in seen:
             seen.add(v.lower())
             out.append(v)
-    return out
+    return out[:20]
 
 
 def _clean_xml(value):
@@ -2490,8 +2504,9 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None):
             elem = ET.Element("channel", {"id": f"coax-{cid}"})
             _text(elem, "display-name", (state["title"] or state["label"]) if state is not None
                   else ch.get("name") or "")
-            if logo:
-                _text(elem, "icon", None, src=logo)
+            from app.guide import xmltv as _xmltv
+            if _xmltv._icon_url(logo):
+                _text(elem, "icon", None, src=_xmltv._icon_url(logo))
             channels.append(elem)
         if team is not None:
             if team["status"] in ("unknown_team", "source_down"):

@@ -866,8 +866,8 @@ def game_entries(config, lineup_id, now=None):
         g, cid, logo = ch["game"], "game-%d" % ch["game_number"], ch.get("logo") or ""
         elem = ET.Element("channel", {"id": "coax-" + cid})
         events._text(elem, "display-name", ch.get("name") or "")
-        if logo:
-            events._text(elem, "icon", None, src=logo)
+        if _icon_url(logo):
+            events._text(elem, "icon", None, src=_icon_url(logo))
         chans.append(elem)
         league = (g.get("league") or {}).get("name") or ch.get("name") or ""
         cats = [c for c in ("Sports event", SPORT_CATEGORY.get(g.get("sport"), g.get("sport"))) if c]

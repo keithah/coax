@@ -224,7 +224,7 @@ def _slim(event):
     """The fields programme_xml reads: every lineup file is loaded whole at each refresh."""
     out = {k: event[k] for k in ("startTime", "endTime", "flag", "tags", "filter", "rating", "thumbnail")
            if event.get(k)}
-    program = event.get("program") or {}
+    program = event.get("program") if isinstance(event.get("program"), dict) else {}
     out["program"] = {k: program[k] for k in ("title", "episodeTitle", "shortDesc", "season", "episode", "id")
                       if program.get(k)}
     return out
@@ -370,8 +370,10 @@ def _season_int(value):
 
 def programme_xml(event):
     """One grid event as an XMLTV <programme> (the caller sets its channel), or None without times or a title."""
+    if not isinstance(event, dict):
+        return None
     start, stop = _stamp(event.get("startTime")), _stamp(event.get("endTime"))
-    program = event.get("program") or {}
+    program = event.get("program") if isinstance(event.get("program"), dict) else {}
     if not start or not stop or not program.get("title"):
         return None
     out = ET.Element("programme", {"start": start, "stop": stop, "channel": ""})
@@ -390,6 +392,8 @@ def programme_xml(event):
     _filters = event.get("filter") if isinstance(event.get("filter"), list) else []
     _seen_cats = set()
     for name in _filters:
+        if len(_seen_cats) >= 8:
+            break
         if not isinstance(name, str):
             continue
         _cat = name.replace("filter-", "").strip()
@@ -406,7 +410,8 @@ def programme_xml(event):
         add("episode-num", "%d . %d . " % (season - 1, episode - 1), {"system": "xmltv_ns"})
     if program.get("id"):
         add("episode-num", program["id"], {"system": "dd_progid"})
-    flags, tags = event.get("flag") or [], event.get("tags") or []
+    flags = event.get("flag") if isinstance(event.get("flag"), list) else []
+    tags = event.get("tags") if isinstance(event.get("tags"), list) else []
     if "Stereo" in tags:
         ET.SubElement(add("audio"), "stereo").text = "stereo"
     if "New" not in flags and "Live" not in flags:
