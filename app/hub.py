@@ -1088,6 +1088,8 @@ class Hub:
             live.add(keep_instance)
             for path in _glob.glob(os.path.join(base, "%s*" % uuid)):
                 name = os.path.basename(path)
+                if name != str(uuid) and not (name.startswith(str(uuid) + "~") and name[len(str(uuid)) + 1:].isdigit()):
+                    continue   # a different channel whose uuid merely starts with this one (u1 vs u10)
                 suffix = name[len(str(uuid)):] if name.startswith(str(uuid)) else ""
                 inst = int(suffix[1:]) if suffix.startswith("~") and suffix[1:].isdigit() else 0
                 if inst not in live and os.path.isdir(path):
@@ -1347,6 +1349,14 @@ class Hub:
                         # No address now: tried last for a while, so the next stream in the order (the engine's
                         # own, if it is of its format) is not hidden behind it.
                         log.warning("[%s] stream %s has no address right now; trying the next stream", session.name, sid)
+                        with self._lock:
+                            self._mark_bad_locked((pid, str(sid)))
+                        continue
+                    except ValueError:
+                        # switch() refuses engine-format crossings (an HLS-serving session to a TS
+                        # stream): that candidate can never serve this session — tried last, next.
+                        log.warning("[%s] stream %s cannot serve this session's format; trying the next stream",
+                                    session.name, sid)
                         with self._lock:
                             self._mark_bad_locked((pid, str(sid)))
                         continue

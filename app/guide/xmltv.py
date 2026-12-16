@@ -804,8 +804,8 @@ def game_entries(config, lineup_id, now=None):
     from app.guide import events, output
     from app.sports import channels as games, guide as sports
     lineup = output.find_lineup(config, lineup_id)
-    if lineup is None or not output.carries_games(lineup):
-        return [], []
+    if lineup is None or not output.carries_games(lineup) or output.lineup_direct_hls(config, lineup_id):
+        return [], []   # an all-HLS lineup carries no games in its playlist (games() agrees)
     zone = events._zone(config)
     when = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc)  # noqa: E731
     chans, programs = [], []

@@ -26,7 +26,6 @@ import time
 import urllib.parse
 import urllib.request
 import zoneinfo
-from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from app import audit
@@ -6274,7 +6273,8 @@ class Handler(BaseHTTPRequestHandler):
         if mine is None:
             return []
         others = set()
-        for other in livetv.dest_lineups(cfg, dest):
+        # Presence-based (like summary()'s opted reporting): a gate-off dest still warns.
+        for other in (l for l in cfg.get("lineups") or [] if livetv.DEST_BLOCKS[dest] in l):
             if other.get("id") != lineup_id:
                 others.update(str(c) for c in other.get("channels") or [])
         return sorted((c for c in mine.get("channels") or [] if str(c) in others), key=str)
@@ -6614,7 +6614,20 @@ class Handler(BaseHTTPRequestHandler):
         out = getattr(self.app, dest).status()
         syncer = getattr(self.app, dest + "_live", None)
         try:
-            out["live"] = syncer.summary() if syncer is not None else live_none
+            if syncer is not None:
+                out["live"] = syncer.summary()
+            else:
+                # No syncer running (its start failed, logged): derive the summary from
+                # config presence/gate, as summary() itself does — never report live off
+                # for opted-in lineups just because the thread failed to start.
+                _cfg = self.app.store.get()
+                _block = lazy("app.guide.livetv").DEST_BLOCKS[dest]
+                _opted = [l["id"] for l in (_cfg.get("lineups") or []) if _block in l]
+                _live_on = lazy("app.livetv").live_on(_cfg, dest)
+                out["live"] = {"enabled": _live_on,
+                               "lineups": _opted, "served": _opted, "last_sync": None,
+                               "error": "live sync did not start (see the log)" if _live_on else "",
+                               "syncing": False, "shadowed": False}
         except Exception:  # noqa: BLE001 - the live summary must never break the VOD status line
             log.exception("could not read the %s live summary", dest)
             out["live"] = live_none
