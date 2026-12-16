@@ -178,7 +178,7 @@ def _clean_entry(value):
         vals = m.get(key)
         if isinstance(vals, list):
             if key == "Genre":
-                m[key] = [g for g in vals if isinstance(g, str)]
+                m[key] = [g for g in vals if isinstance(g, str) and g]
             else:
                 m[key] = [g for g in vals if isinstance(g, str) and re.match(r"^(imdb|tmdb|tvdb)://\w+$", g)]
         elif key in m:
@@ -198,8 +198,8 @@ def _clean_entry(value):
                 rebuilt.append(entry)
         if rebuilt or key in m:
             m[key] = rebuilt
-    for key in ("thumb", "art"):   # extract guarantees https:// here (_https)
-        if key in m and _https(m[key] if isinstance(m[key], str) else "") != m.get(key):
+    for key in ("thumb", "art"):   # extract guarantees a non-empty https:// here (_https)
+        if key in m and not (isinstance(m[key], str) and m[key] and _https(m[key]) == m[key]):
             del m[key]
     if "plex_guid" in m and not (isinstance(m["plex_guid"], str) and m["plex_guid"].startswith("plex://")):
         del m["plex_guid"]

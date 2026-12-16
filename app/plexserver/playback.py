@@ -84,7 +84,8 @@ def _clean_stream(s):
     for k in ("codec", "pixelFormat", "type", "codec_type", "colorTrc", "profile", "level", "videoCodec"):
         if k in s and not isinstance(s[k], str):
             del s[k]
-    for k in ("height", "width", "bitrate", "frameRate", "bitDepth", "index", "id", "channels", "sampleRate"):
+    for k in ("height", "width", "bitrate", "frameRate", "bitDepth", "index", "id", "channels", "sampleRate",
+              "duration", "size"):
         if k in s:
             v = s[k]
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not (abs(v) < 10 ** 12):
@@ -275,7 +276,7 @@ class Facts:
             for key, entry in data.items():
                 if not isinstance(entry, dict):
                     continue
-                entry = dict(entry)
+                entry = _clean_stream(entry)   # top-level scalars too (container/duration/...): consumers trust their types
                 for field in ("streams", "video", "audio", "subtitles"):
                     if field in entry:
                         vals = entry[field]
@@ -531,11 +532,12 @@ class ViewState:
         if not rating_key or offset is None:
             return
         key = str(rating_key)
-        offset = max(_safe_int(offset), 0)
+        offset = min(max(_safe_int(offset), 0), 10 ** 15)
         try:
             duration = int(duration) if duration else 0
         except (TypeError, ValueError, OverflowError):
             duration = 0
+        duration = min(max(duration, 0), 10 ** 12)   # WATCHED_AT * duration must stay float-safe
         with self._lock:
             entry = self._data.setdefault(key, {})
             if duration > 0 and offset >= WATCHED_AT * duration:

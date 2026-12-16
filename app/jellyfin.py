@@ -316,12 +316,30 @@ class Jellyfin:
             else:
                 # Inner values are read as dicts by status/sync: drop anything else.
                 data[key] = {k: v for k, v in data[key].items() if isinstance(v, dict)}
-        for key in ("last_sync", "last_try", "continue_at"):
+        for key in ("last_sync", "last_try", "continue_at", "last_refresh"):
             v = data.get(key)
             # Finite bounded timestamps only (range-checked before any float conversion):
             # a corrupt state file must not raise in _due()/status() on every tick.
             data[key] = v if isinstance(v, (int, float)) and not isinstance(v, bool) \
                 and 0 <= v <= 4102444800 else 0
+        # Inner fields are read as hashable names / summable counts by _names()/status():
+        # coerce wrong shapes away (provider/kind/group names str-or-None, counts numeric).
+        for entry in data["folders"].values():
+            for k in ("provider", "kind", "group"):
+                if k in entry and not isinstance(entry[k], str):
+                    entry[k] = None
+            for k in ("files", "titles", "waiting"):
+                if k in entry:
+                    entry[k] = _num(entry[k])
+        for entry in data["libraries"].values():
+            for k in ("folder", "path", "kind", "provider", "group"):
+                if k in entry and not isinstance(entry[k], str):
+                    entry[k] = ""
+        if "error" in data and not isinstance(data["error"], str):
+            data["error"] = ""
+        for key in ("files", "series_left"):
+            if key in data:
+                data[key] = _num(data[key])
         return data
 
     def _save(self):
@@ -1714,5 +1732,5 @@ def _iso(when):
 def _num(value):
     try:
         return float(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
