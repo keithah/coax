@@ -396,7 +396,7 @@ def plan(provider, vod, episodes, base, keep=None):
             taken[rel.lower()] = rel
             out.files[rel] = "%s/vod/%s/m/%s.%s\n" % (base, pid, movie["id"], movie.get("ext") or "mp4")
             out.meta[rel] = {"kind": "movie", "title": tier_title(title, movie), "year": year,
-                             "tmdb": movie.get("tmdb") or "", "image": movie.get("logo") or "", "plot": movie.get("plot") or "",
+                             "tmdb": _canon_tmdb(movie.get("tmdb")), "image": movie.get("logo") or "", "plot": movie.get("plot") or "",
                              "genres": _genres(movie.get("genre")), "added": movie.get("added") or 0}
             out.titles[("movie", str(movie["id"]))] = "%s (%s)" % (title, year) if year else title
             out.visible.add(rel)
@@ -485,7 +485,7 @@ def plan(provider, vod, episodes, base, keep=None):
                 out.picked.add(rel)
         out.present["s:%s" % show["id"]] = gid
         if seen:
-            out.shows[gid] = {"name": tier_title(title, show), "year": year, "tmdb": show.get("tmdb") or "",
+            out.shows[gid] = {"name": tier_title(title, show), "year": year, "tmdb": _canon_tmdb(show.get("tmdb")),
                               "image": show.get("logo") or "", "fanart": show.get("backdrop") or "",
                               "plot": show.get("plot") or "", "genres": _genres(show.get("genre")),
                               "release": show.get("release") or "", "added": added}
@@ -594,13 +594,22 @@ def needs_lookup(meta):
     return not (meta.get("tmdb") and meta.get("image") and meta.get("plot"))
 
 
+def _canon_tmdb(value):
+    """Canonical TMDB id (ASCII digits, leading zeros stripped, non-zero, bounded) or ""."""
+    s = str(value or "").strip()
+    if not re.fullmatch(r"[0-9]+", s):
+        return ""
+    s = s.lstrip("0")
+    return s if 0 < len(s) <= 19 else ""
+
+
 def with_tmdb(meta, found):
     """The provider's details, completed from a TMDB search result: what the provider has stays, what it lacks
     comes from TMDB. A result whose id is not the provider's own TMDB id is not used."""
-    if not found or (meta.get("tmdb") and str(found.get("id")) != str(meta["tmdb"])):
+    if not found or (meta.get("tmdb") and _canon_tmdb(found.get("id")) != _canon_tmdb(meta.get("tmdb"))):
         return meta
     out = dict(meta)
-    out["tmdb"] = str(found["id"])
+    out["tmdb"] = _canon_tmdb(found.get("id")) or str(found["id"])
     if not out.get("plot") and found.get("overview"):
         out["plot"] = found["overview"]
     if not out.get("image") and found.get("poster_path"):

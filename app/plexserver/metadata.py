@@ -70,11 +70,21 @@ class Busy(Exception):
     """Plex's service asked us to slow down (429) or failed (5xx)."""
 
 
+def _canon_tmdb(value):
+    """Canonical TMDB id string (ASCII digits, leading zeros stripped, non-zero, bounded
+    length) or "". No int(): an unbounded digit string must not raise."""
+    s = str(value or "").strip()
+    if not re.fullmatch(r"[0-9]+", s):
+        return ""
+    s = s.lstrip("0")
+    return s if 0 < len(s) <= 19 else ""
+
+
 def key_for(kind, title, year=0, tmdb=""):
     """The cache key of a title: 'movie|tmdb:949', or 'show|t:breaking bad|2008' without a TMDB id."""
-    tmdb = str(tmdb or "").strip()
-    if re.fullmatch(r"[0-9]+", tmdb) and int(tmdb):
-        return "%s|tmdb:%s" % (kind, int(tmdb))
+    canon = _canon_tmdb(tmdb)
+    if canon:
+        return "%s|tmdb:%s" % (kind, canon)
     return "%s|t:%s|%s" % (kind, _SPACE.sub(" ", (title or "").strip().lower()), int(year or 0) or "")
 
 
@@ -373,8 +383,9 @@ class MetadataSync:
         number = 1 if kind == "movie" else 2
         year = _safe_year(query.get("year")) or 0
         found = []
-        if str(query.get("tmdb") or "").isdigit():
-            found = self._get("/library/metadata/matches", {"type": number, "guid": "tmdb://%s" % query["tmdb"]},
+        _canon = _canon_tmdb(query.get("tmdb"))
+        if _canon:
+            found = self._get("/library/metadata/matches", {"type": number, "guid": "tmdb://%s" % _canon},
                               token).get("Metadata") or []
             year = 0   # an id match is the title, whatever year the provider wrote
         if not found and query.get("title"):

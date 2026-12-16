@@ -326,7 +326,11 @@ class Facts:
         with self._lock:
             known = self._data.get("%s:%s:%s" % (provider_id, kind, item_id)) or {}
         duration = known.get("duration")
-        return duration / 1000.0 if isinstance(duration, (int, float)) and duration > 0 else None
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool) and 0 < duration < 10 ** 12:
+            return duration / 1000.0
+        ms = known.get("duration_ms")   # the alias the library also accepts (milliseconds, as duration)
+        return ms / 1000.0 if isinstance(ms, (int, float)) and not isinstance(ms, bool) \
+            and 0 < ms < 10 ** 15 else None
 
     def get(self, part):
         info = self._info(part)

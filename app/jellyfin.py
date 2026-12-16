@@ -458,7 +458,7 @@ class Jellyfin:
         identity = _dest_identity(cfg.get(self.DEST) or {})
 
         def stamped(record):
-            return str(record.get("dest_url") or "").strip().rstrip("/")
+            return _str_or_empty(record.get("dest_url")).rstrip("/")
 
         if identity:
             if stamped(entry) == identity:
@@ -751,9 +751,8 @@ class Jellyfin:
                 # Authorize when either whole record (block or state) is stamped for the
                 # current destination — _live_recorded prefers the state record, so a
                 # stale block stamp must not veto discovery the state record authorizes.
-                _dests = {str(d).strip().rstrip("/") for d in
-                          (before_blk.get("dest_url"),
-                           ((self.state.get("livetv") or {}).get(lineup_id) or {}).get("dest_url")) if d}
+                _dests = {x for x in (_str_or_empty(before_blk.get("dest_url")).rstrip("/"),
+                                      _str_or_empty(((self.state.get("livetv") or {}).get(lineup_id) or {}).get("dest_url")).rstrip("/")) if x}
                 # Authorized by: the sweep (expected_block given — deleted-lineup cleanup
                 # by our Url convention), a record stamped for this destination, or a
                 # partial recorded id. A fresh unstamped {} opt-in authorizes nothing: a
@@ -848,7 +847,7 @@ class Jellyfin:
                 # (An unstamped block is not stale by this test: a recreated lineup's fresh
                 # {} opt-in carries no stamp yet and must survive — the ids guard below
                 # already protects it whenever anything was actually deleted remotely.)
-                blk_dest = str(blk.get("dest_url") or "").strip().rstrip("/")
+                blk_dest = _str_or_empty(blk.get("dest_url")).rstrip("/")
                 if blk_dest and blk_dest != _dest_identity(settings) and \
                         (blk.get("tuner_id") or "") != tuner_id:
                     lu.pop(self.DEST, None)

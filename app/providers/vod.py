@@ -266,10 +266,19 @@ def copy_language(item):
     return ""
 
 
+def _canon_tmdb(value):
+    """Canonical TMDB id (ASCII digits, leading zeros stripped, non-zero, bounded) or ""."""
+    s = str(value or "").strip()
+    if not re.fullmatch(r"[0-9]+", s):
+        return ""
+    s = s.lstrip("0")
+    return s if 0 < len(s) <= 19 else ""
+
+
 def _title_key(item, kind):
-    tmdb = str(item.get("tmdb") or "").strip()
-    if re.fullmatch(r"[0-9]+", tmdb) and int(tmdb):
-        return (kind, "tmdb", str(int(tmdb)))
+    tmdb = _canon_tmdb(item.get("tmdb"))
+    if tmdb:
+        return (kind, "tmdb", tmdb)
     name = re.sub(r"^\s*[^:|]{1,6}[:|]\s+", "", str(item.get("name") or ""))   # a tag prefix ("4K:", "FR:")
     name = re.sub(r"\(\d{4}\)|\[[^\]]*\]", "", name)
     norm = re.sub(r"[^a-z0-9]", "", name.lower())

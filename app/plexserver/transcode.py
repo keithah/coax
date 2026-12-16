@@ -176,8 +176,9 @@ def plan(facts, query, fields):
         if quality is not None and 0 <= quality < len(QUALITY_BITRATES):
             max_rate = QUALITY_BITRATES[quality]
     source_rate = _int(facts.get("bitrate"))
-    hdr = bool(video.get("DOVIPresent")) or _s(video.get("colorTrc")) in HDR_TRC
-    ten_bit = "10" in _s(video.get("pixelFormat")) or (_int(video.get("bitDepth")) or 8) > 8
+    hdr = bool(video.get("DOVIPresent")) or _s(video.get("colorTrc") or video.get("color_trc")) in HDR_TRC
+    ten_bit = "10" in _s(video.get("pixelFormat") or video.get("pixel_format")) \
+        or ((_int(video.get("bitDepth")) or _int(video.get("bit_depth"))) or 8) > 8
     copy_video = (str(query.get("directStream", "1")) != "0" and codec in takes_video
                   and not (codec == "h264" and ten_bit)
                   and not (asked_height and source_height and asked_height < source_height)
