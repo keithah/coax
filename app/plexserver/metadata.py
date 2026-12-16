@@ -189,6 +189,10 @@ class MetadataSync:
         """Every title the library holds: {key: {"kind", "title", "year", "tmdb"}}. Rebuilds the queue."""
         with self._lock:
             self._catalog = dict(catalog)
+            kept = {k: v for k, v in self._items.items() if k in self._catalog}   # titles gone for good leave the cache too
+            if len(kept) != len(self._items):
+                self._items = kept
+                self._dirty = True
         self._requeue()
         self._wake.set()
 

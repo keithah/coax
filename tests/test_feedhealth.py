@@ -153,6 +153,16 @@ class FeedHealthTest(unittest.TestCase):
             h.undo(items[0]["id"])   # the note that created the live block
         self.assertFalse(h.is_blocked(5, K("main"), now=2000))
 
+    def test_block_with_duplicate_refs_never_deletes_or_merges_copies(self):
+        # Round 47: a legacy stored duplicate pair survives a block untouched (count and flags).
+        st, h = self.make("main", "b2")
+        st.cfg["channels"][0]["streams"].append({"provider": "p1", "stream_id": "main", "disabled": True})
+        h.problem(5, K("main"), "placeholder", now=1000)
+        streams = st.cfg["channels"][0]["streams"]
+        self.assertEqual([(s["stream_id"], bool(s.get("disabled"))) for s in streams],
+                         [("main", False), ("b2", False), ("main", True)])
+        self.assertTrue(h.is_blocked(5, K("main"), now=1000))
+
     def test_dismiss_and_clear(self):
         st, h = self.make("main", "b2", "b3")
         h.problem(5, K("b2"), "placeholder", now=1000)

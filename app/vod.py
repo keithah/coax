@@ -1075,8 +1075,10 @@ class Library:
             if not show.get("genres") and found.get("genre_ids"):
                 show["genres"] = [TMDB_GENRES[g] for g in found["genre_ids"] if g in TMDB_GENRES][:5]
         hidden_ok = True
+        named_ok = False
         try:
             self._call(cfg, "PUT", "/dvr/groups/%s" % gid, show_body(show, found), timeout=CREATE_TIMEOUT)
+            named_ok = True
             if gid not in pl.visible_shows:
                 hidden_ok = False
                 self._call(cfg, "PUT", "/dvr/groups/%s/visibility/hidden" % gid, timeout=CREATE_TIMEOUT)
@@ -1084,8 +1086,18 @@ class Library:
         except Exception as exc:  # noqa: BLE001 - its TMDB match below still names it
             log.warning("VOD: could not name show %s in Channels DVR: %s", show["name"], exc)
         with self._state_lock:
-            st["groups"][gid] = 1
-            if gid not in pl.visible_shows and hidden_ok:   # else _visibility hides it on the next sync
+            if named_ok:
+                st["groups"][gid] = 1
+                unnamed = st.get("unnamed_groups") or []
+                if gid in unnamed:
+                    unnamed.remove(gid)
+            else:
+                # Not named: remembered and retried from _visibility (only first-episode creation
+                # calls this otherwise, so a failed naming would never be tried again).
+                unnamed = st.setdefault("unnamed_groups", [])
+                if gid not in unnamed:
+                    unnamed.append(gid)
+            if named_ok and gid not in pl.visible_shows and hidden_ok:   # else _visibility hides it on the next sync
                 hidden = st.setdefault("hidden_shows", [])
                 if gid not in hidden:
                     hidden.append(gid)
@@ -1094,6 +1106,10 @@ class Library:
     def _visibility(self, cfg, pid, pl):
         """Show or hide existing items when a group's choice changed. Only changes are sent."""
         st = self._pstate(pid)
+        for gid in list(st.get("unnamed_groups") or []):   # naming a show failed earlier: try again now
+            if gid in pl.shows:
+                self._new_show(cfg, pid, pl, gid)
+            st = self._pstate(pid)
         files = {fid: rel for rel, fid in st["files"].items() if rel in pl.files}
         want = {fid for fid, rel in files.items() if rel not in pl.visible}
         done = set(st.get("hidden") or []) & set(files)

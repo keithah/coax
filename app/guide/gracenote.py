@@ -409,7 +409,11 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
                 log.warning("Could not refresh the channel numbers of lineup %s: %s", lineup_id, e)
             finally:
                 _numbers_busy.discard(lineup_id)
-        threading.Thread(target=refresh, daemon=True, name="lineup-numbers").start()
+        try:
+            threading.Thread(target=refresh, daemon=True, name="lineup-numbers").start()
+        except RuntimeError as exc:   # thread creation refused: freeing the busy flag must not leak
+            _numbers_busy.discard(lineup_id)
+            log.warning("Could not start the channel-numbers refresh for lineup %s: %s", lineup_id, exc)
     return data
 
 

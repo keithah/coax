@@ -222,8 +222,11 @@ class XtreamTests(unittest.TestCase):
             listener.close()
 
     def test_redact(self):
+        # Round 47: usernames and tokens are masked like passwords, in queries and Xtream paths.
         self.assertEqual(net.redact("http://h/?username=u&password=abc&x=1"),
-                         "http://h/?username=u&password=********&x=1")
+                         "http://h/?username=********&password=********&x=1")
+        self.assertEqual(net.redact("http://h/live/someuser/secretpw/1.ts"),
+                         "http://h/live/********/1.ts")
 
 
 if __name__ == "__main__":

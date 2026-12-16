@@ -103,21 +103,26 @@ def start_guide(store, prepare=lambda: None):
         return None
 
 
+_SPORTS_STOP = threading.Event()
+
+
 def start_sports(store, health=None, first=60, every=3600):
     """Refresh the sports index shortly after start, then hourly, in its own thread (never on a request), and plan
     the game channels after each refresh. Also after the intermediate cold-start publish (so imminent games get
     channels without waiting for the full build), and promptly on config changes (so a disabled stream leaves
     the game channels, and new team event groups seed their follows) without refreshing the index again."""
+    holder = {}
     def run():
         wake = threading.Event()   # the config listener only wakes this thread: planning reads the index and
                                    # can rebuild lineup XMLTV, too much for a saver's thread
+        holder["wake"] = wake
         def planned():
             channels.seed_follows(store)                  # never raises
             channels.plan(store.get(), health=health)     # never raises
 
         store.listeners.append(lambda _old, _new: wake.set())
-        time.sleep(first)
-        while True:
+        _SPORTS_STOP.wait(first)
+        while not _SPORTS_STOP.is_set():
             try:    # the imports too: a pass that fails is logged and the next one tries again
                 index = importlib.import_module("app.sports.index")
                 channels = importlib.import_module("app.sports.channels")
@@ -130,7 +135,7 @@ def start_sports(store, health=None, first=60, every=3600):
             # A config save re-plans promptly; only the hourly timer refreshes the index. Saves arrive in
             # bursts (feed-health reorders, autosaves): coalesce briefly before planning.
             due = time.monotonic() + every   # a save must not restart the hour: hourly saves stopped every refresh
-            while wake.wait(max(0.0, due - time.monotonic())):
+            while not _SPORTS_STOP.is_set() and wake.wait(max(0.0, due - time.monotonic())):
                 wake.clear()
                 time.sleep(0.25)
                 wake.clear()
@@ -140,6 +145,7 @@ def start_sports(store, health=None, first=60, every=3600):
                     log.exception("sports pass failed")
     try:
         thread = threading.Thread(target=run, name="sports-index", daemon=True)
+        thread._wake_ref = holder
         thread.start()
         return thread
     except Exception:  # noqa: BLE001 - coax works without the sports index
@@ -218,6 +224,9 @@ def main(argv=None):
     if hub is not None:
         hub.port = port
         hub._config()   # learns the line logins now, so logs are masked from the first provider refresh
+        _hubmod = sys.modules.get("app.hub")
+        if _hubmod is not None:   # re-learn log redaction secrets on every save (credential rotation)
+            store.listeners.append(lambda _o, _n: _hubmod._learn_secrets(_n))
         try:
             importlib.import_module("app.providers.xtream").BUSY_LINES[0] = hub.busy_lines
         except Exception:  # noqa: BLE001 - catalog calls then use the first line
@@ -349,6 +358,23 @@ def main(argv=None):
                 scheduler.stop(2)
         except Exception:  # noqa: BLE001
             log.exception("error stopping the scheduler")
+        _SPORTS_STOP.set()
+        _ref = getattr(app.sports, "_wake_ref", None)
+        _wake = _ref.get("wake") if isinstance(_ref, dict) else _ref
+        if _wake is not None:
+            _wake.set()
+        for _mod_name in ("app.snapshots", "app.cleanup"):
+            try:
+                _mod = sys.modules.get(_mod_name)
+                if _mod is not None and callable(getattr(_mod, "stop", None)):
+                    _mod.stop()
+            except Exception:  # noqa: BLE001
+                log.exception("error stopping %s", _mod_name)
+        if app.dvrmon is not None:
+            try:
+                app.dvrmon.stop()
+            except Exception:  # noqa: BLE001
+                log.exception("error stopping the DVR monitor")
         if hub is not None:
             for name in ("shutdown", "close", "stop"):
                 func = getattr(hub, name, None)

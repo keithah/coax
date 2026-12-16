@@ -462,8 +462,8 @@ def _url(value, what, required=False):
     if required:
         _require(value.strip() != "", "%s is required" % what)
     if value.strip():
-        _require(re.match(r"^https?://[^\s/]+", value.strip()) is not None,
-                 "%s must start with http:// or https://" % what)
+        _require(not any(c.isspace() for c in value) and re.match(r"^https?://[^\s/]+", value.strip()) is not None,
+                 "%s must start with http:// or https:// and contain no whitespace" % what)
 
 
 def _media_folders(settings, dest):
@@ -541,6 +541,7 @@ def validate(cfg):
     server = cfg.get("server")
     _require(isinstance(server, dict), "server must be an object")
     _int_in(server.get("port"), 1, 65535, "server.port")
+    _require(server["port"] != 7781, "server.port must not be 7781 (the tunnel listener)")
     _url(server.get("base_url", ""), "server.base_url")
     _num_in(server.get("new_client_behind_seconds"), 0, 600, "server.new_client_behind_seconds")
     _num_in(server.get("channel_shutdown_delay"), 0, 3600, "server.channel_shutdown_delay")
@@ -569,8 +570,7 @@ def validate(cfg):
     _require(isinstance(plex.get("convert", True), bool), "plex.convert must be true or false")
     _require(isinstance(plex.get("convert_old_formats", False), bool), "plex.convert_old_formats must be true or false")
     _int_in(plex.get("port"), 1, 65535, "plex.port")
-    if plex_available():   # without Plex nothing listens on plex.port, and Settings does not show it
-        _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
+    _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
     _str(plex.get("identity_dir"), "plex.identity_dir")
     _url(plex.get("identity_url", ""), "plex.identity_url", required=plex["enabled"])
     if plex["enabled"]:
@@ -657,6 +657,11 @@ def validate(cfg):
             line_ids.add(lid)
             for key in ("name", "server", "username", "password", "search", "replace"):
                 _str(line.get(key), "%s line %s: %s" % (label, lid, key))
+            if (line.get("server") or "").strip():
+                _require(not any(c.isspace() for c in line["server"]),
+                         "%s line %s: server must contain no whitespace" % (label, lid))
+                if "://" in line["server"]:
+                    _url(line["server"], "%s line %s: server" % (label, lid))
             _int_in(line.get("max_streams"), 0, 1000, "%s line %s: max streams" % (label, lid))
             if provider["type"] == "xtream":
                 _require(line["username"].strip() != "", "%s line %s: username is required" % (label, lid))
@@ -981,6 +986,7 @@ class ConfigStore:
         self.data_dir = os.path.dirname(os.path.abspath(path))
         self._lock = threading.RLock()
         self._cfg = None
+        self._gen = 0   # bumped on every swap: a listener notification for a superseded save is dropped
         # Change hooks: each is called as listener(old_cfg, new_cfg) after update() or replace() swaps in a config.
         self.listeners = []
 
@@ -1056,7 +1062,9 @@ class ConfigStore:
             validate(cfg)
             self._write(cfg)
             old, self._cfg = self._cfg, cfg
-        self._notify(old, cfg)
+            self._gen += 1
+            gen = self._gen
+        self._notify(old, cfg, gen)
         return result
 
     def replace(self, new_cfg):
@@ -1077,11 +1085,17 @@ class ConfigStore:
             validate(new_cfg)
             self._write(new_cfg)
             old, self._cfg = self._cfg, new_cfg
-        self._notify(old, new_cfg)
+            self._gen += 1
+            gen = self._gen
+        self._notify(old, new_cfg, gen)
         return new_cfg
 
-    def _notify(self, old_cfg, new_cfg):
-        """Tell every listener about a new config. A failing listener is logged, never raised."""
+    def _notify(self, old_cfg, new_cfg, gen=None):
+        """Tell every listener about a new config. A failing listener is logged, never raised.
+        A notification whose generation a newer save has superseded is dropped: listeners apply
+        the pair they are given, so delivering it late would flip state back to an older config."""
+        if gen is not None and gen != self._gen:
+            return
         for listener in list(self.listeners):
             try:
                 listener(old_cfg, new_cfg)

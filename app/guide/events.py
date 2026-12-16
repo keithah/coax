@@ -1229,10 +1229,8 @@ class Guide:
                     changed = True
         if changed:
             try:
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path + ".tmp", "w", encoding="utf-8") as f:
-                    json.dump(known, f, ensure_ascii=False, sort_keys=True)
-                os.replace(path + ".tmp", path)
+                from app.providers import catalog
+                catalog.atomic_write_json(path, known)   # unique temp + replace: concurrent Guides can't corrupt it
             except OSError as exc:
                 log.warning("could not keep the Gracenote team list: %s", exc)
         return known
@@ -1423,11 +1421,8 @@ class Espn:
             log.warning("ESPN team list %s not read (%s)%s", path, exc, "; using the last copy" if stored else "")
             return (stored or {}).get("teams") or []
         try:
-            os.makedirs(os.path.dirname(cache), exist_ok=True)
-            tmp = cache + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"fetched_at": _time_now(), "teams": teams}, f)
-            os.replace(tmp, cache)
+            from app.providers import catalog
+            catalog.atomic_write_json(cache, {"fetched_at": _time_now(), "teams": teams})
         except OSError as exc:
             log.warning("could not keep the ESPN team list %s: %s", path, exc)
         return teams

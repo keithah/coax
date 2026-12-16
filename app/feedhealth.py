@@ -330,6 +330,8 @@ class FeedHealth:
             keys = [_key(s) for s in streams]
             if old not in keys or new not in keys or keys.index(new) < keys.index(old):
                 return None
+            if len(set(keys)) != len(keys):
+                return None   # duplicated refs: key-based reordering would delete copies — leave the order alone
             if self._fc_main(cfg, ch) == old:
                 return None   # an FC main stream is never moved down
             if self._top_main(cfg, ch) == old and new[0] != old[0]:
@@ -498,6 +500,11 @@ class FeedHealth:
                 fc = top   # kept first while paused: told like a paused FC main
             done.update(old=keys, new=new, name=chan.get("name"), fc=fc,
                         main_old=live[0] if live else None, main_new=order[0] if order else None)
+            if len(set(keys)) != len(keys):
+                # Duplicated refs: key-based rebuilds delete copies and merge flags — the block
+                # stands but the stored streams stay exactly as they are (no reorder, no move).
+                done.update(new=keys, main_new=done["main_old"])
+                return True
             if new == keys:
                 return True
             by = {_key(s): s for s in streams}

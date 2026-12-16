@@ -3,7 +3,7 @@ import { api, ApiError } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, switchHtml, checkHtml, fmtAgo, fmtInt, debounce } from "../ui.js";
 import { invalidate, loadConfig, normalizeGroups } from "../state.js";
 
-let root, providers = [], plexAvailable = false, loadGen = 0, loadFailed = false;
+let root, providers = [], plexAvailable = false, loadGen = 0, loadFailed = false, pageGen = 0;
 
 // Plex exists only when coax runs with PLEX=1; without it, no text on this page mentions Plex.
 const plexPlace = () => (plexAvailable ? "Plex, " : "");
@@ -26,7 +26,7 @@ export async function mount(el) {
   root.onchange = onPower;
   await load();
 }
-export function unmount() {}
+export function unmount() { loadGen++; pageGen++; }   // a load/save finishing after leaving toasts and renders nowhere
 
 async function load() {
   const gen = ++loadGen;   // a load overtaken by a newer one (or by a move) never renders its older list
@@ -335,6 +335,7 @@ function editModal(p) {
     try { showTest(await api.testDraft(b)); } catch (err) { toastError("Test failed", err); }
   });
   $("[data-save]", el).onclick = (e) => busy(e.currentTarget, async () => {
+    const gen = pageGen;
     const b = collect(); const bad = validate(b);
     if (bad) { toast("Check the form", bad, "warn"); return; }
     try {
@@ -344,12 +345,14 @@ function editModal(p) {
       toast(p ? "Provider saved" : "Provider added", b.name, "ok");
       await load();
       if (!p && saved?.id) {
+        if (gen !== pageGen) return;   // left meanwhile: no Groups modal over another page
         toast("Fetching catalog", "Then pick the groups to bring in.", "info");
         try { await api.refreshProvider(saved.id); } catch (err) { toastError("First refresh failed", err); }
         await load();
+        if (gen !== pageGen) return;
         groupsModal(providers.find((x) => x.id === saved.id) || saved);
       }
-    } catch (err) { toastError("Could not save provider", err); }
+    } catch (err) { if (gen === pageGen) toastError("Could not save provider", err); }
   });
 }
 

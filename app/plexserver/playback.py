@@ -231,6 +231,17 @@ class Facts:
         self._flush_pending = False           # a deferred throttled write is scheduled
         self._data = self._read()
 
+    def prune(self, keep):
+        """Drop probed facts for parts no longer in the library (keep: part ids as strings)."""
+        with self._lock:
+            before = len(self._data)
+            self._data = {k: v for k, v in self._data.items() if str(k) in keep}
+            self._failed = {k: v for k, v in self._failed.items() if str(k) in keep}
+            dropped = before - len(self._data)
+        if dropped:
+            with self._lock:
+                self._save_locked()
+
     def _read(self):
         try:
             with open(self.path, "rb") as handle:

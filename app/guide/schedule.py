@@ -277,7 +277,8 @@ def sportsdb_leagues(key, get_json=None):
 
 def _sportsdb_game(e):
     try:
-        start = datetime.datetime.fromisoformat(e["strTimestamp"]).replace(tzinfo=datetime.timezone.utc)
+        at = datetime.datetime.fromisoformat(e["strTimestamp"])
+        start = at.astimezone(datetime.timezone.utc) if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)
     except (KeyError, TypeError, ValueError):
         return None
     if str(e.get("strPostponed") or "").lower() == "yes" or not e.get("idEvent"):

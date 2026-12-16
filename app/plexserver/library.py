@@ -405,6 +405,11 @@ class PlexLibrary:
         with self._build_lock:
             self._snap = self._build(self._snap)
             self._checked = time.monotonic()
+        if self.facts is not None and hasattr(self.facts, "prune"):
+            try:
+                self.facts.prune({str(k) for k in self._snap.by_key})
+            except Exception:  # noqa: BLE001 - the cache prune is a bonus; the library serves without it
+                log.exception("Plex library: could not prune the media facts cache")
 
     def _current(self):
         snap = self._snap

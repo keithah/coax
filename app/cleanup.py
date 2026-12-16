@@ -24,6 +24,12 @@ import time
 log = logging.getLogger("coax.cleanup")
 
 CLEANUP_INTERVAL = 24 * 3600
+_STOP = threading.Event()
+
+
+def stop():
+    """Ask the daily-cleanup loop to end (shutdown)."""
+    _STOP.set()
 DAY = 24 * 3600
 STALE_DAYS = 30
 TMP_DIR = "/tmp"
@@ -147,13 +153,13 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None):
 
 def start(store, data_dir, interval=CLEANUP_INTERVAL):
     def loop():
-        while True:
+        while not _STOP.is_set():
             try:
                 n = run(store.get(), data_dir)
                 if n:
                     log.info("cleanup: removed %d old file%s", n, "" if n == 1 else "s")
             except Exception:  # noqa: BLE001 - cleanup never takes coax down
                 log.exception("cleanup failed")
-            time.sleep(interval)
+            _STOP.wait(interval)
     threading.Thread(target=loop, name="coax-cleanup", daemon=True).start()
     log.info("cleanup: daily, for old engine state and caches")

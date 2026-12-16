@@ -1284,6 +1284,10 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .gd-w .watch-player:not(:fullscreen) { width: min(100%, calc((100vh - 190px) * 16 / 9)); width: min(100%, calc((100dvh - 190px) * 16 / 9)); margin-inline: auto; }
 /* A wide screen with the player in the dialog: the player and its lines on the left, kept in view while the rest
    scrolls; the row, its program, its feeds and the buttons on the right. */
+/* The player block is first in the DOM (tab order follows the wide layout); below 1000px the side stacks above it. */
+@media (max-width: 999px) {
+  .gd-w-cols .gd-w-side { order: -1; }
+}
 @media (min-width: 1000px) {
   .modal:has(.gd-w-slot:not(:empty)) { width: min(1280px, 100%); }
   .gd-w-cols:has(.gd-w-slot:not(:empty)) { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(300px, 1fr); gap: 22px; align-items: start; }
