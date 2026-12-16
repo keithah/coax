@@ -768,11 +768,20 @@ def _add_events(config, lineup_id, writer, event_guide=None):
     hidden = {"coax-%s" % ch.get("id") for ch in config.get("channels") or [] if _is_event_channel(config, ch)}
     channels = [c for c in channels if c.get("id") not in hidden]
     programs = [p for p in programs if p.get("channel") not in hidden]
+    _written_ch = _written_pr = 0
     for elem, out in [(c, writer.channels) for c in channels] + [(p, writer.programmes) for p in programs]:
         elem.tail = "\n"
-        out.write("  " + ET.tostring(elem, encoding="unicode"))
-    writer.channel_count += len(channels)
-    writer.programme_count += len(programs)
+        try:
+            out.write("  " + ET.tostring(elem, encoding="unicode"))
+        except Exception:  # noqa: BLE001 - one bad element must not abort the whole lineup guide
+            log.exception("event guide element for lineup %s could not be written; skipped", lineup_id)
+            continue
+        if out is writer.channels:
+            _written_ch += 1
+        else:
+            _written_pr += 1
+    writer.channel_count += _written_ch
+    writer.programme_count += _written_pr
     for program in programs:    # a channel with an airing has its guide: nothing after this fills it in
         cid = str(program.get("channel") or "")
         if cid.startswith("coax-") and cid[5:].isdigit():
@@ -863,11 +872,22 @@ def _add_games(config, lineup_id, writer, strict=False):
             raise
         log.exception("game channel guide entries for lineup %s failed", lineup_id)
         return
+    _written_ch = _written_pr = 0
     for elem, out in [(c, writer.channels) for c in chans] + [(p, writer.programmes) for p in programs]:
         elem.tail = "\n"
-        out.write("  " + ET.tostring(elem, encoding="unicode"))
-    writer.channel_count += len(chans)
-    writer.programme_count += len(programs)
+        try:
+            out.write("  " + ET.tostring(elem, encoding="unicode"))
+        except Exception:  # noqa: BLE001 - strict callers keep their old file; others skip the one bad element
+            if strict:
+                raise
+            log.exception("game guide element for lineup %s could not be written; skipped", lineup_id)
+            continue
+        if out is writer.channels:
+            _written_ch += 1
+        else:
+            _written_pr += 1
+    writer.channel_count += _written_ch
+    writer.programme_count += _written_pr
 
 
 def refresh_events(config):

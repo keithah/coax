@@ -2404,10 +2404,19 @@ def _stamp(when):
     return when.astimezone(datetime.timezone.utc).strftime("%Y%m%d%H%M%S +0000")
 
 
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+
+
+def _clean_xml(value):
+    """XML 1.0-forbidden characters removed (incl. lone surrogates from JSON \\ud800 escapes):
+    one bad string from a sports page must not make the whole guide unwritable."""
+    return _XML_BAD.sub("", str(value or ""))
+
+
 def _text(parent, tag, text, **attrs):
-    elem = ET.SubElement(parent, tag, attrs)
+    elem = ET.SubElement(parent, tag, {k: _clean_xml(v) for k, v in attrs.items()})
     if text is not None:
-        elem.text = text
+        elem.text = _clean_xml(text)
     return elem
 
 

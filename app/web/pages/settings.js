@@ -981,6 +981,7 @@ const jfSignedIn = () => !!cfg.jellyfin?.token;
 // Connect: a Quick Connect code the user enters in a Jellyfin app (signed in as an administrator); coax polls until
 // it is approved and keeps the token like an API key. The token never reaches this page.
 let jfc = null;   // {id, code, until, timer, state, message}
+let jfConnectGen = 0;   // bumped when a poll completion writes cfg: disconnect compares across its awaits
 function drawJfConnect() {
   const el = $("#jfConnect", root);
   if (!el) return;
@@ -1022,6 +1023,7 @@ function pollJfConnect(c) {
     if (c.state === "done") {
       // The server kept the address and token; the page only learns that a token exists.
       cfg.jellyfin = { ...(cfg.jellyfin || {}), url: fixUrl(draft.jellyfin.url), token: "********", user: r.user || "" };
+      jfConnectGen++;
       invalidate("config");
       loadJellyfinStatus();
     }
@@ -1033,6 +1035,7 @@ function pollJfConnect(c) {
 async function disconnectJellyfin() {
   const tokenAtClick = cfg.jellyfin?.token || "";
   const userAtClick = cfg.jellyfin?.user || "";
+  const genAtClick = jfConnectGen;
   try { await api.jellyfinDisconnect(); }
   catch (e) { toastError("Could not disconnect from Jellyfin", e); return; }
   if ((cfg.jellyfin?.user || "") !== userAtClick) {
@@ -1049,7 +1052,7 @@ async function disconnectJellyfin() {
   // presence (the server clears only the session it logged out).
   let fresh = null;
   try { fresh = (await api.getConfig())?.jellyfin || null; } catch { fresh = null; }
-  if ((cfg.jellyfin?.user || "") !== userAtClick) {
+  if ((cfg.jellyfin?.user || "") !== userAtClick || jfConnectGen !== genAtClick) {
     // The poll callback landed a sign-in during the re-read: local cfg is fresher than
     // the snapshot just fetched — mirror nothing, keep the new sign-in.
     invalidate("config");
