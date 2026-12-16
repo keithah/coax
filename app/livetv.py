@@ -400,6 +400,7 @@ class LiveSyncer:
                     (cfg.get("sports") or {}).get("guide"),
                     (cfg.get("gracenote") or {}).get("regions"),
                     ((cfg.get("channels_dvr") or {}).get("url") or ""),
+                    (cfg.get("transcode") or "off") == "off",   # direct-HLS eligibility reads it (game numbering)
                 )
             if _slice(old_cfg) == _slice(new_cfg):
                 return False
@@ -537,6 +538,9 @@ class LiveSyncer:
                 # and re-Added while this pass waited (or during earlier remove calls)
                 # must not lose its new registration to this sweep's stale snapshot.
                 expected_block = None
+                with self._state_lock:
+                    queued_at_check = self._queue_gen.get(lineup_id, 0)
+                    gone_at_check = self._gone_gen.get(lineup_id, 0)
                 try:
                     now_cfg = self.store.get()
                     now_opted = [l["id"] for l in livetvdocs.dest_lineups(now_cfg, self.dest)]
@@ -559,10 +563,17 @@ class LiveSyncer:
                     # baseline, mark owed) instead of silently discarding the marker and
                     # assuming the old registration still matches. The sweep above already
                     # popped the baseline when the lineup disappeared; pop again for a marker
-                    # restored across a restart, so nothing stale is trusted.
-                    self._gone.discard(lineup_id)
-                    self.baseline.pop(lineup_id, None)
-                    self._owed.add(lineup_id)
+                    # restored across a restart, so nothing stale is trusted. Generation-
+                    # guarded like the top sweep: a delete+seed_gone landing between the
+                    # recheck and here must keep its cleanup marker (and must not gain a
+                    # stuck owed debt for a lineup that no longer exists).
+                    with self._state_lock:
+                        if self._queue_gen.get(lineup_id, 0) != queued_at_check or \
+                                self._gone_gen.get(lineup_id, 0) != gone_at_check:
+                            continue
+                        self._gone.discard(lineup_id)
+                        self.baseline.pop(lineup_id, None)
+                        self._owed.add(lineup_id)
                     self._persist()
                     continue
                 # Present again but NOT opted in (recreated without the dest block): the old
@@ -732,7 +743,18 @@ class LiveSyncer:
         return self.last_result(lineup_id) if result is not None else result
 
     def add(self, lineup_id):
-        """Provision under the sync lock and remember the applied state, so the next pass does not repeat it."""
+        """Provision under the sync lock and remember the applied state, so the next pass does not repeat it.
+        The M8 umbrella covers the WHOLE body: any failure (snapshot, settle, provision) leaves
+        the lineup owed for the next pass instead of escaping with nothing recorded."""
+        try:
+            return self._add_locked(lineup_id)
+        except Exception:
+            with self._state_lock:
+                self._owed.add(lineup_id)
+                self._persist_locked()
+            raise
+
+    def _add_locked(self, lineup_id):
         with self.lock:
             before = self.baseline.get(lineup_id)
             queued_at_start = self._queue_gen.get(lineup_id, 0)

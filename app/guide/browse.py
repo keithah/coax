@@ -369,7 +369,7 @@ class Browser:
         return [{"id": c["id"], "number": c["number"], "name": c["name"], "reason": why}
                 for c, why in [*likely.values(), *rest]]
 
-    def programmes(self, lineup_id, start, stop, include_dvr_hidden=True):
+    def programmes(self, lineup_id, start, stop, include_dvr_hidden=True, cfg=None):
         """{coax channel id: [Program, ...]} of programs overlapping [start, stop) for each coax channel in the
         lineup that has a programme source and at least one programme in the window. Channels with zero programmes
         are absent (omit-empty). Raises KeyError for an unknown lineup (propagated from listed_channels).
@@ -377,7 +377,7 @@ class Browser:
         An export (the livetv and PVR EPG callers): a channel listed in the lineup keeps its programmes even when
         its only Channels DVR copy is turned off there, so include_dvr_hidden defaults True; the Guide page asks
         for rows without them."""
-        cfg = self._get_config()
+        cfg = cfg if cfg is not None else self._get_config()
         listed = {ch["id"] for ch in output.listed_channels(cfg, lineup_id)}
         ch_names = {ch.get("id"): ch.get("name") or "" for ch in cfg.get("channels") or []}
         rows = [row for row in self._all_rows(include_dvr_hidden=include_dvr_hidden, config=cfg)

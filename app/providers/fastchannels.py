@@ -725,7 +725,8 @@ def stream_url(provider, stream_id, line=None):
             raise ProviderError("FastChannels did not answer a moment ago; channel %s has no play address yet"
                                 % stream_id)
         try:
-            play = resolve(provider, stream_id, deadline=time.monotonic() + TUNE_DEADLINE)["play_url"]
+            play = resolve(provider, stream_id, deadline=time.monotonic() + TUNE_DEADLINE,
+                           gen=resets(pid))["play_url"]
         except NoPlayUrl:
             raise
         except ProviderError:

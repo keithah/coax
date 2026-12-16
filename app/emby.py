@@ -115,7 +115,7 @@ class Emby(jellyfinmod.Jellyfin):
             stamp = "%s %s %s" % (entry.get("Type") or "", entry.get("Name") or "", entry.get("Id") or "")
             if needle in stamp.lower():
                 return entry.get("Type") or entry.get("Id") or fallback
-        return fallback
+        return None   # undiscoverable: callers preserve a found object's Type on update, fallback only on create
 
     def _live_tuner_type(self, settings):
         return self._live_pick_type(settings, "/LiveTv/TunerHosts/Types", "m3u")   # probe E1 fallback

@@ -158,7 +158,10 @@ def _cache_key(lineup_id, cfg, browser=None):
             if p.get("enabled", True) is not False
         )
         # Per-provider event_groups tags decide slot/team treatment (source-only, events) -> guide content.
-        event_groups_fp = {str(p.get("id")): p.get("event_groups") for p in providers}
+        # Type and selected groups feed the same decisions (FastChannels station selection,
+        # event_group source-only treatment): both belong in the fingerprint.
+        event_groups_fp = {str(p.get("id")): (p.get("type"), p.get("groups"), p.get("event_groups"))
+                           for p in providers}
         regions = (cfg.get("gracenote") or {}).get("regions")
         sports_guide = (cfg.get("sports") or {}).get("guide")
 
@@ -365,8 +368,8 @@ def prepare_lineups(cfg, browser, now=None, only=None, get_cfg=None):
 
         with _guard:
             built = _built_key.get(lineup_id)
-            if built is not None and built == current_key:
-                continue   # key unchanged: nothing to do
+            if built is not None and built == current_key and os.path.exists(path):
+                continue   # key unchanged and the file is there: nothing to do
             lock = _inflight.setdefault(lineup_id, threading.Lock())
 
         # Acquire the lineup's inflight lock, verifying it is still the registered object
@@ -392,8 +395,8 @@ def prepare_lineups(cfg, browser, now=None, only=None, get_cfg=None):
                 built = _built_key.get(lineup_id)
             fresh_cfg = get_cfg() if get_cfg is not None else cfg
             fresh_key = _cache_key(lineup_id, fresh_cfg, browser)
-            if fresh_key is None or built == fresh_key or fresh_key != current_key:
-                continue   # regenerated, uncomputable, or inputs moved on while waiting
+            if fresh_key is None or (built == fresh_key and os.path.exists(path)) or fresh_key != current_key:
+                continue   # regenerated, uncomputable, inputs moved on — or the file was deleted under us: fall through and rebuild
             with _guard:
                 gen_before = _published_gen.get(lineup_id, 0)
             result, written = _generate_written(lineup_id, fresh_cfg, browser, now=now, get_cfg=get_cfg)
@@ -518,8 +521,12 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
     window_start = now - 3 * 3600
     window_stop = now + HORIZON_SECONDS
 
-    # Fetch programmes from browser.
-    found = browser.programmes(lineup_id, window_start, window_stop)
+    # Fetch programmes from browser, from THIS render's config snapshot (membership,
+    # rows and names must be one config, or a mid-render flip mixes two).
+    try:
+        found = browser.programmes(lineup_id, window_start, window_stop, cfg=cfg)
+    except TypeError:
+        found = browser.programmes(lineup_id, window_start, window_stop)   # a stub without the snapshot kwarg
     # found: {coax channel id (int): [Program, ...]}
 
     # Build the listed (non-game) channels from the lineup.

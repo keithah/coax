@@ -93,7 +93,7 @@ PLAYABLE = ("movie", "episode")
 FORWARD_HEADERS = ("Accept", "Accept-Language", "Content-Type", "Range", "User-Agent", "If-None-Match",
                    "If-Modified-Since")
 RETURN_HEADERS = ("Content-Type", "Content-Range", "Accept-Ranges", "Cache-Control", "ETag", "Last-Modified",
-                  "Location", "X-Plex-Protocol")
+                  "Location", "X-Plex-Protocol", "Set-Cookie", "WWW-Authenticate", "Retry-After")
 COMMON_HEADERS = (("X-Plex-Protocol", "1.0"), ("Access-Control-Allow-Origin", "*"),
                   ("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS"),
                   ("Access-Control-Allow-Headers", "*"),
@@ -662,6 +662,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         if not self.path.startswith("/") or self.path.startswith("//"):
             # Only an origin-form path: anything else ("@host/...", "//host/...", a full URL) could steer the
             # sidecar passthrough to another host.
+            self.close_connection = True   # any declared body stays unread
             return self._send(400, b"", None)
         parsed = urllib.parse.urlsplit(self.path)
         self.route_path = parsed.path or "/"
@@ -679,6 +680,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         try:
             length = _int(self.headers.get("Content-Length"), 0)
             if length > MAX_BODY:
+                self.close_connection = True   # body unread: it must not be reparsed as the next request
                 raise Refused(413, "request body is too large")
             if length > 0:
                 self.body = self.rfile.read(length)   # read even when unused: the connection is kept alive
@@ -696,9 +698,14 @@ class PlexHandler(BaseHTTPRequestHandler):
             gate_path = posixpath.normpath(urllib.parse.unquote(self.route_path))
             if not gate_path.startswith("/"):
                 gate_path = "/" + gate_path
-            for candidate in (self.route_path, gate_path):
+            # Raw non-catch-all first, then the canonical spelling, then raw catch-alls:
+            # a catch-all (/library/.*) must not pre-empt the canonical match — an
+            # encoded %2F in a real path would otherwise land on the empty handler.
+            for candidate, catchall in ((self.route_path, False), (gate_path, None), (self.route_path, True)):
                 matched = None
                 for methods, pattern, name, needs in self.COMPILED:
+                    if catchall is not None and (".*" in pattern.pattern) != catchall:
+                        continue
                     match = pattern.match(candidate)
                     if match and lookup in methods:
                         matched = (name, needs, match)
@@ -929,8 +936,18 @@ class PlexHandler(BaseHTTPRequestHandler):
                 raise Refused(404, "Not Found")
         if _args and re.fullmatch(r"/playQueues/\d+/?", self.route_path or ""):
             # A whole-queue DELETE of a local VOD queue forgets it (item deletes above
-            # leave the queue live, as with livetv queues).
-            self.service.queues.forget(int(_args[0]))
+            # leave the queue live, as with livetv queues) — but only for a title this
+            # client's grant may play: queues carry no owner, so the kind check h_queue
+            # applies is what stops one client's token deleting another's TV queue.
+            queue = self.service.queues.get(int(_args[0]))
+            if queue is not None:
+                try:
+                    item = _metadata(self._item(queue[0]))[0]
+                except Exception:  # noqa: BLE001 - unresolvable queue: forget nothing
+                    item = None
+                if item is None or not self._kind_allowed({"type": item.get("type")}):
+                    raise Refused(404, "Not Found")
+                self.service.queues.forget(int(_args[0]))
         self._answer(container())
 
     def h_empty(self, *_args):
@@ -2115,8 +2132,21 @@ class PlexHandler(BaseHTTPRequestHandler):
                 self.service.views.forget_place(key)
         self.h_ack()
 
+    def _livetv_state_report(self):
+        """A scrobble/unscrobble/remove-from-continue naming a livetv item: forward it live-on
+        (like progress/timeline), ack locally live-off. True when handled here."""
+        if not any(_is_livetv_ref(self.query.get(name)) for name in ("key", "uri", "ratingKey")):
+            return False
+        if self._live_on():
+            self._passthrough(self.command)
+        else:
+            self._answer(container())
+        return True
+
     def h_remove_continue(self):
         """Remove from Continue Watching: the title's resume point goes, its watched count stays."""
+        if self._livetv_state_report():
+            return
         key = self._state_key()
         if key is not None:
             self.service.views.forget_place(key)
@@ -2160,20 +2190,20 @@ class PlexHandler(BaseHTTPRequestHandler):
                     plays.app_paused(self.client_address[0], self._timeline_files(key), paused=False)
         if self.query.get("state") == "stopped":
             # The player closed: its conversion and its provider line go at once, not after the idle wait. Only the
-            # title it names: the report can arrive after the next title started.
+            # title it names: the report can arrive after the next title started. An unknown or
+            # livetv-shaped title resolves to no files and stops NOTHING local — never every
+            # conversion/play this viewer has (the next title may already be playing).
             plays = getattr(self.service, "plays", None)
             files = self._timeline_files(key)
             if files:
                 self.service.transcoder.stop_titles(ip, client, [
                     "/vod/%s/%s/%s." % (pid, "e" if kind in ("e", "episode") else "m", item) for pid, kind, item in files])
-            else:
-                self.service.transcoder.stop_viewer(ip, client)
-            if files and plays is not None and hasattr(plays, "stopped_title"):
-                # The title ends now, whichever player reads it (Strimr hands it to Native Player and reports the
-                # stop when the viewer backs out), and that player's stray reads of it are refused.
-                plays.stopped_title(self.client_address[0], files)
-            if plays is not None and hasattr(plays, "stop_idle"):
-                plays.stop_idle(self.client_address[0], files=files or None)
+                if plays is not None and hasattr(plays, "stopped_title"):
+                    # The title ends now, whichever player reads it (Strimr hands it to Native Player and reports the
+                    # stop when the viewer backs out), and that player's stray reads of it are refused.
+                    plays.stopped_title(self.client_address[0], files)
+                if plays is not None and hasattr(plays, "stop_idle"):
+                    plays.stop_idle(self.client_address[0], files=files)
         self._answer(container())
 
     def _state_keys(self):
@@ -2193,10 +2223,14 @@ class PlexHandler(BaseHTTPRequestHandler):
         return []
 
     def h_scrobble(self):
+        if self._livetv_state_report():
+            return
         self.service.views.scrobble(*self._state_keys())
         self._answer(container())
 
     def h_unscrobble(self):
+        if self._livetv_state_report():
+            return
         self.service.views.unscrobble(*self._state_keys())
         self._answer(container())
 
@@ -2229,6 +2263,14 @@ class PlexHandler(BaseHTTPRequestHandler):
                     self.send_header(key, value)
             pending_location = None
             for key in RETURN_HEADERS:
+                if key == "Set-Cookie":
+                    _raw = getattr(resp, "raw", None)
+                    _cookies = _raw.headers.getlist("Set-Cookie") if _raw is not None and hasattr(_raw.headers, "getlist") else []
+                    if not _cookies and resp.headers.get("Set-Cookie"):
+                        _cookies = [resp.headers["Set-Cookie"]]
+                    for cookie in _cookies:   # every cookie, not just the first
+                        self.send_header(key, cookie)
+                    continue
                 value = resp.headers.get(key)
                 if value:
                     if key == "Location":
@@ -2412,6 +2454,7 @@ class PlexService:
         self._httpd = None
         self._port = None
         self._viewers = set()           # addresses that played through this listener, ended when it closes
+        self._vod_was_on = True         # last reconcile's VOD switch: live-only stops fire on the transition only
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stopping = threading.Event()
@@ -2663,18 +2706,25 @@ class PlexService:
                 # URL for either switch): with VOD off but live on, the listener still runs
                 # and serves the merged Live TV providers; both off is the only closed state.
                 self.reason = "switched off in Settings"
+                self._vod_was_on = False
                 self._close_locked()
                 return
             machine = self.certs.identity.machine_id
             if connectmod.is_disconnected(self.data_dir, machine):
                 self.reason = DISCONNECTED
+                self._vod_was_on = False
                 self._close_locked()
                 return
             if not plex.get("enabled"):
                 # Live-only: the listener stays up for Live TV, but VOD playback does not —
-                # stop local plays/conversions now (they would hold provider lines and
-                # their pings could otherwise keep them alive indefinitely).
-                self._stop_local_viewers()
+                # stop local conversions on the transition (they would hold provider
+                # lines and their pings could otherwise keep them alive indefinitely).
+                # Once per transition, not per reconcile round.
+                if self._vod_was_on:
+                    self._stop_local_viewers()
+                self._vod_was_on = False
+            else:
+                self._vod_was_on = True
             if self._httpd is not None and self._port != port:
                 self._close_locked()
             if self._httpd is not None:
@@ -2710,15 +2760,19 @@ class PlexService:
             self._stop_local_viewers(viewers)
 
     def _stop_local_viewers(self, viewers=None):
-        """Stop every local VOD play/conversion for the given viewers (default: all known).
-        Conversions whose client never sent a timeline report are not in _viewers, so the
-        all-viewers stop also stops every conversion outright (their provider lines go)."""
+        """Stop local conversions/plays. viewers=None (the live-only switch): stop every
+        conversion outright — including pre-timeline sessions never added to _viewers —
+        but NOT plays by client IP: Plays.stop_viewer(ip) would end non-Plex plays from
+        the same household address too; Plex part plays wind down via the VOD-off part
+        refusals and their own idle timers. An explicit viewers set (listener close):
+        stop those viewers outright, plays included, over a snapshot (the set is live)."""
         if viewers is None:
             try:
                 self.transcoder.stop_all()
             except Exception:  # noqa: BLE001
                 log.exception("Plex: stopping all conversions at shutdown/live-only switch failed")
-        for viewer in (self._viewers if viewers is None else viewers):
+            return
+        for viewer in list(viewers):
             try:
                 self.transcoder.stop_viewer(viewer)
             except Exception:  # noqa: BLE001 - stopping playback must never break reconcile/close

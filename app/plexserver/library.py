@@ -738,6 +738,14 @@ class PlexLibrary:
                 continue
             try:
                 self._index(pid, shows)
+            except BaseException:
+                # Poisoned scans must not stick: drop the marker (waiters wake and miss
+                # this round) so the NEXT lookup retries the index instead of 404ing
+                # until the catalog signature happens to change.
+                with self._lock:
+                    if self._scanned.get(mark) is done:
+                        self._scanned.pop(mark, None)
+                raise
             finally:
                 done.set()
 

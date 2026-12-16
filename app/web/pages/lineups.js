@@ -447,7 +447,7 @@ async function onClick(e) {
         toast("Synced with Channels DVR", r?.guide_started ? "Channels reloaded and guide download started." : "Channels reloaded.", "ok");
       } catch (err) { toastError("Sync failed", err); }
     });
-    await loadDvr();
+    await loadDvr(loadGen);
   }
   else if (a.dataset.act === "jellyfin") liveModal(l, "jellyfin");
   else if (a.dataset.act === "emby") liveModal(l, "emby");
@@ -458,7 +458,7 @@ async function onClick(e) {
       try { await api["syncLineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); toast(`Synced with ${n} live TV`, "", "ok"); }
       catch (err) { toastError("Sync failed", err); }
     });
-    await loadLive();
+    await loadLive(loadGen);
     watchLive(l, dest);
   }
   else if (a.dataset.act === "jellyfin-remove" || a.dataset.act === "emby-remove") {

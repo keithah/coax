@@ -247,13 +247,15 @@ def release(provider_id, forget=False):
     from it any more. A channel turned on by hand was never coax's and stays on. Uses the address the last sync saw.
     forget: the provider was deleted, so its state file goes once nothing is left to turn off. Returns an error text."""
     pid = str(provider_id)
+    gen = fastchannels.resets(pid)   # the incarnation this release belongs to (see reconcile)
     with fastchannels.state_lock(pid):
         state = fastchannels.load_state(pid)
     owned = {str(i) for i in state["owned"]}
     if not owned or not state["server"]:
         if forget:
             with fastchannels.state_lock(pid):
-                fastchannels.forget(pid)
+                if fastchannels.resets(pid) == gen:
+                    fastchannels.forget(pid)
         return ""
     provider = {"id": pid, "type": "fastchannels", "server": state["server"]}
     errors, left, done = [], set(), 0
@@ -278,6 +280,8 @@ def release(provider_id, forget=False):
     if errors:
         log.warning("FastChannels release of provider %s: %s", pid, "; ".join(errors))
     with fastchannels.state_lock(pid):
+        if fastchannels.resets(pid) != gen:
+            return "; ".join(errors)   # repointed mid-release: the new server's state is not ours to rewrite/forget
         if forget and not left:
             fastchannels.forget(pid)
         else:
@@ -390,8 +394,14 @@ def _fc_providers(cfg):
 
 
 def _fingerprint(cfg):
-    """What a reconcile depends on in the config: each switched-on FC provider's address and desired ids."""
-    return {p.get("id"): (p.get("server"), frozenset(desired(cfg, p.get("id")))) for p in _fc_providers(cfg)}
+    """What a reconcile depends on in the config: each switched-on FC provider's address, its DRM
+    bridge line's address (bridged() reads it: adding/removing the bridge line must schedule a
+    pass), and desired ids."""
+    def _bridge_server(p):
+        line = fastchannels.bridge_line(p)
+        return (line.get("server") or "").strip() if line else ""
+    return {p.get("id"): (p.get("server"), _bridge_server(p), frozenset(desired(cfg, p.get("id"))))
+            for p in _fc_providers(cfg)}
 
 
 class FcSync:

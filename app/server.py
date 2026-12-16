@@ -3674,7 +3674,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_dvradm_client_settings(self, cid):
         # One path segment (the route forbids a literal slash); a dot segment is not a client.
-        # app.dvradmin quotes the segment, so anything else percent-encoded stays one segment upstream.
+        # The segment arrives percent-encoded (api.js enc()s it): decode once here —
+        # app.dvradmin quotes it again for upstream, so passing it raw double-encodes.
+        cid = urllib.parse.unquote(cid)
         if cid in (".", ".."):
             raise not_found("unknown Channels DVR client %s" % (cid,))
         return self._dvradm("client_settings", cid)

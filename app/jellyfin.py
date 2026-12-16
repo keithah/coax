@@ -521,7 +521,8 @@ class Jellyfin:
             # I1: only a tuner actually found in GET-first may be updated by Id. Sending a recorded
             # Id the server no longer has creates nothing server-side (a phantom record, owed forever).
             payload.update({"Id": (tuner or {}).get("Id") or "",
-                            "Type": self._live_tuner_type(settings), "Url": m3u_url, "FriendlyName": name,
+                            "Type": self._live_tuner_type(settings) or (tuner or {}).get("Type") or "m3u",
+                            "Url": m3u_url, "FriendlyName": name,
                             "TunerCount": 0, "AllowStreamSharing": True,
                             "ImportFavoritesOnly": False, "EnableStreamLooping": False})
             # Persist the Urls being attempted BEFORE the create POST: if the answer is
@@ -553,7 +554,8 @@ class Jellyfin:
             # lose the only reference to the old guide if that update fails (Retry then adopts
             # it by Id/path and re-points it; Remove in the window can still delete it).
             tuner_fields = {"tuner_id": tuner_id, "name": name, "url": m3u_url, "xmltv_url": xml_url,
-                            "base_url": ((cfg.get("server") or {}).get("base_url") or "")}
+                            "base_url": ((cfg.get("server") or {}).get("base_url") or ""),
+                            "programmes_at": ""}   # re-provisioning: stale readiness clears until the poll re-confirms
             if recorded_guide:
                 # Seed the chosen guide id into the state entry whatever it held before
                 # (another destination's guide, or nothing): this save re-stamps the entry
@@ -585,7 +587,8 @@ class Jellyfin:
             gpayload = dict(guide or {})
             # I1 twin: only a guide actually found may be updated by Id; otherwise create ("").
             gpayload.update({"Id": (guide or {}).get("Id") or "",
-                             "Type": self._live_guide_type(settings), "Path": xml_url,
+                             "Type": self._live_guide_type(settings) or (guide or {}).get("Type") or "xmltv",
+                             "Path": xml_url,
                              "EnableAllTuners": False, "EnabledTuners": [tuner_id]})
             answer = self._live_call(settings, "POST", "/LiveTv/ListingProviders", params=self._live_guide_params(),
                                      body=gpayload, timeout=LIBRARY_TIMEOUT)
@@ -606,25 +609,33 @@ class Jellyfin:
             self.state.setdefault("livetv", {})[lineup_id] = entry
             self._save()
             raise
+        if not _still_same_lineup():
+            raise JellyfinError("%s changed during provisioning; retrying" % lineup_id, 409)
         self._live_after_provision(settings, lineup_id, dest_url=dest_url)
-        programmes_at = self._live_poll_programmes(settings)
-        if programmes_at:
+        programmes_at = self._live_poll_programmes(settings, tuner_id)
+        if programmes_at and _still_same_lineup():
             self._live_save(lineup_id, dest_url=dest_url, programmes_at=programmes_at,
                             updated_at=_iso(time.time()))
         entry = self.state["livetv"][lineup_id]
         return {"created": created, "tuner_id": entry.get("tuner_id", ""), "guide_id": entry.get("guide_id", ""),
                 "name": entry.get("name", name), "url": m3u_url, "xmltv_url": xml_url,
-                "programmes_at": entry.get("programmes_at")}
+                "programmes_at": entry.get("programmes_at") or None}
 
-    def _live_poll_programmes(self, settings):
-        """Poll until the server reports guide programmes (its saves queue the guide refresh). Bounded; None on timeout."""
+    def _live_poll_programmes(self, settings, tuner_id=""):
+        """Poll until the server reports guide programmes (its saves queue the guide refresh). Bounded; None on timeout.
+        Channel evidence is scoped to this tuner when items carry a TunerId; server-wide
+        GuideInfo dates alone never confirm THIS lineup's guide."""
         for attempt in range(GUIDE_POLL_TRIES):
             try:
                 channels = self._live_call(settings, "GET", "/LiveTv/Channels")
                 if isinstance(channels, dict):
                     channels = channels.get("Items") or []
                 if channels:
-                    return _iso(time.time())
+                    if tuner_id and any(isinstance(c, dict) and "TunerId" in c for c in channels):
+                        if any(isinstance(c, dict) and c.get("TunerId") == tuner_id for c in channels):
+                            return _iso(time.time())
+                    else:
+                        return _iso(time.time())
                 info = self._live_call(settings, "GET", "/LiveTv/GuideInfo")
                 if isinstance(info, dict) and info.get("StartDate") and info.get("EndDate"):
                     return _iso(time.time())
@@ -802,7 +813,8 @@ class Jellyfin:
         # One whole record (see _live_recorded): ids and their destination stay together.
         tuner_id, guide_id = self._live_recorded(cfg, lineup_id)
         out = {"in_server": False, "tuner_id": tuner_id, "guide_id": guide_id,
-               "programmes_at": entry.get("programmes_at"), "shadowed": False, "error": entry.get("error", "")}
+               "programmes_at": None if stale_dest else entry.get("programmes_at"),
+               "shadowed": False, "error": entry.get("error", "")}
         if not (settings.get("url") or "").strip() or not self._token(settings):
             return out
         try:
@@ -1448,7 +1460,9 @@ class Jellyfin:
             raise JellyfinError("enter Jellyfin's address first, like http://192.168.1.50:8096")
         # Baseline BEFORE the Initiate call: reading it after would adopt a key saved
         # concurrently with the initiate as the baseline, and completion would clear it.
-        api_key_at_start = (self.store.get().get("jellyfin") or {}).get("api_key") or ""
+        _jf0 = self.store.get().get("jellyfin") or {}
+        api_key_at_start = _jf0.get("api_key") or ""
+        token_at_start = _jf0.get("token") or ""
         answer = self._call({"url": url}, "POST", "/QuickConnect/Initiate", timeout=10)
         if not isinstance(answer, dict) or not answer.get("Secret") or not answer.get("Code"):
             raise JellyfinError("Jellyfin did not start Quick Connect: turn it on in Dashboard, General")
@@ -1461,7 +1475,7 @@ class Jellyfin:
                              "started": now,
                              # What completion must not clobber: a url/key saved after this
                              # sign-in started (see keep() in quick_connect_poll).
-                             "api_key_at_start": api_key_at_start}
+                             "api_key_at_start": api_key_at_start, "token_at_start": token_at_start}
         return {"id": sid, "code": str(answer["Code"])}
 
     def quick_connect_poll(self, sid):
@@ -1502,7 +1516,8 @@ class Jellyfin:
             # still applies, as before.)
             stored_url = str(jellyfin.get("url") or "").strip().rstrip("/")
             if (stored_url and stored_url != entry["url"].strip().rstrip("/")) or \
-                    (jellyfin.get("api_key") or "") != entry.get("api_key_at_start", ""):
+                    (jellyfin.get("api_key") or "") != entry.get("api_key_at_start", "") or \
+                    (jellyfin.get("token") or "") != entry.get("token_at_start", ""):
                 superseded.append(True)
                 return
             # The fresh Quick Connect sign-in is now the credential: clear any saved API
@@ -1511,9 +1526,13 @@ class Jellyfin:
         try:
             self.store.update(keep)
             if superseded:
+                # The authenticated session we are not keeping must not be orphaned
+                # admin-capable on the server: end it, like the non-admin path above.
+                self._logout(entry["url"], token)
                 self.log.info(self.LABEL + ": Quick Connect finished but the settings changed meanwhile; kept the saved settings")
                 return {"state": "error", "message": "the settings changed while connecting, so the sign-in was not saved; press Connect again if needed"}
         except Exception as exc:  # noqa: BLE001 - a config that will not save is an answer for the page
+            self._logout(entry["url"], token)
             self.log.warning(self.LABEL + ": could not keep the Quick Connect token: %s", exc)
             return {"state": "error", "message": "could not save the sign-in: %s" % exc}
         self._reach = (0.0, None, None)

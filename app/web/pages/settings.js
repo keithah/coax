@@ -1036,8 +1036,10 @@ async function disconnectJellyfin() {
   if (!cfg.jellyfin.api_key) {
     // The server pauses both outputs when no credential remains: mirror both here, or
     // the live switch stays on over a credential-less config and the next save blocks.
+    // Draft/switches follow unless a new key is typed in the draft (that key would
+    // legitimately re-enable on save) — dirty alone must not strand the switches on.
     cfg.jellyfin.enabled = false; cfg.jellyfin.live_enabled = false;
-    if (!dirty) {
+    if (!dirty || !String(draft.jellyfin?.api_key || "").trim()) {
       draft.jellyfin.enabled = false; draft.jellyfin.live_enabled = false;
       const sw = $("[data-jf='enabled']", root); if (sw) sw.checked = false;
       const lw = $("[data-jf='live_enabled']", root); if (lw) lw.checked = false;
