@@ -110,18 +110,32 @@ class LiveDestConfigTest(unittest.TestCase):
         cfg["emby"]["api_key"] = "k"
         configmod.validate(cfg)
         # Plex: identity URL and a full-path identity_dir (the certificate lives there; the
-        # listener runs live-only too, so both fields are required at save time).
-        cfg = self.cfg()
-        cfg["plex"].update(enabled=False, live_enabled=True, identity_url="", identity_dir="")
-        with self.assertRaises(configmod.ConfigError) as cm:
+        # listener runs live-only too, so both fields are required at save time). Gated on
+        # PLEX=1 (this build's switch): set it explicitly, never rely on another test's import.
+        _old_plex_env = os.environ.get("PLEX")
+        try:
+            os.environ["PLEX"] = "1"
+            cfg = self.cfg()
+            cfg["plex"].update(enabled=False, live_enabled=True, identity_url="", identity_dir="")
+            with self.assertRaises(configmod.ConfigError) as cm:
+                configmod.validate(cfg)
+            self.assertIn("plex.identity_url is required", str(cm.exception))
+            cfg["plex"]["identity_url"] = "http://identity:33400"
+            with self.assertRaises(configmod.ConfigError) as cm:
+                configmod.validate(cfg)
+            self.assertIn("plex.identity_dir must be a full path", str(cm.exception))
+            cfg["plex"]["identity_dir"] = "/plex-identity"
             configmod.validate(cfg)
-        self.assertIn("plex.identity_url is required", str(cm.exception))
-        cfg["plex"]["identity_url"] = "http://identity:33400"
-        with self.assertRaises(configmod.ConfigError) as cm:
+            # Plex off in this build: the identity fields are not required at all.
+            os.environ.pop("PLEX", None)
+            cfg = self.cfg()
+            cfg["plex"].update(enabled=False, live_enabled=True, identity_url="", identity_dir="")
             configmod.validate(cfg)
-        self.assertIn("plex.identity_dir must be a full path", str(cm.exception))
-        cfg["plex"]["identity_dir"] = "/plex-identity"
-        configmod.validate(cfg)
+        finally:
+            if _old_plex_env is None:
+                os.environ.pop("PLEX", None)
+            else:
+                os.environ["PLEX"] = _old_plex_env
         # Live off and missing fields: unchanged, still fine (existing configs unaffected).
         cfg = self.cfg()
         for dest in ("jellyfin", "emby", "plex"):

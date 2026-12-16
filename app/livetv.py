@@ -655,10 +655,22 @@ class LiveSyncer:
                 log.exception("%s live sync could not read the config", self.dest)
                 return None
             lineup = next((l for l in cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
-            if lineup is None or livetvdocs.DEST_BLOCKS[self.dest] not in lineup \
-                    or not live_on(cfg, self.dest):
+            if lineup is None or livetvdocs.DEST_BLOCKS[self.dest] not in lineup:
                 return None
             queued_at_start = self._queue_gen.get(lineup_id, 0)
+            if not live_on(cfg, self.dest):
+                # Gate off at entry (flipped while this pass waited for the lock): a
+                # pause, not a discard — record the owed debt (force-only included,
+                # or the gate-on pass sees no diff and never provisions), exactly
+                # like the mid-provision recheck below.
+                result0 = {"at": _iso_now(), "ok": False,
+                           "error": "live TV switched off during provisioning", "created": False}
+                with self._state_lock:
+                    if self._queue_gen.get(lineup_id, 0) == queued_at_start:
+                        self._owed.add(lineup_id)
+                    self.results[lineup_id] = result0
+                    self._persist_locked()
+                return copy.deepcopy(result0)
             result = {"at": _iso_now(), "ok": True, "error": "", "created": False}
             try:
                 new = self.snapshot_func(cfg, lineup_id)

@@ -28,6 +28,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -289,29 +290,38 @@ def _stamp(ts):
     return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
 
 
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+
+
+def _clean_xml(value):
+    """XML 1.0-forbidden characters removed (incl. lone surrogates from JSON \\ud800 escapes):
+    one bad string from Plex's JSON must not make the whole guide file unparsable."""
+    return _XML_BAD.sub("", str(value or ""))
+
+
 def _channel_xml(station):
-    elem = ET.Element("channel", {"id": station["id"]})
+    elem = ET.Element("channel", {"id": _clean_xml(station["id"])})
     for name in station["names"]:
-        ET.SubElement(elem, "display-name").text = name
+        ET.SubElement(elem, "display-name").text = _clean_xml(name)
     if station.get("icon"):
-        ET.SubElement(elem, "icon", {"src": station["icon"]})
+        ET.SubElement(elem, "icon", {"src": _clean_xml(station["icon"])})
     return elem
 
 
 def programme_xml(key, p):
     """One stored program as an XMLTV <programme> of channel `key`."""
-    elem = ET.Element("programme", {"start": _stamp(p["start"]), "stop": _stamp(p["stop"]), "channel": key})
-    ET.SubElement(elem, "title").text = p["title"]
+    elem = ET.Element("programme", {"start": _stamp(p["start"]), "stop": _stamp(p["stop"]), "channel": _clean_xml(key)})
+    ET.SubElement(elem, "title").text = _clean_xml(p["title"])
     if p.get("sub"):
-        ET.SubElement(elem, "sub-title").text = p["sub"]
+        ET.SubElement(elem, "sub-title").text = _clean_xml(p["sub"])
     if p.get("desc"):
-        ET.SubElement(elem, "desc").text = p["desc"]
+        ET.SubElement(elem, "desc").text = _clean_xml(p["desc"])
     if p.get("date"):
-        ET.SubElement(elem, "date").text = p["date"]
+        ET.SubElement(elem, "date").text = _clean_xml(p["date"])
     for genre in p.get("genres") or []:
-        ET.SubElement(elem, "category").text = genre
+        ET.SubElement(elem, "category").text = _clean_xml(genre)
     if p.get("icon"):
-        ET.SubElement(elem, "icon", {"src": p["icon"]})
+        ET.SubElement(elem, "icon", {"src": _clean_xml(p["icon"])})
     season, episode = p.get("season"), p.get("episode")
     if episode is not None and episode > 0:
         has_season = season is not None and season > 0
@@ -326,7 +336,7 @@ def programme_xml(key, p):
     if p.get("live"):
         ET.SubElement(elem, "live")
     if p.get("rating"):
-        ET.SubElement(ET.SubElement(elem, "rating"), "value").text = p["rating"]
+        ET.SubElement(ET.SubElement(elem, "rating"), "value").text = _clean_xml(p["rating"])
     return elem
 
 

@@ -29,8 +29,9 @@ class Account(connect.Connector):
         self.setup = setup
         self.undo_setup = undo_setup   # undoes setup()'s claim through the SERVER's connector (see _undo_finish)
         self._undo_lock = threading.Lock()   # serializes _undo_finish bodies (check + sign_out + undo + stamp)
-        self._undo_stamp = -1                # finish attempt already undone
+        self._undone = set()                 # finish attempts already undone (per attempt, never overwritten)
         self._finish_attempt = 0
+        self._tls = threading.local()        # the attempt THIS poll thread's finish() ran (poll's undo carry)
 
     def _undo_finish(self, attempt=None):
         # Our finish() sets up through the Plex server's connector (a different instance
@@ -39,18 +40,21 @@ class Account(connect.Connector):
         # can both reach here for one superseded connect — undo exactly once FOR THAT
         # ATTEMPT (a later attempt whose claim lands after this undo must still undo),
         # and never two undos concurrently (the second sign_out would wipe a pin
-        # created in between). The stamp is set only on success, so a failed
-        # undo_setup stays retryable by the other caller.
+        # created in between). poll() calls with no attempt: the one this thread's
+        # finish() ran (thread-local), never "the latest". And if a NEWER attempt has
+        # already started, this stale undo is a no-op: its sign_out would wipe the
+        # newer connect's pin and token, which was never disconnected. The stamp is
+        # set only on success, so a failed undo_setup stays retryable by the other caller.
         with self._undo_lock:
             with self._lock:
                 if attempt is None:
-                    attempt = self._finish_attempt
-                if self._undo_stamp == attempt:
+                    attempt = getattr(self._tls, "attempt", None) or self._finish_attempt
+                if attempt in self._undone or attempt < self._finish_attempt:
                     return None
             self.sign_out()
             result = self.undo_setup() if self.undo_setup is not None else None
             with self._lock:
-                self._undo_stamp = attempt
+                self._undone.add(attempt)
             return result
 
     def finish(self, token):
@@ -58,6 +62,7 @@ class Account(connect.Connector):
             gen0 = self._gen
             self._finish_attempt += 1
             attempt = self._finish_attempt
+        self._tls.attempt = attempt   # poll()'s post-check undo resolves to THIS attempt
         plexguide.save_account(token)
         try:
             message = self.setup(token) if self.setup is not None else None
