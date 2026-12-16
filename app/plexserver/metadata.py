@@ -143,6 +143,7 @@ def extract(item):
                 guids.append("tmdb://" + canon)
         elif re.match(r"^(imdb|tvdb)://\w+$", raw):
             guids.append(raw)
+    guids = list(dict.fromkeys(guids))   # canonicalization can collapse spellings: dedupe
     if guids:
         out["Guid"] = guids
     if str(item.get("guid") or "").strip().startswith("plex://"):
@@ -212,7 +213,7 @@ def _clean_entry(value):
                             cleaned.append("tmdb://" + canon)
                     elif re.match(r"^(imdb|tvdb)://\w+$", g):
                         cleaned.append(g)
-                m[key] = cleaned
+                m[key] = list(dict.fromkeys(cleaned))
         elif key in m:
             m[key] = []
     for key in ("Director", "Role"):   # rebuilt to extract's entry shape: str tag required

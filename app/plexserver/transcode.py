@@ -138,12 +138,27 @@ def _height_of(resolution):
     return int(match.group(2))
 
 
+def _stream_kind(s):
+    """A stream's kind: streamType (int-coerced, so "1" counts) else type/codec_type."""
+    if not isinstance(s, dict):
+        return ""
+    st = _int(s.get("streamType"))
+    if st == 1:
+        return "video"
+    if st == 2:
+        return "audio"
+    if st == 3:
+        return "subtitle"
+    t = str(s.get("type") or s.get("codec_type") or "").lower()
+    return t if t in ("video", "audio", "subtitle", "subtitles") else ""
+
+
 def _video_stream(streams):
-    return next((s for s in streams or [] if isinstance(s, dict) and s.get("streamType") == 1), None)
+    return next((s for s in streams or [] if _stream_kind(s) == "video"), None)
 
 
-def _audio_stream(streams, wanted=None, index=None):
-    audio = [s for s in streams or [] if isinstance(s, dict) and s.get("streamType") == 2]
+def _pick_audio(audio, wanted=None, index=None):
+    """The audio track from an already-classified audio list."""
     if index is not None:   # the track's place in the file, which coax's ids for it map to
         for stream in audio:
             if str(stream.get("index")) == str(index):
@@ -155,30 +170,24 @@ def _audio_stream(streams, wanted=None, index=None):
     return next((s for s in audio if s.get("selected")), None) or (audio[0] if audio else None)
 
 
+def _audio_stream(streams, wanted=None, index=None):
+    return _pick_audio([s for s in streams or [] if _stream_kind(s) == "audio"], wanted, index)
+
+
 def plan(facts, query, fields):
     """What to do with a part: {"video": "copy"|"transcode", "audio": "copy"|"aac"|None, "height", "bitrate"
     (kbps), "tonemap", "video_index", "audio_index", "source_video", "source_audio", "hdr"}."""
     facts = facts or {}
     streams = facts.get("streams") or []
 
-    def _kind(s):
-        if not isinstance(s, dict):
-            return ""
-        if s.get("streamType") == 1:
-            return "video"
-        if s.get("streamType") == 2:
-            return "audio"
-        t = str(s.get("type") or s.get("codec_type") or "").lower()
-        return t if t in ("video", "audio", "subtitle", "subtitles") else ""
-
-    # Separated lists and type/codec_type identification (the shapes library._streams and
-    # _clean_stream preserve) count exactly like streamType ones here.
-    _vids = [s for s in streams if _kind(s) == "video"] or \
-        [s for s in (facts.get("video") or []) if isinstance(s, dict)]
-    _auds = [s for s in streams if _kind(s) == "audio"] or \
-        [s for s in (facts.get("audio") or []) if isinstance(s, dict)]
+    # Separated lists first (library._streams order), then typed streams; identification
+    # by streamType (int-coerced) or type/codec_type - the shapes the cleaner preserves.
+    _vids = [s for s in (facts.get("video") or []) if isinstance(s, dict)] + \
+        [s for s in streams if _stream_kind(s) == "video"]
+    _auds = [s for s in (facts.get("audio") or []) if isinstance(s, dict)] + \
+        [s for s in streams if _stream_kind(s) == "audio"]
     video = _vids[0] if _vids else {}
-    audio = _audio_stream(_auds, query.get("audioStreamID"), query.get("audioIndex")) if _auds else None
+    audio = _pick_audio(_auds, query.get("audioStreamID"), query.get("audioIndex")) if _auds else None
     extra = fields.get("X-Plex-Client-Profile-Extra") or ""
     takes_video = {"h264"} | ({"hevc"} if "hevc" in profile_codecs(extra, "videoCodec") else set())
     takes_audio = {"aac"} | ({"ac3"} if "ac3" in profile_codecs(extra, "audioCodec") else set())

@@ -564,11 +564,15 @@ def file_body(rel, content, meta, hidden, now=None):
 def show_body(show, tmdb=None):
     """The DVR group fields for a show: the provider's, with TMDB's where the provider has none."""
     tmdb = tmdb or {}
-    release = show.get("release") or tmdb.get("first_air_date") or ""
+
+    def _s(v):
+        return v if isinstance(v, str) else ""
+
+    release = _s(show.get("release")) or _s(tmdb.get("first_air_date"))
     body = {"Name": show["name"], "Categories": ["Show", "Series"],
-            "Summary": show.get("plot") or tmdb.get("overview") or "",
-            "Image": show.get("image") or ((POSTER % tmdb["poster_path"]) if tmdb.get("poster_path") else ""),
-            "FanArt": show.get("fanart") or ((FANART % tmdb["backdrop_path"]) if tmdb.get("backdrop_path") else ""),
+            "Summary": _s(show.get("plot")) or _s(tmdb.get("overview")),
+            "Image": _s(show.get("image")) or ((POSTER % tmdb["poster_path"]) if _s(tmdb.get("poster_path")) else ""),
+            "FanArt": _s(show.get("fanart")) or ((FANART % tmdb["backdrop_path"]) if _s(tmdb.get("backdrop_path")) else ""),
             "Genres": show.get("genres") or [TMDB_GENRES[g] for g in (tmdb.get("genre_ids") if isinstance(tmdb.get("genre_ids"), list) else [])
                                              if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES][:5]}
     year = _year(release) or _year(show.get("year"))
@@ -606,13 +610,15 @@ def _canon_tmdb(value):
 def with_tmdb(meta, found):
     """The provider's details, completed from a TMDB search result: what the provider has stays, what it lacks
     comes from TMDB. A result whose id is not the provider's own TMDB id is not used."""
-    if not found or (meta.get("tmdb") and _canon_tmdb(found.get("id")) != _canon_tmdb(meta.get("tmdb"))):
+    if not found or not _canon_tmdb(found.get("id")):
+        return meta   # a result without a usable TMDB id enriches nothing
+    if meta.get("tmdb") and _canon_tmdb(found.get("id")) != _canon_tmdb(meta.get("tmdb")):
         return meta
     out = dict(meta)
     out["tmdb"] = _canon_tmdb(found.get("id"))
-    if not out.get("plot") and found.get("overview"):
+    if not out.get("plot") and isinstance(found.get("overview"), str):
         out["plot"] = found["overview"]
-    if not out.get("image") and found.get("poster_path"):
+    if not out.get("image") and isinstance(found.get("poster_path"), str):
         out["image"] = POSTER % found["poster_path"]
     if not out.get("year"):
         year = _year(found.get("release_date") or found.get("first_air_date"))
@@ -624,7 +630,9 @@ def with_tmdb(meta, found):
 
 
 def _norm(text):
-    text = (text or "").lower().replace("&", " and ")
+    if not isinstance(text, str):
+        return ""
+    text = text.lower().replace("&", " and ")
     return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
 
 
@@ -637,7 +645,7 @@ def best_match(results, title, year, name_keys=("title", "original_title"), date
     year = _year(year)
     best, best_score = None, 0
     for item in results or []:
-        if not isinstance(item, dict) or not item.get("id"):
+        if not isinstance(item, dict) or not _canon_tmdb(item.get("id")):
             continue
         names = [_norm(item.get(k)) for k in name_keys if item.get(k)]
         if want in names:
@@ -1062,8 +1070,8 @@ class Library:
             log.debug("VOD: TMDB search for %s failed: %s", title, exc)
             return None
         if meta.get("tmdb"):
-            return next((r for r in results or [] if isinstance(r, dict) and str(r.get("id")) == str(meta["tmdb"])),
-                        None)
+            return next((r for r in results or [] if isinstance(r, dict)
+                         and _canon_tmdb(r.get("id")) == _canon_tmdb(meta.get("tmdb"))), None)
         return best_match(results, title, meta.get("year"))
 
     def _search_show(self, cfg, gid, show):
@@ -1075,8 +1083,8 @@ class Library:
             log.debug("VOD: TMDB search for %s failed: %s", name, exc)
             return None
         if show.get("tmdb"):
-            return next((r for r in results or [] if isinstance(r, dict) and str(r.get("id")) == str(show["tmdb"])),
-                        None)
+            return next((r for r in results or [] if isinstance(r, dict)
+                         and _canon_tmdb(r.get("id")) == _canon_tmdb(show.get("tmdb"))), None)
         return best_match(results, name, show.get("year"), ("name", "original_name"), "first_air_date")
 
     def _new_show(self, cfg, pid, pl, gid):
@@ -1084,7 +1092,7 @@ class Library:
         show = dict(pl.shows[gid])
         found = self._search_show(cfg, gid, show) if needs_lookup(show) else None
         if found:
-            show["tmdb"] = str(found["id"])
+            show["tmdb"] = _canon_tmdb(found.get("id"))
             if not show.get("genres") and isinstance(found.get("genre_ids"), list):
                 show["genres"] = [TMDB_GENRES[g] for g in found["genre_ids"]
                                   if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES][:5]
@@ -1284,12 +1292,16 @@ class Library:
             from urllib.parse import quote
             results = self._call(cfg, "GET", "/dvr/groups/%s/matches/tmdb?q=%s" % (ident, quote(title, errors="replace"))) or []
             if tmdb:
-                found = next((r for r in results if isinstance(r, dict) and str(r.get("id")) == str(tmdb)), None) \
+                found = next((r for r in results if isinstance(r, dict) and _canon_tmdb(r.get("id")) == tmdb), None) \
                     or {"id": int(tmdb)}
             else:
                 found = best_match(results, title, year, ("name", "original_name"), "first_air_date")
                 if found is None:
                     return False
+            _fid = _canon_tmdb(found.get("id") if isinstance(found, dict) else None)
+            if not _fid:
+                return False
+            found = dict(found, id=int(_fid))
             self._call(cfg, "PUT", "/dvr/groups/%s/matches/tmdb/%s" % (ident, found["id"]), found, timeout=300)
             if found.get("overview") or found.get("poster_path"):
                 group = self._call(cfg, "GET", "/dvr/groups/%s" % ident) or {}
