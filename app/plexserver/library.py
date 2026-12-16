@@ -293,7 +293,8 @@ class Episodes:
         for ep in sorted((e for e in (raw or []) if isinstance(e, dict)),
                          key=lambda e: (_int(e.get("season")), _int(e.get("episode")))):
             number, index = _int(ep.get("season")), _int(ep.get("episode"))
-            if index <= 0 or (number, index) in seen or ep.get("id") is None:
+            if index <= 0 or abs(number) > 10 ** 6 or abs(index) > 10 ** 6 \
+                    or (number, index) in seen or ep.get("id") is None:
                 continue
             seen.add((number, index))
             season = seasons.get(number)
@@ -321,7 +322,8 @@ def _leaf_ids(show, raw):
         if not isinstance(ep, dict):
             continue
         number, index = _int(ep.get("season")), _int(ep.get("episode"))
-        if index <= 0 or (number, index) in seen or ep.get("id") is None:
+        if index <= 0 or abs(number) > 10 ** 6 or abs(index) > 10 ** 6 \
+                or (number, index) in seen or ep.get("id") is None:
             continue
         seen.add((number, index))
         eid = str(ep.get("id"))

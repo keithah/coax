@@ -470,7 +470,7 @@ class Episodes:
                             key = (int(float(ep.get("season"))), int(float(ep.get("episode"))))
                         except (TypeError, ValueError, AttributeError, OverflowError):
                             continue
-                    if key[1] > 0:
+                    if key[1] > 0 and abs(key[0]) <= 10 ** 6 and abs(key[1]) <= 10 ** 6:
                         seen.add(key)
                 out[str(sid)] = len(seen)
         with self._lock:

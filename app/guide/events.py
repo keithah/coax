@@ -1527,7 +1527,8 @@ def _game(series, a):
             "event": a.get("EventTitle") or "", "summary": a.get("FullSummary") or a.get("Summary") or "",
             "image": a.get("Image") or "", "start": start,
             "stop": start + datetime.timedelta(seconds=int(a.get("Duration") or 0) or 3 * 3600),
-            "genres": list(a.get("Genres") or []), "categories": list(a.get("Categories") or []),
+            "genres": _dedupe_genres(a.get("Genres") if isinstance(a.get("Genres"), list) else []),
+            "categories": _dedupe_genres(a.get("Categories") if isinstance(a.get("Categories"), list) else []),
             "live": "Live" in tags, "new": "New" in tags, "teams": teams,
             "alt": bool(_ALT_CAST.search(a.get("EventTitle") or ""))}
 
@@ -2438,8 +2439,9 @@ def _program(cid, start, stop, title, desc="", logo=""):
     _text(elem, "title", title, lang="en")
     if desc:
         _text(elem, "desc", desc, lang="en")
-    if logo:
-        _text(elem, "icon", None, src=logo)
+    from app.guide import xmltv as _xmltv
+    if _xmltv._icon_url(logo):
+        _text(elem, "icon", None, src=_xmltv._icon_url(logo))
     return elem
 
 

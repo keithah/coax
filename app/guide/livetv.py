@@ -646,8 +646,8 @@ def _channel_elem(ch, coax_id):
     """The <channel> shell string for a config channel (display-name + optional icon)."""
     elem = ET.Element("channel", {"id": coax_id})
     ET.SubElement(elem, "display-name").text = xmltv._xml_text(ch.get("name"))
-    if ch.get("logo"):
-        ET.SubElement(elem, "icon", {"src": xmltv._xml_text(ch["logo"])})
+    if xmltv._icon_url(ch.get("logo")):
+        ET.SubElement(elem, "icon", {"src": xmltv._xml_text(xmltv._icon_url(ch.get("logo")))})
     elem.tail = "\n"
     return "  " + ET.tostring(elem, encoding="unicode")
 
@@ -669,8 +669,8 @@ def _programme_elem(p, coax_id):
     if p.desc:
         ET.SubElement(elem, "desc").text = xmltv._xml_text(p.desc)
 
-    if p.image:
-        ET.SubElement(elem, "icon", {"src": xmltv._xml_text(p.image)})
+    if xmltv._icon_url(p.image):
+        ET.SubElement(elem, "icon", {"src": xmltv._xml_text(xmltv._icon_url(p.image))})
 
     # Episode numbers.
     # episode format: "season.episode" (1-based, either part may be absent → "").

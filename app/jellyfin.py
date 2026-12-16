@@ -209,7 +209,8 @@ def plan(provider, vod, episodes, base, dest="jellyfin"):
                     season, number = int(float(ep.get("season"))), int(float(ep.get("episode")))
                 except (TypeError, ValueError, OverflowError):
                     continue
-            if number <= 0 or (season, number) in seen or ep.get("id") is None:
+            if number <= 0 or abs(season) > 10 ** 6 or abs(number) > 10 ** 6 \
+                    or (season, number) in seen or ep.get("id") is None:
                 continue
             seen.add((season, number))
             eps["%s/Season %02d/%s - S%02dE%02d.strm" % (name, season, name, season, number)] = \

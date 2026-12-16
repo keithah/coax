@@ -42,6 +42,17 @@ def _xml_text(value):
     whole file over one such character in a channel name or icon)."""
     return _XML_BAD.sub("", str(value or ""))
 
+
+def _icon_url(value):
+    """An icon/logo URL safe to emit: http(s) only, no whitespace/control/surrogate chars
+    ("" otherwise: a junk scheme from a provider/DVR image field is dropped, not emitted)."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in value):
+        return ""
+    return value if value.lower().startswith(("http://", "https://")) else ""
+
 GZIP_MAGIC = b"\x1f\x8b"
 DOWNLOAD_TIMEOUT = (15, 120)      # connect, read (seconds)
 GUIDE_MODES = ("xmltv", "both")
@@ -655,8 +666,8 @@ def _add_channel(writer, coax_id, ch):
         return
     elem = ET.Element("channel", {"id": ""})
     ET.SubElement(elem, "display-name").text = _xml_text(ch.get("name"))
-    if ch.get("logo"):
-        ET.SubElement(elem, "icon", {"src": _xml_text(ch["logo"])})
+    if _icon_url(ch.get("logo")):
+        ET.SubElement(elem, "icon", {"src": _xml_text(_icon_url(ch.get("logo")))})
     writer.channels.write(_serialize(elem, coax_id, "id"))
     writer.channel_count += 1
     writer.listed.add(coax_id)

@@ -387,11 +387,18 @@ def programme_xml(event):
         add("sub-title", program["episodeTitle"])
     if program.get("shortDesc"):
         add("desc", program["shortDesc"])
-    for name in event.get("filter") or []:
-        add("category", str(name).replace("filter-", ""))
+    _filters = event.get("filter") if isinstance(event.get("filter"), list) else []
+    _seen_cats = set()
+    for name in _filters:
+        if not isinstance(name, str):
+            continue
+        _cat = name.replace("filter-", "").strip()
+        if _cat and _cat.lower() not in _seen_cats:
+            _seen_cats.add(_cat.lower())
+            add("category", _cat)
     if event.get("thumbnail"):
         src = _image(str(event["thumbnail"]))
-        if not _XML_BAD.search(src):   # an attribute is not cleaned like text: drop the icon whole instead
+        if src and not _XML_BAD.search(src):   # an attribute is not cleaned like text: drop the icon whole instead
             add("icon", attrs={"src": src})
     season, episode = _season_int(program.get("season")), _season_int(program.get("episode"))
     if season > 0 and episode > 0:

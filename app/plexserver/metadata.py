@@ -65,7 +65,7 @@ def _clean_scalars(d):
     for k in ("ratingImage", "audienceRatingImage"):
         # Rating images are https URLs or the known service scheme (rottentomatoes://…):
         # no other schemes, no whitespace/control/surrogate characters.
-        if k in out and not (re.fullmatch(r"(?:https|rottentomatoes)://\S+", out[k])
+        if k in out and not (re.fullmatch(r"(?:https|rottentomatoes)://\S+", out[k], re.IGNORECASE)
                              and not any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF
                                          for c in out[k])):
             del out[k]

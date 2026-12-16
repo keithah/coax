@@ -399,8 +399,13 @@ def get_series_episodes(provider, series_id):
             if not isinstance(ep, dict) or not id_text(ep.get("id")):
                 continue
             season = to_int(ep.get("season"), to_int(season_key, 0))
+            if abs(season) > 10 ** 6:
+                season = 0
+            _epnum = to_int(ep.get("episode_num"))
+            if abs(_epnum) > 10 ** 6:
+                _epnum = 0
             info = ep.get("info") if isinstance(ep.get("info"), dict) else {}
-            out.append({"id": id_text(ep.get("id")), "season": season, "episode": to_int(ep.get("episode_num")),
+            out.append({"id": id_text(ep.get("id")), "season": season, "episode": _epnum,
                         "title": text(ep.get("title")), "ext": text(ep.get("container_extension")) or "mp4",
                         "plot": text(info.get("plot")), "image": text(info.get("movie_image")),
                         "air": text(info.get("air_date") or info.get("releasedate")),

@@ -457,7 +457,7 @@ def m3u(config, lineup_id, part=None, livetv=False):
             ("channel-id", coax_id),
             ("tvg-id", coax_id),
             ("tvg-name", name),
-            ("tvg-logo", ch.get("logo") or ""),
+            ("tvg-logo", xmltv._icon_url(ch.get("logo"))),
             ("group-title", ch.get("group") or ""),
             ("channel-number", number),
         ]
