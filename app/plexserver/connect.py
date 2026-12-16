@@ -179,6 +179,7 @@ class Connector:
         self.sleep = sleep
         self._lock = threading.Lock()
         self._pins = {}   # pin id -> {"created", "state", "message", "busy"}
+        self._gen = 0     # bumped by disconnect/sign-out: an in-flight poll finishing after it is superseded
 
     # -- plex.tv
 
@@ -225,11 +226,28 @@ class Connector:
                 pin.update(state="error", message="The sign-in expired. Press Connect again.")
                 return {"state": "error", "message": pin["message"]}
             pin["busy"] = True
+            gen0 = self._gen
         try:
             token = self._pin_token(pin_id)
             if not token:
                 return {"state": "waiting", "message": "Waiting for you to sign in to Plex."}
-            message, state = self.finish(token), "done"
+            with self._lock:
+                superseded = self._gen != gen0 or pin_id not in self._pins
+            if superseded:
+                # Disconnect landed while the pin was being checked: never save/claim.
+                state, message = "error", "This sign-in was superseded by Disconnect. Press Connect again."
+            else:
+                message, state = self.finish(token), "done"
+                with self._lock:
+                    superseded = self._gen != gen0 or pin_id not in self._pins
+                if superseded:
+                    # Disconnect landed during setup, but setup already claimed/furnished
+                    # the sidecar: undo it so the disconnect stands.
+                    try:
+                        self.disconnect()
+                    except Exception:  # noqa: BLE001 - the superseded result still reports correctly
+                        log.exception("Plex: undoing a superseded Connect setup failed")
+                    state, message = "error", "This sign-in was superseded by Disconnect. Press Connect again."
         except ConnectError as exc:
             state, message = "error", str(exc)
         finally:
@@ -388,6 +406,9 @@ class Connector:
     def disconnect(self):
         """Remove Coax from the Plex account: the sidecar's device entry on plex.tv is deleted with the sidecar's own
         token, and coax stops serving it until the next Connect. Returns a message. Raises ConnectError."""
+        with self._lock:
+            self._gen += 1
+            self._pins.clear()   # in-flight polls finish as superseded, never claim/save
         _base, identity_dir = self._sidecar()
         identity = tlsmod.read_identity(identity_dir)
         if not identity.machine_id:

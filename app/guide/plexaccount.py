@@ -38,6 +38,11 @@ class Account(connect.Connector):
         return message or "Signed in to Plex."
 
     def sign_out(self):
-        """Forget the token. The "coax" device stays listed in the Plex account until removed there."""
+        """Forget the token. The "coax" device stays listed in the Plex account until removed there.
+        Also supersedes any in-flight Connect poll (generation bump + pin cancel): a poll
+        finishing after this must not re-save the token or re-claim the sidecar."""
+        with self._lock:
+            self._gen += 1
+            self._pins.clear()
         plexguide.forget_account()
         log.info("Plex: the kept sign-in was forgotten")

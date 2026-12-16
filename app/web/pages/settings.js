@@ -895,6 +895,7 @@ async function loadPlexStatus() {
 async function disconnectPlex(btn) {
   const ok = await confirmDialog({ title: "Disconnect from Plex?", message: "coax forgets your Plex sign-in and stops reading Plex's guide. If coax serves the Coax server, it leaves your Plex account and the Plex apps no longer show it. Nothing in your own Plex server changes.", confirm: "Disconnect", danger: true });
   if (!ok) return;
+  stopConnect(); connect = null;   // no poll may finish (and re-claim) after this lands
   await busy(btn, async () => {
     try {
       const r = await api.plexDisconnect();

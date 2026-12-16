@@ -617,7 +617,9 @@ class LiveSyncer:
                     log.warning("%s live: removing gone lineup %s failed; will retry",
                                 self.dest, lineup_id, exc_info=True)
                     continue
-                self._gone.discard(lineup_id)
+                with self._state_lock:
+                    self._gone.discard(lineup_id)
+                    self.results.pop(lineup_id, None)   # deleted lineup keeps no stale error in summaries
                 self._persist()
         for lineup_id in opted:
             self._sync(cfg, lineup_id, force=False, tick=tick, refreshed=refreshed)
@@ -733,7 +735,13 @@ class LiveSyncer:
                 if _now_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _now_lu \
                         or not live_on(_now_cfg, self.dest):
                     result.update(ok=False, error="lineup changed during provisioning")
-                    self.results[lineup_id] = result
+                    with self._state_lock:
+                        # Mirror _add_locked: a lineup no longer opted in keeps no owed
+                        # debt or stale result (generation-guarded against a newer queue()).
+                        if self._queue_gen.get(lineup_id, 0) == queued_at_start:
+                            self._owed.discard(lineup_id)
+                        self.results.pop(lineup_id, None)
+                        self._persist_locked()
                     return copy.deepcopy(result)
                 with self._state_lock:
                     cfg_gen_at_applied = self._cfg_gen
