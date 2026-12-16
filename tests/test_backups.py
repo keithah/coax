@@ -239,6 +239,16 @@ class HandKeptLineupTests(unittest.TestCase):
         self.assertEqual(backups.suggest(channel("USA Network"), cats), [])    # "USA " with one space is the name
         self.assertNotEqual(backups.describe("AMC+")["key"], backups.describe("AMC")["key"])
 
+    def test_no_new_sure_match_between_different_feeds(self):
+        """Review of the rules above: numbers are never squeezed, (E)/(W)/(P) keep their coast, a glued TV keeps
+        filler_only."""
+        def sure(name, stream):
+            return [r for r in backups.suggest(channel(name), {"p": catalog(("1", stream, "g", ""))}) if r["sure"]]
+        for name, stream in (("Fox Sports 1", "Fox Sports 11"), ("Showtime 2", "Showtime 22"), ("HBO", "US: HBO (W)"),
+                             ("Starz", "Starz (P)"), ("NBA Channel", "NBATV"), ("NFL Channel", "NFLNETWORK")):
+            self.assertEqual(sure(name, stream), [], (name, stream))
+        self.assertTrue(sure("NBA TV", "NBATV"))
+
     def test_iptv_only_fills_the_gap_to_two_feeds(self):
         providers = [{"id": "fc", "type": "fastchannels"}, {"id": "tps", "type": "xtream"}, {"id": "pia", "type": "xtream"}]
         cats = {"fc": catalog(("1", "ESPN", "ESPN", "")),

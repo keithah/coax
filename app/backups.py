@@ -26,10 +26,14 @@ REGIONS = {"EAST": "EAST", "EASTERN": "EAST", "WEST": "WEST", "WESTERN": "WEST",
 # Words that don't change which channel it is ("FOX NEWS CHANNEL" = "FOX NEWS").
 FILLER = {"CHANNEL", "NETWORK", "TV", "THE"}
 GLUED = re.compile(r"([A-Z]{3,}?)(TV|CHANNEL|NETWORK)")
+_ANY_GLUED = re.compile(r"[A-Z]{3}(?:TV|CHANNEL|NETWORK)\b")   # one search before the word by word split
+_SPACED_PLUS = re.compile(r"\s\+\s")
+_DOUBLED = re.compile(r"([A-Z])\1+")
 # Also a bare country word, as some panels write it: "USA  NFL RED ZONE" (two spaces), "US NFL RedZone" ("USA Network"
 # keeps its USA: one space after USA is the name)
 PREFIX = re.compile(r"^(?:[^|]{0,20}\||\s*[A-Za-z]{2,4}(?:\.[A-Za-z])?\s*:|\s*USA\s{2,}|\s*US\s+(?=\S))\s*")
-TAG = re.compile(r"\s*\([A-Z]\)\s*$")   # a panel's one-letter source tag: "US Cooking Channel (S)"
+# A panel's one-letter source tag: "US Cooking Channel (S)". Never (E), (W) or (P): those name the coast ("HBO (W)").
+TAG = re.compile(r"\s*\((?![EWP]\))[A-Z]\)\s*$")
 PAREN_CODE = re.compile(r"\(([A-Z][A-Z0-9]{2,7})(?:-[A-Z0-9]{1,4})?\)")
 # Free ad-supported services: their look-alikes ("NHL" for NHL Network) are backups only by Gracenote station.
 FAST = re.compile(r"\b(?:pluto|tubi|xumo|samsung|plex(?: ?tv)?|roku|stirr|lg channels|freevee|freestream|local now"
@@ -61,14 +65,21 @@ def describe(name):
             code = m.group(1)
             break
     # "Crime + Investigation" is Crime & Investigation; a "+" ending a name stays PLUS (AMC+ is not AMC)
-    words = re.findall(r"[A-Z0-9]+", re.sub(r"\s\+\s", " AND ", s).replace("&", " AND ").replace("+", " PLUS "))
+    if "+" in s:
+        s = _SPACED_PLUS.sub(" AND ", s)
+    words = re.findall(r"[A-Z0-9]+", s.replace("&", " AND ").replace("+", " PLUS "))
     region, key = "EAST", []
     for w in words:
         if w in REGIONS:
             region = REGIONS[w]
         elif w not in QUALITY:
-            glued = GLUED.fullmatch(w)   # "SUNDANCETV" is Sundance TV ("HGTV", "MTV" are too short to split)
-            key.extend(glued.groups() if glued else (w,))
+            key.append(w)
+    words = set(words)
+    if _ANY_GLUED.search(s):
+        # "SUNDANCETV" is Sundance TV ("HGTV", "MTV" are too short to split); its TV counts as a word, so "NBATV" is
+        # to "NBA Channel" what "NBA TV" is (filler_only)
+        key = [part for m, w in ((GLUED.fullmatch(w), w) for w in key) for part in (m.groups() if m else (w,))]
+        words.update(key)
     core = [w for w in key if w not in FILLER] or key
     q = 3
     if "FHD" in words or "1080P" in words or "1080" in words:
@@ -83,10 +94,10 @@ def describe(name):
         q = 5
     compact = "".join(core)
     # "ESPN News" is ESPNews: a letter doubled where two words meet is read once (only for names this long)
-    squeezed = re.sub(r"(.)\1+", r"\1", compact)
+    squeezed = _DOUBLED.sub(r"\1", compact)   # letters only: Fox Sports 1 is never Fox Sports 11
     return dict(key=tuple(sorted(core)), compact=compact, region=region, code=code, q=q,
                 squeezed=squeezed if len(squeezed) >= 6 else compact,
-                words=set(words), nums=tuple(re.findall(r"\d+", compact)))
+                words=words, nums=tuple(re.findall(r"\d+", compact)))
 
 
 def tvg_key(t):
