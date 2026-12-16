@@ -242,7 +242,7 @@ class Writer:
             return
         data = {k: v if k in ("id", "device") else self._clean(k, v) for k, v in data.items()}     # those two are keys
         self._db.execute("INSERT OR REPLACE INTO channel (id, data) VALUES (?, ?)",
-                         (str(channel), json.dumps(data, ensure_ascii=True)))   # ascii: surrogate-safe sqlite storage
+                         (_no_surrogates(channel), json.dumps(data, ensure_ascii=True)))   # ascii + stripped id: surrogate-safe sqlite storage
 
     def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id="", episode=""):
         if not self._stored(channel):
@@ -402,7 +402,7 @@ class Reader:
     def _want(self, channels):
         self._db.execute("CREATE TEMP TABLE IF NOT EXISTS want (channel TEXT PRIMARY KEY)")
         self._db.execute("DELETE FROM want")
-        self._db.executemany("INSERT OR IGNORE INTO want (channel) VALUES (?)", [(str(c),) for c in channels])
+        self._db.executemany("INSERT OR IGNORE INTO want (channel) VALUES (?)", [(_no_surrogates(c),) for c in channels])
 
     @_guarded(dict)
     def channels(self):

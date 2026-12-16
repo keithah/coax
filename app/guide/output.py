@@ -10,6 +10,14 @@ log = logging.getLogger("coax.guide.output")
 
 STATION_ID_MODES = ("gracenote", "both")
 
+_SURROGATES = re.compile("[\ud800-\udfff]")
+
+
+def _no_surrogates(text):
+    """Lone surrogates (JSON \\ud800 escapes in a name) crash the handler's UTF-8 encode of
+    the whole playlist: strip them from names written into M3U attributes/titles."""
+    return _SURROGATES.sub("", text)
+
 
 def _attr(value):
     """Make a value safe inside a double-quoted M3U attribute.
@@ -18,14 +26,14 @@ def _attr(value):
     become spaces. Anything else is passed through unchanged.
     """
     text = "" if value is None else str(value)
-    text = re.sub(r"[\r\n\t]+", " ", text).replace('"', "'")
+    text = _no_surrogates(re.sub(r"[\r\n\t]+", " ", text).replace('"', "'"))
     return text.strip()
 
 
 def _title(value):
     """Channel title after the comma: one line, no surrounding whitespace."""
     text = re.sub(r"[\r\n\t]+", " ", "" if value is None else str(value))
-    return text.replace('"', "'").strip()
+    return _no_surrogates(text.replace('"', "'")).strip()
 
 
 def _num_key(value):

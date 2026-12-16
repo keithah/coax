@@ -6,6 +6,7 @@ Channels play through /stream/<uuid>.ts like the lineup's M3U, so a tune is a hu
 """
 
 import logging
+import re
 import socket
 import struct
 import threading
@@ -19,6 +20,8 @@ from app.guide import output
 from app.providers import is_enabled, usable_lines
 
 log = logging.getLogger("coax.hdhr")
+
+_SURROGATES = re.compile("[\ud800-\udfff]")   # a surrogate in a lineup name must not crash device.xml's encode
 
 UNLIMITED_TUNERS = 10   # what a device says when a provider line has no stream limit (an app needs a number)
 
@@ -95,7 +98,8 @@ def device_xml(config, lineup, base, root=False):
             '    <serialNumber>%s</serialNumber>\n'
             '    <UDN>uuid:%s</UDN>\n'
             '  </device>\n'
-            '</root>\n') % (escape(d["BaseURL"]), escape(d["FriendlyName"]), d["DeviceID"], d["DeviceID"])
+            '</root>\n') % (escape(_SURROGATES.sub("", d["BaseURL"])), escape(_SURROGATES.sub("", d["FriendlyName"])),
+                            d["DeviceID"], d["DeviceID"])
 
 
 # -- UDP discovery, as a real tuner answers it

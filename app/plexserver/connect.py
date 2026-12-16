@@ -249,32 +249,30 @@ class Connector:
                 with self._lock:
                     _gen_changed = self._gen != gen0
                     superseded = _gen_changed or pin_id not in self._pins
-                if superseded:
+                if superseded and _gen_changed:
                     # Disconnect (a generation bump) landed during setup, but setup
                     # already claimed/furnished the sidecar: undo it so the disconnect
-                    # stands. Pin-missing alone (expiry cleanup in a later start())
-                    # never undoes: no Disconnect happened, and the scoped undo would
-                    # delete a fresh same-generation pin and the kept token.
-                    if _gen_changed:
-                        try:
-                            self._undo_finish()
-                        except Exception:  # noqa: BLE001 - the superseded result still reports correctly
-                            log.exception("Plex: undoing a superseded Connect setup failed")
+                    # stands. Pin-missing alone (expiry cleanup in a later start()) is
+                    # NOT a supersession: finish() succeeded and stands, so the done
+                    # result is reported as-is below.
+                    try:
+                        self._undo_finish()
+                    except Exception:  # noqa: BLE001 - the superseded result still reports correctly
+                        log.exception("Plex: undoing a superseded Connect setup failed")
                     state, message = "error", "This sign-in was superseded by Disconnect. Press Connect again."
         except ConnectError as exc:
             state, message = "error", str(exc)
             with self._lock:
                 _gen_changed = self._gen != gen0
                 _superseded = _gen_changed or pin_id not in self._pins
-            if _superseded:
+            if _superseded and _gen_changed:
                 # Setup may have partially claimed before failing: undo like the success
-                # path — but only on a real Disconnect (generation change), never on
-                # pin-missing alone (see the success path).
-                if _gen_changed:
-                    try:
-                        self._undo_finish()
-                    except Exception:  # noqa: BLE001 - the superseded result still reports correctly
-                        log.exception("Plex: undoing a superseded Connect setup failed")
+                # path — only on a real Disconnect (generation change), never on
+                # pin-missing alone, whose real error message stands (see success path).
+                try:
+                    self._undo_finish()
+                except Exception:  # noqa: BLE001 - the superseded result still reports correctly
+                    log.exception("Plex: undoing a superseded Connect setup failed")
                 if "superseded" not in message:
                     message = "This sign-in was superseded by Disconnect. Press Connect again."
         finally:
