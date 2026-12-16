@@ -13,7 +13,7 @@ add one by hand pointing at their Channels DVR URL.
 import time
 import urllib.parse
 
-from .net import ProviderError, get, read_json
+from .net import ProviderError, get, get_json
 
 GROUP = "HDHomeRun"
 MANAGED_ID = "dvr-hdhr"
@@ -59,13 +59,11 @@ def fetch_catalog(provider):
     """Channels DVR's HDHR devices and their usable channels. Hidden/disabled subchannels are left out,
     the same channels DVR itself ignores (Enabled 0 / Hidden 1)."""
     deadline = time.monotonic() + 120
-    resp = get(base(provider) + "/devices", provider, label="Channels DVR devices", stream=True, deadline=deadline)
     try:
-        data = read_json(resp, deadline, "Channels DVR devices")
+        data = get_json(lambda: get(base(provider) + "/devices", provider, label="Channels DVR devices", stream=True,
+                                    deadline=deadline), deadline, "Channels DVR devices")
     except ValueError:
         raise ProviderError("Channels DVR did not answer JSON for /devices; is the address a Channels DVR server?")
-    finally:
-        resp.close()
     devices = data if isinstance(data, list) else (data.get("devices") if isinstance(data, dict) else None)
     if not isinstance(devices, list):
         raise ProviderError("Channels DVR /devices did not answer a device list")

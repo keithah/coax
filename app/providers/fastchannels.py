@@ -32,7 +32,7 @@ from urllib.parse import quote
 import requests
 
 from . import catalog, m3u
-from .net import ProviderError, get, read_body, read_json
+from .net import ProviderError, get, get_json, read_body
 
 log = logging.getLogger("coax.providers")
 
@@ -138,13 +138,11 @@ def _get(provider, path, label, params=None, deadline=None, stream=False):
 def _get_json(provider, path, label, params=None, deadline=None):
     if deadline is None:
         deadline = time.monotonic() + 120
-    resp = _get(provider, path, label, params=params, deadline=deadline, stream=True)
     try:
-        return read_json(resp, deadline, label)
+        return get_json(lambda: _get(provider, path, label, params=params, deadline=deadline, stream=True),
+                        deadline, label)
     except ValueError:
         raise ProviderError("%s did not answer JSON; is the address a FastChannels server?" % label)
-    finally:
-        resp.close()
 
 
 def list_channels(provider):

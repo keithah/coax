@@ -864,6 +864,18 @@ class AddTests(DvrTestCase):
                 syncer.add("cable", {"guide": "xmltv"})
         self.assertEqual(syncer.baseline.get("cable"), {})
 
+    def test_a_renumber_whose_guide_download_failed_still_owes_the_refresh(self):
+        # The new start number is saved and in the DVR before the guide download fails: the whole-guide
+        # refresh is owed on disk, since a restart would build the baseline from the saved numbers.
+        syncer = dvr.Syncer(self.store, start=False)
+        syncer.add("cable", {"guide": "xmltv", "numbering": "ignore", "start_number": "500"})
+        syncer._owed.clear()
+        with mock.patch.object(dvr, "download_guide", side_effect=dvr.DvrError("guide boom")):
+            with self.assertRaises(dvr.DvrError):
+                syncer.add("cable", {"guide": "xmltv", "numbering": "ignore", "start_number": "700"})
+        self.assertEqual(syncer._owed, set())   # not paid by this process: the retried pass sends it
+        self.assertIn("cable", dvr.Syncer(self.store, start=False)._owed)   # a restart finds it on disk
+
     def test_request_sequence_and_user_agent(self):
         result = self.add(guide="gracenote")
         calls = self.fake.calls()

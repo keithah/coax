@@ -210,11 +210,23 @@ export async function search(text) {
   draw();
 }
 
+// A save started in an earlier visit has landed. Nothing of its answer is drawn, but the visit showing now may have
+// read before it was stored, so that visit asks again. True when the save's own visit is gone.
+function staleVisit(visit, filter) {
+  if (visit === visitSeq) return false;
+  if (root) {
+    const now = visitSeq;
+    if (filter && st.filter) api.sportsFilter().then((f) => { if (now === visitSeq) { st.filter = f; drawFilter(); } }).catch(() => {});
+    reload().catch(() => {});
+  }
+  return true;
+}
+
 export async function pin(sport, on) {
   const visit = visitSeq;
   try {
     const r = await api.sportsPin(sport, on);
-    if (visit !== visitSeq) return;
+    if (staleVisit(visit)) return;
     const pinned = new Set(r.pinned || []);
     for (const s of st.day?.sports || []) s.pinned = pinned.has(s.sport);
   } catch (e) { if (visit === visitSeq) toastError("Could not pin the sport", e); }
@@ -321,7 +333,7 @@ async function saveFilter(change) {
   const visit = visitSeq;
   try {
     const r = await api.sportsFilterSave(change);
-    if (visit !== visitSeq) return false;   // left (and maybe returned) meanwhile: touch no visit state
+    if (staleVisit(visit, true)) return false;   // left (and maybe returned) meanwhile: touch no visit state
     st.filter.filter = r.filter;
   } catch (e) { if (visit === visitSeq) toastError("Could not save the filter", e); }
   if (visit !== visitSeq) return false;
@@ -343,7 +355,7 @@ export const unpick = (dim, item) => pick(dim, item, false);
 // Pin a league or club (page only): it shows first on the day and in Browse.
 export async function favorite(kind, key, on) {
   const visit = visitSeq;
-  try { await api.sportsFavorite(kind, key, on); if (visit === visitSeq) await reload(); }
+  try { await api.sportsFavorite(kind, key, on); if (!staleVisit(visit)) await reload(); }
   catch (e) { if (visit === visitSeq) toastError(`Could not pin the ${kind === "team" ? "club" : "league"}`, e); }
 }
 
@@ -353,7 +365,7 @@ export async function setGuide(kind, key, on, input, sessions) {
   const visit = visitSeq;
   try {
     const r = await api.sportsGuide(kind, key, on, sessions);
-    if (visit !== visitSeq) return false;
+    if (staleVisit(visit)) return false;
     if (r?.counter) st.counter = r.counter;
     await reload();
     return true;

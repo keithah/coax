@@ -410,6 +410,7 @@ class Session:
         self.spawned_at = time.monotonic()
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, start_new_session=True, bufsize=0, env=env)
+        self.proc = proc   # before its log reader starts: _pump_stderr only acts on the current process's lines
         threading.Thread(target=self._pump_stderr, args=(proc,), daemon=True,
                          name="coax-log-%s" % self.channel_id).start()
         return proc
@@ -1268,7 +1269,7 @@ class Hub:
     def _remember(self, url, provider_id, line_id, stream_id):
         if len(self._refs) > 5000:
             for ref in list(self._refs)[:2500]:   # evict the oldest half, never live sessions' refs wholesale
-                del self._refs[ref]
+                self._refs.pop(ref, None)   # two tunes may prune at once
         for ref in url_refs(url):
             self._refs[ref] = (provider_id, line_id, str(stream_id))
 
@@ -1498,6 +1499,8 @@ class Hub:
                 with self._lock:
                     if session.closed:
                         return False
+                    if not attempt and getattr(session, "fresh", False):
+                        return False   # a hand Switch already owns the session: move no reservation under it
                     if attempt:
                         # A Switch during the wait for the watch owns the session's slot and address now: leave them.
                         if (session.provider_id, session.line_id, session.url) != before:
@@ -1986,7 +1989,7 @@ class Hub:
                 for ref in url_refs(url):
                     if len(self._ref_routes) > 5000:
                         for old_ref in list(self._ref_routes)[:2500]:
-                            del self._ref_routes[old_ref]
+                            self._ref_routes.pop(old_ref, None)
                     self._ref_routes[ref] = route
         return out
 

@@ -988,7 +988,8 @@ class ConfigStore:
         self.data_dir = os.path.dirname(os.path.abspath(path))
         self._lock = threading.RLock()
         self._cfg = None
-        self._gen = 0   # bumped on every swap: a listener notification for a superseded save is dropped
+        self._unseen = None       # the config listeners last saw, while a newer one waits to be delivered
+        self._notifying = False   # one thread delivers at a time, so listeners see saves in commit order
         # Change hooks: each is called as listener(old_cfg, new_cfg) after update() or replace() swaps in a config.
         self.listeners = []
 
@@ -1064,9 +1065,9 @@ class ConfigStore:
             validate(cfg)
             self._write(cfg)
             old, self._cfg = self._cfg, cfg
-            self._gen += 1
-            gen = self._gen
-        self._notify(old, cfg, gen)
+            if self._unseen is None:
+                self._unseen = old
+        self._notify()
         return result
 
     def replace(self, new_cfg):
@@ -1087,22 +1088,33 @@ class ConfigStore:
             validate(new_cfg)
             self._write(new_cfg)
             old, self._cfg = self._cfg, new_cfg
-            self._gen += 1
-            gen = self._gen
-        self._notify(old, new_cfg, gen)
+            if self._unseen is None:
+                self._unseen = old
+        self._notify()
         return new_cfg
 
-    def _notify(self, old_cfg, new_cfg, gen=None):
-        """Tell every listener about a new config. A failing listener is logged, never raised.
-        A notification whose generation a newer save has superseded is dropped: listeners apply
-        the pair they are given, so delivering it late would flip state back to an older config."""
-        if gen is not None and gen != self._gen:
-            return
-        for listener in list(self.listeners):
+    def _notify(self):
+        """Tell every listener about the newest config. A failing listener is logged, never raised.
+        Listeners apply the pair they are given, so the pair always runs from the config they last saw
+        to the newest one: a late delivery cannot flip state back, and a change is never lost behind
+        an unrelated save (free -> off, then off -> off). One thread delivers at a time; a save that
+        lands meanwhile (another thread's, or a listener's own) is delivered by that thread next,
+        without waiting for it, so a listener blocked on a lock the saver holds cannot deadlock."""
+        while True:
+            with self._lock:
+                if self._notifying or self._unseen is None:
+                    return
+                old_cfg, self._unseen, new_cfg = self._unseen, None, self._cfg
+                self._notifying = True
             try:
-                listener(old_cfg, new_cfg)
-            except Exception:  # noqa: BLE001
-                log.exception("config listener failed")
+                for listener in list(self.listeners):
+                    try:
+                        listener(old_cfg, new_cfg)
+                    except Exception:  # noqa: BLE001
+                        log.exception("config listener failed")
+            finally:
+                with self._lock:
+                    self._notifying = False
 
     def _ensure_mode(self):
         try:

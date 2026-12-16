@@ -244,6 +244,25 @@ def read_json(resp, deadline, label, limit=64 << 20):
     return json.loads(read_body(resp, deadline, label, limit).decode("utf-8", "replace"))
 
 
+def get_json(fetch, deadline, label):
+    """fetch() (a streamed get()) and its bounded JSON body as one step: a body that stalls or breaks after
+    the headers is asked for again like a failed request, and ends as a ProviderError. Bad JSON (ValueError),
+    the deadline and the byte limit are final."""
+    for attempt in range(1, RETRIES + 1):
+        resp = fetch()
+        try:
+            return read_json(resp, deadline, label)
+        except (ProviderError, ValueError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - urllib3 raises its own errors from a raw read
+            if attempt == RETRIES:
+                raise ProviderError("%s failed after %d attempts: %s: %s" % (label, RETRIES, type(exc).__name__, exc))
+            log.warning("%s body not read (attempt %d/%d): %s; asking again", label, attempt, RETRIES,
+                        type(exc).__name__)
+        finally:
+            resp.close()
+
+
 def read_body(resp, deadline, label, limit=None):
     """Read a whole streamed body within the deadline (and an optional byte limit)."""
     parts = []

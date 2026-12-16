@@ -9,7 +9,7 @@ import logging
 import time
 import urllib.parse
 
-from .net import ProviderError, get, read_json
+from .net import ProviderError, get, get_json
 
 log = logging.getLogger("coax.providers.hdhomerun")
 
@@ -32,13 +32,11 @@ def stream_url(provider, stream_id):
 
 def fetch_catalog(provider):
     deadline = time.monotonic() + 120
-    resp = get(base(provider) + "/lineup.json", provider, label="HDHomeRun lineup", stream=True, deadline=deadline)
     try:
-        data = read_json(resp, deadline, "HDHomeRun lineup")
+        data = get_json(lambda: get(base(provider) + "/lineup.json", provider, label="HDHomeRun lineup", stream=True,
+                                    deadline=deadline), deadline, "HDHomeRun lineup")
     except ValueError:
         raise ProviderError("HDHomeRun lineup did not answer JSON; is the address an HDHomeRun tuner?")
-    finally:
-        resp.close()
     if not isinstance(data, list):
         raise ProviderError("HDHomeRun lineup did not answer a channel list; is the address an HDHomeRun tuner?")
     streams = []
@@ -60,11 +58,8 @@ def _tuners(provider):
     Best effort: a lineup the tuner answers without discover still lists its channels."""
     try:
         deadline = time.monotonic() + 30
-        resp = get(base(provider) + "/discover.json", provider, label="HDHomeRun discover", stream=True, deadline=deadline)
-        try:
-            data = read_json(resp, deadline, "HDHomeRun discover")
-        finally:
-            resp.close()
+        data = get_json(lambda: get(base(provider) + "/discover.json", provider, label="HDHomeRun discover",
+                                    stream=True, deadline=deadline), deadline, "HDHomeRun discover")
     except Exception as e:  # noqa: BLE001 - the count is a cap, not the catalog; unknown stays uncapped
         log.warning("HDHomeRun discover.json not read, tuner count unknown: %s", e)
         return 0

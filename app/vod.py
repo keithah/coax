@@ -1006,8 +1006,6 @@ class Library:
                         st["todo"]["f:" + fid] = [meta.get("tmdb") or "", meta.get("title") or "",
                                                   meta.get("year") or ""]
                 found.append(rel)
-        if want:
-            complete = False   # scan stopped (miss limit/stop/error) with rels still unadopted: keep them uncertain
         with self._state_lock:
             if complete:
                 st["uncertain"] = {}
@@ -1086,8 +1084,8 @@ class Library:
         except Exception as exc:  # noqa: BLE001 - its TMDB match below still names it
             log.warning("VOD: could not name show %s in Channels DVR: %s", show["name"], exc)
         with self._state_lock:
+            st["groups"][gid] = 1   # it exists, named or not: a show deleted in Channels DVR is found by this
             if named_ok:
-                st["groups"][gid] = 1
                 unnamed = st.get("unnamed_groups") or []
                 if gid in unnamed:
                     unnamed.remove(gid)
@@ -1488,11 +1486,6 @@ class Library:
         if (provider.get("type") or "xtream") == "xtream" and \
                 (vod is None or age is None or (hours is not None and age >= hours)):
             vod = vodcat.refresh(provider)
-        if vod is None:
-            # Missing/unreadable cached catalog (non-Xtream providers have no refresh here):
-            # publishing an empty plan would delete the whole DVR library. Keep it, retry later.
-            raise RuntimeError("provider %s VOD catalog is missing or unreadable; keeping the library" % pid)
-        vod = vod or {}
         all_m, all_s = add_all(provider)
         pick_m, pick_s = picks(provider)
         if not (all_m or all_s or pick_m or pick_s):
@@ -1501,6 +1494,11 @@ class Library:
             if self.state.get(pid, {}).get("files") or self.state.get(pid, {}).get("collections"):
                 self.remove(pid, cfg)   # the last title was taken out: clear Channels DVR and the files
             return
+        if vod is None:
+            # Missing/unreadable cached catalog (non-Xtream providers have no refresh here):
+            # publishing an empty plan would delete the whole DVR library. Keep it, retry later.
+            # Below the no-picks cleanup, which needs no catalog and must still run.
+            raise RuntimeError("provider %s VOD catalog is missing or unreadable; keeping the library" % pid)
         ok, why = imports_ready(self.imports_dir)
         if not ok:
             raise RuntimeError(why)

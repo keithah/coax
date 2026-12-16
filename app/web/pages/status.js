@@ -123,7 +123,7 @@ async function poll() {
   drawSessions(sessions, plays);
   drawLines(lines);
   drawRefresh(s.refresh || {});
-  } finally { pollBusy = false; }
+  } finally { if (gen === pollGen) pollBusy = false; }   // an older mount's poll never frees its successor's flag
 }
 const kpi = (label, value, ic, sub) => `<div class="card kpi"><div class="kpi-icon">${icon(ic)}</div><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="faint small">${esc(sub)}</div></div>`;
 

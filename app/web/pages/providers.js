@@ -345,9 +345,10 @@ function editModal(p) {
       toast(p ? "Provider saved" : "Provider added", b.name, "ok");
       await load();
       if (!p && saved?.id) {
+        // The first catalog fetch runs whatever page is showing; only its toasts and the Groups modal belong to this visit.
+        if (gen === pageGen) toast("Fetching catalog", "Then pick the groups to bring in.", "info");
+        try { await api.refreshProvider(saved.id); } catch (err) { if (gen === pageGen) toastError("First refresh failed", err); }
         if (gen !== pageGen) return;   // left meanwhile: no Groups modal over another page
-        toast("Fetching catalog", "Then pick the groups to bring in.", "info");
-        try { await api.refreshProvider(saved.id); } catch (err) { toastError("First refresh failed", err); }
         await load();
         if (gen !== pageGen) return;
         groupsModal(providers.find((x) => x.id === saved.id) || saved);

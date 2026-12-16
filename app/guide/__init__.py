@@ -73,9 +73,10 @@ class Logins:
         # A short one can be in any word: it counts only as a whole part of the URL.
         self._parts = re.compile("|".join(
             re.escape(s) if len(s) >= 6 else r"(?<![^/?&=:@])%s(?![^/?&=:@#])" % re.escape(s) for s in self._secrets))
-        # For free text (text()): only a long secret standing alone counts — a short one, or
-        # one merely inside a longer word ("somepassage"), is ordinary text, not a login.
-        long_secrets = [s for s in self._secrets if len(s) >= 6]
+        # For free text (text()): only a long password standing alone counts — a short one, or
+        # one merely inside a longer word ("somepassage"), is ordinary text, not a login. Never a
+        # username alone: one such as "Sports" would blank every title with that word.
+        long_secrets = sorted({password for _, password in pairs if len(password) >= 6})
         self._long_parts = re.compile(r"(?<![\w/-])(?:%s)(?![\w/-])" % "|".join(map(re.escape, long_secrets))) \
             if long_secrets else None
 

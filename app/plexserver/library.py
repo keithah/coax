@@ -15,7 +15,7 @@ left-out copies' keys and parts answer with it. A copy in another language than 
 labeled ("Up (FR)"). Details are looked up by the title without its labels.
 
 Plex's own details (posters, summaries, ratings, cast) come from metadata.py's store when it has them, through
-`details` (get(key), want(keys), set_catalog(catalog)); the provider's data fills in until then and for episodes.
+`details` (get(key), want(keys), set_catalog(catalog, prune)); the provider's data fills in until then and for episodes.
 
 Answers are plain dicts shaped like Plex Media Server's JSON ({"MediaContainer": {...}}); to_xml() renders the same
 dict as PMS XML, since Plex apps ask for both. Field names and nesting follow what stock Plex apps expect, as WonkVOD
@@ -457,6 +457,7 @@ class PlexLibrary:
         snap = Snapshot()
         snap.generation = (previous.generation + 1) if previous else 1
         providers = self._providers()
+        unread = False
         for provider in providers:
             pid = str(provider["id"])
             signature = self._signature(provider)
@@ -466,6 +467,8 @@ class PlexLibrary:
             else:
                 movies, shows = self._read_provider(provider, signature[0], vodlib, vodcat)
             snap.per_pid[pid] = (movies, shows)
+            if not (movies or shows) and any(signature[1][:6]):
+                unread = True   # groups chosen, nothing read (catalog missing or unreadable): details keep their cache
             snap.movies.extend(movies)
             snap.shows.extend(shows)
         for item in snap.movies + snap.shows:
@@ -496,7 +499,8 @@ class PlexLibrary:
         if self.details is not None:
             try:
                 self.details.set_catalog({t.meta_key: {"kind": t.kind, "title": t.plain, "year": t.year,
-                                                        "tmdb": t.tmdb} for t in snap.movies + snap.shows})
+                                                        "tmdb": t.tmdb} for t in snap.movies + snap.shows},
+                                         prune=not unread)
             except Exception:  # noqa: BLE001 - details are a bonus; the library serves without them
                 log.exception("Plex library: could not hand the titles to the details worker")
         return snap
