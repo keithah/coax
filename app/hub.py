@@ -1352,7 +1352,9 @@ class Hub:
                         with self._lock:
                             self._mark_bad_locked((pid, str(sid)))
                         continue
-                    except ValueError:
+                    except ValueError as exc:
+                        if "sent to Channels DVR as HLS" not in str(exc):
+                            raise   # not a format crossing (e.g. just moved lines): the outer handler logs and stops this pass
                         # switch() refuses engine-format crossings (an HLS-serving session to a TS
                         # stream): that candidate can never serve this session — tried last, next.
                         log.warning("[%s] stream %s cannot serve this session's format; trying the next stream",

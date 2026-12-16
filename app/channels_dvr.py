@@ -284,7 +284,7 @@ def source_payload(cfg, lineup_id, opts, part="ts"):
         # HLS part must begin after the TS part's entries or both parts' first channels
         # land on the same number (guide programmes file on the wrong channel).
         try:
-            _ts_count = _output.m3u(cfg, lineup_id, "ts").count("#EXTINF:")
+            _ts_count = len(re.findall(r"^#EXTINF:", _output.m3u(cfg, lineup_id, "ts"), re.M))
             start_number = str(int(str(start_number or "0")) + _ts_count)
         except Exception:  # noqa: BLE001 - numbering offset is best-effort; the snapshot mirrors the same rule
             pass

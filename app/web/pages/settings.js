@@ -91,7 +91,7 @@ export async function mount(el) {
     gracenote_guide: cfg.gracenote?.guide || "",
     timezone: cfg.timezone || "",
     backups: { enabled: cfg.backups?.enabled !== false, time: cfg.backups?.time || "03:30", keep: cfg.backups?.keep ?? 14 },
-    plex: { enabled: cfg.plex?.enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert: cfg.plex?.convert !== false, convert_old_formats: cfg.plex?.convert_old_formats === true, convert_heavy: cfg.plex?.convert_heavy === true },
+    plex: { enabled: cfg.plex?.enabled === true, live_enabled: cfg.plex?.live_enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert: cfg.plex?.convert !== false, convert_old_formats: cfg.plex?.convert_old_formats === true, convert_heavy: cfg.plex?.convert_heavy === true },
     // api_key stays out of the form: the field is for a new key only (empty keeps the saved one).
     thesportsdb_clear: false,    // the "Remove saved key" box: send an empty key, which removes it
     thesportsdb_key: "",    // like api_key: for a new key only (empty keeps the saved one)
@@ -710,6 +710,7 @@ function render() {
         </div>
         ${cfg?.plex_available === false ? "" : `
         <label class="switch"><input type="checkbox" data-plx="enabled" ${d.plex.enabled ? "checked" : ""}><span class="track"></span><span>Serve on demand titles to Plex</span></label>
+        <label class="switch"><input type="checkbox" data-plx="live_enabled" ${d.plex.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve Live TV to Plex</span></label>
         <label class="switch"><input type="checkbox" data-plx="convert" ${d.plex.convert ? "checked" : ""}><span class="track"></span><span>Convert for apps that cannot play a title as it is</span></label>
         <label class="switch" ${d.plex.convert ? "" : "hidden"} title="Older formats like AVI and old MPEG-4 video do not play in every player, and a player that cannot read a file just shows an error. With this on, coax converts them for every Plex app, so they play everywhere. Off by default because converting takes GPU or CPU time."><input type="checkbox" data-plx="convert_old_formats" ${d.plex.convert_old_formats ? "checked" : ""}><span class="track"></span><span>Always convert old formats</span></label>
         <label class="switch" ${d.plex.convert ? "" : "hidden"}><input type="checkbox" data-plx="convert_heavy" ${d.plex.convert_heavy ? "checked" : ""}><span class="track"></span><span>Also convert 4K, HDR and Dolby Vision video</span></label>
@@ -721,7 +722,7 @@ function render() {
         </div>
         <div class="small" id="plexStatus"><span class="faint">Checking the Plex server…</span></div>
         <p class="faint small">Watching in a web browser? Chrome, Edge and other Chromium browsers ask before app.plex.tv may reach a server on your network: in the site settings of app.plex.tv, allow Local network access. The Plex apps need nothing.</p>
-        <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex above and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page.</p>`}
+        <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex above and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page. Turn on <b>Serve Live TV to Plex</b> to also offer your lineups as Live TV channels (it works on its own, without the on demand switch, and needs the identity server URL below).</p>`}
       </div></section>
     <section class="card" data-tab="outputs" id="gPlex">${plexGuideHtml(plexGuide, !!d.plex_guide)}</section>
 
@@ -1657,7 +1658,7 @@ async function save() {
   if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
     d.plex.identity_url = fixUrl(d.plex.identity_url);
     if (!urlOk(d.plex.identity_url)) return warnAt("outputs","Plex identity server URL looks wrong", "Use http://IP:33400");
-    if (d.plex.enabled && !d.plex.identity_url) return warnAt("outputs","Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400");
+    if ((d.plex.enabled || d.plex.live_enabled) && !d.plex.identity_url) return warnAt("outputs","Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400");
     if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return warnAt("outputs","Check the Plex port", "A port from 1 to 65535, not coax's own port.");
   }
   const tsdbKey = String(d.thesportsdb_key || "").trim();
@@ -1703,7 +1704,7 @@ async function save() {
       timezone: (d.timezone || "").trim(),
       gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()), guide: d.gracenote_guide || "" },
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
-      plex: { enabled: !!d.plex.enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy, convert_old_formats: !!d.plex.convert_old_formats },
+      plex: { enabled: !!d.plex.enabled, live_enabled: !!d.plex.live_enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy, convert_old_formats: !!d.plex.convert_old_formats },
       jellyfin,
       emby,
       egress: {

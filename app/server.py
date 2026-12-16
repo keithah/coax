@@ -1317,7 +1317,8 @@ class Handler(BaseHTTPRequestHandler):
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
-                            "h_stream_variant": "application/vnd.apple.mpegurl", "h_stream_seg": "video/mp2t"}
+                            "h_stream_variant": "application/vnd.apple.mpegurl", "h_stream_seg": "video/mp2t",
+                            "h_stream_init": "video/mp4"}
                 if method == "HEAD" and (name == "h_stream" or name in hls_head):
                     uuid = match.group(1)
                     cfg_now = self.app.store.get()
