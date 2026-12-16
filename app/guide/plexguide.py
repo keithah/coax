@@ -275,8 +275,11 @@ def _int(value):
 
 
 def _num(value):
-    """A finite stored timestamp (0 for anything else: a corrupt kept file must not crash readers)."""
+    """A finite stored timestamp (0 for anything else: a corrupt kept file must not crash readers).
+    Range-checked BEFORE isfinite: math.isfinite(10**400) itself raises OverflowError."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if not (0 <= value <= 4102444800):
         return 0
     return value if math.isfinite(value) else 0
 
@@ -496,7 +499,7 @@ def region_stations(config, token, now=None):
     kept = kept if isinstance(kept, dict) else {}
     kept_stations = _kept_stations(kept.get("stations"))
     same = kept.get("regions") == [list(r) for r in regions] and bool(kept_stations)
-    if same and (not token or now - (_int(kept.get("read_at")) or 0) < STATIONS_AGE):
+    if same and (not token or now - _num(kept.get("read_at")) < STATIONS_AGE):
         return kept_stations
     if not token:
         log.info("Plex guide: Plex is not connected, so its stations cannot be read")
@@ -566,8 +569,8 @@ def _clean_program(p):
     start, stop = p.get("start"), p.get("stop")
     if isinstance(start, bool) or isinstance(stop, bool) \
             or not isinstance(start, (int, float)) or not isinstance(stop, (int, float)) \
-            or not math.isfinite(start) or not math.isfinite(stop) \
-            or not (0 <= start < stop <= 4102444800):
+            or not (0 <= start < stop <= 4102444800) \
+            or not math.isfinite(start) or not math.isfinite(stop):
         return None
     out = dict(p)
     out["start"], out["stop"] = start, stop

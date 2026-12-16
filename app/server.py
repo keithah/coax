@@ -1934,7 +1934,15 @@ class Handler(BaseHTTPRequestHandler):
                     if _uri and _uri[0]:
                         abs_uri = urllib.parse.urljoin(url, _uri[0])
                         _off = len("#EXT-X-MEDIA:")
-                        lines.append(line[:_off + _uri[1]] + abs_uri + line[_off + _uri[2]:])
+                        _quoted = _off + _uri[1] > 0 and line[_off + _uri[1] - 1] == '"'
+                        if '"' in abs_uri or any(ord(c) < 32 or ord(c) == 127 for c in abs_uri):
+                            pass   # cannot be represented: drop the rendition
+                        elif not _quoted and any(c in abs_uri for c in ',"\t '):
+                            # An unquoted URI whose absolute form holds a comma/space must
+                            # be quoted, or clients re-split it at the comma.
+                            lines.append(line[:_off + _uri[1]] + '"%s"' % abs_uri + line[_off + _uri[2]:])
+                        else:
+                            lines.append(line[:_off + _uri[1]] + abs_uri + line[_off + _uri[2]:])
                     # No URI span: drop the rendition rather than forward a relative URI
                     # (it would resolve against the served master and 404).
         except Exception:  # noqa: BLE001 - renditions are an enhancement, never fatal

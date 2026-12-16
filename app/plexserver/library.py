@@ -1797,6 +1797,8 @@ class PlexLibrary:
         for t in section.items:
             meta = self._meta(t) or {}
             when = meta.get("originallyAvailableAt") or ""
+            if not isinstance(when, str):
+                continue
             if when and when <= today and "adult" not in (g.lower() for g in self._genres(t)):
                 dated.append((when, t))
         dated.sort(key=lambda wt: wt[0], reverse=True)
@@ -2088,6 +2090,8 @@ def _float(value):
             return 0.0
     try:
         return float(value or 0)
+    except OverflowError:
+        return 0.0
     except (TypeError, ValueError):
         return 0.0
 

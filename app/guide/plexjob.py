@@ -44,8 +44,17 @@ def load():
         return {}
     # Entries of usable shape only (dict with str verdict/key): station_of calls .get on
     # them, and a missing/non-str sig simply never equals the computed one (no match).
-    return {k: v for k, v in kept.items() if isinstance(v, dict)
-            and isinstance(v.get("verdict"), str) and isinstance(v.get("key"), str)}
+    # `at` is normalized to a finite number: judge_channels subtracts it from now.
+    out = {}
+    for k, v in kept.items():
+        if not isinstance(v, dict) or not isinstance(v.get("verdict"), str) \
+                or not isinstance(v.get("key"), str):
+            continue
+        entry = dict(v)
+        if "at" in entry:
+            entry["at"] = plexguide._num(entry.get("at"))
+        out[k] = entry
+    return out
 
 
 def save(results):

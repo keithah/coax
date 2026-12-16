@@ -43,6 +43,26 @@ TIMEOUT = 15
 ROLES_KEPT, DIRECTORS_KEPT, GENRES_KEPT = 10, 5, 8
 SCALARS = ("summary", "tagline", "studio", "contentRating", "rating", "ratingImage", "audienceRating",
            "audienceRatingImage", "originallyAvailableAt", "year", "duration")
+_STR_SCALARS = ("summary", "tagline", "studio", "contentRating", "ratingImage", "audienceRatingImage",
+                "originallyAvailableAt")
+_NUM_SCALARS = ("rating", "audienceRating", "year", "duration")
+
+
+def _clean_scalars(d):
+    """SCALARS of a dict, per-field typed: string fields str-only, numeric fields finite
+    non-bool numbers (range compared before any float conversion, so a huge int from
+    JSON cannot OverflowError). Shared by extract() and the store cleaner."""
+    out = {}
+    for k in _STR_SCALARS:
+        if isinstance(d.get(k), str) and d.get(k) != "":
+            out[k] = d[k]
+    for k in _NUM_SCALARS:
+        v = d.get(k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        if v == v and abs(v) < 10 ** 15:
+            out[k] = v
+    return out
 _SPACE = re.compile(r"\s+")
 
 
@@ -72,7 +92,7 @@ def extract(item):
         values = item.get(key)
         return [v for v in values if isinstance(v, dict)] if isinstance(values, list) else []
 
-    out = {k: item[k] for k in SCALARS if item.get(k) not in (None, "")}
+    out = _clean_scalars(item)
     images = {i.get("type"): _https(i.get("url")) for i in _dicts("Image") if isinstance(i.get("type"), str)}
     thumb = _https(item.get("thumb")) or images.get("coverPoster") or ""
     art = _https(item.get("art")) or images.get("background") or ""
@@ -86,9 +106,12 @@ def extract(item):
     roles = []
     for r in _dicts("Role"):
         if isinstance(r.get("tag"), str) and r.get("tag"):
-            roles.append({k: r[k] for k in ("tag", "role") if isinstance(r.get(k), str) and r.get(k)})
+            entry = {"tag": r["tag"]}
+            if isinstance(r.get("role"), str) and r.get("role"):
+                entry["role"] = r["role"]
             if _https(r.get("thumb")):
-                roles[-1]["thumb"] = r["thumb"]
+                entry["thumb"] = r["thumb"]
+            roles.append(entry)
         if len(roles) >= ROLES_KEPT:
             break
     if roles:
@@ -137,7 +160,9 @@ def _clean_entry(value):
         return None
     at = value.get("at")
     out = dict(value)
-    out["at"] = at if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else 0
+    # Range before isfinite: math.isfinite(10**400) raises OverflowError itself.
+    out["at"] = at if isinstance(at, (int, float)) and not isinstance(at, bool) \
+        and 0 <= at <= 4102444800 and math.isfinite(at) else 0
     m = value.get("m")
     if not isinstance(m, dict):
         out["m"] = None
@@ -154,19 +179,28 @@ def _clean_entry(value):
                 m[key] = [g for g in vals if isinstance(g, str) and re.match(r"^(imdb|tmdb|tvdb)://\w+$", g)]
         elif key in m:
             m[key] = []
-    for key in ("Director", "Role"):   # list[dict with str tag] in extract's shape
+    for key in ("Director", "Role"):   # rebuilt to extract's entry shape: str tag required
         vals = m.get(key)
+        rebuilt = []
         if isinstance(vals, list):
-            m[key] = [g for g in vals if isinstance(g, dict) and isinstance(g.get("tag"), str)]
-        elif key in m:
-            m[key] = []
-    for key in ("plex_guid", "thumb", "art"):   # str scalars in extract's shape
-        if key in m and not isinstance(m[key], str):
+            for g in vals:
+                if not isinstance(g, dict) or not isinstance(g.get("tag"), str) or not g.get("tag"):
+                    continue
+                entry = {"tag": g["tag"]}
+                if isinstance(g.get("role"), str) and g.get("role"):
+                    entry["role"] = g["role"]
+                if _https(g.get("thumb") if isinstance(g.get("thumb"), str) else ""):
+                    entry["thumb"] = g["thumb"]
+                rebuilt.append(entry)
+        m[key] = rebuilt
+    for key in ("thumb", "art"):   # extract guarantees https:// here (_https)
+        if key in m and _https(m[key] if isinstance(m[key], str) else "") != m.get(key):
             del m[key]
-    if isinstance(m.get("plex_guid"), str) and not m["plex_guid"].startswith("plex://"):
+    if "plex_guid" in m and not (isinstance(m["plex_guid"], str) and m["plex_guid"].startswith("plex://")):
         del m["plex_guid"]
+    _scalars = _clean_scalars(m)
     for key in SCALARS:
-        if key in m and not isinstance(m[key], (str, int, float)):
+        if key in m and key not in _scalars:
             del m[key]
     out["m"] = m
     return out
