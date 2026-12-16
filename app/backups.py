@@ -25,7 +25,15 @@ REGIONS = {"EAST": "EAST", "EASTERN": "EAST", "WEST": "WEST", "WESTERN": "WEST",
            "MOUNTAIN": "MOUNTAIN", "CENTRAL": "CENTRAL"}
 # Words that don't change which channel it is ("FOX NEWS CHANNEL" = "FOX NEWS").
 FILLER = {"CHANNEL", "NETWORK", "TV", "THE"}
-PREFIX = re.compile(r"^(?:[^|]{0,20}\||\s*[A-Za-z]{2,4}(?:\.[A-Za-z])?\s*:)\s*")
+GLUED = re.compile(r"([A-Z]{3,}?)(TV|CHANNEL|NETWORK)")
+_ANY_GLUED = re.compile(r"[A-Z]{3}(?:TV|CHANNEL|NETWORK)\b")   # one search before the word by word split
+_SPACED_PLUS = re.compile(r"\s\+\s")
+_DOUBLED = re.compile(r"([A-Z])\1+")
+# Also a bare country word, as some panels write it: "USA  NFL RED ZONE" (two spaces), "US NFL RedZone" ("USA Network"
+# keeps its USA: one space after USA is the name)
+PREFIX = re.compile(r"^(?:[^|]{0,20}\||\s*[A-Za-z]{2,4}(?:\.[A-Za-z])?\s*:|\s*USA\s{2,}|\s*US\s+(?=\S))\s*")
+# A panel's one-letter source tag: "US Cooking Channel (S)". Never (E), (W) or (P): those name the coast ("HBO (W)").
+TAG = re.compile(r"\s*\((?![EWP]\))[A-Z]\)\s*$")
 PAREN_CODE = re.compile(r"\(([A-Z][A-Z0-9]{2,7})(?:-[A-Z0-9]{1,4})?\)")
 # Free ad-supported services: their look-alikes ("NHL" for NHL Network) are backups only by Gracenote station.
 FAST = re.compile(r"\b(?:pluto|tubi|xumo|samsung|plex(?: ?tv)?|roku|stirr|lg channels|freevee|freestream|local now"
@@ -46,7 +54,7 @@ QUALITY_STEP = 0.005  # tiny penalty per quality rank so better feeds sort first
 def clean(name):
     """Upper-case name without a provider prefix like "US|"; folds superscripts (ᴿᴬᵂ -> RAW)."""
     s = unicodedata.normalize("NFKC", name or "")
-    return PREFIX.sub("", s).upper()
+    return TAG.sub("", PREFIX.sub("", s)).upper()
 
 
 def describe(name):
@@ -56,6 +64,9 @@ def describe(name):
         if m.group(1) not in QUALITY and m.group(1) not in REGIONS:
             code = m.group(1)
             break
+    # "Crime + Investigation" is Crime & Investigation; a "+" ending a name stays PLUS (AMC+ is not AMC)
+    if "+" in s:
+        s = _SPACED_PLUS.sub(" AND ", s)
     words = re.findall(r"[A-Z0-9]+", s.replace("&", " AND ").replace("+", " PLUS "))
     region, key = "EAST", []
     for w in words:
@@ -63,6 +74,12 @@ def describe(name):
             region = REGIONS[w]
         elif w not in QUALITY:
             key.append(w)
+    words = set(words)
+    if _ANY_GLUED.search(s):
+        # "SUNDANCETV" is Sundance TV ("HGTV", "MTV" are too short to split); its TV counts as a word, so "NBATV" is
+        # to "NBA Channel" what "NBA TV" is (filler_only)
+        key = [part for m, w in ((GLUED.fullmatch(w), w) for w in key) for part in (m.groups() if m else (w,))]
+        words.update(key)
     core = [w for w in key if w not in FILLER] or key
     q = 3
     if "FHD" in words or "1080P" in words or "1080" in words:
@@ -76,8 +93,11 @@ def describe(name):
     if "SD" in words:
         q = 5
     compact = "".join(core)
+    # "ESPN News" is ESPNews: a letter doubled where two words meet is read once (only for names this long)
+    squeezed = _DOUBLED.sub(r"\1", compact)   # letters only: Fox Sports 1 is never Fox Sports 11
     return dict(key=tuple(sorted(core)), compact=compact, region=region, code=code, q=q,
-                words=set(words), nums=tuple(re.findall(r"\d+", compact)))
+                squeezed=squeezed if len(squeezed) >= 6 else compact,
+                words=words, nums=tuple(re.findall(r"\d+", compact)))
 
 
 def tvg_key(t):
@@ -116,6 +136,14 @@ def names_agree(a, b):
         and difflib.SequenceMatcher(None, a["compact"], b["compact"]).ratio() >= 0.5)
 
 
+def _same_name(a, b):
+    return bool(a["key"]) and (a["key"] == b["key"] or a["compact"] == b["compact"] or a["squeezed"] == b["squeezed"])
+
+
+OTHER_COAST = "same name, other coast feed"
+FAST_COPY = "same name on a free streaming service"
+
+
 def find_backups(ref_names, ref_tvgs, current_ids, streams):
     """[(stream, reason, sure, best)] for other feeds of this channel, best first.
 
@@ -133,10 +161,21 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
     nums = {r["nums"] for r in refs}
     out = []
     for st in streams:
-        if st["id"] in current_ids or st.get("_fast"):
+        if st["id"] in current_ids:
+            continue
+        if st.get("_fast"):
+            # A free streaming copy ("Nickelodeon Pluto TV") is the channel only through its Gracenote station; by the
+            # same name it is offered to review, never checked.
+            fd = st.get("_dfast")
+            if fd and fd["region"] == region and any(_same_name(fd, r) for r in refs):
+                out.append((True, fd["q"], st["name"], st, FAST_COPY, False, None))
             continue
         d = st["_d"]
-        if d["region"] != region:          # never mix East and West feeds
+        if d["region"] != region:
+            # Never mixed as a sure match; the same network's other coast feed is offered to review, never checked
+            # (an Animal Planet West channel with only East feeds elsewhere).
+            if not codes and any(_same_name(d, r) for r in refs):
+                out.append((True, d["q"], st["name"], st, OTHER_COAST, False, None))
             continue
         same_nums = d["nums"] in nums
         why, sure, best = None, False, None
@@ -148,8 +187,8 @@ def find_backups(ref_names, ref_tvgs, current_ids, streams):
                 hit = None   # "KTLA-D2", "WCBS-DT2": the station's subchannel, another channel ("KTLA-FHD" stays)
             if hit:
                 why, sure = f"same call sign {hit}", True
-        elif d["key"] and any(d["key"] == r["key"] or d["compact"] == r["compact"] for r in refs):
-            same = [r for r in refs if d["key"] == r["key"] or d["compact"] == r["compact"]]
+        elif any(_same_name(d, r) for r in refs):
+            same = [r for r in refs if _same_name(d, r)]
             if all(filler_only(r, d) for r in same):
                 why = "same name apart from Channel, Network or TV"
             else:
@@ -203,7 +242,7 @@ def _score(why, best, q):
         base = SCORE_SAME_TVG
     elif why.startswith("same guide ID"):
         base = SCORE_TVG_OTHER_NUMBER
-    elif why.startswith("same name apart"):
+    elif why.startswith("same name apart") or why in (OTHER_COAST, FAST_COPY):
         base = SCORE_FILLER_ONLY
     else:
         base = SCORE_SIMILAR_MAX * (best or 0.0)
@@ -230,6 +269,8 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
             st = {"id": key, "name": name, "provider": key[0], "stream_id": key[1],
                   "_d": describe(name), "_tvg": tvg_key(s.get("tvg_id")),
                   "_station": str(s.get("station_id") or "").strip(), "_fast": bool(FAST.search(s.get("group") or ""))}
+            if st["_fast"]:
+                st["_dfast"] = describe(FAST.sub(" ", name))
             by_key[key] = st
             streams.append(st)
 
@@ -275,6 +316,37 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
                for st, why, sure, best in found]
     results.sort(key=lambda r: -r["score"])   # stable: keeps find_backups order on ties
     return results[:max(0, int(limit))]
+
+
+IPTV = ("xtream", "m3u")
+
+
+FEEDS = 2   # a channel's stream and one backup
+
+
+def fill_iptv(results, providers, name, have=()):
+    """Suggestions where IPTV only fills the gap to FEEDS feeds: FastChannels and tuner feeds (the channel's own and
+    the sure suggestions) count first, so with two of them no IPTV stream is suggested, with one a single one. Read
+    from a lineup kept by hand: FastChannels feeds and one IPTV copy at most, the extra copies removed (the others are
+    the same feed under another quality word or panel). The IPTV ones kept are from the highest providers on the
+    Providers page, one per provider before a second from any (another panel fails apart), the copy named just the
+    channel ("US: ESPN" over "US: ESPN FHD") first, then the best score. Doubtful suggestions stay as they are. providers: the config's providers, in Providers page order. have: provider
+    ids of the channel's streams."""
+    types = {str(p["id"]): p.get("type") for p in providers}
+    rank = {str(p["id"]): i for i, p in enumerate(providers)}
+    is_iptv = lambda pid: types.get(str(pid)) in IPTV
+    iptv = lambda r: is_iptv(r["provider"]) and r.get("sure")
+    feeds = len(list(have)) + sum(1 for r in results if r.get("sure") and not is_iptv(r["provider"]))
+    own = describe(name or "")["compact"]
+
+    def order(r):
+        d = describe(r["name"])
+        return rank.get(str(r["provider"]), len(rank)), d["compact"] != own or d["q"] != 3, -r["score"]
+    ranked = sorted((r for r in results if iptv(r)), key=order)
+    seen = {str(p) for p in have if is_iptv(p)}   # a provider already on the channel counts (no second copy before a free one)
+    firsts = [r for r in ranked if not (str(r["provider"]) in seen or seen.add(str(r["provider"])))]
+    keep = (firsts + [r for r in ranked if r not in firsts])[:max(0, FEEDS - feeds)]   # another panel before a 2nd copy
+    return [r for r in results if not iptv(r) or r in keep]
 
 
 def for_lineup(stations, catalogs, used=(), first=(), allowed=None, progress=None):

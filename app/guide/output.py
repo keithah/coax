@@ -380,7 +380,7 @@ def _real_numbers(config, lineup, entries, carried=None, reserved_out=None, stat
     for i, ch in enumerate(channels):   # 2: carried by the TV lineup
         if not wanted[i]:
             g = ch.get("guide") or {}
-            wanted[i] = (gracenote.number_for(numbers, g)
+            wanted[i] = (gracenote.number_for(numbers, g, matcher)
                          or gracenote.number_by_name(numbers, matcher, g, ch.get("name") or ""))
             if wanted[i]:
                 claim(i, wanted[i])

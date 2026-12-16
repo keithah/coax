@@ -68,8 +68,10 @@ def is_filler_keys(title, keys, subtitle=""):
     # as it reads them. Without the time and the prefix the words are fewer, never others.
     words = (text if text.isascii() else unicodedata.normalize("NFKC", text)).upper()
     if "&" in words or "+" in words:
-        words = words.replace("&", " AND ").replace("+", " PLUS ")
-    if _starts(keys).isdisjoint(_DESCRIBED.findall(words)):
+        words = re.sub(r"\s\+\s", " AND ", words).replace("&", " AND ").replace("+", " PLUS ")
+    found = _DESCRIBED.findall(words)
+    found += [g.group(1) for g in map(backups.GLUED.fullmatch, found) if g]   # "SUNDANCETV" starts SUNDANCE
+    if _starts(keys).isdisjoint(found):
         return False
     if _compact_region(_TIME_TAIL.sub("", text).strip()) not in keys:
         return False

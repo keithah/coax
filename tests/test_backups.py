@@ -78,9 +78,11 @@ class SuggestTests(unittest.TestCase):
 
     def test_never_mixes_east_and_west(self):
         out = backups.suggest(channel("HBO", ("p1", "3")), CATALOGS)
-        self.assertEqual(keys(out), [("p2", "c")])
+        self.assertEqual(keys(r for r in out if r["sure"]), [("p2", "c")])
         west = backups.suggest(channel("HBO West", ("p1", "4")), CATALOGS)
-        self.assertEqual(keys(west), [])
+        self.assertEqual([r for r in west if r["sure"]], [])        # the East feeds only to review, unchecked
+        self.assertEqual({r["reason"] for r in west}, {backups.OTHER_COAST})
+        self.assertTrue(all(r["score"] < 0.85 for r in west))
 
     def test_call_sign_only_matches_same_call_sign(self):
         out = backups.suggest(channel("NBC 4 New York (WNBC)", ("p1", "5")), CATALOGS)
@@ -114,10 +116,11 @@ class SuggestTests(unittest.TestCase):
                 "p1": catalog(("2", "US| NHL", "US| TUBI", ""), ("3", "US| NHL NETWORK HD", "US| SPORTS", ""),
                               ("4", "US| FOX NEWS CHANNEL HD", "US| NEWS", ""))}
         out = backups.suggest(channel("NHL Network", tvg_id="nhl.us"), cats)
-        self.assertEqual(keys(out), [("p1", "3")])
+        self.assertEqual(keys(r for r in out if r["sure"]), [("p1", "3")])   # the FAST "NHL" only to review
+        self.assertEqual({r["reason"] for r in out if not r["sure"]}, {backups.FAST_COPY})
         cats["fc"]["streams"][0]["station_id"] = "58570"
         out = backups.suggest(channel("NHL Network", guide={"station_id": "58570"}), cats)
-        self.assertEqual([(r["stream_id"], r["reason"]) for r in out],
+        self.assertEqual([(r["stream_id"], r["reason"]) for r in out if r["sure"]],
                          [("3", "same name"), ("1", "same Gracenote station")])
         self.assertTrue(backups.suggest(channel("Fox News"), cats)[0]["sure"])
         # group names from a real provider: FAST services, and services that also carry the real networks
@@ -221,6 +224,44 @@ class TunerCallSignTests(unittest.TestCase):
                                   if r["sure"]]
         self.assertEqual(sure("WABC-DT", ("hd", "7.1")), [("ip", "1")])        # never KABC
         self.assertEqual(sure("WCBS-DT2", ("hd", "2.2")), [])                  # the subchannel, never WCBS
+
+
+class HandKeptLineupTests(unittest.TestCase):
+    """Rules read from a lineup kept by hand (Dec 16, 2026)."""
+
+    def test_names_as_panels_write_them(self):
+        cats = {"p2": catalog(("1", "USA  NFL RED ZONE", "United States", ""), ("2", "US Cooking Channel (S)", "US", ""),
+                              ("3", "ESPNews HD", "Sports", ""), ("4", "SundanceTV HD", "Movies", ""),
+                              ("5", "Crime + Investigation HD", "Docs", ""), ("6", "Network", "Docs", ""))}
+        for name, sid in (("NFL Redzone", "1"), ("Cooking Channel", "2"), ("ESPN News", "3"), ("Sundance TV", "4"),
+                          ("Crime & Investigation Network", "5")):
+            self.assertEqual([r["stream_id"] for r in backups.suggest(channel(name), cats) if r["sure"]], [sid], name)
+        self.assertEqual(backups.suggest(channel("USA Network"), cats), [])    # "USA " with one space is the name
+        self.assertNotEqual(backups.describe("AMC+")["key"], backups.describe("AMC")["key"])
+
+    def test_no_new_sure_match_between_different_feeds(self):
+        """Review of the rules above: numbers are never squeezed, (E)/(W)/(P) keep their coast, a glued TV keeps
+        filler_only."""
+        def sure(name, stream):
+            return [r for r in backups.suggest(channel(name), {"p": catalog(("1", stream, "g", ""))}) if r["sure"]]
+        for name, stream in (("Fox Sports 1", "Fox Sports 11"), ("Showtime 2", "Showtime 22"), ("HBO", "US: HBO (W)"),
+                             ("Starz", "Starz (P)"), ("NBA Channel", "NBATV"), ("NFL Channel", "NFLNETWORK")):
+            self.assertEqual(sure(name, stream), [], (name, stream))
+        self.assertTrue(sure("NBA TV", "NBATV"))
+
+    def test_iptv_only_fills_the_gap_to_two_feeds(self):
+        providers = [{"id": "fc", "type": "fastchannels"}, {"id": "tps", "type": "xtream"}, {"id": "pia", "type": "xtream"}]
+        cats = {"fc": catalog(("1", "ESPN", "ESPN", "")),
+                "tps": catalog(("2", "US: ESPN FHD", "USA | Sports", ""), ("3", "US: ESPN", "USA | Sports", "")),
+                "pia": catalog(("4", "US: ESPN", "US Sports", ""))}
+        found = backups.suggest(channel("ESPN"), cats)
+        self.assertEqual(keys(backups.fill_iptv(found, providers, "ESPN")), [("fc", "1"), ("tps", "3")])  # the plain copy
+        self.assertEqual(keys(backups.fill_iptv(found, providers, "ESPN", have=["fc"])), [("fc", "1")])
+        self.assertEqual(keys(backups.fill_iptv(found, providers, "ESPN", have=["fc", "tps"])), [("fc", "1")])
+        no_fc = [r for r in found if r["provider"] != "fc"]
+        self.assertEqual(keys(backups.fill_iptv(no_fc, providers, "ESPN")), [("tps", "3"), ("pia", "4")])
+        # an existing IPTV provider counts: do not add a second from it while another provider is free
+        self.assertEqual(keys(backups.fill_iptv(no_fc, providers, "ESPN", have=["tps"])), [("pia", "4")])
 
 
 if __name__ == "__main__":

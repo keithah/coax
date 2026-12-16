@@ -412,7 +412,9 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            data["_old"] = "affiliates" not in data   # written before affiliates were kept: read again now
+            # written before affiliates or the HDTV markers were kept: read again now (without the markers, BET HD
+            # as BETHDP is not known as HD and BET keeps its SD number)
+            data["_old"] = "affiliates" not in data or "hd" not in data
             for key in ("stations", "calls", "station_calls", "affiliates"):
                 if not all(isinstance(k, str) and isinstance(v, str)
                            for k, v in data.setdefault(key, {}).items()):
@@ -471,16 +473,39 @@ def _hd_first(numbers, found):
     return min(hd or found, key=float)
 
 
-def number_for(numbers, guide_info):
+def _name_twin(numbers, matcher, num):
+    """An SD number -> its network's HD number, by station names that agree once HD is gone: "CSPAN2" and "CSPAN2 HD",
+    "BET (Pacific)" and "BET HD (Pacific)", whose call signs (CSPAN2 and CSPN2HD, BETP and BETHDP) do not pair. A
+    Pacific feed pairs only with a Pacific feed."""
+    if not num or matcher is None:
+        return num
+    memo = numbers.get("_twins")
+    if memo is None or memo[0] is not matcher:   # built once per cached lineup and station index
+        groups = {}
+        for sid, n in numbers.get("stations", {}).items():
+            key = tokens((matcher.by_id.get(sid) or {}).get("name") or "")
+            if key:
+                groups.setdefault(key, set()).add(n)
+        twins = {}
+        for found in groups.values():
+            hd = [n for n in found if n in numbers.get("hd", ())]
+            for n in found if hd else ():
+                twins[n] = min(hd, key=float)
+        memo = numbers["_twins"] = (matcher, twins)
+    return memo[1].get(num, num)
+
+
+def number_for(numbers, guide_info, matcher=None):
     """A channel's number in a real lineup: its HD feed's, of its station's and its SD/HD twin's (CNN takes CNN
-    HD's 1111 over its own 56 on Xfinity), else the lowest; "" if neither is carried."""
+    HD's 1111 over its own 56 on Xfinity; with the station index, C-SPAN2 takes CSPAN2 HD's 1129 over 109), else the
+    lowest; "" if neither is carried."""
     sid = str((guide_info or {}).get("station_id") or "")
     call = str((guide_info or {}).get("call_sign") or "").upper().replace(" ", "")
     call = call or numbers.get("station_calls", {}).get(sid, "")
     found = [n for n in (numbers.get("stations", {}).get(sid) if sid else None,
                          numbers.get("calls", {}).get(call) if call else None,
                          numbers.get("roots", {}).get(_call_root(call)) if call else None) if n]
-    return _hd_first(numbers, found) if found else ""
+    return _name_twin(numbers, matcher, _hd_first(numbers, found)) if found else ""
 
 
 def number_by_name(numbers, matcher, guide_info, channel_name):
@@ -504,7 +529,7 @@ def number_by_name(numbers, matcher, guide_info, channel_name):
     for name in (own, channel_name):
         found = memo[1].get(tokens(name) - {"pacific"})
         if found:
-            return numbers.get("twin", {}).get(found, found)
+            return _name_twin(numbers, matcher, numbers.get("twin", {}).get(found, found))
     compact = re.sub(r"[^A-Z0-9]", "", search_phrase(channel_name).upper())
     return numbers.get("roots", {}).get(_call_root(compact), "") if len(compact) >= 3 else ""
 

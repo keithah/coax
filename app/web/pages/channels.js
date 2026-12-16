@@ -6,7 +6,7 @@ import { newDraft, keepOnServer } from "../autosave.js";
 import { isRowClick, keepShiftClickFromSelectingText, rangeKeys, keyToggle, refocus, setPageBox, SELECT_ALL_LABEL } from "../selection.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, logo, emptyState, skeletonRows, debounce, busy, switchHtml, checkHtml, confidenceHtml, fmtInt, fmtAgo } from "../ui.js";
 import { loadProviders, loadLineups, loadConfig, invalidate, normalizeGroups, normalizePage, providerName, pct, HIGH, LOW } from "../state.js";
-import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst, gridRowHtml, isPlayable, liveBackups, effectiveFirst } from "./lineupview.js";
+import { TABS, REASONS, tabRows, tabCounts, tabChannels, tabWith, rangeIds, numberClashes, pillsHtml, rowBadge, planUseFirst, gridRowHtml, isPlayable, liveBackups, effectiveFirst, providerRank } from "./lineupview.js";
 
 const PER_PAGE = 100;
 
@@ -2484,7 +2484,15 @@ function streamsModal(c) {
     if (add) {
       const s = JSON.parse(add.dataset.add);
       if (streams.some((x) => refKey(x) === refKey(s))) { toast("Already in the list", s.name, "info", 2000); return; }
-      streams.push(s); draw();
+      // Ahead of the first stream of a provider type the hub plays later (an FC stream above IPTV), so a stream
+      // that becomes Primary is at the top, not under the streams it outranks. Keep same-rank streams in their
+      // existing order (a later add goes after them, not before).
+      const rank = (x) => providerRank(S.providers.find((p) => String(p.id) === String(x.provider))?.type);
+      const sr = rank(s);
+      let at = -1;
+      for (let i = streams.length - 1; i >= 0; i--) if (rank(streams[i]) === sr) { at = i + 1; break; }
+      if (at < 0) at = streams.findIndex((x) => rank(x) > sr);
+      at < 0 ? streams.push(s) : streams.splice(at, 0, s); draw();
     }
   });
   let seq = 0;
@@ -2499,9 +2507,15 @@ function streamsModal(c) {
       res.innerHTML = r.items.length ? r.items.map((s) => resultHtml(s)).join("") : `<div class="faint small">No streams match.</div>`;
     } catch (err) { if (n === seq) res.innerHTML = `<div class="callout">${icon("alert")}<div>${esc(err.message)}</div></div>`; }
   }, 250);
+  // The provider and "Include unselected groups" picked last time stay picked for the next channel.
+  let pick = {};
+  try { pick = JSON.parse(localStorage.getItem("coax.streams.add") || "{}") || {}; } catch {}
+  if (Array.from($("#bProv", el).options || []).some((o) => o.value === pick.provider)) $("#bProv", el).value = pick.provider;
+  $("#bAll", el).checked = !!pick.all;
+  const remember = () => { try { localStorage.setItem("coax.streams.add", JSON.stringify({ provider: $("#bProv", el).value, all: $("#bAll", el).checked })); } catch {} search(); };
   $("#bQ", el).addEventListener("input", search);
-  $("#bProv", el).addEventListener("change", search);
-  $("#bAll", el).addEventListener("change", search);
+  $("#bProv", el).addEventListener("change", remember);
+  $("#bAll", el).addEventListener("change", remember);
   search();
   $("[data-save]", el).onclick = (e) => busy(e.currentTarget, async () => {
     const st = S;

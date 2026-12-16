@@ -176,6 +176,8 @@ export function effectiveFirst(streams, providers) {
 // saved order) is marked.
 export function pillsHtml(channel, providers) {
   const name = (id) => (providers || []).find((p) => p.id === id)?.name || id || "?";
+  // A FastChannels stream names its source ("FC · DirecTV Stream"): FC's groups are the services it plays
+  const label = (s) => (providers || []).find((p) => p.id === s.provider)?.type === "fastchannels" && s.group ? `FC · ${s.group}` : name(s.provider);
   const streams = channel?.streams || [];
   const eff = effectiveFirst(streams, providers);
   const first = eff ? streams.indexOf(eff) : -1;
@@ -183,7 +185,7 @@ export function pillsHtml(channel, providers) {
     const cls = ["ppill", i === first ? "first" : "", s.disabled ? "off" : "", s.missing ? "gone" : "", s.fc_state ? "blocked" : "", s.provider_off ? "prov-off" : ""].filter(Boolean).join(" ");
     const sub = [i === first ? "Plays first" : `Stream ${i + 1}`, name(s.provider), s.disabled && "disabled", s.provider_off && "provider switched off", s.missing && "vanished from the provider", s.fc_state && "blocked by FastChannels"].filter(Boolean).join(" · ");
     const note = [i === first ? "plays first" : "", s.disabled ? "disabled" : "", s.provider_off ? "provider off" : "", s.missing ? "vanished" : "", s.fc_state ? "FastChannels blocked" : ""].filter(Boolean).join(", ");
-    return `<span class="${cls}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(sub)}" data-pop-always>${esc(name(s.provider))}${note ? ` <span class="sr-only">(${esc(note)})</span>` : ""}</span>`;
+    return `<span class="${cls}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(sub)}" data-pop-always>${esc(label(s))}${note ? ` <span class="sr-only">(${esc(note)})</span>` : ""}</span>`;
   }).join("");
 }
 

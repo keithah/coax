@@ -538,7 +538,7 @@ class BackupTest(GuideApiCase):
         self.channel("Comedy Central", number="3", enabled=False)
         self.assertEqual(self.targets("2"), [
             (station, "40", "Laughs", "same Gracenote station"), (name, "30", "Comedy Central HD", "same name"),
-            (west, "2", "Comedy Central West", ""), (nine, "9", "Raccoon News", ""), (ten, "10", "Cat Court", ""),
+            (west, "2", "Comedy Central West", "same name, other coast feed"), (nine, "9", "Raccoon News", ""), (ten, "10", "Cat Court", ""),
             (none, "", "Dog Park", "")])
 
     def test_same_guide_id_is_likely(self):

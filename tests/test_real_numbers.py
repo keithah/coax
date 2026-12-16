@@ -84,6 +84,28 @@ class RealNumbersTest(unittest.TestCase):
         self.assertIn("1478", numbers["hd"])
         self.assertEqual(gracenote._hd_first(numbers, ["62", "1478"]), "1478")
 
+    def test_sd_station_takes_its_hd_twins_number_by_station_name(self):
+        # Xfinity San Francisco: call signs that do not pair (CSPAN2/CSPN2HD, BETP/BETHDP) pair by station name.
+        sd, hd = {"videoType": "SDTV"}, {"videoType": "HDTV"}
+        rows = [{"stationId": "10162", "callSign": "CSPAN2", "channel": "109", "videoQuality": sd},
+                {"stationId": "68334", "callSign": "CSPN2HD", "channel": "1129", "videoQuality": hd},
+                {"stationId": "17665", "callSign": "CSPAN3", "channel": "110", "videoQuality": sd},
+                {"stationId": "24483", "callSign": "BETP", "channel": "70", "videoQuality": sd},
+                {"stationId": "64673", "callSign": "BETHDP", "channel": "1625", "videoQuality": hd},
+                {"stationId": "10051", "callSign": "BET", "channel": "71", "videoQuality": sd}]   # East SD: no HD twin
+        with mock.patch.object(gracenote, "_get_json", return_value=rows):
+            gracenote.fetch_numbers("http://dvr", "USA-CA04487-X")
+        numbers = gracenote.lineup_numbers("", "USA-CA04487-X")
+        names = {"10162": "CSPAN2", "68334": "CSPAN2 HD", "17665": "CSPAN3", "24483": "BET (Pacific)",
+                 "64673": "BET HD (Pacific)", "10051": "BET"}
+        matcher = gracenote.Matcher({sid: dict(gracenote._station({"stationId": sid, "name": n}))
+                                     for sid, n in names.items()})
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "10162"}), "109")          # no index: as before
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "10162"}, matcher), "1129")
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "24483"}, matcher), "1625")
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "17665"}, matcher), "110")  # no HD carried
+        self.assertEqual(gracenote.number_for(numbers, {"station_id": "10051"}, matcher), "71")   # East never Pacific
+
     def test_channel_without_any_number_stays_blank(self):
         with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
             gracenote.fetch_numbers("http://dvr", "USA-CA04487-X")
@@ -378,7 +400,7 @@ class MatchTheLineupTest(unittest.TestCase):
                     {"stream_id": "9", "name": "US: ESPN", "group": "US"},
                     {"stream_id": "10", "name": "US: CNN HD", "group": "US"},
                     {"stream_id": "11", "name": "UK: AMC", "group": "US"},            # another country: never
-                    {"stream_id": "12", "name": "US: Sundance TV", "group": "US"},    # similar name only: doubtful
+                    {"stream_id": "12", "name": "US: Sundance TVE", "group": "US"},   # similar name only: doubtful
                     {"stream_id": "13", "name": "US: Raccoon Network", "group": "Other"}]},   # group not picked
                 "p4": {"groups": ["FC"], "streams": [
                     {"stream_id": "f1", "name": "CNN", "group": "FC", "station_id": "58646"}]}}

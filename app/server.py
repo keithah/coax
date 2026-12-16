@@ -5660,6 +5660,13 @@ class Handler(BaseHTTPRequestHandler):
             suggest = None
         if callable(suggest):
             catalogs = self._picked_catalogs(cfg)
+            # Streams of the Auto-match regions' countries only (a US channel once took "Nat Geo Wild HD" from a UK
+            # group); a stream with no country mark counts, as in Match the TV lineup.
+            match = lazy("app.guide.match")
+            allowed = {c for c, _ in countries} if countries else match.regions(cfg)
+            for cat in catalogs.values():
+                cat["streams"] = [s for s in cat["streams"]
+                                  if match.country(s.get("name"), s.get("group")) in (None, *allowed)]
             if job:
                 job["phase"], job["done"] = "backups", len(channels_all)
             for n, channel in enumerate(channels_all, 1):
@@ -5668,8 +5675,14 @@ class Handler(BaseHTTPRequestHandler):
                 if channel["id"] in event_ids:
                     continue
                 try:
-                    out[str(channel["id"])]["backups"] = list(
-                        suggest(copy.deepcopy(channel), catalogs) or [])
+                    found = list(call_flexible(suggest, copy.deepcopy(channel), catalogs, limit=1000) or [])
+                    fill = getattr(backups, "fill_iptv", None)
+                    if fill:
+                        off = {str(p["id"]) for p in cfg["providers"] if p.get("enabled", True) is False}
+                        have = [r["provider"] for r in channel["streams"]
+                                if not r.get("disabled") and str(r["provider"]) not in off]
+                        found = fill(found, cfg["providers"], channel["name"], have)
+                    out[str(channel["id"])]["backups"] = found[:getattr(backups, "MAX_SUGGESTIONS", 10)]
                 except Exception as exc:  # noqa: BLE001 - one channel never stops the batch
                     log.warning("automatch: backup suggestions for %s failed: %s", channel["name"], exc)
                     out[str(channel["id"])]["backups_error"] = str(exc)
@@ -5690,8 +5703,14 @@ class Handler(BaseHTTPRequestHandler):
                 # no groups picked offers none (its whole catalog once matched a Polish Comedy Central).
                 selected = set(provider.get("groups") or [])
                 catalog = entry["catalog"]
+                # FastChannels' groups are the services signed in there, one network each ("C-SPAN TVE", "NFL"): a
+                # group not picked still offers its channel's own feed. Its free streaming groups (Pluto TV, Plex)
+                # stay out unless picked, as does every IPTV group.
+                fc = provider.get("type") == "fastchannels"
+                backups = importlib.import_module("app.backups")
                 catalog = dict(catalog, streams=[s for s in catalog.get("streams") or []
-                                                 if (s.get("group") or "") in selected])
+                                                 if (s.get("group") or "") in selected
+                                                 or (fc and not backups.FAST.search(s.get("group") or ""))])
                 catalogs[provider["id"]] = catalog
         return catalogs
 
@@ -5752,7 +5771,7 @@ class Handler(BaseHTTPRequestHandler):
                               "and run Auto-match once")
         have = set()
         for ch in cfg["channels"]:
-            n = (gracenote.number_for(numbers, ch["guide"])
+            n = (gracenote.number_for(numbers, ch["guide"], matcher)
                  or gracenote.number_by_name(numbers, matcher, ch["guide"], ch.get("name") or ""))
             if n:
                 have.add(n)
@@ -5796,7 +5815,7 @@ class Handler(BaseHTTPRequestHandler):
             for f in found:
                 picks = [s for s in (f["sure"] or f["doubt"])
                          if (s["provider"], s["stream_id"]) not in taken | gone and s["provider"] in known]
-                picks = picks if f["sure"] else picks[:1]     # one doubtful stream, the best still free
+                picks = backups.fill_iptv(picks, c["providers"], f["name"]) if f["sure"] else picks[:1]     # one doubtful stream, the best still free
                 if not picks:
                     continue
                 top = picks[0]
