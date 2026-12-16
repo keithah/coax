@@ -224,7 +224,10 @@ class Writer:
 
     def _clean(self, field, value):
         if isinstance(value, str):
-            return self.logins.link(value) if field in ("logo", "icon") else self.logins.text(value)
+            if field in ("logo", "icon"):
+                from app.guide import xmltv as _xmltv
+                return _xmltv._icon_url(self.logins.link(value))
+            return self.logins.text(value)
         if isinstance(value, (list, tuple)):
             return [v for v in (self._clean(field, v) for v in value) if v != ""]
         return value
@@ -245,6 +248,7 @@ class Writer:
                          (_no_surrogates(channel), json.dumps(data, ensure_ascii=True)))   # ascii + stripped id: surrogate-safe sqlite storage
 
     def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id="", episode=""):
+        from app.guide import xmltv as _xmltv
         if not self._stored(channel):
             return
         start = int(start)
@@ -260,7 +264,7 @@ class Writer:
             return
         self._rows.append((_no_surrogates(channel), start, stop, _no_surrogates(title),
                            _no_surrogates(self.logins.text(subtitle)),
-                           _no_surrogates(self.logins.text(desc)[:DESC_MAX]), _no_surrogates(self.logins.link(image)),
+                           _no_surrogates(self.logins.text(desc)[:DESC_MAX]), _xmltv._icon_url(self.logins.link(image)),
                            _no_surrogates(one_program_id(program_id)),
                            _no_surrogates(episode or "")[:16]))
         self.programs += 1

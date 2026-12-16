@@ -448,7 +448,7 @@ def parse_source(stream, wanted, route, sink=None):
                 if xid not in seen_ids:
                     icon = elem.find("icon")
                     seen_ids[xid] = {"id": xid, "names": names,
-                                     "icon": icon.get("src", "") if icon is not None else ""}
+                                     "icon": _icon_url(icon.get("src", "") if icon is not None else "")}
                     available.append(seen_ids[xid])
                 else:
                     have = seen_ids[xid]["names"]
@@ -832,7 +832,8 @@ def _add_events(config, lineup_id, writer, event_guide=None):
         if out is writer.channels:
             _written_ch += 1
             _cid = str(elem.get("id") or "")
-            if _cid.startswith("coax-") and _cid[5:].isdigit():
+            if _cid.startswith("coax-") and _cid[5:].isascii() and _cid[5:].isdecimal() \
+                    and len(_cid[5:]) <= 18:
                 writer.listed.add(int(_cid[5:]))   # dedup for later fills, as parse_source does
         else:
             _written_pr += 1
@@ -841,7 +842,8 @@ def _add_events(config, lineup_id, writer, event_guide=None):
     writer.programme_count += _written_pr
     for cid in _written_pr_cids:    # only programmes actually written mark their channel covered
         cid = str(cid or "")
-        if cid.startswith("coax-") and cid[5:].isdigit():
+        if cid.startswith("coax-") and cid[5:].isascii() and cid[5:].isdecimal() \
+                and len(cid[5:]) <= 18:
             writer.covered.add(int(cid[5:]))
 
 
@@ -1004,10 +1006,12 @@ def _rewrite_events(config, lineup_id, path):
                 if depth != 1:
                     continue
                 if elem.tag == "channel" and elem.get("id") not in drop and not _game(elem.get("id")):
+                    _scrub_icons(elem)
                     elem.tail = "\n"
                     writer.channels.write("  " + ET.tostring(elem, encoding="unicode"))
                     writer.channel_count += 1
                 elif elem.tag == "programme" and elem.get("channel") not in drop and not _game(elem.get("channel")):
+                    _scrub_icons(elem)
                     elem.tail = "\n"
                     writer.programmes.write("  " + ET.tostring(elem, encoding="unicode"))
                     writer.programme_count += 1

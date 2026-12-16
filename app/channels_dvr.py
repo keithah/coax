@@ -256,7 +256,8 @@ def clean_opts(cfg, lineup_id, opts):
     if out["numbering"] not in NUMBERING_VALUES:
         raise DvrError("numbering must be empty or 'ignore'", 400)
     if out["numbering"] == "ignore":
-        if not out["start_number"].isdigit():
+        if not (out["start_number"].isascii() and out["start_number"].isdecimal()
+                and len(out["start_number"]) <= 9):
             raise DvrError("start number must be a whole number", 400)
     else:
         out["start_number"] = ""

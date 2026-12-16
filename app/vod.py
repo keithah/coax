@@ -1076,7 +1076,7 @@ class Library:
                 meta = pl.meta.get(rel) or {}
                 with self._state_lock:
                     st["files"][rel] = fid
-                    if fid.isdigit():
+                    if fid.isascii() and fid.isdecimal() and len(fid) <= 18:
                         st["max_id"] = max(int(fid), st.get("max_id") or 0)
                     st.setdefault("labels", {})[fid] = [x for x in item.get("Labels") or []
                                                         if x in (meta.get("labels") or [])]

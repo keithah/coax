@@ -145,10 +145,12 @@ def search(cdvr_url, query):
         except GracenoteError as e:      # one form failing does not lose the others
             failed = e
             continue
-        for r in result if isinstance(result, list) else []:
-            if isinstance(r, dict) and r.get("stationId") and str(r["stationId"]) not in seen:
-                seen.add(str(r["stationId"]))
-                out.append(_station(r, outside=True))
+        for r in (result if isinstance(result, list) else []):
+            if isinstance(r, dict):
+                _st = _station(r, outside=True)
+                if _st["station_id"] and _st["station_id"] not in seen:
+                    seen.add(_st["station_id"])
+                    out.append(_st)
     if not out and failed is not None:
         raise failed
     return out
@@ -238,7 +240,8 @@ def build_index(cdvr_url, country, postal):
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         for aff, found in pool.map(network, sorted(nets)):
             for net in found:
-                if net["type"] != "Digital Broadcast Network" or net["station_id"] in stations:
+                if net["type"] != "Digital Broadcast Network" or not net["station_id"] \
+                        or net["station_id"] in stations:
                     continue
                 net = dict(net, outside=False, lineups=sorted(nets[aff]))
                 stations[net["station_id"]] = net
@@ -413,6 +416,17 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
                 if not all(isinstance(k, str) and isinstance(v, str)
                            for k, v in data.setdefault(key, {}).items()):
                     raise TypeError(f"{key} is not a map of strings")
+            # Number values must be in the format fetch_numbers writes: a hand-edited cache
+            # with a non-numeric number would crash number_for's float() on every read.
+            _num_ok = lambda v: isinstance(v, str) and re.fullmatch(r"[0-9]{1,9}(\.[0-9]{1,6})?", v or "") is not None
+            if not all(_num_ok(v) for v in data["stations"].values()) \
+                    or not all(_num_ok(v) for v in data["calls"].values()) \
+                    or not all(_num_ok(v) for v in data["affiliates"].values()):
+                raise TypeError("channel numbers are not numeric")
+            if isinstance(data.get("hd"), list):
+                data["hd"] = [v for v in data["hd"] if _num_ok(v)]
+            elif "hd" in data:
+                data["hd"] = []
             # The numbers of HD feeds: the lineup's own HDTV markers from fetch_numbers, plus the
             # callsign-derived set (CNNHD, KTVU-DT) for caches written before the marker was stored.
             # Where a network has an SD and an HD number, the HD one is used (_hd_first).
@@ -534,7 +548,8 @@ def lineup_index(cdvr_url, countries, cache_dir=None, rebuild=False):
             log.warning("No lineups for %s %s: %s", country, postal, e)
             problems.append(f"{country} {postal}: {e}")
             continue
-        total += index.get("lineups", 0)
+        total += index.get("lineups") if isinstance(index.get("lineups"), (int, float)) \
+            and not isinstance(index.get("lineups"), bool) else 0
         if not index.get("local", True):
             problems.append(f"{country} {postal}: only nationwide satellite lineups were found; "
                             "the postal code may be wrong.")
@@ -543,17 +558,16 @@ def lineup_index(cdvr_url, countries, cache_dir=None, rebuild=False):
                 continue
             _lus = st.get("lineups") if isinstance(st.get("lineups"), list) else []
             have = merged.get(sid)
+            _countries = st.get("countries") if isinstance(st.get("countries"), list) else [country]
             if have is None:
-                merged[sid] = dict(st, lineups=list(_lus),
-                                   countries=list(st.get("countries") or [country])
-                                   if isinstance(st.get("countries"), list) else [country])
+                merged[sid] = dict(st, lineups=list(_lus), countries=list(_countries))
                 continue
             have["lineups"] += [x for x in _lus if x not in have["lineups"]]
-            for c in st.get("countries") or [country]:
+            for c in _countries:
                 if c not in have["countries"]:
                     have["countries"].append(c)
             for key in ("name", "type", "call_sign", "logo"):
-                have[key] = have[key] or st.get(key, "")
+                have[key] = have.get(key) or st.get(key, "")
     if countries and not merged and problems:
         raise GracenoteError("Gracenote returned no lineups for any selected country: "
                              + "; ".join(problems))
@@ -795,9 +809,20 @@ class Matcher:
             self.stations = list(stations or [])
             self.by_id = {s["station_id"]: s for s in self.stations}
         # Junk cache entries (non-dict, non-str fields) are dropped: matching reads str fields unguarded.
-        self.stations = [s for s in self.stations if isinstance(s, dict)
-                         and isinstance(s.get("station_id"), str) and isinstance(s.get("call_sign"), str)
-                         and isinstance(s.get("name"), str)]
+        # Kept stations get their list/str fields coerced to the shapes matching tolerates.
+        _cleaned = []
+        for s in self.stations:
+            if not isinstance(s, dict) or not isinstance(s.get("station_id"), str) or not s.get("station_id") \
+                    or not isinstance(s.get("call_sign"), str) or not isinstance(s.get("name"), str):
+                continue
+            s = dict(s)
+            s["lineups"] = s.get("lineups") if isinstance(s.get("lineups"), list) else []
+            s["langs"] = s.get("langs") if isinstance(s.get("langs"), list) else []
+            for _k in ("type", "affiliate", "logo"):
+                if not isinstance(s.get(_k), str):
+                    s[_k] = ""
+            _cleaned.append(s)
+        self.stations = _cleaned
         if isinstance(stations, dict):
             self.by_id = {s["station_id"]: s for s in self.stations}
         # A lineup can still carry a retired or placeholder record: by_id keeps it, matching never offers it.
@@ -1065,7 +1090,13 @@ def cached_matcher(countries, cache_dir=None):
             stations = {}
             for p, _ in key:
                 with open(p, encoding="utf-8") as f:
-                    stations.update(json.load(f).get("stations") or {})
+                    _data = json.load(f)
+                if not isinstance(_data, dict):
+                    raise ValueError("lineup index cache is not an object")
+                _stations = _data.get("stations") or {}
+                if not isinstance(_stations, dict):
+                    raise ValueError("lineup index cache stations is not an object")
+                stations.update(_stations)
             _cached.update(key=key, matcher=Matcher(stations))
         return _cached["matcher"]
     except (OSError, ValueError) as e:

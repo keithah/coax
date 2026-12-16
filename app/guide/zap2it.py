@@ -161,13 +161,19 @@ def wanted_stations(config):
 
 
 def _due(kept, wanted, now):
+    def _ts(v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 4102444800 else 0
+
+    def _strs(v):
+        return set(x for x in v if isinstance(x, str)) if isinstance(v, list) else set()
+
     if kept.get("error"):
-        return now - (kept.get("tried") or 0) >= RETRY
+        return now - _ts(kept.get("tried")) >= RETRY
     # a new station counts only when this lineup carries it: else every channel edit would download every lineup
-    new = wanted - set(kept.get("stations") or [])
+    new = wanted - _strs(kept.get("stations"))
     if kept.get("carries") is not None:
-        new &= set(kept["carries"])
-    return now - (kept.get("at") or 0) >= STALE or bool(new)
+        new &= _strs(kept.get("carries"))
+    return now - _ts(kept.get("at")) >= STALE or bool(new)
 
 
 def download(lineup, wanted, zone, now, carries):

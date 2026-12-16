@@ -65,7 +65,8 @@ def live_streams(config, category=None):
 def find(config, channel_id):
     """The channel with this id (stream_id) to play, else None: a listed one, or a source only one. A game channel is found by its number, so one that
     ended since the app read the list is gone."""
-    if str(channel_id).isdigit() and len(str(channel_id)) <= 18 and int(channel_id) > GAME_IDS:
+    if str(channel_id).isascii() and str(channel_id).isdecimal() and len(str(channel_id)) <= 18 \
+            and int(channel_id) > GAME_IDS:
         from app.sports import channels
         ch = channels.find(config, uuid="game-%d" % (int(channel_id) - GAME_IDS))
         listed = ch is not None and any(output.carries_games(lu) for lu in config.get("lineups") or [])
