@@ -339,12 +339,23 @@ class _LineupWriter:
             self.discard()
 
     def absorb(self, stage):
-        """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage."""
+        """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.
+        A copy failure midway (disk full) truncates both fragments back to the pre-absorb
+        positions before re-raising: a partial fragment must never reach finish()."""
         stage.channels.close()
         stage.programmes.close()
-        for part, out in ((stage.channels_path, self.channels), (stage.programmes_path, self.programmes)):
-            with open(part, encoding="utf-8") as f:
-                shutil.copyfileobj(f, out)
+        _mark = (self.channels.tell(), self.programmes.tell(), self.channel_count, self.programme_count)
+        try:
+            for part, out in ((stage.channels_path, self.channels), (stage.programmes_path, self.programmes)):
+                with open(part, encoding="utf-8") as f:
+                    shutil.copyfileobj(f, out)
+        except Exception:
+            _cpos, _ppos, self.channel_count, self.programme_count = _mark
+            self.channels.seek(_cpos)
+            self.channels.truncate(_cpos)
+            self.programmes.seek(_ppos)
+            self.programmes.truncate(_ppos)
+            raise
         self.channel_count += stage.channel_count
         self.programme_count += stage.programme_count
         self.listed |= stage.listed
@@ -796,6 +807,9 @@ def _add_events(config, lineup_id, writer, event_guide=None):
             raise
         if out is writer.channels:
             _written_ch += 1
+            _cid = str(elem.get("id") or "")
+            if _cid.startswith("coax-") and _cid[5:].isdigit():
+                writer.listed.add(int(_cid[5:]))   # dedup for later fills, as parse_source does
         else:
             _written_pr += 1
             _written_pr_cids.add(elem.get("channel"))

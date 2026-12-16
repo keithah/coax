@@ -31,6 +31,13 @@ class Account(connect.Connector):
     def _undo_finish(self):
         # Our finish() sets up through the Plex server's connector (a different instance
         # whose disconnect() is the undo that matters, plus forgetting the kept token).
+        # Stamp-guarded: finish()'s except path and poll()'s post-check can both reach
+        # here for one superseded connect — undo exactly once per generation, or the
+        # second undo's sign_out pin-clear can wipe a pin created in between.
+        with self._lock:
+            if getattr(self, "_undo_stamp", -1) == self._gen:
+                return None
+            self._undo_stamp = self._gen
         self.sign_out()
         if self.undo_setup is not None:
             return self.undo_setup()

@@ -6369,7 +6369,8 @@ class Handler(BaseHTTPRequestHandler):
         if result is None:
             raise ApiError(409, "the lineup changed during the sync; retry")
         if result and not result.get("ok"):
-            if "changed during" in str(result.get("error") or ""):
+            if "changed during" in str(result.get("error") or "") or \
+                    "switched off during" in str(result.get("error") or ""):
                 raise ApiError(409, "the lineup changed during the sync; retry")
             raise ApiError(502, result.get("error") or "%s live sync failed" % ondemand.LABELS[dest])
         return result
