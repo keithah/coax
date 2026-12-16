@@ -149,7 +149,7 @@ def best(found, kind, year):
 def _safe_year(value):
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -168,6 +168,10 @@ def _clean_entry(value):
         out["m"] = None
         return out
     m = dict(m)
+    # Whitelist to extract()'s keys only: an unknown key (hand-edited file, older build)
+    # must not make a fieldless entry count as matched forever.
+    _allowed = set(SCALARS) | {"thumb", "art", "Genre", "Guid", "Director", "Role", "plex_guid"}
+    m = {k: v for k, v in m.items() if k in _allowed}
     # Per-field whitelist matching extract()'s shapes (a wrong shape stored by an older
     # build, or a hand-edited file, must not crash the library merge or lose fields):
     for key in ("Genre", "Guid"):   # list[str] in extract's shape
@@ -203,9 +207,12 @@ def _clean_entry(value):
     for key in SCALARS:
         if key in m and key not in _scalars:
             del m[key]
+    for key in ("Genre", "Guid", "Director", "Role"):
+        if m.get(key) == []:
+            del m[key]   # an empty list is no field at all (but a legit 0.0 rating counts)
     # A fully-empty m (nothing survived cleaning) is no match stored: None keeps the
     # entry due for retry instead of counting it matched forever.
-    out["m"] = m if any(m.values()) else None
+    out["m"] = m if m else None
     return out
 
 

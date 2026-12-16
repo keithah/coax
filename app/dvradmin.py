@@ -78,12 +78,17 @@ def _seen_at(client):
     if isinstance(value, bool) or value is None:
         return (0.0, "")
     if isinstance(value, (int, float)):
-        return (float(value), "")
+        try:
+            return (float(value), "")
+        except OverflowError:
+            return (float("inf"), "")   # a huge numeric seen_at sorts newest, never crashes the list
     if isinstance(value, str) and value:
         try:
             return (float(value), "")
         except ValueError:
             return (0.0, value)
+        except OverflowError:
+            return (float("inf"), "")
     return (0.0, "")
 
 

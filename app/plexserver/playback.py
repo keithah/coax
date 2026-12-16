@@ -73,8 +73,40 @@ def _stable_id(text):
 def _num(value, kind=int):
     try:
         return kind(float(value)) if kind is int else kind(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _clean_stream(s):
+    """One facts stream dict with scalar fields typed as plan() trusts them (str codecs,
+    finite bounded numbers): a corrupt kept entry drops the bad field, never crashes play."""
+    s = dict(s)
+    for k in ("codec", "pixelFormat", "type", "codec_type", "colorTrc", "profile", "level", "videoCodec"):
+        if k in s and not isinstance(s[k], str):
+            del s[k]
+    for k in ("height", "width", "bitrate", "frameRate", "bitDepth", "index", "id", "channels", "sampleRate"):
+        if k in s:
+            v = s[k]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not (abs(v) < 10 ** 12):
+                del s[k]
+    return s
+
+
+def _safe_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _clean_view_entry(entry):
+    """One watch-state entry with numeric fields safe-inted (a corrupt kept file must not
+    crash timeline/scrobble on every report)."""
+    entry = dict(entry)
+    for k in ("viewOffset", "viewCount", "lastViewedAt"):
+        if k in entry:
+            entry[k] = max(_safe_int(entry[k]), 0)
+    return entry
 
 
 def _frame_rate(text):
@@ -247,7 +279,7 @@ class Facts:
                 for field in ("streams", "video", "audio", "subtitles"):
                     if field in entry:
                         vals = entry[field]
-                        entry[field] = [s for s in vals if isinstance(s, dict)] \
+                        entry[field] = [_clean_stream(s) for s in vals if isinstance(s, dict)] \
                             if isinstance(vals, list) else []
                 out[key] = entry
             return out
@@ -432,7 +464,8 @@ class ViewState:
             with open(path, "rb") as handle:
                 data = json.loads(handle.read() or b"{}")
             if isinstance(data, dict):
-                self._data = {str(k): v for k, v in data.items() if isinstance(v, dict)}
+                self._data = {str(k): _clean_view_entry(v) for k, v in data.items()
+                              if isinstance(v, dict)}
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as exc:
@@ -457,7 +490,8 @@ class ViewState:
         if not isinstance(data, dict):
             raise ValueError("not a watch state")
         with self._lock:
-            self._data = {str(k): v for k, v in data.items() if isinstance(v, dict)}
+            self._data = {str(k): _clean_view_entry(v) for k, v in data.items()
+                          if isinstance(v, dict)}
             self._save(force=True)
 
     def forget_place(self, rating_key):
@@ -497,16 +531,16 @@ class ViewState:
         if not rating_key or offset is None:
             return
         key = str(rating_key)
-        offset = max(int(offset), 0)
+        offset = max(_safe_int(offset), 0)
         try:
             duration = int(duration) if duration else 0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             duration = 0
         with self._lock:
             entry = self._data.setdefault(key, {})
             if duration > 0 and offset >= WATCHED_AT * duration:
                 if not entry.get("finished"):   # counted once per viewing, not on every report past 90%
-                    entry.update(viewCount=int(entry.get("viewCount") or 0) + 1, lastViewedAt=int(self.clock()),
+                    entry.update(viewCount=_safe_int(entry.get("viewCount")) + 1, lastViewedAt=int(self.clock()),
                                  finished=True)
                     entry.pop("viewOffset", None)
                     self._save(force=True)   # the view count is the fact that must survive a crash
@@ -525,7 +559,7 @@ class ViewState:
         with self._lock:
             for key in rating_keys:
                 entry = self._data.setdefault(str(key), {})
-                entry.update(viewCount=int(entry.get("viewCount") or 0) + 1, lastViewedAt=int(self.clock()),
+                entry.update(viewCount=_safe_int(entry.get("viewCount")) + 1, lastViewedAt=int(self.clock()),
                              finished=True)
                 entry.pop("viewOffset", None)
             self._save(force=True)

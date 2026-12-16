@@ -313,6 +313,15 @@ class Jellyfin:
         for key in ("folders", "libraries", "livetv"):
             if not isinstance(data.get(key), dict):
                 data[key] = {}
+            else:
+                # Inner values are read as dicts by status/sync: drop anything else.
+                data[key] = {k: v for k, v in data[key].items() if isinstance(v, dict)}
+        for key in ("last_sync", "last_try", "continue_at"):
+            v = data.get(key)
+            # Finite bounded timestamps only (range-checked before any float conversion):
+            # a corrupt state file must not raise in _due()/status() on every tick.
+            data[key] = v if isinstance(v, (int, float)) and not isinstance(v, bool) \
+                and 0 <= v <= 4102444800 else 0
         return data
 
     def _save(self):
@@ -1697,7 +1706,9 @@ def _dest_identity(settings):
 
 
 def _iso(when):
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)) if when else None
+    if isinstance(when, bool) or not isinstance(when, (int, float)) or not (0 < when <= 4102444800):
+        return None
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
 
 
 def _num(value):

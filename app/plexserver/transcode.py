@@ -165,17 +165,19 @@ def plan(facts, query, fields):
     extra = fields.get("X-Plex-Client-Profile-Extra") or ""
     takes_video = {"h264"} | ({"hevc"} if "hevc" in profile_codecs(extra, "videoCodec") else set())
     takes_audio = {"aac"} | ({"ac3"} if "ac3" in profile_codecs(extra, "audioCodec") else set())
-    codec = (video.get("codec") or facts.get("videoCodec") or "").lower()
-    source_height = video.get("height") or facts.get("height")
+    def _s(v):
+        return v if isinstance(v, str) else ""
+    codec = (_s(video.get("codec")) or _s(facts.get("videoCodec"))).lower()
+    source_height = _int(video.get("height")) or _int(facts.get("height"))
     asked_height = _height_of(query.get("videoResolution"))
     max_rate = _int(query.get("maxVideoBitrate"))
     if max_rate is None and query.get("videoQuality") not in (None, "", "100"):
         quality = _int(query.get("videoQuality"))
         if quality is not None and 0 <= quality < len(QUALITY_BITRATES):
             max_rate = QUALITY_BITRATES[quality]
-    source_rate = facts.get("bitrate")
-    hdr = bool(video.get("DOVIPresent")) or (video.get("colorTrc") or "") in HDR_TRC
-    ten_bit = "10" in (video.get("pixelFormat") or "") or (video.get("bitDepth") or 8) > 8
+    source_rate = _int(facts.get("bitrate"))
+    hdr = bool(video.get("DOVIPresent")) or _s(video.get("colorTrc")) in HDR_TRC
+    ten_bit = "10" in _s(video.get("pixelFormat")) or (_int(video.get("bitDepth")) or 8) > 8
     copy_video = (str(query.get("directStream", "1")) != "0" and codec in takes_video
                   and not (codec == "h264" and ten_bit)
                   and not (asked_height and source_height and asked_height < source_height)
@@ -186,7 +188,7 @@ def plan(facts, query, fields):
     height = max(int(height) // 2 * 2, 144)
     bitrate = max_rate or {2160: 20000, 1080: 8000, 720: 4000, 576: 2000, 480: 1500}.get(
         next((h for h in (2160, 1080, 720, 576, 480) if height >= h), 480), 1500)
-    audio_codec = (audio or {}).get("codec") or ""
+    audio_codec = _s((audio or {}).get("codec"))
     if audio is None:
         # Facts known and no audio: none. Nothing known (the file could not be read yet, with its line busy): the
         # decision has already told the app AAC, and a title must not play silent: its first track, if it has one.
@@ -195,14 +197,14 @@ def plan(facts, query, fields):
         audio_mode = "copy"
     else:
         audio_mode = "aac"
-    width = video.get("width") or facts.get("width") or 0
+    width = _int(video.get("width")) or _int(facts.get("width")) or 0
     # Re-encoding 4K, HDR or Dolby Vision video is the heavy kind of conversion (Settings decides if coax may).
     heavy = not copy_video and (hdr or (source_height or 0) >= 1600 or width >= 3000)
     return {"video": "copy" if copy_video else "transcode", "audio": audio_mode, "height": height, "heavy": heavy,
             "bitrate": int(bitrate), "tonemap": hdr and not copy_video, "hdr": hdr,
             "video_index": video.get("index"), "audio_index": (audio or {}).get("index"),
             "audio_id": (audio or {}).get("id"), "source_video": codec, "source_audio": audio_codec,
-            "fps": video.get("frameRate") or 24.0}
+            "fps": _fps(video.get("frameRate"))}
 
 
 def session_id(text):
@@ -215,6 +217,16 @@ def _int(value, default=None):
         return int(float(value))
     except (TypeError, ValueError, OverflowError):
         return default
+
+
+def _fps(value):
+    if isinstance(value, bool):
+        return 24.0
+    try:
+        got = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 24.0
+    return got if 0 < got < 1000 else 24.0
 
 
 # ---------------------------------------------------------------- the GPU and the ffmpeg command
