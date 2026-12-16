@@ -54,8 +54,8 @@ def _clean_scalars(d):
     JSON cannot OverflowError). Shared by extract() and the store cleaner."""
     out = {}
     for k in _STR_SCALARS:
-        if isinstance(d.get(k), str) and d.get(k) != "":
-            out[k] = d[k]
+        if isinstance(d.get(k), str) and d.get(k).strip() != "":
+            out[k] = d[k].strip()
     for k in _NUM_SCALARS:
         v = d.get(k)
         if isinstance(v, bool) or not isinstance(v, (int, float)):
@@ -100,24 +100,25 @@ def extract(item):
         out["thumb"] = thumb
     if art:
         out["art"] = art
-    genres = [g.get("tag") for g in _dicts("Genre") if isinstance(g.get("tag"), str) and g.get("tag")]
+    genres = [g.get("tag").strip() for g in _dicts("Genre")
+              if isinstance(g.get("tag"), str) and g.get("tag").strip()]
     if genres:
         out["Genre"] = genres[:GENRES_KEPT]
     roles = []
     for r in _dicts("Role"):
-        if isinstance(r.get("tag"), str) and r.get("tag"):
-            entry = {"tag": r["tag"]}
-            if isinstance(r.get("role"), str) and r.get("role"):
-                entry["role"] = r["role"]
+        if isinstance(r.get("tag"), str) and r.get("tag").strip():
+            entry = {"tag": r["tag"].strip()}
+            if isinstance(r.get("role"), str) and r.get("role").strip():
+                entry["role"] = r["role"].strip()
             if _https(r.get("thumb")):
-                entry["thumb"] = r["thumb"]
+                entry["thumb"] = _https(r.get("thumb"))   # stored stripped, as checked
             roles.append(entry)
         if len(roles) >= ROLES_KEPT:
             break
     if roles:
         out["Role"] = roles
-    directors = [{"tag": d["tag"], **({"thumb": d["thumb"]} if _https(d.get("thumb")) else {})}
-                 for d in _dicts("Director") if isinstance(d.get("tag"), str) and d.get("tag")]
+    directors = [{"tag": d["tag"].strip(), **({"thumb": _https(d.get("thumb"))} if _https(d.get("thumb")) else {})}
+                 for d in _dicts("Director") if isinstance(d.get("tag"), str) and d.get("tag").strip()]
     if directors:
         out["Director"] = directors[:DIRECTORS_KEPT]
     guids = [g.get("id") for g in _dicts("Guid")
@@ -178,7 +179,7 @@ def _clean_entry(value):
         vals = m.get(key)
         if isinstance(vals, list):
             if key == "Genre":
-                m[key] = [g for g in vals if isinstance(g, str) and g]
+                m[key] = [g.strip() for g in vals if isinstance(g, str) and g.strip()]
             else:
                 m[key] = [g for g in vals if isinstance(g, str) and re.match(r"^(imdb|tmdb|tvdb)://\w+$", g)]
         elif key in m:
@@ -188,13 +189,13 @@ def _clean_entry(value):
         rebuilt = []
         if isinstance(vals, list):
             for g in vals:
-                if not isinstance(g, dict) or not isinstance(g.get("tag"), str) or not g.get("tag"):
+                if not isinstance(g, dict) or not isinstance(g.get("tag"), str) or not g.get("tag").strip():
                     continue
-                entry = {"tag": g["tag"]}
-                if isinstance(g.get("role"), str) and g.get("role"):
-                    entry["role"] = g["role"]
+                entry = {"tag": g["tag"].strip()}
+                if isinstance(g.get("role"), str) and g.get("role").strip():
+                    entry["role"] = g["role"].strip()
                 if _https(g.get("thumb") if isinstance(g.get("thumb"), str) else ""):
-                    entry["thumb"] = g["thumb"]
+                    entry["thumb"] = _https(g.get("thumb"))   # stored stripped, as checked
                 rebuilt.append(entry)
         if rebuilt or key in m:
             m[key] = rebuilt
@@ -204,6 +205,7 @@ def _clean_entry(value):
     if "plex_guid" in m and not (isinstance(m["plex_guid"], str) and m["plex_guid"].startswith("plex://")):
         del m["plex_guid"]
     _scalars = _clean_scalars(m)
+    m.update(_scalars)   # store the stripped/typed values, not the raw ones
     for key in SCALARS:
         if key in m and key not in _scalars:
             del m[key]

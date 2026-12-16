@@ -337,6 +337,19 @@ class Jellyfin:
                     entry[k] = ""
         if "error" in data and not isinstance(data["error"], str):
             data["error"] = ""
+        if not isinstance(data.get("device_id"), str):
+            data["device_id"] = ""   # empty regenerates on next use; a list/dict would corrupt the auth header
+        for entry in data["livetv"].values():
+            for k in ("url", "xmltv_url", "tuner_id", "guide_id", "name", "error", "dest_url",
+                      "base_url", "added_at", "programmes_at", "updated_at"):
+                if k in entry and not isinstance(entry[k], str):
+                    entry[k] = ""
+            for k in ("urls", "guide_paths"):
+                if k in entry:
+                    vals = entry[k]
+                    entry[k] = [v for v in vals if isinstance(v, str)] if isinstance(vals, list) else []
+            if "shadowed" in entry:
+                entry["shadowed"] = bool(entry["shadowed"])
         for key in ("files", "series_left"):
             if key in data:
                 data[key] = _num(data[key])

@@ -81,11 +81,12 @@ def _clean_stream(s):
     """One facts stream dict with scalar fields typed as plan() trusts them (str codecs,
     finite bounded numbers): a corrupt kept entry drops the bad field, never crashes play."""
     s = dict(s)
-    for k in ("codec", "pixelFormat", "type", "codec_type", "colorTrc", "profile", "level", "videoCodec"):
+    for k in ("codec", "pixelFormat", "type", "codec_type", "colorTrc", "profile", "videoCodec",
+              "container", "audioCodec", "videoProfile", "audioProfile", "videoResolution", "videoFrameRate"):
         if k in s and not isinstance(s[k], str):
             del s[k]
     for k in ("height", "width", "bitrate", "frameRate", "bitDepth", "index", "id", "channels", "sampleRate",
-              "duration", "size"):
+              "samplingRate", "level", "codedWidth", "codedHeight", "streamType", "duration", "size"):
         if k in s:
             v = s[k]
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not (abs(v) < 10 ** 12):
