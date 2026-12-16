@@ -5697,8 +5697,14 @@ class Handler(BaseHTTPRequestHandler):
                 # no groups picked offers none (its whole catalog once matched a Polish Comedy Central).
                 selected = set(provider.get("groups") or [])
                 catalog = entry["catalog"]
+                # FastChannels' groups are the services signed in there, one network each ("C-SPAN TVE", "NFL"): a
+                # group not picked still offers its channel's own feed. Its free streaming groups (Pluto TV, Plex)
+                # stay out unless picked, as does every IPTV group.
+                fc = provider.get("type") == "fastchannels"
+                backups = importlib.import_module("app.backups")
                 catalog = dict(catalog, streams=[s for s in catalog.get("streams") or []
-                                                 if (s.get("group") or "") in selected])
+                                                 if (s.get("group") or "") in selected
+                                                 or (fc and not backups.FAST.search(s.get("group") or ""))])
                 catalogs[provider["id"]] = catalog
         return catalogs
 
