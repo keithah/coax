@@ -2499,9 +2499,15 @@ function streamsModal(c) {
       res.innerHTML = r.items.length ? r.items.map((s) => resultHtml(s)).join("") : `<div class="faint small">No streams match.</div>`;
     } catch (err) { if (n === seq) res.innerHTML = `<div class="callout">${icon("alert")}<div>${esc(err.message)}</div></div>`; }
   }, 250);
+  // The provider and "Include unselected groups" picked last time stay picked for the next channel.
+  let pick = {};
+  try { pick = JSON.parse(localStorage.getItem("coax.streams.add") || "{}") || {}; } catch {}
+  if (Array.from($("#bProv", el).options || []).some((o) => o.value === pick.provider)) $("#bProv", el).value = pick.provider;
+  $("#bAll", el).checked = !!pick.all;
+  const remember = () => { try { localStorage.setItem("coax.streams.add", JSON.stringify({ provider: $("#bProv", el).value, all: $("#bAll", el).checked })); } catch {} search(); };
   $("#bQ", el).addEventListener("input", search);
-  $("#bProv", el).addEventListener("change", search);
-  $("#bAll", el).addEventListener("change", search);
+  $("#bProv", el).addEventListener("change", remember);
+  $("#bAll", el).addEventListener("change", remember);
   search();
   $("[data-save]", el).onclick = (e) => busy(e.currentTarget, async () => {
     const st = S;
