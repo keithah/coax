@@ -101,7 +101,7 @@ def state_lock(provider_id):
 
 def _empty_state():
     return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False,
-            "drm": {}, "bridged": {}, "capture_cursor": 0}
+            "drm": {}, "bridged": {}, "capture_cursor": 0, "no_server_reported": False}
 
 
 def load_state(provider_id):

@@ -235,6 +235,7 @@ def reconcile(provider, cfg, gen=None):
             state["provider"] = str(pid)
             if fastchannels.base(provider):
                 state["server"] = fastchannels.base(provider)   # keep last-known: a cleared address must not erase it
+                state.pop("no_server_reported", None)   # address is back: a future loss reports again, once
             if capture_cursor is not None:
                 state["capture_cursor"] = capture_cursor
             state["sync"] = sync
