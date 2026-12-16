@@ -160,14 +160,31 @@ def plan(facts, query, fields):
     (kbps), "tonemap", "video_index", "audio_index", "source_video", "source_audio", "hdr"}."""
     facts = facts or {}
     streams = facts.get("streams") or []
-    video = _video_stream(streams) or {}
-    audio = _audio_stream(streams, query.get("audioStreamID"), query.get("audioIndex"))
+
+    def _kind(s):
+        if not isinstance(s, dict):
+            return ""
+        if s.get("streamType") == 1:
+            return "video"
+        if s.get("streamType") == 2:
+            return "audio"
+        t = str(s.get("type") or s.get("codec_type") or "").lower()
+        return t if t in ("video", "audio", "subtitle", "subtitles") else ""
+
+    # Separated lists and type/codec_type identification (the shapes library._streams and
+    # _clean_stream preserve) count exactly like streamType ones here.
+    _vids = [s for s in streams if _kind(s) == "video"] or \
+        [s for s in (facts.get("video") or []) if isinstance(s, dict)]
+    _auds = [s for s in streams if _kind(s) == "audio"] or \
+        [s for s in (facts.get("audio") or []) if isinstance(s, dict)]
+    video = _vids[0] if _vids else {}
+    audio = _audio_stream(_auds, query.get("audioStreamID"), query.get("audioIndex")) if _auds else None
     extra = fields.get("X-Plex-Client-Profile-Extra") or ""
     takes_video = {"h264"} | ({"hevc"} if "hevc" in profile_codecs(extra, "videoCodec") else set())
     takes_audio = {"aac"} | ({"ac3"} if "ac3" in profile_codecs(extra, "audioCodec") else set())
     def _s(v):
         return v if isinstance(v, str) else ""
-    codec = (_s(video.get("codec")) or _s(facts.get("videoCodec"))).lower()
+    codec = (_s(video.get("codec")) or _s(video.get("videoCodec")) or _s(facts.get("videoCodec"))).lower()
     source_height = _int(video.get("height")) or _int(facts.get("height"))
     asked_height = _height_of(query.get("videoResolution"))
     max_rate = _int(query.get("maxVideoBitrate"))
@@ -189,11 +206,11 @@ def plan(facts, query, fields):
     height = max(int(height) // 2 * 2, 144)
     bitrate = max_rate or {2160: 20000, 1080: 8000, 720: 4000, 576: 2000, 480: 1500}.get(
         next((h for h in (2160, 1080, 720, 576, 480) if height >= h), 480), 1500)
-    audio_codec = _s((audio or {}).get("codec"))
+    audio_codec = _s((audio or {}).get("codec") or (audio or {}).get("audioCodec"))
     if audio is None:
         # Facts known and no audio: none. Nothing known (the file could not be read yet, with its line busy): the
         # decision has already told the app AAC, and a title must not play silent: its first track, if it has one.
-        audio_mode = "aac" if not streams else None
+        audio_mode = "aac" if not (streams or _vids or _auds) else None
     elif str(query.get("directStreamAudio", "1")) != "0" and audio_codec in takes_audio:
         audio_mode = "copy"
     else:
@@ -205,7 +222,8 @@ def plan(facts, query, fields):
             "bitrate": int(bitrate), "tonemap": hdr and not copy_video, "hdr": hdr,
             "video_index": video.get("index"), "audio_index": (audio or {}).get("index"),
             "audio_id": (audio or {}).get("id"), "source_video": codec, "source_audio": audio_codec,
-            "fps": _fps(video.get("frameRate"))}
+            "fps": _fps(video.get("frameRate") or video.get("frame_rate") or video.get("fps")
+                        or video.get("r_frame_rate"))}
 
 
 def session_id(text):
@@ -224,7 +242,11 @@ def _fps(value):
     if isinstance(value, bool):
         return 24.0
     try:
-        got = float(value)
+        if isinstance(value, str) and "/" in value:   # ffprobe's "30000/1001"
+            _num, _, _den = value.partition("/")
+            got = float(_num) / float(_den) if float(_den) else 24.0
+        else:
+            got = float(value)
     except (TypeError, ValueError, OverflowError):
         return 24.0
     return got if 0 < got < 1000 else 24.0

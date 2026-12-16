@@ -569,8 +569,8 @@ def show_body(show, tmdb=None):
             "Summary": show.get("plot") or tmdb.get("overview") or "",
             "Image": show.get("image") or ((POSTER % tmdb["poster_path"]) if tmdb.get("poster_path") else ""),
             "FanArt": show.get("fanart") or ((FANART % tmdb["backdrop_path"]) if tmdb.get("backdrop_path") else ""),
-            "Genres": show.get("genres") or [TMDB_GENRES[g] for g in tmdb.get("genre_ids") or []
-                                             if g in TMDB_GENRES][:5]}
+            "Genres": show.get("genres") or [TMDB_GENRES[g] for g in (tmdb.get("genre_ids") if isinstance(tmdb.get("genre_ids"), list) else [])
+                                             if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES][:5]}
     year = _year(release) or _year(show.get("year"))
     if year:
         body["ReleaseYear"] = year
@@ -609,7 +609,7 @@ def with_tmdb(meta, found):
     if not found or (meta.get("tmdb") and _canon_tmdb(found.get("id")) != _canon_tmdb(meta.get("tmdb"))):
         return meta
     out = dict(meta)
-    out["tmdb"] = _canon_tmdb(found.get("id")) or str(found["id"])
+    out["tmdb"] = _canon_tmdb(found.get("id"))
     if not out.get("plot") and found.get("overview"):
         out["plot"] = found["overview"]
     if not out.get("image") and found.get("poster_path"):
@@ -617,8 +617,9 @@ def with_tmdb(meta, found):
     if not out.get("year"):
         year = _year(found.get("release_date") or found.get("first_air_date"))
         out["year"] = str(year) if year else ""
-    if not out.get("genres") and found.get("genre_ids"):
-        out["genres"] = [TMDB_GENRES[g] for g in found["genre_ids"] if g in TMDB_GENRES][:5]
+    if not out.get("genres") and isinstance(found.get("genre_ids"), list):
+        out["genres"] = [TMDB_GENRES[g] for g in found["genre_ids"]
+                         if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES][:5]
     return out
 
 
@@ -650,7 +651,11 @@ def best_match(results, title, year, name_keys=("title", "original_title"), date
             if abs(got - year) > 1:
                 continue
             score += 2 if got == year else 1
-        score += min(float(item.get("vote_count") or 0), 100000) / 1e6
+        try:
+            _votes = float(item.get("vote_count") or 0)
+        except (TypeError, ValueError, OverflowError):
+            _votes = 0.0
+        score += min(_votes, 100000) / 1e6 if _votes == _votes else 0   # junk votes never crash the batch
         if score > best_score:
             best, best_score = item, score
     return best
@@ -1080,8 +1085,9 @@ class Library:
         found = self._search_show(cfg, gid, show) if needs_lookup(show) else None
         if found:
             show["tmdb"] = str(found["id"])
-            if not show.get("genres") and found.get("genre_ids"):
-                show["genres"] = [TMDB_GENRES[g] for g in found["genre_ids"] if g in TMDB_GENRES][:5]
+            if not show.get("genres") and isinstance(found.get("genre_ids"), list):
+                show["genres"] = [TMDB_GENRES[g] for g in found["genre_ids"]
+                                  if isinstance(g, int) and not isinstance(g, bool) and g in TMDB_GENRES][:5]
         hidden_ok = True
         try:
             self._call(cfg, "PUT", "/dvr/groups/%s" % gid, show_body(show, found), timeout=CREATE_TIMEOUT)
@@ -1254,8 +1260,11 @@ class Library:
     def _match_one(self, cfg, pid, key, hint):
         """Match one movie or show on TMDB through the DVR. Returns True (matched), False (no match: not tried
         again) or None (an error: tried again later)."""
+        hint = hint if isinstance(hint, (list, tuple)) else []
         tmdb, title, year = (list(hint) + ["", "", ""])[:3]
-        title = untier(title)
+        tmdb = _canon_tmdb(tmdb)   # a corrupt persisted hint must not crash or misfire the match
+        title = untier(title if isinstance(title, str) else "")
+        year = year if isinstance(year, str) else (str(year) if isinstance(year, int) and not isinstance(year, bool) else "")
         kind, _sep, ident = key.partition(":")
         try:
             if kind == "f":
@@ -1267,7 +1276,9 @@ class Library:
                                                       % (ident, quote(title, errors="replace"))), title, year)
                     if found is None:
                         return False
-                    tmdb = found["id"]
+                    tmdb = _canon_tmdb(found.get("id"))
+                    if not tmdb:
+                        return False
                 self._call(cfg, "PUT", "/dvr/files/%s/matches/tmdb/movies/%s" % (ident, tmdb), timeout=120)
                 return True
             from urllib.parse import quote

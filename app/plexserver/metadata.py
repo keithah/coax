@@ -131,8 +131,18 @@ def extract(item):
                  for d in _dicts("Director") if isinstance(d.get("tag"), str) and d.get("tag").strip()]
     if directors:
         out["Director"] = directors[:DIRECTORS_KEPT]
-    guids = [g.get("id").strip() for g in _dicts("Guid")
-             if isinstance(g.get("id"), str) and re.match(r"^(imdb|tmdb|tvdb)://\w+$", g.get("id").strip())]
+    guids = []
+    for g in _dicts("Guid"):
+        raw = g.get("id")
+        if not isinstance(raw, str):
+            continue
+        raw = raw.strip()
+        if raw.startswith("tmdb://"):
+            canon = _canon_tmdb(raw[len("tmdb://"):])
+            if canon:
+                guids.append("tmdb://" + canon)
+        elif re.match(r"^(imdb|tvdb)://\w+$", raw):
+            guids.append(raw)
     if guids:
         out["Guid"] = guids
     if str(item.get("guid") or "").strip().startswith("plex://"):
@@ -191,8 +201,18 @@ def _clean_entry(value):
             if key == "Genre":
                 m[key] = [g.strip() for g in vals if isinstance(g, str) and g.strip()]
             else:
-                m[key] = [g.strip() for g in vals
-                          if isinstance(g, str) and re.match(r"^(imdb|tmdb|tvdb)://\w+$", g.strip())]
+                cleaned = []
+                for g in vals:
+                    if not isinstance(g, str):
+                        continue
+                    g = g.strip()
+                    if g.startswith("tmdb://"):
+                        canon = _canon_tmdb(g[len("tmdb://"):])
+                        if canon:
+                            cleaned.append("tmdb://" + canon)
+                    elif re.match(r"^(imdb|tvdb)://\w+$", g):
+                        cleaned.append(g)
+                m[key] = cleaned
         elif key in m:
             m[key] = []
     for key in ("Director", "Role"):   # rebuilt to extract's entry shape: str tag required

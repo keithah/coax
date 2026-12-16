@@ -328,15 +328,18 @@ def _year(item):
 
 
 def _tmdb(item):
-    """The panel's TMDB id, ASCII digits only, canonical ("" when missing, 0 or junk)."""
-    raw = item.get("tmdb_id") or item.get("tmdb")
-    if isinstance(raw, bool):
-        return ""
-    value = text(raw).strip()
-    if not re.fullmatch(r"[0-9]+", value):
-        return ""
-    value = value.lstrip("0")
-    return value if 0 < len(value) <= 19 else ""
+    """The panel's TMDB id, ASCII digits only, canonical ("" when missing, 0 or junk).
+    Each candidate key is tried in order: a junk tmdb_id does not hide a good tmdb."""
+    for raw in (item.get("tmdb_id"), item.get("tmdb")):
+        if isinstance(raw, bool):
+            continue
+        value = text(raw).strip()
+        if not re.fullmatch(r"[0-9]+", value):
+            continue
+        value = value.lstrip("0")
+        if 0 < len(value) <= 19:
+            return value
+    return ""
 
 
 def get_vod_streams(provider):
