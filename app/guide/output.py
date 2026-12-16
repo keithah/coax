@@ -656,7 +656,7 @@ def master_playlist(media_lines, bandwidth=0, resolution="", variant="/stream/va
     on the variant (SUBTITLES= for TYPE=SUBTITLES, AUDIO= for TYPE=AUDIO — one group each;
     a variant names at most one group per kind, so the first forwarded group wins)."""
     lines = ["#EXTM3U", "#EXT-X-VERSION:3"]
-    lines.extend(media_lines or [])
+    lines.extend(_no_surrogates(str(line)) for line in (media_lines or []))   # a surrogate upstream URI must not 500 the master
     res = f",RESOLUTION={resolution}" if resolution else ""
     attrs = f"BANDWIDTH={int(bandwidth or 8000000)}{res}"
     for kind in ("AUDIO", "SUBTITLES"):

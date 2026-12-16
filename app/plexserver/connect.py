@@ -152,8 +152,8 @@ def client_id(data_dir):
             value = handle.read().strip()
         if value:
             return value
-    except OSError:
-        pass
+    except (OSError, UnicodeDecodeError):
+        pass   # a corrupt client-id file regenerates below instead of 500ing every Connect call
     value = "coax-" + uuid.uuid4().hex
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
@@ -205,7 +205,12 @@ class Connector:
             raise ConnectError("plex.tv answered %d to a sign-in request" % resp.status_code)
         try:
             pin = resp.json()
-            pin_id, code = str(pin["id"]), str(pin["code"])
+            _raw_id, _raw_code = pin["id"], pin["code"]
+            if isinstance(_raw_id, bool) or isinstance(_raw_code, bool) \
+                    or not isinstance(_raw_id, (str, int)) or not isinstance(_raw_code, (str, int)) \
+                    or not str(_raw_id) or not str(_raw_code):
+                raise ValueError("bad pin")
+            pin_id, code = str(_raw_id), str(_raw_code)
         except (ValueError, KeyError, TypeError):
             raise ConnectError("plex.tv answered something that is not a sign-in code") from None
         try:
@@ -323,9 +328,18 @@ class Connector:
         if resp.status_code != 200:
             return None
         try:
-            return (resp.json() or {}).get("authToken") or None
+            token = (resp.json() or {}).get("authToken") or None
         except ValueError:
             return None
+        if token:
+            # An unencodable token would crash the claim request (poll 500, pin stuck,
+            # and Account would already have persisted the garbage): reject it here.
+            token = str(token)
+            try:
+                token.encode("utf-8")
+            except UnicodeError:
+                raise ConnectError("plex.tv gave an unusable sign-in token. Press Connect again.") from None
+        return token
 
     # -- the sidecar
 
@@ -397,6 +411,10 @@ class Connector:
                 code = ""
             if not code:
                 raise ConnectError("plex.tv gave no claim code")
+            try:
+                str(code).encode("utf-8")
+            except UnicodeError:
+                raise ConnectError("plex.tv gave an unusable claim code") from None
             self._request("POST", base + "/myplex/claim", "claiming the Plex sidecar", params={"token": code})
             deadline = time.monotonic() + CLAIM_WAIT
             while not self._claimed(base, identity_dir):

@@ -839,7 +839,7 @@ def fetch(q):
     c = Cipher(algorithms.AES(keys[k[1]]), modes.CBC(iv)).decryptor()
     d = c.update(d) + c.finalize()
     return tsok(q, d[:-d[-1]] if d and 0 < d[-1] <= 16 else d)
-st = "/tmp/hlsloop-" + hashlib.md5(("ch" + chid if chid.isdigit() else src).encode()).hexdigest() + re.sub("[^0-9~]", "", os.environ.get("COAX_SESSION", "")) + ".json"
+st = "/tmp/hlsloop-" + hashlib.md5(("ch" + chid if chid.isdigit() else src).encode("utf-8", "surrogatepass")).hexdigest() + re.sub("[^0-9~]", "", os.environ.get("COAX_SESSION", "")) + ".json"
 # Optional HLS serving store (COAX_HLS_SERVE=1, set by the hub for opted-in direct-HLS lineups):
 # fetched segment/init bytes are also written under COAX_SEGSTORE so coax can serve its own
 # master+variant playlists over the loop's segments — the reserve/lead/failover loop above is
