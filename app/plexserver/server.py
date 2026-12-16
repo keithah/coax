@@ -696,8 +696,7 @@ class PlexHandler(BaseHTTPRequestHandler):
             # on its owned handler (and its livetv registration/translation) instead of
             # falling through to a raw passthrough the registries never see.
             gate_path = posixpath.normpath(urllib.parse.unquote(self.route_path))
-            if not gate_path.startswith("/"):
-                gate_path = "/" + gate_path
+            gate_path = "/" + gate_path.lstrip("/")   # normpath preserves exactly-two leading slashes: collapse for prefix checks
             # Raw non-catch-all first, then the canonical spelling, then raw catch-alls:
             # a catch-all (/library/.*) must not pre-empt the canonical match — an
             # encoded %2F in a real path would otherwise land on the empty handler.
@@ -1730,27 +1729,31 @@ class PlexHandler(BaseHTTPRequestHandler):
     def _client_name(self, fields):
         return fields.get("X-Plex-Device-Name") or fields.get("X-Plex-Product") or self.client_address[0]
 
-    def _started_conversion(self, sid, viewer, client_id):
+    def _started_conversion(self, sid, viewer, client_id, kind=None):
         """True when this request comes from whoever started conversion `sid`: the same token (by its hash), else the
         same Plex app at the same address. Segment addresses carry no token: then the same address. When a token
         is sent and an owner is recorded, a mismatched token needs the same app at the same address AND a token
         the sidecar still honors (Dec 2026 review): behind one NAT the client-supplied identifier alone let a
-        revoked household member spoof the owner's app; a re-signed-in owner (new token, same app) still works."""
+        revoked household member spoof the owner's app; a re-signed-in owner (new token, same app) still works.
+        With a token and a kind, the grant must also cover that kind (ping/stop/start parity with file fetches)."""
         token = authmod.token_of(self.headers, self.query)
         address = self.client_address[0]
         if not token:
-            return address == viewer
-        owner = self.service.conversion_owner(sid)
-        if owner is not None and owner == authmod.token_hash(token):
-            return True
-        if address != viewer or self._client_key() != (client_id or viewer):
-            return False
-        if owner is None:
-            return True
-        try:
-            return bool(self.service.auth.authorize(token).valid)
-        except authmod.Unavailable:
-            return False
+            ok = address == viewer
+        else:
+            owner = self.service.conversion_owner(sid)
+            if owner is not None and owner == authmod.token_hash(token):
+                ok = True
+            elif address != viewer or self._client_key() != (client_id or viewer):
+                ok = False
+            elif owner is None:
+                ok = True
+            else:
+                try:
+                    ok = bool(self.service.auth.authorize(token).valid)
+                except authmod.Unavailable:
+                    ok = False
+        return ok and (kind is None or not token or self._kind_allowed({"type": kind}))
 
     def h_transcode_start(self, extension):
         if self._livetv_request():
@@ -1783,8 +1786,9 @@ class PlexHandler(BaseHTTPRequestHandler):
         if item.get("grandparentTitle"):
             title = "%s %s" % (item["grandparentTitle"], title)
         running = self.service.transcoder.get(sid)
-        if running is not None and not self._started_conversion(sid, running.viewer, running.client_id):
+        if running is not None and not self._started_conversion(sid, running.viewer, running.client_id, kind=item.get("type")):
             raise Refused(404, "Not Found")   # someone else's: never restarted or taken over
+        self._refuse_if_vod_off()   # rechecked after the long facts probe: VOD may have switched off during it
         self.service.own_conversion(sid, authmod.token_of(self.headers, self.query))
         session = self.service.transcoder.start(
             sid, self.service.vod_url(info), self.client_address[0], the_plan, protocol, offset, title,
@@ -1798,7 +1802,13 @@ class PlexHandler(BaseHTTPRequestHandler):
                    (("Cache-Control", "no-cache"),))
 
     def h_transcode_file(self, sid, _stream, name):
-        if self._foreign_transcode(sid, _token_hash(authmod.token_of(self.headers, self.query))):
+        token = authmod.token_of(self.headers, self.query)
+        if token:
+            # Authorize first, livetv segments included: a token the sidecar no longer
+            # honors (or auth unavailable) must not ride the registry passthrough or
+            # renew it — the registry binding alone is not re-authorization.
+            self._authorize()
+        if self._foreign_transcode(sid, _token_hash(token)):
             # The registering client's own segment traffic (token-bound at registration):
             # forwarded to the sidecar, which serves its session.
             return self._passthrough(self.command)
@@ -1807,9 +1817,6 @@ class PlexHandler(BaseHTTPRequestHandler):
             # either — the empty library snapshot only stops new ones from starting.
             raise Refused(404, "Not Found")
         transcoder = self.service.transcoder
-        token = authmod.token_of(self.headers, self.query)
-        if token:
-            self._authorize()   # before anything is revived
         session = transcoder.get(sid)
         if session is None:
             chunk = re.match(r"^chunk-\d+-(\d+)\.m4s$", name)
@@ -1866,7 +1873,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         # VOD off (live-only listener): a local conversion's segments are already refused,
         # and its ping must not keep renewing the idle clock either — it winds down unused.
         if session is not None and self.service.settings().get("enabled") and \
-                self._started_conversion(sid, session.viewer, session.client_id):
+                self._started_conversion(sid, session.viewer, session.client_id, kind=session.kind):
             session.touch()
         self._answer(container())
 
@@ -1917,7 +1924,7 @@ class PlexHandler(BaseHTTPRequestHandler):
         if self._foreign_transcode(sid, _token_hash(authmod.token_of(self.headers, self.query))):
             return self._livetv_stop(sid)
         session = self.service.transcoder.get(sid)
-        if session is None or self._started_conversion(sid, session.viewer, session.client_id):
+        if session is None or self._started_conversion(sid, session.viewer, session.client_id, kind=session.kind):
             self.service.transcoder.stop(sid)
         self._answer(container())
 
@@ -2125,7 +2132,7 @@ class PlexHandler(BaseHTTPRequestHandler):
             return self._passthrough(self.command)
         key = self._state_key()
         if key is not None:
-            time_ms = _int(self.query.get("time"))
+            time_ms = _int(self.query.get("time")) or 0
             if time_ms > 0:
                 self.service.views.timeline(key, "playing", time_ms, _int(self.query.get("duration")) or None)
             else:
@@ -2177,14 +2184,17 @@ class PlexHandler(BaseHTTPRequestHandler):
             # asks elsewhere in the file (it was scrubbed while paused), when it plays on. Ending the play here cut
             # those answers part way, again on every paused report, so a fast-forward made while paused was cut too.
             self.service.transcoder.pause_viewer(ip, client)
-            self.service._paused[client or ip] = time.monotonic()
-            while len(self.service._paused) > 256:
-                self.service._paused.pop(next(iter(self.service._paused)))
+            with self.service._paused_lock:
+                self.service._paused[client or ip] = time.monotonic()
+                while len(self.service._paused) > 256:
+                    self.service._paused.pop(next(iter(self.service._paused), None), None)
             plays = getattr(self.service, "plays", None)
             if plays is not None and hasattr(plays, "app_paused"):   # its line goes back soon after the reads stop
                 plays.app_paused(self.client_address[0], self._timeline_files(key))
         else:
-            if self.service._paused.pop(client or ip, None) is not None:
+            with self.service._paused_lock:
+                was_paused = self.service._paused.pop(client or ip, None) is not None
+            if was_paused:
                 plays = getattr(self.service, "plays", None)
                 if plays is not None and hasattr(plays, "app_paused"):
                     plays.app_paused(self.client_address[0], self._timeline_files(key), paused=False)
@@ -2343,8 +2353,16 @@ class PlexHandler(BaseHTTPRequestHandler):
                     self.wfile.write(captured)
                 return resp.status_code, captured
             if method != "HEAD":
-                for chunk in resp.iter_content(64 * 1024):
-                    self.wfile.write(chunk)
+                try:
+                    for chunk in resp.iter_content(64 * 1024):
+                        self.wfile.write(chunk)
+                except (requests.RequestException, OSError) as exc:
+                    # Headers (and maybe body bytes) are already on the wire: abort the
+                    # connection instead of letting _dispatch emit a second 500 response
+                    # into the middle of this body.
+                    self.close_connection = True
+                    log.warning("Plex: sidecar body broke mid-stream on %s %s: %s",
+                                method, self.route_path, exc.__class__.__name__)
             return resp.status_code
         finally:
             resp.close()
@@ -2437,6 +2455,7 @@ class PlexService:
         self._owners_lock = threading.Lock()
         self.detail_gate = DetailGate()
         self._paused = {}   # client (or address) -> when it last reported paused
+        self._paused_lock = threading.Lock()   # guards _paused: timeline handlers run concurrently
         self._livetv_transcodes = {}   # sidecar transcode session id -> (deadline, token hash, sidecar identity):
         # its segment, header, ping and stop requests name no livetv ref, so they pass
         # through by this registry alone; a changed sidecar destination invalidates entries

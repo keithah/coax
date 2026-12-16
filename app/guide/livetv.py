@@ -20,6 +20,7 @@ prepare_lineups(cfg, browser, now=None) → None
 """
 
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -522,11 +523,14 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
     window_stop = now + HORIZON_SECONDS
 
     # Fetch programmes from browser, from THIS render's config snapshot (membership,
-    # rows and names must be one config, or a mid-render flip mixes two).
-    try:
+    # rows and names must be one config, or a mid-render flip mixes two). The kwarg is
+    # passed only when the callable accepts it (test stubs may not) — decided by
+    # signature, never by retrying after a TypeError from inside the call.
+    _prog_params = inspect.signature(browser.programmes).parameters
+    if "cfg" in _prog_params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in _prog_params.values()):
         found = browser.programmes(lineup_id, window_start, window_stop, cfg=cfg)
-    except TypeError:
-        found = browser.programmes(lineup_id, window_start, window_stop)   # a stub without the snapshot kwarg
+    else:
+        found = browser.programmes(lineup_id, window_start, window_stop)
     # found: {coax channel id (int): [Program, ...]}
 
     # Build the listed (non-game) channels from the lineup.
@@ -546,8 +550,12 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
 
             # Game entries computed up front (a failure propagates: see step 4), their
             # <channel> elements written with the shells so no <programme> precedes the
-            # <channel> it references.
-            game_chans, game_progs = xmltv.game_entries(cfg, lineup_id, now=now)
+            # <channel> it references. All-HLS lineups carry no games in their playlist
+            # (games() returns [] there), so their guide must not either.
+            if output.lineup_direct_hls(cfg, lineup_id):
+                game_chans, game_progs = [], []
+            else:
+                game_chans, game_progs = xmltv.game_entries(cfg, lineup_id, now=now)
 
             # 1. Shell <channel> elements for every non-game listed channel.
             for ch in listed:
@@ -665,7 +673,7 @@ def _programme_elem(p, coax_id):
         raw_season = parts[0] if parts else ""
         raw_ep = parts[1] if len(parts) > 1 else ""
 
-        has_season = raw_season.isdigit()
+        has_season = raw_season.isdigit() and int(raw_season) > 0   # season 0 (S00 specials) has no xmltv_ns season part
         has_episode = raw_ep.isdigit()
 
         if has_season or has_episode:

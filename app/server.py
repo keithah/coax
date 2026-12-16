@@ -6358,7 +6358,12 @@ class Handler(BaseHTTPRequestHandler):
         find_lineup(cfg, lineup_id)
         if not lazy("app.livetv").live_on(cfg, dest):
             raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
+        lineup = find_lineup(cfg, lineup_id)
+        if lazy("app.guide.livetv").DEST_BLOCKS[dest] not in lineup:
+            raise ApiError(400, "this lineup is not in %s live TV" % ondemand.LABELS[dest])
         result = syncer.sync_now(lineup_id)
+        if result is None:
+            raise ApiError(409, "the lineup changed during the sync; retry")
         if result and not result.get("ok"):
             raise ApiError(502, result.get("error") or "%s live sync failed" % ondemand.LABELS[dest])
         return result

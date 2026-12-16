@@ -274,14 +274,15 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
     if fn is None:
         return []
     try:
-        _chans, progs = fn(cfg, lineup_id, now=anchor)
-    except TypeError:
-        try:
+        # Signature-decided (never retry after a TypeError from inside the call, which
+        # would mask a real bug and drop the anchor): stubs without `now` get the old call.
+        import inspect
+        _params = inspect.signature(fn).parameters
+        if "now" in _params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in _params.values()):
+            _chans, progs = fn(cfg, lineup_id, now=anchor)
+        else:
             _chans, progs = fn(cfg, lineup_id)
-        except Exception:  # noqa: BLE001 - game EPG is a bonus: ordinary EPG still answers
-            log.exception("pvr: game entries lookup failed for lineup %s", lineup_id)
-            return []
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - game EPG is a bonus: ordinary EPG still answers
         log.exception("pvr: game entries lookup failed for lineup %s", lineup_id)
         return []
     by_uid = {}

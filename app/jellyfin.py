@@ -495,6 +495,10 @@ class Jellyfin:
         # recreation's fresh {} opt-in is exactly what the queued provision wants).
         initial_added = str(((lineup.get(self.DEST) or {}).get("added_at") or ""))
         stamped_added = []
+        # Urls saved by earlier attempts (state entry + block), captured before any save
+        # below can overwrite them: adoption searches these even after a Base URL change.
+        _saved_tuner_urls = {u for u in (entry.get("url") or "", (lineup.get(self.DEST) or {}).get("url") or "") if u}
+        _saved_guide_paths = {u for u in (entry.get("xmltv_url") or "", (lineup.get(self.DEST) or {}).get("xmltv_url") or "") if u}
 
         def _still_same_lineup():
             lu = _find_live_lineup(self.store.get(), lineup_id, missing_ok=True)
@@ -510,8 +514,7 @@ class Jellyfin:
                 # A partially created tuner (lost create answer) sits at the URL saved
                 # before that attempt — which a since-changed Base URL has moved away
                 # from today's computed Url. Search both before creating a duplicate.
-                _blk = (lineup.get(self.DEST) or {})
-                _urls = {u for u in (m3u_url, entry.get("url") or "", _blk.get("url") or "") if u}
+                _urls = {m3u_url} | _saved_tuner_urls
                 tuner = next((t for t in conf["TunerHosts"] if t.get("Url") in _urls), None)
             # No display-name fallback: two lineups can be named News (both "coax News"), so a name
             # match is not proof of ownership and would rewrite the other lineup's tuner. Without a
@@ -535,8 +538,16 @@ class Jellyfin:
             # authorized for the urls adopted from it.
             if not _still_same_lineup():
                 raise JellyfinError("%s changed during provisioning; retrying" % lineup_id, 409)
-            self._live_save(lineup_id, dest_url=dest_url, url=m3u_url, xmltv_url=xml_url,
-                            tuner_id=recorded_tuner, guide_id=recorded_guide)
+            # Only first-attempt urls are pre-saved: overwriting a previous attempt's
+            # saved Url/Path here would lose the only pointer to a committed-but-lost
+            # object after a Base URL change (adoption above searches the saved ones).
+            _pre = {}
+            if not _saved_tuner_urls:
+                _pre["url"] = m3u_url
+            if not _saved_guide_paths:
+                _pre["xmltv_url"] = xml_url
+            self._live_save(lineup_id, dest_url=dest_url,
+                            tuner_id=recorded_tuner, guide_id=recorded_guide, **_pre)
             answer = self._live_call(settings, "POST", "/LiveTv/TunerHosts", body=payload, timeout=LIBRARY_TIMEOUT)
             tuner_id = (answer or {}).get("Id") if isinstance(answer, dict) else None
             if not tuner_id:
@@ -581,8 +592,7 @@ class Jellyfin:
             conf = self._live_config(settings)
             guide = next((p for p in conf["ListingProviders"] if recorded_guide and p.get("Id") == recorded_guide), None)
             if guide is None:
-                _paths = {u for u in (xml_url, entry.get("xmltv_url") or "",
-                                      (lineup.get(self.DEST) or {}).get("xmltv_url") or "") if u}
+                _paths = {xml_url} | _saved_guide_paths
                 guide = next((p for p in conf["ListingProviders"] if p.get("Path") in _paths), None)
             gpayload = dict(guide or {})
             # I1 twin: only a guide actually found may be updated by Id; otherwise create ("").
@@ -595,7 +605,7 @@ class Jellyfin:
             guide_id = (answer or {}).get("Id") if isinstance(answer, dict) else None
             if not guide_id:
                 conf = self._live_config(settings)
-                found = next((p for p in conf["ListingProviders"] if p.get("Path") == xml_url), None)
+                found = next((p for p in conf["ListingProviders"] if p.get("Path") in ({xml_url} | _saved_guide_paths)), None)
                 guide_id = (found or {}).get("Id") or ""
             if not guide_id:
                 raise JellyfinError("%s saved the guide but gave back no Id for %s; will adopt it by path next sync"
@@ -630,13 +640,18 @@ class Jellyfin:
                 channels = self._live_call(settings, "GET", "/LiveTv/Channels")
                 if isinstance(channels, dict):
                     channels = channels.get("Items") or []
+                scoped_miss = False
                 if channels:
                     if tuner_id and any(isinstance(c, dict) and "TunerId" in c for c in channels):
                         if any(isinstance(c, dict) and c.get("TunerId") == tuner_id for c in channels):
                             return _iso(time.time())
+                        scoped_miss = True   # scoped channels exist but none is ours: no GuideInfo confirm below
                     else:
                         return _iso(time.time())
-                info = self._live_call(settings, "GET", "/LiveTv/GuideInfo")
+                if scoped_miss:
+                    info = None
+                else:
+                    info = self._live_call(settings, "GET", "/LiveTv/GuideInfo")
                 if isinstance(info, dict) and info.get("StartDate") and info.get("EndDate"):
                     return _iso(time.time())
             except JellyfinError:
@@ -666,7 +681,7 @@ class Jellyfin:
             else:
                 before_had_block, before_blk = True, dict(expected_block)
             before_had_state = lineup_id in (self.state.get("livetv") or {})
-            if (not tuner_id or not guide_id) and (before_had_block or before_had_state or expected_block is not None):
+            if (before_had_block or before_had_state or expected_block is not None):
                 # A create whose answer was lost (timeout) can have committed server-side
                 # with no recorded Id: adopt by the exact Url/Path provisioning uses, or
                 # Remove would clear the local record and orphan the server object. Only
@@ -703,12 +718,20 @@ class Jellyfin:
                     except JellyfinError:
                         # Discovery failed after a possibly-committed create: keep the
                         # block/state for a retry instead of clearing the only pointers
-                        # and orphaning the undiscovered server objects.
-                        raise
-                    if not tuner_id:
-                        tuner_id = next((t.get("Id") or "" for t in conf["TunerHosts"] if t.get("Url") in tuner_urls), "")
-                    if not guide_id:
-                        guide_id = next((p.get("Id") or "" for p in conf["ListingProviders"] if p.get("Path") in guide_urls), "")
+                        # and orphaning the undiscovered server objects. (Fully recorded
+                        # ids need no discovery: deletes by id proceed below.)
+                        if not tuner_id or not guide_id:
+                            raise
+                        conf = None
+                    if conf is not None:
+                        # GET-first also for recorded ids: a recorded Id the server no
+                        # longer holds (deleted server-side, recreated at the same Url)
+                        # is stale — adopt the live object by Url/Path instead of
+                        # deleting the stale Id (404-tolerated) and orphaning the live one.
+                        if not tuner_id or tuner_id not in {t.get("Id") for t in conf["TunerHosts"]}:
+                            tuner_id = next((t.get("Id") or "" for t in conf["TunerHosts"] if t.get("Url") in tuner_urls), tuner_id)
+                        if not guide_id or guide_id not in {p.get("Id") for p in conf["ListingProviders"]}:
+                            guide_id = next((p.get("Id") or "" for p in conf["ListingProviders"] if p.get("Path") in guide_urls), guide_id)
             before_added = str((self.state.get("livetv", {}).get(lineup_id) or {}).get("added_at") or "")
             if not tuner_id and not guide_id:
                 lineup = _find_live_lineup(cfg, lineup_id, missing_ok=True)
@@ -1463,6 +1486,7 @@ class Jellyfin:
         _jf0 = self.store.get().get("jellyfin") or {}
         api_key_at_start = _jf0.get("api_key") or ""
         token_at_start = _jf0.get("token") or ""
+        url_at_start = str(_jf0.get("url") or "").strip().rstrip("/")
         answer = self._call({"url": url}, "POST", "/QuickConnect/Initiate", timeout=10)
         if not isinstance(answer, dict) or not answer.get("Secret") or not answer.get("Code"):
             raise JellyfinError("Jellyfin did not start Quick Connect: turn it on in Dashboard, General")
@@ -1475,7 +1499,8 @@ class Jellyfin:
                              "started": now,
                              # What completion must not clobber: a url/key saved after this
                              # sign-in started (see keep() in quick_connect_poll).
-                             "api_key_at_start": api_key_at_start, "token_at_start": token_at_start}
+                             "api_key_at_start": api_key_at_start, "token_at_start": token_at_start,
+                             "url_at_start": url_at_start}
         return {"id": sid, "code": str(answer["Code"])}
 
     def quick_connect_poll(self, sid):
@@ -1515,7 +1540,8 @@ class Jellyfin:
             # the newer key. (An unsaved draft url is not in cfg yet: empty stored url
             # still applies, as before.)
             stored_url = str(jellyfin.get("url") or "").strip().rstrip("/")
-            if (stored_url and stored_url != entry["url"].strip().rstrip("/")) or \
+            if (stored_url and stored_url != entry["url"].strip().rstrip("/") and
+                    stored_url != entry.get("url_at_start", "")) or \
                     (jellyfin.get("api_key") or "") != entry.get("api_key_at_start", "") or \
                     (jellyfin.get("token") or "") != entry.get("token_at_start", ""):
                 superseded.append(True)

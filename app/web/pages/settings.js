@@ -1030,8 +1030,18 @@ function pollJfConnect(c) {
   }, CONNECT_EVERY);
 }
 async function disconnectJellyfin() {
+  const tokenAtClick = cfg.jellyfin?.token || "";
   try { await api.jellyfinDisconnect(); }
   catch (e) { toastError("Could not disconnect from Jellyfin", e); return; }
+  if ((cfg.jellyfin?.token || "") !== tokenAtClick) {
+    // A sign-in landed during the logout call: the server deliberately kept that newer
+    // token (its disconnect clears only the session it logged out) — mirror nothing.
+    invalidate("config");
+    drawJfConnect();
+    loadJellyfinStatus();
+    toast("Disconnected from Jellyfin", "A new sign-in landed meanwhile and was kept.", "ok");
+    return;
+  }
   cfg.jellyfin = { ...(cfg.jellyfin || {}), token: "", user: "" };
   if (!cfg.jellyfin.api_key) {
     // The server pauses both outputs when no credential remains: mirror both here, or
@@ -1626,7 +1636,7 @@ async function save() {
   if (!urlOk(jf.url)) return warnAt("outputs","Jellyfin URL looks wrong", "Use http://IP:8096");
   if (jf.enabled && !jf.url) return warnAt("outputs","Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
   if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("outputs","Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
-  if (jf.enabled && (!String(jf.folder).trim().startsWith("/") || !String(jf.jellyfin_folder).trim().startsWith("/"))) return warnAt("outputs","Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
+  if ((jf.enabled || jf.live_enabled) && (!String(jf.folder).trim().startsWith("/") || String(jf.folder).trim() === "/" || !String(jf.jellyfin_folder).trim().startsWith("/") || String(jf.jellyfin_folder).trim() === "/")) return warnAt("outputs","Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
   if (jf.live_enabled && !jf.url) return warnAt("outputs","Jellyfin live TV needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
   if (jf.live_enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("outputs","Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
   const jellyfin = { enabled: !!jf.enabled, live_enabled: !!jf.live_enabled, url: jf.url, folder: String(jf.folder).trim(), jellyfin_folder: String(jf.jellyfin_folder).trim() };
@@ -1641,7 +1651,7 @@ async function save() {
   if (!urlOk(em.url)) return warnAt("outputs","Emby URL looks wrong", "Use http://IP:8096");
   if (em.enabled && !em.url) return warnAt("outputs","Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
   if (em.enabled && !em.api_key && !keySaved("emby")) return warnAt("outputs","Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
-  if (em.enabled && (!String(em.folder).trim().startsWith("/") || !String(em.emby_folder).trim().startsWith("/"))) return warnAt("outputs","Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
+  if ((em.enabled || em.live_enabled) && (!String(em.folder).trim().startsWith("/") || String(em.folder).trim() === "/" || !String(em.emby_folder).trim().startsWith("/") || String(em.emby_folder).trim() === "/")) return warnAt("outputs","Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
   if (em.live_enabled && !em.url) return warnAt("outputs","Emby live TV needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
   if (em.live_enabled && !em.api_key && !keySaved("emby")) return warnAt("outputs","Emby live TV needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
   const emby = { enabled: !!em.enabled, live_enabled: !!em.live_enabled, url: em.url, folder: String(em.folder).trim(), emby_folder: String(em.emby_folder).trim() };

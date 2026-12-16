@@ -90,8 +90,11 @@ async function loadLive(gen) {
   // Both dests in parallel: a slow Jellyfin must not delay Emby's statuses behind its timeout.
   await Promise.all(["jellyfin", "emby"].map(async (dest) => {
     const gateOn = liveGateOn(dest);
+    // Prune cache entries for lineups no longer listed, and for skipped ones below:
+    // render() paints the badge straight from this cache, so a stale entry resurrects it.
+    for (const id of Object.keys(live[dest])) if (!lineups.some((l) => l.id === id)) delete live[dest][id];
     await Promise.all(lineups.map(async (l) => {
-      if (!gateOn && !lineupHasDestBlock(l, dest)) return;
+      if (!gateOn && !lineupHasDestBlock(l, dest)) { delete live[dest][l.id]; return; }
       let got;
       try { got = await api["lineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); }
       catch (e) { got = { error: e.message }; }
@@ -351,6 +354,7 @@ function liveBlock(l, dest) {
 // Repaint a live block every 2 s while provisioning, for at most 2 minutes (clone of watchCols).
 async function watchLive(l, dest) {
   const gen = pageGen;
+  const loadAtStart = loadGen;
   const key = dest + "~" + l.id;
   const running = watchingLive.has(key);
   watchingLive.set(key, 60);
@@ -358,11 +362,11 @@ async function watchLive(l, dest) {
   try {
     while (watchingLive.get(key) > 0) {
       await new Promise((done) => setTimeout(done, 2000));
-      if (gen !== pageGen) return;
+      if (gen !== pageGen || loadAtStart !== loadGen) return;
       let got;
       try { got = await api["lineup" + (dest === "jellyfin" ? "Jellyfin" : "Emby")](l.id); }
       catch (e) { got = { error: e.message }; }
-      if (gen !== pageGen) return;   // stale: neither cache nor card (a later render reads the cache)
+      if (gen !== pageGen || loadAtStart !== loadGen) return;   // stale: neither cache nor card (a later render reads the cache)
       live[dest][l.id] = got;
       const slot = $(`[data-id="${CSS.escape(l.id)}"] [data-${dest}]`, root);
       if (slot) slot.innerHTML = liveBlock(l, dest);

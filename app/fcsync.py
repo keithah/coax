@@ -82,7 +82,7 @@ def _captured(entry, now=None):
     if not isinstance(entry, dict) or not any(k in entry for k in ("preview_url", "license_url", "drm_unfetchable")):
         return False
     stamp = entry.get("captured_at")
-    return isinstance(stamp, (int, float)) and (time.time() if now is None else now) - stamp < CAPTURE_TTL
+    return isinstance(stamp, (int, float)) and 0 <= (time.time() if now is None else now) - stamp < CAPTURE_TTL
 
 
 def _patch(provider, fc_id, on, name):
@@ -251,6 +251,10 @@ def release(provider_id, forget=False):
     with fastchannels.state_lock(pid):
         state = fastchannels.load_state(pid)
     owned = {str(i) for i in state["owned"]}
+    if owned and not state["server"]:
+        # Owned channels but no recorded server to turn them off at: forgetting the
+        # state would silently leak them ON in FC. Keep the record, report the problem.
+        return "FastChannels provider %s: owned channels recorded with no server address; cannot turn them off" % pid
     if not owned or not state["server"]:
         if forget:
             with fastchannels.state_lock(pid):

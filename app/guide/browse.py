@@ -1131,7 +1131,8 @@ def _providers_on(config):
 
 def _index_stamps(config):
     """{index source: the stamp of its file, None without one} of what the rows are read from."""
-    ids = _providers_on(config) + [str(s.get("id")) for s in config.get("xmltv_sources") or []]
+    ids = _providers_on(config) + [str(s.get("id")) for s in config.get("xmltv_sources") or []
+                                   if s.get("enabled", True) is not False]
     return {"dvr": dvrguide.stamp(config), "events": _stamp("events"), **{"xmltv-" + i: _stamp("xmltv-" + i) for i in ids}}
 
 

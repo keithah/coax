@@ -474,9 +474,13 @@ class ViewState:
             return
         key = str(rating_key)
         offset = max(int(offset), 0)
+        try:
+            duration = int(duration) if duration else 0
+        except (TypeError, ValueError):
+            duration = 0
         with self._lock:
             entry = self._data.setdefault(key, {})
-            if duration and offset >= WATCHED_AT * int(duration):
+            if duration > 0 and offset >= WATCHED_AT * duration:
                 if not entry.get("finished"):   # counted once per viewing, not on every report past 90%
                     entry.update(viewCount=int(entry.get("viewCount") or 0) + 1, lastViewedAt=int(self.clock()),
                                  finished=True)

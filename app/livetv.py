@@ -195,6 +195,11 @@ class LiveSyncer:
             log.exception("could not read the config for the %s live syncer", dest)
         self.thread = None
         if start:
+            if self._owed or self._gone:
+                # Restored debt should not wait out the first tick: wake an immediate pass.
+                with self._state_lock:
+                    self._due = time.monotonic()
+                self._wake.set()
             self.thread = threading.Thread(target=self._run, name="%s-live-sync" % dest, daemon=True)
             self.thread.start()
 
@@ -438,7 +443,10 @@ class LiveSyncer:
             if self._stop:
                 return
             if not woken:
-                self.sync_all(tick=True)
+                try:
+                    self.sync_all(tick=True)
+                except Exception:  # noqa: BLE001 - sync_all must never kill the only sync thread
+                    log.exception("%s live sync pass failed; retrying next tick", self.dest)
                 continue
             self._wake.clear()
             while not self._stop:            # wait until no change arrived for `debounce` seconds
@@ -453,7 +461,10 @@ class LiveSyncer:
                 return
             with self._state_lock:
                 self._due = None
-            self.sync_all()    # sync_all owns the _running accounting
+            try:
+                self.sync_all()    # sync_all owns the _running accounting
+            except Exception:  # noqa: BLE001 - see above: the thread must survive any pass failure
+                log.exception("%s live sync pass failed; retrying next wake/tick", self.dest)
 
     def busy(self):
         """True while a sync is due or running, so the UI knows a result is still coming."""
@@ -494,7 +505,20 @@ class LiveSyncer:
                 return
             opted = [l["id"] for l in livetvdocs.dest_lineups(cfg, self.dest)]
             existing = {str(l.get("id")) for l in cfg.get("lineups") or []}
-            for lineup_id in list(self.baseline):
+            # Owed debt for a lineup that no longer exists is a cleanup, not a provision:
+            # convert it (a delete landing between an Add's recheck and queue() leaves
+            # exactly this) so the sweep below removes its remote objects this pass.
+            with self._state_lock:
+                _converted = False
+                for _lid in list(self._owed):
+                    if _lid not in opted and str(_lid) not in existing:
+                        self._gone.add(_lid)
+                        self._owed.discard(_lid)
+                        _converted = True
+                baseline_ids = list(self.baseline)   # snapshot: queue() pops baseline under _state_lock only
+            if _converted:
+                self._persist()
+            for lineup_id in baseline_ids:
                 if lineup_id in opted:
                     continue
                 if str(lineup_id) in existing:
@@ -533,7 +557,9 @@ class LiveSyncer:
                     self._owed.discard(lineup_id)
                     self.results.pop(lineup_id, None)
                     self._persist()
-            for lineup_id in sorted(self._gone):
+            with self._state_lock:
+                gone_ids = sorted(self._gone)   # snapshot: seed_gone/queue mutate _gone under _state_lock only
+            for lineup_id in gone_ids:
                 # Fresh recheck right before the remote call: a lineup deleted, recreated
                 # and re-Added while this pass waited (or during earlier remove calls)
                 # must not lose its new registration to this sweep's stale snapshot.
@@ -694,6 +720,16 @@ class LiveSyncer:
                 # pass instead. The programmes document is settled first (see _settle_prog), so the
                 # baseline carries the stamp the provisioned guide actually serves.
                 self._settle_prog(lineup_id)
+                # Final opt-in recheck before the remote call: the lineup may have been
+                # deleted/recreated without the dest block during the refresh above —
+                # provisioning it would write a dest block back without consent.
+                _now_cfg = self.store.get()
+                _now_lu = next((l for l in _now_cfg.get("lineups") or [] if l.get("id") == lineup_id), None)
+                if _now_lu is None or livetvdocs.DEST_BLOCKS[self.dest] not in _now_lu \
+                        or not live_on(_now_cfg, self.dest):
+                    result.update(ok=False, error="lineup changed during provisioning")
+                    self.results[lineup_id] = result
+                    return copy.deepcopy(result)
                 with self._state_lock:
                     cfg_gen_at_applied = self._cfg_gen
                 applied = self.snapshot_func(self.store.get(), lineup_id)
@@ -855,7 +891,15 @@ class LiveSyncer:
         """queue()'s marking; _state_lock held by the caller."""
         self._owed.add(lineup_id)
         self.baseline.pop(lineup_id, None)
-        self._gone.discard(lineup_id)
+        # Discard a pending cleanup only when the lineup is actually opted in now: a
+        # delete+seed_gone that landed between the Add route's recheck and this marking
+        # must keep its marker (the sweep below owns it), or the remote objects orphan.
+        try:
+            _opted = lineup_id in {l["id"] for l in livetvdocs.dest_lineups(self.store.get(), self.dest)}
+        except Exception:  # noqa: BLE001 - unreadable config: keep the marker
+            _opted = False
+        if _opted:
+            self._gone.discard(lineup_id)
         self._queue_gen[lineup_id] = self._queue_gen.get(lineup_id, 0) + 1
 
     def seed_gone(self, lineup_id):

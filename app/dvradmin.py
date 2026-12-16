@@ -906,7 +906,9 @@ def parse_multipart(stream, content_length, boundary):
                 if state == "headers":
                     idx = buf.find(b"\r\n\r\n")
                     if idx < 0:
-                        if len(buf) > _PART_HEADERS_MAX:
+                        # +3: a terminator split across reads holds up to 3 of its bytes
+                        # in buf; the completed-header idx check below enforces the cap.
+                        if len(buf) > _PART_HEADERS_MAX + 3:
                             raise channels_dvr.DvrError("multipart part headers are too large", 400)
                         break
                     if idx > _PART_HEADERS_MAX:

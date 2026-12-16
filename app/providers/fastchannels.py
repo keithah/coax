@@ -515,7 +515,8 @@ def fetch_catalog(provider, save=True):
             # FC's own id first: the channel's guide is FC's; the bridge's tvg-id only for one FC's feed leaves out.
             "tvg_id": catalog_guide,
             "station_id": str(channel.get("gracenote_id") or ""),
-            "url": root + play if play.startswith("/") else play,
+            "url": (root + play if play.startswith("/")
+                    else root.rstrip("/") + "/" + play) if play and "://" not in play else play,
             "format": "hls",
             "fc_state": reason,
             # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
@@ -732,7 +733,10 @@ def stream_url(provider, stream_id, line=None):
         except ProviderError:
             _down[pid] = time.monotonic() + DOWN_FOR
             raise
-    return play if "://" in play else base(provider) + play
+    if "://" in play:
+        return play
+    root = base(provider)
+    return root + play if play.startswith("/") else root.rstrip("/") + "/" + play
 
 
 def test_connection(provider):
