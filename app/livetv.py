@@ -745,8 +745,14 @@ class LiveSyncer:
                 if not live_on(_now_cfg, self.dest):
                     # Gate flipped off mid-provision: a pause, not a discard — the owed
                     # debt and result survive for the gate-on pass (pause semantics).
+                    # Force-only debt (sync_now on a synced lineup) is recorded here too,
+                    # or the gate-on pass sees no diff and never provisions.
                     result.update(ok=False, error="live TV switched off during provisioning")
-                    self.results[lineup_id] = result
+                    with self._state_lock:
+                        if self._queue_gen.get(lineup_id, 0) == queued_at_start:
+                            self._owed.add(lineup_id)
+                        self.results[lineup_id] = result
+                        self._persist_locked()
                     return copy.deepcopy(result)
                 with self._state_lock:
                     cfg_gen_at_applied = self._cfg_gen

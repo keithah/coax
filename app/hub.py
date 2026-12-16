@@ -1355,12 +1355,16 @@ class Hub:
                     except ValueError as exc:
                         if "just moved to another line" in str(exc):
                             raise   # session-level: the outer handler logs and stops this pass
-                        # Candidate-specific refusals (format crossing, no free line, disabled,
-                        # provider off): this stream cannot serve right now — tried last, next.
+                        # Candidate-specific refusals: this stream cannot serve right now — next.
+                        # Provider-wide ones (no free line, provider off) are capacity/config
+                        # races, not stream faults: no bad mark (it would hide a healthy stream).
+                        _msg = str(exc)
+                        _provider_wide = "no free line" in _msg or "not enabled" in _msg
                         log.warning("[%s] stream %s cannot serve this session right now (%s); trying the next stream",
                                     session.name, sid, exc)
-                        with self._lock:
-                            self._mark_bad_locked((pid, str(sid)))
+                        if not _provider_wide:
+                            with self._lock:
+                                self._mark_bad_locked((pid, str(sid)))
                         continue
                     if charge:
                         self._health("problem", session.channel_id, old, "dead")

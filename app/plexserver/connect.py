@@ -178,6 +178,7 @@ class Connector:
         self.on_done = on_done
         self.sleep = sleep
         self._lock = threading.Lock()
+        self._disconnect_lock = threading.Lock()   # serializes disconnect/undo bodies: two racers must not both DELETE the device
         self._pins = {}   # pin id -> {"created", "state", "message", "busy"}
         self._gen = 0     # bumped by disconnect/sign-out: an in-flight poll finishing after it is superseded
 
@@ -427,6 +428,10 @@ class Connector:
         return self.disconnect(force_lookup=True)
 
     def disconnect(self, force_lookup=False):
+        with self._disconnect_lock:
+            return self._disconnect_body(force_lookup=force_lookup)
+
+    def _disconnect_body(self, force_lookup=False):
         """Remove Coax from the Plex account: the sidecar's device entry on plex.tv is deleted with the sidecar's own
         token, and coax stops serving it until the next Connect. Returns a message. Raises ConnectError.
         force_lookup (the superseded-finish undo): look the device up even when the marker says
@@ -446,8 +451,13 @@ class Connector:
         except Refused:
             device = None   # its token no longer works: it was removed in the Plex account by hand
         if device:
-            self._request("DELETE", self.plex_tv + "/devices/%s.xml" % urllib.parse.quote(device, safe=""),
-                          "removing Coax from your Plex account", token=identity.online_token)
+            try:
+                self._request("DELETE", self.plex_tv + "/devices/%s.xml" % urllib.parse.quote(device, safe=""),
+                              "removing Coax from your Plex account", token=identity.online_token)
+            except ConnectError as exc:
+                if "404" not in str(exc):
+                    raise
+                device = None   # already removed (a concurrent disconnect beat us to it): the goal state
         mark_disconnected(self.data_dir, identity.machine_id)
         log.info("Plex: Disconnect: %s", "Coax removed from the Plex account" if device
                  else "Coax was no longer on the Plex account")
