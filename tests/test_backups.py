@@ -239,6 +239,11 @@ class HandKeptLineupTests(unittest.TestCase):
         self.assertEqual(backups.suggest(channel("USA Network"), cats), [])    # "USA " with one space is the name
         self.assertNotEqual(backups.describe("AMC+")["key"], backups.describe("AMC")["key"])
 
+    def test_lowercase_source_tag_is_stripped(self):
+        cats = {"p2": catalog(("1", "US Cooking Channel (s)", "US", ""), ("2", "HBO (w)", "US", ""))}
+        self.assertEqual([r["stream_id"] for r in backups.suggest(channel("Cooking Channel"), cats) if r["sure"]], ["1"])
+        self.assertEqual(backups.clean("HBO (w)"), "HBO (W)")   # a coast mark stays
+
     def test_no_new_sure_match_between_different_feeds(self):
         """Review of the rules above: numbers are never squeezed, (E)/(W)/(P) keep their coast, a glued TV keeps
         filler_only."""

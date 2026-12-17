@@ -3,6 +3,8 @@
 import json
 import logging
 import re
+import socket
+import threading
 import time
 import urllib.parse
 
@@ -196,6 +198,25 @@ def send(method, url, provider, json_body=None, label="request", deadline=None):
         raise ProviderError("%s failed: %s" % (label, redact("%s: %s" % (type(exc).__name__, exc), secrets)))
 
 
+def _abort_response(resp):
+    """Shut the response's socket down so a blocked read wakes at the deadline. Closing a
+    socket from another thread does not interrupt a read on every platform; shutdown does."""
+    raw = getattr(resp, "raw", None)
+    sock = getattr(getattr(raw, "_connection", None), "sock", None)
+    if sock is None:
+        fp = getattr(raw, "_fp", None)   # http.client.HTTPResponse -> BufferedReader -> SocketIO
+        sock = getattr(getattr(getattr(fp, "fp", None), "raw", None), "_sock", None)
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+    try:
+        resp.close()
+    except Exception:  # noqa: BLE001 - the deadline error is what matters
+        pass
+
+
 def iter_body(resp, deadline, label, chunk_size=64 * 1024):
     """Yield decoded body chunks of a streamed Response, stopping at a wall-clock deadline.
 
@@ -205,21 +226,52 @@ def iter_body(resp, deadline, label, chunk_size=64 * 1024):
     """
     raw = getattr(resp, "raw", None)
     read1 = getattr(raw, "read1", None)
-    if read1 is None:
-        source = resp.iter_content(chunk_size=chunk_size)
-    else:
-        def source_gen():
-            while True:
-                chunk = read1(chunk_size, decode_content=True)
-                if not chunk:
-                    return
-                yield chunk
-        source = source_gen()
-    for chunk in source:
-        if deadline is not None and time.monotonic() > deadline:
-            resp.close()
+    # An older urllib3 has no read1, so iter_content reads a whole chunk at a time and a trickling
+    # server can block past the overall deadline. A timer shuts the socket down at the deadline
+    # to wake that read (the translate below turns its error into the deadline error).
+    timed_out = threading.Event()
+    watchdog = None
+    if read1 is None and deadline is not None:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            _abort_response(resp)
             raise ProviderError("%s took too long (overall deadline exceeded)" % label)
-        yield chunk
+
+        def expire():
+            timed_out.set()
+            _abort_response(resp)
+
+        watchdog = threading.Timer(left, expire)
+        watchdog.daemon = True
+        watchdog.start()
+    try:
+        if read1 is None:
+            source = resp.iter_content(chunk_size=chunk_size)
+        else:
+            def source_gen():
+                while True:
+                    chunk = read1(chunk_size, decode_content=True)
+                    if not chunk:
+                        return
+                    yield chunk
+            source = source_gen()
+        try:
+            for chunk in source:
+                if timed_out.is_set() or (deadline is not None and time.monotonic() > deadline):
+                    resp.close()
+                    raise ProviderError("%s took too long (overall deadline exceeded)" % label)
+                yield chunk
+            if timed_out.is_set():
+                raise ProviderError("%s took too long (overall deadline exceeded)" % label)
+        except ProviderError:
+            raise
+        except Exception:
+            if timed_out.is_set():
+                raise ProviderError("%s took too long (overall deadline exceeded)" % label) from None
+            raise
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
 
 
 def read_within(response, seconds, label, limit=64 << 20):

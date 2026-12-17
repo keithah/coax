@@ -33,7 +33,7 @@ _DOUBLED = re.compile(r"([A-Z])\1+")
 # keeps its USA: one space after USA is the name)
 PREFIX = re.compile(r"^(?:[^|]{0,20}\||\s*[A-Za-z]{2,4}(?:\.[A-Za-z])?\s*:|\s*USA\s{2,}|\s*US\s+(?=\S))\s*")
 # A panel's one-letter source tag: "US Cooking Channel (S)". Never (E), (W) or (P): those name the coast ("HBO (W)").
-TAG = re.compile(r"\s*\((?![EWP]\))[A-Z]\)\s*$")
+TAG = re.compile(r"\s*\((?![EWP]\))[A-Z]\)\s*$", re.I)
 PAREN_CODE = re.compile(r"\(([A-Z][A-Z0-9]{2,7})(?:-[A-Z0-9]{1,4})?\)")
 # Free ad-supported services: their look-alikes ("NHL" for NHL Network) are backups only by Gracenote station.
 FAST = re.compile(r"\b(?:pluto|tubi|xumo|samsung|plex(?: ?tv)?|roku|stirr|lg channels|freevee|freestream|local now"

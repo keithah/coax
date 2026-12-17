@@ -1391,7 +1391,6 @@ class Espn:
 
     def _load(self, path):
         import json
-        import os
         cache = teams_cache_path(path)
         try:
             with open(cache, encoding="utf-8") as f:
