@@ -54,6 +54,8 @@ BRACKETS = re.compile(r"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}")
 NOT_LIVE = re.compile(r"\b(?:replays?|highlights?|encore|classics?\s+(?:replay|game|match|highlights?|encore)|reruns?|re-?air|condensed|recap)\b", re.I)
 # "(W)" only in brackets (a bare W is too often something else), and the names of women's sides
 WOMEN = re.compile(r"\(\s*w\s*\)|\b(?:lionesses|femenino|feminino|femenil|frauen)\b", re.I)
+# "NCAAW" is the women's NCAA: keep "NCAA" so "NCAAW" still matches "NCAA Women"
+NCAA_WOMEN = re.compile(r"\bncaaw\b", re.I)
 SQUAD = {"women", "womens", "ladies", "u17", "u18", "u19", "u20", "u21", "u23", "b", "ii", "reserves", "res"}
 VAGUE = {"united", "city"}
 PREFIX = re.compile(r"^\s*\[?([A-Za-z]{2,3})\]?\s*[:|│｜\]]")
@@ -186,7 +188,7 @@ def _both_women(name, sides):
 
 
 def _women(text):
-    return WOMEN.sub(" Women ", text or "")
+    return WOMEN.sub(" Women ", NCAA_WOMEN.sub("NCAA Women", text or ""))
 
 
 @functools.lru_cache(maxsize=65536)
@@ -419,7 +421,7 @@ def _guide(guide, streams, game, teams):
     for pid, reader in guide.items():
         for prog in reader.search(" ".join(words), streams.tvgs.get(pid, []), game["start"] - near,
                                   game["start"] + near, 20):
-            sides = _sides(prog.title)
+            sides = _both_women(prog.title, _sides(prog.title))
             if abs(prog.start - game["start"]) > near or NOT_LIVE.search(prog.title) or not (sides and _same(sides, teams)):
                 continue
             hits += [(rec, True, GUIDE, "guide %s" % prog.title)

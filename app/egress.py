@@ -35,7 +35,6 @@ whole life).
 """
 
 import copy
-import json
 import logging
 import re
 import threading

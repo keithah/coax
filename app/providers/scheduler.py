@@ -4,7 +4,6 @@ Everything runs on one daemon thread and every error is caught and logged; a pro
 only means the last good catalog keeps being served.
 """
 
-import datetime
 import logging
 import threading
 import time

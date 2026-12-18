@@ -38,7 +38,6 @@ few minutes.
 
 import collections
 import itertools
-import json
 import logging
 import math
 import os
@@ -47,7 +46,6 @@ import re
 import threading
 import time
 import uuid
-from urllib.parse import urlsplit
 
 from app import vod as vodlib
 

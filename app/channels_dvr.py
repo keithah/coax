@@ -1551,8 +1551,8 @@ class Syncer:
                                               self.baseline[lineup_id]["numbers"])
             if moved:
                 self._owed.add(lineup_id)
-            refused_gone = self._refused.pop(lineup_id, None)   # both pops run: either record alone
-            held_gone = self._held_numbers.pop(lineup_id, None)  # must clear with a successful Add
+            self._refused.pop(lineup_id, None)   # both pops run: either record alone
+            self._held_numbers.pop(lineup_id, None)  # must clear with a successful Add
             self._pending.discard(lineup_id)
             self._save_guide_state()   # owed refresh + cleared records persist together (no write when nothing changed)
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,

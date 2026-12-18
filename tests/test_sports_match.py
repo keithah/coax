@@ -161,6 +161,14 @@ class FindTest(unittest.TestCase):
         men = game(teams=("London City Lionesses", "Chelsea"), casts=[cast("Paramount+", "streaming")])
         self.assertEqual(find([men], cats)["g1"], [])
 
+    def test_ncaaw_keeps_ncaa_and_names_both_sides_women(self):
+        cats = {3: {"streams": [stream(1, "NCAAW: UConn vs. South Carolina", "Peacock")]}}
+        women = game(teams=("UConn Women", "South Carolina Women"), casts=[cast("Peacock", "streaming")])
+        self.assertEqual([s["stream_id"] for s in find([women], cats)["g1"]], [1])
+        men = game(teams=("UConn", "South Carolina"), casts=[cast("Peacock", "streaming")])
+        self.assertEqual(find([men], cats)["g1"], [])
+        self.assertEqual(match._words("NCAAW"), match._words("NCAA Women"))
+
     def test_squad_words_are_another_team(self):
         for name in ("Arsenal Women v. Bournemouth Women", "Arsenal (W) v. Bournemouth (W)",
                      "Arsenal U21 v. Bournemouth U21", "Arsenal B v. Bournemouth II", "Arsenal Reserves v. Bournemouth"):
