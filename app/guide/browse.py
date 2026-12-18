@@ -349,10 +349,12 @@ class Browser:
         config, entry = self._get_config(), self._catalog(row.provider)
         logins, off = guide.Logins(config), output.off_providers(config)
         numbers = {r.channel_id: r.number for r in self._all_rows() if r.kind == "coax"}    # as the page shows them
+        hidden_tv_only = output.hidden_tv_only_ids(config)
         channels, likely = [], {}
         for ch in config.get("channels") or []:
             on = streams_on_channels({"channels": [ch]}, {row.provider: entry})
             if (output.listed(ch, off) and not configmod.lineups_off(config, ch)
+                    and str(ch.get("id")) not in hidden_tv_only
                     and (row.provider, row.stream_id) not in on):
                 name, g = channel_name(ch, logins), ch.get("guide") or {}
                 channels.append({"id": ch["id"], "number": numbers.get(ch["id"], str(ch.get("number") or "")),
@@ -1319,11 +1321,13 @@ def _dvr_rows(dvr, covered, allowed, logins):
 
 def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False):
     off = output.off_providers(config)
+    hidden_tv_only = output.hidden_tv_only_ids(config)
     rows = []
     for ch in config.get("channels") or []:
         copies = dvr.copies.get("coax-%s" % ch.get("id"), [])
         if not output.listed(ch, off) or configmod.lineups_off(config, ch) or (
-                not include_dvr_hidden and not copies and "coax-%s" % ch.get("id") in dvr.hidden):
+                not include_dvr_hidden and not copies and "coax-%s" % ch.get("id") in dvr.hidden) \
+                or str(ch.get("id")) in hidden_tv_only:
             continue
         name, group = logins.text(ch.get("name")), ch.get("group") or ""
         g = ch.get("guide") or {}

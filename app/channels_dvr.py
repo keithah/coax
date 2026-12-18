@@ -619,17 +619,17 @@ _visible_failing = set()   # channel ids whose visibility check is failing, each
 
 def _snapshot(cfg, lineup_id, m3u_func):
     """What the DVR cares about for one lineup: playlist text, visible member channels (listed and not hidden as
-    an idle event slot, and no slot or team channel: output.source_only), all listed members and guide fields."""
+    an idle event slot, with no slot or team channel: output.source_only, and no TV-lineup only group channel
+    its TV lineup does not carry), all listed members and guide fields."""
     from app.guide import output
     lineup = _find_lineup(cfg, lineup_id)
     by_id = {c.get("id"): c for c in cfg.get("channels") or []}
-    # Only channels that are in the playlist: adding a disabled channel (auto-add) changes nothing for the DVR,
-    # and switching a lineup or provider back on downloads the guide for the channels it brings back.
-    off = output.off_providers(cfg)
-    # A slot or team channel (output.source_only) is in no output, so it is no member here either.
+    # Only channels that are in the playlist (output.listed_channels): adding a disabled channel (auto-add) changes
+    # nothing for the DVR, and switching a lineup or provider back on downloads the guide for the channels it brings
+    # back. A slot or team channel (output.source_only) and a channel in a TV-lineup only group its TV lineup does
+    # not carry are in no output, so neither is a member here.
     members = [] if lineup.get("enabled", True) is False else [
-        cid for cid in lineup.get("channels") or []
-        if output.listed(by_id.get(cid) or {}, off) and not output.source_only(cfg, by_id.get(cid) or {})]
+        ch["id"] for ch in output.listed_channels(cfg, lineup_id)]
     from app.guide import events
     visible = set()
     memo = {}   # team schedules, asked once per league and day

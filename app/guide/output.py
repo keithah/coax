@@ -134,20 +134,75 @@ def source_only(config, ch):
         return False
 
 
+def in_tv_only_group(config, ch):
+    """Whether the channel's main stream is in a provider group marked TV-lineup only (providers[].tv_only_groups):
+    such a channel is left out of a lineup unless its TV lineup (number_lineup) carries it. It stays in config and
+    the provider catalog, so Sports can still find its events and game channels."""
+    ref = events.main_ref(config, ch)
+    if ref is None:
+        return False
+    provider = next((p for p in config.get("providers") or []
+                     if str(p.get("id")) == str(ref.get("provider"))), None)
+    names = (provider or {}).get("tv_only_groups") or []
+    if not names:
+        return False
+    try:
+        from app.providers import catalog
+        stream = catalog.find_stream(ref.get("provider"), ref.get("stream_id"))
+    except Exception:  # noqa: BLE001 - a failed lookup leaves it an ordinary channel, as source_only does
+        log.exception("TV-lineup only group lookup failed")
+        return False
+    group = (stream or {}).get("group")
+    return bool(group and group in names)
+
+
+def _tv_carried(config, lineup, channels):
+    """Ids of channels the lineup's TV lineup (number_lineup) carries, by station, call sign or name, as
+    _real_numbers claims them (a tuner channel keeps its tuner number, so it is not carried here)."""
+    if not lineup.get("number_lineup"):
+        return set()
+    from app.guide import gracenote
+    cdvr = ((config.get("channels_dvr") or {}).get("url") or "").strip()
+    numbers = gracenote.lineup_numbers(cdvr, lineup["number_lineup"])
+    if not numbers.get("stations"):
+        return set()
+    regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
+               for r in (config.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
+    matcher = gracenote.cached_matcher(regions)
+    providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
+    tuners = lineup.get("tuner_numbers", True) is not False
+    out = set()
+    for ch in channels:
+        if tuners and _tuner_number(providers, ch):
+            continue
+        g = ch.get("guide") or {}
+        if (gracenote.number_for(numbers, g, matcher)
+                or gracenote.number_by_name(numbers, matcher, g, ch.get("name") or "")):
+            out.add(str(ch.get("id")))
+    return out
+
+
 def listing(config, lineup):
     """The channels a lineup's M3U goes through, in its order: each id once, listed (not off), with a uuid, the
-    source only channels (source_only) included."""
+    source only channels (source_only) included. A channel in a TV-lineup only group (in_tv_only_group) is left
+    out unless the lineup's TV lineup carries it."""
     channels = {}
     for ch in config.get("channels") or []:
         channels.setdefault(str(ch.get("id")), ch)
     off = off_providers(config)
-    seen = set()
+    seen, candidates = set(), []
     for cid in ordered_ids(lineup, channels):
         ch = channels.get(str(cid))
         if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
             continue
         seen.add(str(cid))
-        yield ch
+        candidates.append(ch)
+    tv_only = {str(ch.get("id")) for ch in candidates if in_tv_only_group(config, ch)}
+    if tv_only:
+        carried = _tv_carried(config, lineup, candidates) if lineup.get("number_lineup") else set()
+        candidates = [ch for ch in candidates
+                      if str(ch.get("id")) not in tv_only or str(ch.get("id")) in carried]
+    yield from candidates
 
 
 def listed_channels(config, lineup_id):
@@ -155,6 +210,24 @@ def listed_channels(config, lineup_id):
     if the lineup does not exist. Channel collections use this so a collection holds exactly what the DVR loads:
     a source only channel is not in its collection either."""
     return [ch for ch, _position, _name in _entries(config, lineup_id)]
+
+
+def hidden_tv_only_ids(config):
+    """Ids (as strings) of channels in a TV-lineup only group that no enabled lineup lists right now: pages that
+    show only channels a player can actually get leave them out. Built once per page so a large hidden group is
+    not re-listed for every row."""
+    tv_only = {str(ch.get("id")) for ch in config.get("channels") or [] if in_tv_only_group(config, ch)}
+    if not tv_only:
+        return set()
+    shown = set()
+    for lineup in config.get("lineups") or []:
+        if lineup.get("enabled", True) is False:
+            continue
+        try:
+            shown.update(str(ch.get("id")) for ch in listed_channels(config, lineup.get("id")))
+        except KeyError:
+            continue
+    return tv_only - shown
 
 
 def unique_numbers(numbers, keep=bool, floor=0):

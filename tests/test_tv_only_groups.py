@@ -1,0 +1,97 @@
+"""A provider group marked TV-lineup only: its channels are left out of outputs unless the lineup's TV lineup
+(number_lineup) carries them. They stay in config and the provider catalog, so Sports still finds their events."""
+
+import copy
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+from app import config as configmod
+from app import channels_dvr, lineupview
+from app import guide
+from app.guide import gracenote, output
+
+ROWS = [{"stationId": "10142", "callSign": "CNN", "channel": "56"},
+        {"stationId": "10179", "callSign": "ESPN", "channel": "38"}]
+GROUPS = {"1": "News", "2": "Peacock", "3": "Peacock"}
+
+
+def channel(cid, stream_id, name, station="", number=""):
+    ch = configmod.default_channel()
+    ch.update({"id": cid, "uuid": "u%d" % cid, "number": number, "name": name,
+               "streams": [{"provider": "p1", "stream_id": stream_id}],
+               "guide": {"mode": "gracenote", "station_id": station, "call_sign": "", "xmltv_id": "",
+                         "xmltv_provider": ""}})
+    return ch
+
+
+class TvOnlyGroupsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        patcher = mock.patch.object(guide, "CACHE_DIR", self.tmp)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        gracenote._numbers_memo.clear()
+        gracenote._numbers_tried.clear()
+        gracenote._numbers_busy.clear()
+        with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
+            gracenote.fetch_numbers("http://dvr", "USA-CA04487-X")
+        self.catalog = mock.patch("app.providers.catalog.find_stream",
+                                  side_effect=lambda _pid, sid: {"stream_id": str(sid), "group": GROUPS[str(sid)]})
+        self.catalog.start()
+        self.addCleanup(self.catalog.stop)
+        provider = configmod.default_provider()
+        provider.update({"id": "p1", "name": "One", "type": "m3u", "enabled": True,
+                         "groups": ["News", "Peacock"], "tv_only_groups": ["Peacock"]})
+        cfg = configmod.default_config()
+        cfg["providers"] = [provider]
+        cfg["channels"] = [
+            channel(1, "1", "ESPN", station="10179", number="1"),
+            channel(2, "2", "Peacock 01: Game", number="7000"),
+            channel(3, "3", "CNN", station="10142", number="7001"),
+        ]
+        cfg["lineups"] = [{"id": "main", "name": "Main", "guide": "per-channel", "channels": [1, 2, 3],
+                           "number_lineup": "USA-CA04487-X", "number_lineup_name": "Xfinity", "enabled": True}]
+        self.cfg = cfg
+
+    def test_only_channels_the_tv_lineup_carries_are_listed(self):
+        self.assertEqual([c["id"] for c in output.listed_channels(self.cfg, "main")], [1, 3])
+        self.assertEqual([(c["id"], n) for c, n, _name in output.numbered(self.cfg, "main")],
+                         [(1, "38"), (3, "56")])
+        text = output.m3u(self.cfg, "main")
+        self.assertIn(",ESPN", text)
+        self.assertIn(",CNN", text)
+        self.assertNotIn("Peacock 01", text)
+
+    def test_a_lineup_with_no_tv_lineup_leaves_them_all_out(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg["lineups"][0]["number_lineup"] = ""
+        self.assertEqual([c["id"] for c in output.listed_channels(cfg, "main")], [1])
+
+    def test_a_group_deselected_on_the_provider_is_still_tv_lineup_only(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg["providers"][0]["groups"] = ["News"]
+        self.assertEqual([c["id"] for c in output.listed_channels(cfg, "main")], [1, 3])
+
+    def test_snapshot_members_and_not_sent_reason_agree(self):
+        with mock.patch("app.guide.events.visible", return_value=True), \
+                mock.patch("app.guide.events.fingerprint", return_value=[]):
+            snap = channels_dvr._snapshot(self.cfg, "main", output.m3u)
+        self.assertEqual(snap["listed"], {1, 3})
+        self.assertEqual(lineupview._not_sent(self.cfg, {1, 3})["2"], "tv_only")
+        self.assertEqual(output.hidden_tv_only_ids(self.cfg), {"2"})
+
+    def test_fill_defaults_cleans_the_list(self):
+        cfg = configmod.default_config()
+        cfg["providers"] = [{"id": "p1", "tv_only_groups": [" A ", 1, "A", "", "  "]}]
+        configmod.fill_defaults(cfg)
+        self.assertEqual(cfg["providers"][0]["tv_only_groups"], ["A"])
+        cfg["providers"][0]["tv_only_groups"] = "A"
+        configmod.fill_defaults(cfg)
+        self.assertEqual(cfg["providers"][0]["tv_only_groups"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

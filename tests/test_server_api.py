@@ -252,10 +252,12 @@ class EventGroupRoutes(ApiTestCase):
     def guides(self):
         return [(c["guide"]["mode"], c["guide"].get("station_id")) for c in self.store.get()["channels"]]
 
-    def put_groups(self, groups=("US| NEWS",), tags=None, query=""):
+    def put_groups(self, groups=("US| NEWS",), tags=None, query="", tv_only=None):
         body = {"groups": list(groups)}
         if tags is not None:
             body["event_groups"] = tags
+        if tv_only is not None:
+            body["tv_only_groups"] = tv_only
         return self.request("PUT", "/api/providers/p1/groups" + query, body)
 
     def test_get_groups_reports_event_tag(self):
@@ -271,13 +273,28 @@ class EventGroupRoutes(ApiTestCase):
         status, groups, _ = self.request("GET", "/api/providers/p1/groups")
         self.assertEqual(status, 200)
         gone = [g for g in groups["groups"] if g["name"] == "US| GONE"]
-        self.assertEqual(gone, [{"name": "US| GONE", "count": 0, "selected": False, "event": tag}])
+        self.assertEqual(gone, [{"name": "US| GONE", "count": 0, "selected": False, "event": tag,
+                                 "tv_only": False}])
 
     def test_save_stores_event_groups(self):
         status, out, _ = self.put_groups(tags={"US| NEWS": {"kind": "teams", "league": "nfl"}, "": {}})
         self.assertEqual(status, 200, out)
         self.assertEqual(self.store.get()["providers"][0]["event_groups"],
                          {"US| NEWS": {"kind": "teams", "league": "nfl"}})
+
+    def test_tv_only_groups_save_and_show_in_get(self):
+        status, out, _ = self.put_groups(tv_only=["US| SPORTS", "US| SPORTS", ""])
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.store.get()["providers"][0]["tv_only_groups"], ["US| SPORTS"])
+        by_name = {g["name"]: g["tv_only"] for g in self.request("GET", "/api/providers/p1/groups")[1]["groups"]}
+        self.assertEqual(by_name, {"US| NEWS": False, "US| SPORTS": True})
+        status, out, _ = self.put_groups(tv_only=["US| NEWS", "US| NEWS"])
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.store.get()["providers"][0]["tv_only_groups"], ["US| NEWS"])
+        status, out, _ = self.put_groups(tv_only="US| NEWS")
+        self.assertEqual(status, 400, out)
+        status, out, _ = self.put_groups(tv_only=[1])
+        self.assertEqual(status, 400, out)
 
     def test_groups_carry_a_suggestion_only_while_untagged(self):
         cat = {"fetched_at": "2026-01-01T00:00:00Z", "groups": ["Raccoon Pass", "US| NEWS"], "streams": [
