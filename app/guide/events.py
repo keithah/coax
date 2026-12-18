@@ -2383,12 +2383,13 @@ def _lineup_events(config, lineup_id, now=None, covered=None):
         return []
     now = now or clock()
     zone = _zone(config)
-    off = output.off_providers(config)
     channels = {str(ch.get("id")): ch for ch in config.get("channels") or []}
+    # listing applies enabled/provider checks and the TV-lineup only group rule, and keeps source-only event channels.
+    shown = {str(ch.get("id")) for ch in output.listing(config, lineup)}
     out, seen, memo = [], set(), {}
     for cid in lineup.get("channels") or []:
         ch = channels.get(str(cid))
-        if ch is None or str(cid) in seen or not output.listed(ch, off) or not ch.get("uuid"):
+        if ch is None or str(cid) in seen or str(cid) not in shown or not ch.get("uuid"):
             continue
         seen.add(str(cid))
         tag, stream = _event_stream(config, ch)

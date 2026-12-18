@@ -2638,19 +2638,24 @@ class Handler(BaseHTTPRequestHandler):
         tags = provider.get("event_groups") or {}
         # A tag on a deselected group the catalog no longer lists is listed too, so the dialog shows it and can
         # remove it; a save that leaves it alone keeps it for when the group comes back.
+        tv_only = set(provider.get("tv_only_groups") or [])
         if not entry:
-            groups = [{"name": g, "count": 0, "selected": True, "event": tags.get(g)} for g in provider["groups"]]
-            groups += [{"name": g, "count": 0, "selected": False, "event": tags[g]}
+            groups = [{"name": g, "count": 0, "selected": True, "event": tags.get(g),
+                       "tv_only": g in tv_only} for g in provider["groups"]]
+            groups += [{"name": g, "count": 0, "selected": False, "event": tags[g],
+                        "tv_only": g in tv_only}
                        for g in sorted(tags) if g not in selected]
+            groups += [{"name": g, "count": 0, "selected": False, "event": None, "tv_only": True}
+                       for g in sorted(tv_only) if g not in selected and g not in tags]
             return {"provider": provider_id, "fetched_at": None, "groups": groups}
         names = list(entry["catalog"].get("groups") or [])
         seen = set(names)
         names += sorted(g for g in entry["group_counts"] if g not in seen)
         names += [g for g in provider["groups"] if g not in seen and g not in entry["group_counts"]]
         known = set(names)
-        names += sorted(g for g in tags if g not in known)
+        names += sorted(g for g in set(tags) | tv_only if g not in known)
         groups = [{"name": g, "count": entry["group_counts"].get(g, 0), "selected": g in selected,
-                   "event": tags.get(g)} for g in names]
+                   "event": tags.get(g), "tv_only": g in tv_only} for g in names]
         # What an untagged group's names look like (events.suggest_group): shown as a suggestion, never saved here.
         by_group = {}
         for s in entry["catalog"].get("streams") or []:
@@ -2676,6 +2681,9 @@ class Handler(BaseHTTPRequestHandler):
         tagged = body.get("event_groups")
         if tagged is not None and not isinstance(tagged, dict):
             raise bad_request("event_groups must be an object of group name to tag (null removes a tag)")
+        tv_only = body.get("tv_only_groups")
+        if tv_only is not None and (not isinstance(tv_only, list) or not all(isinstance(g, str) for g in tv_only)):
+            raise bad_request("tv_only_groups must be a list of group names")
         if tagged and any(t is not None for t in tagged.values()) and not self.app.catalogs.get(provider_id):
             # Which channels are in a group comes from the catalog: without one nothing would switch to XMLTV now,
             # and after the next refresh those channels would be event channels still holding a station.
@@ -2697,6 +2705,8 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         merged[name] = tag
                 provider["event_groups"] = configmod.normalize_event_groups(merged)
+            if tv_only is not None:
+                provider["tv_only_groups"] = list(dict.fromkeys(g.strip() for g in tv_only if g.strip()))
             switched = lost = 0
             for ch in cfg["channels"]:
                 if not events.event_group(cfg, ch):

@@ -623,13 +623,12 @@ def _snapshot(cfg, lineup_id, m3u_func):
     from app.guide import output
     lineup = _find_lineup(cfg, lineup_id)
     by_id = {c.get("id"): c for c in cfg.get("channels") or []}
-    # Only channels that are in the playlist: adding a disabled channel (auto-add) changes nothing for the DVR,
-    # and switching a lineup or provider back on downloads the guide for the channels it brings back.
-    off = output.off_providers(cfg)
-    # A slot or team channel (output.source_only) is in no output, so it is no member here either.
+    # Only channels that are in the playlist (output.listed_channels): adding a disabled channel (auto-add) changes
+    # nothing for the DVR, and switching a lineup or provider back on downloads the guide for the channels it brings
+    # back. A slot or team channel (output.source_only) and a channel in a TV-lineup only group its TV lineup does
+    # not carry are in no output, so neither is a member here.
     members = [] if lineup.get("enabled", True) is False else [
-        cid for cid in lineup.get("channels") or []
-        if output.listed(by_id.get(cid) or {}, off) and not output.source_only(cfg, by_id.get(cid) or {})]
+        ch["id"] for ch in output.listed_channels(cfg, lineup_id)]
     from app.guide import events
     visible = set()
     memo = {}   # team schedules, asked once per league and day

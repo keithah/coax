@@ -353,6 +353,7 @@ class Browser:
         for ch in config.get("channels") or []:
             on = streams_on_channels({"channels": [ch]}, {row.provider: entry})
             if (output.listed(ch, off) and not configmod.lineups_off(config, ch)
+                    and output.listed_in_any_lineup(config, ch)
                     and (row.provider, row.stream_id) not in on):
                 name, g = channel_name(ch, logins), ch.get("guide") or {}
                 channels.append({"id": ch["id"], "number": numbers.get(ch["id"], str(ch.get("number") or "")),
@@ -1323,7 +1324,8 @@ def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False):
     for ch in config.get("channels") or []:
         copies = dvr.copies.get("coax-%s" % ch.get("id"), [])
         if not output.listed(ch, off) or configmod.lineups_off(config, ch) or (
-                not include_dvr_hidden and not copies and "coax-%s" % ch.get("id") in dvr.hidden):
+                not include_dvr_hidden and not copies and "coax-%s" % ch.get("id") in dvr.hidden) \
+                or not output.listed_in_any_lineup(config, ch):
             continue
         name, group = logins.text(ch.get("name")), ch.get("group") or ""
         g = ch.get("guide") or {}

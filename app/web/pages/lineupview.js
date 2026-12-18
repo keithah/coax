@@ -8,6 +8,7 @@ export const TABS = [["dvr", "In Channels DVR"], ["events", "Event sources"], ["
 export const REASONS = {
   event: "Event source", off: "Switched off", providers_off: "Only on providers switched off",
   no_lineup: "In no lineup", lineups_off: "Only in lineups switched off",
+  tv_only: "Not in the TV lineup",
 };
 
 // The rows of a tab, in the view's order: [{key, channel, row, reason}]. `channel` is the /api/channels entry (null

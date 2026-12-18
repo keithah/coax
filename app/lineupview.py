@@ -257,6 +257,8 @@ def _not_sent(cfg, sent):
             out[cid] = "no_lineup"
         elif all(l.get("enabled", True) is False for l in held_by):
             out[cid] = "lineups_off"
+        elif output.in_tv_only_group(cfg, ch):
+            out[cid] = "tv_only"
     return out
 
 

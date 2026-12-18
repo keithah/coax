@@ -409,7 +409,7 @@ const LEAGUES = [{ id: "nfl", name: "NFL", source: "espn" }, { id: "tsdb:4328", 
 const api = {
   getGroups: async () => (GROUPS),
   eventLeagues: async () => { leagueCalls++; if (leaguesFail) throw new Error("boom"); return LEAGUES; },
-  setGroups: async (id, g, ev, opts) => { calls.push({ g, ev, dry: !!(opts && opts.dryRun) }); return opts && opts.dryRun ? dryResult : {}; },
+  setGroups: async (id, g, ev, opts) => { calls.push({ g, ev, dry: !!(opts && opts.dryRun), tvOnly: opts && opts.tvOnlyGroups }); return opts && opts.dryRun ? dryResult : {}; },
 };
 const normalizeGroups = (d, p) => ({ groups: d.groups.map((x) => ({ name: x.name, count: x.count })), selected: new Set(d.groups.filter((x) => x.selected).map((x) => x.name)) });
 const confirmDialog = async (o) => { confirms.push(o); return answer; };
@@ -561,6 +561,19 @@ const out = { calls, msg: confirms[0] && confirms[0].message };"""
         got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 1}, steps))
         self.assertEqual([c["dry"] for c in got["calls"]], [True, False])
         self.assertIn("2 channels will switch to XMLTV", got["msg"])
+
+    def test_groups_dialog_saves_tv_only_groups(self):
+        groups = [{"name": "Peacock", "count": 5, "selected": True, "event": None, "tv_only": False},
+                  {"name": "News", "count": 9, "selected": True, "event": None, "tv_only": True}]
+        steps = """
+const list = els["#gList"];
+const before = list.innerHTML;
+list.listeners.change({ target: { dataset: { tv: "Peacock" }, checked: true } });
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { calls, before };"""
+        got = run(self.groups_script(groups, {"id": "p1", "refresh_hours": 4}, steps))
+        self.assertIn("Only list if the TV lineup carries it", got["before"])
+        self.assertEqual(got["calls"][-1]["tvOnly"], ["News", "Peacock"])
 
     def test_event_control_hidden_for_unselected_group(self):
         groups = [{"name": "PPV", "count": 5, "selected": True, "event": {"kind": "slots", "zone": "UTC"}},
