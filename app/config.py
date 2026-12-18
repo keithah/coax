@@ -337,7 +337,7 @@ def fill_defaults(cfg):
             provider["event_groups"] = normalize_event_groups(provider.get("event_groups"))
             tv_only = provider.get("tv_only_groups")
             provider["tv_only_groups"] = list(dict.fromkeys(
-                g for g in tv_only if isinstance(g, str) and g)) if isinstance(tv_only, list) else []
+                g.strip() for g in tv_only if isinstance(g, str) and g.strip())) if isinstance(tv_only, list) else []
             for line in provider.get("lines") or []:
                 if isinstance(line, dict):
                     _fill(line, default_line())

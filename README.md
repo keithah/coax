@@ -1621,7 +1621,7 @@ with the same commands; everything coax keeps is in `data`.
 4. **Groups.** coax fetches the provider's live groups. Tick the ones you want (search helps with large
    lists). Only streams in these groups are offered when adding channels, and only they are suggested as
    backups by Auto-match. Optionally turn on *auto add* to
-   add new streams in those groups as disabled channels at each refresh. A selected group can also be marked
+   add new streams in those groups as disabled channels at each refresh. A group can also be marked
    *Only list if the TV lineup carries it*: its channels stay in coax and its streams stay usable for Sports events
    and game channels, but a lineup lists one only when that lineup's TV lineup (for example Xfinity) carries the
    channel. They show on the Channels page under *Off / not sent* with the reason *Not in the TV lineup*.

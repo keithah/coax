@@ -619,7 +619,8 @@ _visible_failing = set()   # channel ids whose visibility check is failing, each
 
 def _snapshot(cfg, lineup_id, m3u_func):
     """What the DVR cares about for one lineup: playlist text, visible member channels (listed and not hidden as
-    an idle event slot, and no slot or team channel: output.source_only), all listed members and guide fields."""
+    an idle event slot, with no slot or team channel: output.source_only, and no TV-lineup only group channel
+    its TV lineup does not carry), all listed members and guide fields."""
     from app.guide import output
     lineup = _find_lineup(cfg, lineup_id)
     by_id = {c.get("id"): c for c in cfg.get("channels") or []}

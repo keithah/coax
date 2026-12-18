@@ -212,19 +212,22 @@ def listed_channels(config, lineup_id):
     return [ch for ch, _position, _name in _entries(config, lineup_id)]
 
 
-def listed_in_any_lineup(config, ch):
-    """Whether an enabled lineup lists this channel right now: always True for an ordinary channel, and for a
-    channel in a TV-lineup only group only when one lineup's TV lineup carries it (pages that show only channels
-    a player can actually get)."""
-    if not in_tv_only_group(config, ch):
-        return True
-    cid = str(ch.get("id"))
+def hidden_tv_only_ids(config):
+    """Ids (as strings) of channels in a TV-lineup only group that no enabled lineup lists right now: pages that
+    show only channels a player can actually get leave them out. Built once per page so a large hidden group is
+    not re-listed for every row."""
+    tv_only = {str(ch.get("id")) for ch in config.get("channels") or [] if in_tv_only_group(config, ch)}
+    if not tv_only:
+        return set()
+    shown = set()
     for lineup in config.get("lineups") or []:
-        if lineup.get("enabled", True) is False or cid not in {str(c) for c in lineup.get("channels") or []}:
+        if lineup.get("enabled", True) is False:
             continue
-        if any(str(c.get("id")) == cid for c in listing(config, lineup)):
-            return True
-    return False
+        try:
+            shown.update(str(ch.get("id")) for ch in listed_channels(config, lineup.get("id")))
+        except KeyError:
+            continue
+    return tv_only - shown
 
 
 def unique_numbers(numbers, keep=bool, floor=0):

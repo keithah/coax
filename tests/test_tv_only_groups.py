@@ -81,12 +81,16 @@ class TvOnlyGroupsTest(unittest.TestCase):
             snap = channels_dvr._snapshot(self.cfg, "main", output.m3u)
         self.assertEqual(snap["listed"], {1, 3})
         self.assertEqual(lineupview._not_sent(self.cfg, {1, 3})["2"], "tv_only")
+        self.assertEqual(output.hidden_tv_only_ids(self.cfg), {"2"})
 
     def test_fill_defaults_cleans_the_list(self):
         cfg = configmod.default_config()
-        cfg["providers"] = [{"id": "p1", "tv_only_groups": ["A", 1, "A", ""]}]
+        cfg["providers"] = [{"id": "p1", "tv_only_groups": [" A ", 1, "A", "", "  "]}]
         configmod.fill_defaults(cfg)
         self.assertEqual(cfg["providers"][0]["tv_only_groups"], ["A"])
+        cfg["providers"][0]["tv_only_groups"] = "A"
+        configmod.fill_defaults(cfg)
+        self.assertEqual(cfg["providers"][0]["tv_only_groups"], [])
 
 
 if __name__ == "__main__":
