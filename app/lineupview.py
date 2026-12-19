@@ -98,6 +98,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         places = {part: 0 for part in parts}
         stations_used = []
         numbering_failed = False
+        unlisted = {str(cid) for cid in lineup.get("channels") or []}
         ncfg = cfg
         try:
             if numbered_cfg and lineup.get("sort") == "provider":
@@ -129,6 +130,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             except Exception:  # noqa: BLE001
                 _log_numbering_failure(lid, "list")
                 numbered = []
+                unlisted.clear()   # Neither path established membership, so infer no TV exclusions.
             try:
                 numbered += output.games(ncfg, lineup)
             except Exception:  # noqa: BLE001 - the listed rows above still stand without games
@@ -148,7 +150,6 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
                         **({"numbering_failed": True} if numbering_failed else {}),
                         **({"missing": missing_parts} if missing_parts else {})})
         ids = {part: set() for part in parts}
-        unlisted = {str(cid) for cid in lineup.get("channels") or []} if not numbering_failed else set()
         for ch, number, name in numbered:
             coax_id = output.tvg_id(ch)
             # The source this channel is in, as output.m3u divides a split lineup; every part otherwise.

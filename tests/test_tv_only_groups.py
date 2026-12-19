@@ -242,20 +242,30 @@ class TvOnlyGroupsTest(unittest.TestCase):
         with mock.patch.object(gracenote, "_get_json", return_value=ROWS[1:]):
             gracenote.fetch_numbers("http://dvr", "USA-OTHER")
         other = dict(self.cfg["lineups"][0], id="other", number_lineup="USA-OTHER")
-        self.cfg["lineups"].extend([other, dict(other, id="off", enabled=False), dict(other, id="broken")])
+        self.cfg["lineups"].extend([other, dict(other, id="off", enabled=False), dict(other, id="broken"),
+                                    dict(other, id="unlistable")])
         numbered = output.numbered
+        listed = output.listed_channels
 
         def number(cfg, lid, stations):
-            if lid == "broken":
+            if lid in ("broken", "unlistable"):
                 raise ValueError("test numbering failure")
             return numbered(cfg, lid, stations)
 
+        def listing(cfg, lid):
+            if lid == "unlistable":
+                raise ValueError("test listing failure")
+            return listed(cfg, lid)
+
         with mock.patch.object(output, "numbered", side_effect=number), \
+                mock.patch.object(output, "listed_channels", side_effect=listing), \
                 mock.patch.object(lineupview, "_numbering_failed", set()), self.assertLogs(lineupview.log):
             view = lineupview.build(self.cfg, {}, None)
         self.assertEqual([r["lineup"] for r in view["rows"] if r["channel"] == 3], ["main"])
         self.assertEqual(view["not_sent"], {"2": "tv_only"})
-        self.assertEqual(view["tv_only_by_lineup"], {"main": [2], "other": [2, 3]})
+        self.assertEqual([lu["id"] for lu in view["lineups"] if lu.get("numbering_failed")],
+                         ["broken", "unlistable"])
+        self.assertEqual(view["tv_only_by_lineup"], {"main": [2], "other": [2, 3], "broken": [2, 3]})
 
     def test_sort_changes_the_playlist_without_changing_guide_fields(self):
         before = channels_dvr._snapshot(self.cfg, "main", output.m3u)
