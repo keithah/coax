@@ -428,6 +428,7 @@ async function groupsModal(p) {
     if (save) { save.disabled = true; save.textContent = "Save groups (unavailable)"; }
     return;
   }
+  const loadedTvOnly = new Set(tvOnly);
   const filtered = () => { const q = $("#gQ", el).value.trim().toLowerCase(); return q ? groups.filter((g) => g.name.toLowerCase().includes(q)) : groups; };
   const draw = () => {
     const list = filtered();
@@ -498,12 +499,14 @@ async function groupsModal(p) {
       const noZone = [...tags.keys()].filter((n) => tags.get(n).kind === "slots" && !tags.get(n).zone);   // never the server's default
       if (noZone.length) { toastError("Could not save groups", new Error(`Choose a time zone for ${noZone.length === 1 ? `"${noZone[0]}"` : `${noZone.length} event groups`}.`)); return; }
       if (noLeague.length) { toastError("Could not save groups", new Error(`Choose a league for ${noLeague.length === 1 ? `"${noLeague[0]}"` : `${noLeague.length} team groups`}.`)); return; }
+      const tvOnlyChanges = Object.create(null);
+      for (const name of tvOnly) if (!loadedTvOnly.has(name)) tvOnlyChanges[name] = true;
+      for (const name of loadedTvOnly) if (!tvOnly.has(name)) tvOnlyChanges[name] = false;
       // Always asked: the save switches every event channel in the config, other providers' included.
-      const tvOnlyGroups = [...tvOnly];
-      const dry = await api.setGroups(p.id, ordered, eventGroups, { dryRun: true, tvOnlyGroups });
+      const dry = await api.setGroups(p.id, ordered, eventGroups, { dryRun: true, tvOnlyChanges });
       const n = (dry && dry.switch_to_xmltv) || 0;
       if (n > 0 && !(await confirmDialog({ title: "Switch to XMLTV?", message: `${fmtInt(n)} channel${n === 1 ? "" : "s"} will switch to XMLTV and lose their Gracenote station.`, confirm: "Switch and save", danger: true }))) return;
-      await api.setGroups(p.id, ordered, eventGroups, { tvOnlyGroups });
+      await api.setGroups(p.id, ordered, eventGroups, { tvOnlyChanges });
       invalidate("providers");
       toast("Groups saved", `${ordered.length} group${ordered.length === 1 ? "" : "s"} selected`, "ok");
       m.close();

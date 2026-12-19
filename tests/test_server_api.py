@@ -252,12 +252,14 @@ class EventGroupRoutes(ApiTestCase):
     def guides(self):
         return [(c["guide"]["mode"], c["guide"].get("station_id")) for c in self.store.get()["channels"]]
 
-    def put_groups(self, groups=("US| NEWS",), tags=None, query="", tv_only=None):
+    def put_groups(self, groups=("US| NEWS",), tags=None, query="", tv_only=None, tv_changes=None):
         body = {"groups": list(groups)}
         if tags is not None:
             body["event_groups"] = tags
         if tv_only is not None:
             body["tv_only_groups"] = tv_only
+        if tv_changes is not None:
+            body["tv_only_changes"] = tv_changes
         return self.request("PUT", "/api/providers/p1/groups" + query, body)
 
     def test_get_groups_reports_event_tag(self):
@@ -295,6 +297,30 @@ class EventGroupRoutes(ApiTestCase):
         self.assertEqual(status, 400, out)
         status, out, _ = self.put_groups(tv_only=[1])
         self.assertEqual(status, 400, out)
+
+    def test_tv_only_group_changes_keep_other_dialog_edits(self):
+        self.put_groups(tv_only=["US| GONE"])
+        # A second dialog marks Sports while the first is editing News and clearing a vanished group.
+        self.assertEqual(self.put_groups(tv_changes={"US| SPORTS": True})[0], 200)
+        changes = {"US| NEWS": True, "US| GONE": False}
+        self.assertEqual(self.put_groups(tv_changes=changes, query="?dry_run=1")[0], 200)
+        self.assertCountEqual(self.store.get()["providers"][0]["tv_only_groups"], ["US| GONE", "US| SPORTS"])
+        self.assertEqual(self.put_groups(tv_changes=changes)[0], 200)
+        self.assertCountEqual(self.store.get()["providers"][0]["tv_only_groups"], ["US| NEWS", "US| SPORTS"])
+
+    def test_omitting_tv_only_group_changes_preserves_flags(self):
+        self.put_groups(tv_only=["US| NEWS"])
+        self.assertEqual(self.put_groups(groups=())[0], 200)
+        self.assertEqual(self.store.get()["providers"][0]["tv_only_groups"], ["US| NEWS"])
+
+    def test_invalid_tv_only_group_changes_are_refused(self):
+        self.put_groups(tv_only=["US| NEWS"])
+        for changes in (None, [], {" ": True}, {"US| NEWS": 0}, {"US| NEWS": "false"}):
+            with self.subTest(changes=changes):
+                body = {"groups": [], "tv_only_changes": changes}
+                self.assertEqual(self.request("PUT", "/api/providers/p1/groups", body)[0], 400)
+        self.assertEqual(self.put_groups(tv_only=[], tv_changes={"US| NEWS": False})[0], 400)
+        self.assertEqual(self.store.get()["providers"][0]["tv_only_groups"], ["US| NEWS"])
 
     def test_groups_carry_a_suggestion_only_while_untagged(self):
         cat = {"fetched_at": "2026-01-01T00:00:00Z", "groups": ["Raccoon Pass", "US| NEWS"], "streams": [
