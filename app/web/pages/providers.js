@@ -432,7 +432,7 @@ async function groupsModal(p) {
   const rowHtml = (g) => {
     const name = esc(g.name), selected = sel.has(g.name), flagged = tvOnly.has(g.name);
     // A saved flag can be cleared even when the group has left the catalog.
-    const showFlag = selected || flagged || loadedTvOnly.has(g.name);
+    const showFlag = g.name.trim() !== "" && (selected || flagged || loadedTvOnly.has(g.name));
     return `<div class="group-item group-row"><label class="gpick">${checkHtml(selected, `data-g="${name}"`)}<span class="gname">${name}</span>`
       + (g.count != null ? `<span class="gcount">${fmtInt(g.count)}</span>` : "") + `</label>`
       + (selected ? eventHtml(g, tags.get(g.name), p, ls) : "")

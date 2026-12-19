@@ -585,6 +585,13 @@ const out = { calls, before };"""
             self.assertNotIn("tv_only_groups", call)
             self.assertEqual(call["tv_only_changes"], {"Peacock": True, "Sports": False})
 
+    def test_groups_dialog_offers_tv_flags_only_for_named_groups(self):
+        groups = [{"name": name, "count": 1, "selected": True} for name in ("", "   ", "News")]
+        steps = 'const out = els["#gList"].innerHTML;'
+        html = run(self.groups_script(groups, {"id": "p1"}, steps))
+        self.assertEqual(html.count('data-tv="'), 1)
+        self.assertIn('data-tv="News"', html)
+
     def test_groups_dialog_can_clear_tv_flag_without_selecting_group(self):
         groups = [{"name": "Gone", "count": 0, "selected": False, "tv_only": True},
                   {"name": "News", "count": 9, "selected": False, "tv_only": False},
