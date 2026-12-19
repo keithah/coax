@@ -903,6 +903,49 @@ def _sends_own_numbers(lineup, cfg):
     return True
 
 
+def _check_tv_only_edits(cfg, provider, previous):
+    """Lifting a TV-only restriction can send a whole group at once, even splitting
+    an all-HLS lineup. Compare each affected lineup once, leaving old clashes editable."""
+    from app.guide import output
+    if not set(previous.get("tv_only_groups") or []) - set(provider.get("tv_only_groups") or []):
+        return
+    before = dict(cfg, providers=[previous if p is provider else p for p in cfg["providers"]])
+    released = {ch["id"] for ch in cfg["channels"]
+                if output.in_tv_only_group(before, ch) and not output.in_tv_only_group(cfg, ch)}
+    for lineup in cfg["lineups"]:
+        if released.isdisjoint(lineup["channels"]) or not lineup.get("enabled", True):
+            continue
+        lid = lineup["id"]
+        was = {ch["id"] for ch in output.listed_channels(before, lid)}
+        listed = output.listed_channels(cfg, lid)
+        joining = {ch["id"] for ch in listed} - was
+        if released.isdisjoint(joining):
+            continue
+        if lineup.get("direct_hls"):
+            clashes = lineup_source_clashes(cfg, lineup) - lineup_source_clashes(before, lineup)
+            if clashes:
+                key, other = min(clashes)
+                raise bad_request("this change would make lineup %s share Channels DVR source %s "
+                                  "with lineup %s" % (lid, key, other))
+        if not _sends_own_numbers(lineup, cfg):
+            continue
+        # A new split can start sending games beside an unchanged member.
+        held = {number_value(n) for _, n, _ in output.games(cfg, lineup)}
+        old_held = {number_value(n) for _, n, _ in output.games(before, lineup)} if held else set()
+        seen = {}
+        for ch in listed:
+            value = number_value(ch.get("number"))
+            if value is None:
+                continue
+            if value in seen and (ch["id"] in joining or seen[value] in joining):
+                raise bad_request("number %s is already used by another channel in lineup %s"
+                                  % (ch["number"], lid))
+            seen[value] = ch["id"]
+            if value in held and (ch["id"] in joining or value not in old_held):
+                raise bad_request("number %s is held by a live game channel in lineup %s"
+                                  % (ch["number"], lid))
+
+
 def _sent_baseline(cfg, channel_id, lineup_ids, want_sent=True):
     """(orig_clashes, orig_sent, before_games) for a channel in the given lineups, read before
     a save changes it: clash sets per lineup, (only when want_sent) the own-number lineups
@@ -2705,6 +2748,7 @@ class Handler(BaseHTTPRequestHandler):
             (tagged count, switched count, channels that lose a station)."""
             from app.guide import events
             provider = find_provider(cfg, provider_id)
+            previous = provider.copy()
             provider["groups"] = list(dict.fromkeys(groups))
             if tagged is not None:
                 # A change set, not the whole map: a tag the dialog did not change stays as saved, so a dialog
@@ -2723,6 +2767,7 @@ class Handler(BaseHTTPRequestHandler):
                 flags = dict.fromkeys(provider.get("tv_only_groups") or [], True)
                 flags.update((g.strip(), enabled) for g, enabled in tv_changes.items())
                 provider["tv_only_groups"] = [g for g, enabled in flags.items() if enabled]
+            _check_tv_only_edits(cfg, provider, previous)
             switched = lost = 0
             for ch in cfg["channels"]:
                 if not events.event_group(cfg, ch):
