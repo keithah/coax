@@ -540,6 +540,8 @@ def add_or_update(store, lineup_id, opts):
     opts = clean_opts(cfg, lineup_id, opts)
     require_on(cfg)
     base_url(cfg)
+    from app.guide import output
+    output.prepare_tv_numbers(cfg, lineup_id)
     for part in _parts(cfg, lineup_id):
         clash = part_source_clash(cfg, _find_lineup(cfg, lineup_id), part)
         if clash:
@@ -623,6 +625,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
     its TV lineup does not carry), all listed members and guide fields."""
     from app.guide import output
     lineup = _find_lineup(cfg, lineup_id)
+    output.prepare_tv_numbers(cfg, lineup_id)
     by_id = {c.get("id"): c for c in cfg.get("channels") or []}
     # Only channels that are in the playlist (output.listed_channels): adding a disabled channel (auto-add) changes
     # nothing for the DVR, and switching a lineup or provider back on downloads the guide for the channels it brings

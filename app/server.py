@@ -1677,9 +1677,14 @@ class Handler(BaseHTTPRequestHandler):
         lineup_id = raw_id
         try:
             from app.guide import output as _output
-            if raw_id.endswith("-hls") and _output.lineup_split(cfg, raw_id[:-4]):
+
+            def split(key):
+                _output.prepare_tv_numbers(cfg, key)
+                return _output.lineup_split(cfg, key)
+
+            if raw_id.endswith("-hls") and split(raw_id[:-4]):
                 lineup_id, part = raw_id[:-4], "hls"
-            elif _output.lineup_split(cfg, raw_id):
+            elif split(raw_id):
                 part = "ts"   # a split lineup's own address is its MPEG-TS part (the address its DVR source already holds)
         except Exception:  # noqa: BLE001 - a failed check serves the literal lineup below
             pass

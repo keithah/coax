@@ -156,13 +156,31 @@ def in_tv_only_group(config, ch):
     return bool(group and group in names)
 
 
+def tv_only_lineups(config, lineup_id=None):
+    """TV lineup ids whose numbers can affect membership, once per TV lineup."""
+    if not any(p.get("tv_only_groups") for p in config.get("providers") or []):
+        return []
+    return sorted({lu["number_lineup"] for lu in config.get("lineups") or []
+                   if lu.get("enabled", True) is not False and lu.get("number_lineup") and lu.get("channels")
+                   and (lineup_id is None or str(lu.get("id")) == str(lineup_id))})
+
+
+def prepare_tv_numbers(config, lineup_id=None):
+    """Fetch missing numbers before deciding membership or splitting a playlist, even if every channel
+    needs a TV match. Only for output and background jobs. Listings under a lock read the cache alone."""
+    cdvr = ((config.get("channels_dvr") or {}).get("url") or "").strip()
+    if cdvr:
+        from app.guide import gracenote
+        for lid in tv_only_lineups(config, lineup_id):
+            gracenote.lineup_numbers(cdvr, lid)
+
+
 def _tv_carried(config, lineup, channels):
     """Ids the TV lineup carries by station, call sign or name, even when a tuner supplies their numbers."""
     if not lineup.get("number_lineup"):
         return set()
     from app.guide import gracenote
-    cdvr = ((config.get("channels_dvr") or {}).get("url") or "").strip()
-    numbers = gracenote.lineup_numbers(cdvr, lineup["number_lineup"])
+    numbers = gracenote.lineup_numbers("", lineup["number_lineup"])
     if not numbers.get("stations"):
         return set()
     matcher = gracenote.cached_matcher(gracenote.regions_of(config))
@@ -318,6 +336,7 @@ def numbered(config, lineup_id, stations_out=None):
     """(channel, channel number, name) for each channel m3u() lists for a lineup, in its order. A lineup with a start
     number numbers its channels in its own order from there; a lineup with a TV lineup (number_lineup) takes that
     lineup's numbers (_real_numbers); else a channel keeps its own number ("" for none)."""
+    prepare_tv_numbers(config, lineup_id)
     entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
     lineup = find_lineup(config, lineup_id)
     # The whole game pool stays reserved while games are followed, so ordinary channels do not renumber as
@@ -397,6 +416,7 @@ def tv_group(lineup):
 def grouped(config, lineup_id):
     """(channel, group names) for each channel m3u() lists for a lineup: its own group, and the TV lineup's group
     (tv_group) when its number comes from there. Raises KeyError if the lineup does not exist."""
+    prepare_tv_numbers(config, lineup_id)
     entries = _entries(config, lineup_id)
     lineup = find_lineup(config, lineup_id)
     carried, tv = set(), tv_group(lineup)

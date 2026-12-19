@@ -3,8 +3,8 @@ streams, each with the index (app.guide.index) and channel its programs come fro
 grid, the airings a search finds with every place to watch them, one airing, and the filter bar. For a stream that is
 added from the page: the guides it can get and the channels it can be a backup of.
 
-Reads the config, the cached catalogs and the index files only: no stream is opened and no request is made. Stream
-URLs never reach a Row, and logins never an answer."""
+Page requests read only the config, the cached catalogs and the index files. The timer can refresh TV lineup
+numbers before preparing rows. Stream URLs never reach a Row, and logins never an answer."""
 
 import collections
 import dataclasses
@@ -425,14 +425,16 @@ class Browser:
 
     def prepare(self):
         """Build the rows again when an index was replaced since: for a timer, so the next request finds them ready. Does
-        nothing before the first request has built them: the page may never be opened. Nothing else is looked at, not
-        even a failed build again: a config change and programs that ended wait for the next request. The
+        nothing before the first request has built them: the page may never be opened. The timer fetches missing
+        TV numbers outside the build lock. A config change and programs that ended wait for the next request. The
         index of a source that was just switched on counts as new."""
         with self._lock:
             if not self._built:
                 return
             built = self._built.get(False) or next(iter(self._built.values()))
-        stamps = _index_stamps(self._get_config())
+        config = self._get_config()
+        output.prepare_tv_numbers(config)
+        stamps = _index_stamps(config)
         # Union of keys: a source removed (disabled) must count as changed too, or the
         # stamp mismatch never converges and the tick re-stats forever without rebuilding.
         _index_keys = {k for k in built.stamps
@@ -1142,20 +1144,12 @@ def _providers_on(config):
     return [str(p.get("id")) for p in config.get("providers") or [] if p.get("enabled", True) is not False]
 
 
-def _tv_lineups(config):
-    """The TV lineups whose numbers can change which channels have rows."""
-    if not any(p.get("tv_only_groups") for p in config.get("providers") or []):
-        return []
-    return sorted({lu["number_lineup"] for lu in config.get("lineups") or []
-                   if lu.get("enabled", True) is not False and lu.get("number_lineup")})
-
-
 def _index_stamps(config):
     """{index source: the stamp of its file, None without one} of what the rows are read from."""
     ids = _providers_on(config) + [str(s.get("id")) for s in config.get("xmltv_sources") or []
                                    if s.get("enabled", True) is not False]
     stamps = {"dvr": dvrguide.stamp(config), "events": _stamp("events"), **{"xmltv-" + i: _stamp("xmltv-" + i) for i in ids}}
-    tv = _tv_lineups(config)
+    tv = output.tv_only_lineups(config)
     if tv:
         stamps["tv-lineups"] = gracenote.lineup_stamps(tv, gracenote.regions_of(config))
     return stamps

@@ -9,9 +9,9 @@ import unittest
 from unittest import mock
 
 from app import config as configmod
-from app import channels_dvr, lineupview
+from app import channels_dvr, lineupview, server
 from app import guide
-from app.guide import browse, events, gracenote, livetv, output
+from app.guide import browse, events, gracenote, livetv, output, xmltv
 
 ROWS = [{"stationId": "10142", "callSign": "CNN", "channel": "56"},
         {"stationId": "10179", "callSign": "ESPN", "channel": "38"}]
@@ -112,6 +112,75 @@ class TvOnlyGroupsTest(unittest.TestCase):
         self.assertNotEqual(check(True), before)
         os.unlink(path)
         self.assertEqual(check(False), before)
+
+    def _cold_lineup(self, members):
+        self.cfg["channels_dvr"]["url"] = "http://dvr"
+        self.cfg["server"]["base_url"] = "http://coax"
+        self.cfg["transcode"] = "off"
+        self.cfg["lineups"][0].update(number_lineup="USA-COLD", direct_hls=True, channels=members)
+        self.cfg["channels"][2]["streams"][0].update(format="hls", url="http://provider/cnn.m3u8")
+
+    def test_local_reads_wait_for_the_timer_to_fetch_missing_numbers_outside_the_lock(self):
+        self._cold_lineup([1, 2, 3])
+        browser = browse.Browser(lambda: self.cfg, {})
+        locked = []
+
+        def fetch(*args, **kwargs):
+            locked.append(browser._lock.locked())
+            return ROWS
+
+        with mock.patch.object(gracenote, "_get_json", side_effect=fetch):
+            self.assertEqual([r.channel_id for r in browser.rows(browse.Filters())], [1])
+            self.assertEqual(browser.programmes("main", 100, 200), {})
+            self.assertTrue(server._sends_own_numbers(self.cfg["lineups"][0], self.cfg))
+            self.assertEqual([ch["id"] for ch in output.listed_channels(self.cfg, "main")], [1])
+            with open(xmltv.guide_path("main"), "w", encoding="utf-8") as f:
+                f.write("<tv/>")
+            self.assertTrue(xmltv.refresh_events(self.cfg)["lineups"]["main"]["ok"])
+            self.assertEqual(locked, [])
+            browser.prepare()
+            self.assertEqual(locked, [False])
+            self.assertEqual([r.channel_id for r in browser.rows(browse.Filters())], [1, 3])
+
+    @mock.patch.object(gracenote, "_get_json", return_value=ROWS)
+    def test_restricted_only_playlist_fetches_before_filtering(self, fetch):
+        self._cold_lineup([2, 3])
+        self.assertEqual([(c["id"], n) for c, n, _ in output.numbered(self.cfg, "main")], [(3, "56")])
+        self.assertTrue(output.lineup_direct_hls(self.cfg, "main"))
+        fetch.assert_called_once()
+
+    @mock.patch.object(gracenote, "_get_json", return_value=ROWS)
+    def test_cold_snapshot_and_playlist_have_the_same_members(self, fetch):
+        self._cold_lineup([2, 3])
+        snap = channels_dvr._snapshot(self.cfg, "main", output.m3u)
+        self.assertEqual(snap["listed"], {3})
+        self.assertEqual(snap["source_type"], "HLS")
+        self.assertIn("/stream/u3.m3u8", snap["m3u"])
+        fetch.assert_called_once()
+
+    @mock.patch.object(gracenote, "_get_json", return_value=ROWS)
+    def test_cold_hls_part_routes_with_the_same_members_as_the_playlist(self, fetch):
+        self._cold_lineup([1, 2, 3])
+        handler = mock.Mock()
+        handler.app.store.get.return_value = self.cfg
+        handler.app.lineup_m3u.side_effect = output.m3u
+        server.Handler.h_output_m3u(handler, "main-hls")
+        playlist = handler._send_bytes.call_args.args[1]
+        self.assertIn(b"/stream/u3.m3u8", playlist)
+        self.assertNotIn(b"ESPN", playlist)
+        fetch.assert_called_once()
+
+    @mock.patch.object(gracenote, "_get_json", return_value=ROWS)
+    def test_dvr_checks_the_cold_hls_part_for_a_clash_before_writing(self, fetch):
+        self._cold_lineup([1, 2, 3])
+        self.cfg["lineups"].append({"id": "main-hls", "channels": [1]})
+        store = mock.Mock()
+        store.get.return_value = self.cfg
+        with mock.patch.object(channels_dvr, "_call") as dvr:
+            with self.assertRaisesRegex(channels_dvr.DvrError, "would share Channels DVR source"):
+                channels_dvr.add_or_update(store, "main", {})
+            dvr.assert_not_called()
+        fetch.assert_called_once()
 
     def test_tuner_number_does_not_decide_tv_carriage(self):
         self.cfg["providers"][0]["type"] = "hdhomerun"

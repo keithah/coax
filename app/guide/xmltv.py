@@ -258,6 +258,7 @@ def build_plan(config, extra=None, routes=None, tv_excluded=None):
     tv_excluded, when given, gets the excluded ids per lineup for the event and fill passes.
     """
     from app.guide import output
+    output.prepare_tv_numbers(config)
     channels = {}
     for ch in config.get("channels") or []:
         try:
