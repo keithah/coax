@@ -25,6 +25,7 @@ from app import server as servermod
 from app.channels_dvr import DvrError
 # Imported before any test puts its stub catalog in sys.modules: schedule takes atomic_write_json from the real one.
 from app.guide import schedule
+from app.guide import output as real_output
 from app.guide.gracenote import explicit_callsign as _real_explicit_callsign
 
 STUB_NAMES = ("app.providers.catalog", "app.providers.scheduler", "app.guide.output", "app.guide.gracenote",
@@ -63,6 +64,7 @@ def make_stubs(data_dir):
         return next((st for st in data.get("streams") or [] if str(st.get("stream_id")) == str(stream_id)), None)
 
     catalog.load, catalog.refresh, catalog.stream_url = load, refresh, stream_url
+    catalog.cache_path = path
     catalog.find_stream = find_stream
 
     providers_pkg = types.ModuleType("app.providers")
@@ -75,6 +77,10 @@ def make_stubs(data_dir):
     providers_pkg.test_connection = test_connection
 
     output = types.ModuleType("app.guide.output")
+    # Check group edits against the fixture catalog even when running this module on its own.
+    output.in_tv_only_group = real_output.in_tv_only_group
+    output.listed_channels = real_output.listed_channels
+    output.games = real_output.games
     output.m3u = lambda cfg, lineup, *a, **k: "#EXTM3U\n" + "".join(
         "#EXTINF:-1,%s\n%s/stream/%s.ts\n" % (c["name"], cfg["server"]["base_url"], c["uuid"])
         for c in cfg["channels"] if c["id"] in next(l for l in cfg["lineups"] if l["id"] == lineup)["channels"])
@@ -1460,6 +1466,9 @@ class DvrAdminBackupRoutes(ApiTestCase):
             "Content-Type": "application/zip",
             "Content-Length": str(sum(len(c) for c in chunks))}
         resp.iter_content = mock.Mock(return_value=iter(chunks))
+        # The client can reach EOF before the server's finally block runs.
+        resp.closed_event = threading.Event()
+        resp.close.side_effect = resp.closed_event.set
         return resp
 
     # -- create / delete / restore ------------------------------------------
@@ -1524,6 +1533,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
         self.assertEqual(response.getheader("Content-Type"), "application/zip")
         self.assertEqual(response.getheader("Cache-Control"), "no-store")
         self.assertEqual(response.getheader("Content-Length"), str(len(b"".join(chunks))))
+        self.assertTrue(resp.closed_event.wait(2), "upstream response was not closed")
         resp.close.assert_called_once()
 
     def test_download_non_latin1_name_sends_rfc5987_disposition(self):
@@ -1565,6 +1575,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
             self.request("GET", "/api/dvr/backups/download?name=%s" % self.NAME)
         self.assertEqual(raised.exception.partial, b"first-chunk")
         self.assertTrue(any("boom mid-stream" in line for line in logs.output), logs.output)
+        self.assertTrue(resp.closed_event.wait(2), "upstream response was not closed")
         resp.close.assert_called_once()
 
     def test_download_without_dvr_content_length_sends_none(self):
@@ -1625,6 +1636,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
         self.assertEqual(status, 502, out)
         self.assertIn("error", out)
         resp.iter_content.assert_not_called()         # no partial file
+        self.assertTrue(resp.closed_event.wait(2), "upstream response was not closed")
         resp.close.assert_called_once()
 
     def test_download_invalid_name_400_no_upstream_call(self):
