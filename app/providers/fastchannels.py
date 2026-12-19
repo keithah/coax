@@ -498,8 +498,15 @@ def fetch_catalog(provider, save=True):
         reason = channel_state(channel)
         num, name = str(channel.get("number") or ""), channel.get("name") or ""
         bridge_tvg = ""
-        if drm(channel) == "bridge" and at_bridge is not None and (num, name) in at_bridge:
-            bridge[sid], bridge_tvg = at_bridge[(num, name)]
+        if drm(channel) == "bridge" and at_bridge is not None:
+            # FC can publish a decimal pin or a provider number instead of its
+            # internal number. Keep the name check for every candidate.
+            numbers = [num, str(channel.get("pinned_chno") or "")]
+            if not channel.get("number_pinned"):
+                numbers.append(str(channel.get("provider_number") or ""))
+            matches = {at_bridge[n, name] for n in numbers if n and (n, name) in at_bridge}
+            if len(matches) == 1:
+                bridge[sid], bridge_tvg = matches.pop()
         if sid in bridge:
             reason = ""
         elif drm(channel) == "bridge" and bridge_line(provider) is not None:
@@ -536,7 +543,7 @@ def fetch_catalog(provider, save=True):
             "tvg_id": catalog_guide,
             "station_id": str(channel.get("gracenote_id") or ""),
             "url": _abs_url(root, play),
-            "format": "hls",
+            "format": m3u.stream_format_for_url(play) or "hls",
             "fc_state": reason,
             # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
             # only this (a bridge id saved as the guide would outlive FC's feed coming back).

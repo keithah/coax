@@ -297,6 +297,19 @@ class CatalogTests(unittest.TestCase):
     BRIDGE_M3U = ('#EXTM3U\n#EXTINF:-1 channel-id="s:tv" channel-number="5099" tvg-chno="5099" tvg-id="s.andtv" '
                   'tvg-name="&TV",&TV\nhttp://wvb.local:8765/fc/s/tv/playlist.m3u8\n')
 
+    def test_bridge_with_provider_number_and_charon_transport(self):
+        self.with_bridge(self.BRIDGE_M3U.replace("5099", "305.1").replace(
+            "http://wvb.local:8765/fc/s/tv/playlist.m3u8", "http://fc/play/charon/42.ts?src=s"))
+        self.serve_pages()
+        from unittest.mock import patch
+        channels = list(fastchannels.list_channels(self.provider))
+        tv = next(ch for ch in channels if ch["name"] == "&TV")
+        tv.update(provider_number="305.1", number_pinned=False)
+        with patch.object(fastchannels, "list_channels", return_value=channels):
+            self.assertEqual(self.streams()["&TV"]["format"], "ts")
+            tv["number_pinned"] = True
+            self.assertNotIn("&TV", self.streams())
+
     def test_a_bridged_channel_the_bridge_lists_plays_there(self):
         self.with_bridge(self.BRIDGE_M3U)
         tv = self.streams()["&TV"]
@@ -779,6 +792,12 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "format": "hls", "url": ""}),
                          "hls")
         self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "url": ""}), "hls")
+        # A bridge playlist can mix HLS and Charon's MPEG-TS entries.
+        self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "format": "ts", "url": ""}),
+                         "ts")
+        self.assertEqual(providers.stream_format(self.provider,
+                                                 {"url": "http://fc:5523/play/charon/2709.ts?src=a&scid=1"}),
+                         "ts")
 
 
 class OrderTests(ApiTestCase):
