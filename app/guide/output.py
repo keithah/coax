@@ -238,7 +238,7 @@ def listed_channels(config, lineup_id):
 
 
 def hidden_tv_only_ids(config):
-    """String ids of restricted channels that no enabled lineup they belong to carries. The Guide can
+    """Hide restricted channels unless one of their enabled lineups carries them. The Guide can
     show carried event sources even though listed_channels always leaves them out of the playlist."""
     restricted = {str(ch.get("id")): ch for ch in config.get("channels") or [] if in_tv_only_group(config, ch)}
     hidden = set(restricted)
@@ -249,8 +249,7 @@ def hidden_tv_only_ids(config):
             continue
         members = hidden.intersection(str(cid) for cid in lineup.get("channels") or [])
         if members:
-            excluded = tv_only_exclusions(config, lineup, (restricted[cid] for cid in members))
-            hidden -= members - excluded
+            hidden -= _tv_carried(config, lineup, (restricted[cid] for cid in members))
     return hidden
 
 
