@@ -125,6 +125,40 @@ class TvOnlyGroupsTest(unittest.TestCase):
                 self.assertEqual([row[0]["id"] for row in build(self.cfg, "main")], [1, 3])
                 self.assertEqual(checks.call_count, 1)
 
+    @mock.patch.dict(os.environ, {"COAX_SKIP_URL_CHECK": "1"})
+    def test_startup_config_and_refresh_hooks_keep_only_configured_groups(self):
+        from app import main
+        from app.providers import catalog
+
+        self.catalog.stop()
+        path = os.path.join(self.tmp, "config.json")
+        store = configmod.ConfigStore(path)
+        store.load()
+        provider = self.cfg["providers"][0]
+        provider.update(m3u_url="https://provider.test/list.m3u", lines=[dict(configmod.default_line(), id="l1")])
+        self.cfg["lineups"][0]["number_lineup"] = ""
+        with mock.patch.object(catalog, "DATA_DIR", self.tmp), mock.patch.object(output, "_tv_snapshot", (None, {})):
+            def refresh(groups):
+                catalog.atomic_write_json(catalog.cache_path("p1"), {
+                    "streams": [{"stream_id": sid, "group": name} for sid, name in groups.items()]})
+
+            refresh(GROUPS)
+            main.start_tv_groups(store)
+            store.update(lambda cfg: cfg.update(self.cfg))
+            self.assertEqual(output._tv_snapshot[1]["p1"], GROUPS)
+            app = server.App(store)
+            # The provider drops stream 2 and moves 3 into an unrestricted group.
+            refresh({"1": "News", "3": "News"})
+            app.on_refresh(provider, {})
+            refresh({})
+            other = configmod.ConfigStore(path)
+            other.load()
+            output._tv_snapshot = (None, {})
+            main.start_tv_groups(other)
+            self.assertEqual([ch["id"] for ch in output.listed_channels(other.get(), "main")], [1, 3])
+            other.update(lambda cfg: cfg["providers"][0].update(tv_only_groups=[]))
+            self.assertEqual(output._tv_snapshot[1], {})
+
     def test_one_broken_name_match_does_not_empty_the_playlist(self):
         with mock.patch.object(gracenote, "number_by_name", side_effect=ValueError("bad name")), \
                 self.assertLogs(output.log):
