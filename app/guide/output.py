@@ -177,18 +177,24 @@ def _tv_carried(config, lineup, channels):
     return out
 
 
-def tv_only_exclusions(config, lineup, channels):
-    """String ids among the supplied channels that this lineup's TV carriage rule excludes."""
+def tv_only_exclusions(config, lineup, channels=None):
+    """String ids the TV carriage rule excludes from this lineup. XMLTV checks its own membership list
+    without imposing the playlist's other requirements (such as a stream uuid)."""
+    if not any(p.get("tv_only_groups") for p in config.get("providers") or []):
+        return set()
+    if channels is None:
+        members = {str(cid) for cid in lineup.get("channels") or []}
+        channels = (ch for ch in config.get("channels") or [] if str(ch.get("id")) in members)
     restricted = [ch for ch in channels if in_tv_only_group(config, ch)]
     if not restricted:
         return set()
     return {str(ch.get("id")) for ch in restricted} - _tv_carried(config, lineup, restricted)
 
 
-def listing(config, lineup):
+def listing(config, lineup, tv_excluded=None):
     """The channels a lineup's M3U goes through, in its order: each id once, listed (not off), with a uuid, the
-    source only channels (source_only) included. A channel in a TV-lineup only group (in_tv_only_group) is left
-    out unless the lineup's TV lineup carries it."""
+    source only channels (source_only) included. Other channels in a TV-lineup only group (in_tv_only_group)
+    are left out unless the lineup's TV lineup carries them."""
     channels = {}
     for ch in config.get("channels") or []:
         channels.setdefault(str(ch.get("id")), ch)
@@ -200,10 +206,11 @@ def listing(config, lineup):
             continue
         seen.add(str(cid))
         candidates.append(ch)
-    excluded = tv_only_exclusions(config, lineup, candidates)
+    if tv_excluded is None:
+        tv_excluded = tv_only_exclusions(config, lineup, candidates)
     for ch in candidates:
         # Event sources still reserve their numbers and supply events. _entries omits them from the playlist.
-        if str(ch.get("id")) not in excluded or source_only(config, ch):
+        if str(ch.get("id")) not in tv_excluded or source_only(config, ch):
             yield ch
 
 

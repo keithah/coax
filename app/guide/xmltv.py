@@ -242,7 +242,7 @@ def _listed_ids():
     return keep
 
 
-def build_plan(config, extra=None, routes=None):
+def build_plan(config, extra=None, routes=None, tv_excluded=None):
     """Work out what each provider must supply. A channel whose guide is not an XMLTV id the lineup uses takes
     FastChannels' programs for its station, when FastChannels has a channel with it. In a lineup that sends the station
     too, the source is registered in Channels DVR with Gracenote preferred (channels_dvr).
@@ -255,7 +255,9 @@ def build_plan(config, extra=None, routes=None):
     {provider_id: set of xmltv ids} of those only needed for them. routes, a dict when given, gets
     {(provider_id, xmltv_id, coax channel id): set of lineup ids that asked for it}: one channel can have its XMLTV
     id in one lineup and FastChannels' programs for its station in another, and each lineup gets only its own.
+    tv_excluded, when given, gets the excluded ids per lineup for the event and fill passes.
     """
+    from app.guide import output
     channels = {}
     for ch in config.get("channels") or []:
         try:
@@ -269,6 +271,9 @@ def build_plan(config, extra=None, routes=None):
     bonus = set()       # ... and those only a station's FastChannels programs need
     for lineup in config.get("lineups") or []:
         deps = lineup_providers.setdefault(str(lineup.get("id")), set())
+        excluded = output.tv_only_exclusions(config, lineup)
+        if tv_excluded is not None:
+            tv_excluded[str(lineup.get("id"))] = excluded
         # An xmltv or both lineup uses every channel's XMLTV id; otherwise the channel's own mode decides.
         lineup_wants_xmltv = lineup.get("guide") in GUIDE_MODES
         for cid in lineup.get("channels") or []:
@@ -276,7 +281,7 @@ def build_plan(config, extra=None, routes=None):
                 ch = channels.get(int(cid))
             except (TypeError, ValueError):
                 continue
-            if not ch or not ch.get("enabled", True):
+            if not ch or not ch.get("enabled", True) or str(ch["id"]) in excluded:
                 continue
             g = ch.get("guide") or {}
             xmltv_id = (g.get("xmltv_id") or "").strip()
@@ -320,8 +325,9 @@ def _is_event_channel(config, ch):
 class _LineupWriter:
     """Collects <channel> and <programme> fragments for one lineup in temp files."""
 
-    def __init__(self, folder, lineup_id):
+    def __init__(self, folder, lineup_id, tv_excluded=frozenset()):
         self.lineup_id = lineup_id
+        self.tv_excluded = tv_excluded
         fd, self.channels_path = tempfile.mkstemp(dir=folder, prefix=".tmp-ch-", suffix=".xml")
         self.channels = os.fdopen(fd, "w", encoding="utf-8")
         fd, self.programmes_path = tempfile.mkstemp(dir=folder, prefix=".tmp-pr-", suffix=".xml")
@@ -553,8 +559,8 @@ def _refresh(config, sinks):
     """(the summary, the ids of the sources that failed). Adds to sinks."""
     folder = guide.cache_dir()
     os.makedirs(folder, exist_ok=True)
-    bonus, routes = {}, {}
-    needs, lineup_providers = build_plan(config, bonus, routes)
+    bonus, routes, tv_excluded = {}, {}, {}
+    needs, lineup_providers = build_plan(config, bonus, routes, tv_excluded)
     summary = {"providers": {}, "lineups": {}, "finished_at": ""}
 
     writers = {}
@@ -564,7 +570,7 @@ def _refresh(config, sinks):
         except ValueError as e:
             summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
             continue
-        writers[lineup_id] = _LineupWriter(folder, lineup_id)
+        writers[lineup_id] = _LineupWriter(folder, lineup_id, tv_excluded[lineup_id])
 
     failed = set()
     try:
@@ -710,6 +716,8 @@ def _add_zap2it(config, writers):
             if writer is None:
                 continue
             for cid in lineup.get("channels") or []:
+                if str(cid) in writer.tv_excluded:
+                    continue
                 ch = channels.get(str(cid))
                 if not ch or not ch.get("enabled", True) or _is_event_channel(config, ch):
                     continue
@@ -765,6 +773,8 @@ def _add_plex(config, writers):
         if writer is None:
             continue
         for cid in lineup.get("channels") or []:
+            if str(cid) in writer.tv_excluded:
+                continue
             try:
                 ch = channels.get(int(cid))
             except (TypeError, ValueError):
@@ -811,7 +821,7 @@ def _add_events(config, lineup_id, writer, event_guide=None):
     from app.guide import events
     try:
         channels, programs = events.entries(config, lineup_id, covered=writer.covered, listed=writer.listed,
-                                            guide=event_guide)
+                                            guide=event_guide, tv_excluded=writer.tv_excluded)
     except Exception:  # noqa: BLE001
         log.exception("event guide entries for lineup %s failed", lineup_id)
         return
@@ -968,9 +978,9 @@ def _add_games(config, lineup_id, writer, strict=False):
 def refresh_events(config):
     """Rebuild the game channels' part of every lineup's XMLTV file without downloading anything: each existing
     file is read back, the game channels' <channel> and <programme> elements (coax-game-<n>) are dropped, fresh
-    ones (game_entries) are added, and everything else is kept as written. Elements a file written before slot and
-    team channels left the outputs still has for one (output.source_only) are dropped too. A lineup with no file
-    yet waits for the next full refresh. Never raises for one lineup's problem; a failure keeps its old file.
+    ones (game_entries) are added, and stale entries for event sources and excluded TV-lineup only channels
+    are dropped. Everything else is kept as written. A lineup with no file yet waits for the next full refresh.
+    Never raises for one lineup's problem; a failure keeps its old file.
 
     Returns {"lineups": {lineup_id: {"ok": bool, "programmes": n}}} (n counts every programme in the file;
     "error" is added on failure)."""
@@ -995,9 +1005,10 @@ def refresh_events(config):
 def _rewrite_events(config, lineup_id, path):
     """Copy the lineup's file without its game channels' elements (and a slot or team channel's, from an older
     file), add the game channels' fresh ones, replace it atomically. Returns the number of programmes written."""
-    lineup = next((lu for lu in config.get("lineups") or [] if str(lu.get("id")) == lineup_id), {})
+    from app.guide import output
+    lineup = output.find_lineup(config, lineup_id) or {}
     by_id = {str(ch.get("id")): ch for ch in config.get("channels") or []}
-    drop = set()
+    drop = {f"coax-{cid}" for cid in output.tv_only_exclusions(config, lineup)}
     for cid in lineup.get("channels") or []:
         ch = by_id.get(str(cid))
         if ch is not None and _is_event_channel(config, ch):
