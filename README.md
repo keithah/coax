@@ -1626,6 +1626,7 @@ with the same commands; everything coax keeps is in `data`.
    on an enabled provider in saved order) belongs to that group, even if you later deselect the group.
    Each lineup lists the channel only if its TV lineup (for example Xfinity) carries it. With no TV lineup
    selected, the channel stays out. Its streams remain available for Sports events and game channels.
+   When this setting adds or removes channels, coax refreshes the lineup's XMLTV guide in the background.
    Select a lineup on the Channels page to see its exclusions under *Off / not sent* as *Not in the TV lineup*.
    *All lineups* shows that reason only when no lineup sends the channel.
    If a stream disappears from the catalog, coax remembers its last known provider group across restarts.
@@ -2357,8 +2358,9 @@ play video here.
 
 A provider's guide comes from the download coax already makes for your lineups, with the full guide refresh: every 12
 hours (sooner when an XMLTV source asks), after a scheduled refresh of a provider's channel list, when the XMLTV
-sources change, and when a lineup in Channels DVR needs its whole guide again. *Refresh* on the Providers page does
-not download the guide by itself. A copy less than 4 hours old is kept. Channels DVR's guide is read every 4 hours, so
+sources change, when a TV-only group setting changes a lineup's channels, and when a lineup in Channels DVR
+needs its whole guide again. *Refresh* on the Providers page does not download the guide by itself.
+A copy less than 4 hours old is kept. Channels DVR's guide is read every 4 hours, so
 a change there can take that long to show; after a read that failed or gave no programs, coax tries again in 15
 minutes. Events in stream names are read again every hour, after each channel list refresh and when coax downloads
 new schedules. The page shows how old the guides of Channels DVR, your providers and your XMLTV sources are, and which
@@ -2678,9 +2680,9 @@ list also has TheSportsDB's leagues.
 - **Schedules come from ESPN.** coax reads ESPN's public scoreboards for yesterday, today and tomorrow. They
   are unofficial and can change or go away; when ESPN does not answer, the last copy coax saved is used. The
   schedules are fetched only with the full guide refresh: every 12 hours (sooner when an XMLTV source asks),
-  after a scheduled refresh of a provider's channel list, when the XMLTV sources change, and when a lineup in
-  Channels DVR needs its whole guide again (its channels or guide settings changed). Everything else only
-  reads the saved copies.
+  after a scheduled refresh of a provider's channel list, when the XMLTV sources change, when a TV-only group
+  setting changes a lineup's channels, and when a lineup in Channels DVR needs its whole guide again
+  (its channels or guide settings changed). Everything else only reads the saved copies.
 - **TheSportsDB (optional).** Paste a key in **Settings > Sports schedules** to add the leagues ESPN does not
   cover, and to fill in a league and day that ESPN does not answer for and coax has no copy of. TheSportsDB
   spells some teams its own way (`Brighton and Hove Albion`), so on such a day the team is matched loosely. The key is saved in the config, is never shown

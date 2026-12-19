@@ -1872,7 +1872,43 @@ class Orders(Served):
 
     def test_tv_only_split_into_a_dvr_source_collision_is_refused(self):
         self.store.update(self._tv_only_setup)
-        self._lift_tv_only("share Channels DVR source")
+        with mock.patch.object(servermod, "wake_scheduler") as wake:
+            self._lift_tv_only("share Channels DVR source")
+            wake.assert_not_called()
+
+    def test_tv_only_edits_refresh_standalone_xmltv_after_membership_changes(self):
+        self.store.update(self._tv_only_setup)
+        self.store.update(lambda cfg: cfg["lineups"].pop())
+        seen = []
+
+        def refresh(guide=False):
+            seen.append((guide, [ch["id"] for ch in output.listed_channels(self.store.get(), "main")]))
+
+        with mock.patch.object(servermod, "wake_scheduler", refresh):
+            self._lift_tv_only()  # preview and commit
+            self._lift_tv_only(replace=True)  # already clear
+            self.assertEqual(seen, [(True, [7, 8])])
+            for flags in (["Unused"], ["Sports"], ["Sports", "Unused"]):
+                code, body = self.req("PUT", "/api/providers/p1/groups",
+                                      {"groups": ["News", "Sports"], "tv_only_groups": flags})
+                self.assertEqual(code, 200, body)
+            self.assertEqual(seen, [(True, [7, 8]), (True, [7])])
+
+    def test_tv_only_refresh_defers_to_active_dvr_xmltv_sync(self):
+        def setup(cfg):
+            self._tv_only_setup(cfg)
+            cfg["lineups"] = [{"id": "main", "name": "Main", "channels": [7, 8],
+                               "guide": "xmltv", "dvr": {"key": "coaxmain"}}]
+            cfg["channels_dvr"] = {"url": "http://dvr.example", "enabled": True}
+        self.store.update(setup)
+        with mock.patch.object(servermod, "wake_scheduler") as wake:
+            self._lift_tv_only()
+            wake.assert_not_called()
+            self.store.update(lambda cfg: cfg["channels_dvr"].update(enabled=False))
+            code, body = self.req("PUT", "/api/providers/p1/groups",
+                                  {"groups": ["News", "Sports"], "tv_only_changes": {"Sports": True}})
+            self.assertEqual(code, 200, body)
+            wake.assert_called_once_with(guide=True)
 
     def test_tv_only_removal_checks_the_resulting_event_group(self):
         # Making Sports a slot group keeps its TS channel out, even as the TV restriction is lifted.

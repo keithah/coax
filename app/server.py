@@ -915,21 +915,31 @@ def _sends_own_numbers(lineup, cfg):
 
 def _check_tv_only_edits(cfg, provider, previous):
     """Lifting a TV-only restriction can send a whole group at once, even splitting
-    an all-HLS lineup. Compare each affected lineup once, leaving old clashes editable."""
+    an all-HLS lineup. Compare each affected lineup once, leaving old clashes editable.
+    Return whether a lineup needs an XMLTV rebuild outside the Channels DVR sync."""
     from app.guide import output
-    if not set(previous.get("tv_only_groups") or []) - set(provider.get("tv_only_groups") or []):
-        return
+    if set(previous.get("tv_only_groups") or []) == set(provider.get("tv_only_groups") or []):
+        return False
     before = dict(cfg, providers=[previous if p is provider else p for p in cfg["providers"]])
-    released = {ch["id"] for ch in cfg["channels"]
-                if output.in_tv_only_group(before, ch) and not output.in_tv_only_group(cfg, ch)}
+    changed = {ch["id"] for ch in cfg["channels"]
+               if output.in_tv_only_group(before, ch) != output.in_tv_only_group(cfg, ch)}
+    dvr = cfg.get("channels_dvr") or {}
+    syncing = dvr.get("url") and dvr.get("enabled", True)
+    refresh = False
     for lineup in cfg["lineups"]:
-        if released.isdisjoint(lineup["channels"]) or not lineup.get("enabled", True):
+        if changed.isdisjoint(lineup["channels"]) or not lineup.get("enabled", True):
             continue
         lid = lineup["id"]
         was = {ch["id"] for ch in output.listed_channels(before, lid)}
         listed = output.listed_channels(cfg, lid)
-        joining = {ch["id"] for ch in listed} - was
-        if released.isdisjoint(joining):
+        now = {ch["id"] for ch in listed}
+        if changed.isdisjoint(was ^ now):
+            continue
+        # DVR sync rebuilds XMLTV when its listed members change, except on station-only sources.
+        if not syncing or not lineup.get("dvr") or lineup.get("guide") == "gracenote":
+            refresh = True
+        joining = now - was
+        if changed.isdisjoint(joining):
             continue
         if lineup.get("direct_hls"):
             clashes = lineup_source_clashes(cfg, lineup) - lineup_source_clashes(before, lineup)
@@ -954,6 +964,7 @@ def _check_tv_only_edits(cfg, provider, previous):
             if value in held and (ch["id"] in joining or value not in old_held):
                 raise bad_request("number %s is held by a live game channel in lineup %s"
                                   % (ch["number"], lid))
+    return refresh
 
 
 def _sent_baseline(cfg, channel_id, lineup_ids, want_sent=True):
@@ -2755,7 +2766,7 @@ class Handler(BaseHTTPRequestHandler):
 
         def apply(cfg):
             """Apply the groups and tags to cfg, switch the channels now in an event group to XMLTV, and return
-            (tagged count, switched count, channels that lose a station)."""
+            (tagged count, switched count, channels that lose a station, full guide refresh needed)."""
             from app.guide import events
             provider = find_provider(cfg, provider_id)
             previous = provider.copy()
@@ -2777,7 +2788,7 @@ class Handler(BaseHTTPRequestHandler):
                 flags = dict.fromkeys(provider.get("tv_only_groups") or [], True)
                 flags.update((g.strip(), enabled) for g, enabled in tv_changes.items())
                 provider["tv_only_groups"] = [g for g, enabled in flags.items() if enabled]
-            _check_tv_only_edits(cfg, provider, previous)
+            refresh = _check_tv_only_edits(cfg, provider, previous)
             switched = lost = 0
             for ch in cfg["channels"]:
                 if not events.event_group(cfg, ch):
@@ -2789,16 +2800,19 @@ class Handler(BaseHTTPRequestHandler):
                     switched += 1
                 guide["mode"] = "xmltv"
                 configmod.one_guide(guide)
-            return len(provider.get("event_groups") or {}), switched, lost
+            return len(provider.get("event_groups") or {}), switched, lost, refresh
 
         if self.query.get("dry_run") in ("1", "true"):
             lost = apply(copy.deepcopy(self.app.store.get()))[2]
             return {"switch_to_xmltv": lost}
-        counts = self.app.store.update(apply)
+        tagged_count, switched, _, refresh = self.app.store.update(apply)
+        if refresh:
+            # An events-only rewrite cannot restore ordinary programmes that were filtered out.
+            wake_scheduler(guide=True)
         log.info("provider %s: %d groups selected, %d event groups, %d channels switched to XMLTV",
-                 provider_id, len(groups), counts[0], counts[1])
+                 provider_id, len(groups), tagged_count, switched)
         out = self.h_provider_groups(provider_id)
-        out["switched_to_xmltv"] = counts[1]
+        out["switched_to_xmltv"] = switched
         return out
 
     def h_provider_vod(self, provider_id):
@@ -7013,7 +7027,7 @@ def forget_source_ids(source_id):
 
 
 def wake_scheduler(guide=False):
-    """Ask the scheduler to check now; guide=True also refreshes the guide (an XMLTV source changed)."""
+    """Ask the scheduler to check now; guide=True also refreshes the guide."""
     try:
         scheduler = importlib.import_module("app.providers.scheduler")
         name = "request_guide" if guide else "wake"
