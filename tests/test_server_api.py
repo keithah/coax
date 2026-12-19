@@ -596,9 +596,10 @@ class ProviderRoutes(ApiTestCase):
         self.refreshed_provider()
         status, groups, _ = self.request("GET", "/api/providers/p1/groups")
         self.assertEqual(status, 200)
-        self.assertEqual(groups["groups"], [{"name": "US| NEWS", "count": 2, "selected": True, "event": None},
+        self.assertEqual(groups["groups"], [{"name": "US| NEWS", "count": 2, "selected": True,
+                                             "event": None, "tv_only": False},
                                             {"name": "US| SPORTS", "count": 1, "selected": False,
-                                             "event": None}])
+                                             "event": None, "tv_only": False}])
         status, page, _ = self.request("GET", "/api/catalog/streams")
         self.assertEqual(page["total"], 2)
         status, page, _ = self.request("GET", "/api/catalog/streams?q=cnn&provider=p1")
