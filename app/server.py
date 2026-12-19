@@ -2689,6 +2689,12 @@ class Handler(BaseHTTPRequestHandler):
         tv_only = body.get("tv_only_groups")
         if tv_only is not None and (not isinstance(tv_only, list) or not all(isinstance(g, str) for g in tv_only)):
             raise bad_request("tv_only_groups must be a list of group names")
+        tv_changes = body.get("tv_only_changes", {})
+        if "tv_only_changes" in body and "tv_only_groups" in body:
+            raise bad_request("Send either tv_only_changes or tv_only_groups")
+        if not isinstance(tv_changes, dict) or not all(
+                isinstance(g, str) and g.strip() and isinstance(enabled, bool) for g, enabled in tv_changes.items()):
+            raise bad_request("tv_only_changes must map nonempty group names to booleans")
         if tagged and any(t is not None for t in tagged.values()) and not self.app.catalogs.get(provider_id):
             # Which channels are in a group comes from the catalog: without one nothing would switch to XMLTV now,
             # and after the next refresh those channels would be event channels still holding a station.
@@ -2712,6 +2718,11 @@ class Handler(BaseHTTPRequestHandler):
                 provider["event_groups"] = configmod.normalize_event_groups(merged)
             if tv_only is not None:
                 provider["tv_only_groups"] = list(dict.fromkeys(g.strip() for g in tv_only if g.strip()))
+            elif tv_changes:
+                # Merge against the latest list so an older dialog preserves edits to other groups.
+                flags = dict.fromkeys(provider.get("tv_only_groups") or [], True)
+                flags.update((g.strip(), enabled) for g, enabled in tv_changes.items())
+                provider["tv_only_groups"] = [g for g, enabled in flags.items() if enabled]
             switched = lost = 0
             for ch in cfg["channels"]:
                 if not events.event_group(cfg, ch):
