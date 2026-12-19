@@ -125,6 +125,19 @@ class TvOnlyGroupsTest(unittest.TestCase):
                 self.assertEqual([row[0]["id"] for row in build(self.cfg, "main")], [1, 3])
                 self.assertEqual(checks.call_count, 1)
 
+    def test_tv_numbers_changing_during_listing_apply_on_the_next_read(self):
+        # A background refresh removes CNN. A listing that admitted it must still give it
+        # its original number and TV collection, even if a second read would see the change.
+        for build, expected in ((output.numbered, "56"), (output.grouped, ["Xfinity lineup"])):
+            old = {"stations": {"10142": "56", "10179": "38"}}
+            new = {"stations": {"10179": "38"}}
+            with self.subTest(build=build.__name__), \
+                    mock.patch.object(gracenote, "lineup_numbers", side_effect=[old, new]) as read:
+                first = {row[0]["id"]: row[1] for row in build(self.cfg, "main")}
+                self.assertEqual(first[3], expected)
+                self.assertEqual([row[0]["id"] for row in build(self.cfg, "main")], [1])
+                self.assertEqual(read.call_count, 2)
+
     @mock.patch.dict(os.environ, {"COAX_SKIP_URL_CHECK": "1"})
     def test_startup_config_and_refresh_hooks_keep_only_configured_groups(self):
         from app import main
