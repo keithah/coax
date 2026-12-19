@@ -647,7 +647,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
         if shown:
             visible.add(cid)
     guide_fields = []
-    for cid in members:
+    for cid in sorted(members, key=str):   # a playlist sort alone needs no guide rebuild
         g = (by_id.get(cid) or {}).get("guide") or {}
         # plex_key included: setting a Plex station by hand (or the plex_guide toggle below) changes the
         # lineup XMLTV's programs, so the snapshot must see it or the DVR keeps the old guide until the

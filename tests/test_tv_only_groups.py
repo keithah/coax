@@ -109,6 +109,14 @@ class TvOnlyGroupsTest(unittest.TestCase):
         self.assertEqual(lineupview._not_sent(self.cfg, {1, 3})["2"], "tv_only")
         self.assertEqual(output.hidden_tv_only_ids(self.cfg), {"2"})
 
+    def test_sort_changes_the_playlist_without_changing_guide_fields(self):
+        before = channels_dvr._snapshot(self.cfg, "main", output.m3u)
+        self.cfg["lineups"][0]["sort"] = "alpha"
+        after = channels_dvr._snapshot(self.cfg, "main", output.m3u)
+        self.assertNotEqual(before["m3u"], after["m3u"])
+        self.assertEqual(before["numbers"], after["numbers"])
+        self.assertEqual(before["guide_fields"], after["guide_fields"])
+
     def test_fill_defaults_cleans_the_list(self):
         cfg = configmod.default_config()
         cfg["providers"] = [{"id": "p1", "tv_only_groups": [" A ", 1, "A", "", "  "]}]
