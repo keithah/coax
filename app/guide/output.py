@@ -1,8 +1,10 @@
 """Lineup output for Channels DVR: the M3U playlist and the cached XMLTV file path."""
 
+from collections import OrderedDict
 import logging
 import math
 import re
+import threading
 import unicodedata
 
 from app.guide import events, xmltv
@@ -104,7 +106,7 @@ def find_lineup(config, lineup_id):
     return None
 
 
-def _entries(config, lineup_id):
+def _entries(config, lineup_id, channels=None):
     """(channel, position, name) for each channel m3u() lists for a lineup, in its order: [] when the lineup is
     switched off. Raises KeyError if the lineup does not exist. position counts from 1 and includes the channels
     left out as sources only (source_only), so their neighbors keep their numbers. name is the channel's own."""
@@ -115,7 +117,9 @@ def _entries(config, lineup_id):
         return []
     out = []
     position = 0
-    for ch in listing(config, lineup):
+    if channels is None:
+        channels = listing(config, lineup)
+    for ch in channels:
         position += 1    # a source only channel still takes its number, so its neighbors keep theirs
         if not source_only(config, ch):
             out.append((ch, position, ch.get("name") or ""))
@@ -134,6 +138,12 @@ def source_only(config, ch):
         return False
 
 
+# Keep only group names, never stale play addresses. A catalog can disappear between two
+# DVR syncs. A fresh stream record (including a move to another group) always wins.
+_last_tv_groups = OrderedDict()
+_tv_groups_lock = threading.Lock()
+
+
 def in_tv_only_group(config, ch):
     """Whether the channel's main stream is in a provider group marked TV-lineup only (providers[].tv_only_groups):
     such a channel is left out of a lineup unless its TV lineup (number_lineup) carries it. It stays in config and
@@ -146,14 +156,25 @@ def in_tv_only_group(config, ch):
     names = (provider or {}).get("tv_only_groups") or []
     if not names:
         return False
+    from app.providers import catalog
+    key = (catalog.cache_path(ref.get("provider")), str(ref.get("stream_id")))
     try:
-        from app.providers import catalog
         stream = catalog.find_stream(ref.get("provider"), ref.get("stream_id"))
-    except Exception:  # noqa: BLE001 - a failed lookup leaves it an ordinary channel, as source_only does
+    except Exception:  # noqa: BLE001 - use the same fallback as a missing catalog
         log.exception("TV-lineup only group lookup failed")
-        return False
-    group = (stream or {}).get("group")
-    return bool(group and group in names)
+        stream = None
+    with _tv_groups_lock:
+        if stream is None:
+            return _last_tv_groups.get(key) in names
+        group = stream.get("group")
+        if not group:
+            _last_tv_groups.pop(key, None)
+            return False
+        _last_tv_groups[key] = group
+        _last_tv_groups.move_to_end(key)
+        if len(_last_tv_groups) > 50000:   # bound old ids from providers that change their stream ids
+            _last_tv_groups.popitem(last=False)
+        return group in names
 
 
 def tv_only_lineups(config, lineup_id=None):
@@ -330,20 +351,26 @@ def _claim_pool(rows, reserved=(), whole=False):
     return out
 
 
+def _numbering_input(config, lineup_id):
+    """Use one membership decision for visible entries and source-only number reservations."""
+    prepare_tv_numbers(config, lineup_id)
+    lineup = find_lineup(config, lineup_id)
+    channels = list(listing(config, lineup)) if lineup and lineup.get("enabled", True) is not False else []
+    return lineup, channels, _entries(config, lineup_id, channels)
+
+
 def numbered(config, lineup_id, stations_out=None):
     """(channel, channel number, name) for each channel m3u() lists for a lineup, in its order. A lineup with a start
     number numbers its channels in its own order from there; a lineup with a TV lineup (number_lineup) takes that
     lineup's numbers (_real_numbers); else a channel keeps its own number ("" for none)."""
-    prepare_tv_numbers(config, lineup_id)
-    entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
-    lineup = find_lineup(config, lineup_id)
+    lineup, channels, entries = _numbering_input(config, lineup_id)
     # The whole game pool stays reserved while games are followed, so ordinary channels do not renumber as
     # games come and go. A legacy single all-HLS source carries no game channels (games() is [] there).
     whole = (carries_games(lineup) and not lineup_direct_hls(config, lineup_id)
              and bool((config.get("sports") or {}).get("guide")))
     if lineup.get("number_lineup"):
         reserved = set()
-        return _claim_pool(_real_numbers(config, lineup, entries, reserved_out=reserved,
+        return _claim_pool(_real_numbers(config, lineup, channels, entries, reserved_out=reserved,
                                           stations_out=stations_out) + games(config, lineup),
                            reserved, whole)
     start = lineup.get("start_number")
@@ -414,17 +441,15 @@ def tv_group(lineup):
 def grouped(config, lineup_id):
     """(channel, group names) for each channel m3u() lists for a lineup: its own group, and the TV lineup's group
     (tv_group) when its number comes from there. Raises KeyError if the lineup does not exist."""
-    prepare_tv_numbers(config, lineup_id)
-    entries = _entries(config, lineup_id)
-    lineup = find_lineup(config, lineup_id)
+    lineup, channels, entries = _numbering_input(config, lineup_id)
     carried, tv = set(), tv_group(lineup)
     if tv:
-        _real_numbers(config, lineup, entries, carried)
+        _real_numbers(config, lineup, channels, entries, carried)
     return [(ch, list(dict.fromkeys(g for g in (ch.get("group") or "", tv if str(ch.get("id")) in carried else "")
                                     if g))) for ch, _p, _n in entries]
 
 
-def _real_numbers(config, lineup, entries, carried=None, reserved_out=None, stations_out=None):
+def _real_numbers(config, lineup, channels, entries, carried=None, reserved_out=None, stations_out=None):
     """Numbers from a real TV lineup (number_lineup, e.g. Xfinity), claimed in this order, each in coax order:
 
     1. a channel on an HDHomeRun tuner keeps the tuner's number (unless the lineup's tuner_numbers is off);
@@ -456,7 +481,6 @@ def _real_numbers(config, lineup, entries, carried=None, reserved_out=None, stat
     tuners = lineup.get("tuner_numbers", True) is not False
     block = lineup.get("block_start")
     block = block if isinstance(block, int) and not isinstance(block, bool) else block_start(numbers["stations"])
-    channels = list(listing(config, lineup))
     reserved = {_num(n) for n in numbers["stations"].values()}   # the TV lineup's own numbers: never handed out
     from app.sports import guide as sports
     reserved |= {(n, "") for n in range(sports.FIRST, sports.LAST + 1)}   # nor the game channel pool's (D5)

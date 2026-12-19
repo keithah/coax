@@ -71,6 +71,44 @@ class TvOnlyGroupsTest(unittest.TestCase):
         cfg["lineups"][0]["number_lineup"] = ""
         self.assertEqual([c["id"] for c in output.listed_channels(cfg, "main")], [1])
 
+    def test_catalog_loss_keeps_the_last_group_until_the_stream_returns(self):
+        directory = mock.patch("app.providers.catalog.DATA_DIR", self.tmp)
+        directory.start()
+        self.addCleanup(directory.stop)
+        cfg = self.cfg
+        cfg["lineups"][0]["number_lineup"] = ""
+        cfg["channels"][1]["group"] = "Renamed by user"
+
+        def check(excluded):
+            self.assertEqual([c["id"] for c in output.listed_channels(cfg, "main")],
+                             [i for i in (1, 2, 3) if i not in excluded])
+            self.assertEqual(output.hidden_tv_only_ids(cfg), {str(i) for i in excluded})
+            self.assertEqual(lineupview.build(cfg, {}, None)["not_sent"], {str(i): "tv_only" for i in excluded})
+
+        # A never-seen stream has no known provider group. Do not hide unrelated channels.
+        with mock.patch("app.providers.catalog.find_stream", return_value=None):
+            check([])
+        check([2, 3])
+        with mock.patch("app.providers.catalog.find_stream", return_value=None):
+            check([2, 3])
+            cfg["providers"][0]["tv_only_groups"] = []
+            check([])
+            cfg["providers"][0]["tv_only_groups"] = ["Peacock"]
+        with mock.patch("app.providers.catalog.find_stream", side_effect=OSError("unreadable")), \
+                self.assertLogs(output.log):
+            self.assertTrue(output.in_tv_only_group(cfg, cfg["channels"][1]))
+        with mock.patch("app.providers.catalog.find_stream", return_value={"group": "News"}):
+            check([])
+        with mock.patch("app.providers.catalog.find_stream", return_value=None):
+            check([])
+
+    def test_numbering_and_collections_use_one_listing_each(self):
+        for build in (output.numbered, output.grouped):
+            with self.subTest(build=build.__name__), \
+                    mock.patch.object(output, "tv_only_exclusions", wraps=output.tv_only_exclusions) as checks:
+                self.assertEqual([row[0]["id"] for row in build(self.cfg, "main")], [1, 3])
+                self.assertEqual(checks.call_count, 1)
+
     def test_guide_rows_and_backup_targets_keep_carried_event_sources(self):
         stream = browse.Row("s:p1/4", "stream", "Backup", provider="p1", stream_id="4")
         main = self.cfg["lineups"][0]
