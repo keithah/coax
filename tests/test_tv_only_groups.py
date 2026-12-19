@@ -149,7 +149,8 @@ class TvOnlyGroupsTest(unittest.TestCase):
             app = server.App(store)
             # The provider drops stream 2 and moves 3 into an unrestricted group.
             refresh({"1": "News", "3": "News"})
-            app.on_refresh(provider, {})
+            # The refresh began before the restriction was set. Its provider copy is stale.
+            app.on_refresh(dict(provider, tv_only_groups=[]), {})
             refresh({})
             other = configmod.ConfigStore(path)
             other.load()
