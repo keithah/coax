@@ -14,7 +14,7 @@ from collections import namedtuple
 from unittest import mock
 
 from app import guide
-from app.guide import index, livetv, match, output, xmltv
+from app.guide import gracenote, index, livetv, match, output, xmltv
 
 NOW = 1796587200
 
@@ -753,6 +753,31 @@ class CacheKeyTest(LivetvCase):
     def setUp(self):
         super().setUp()
         livetv._reset_for_tests()
+
+    @mock.patch("app.providers.catalog.find_stream", return_value={"group": "News"})
+    def test_tv_only_group_and_numbers_change_rendered_membership(self, _stream):
+        ch = _channel(1, "News One")
+        ch["guide"]["station_id"] = "42"
+        cfg = _cfg([ch], [dict(_lineup("main", [1]), number_lineup="USA-X")])
+        browser = StubBrowser({1: [_prog(1, NOW, NOW + 3600, "News")]})
+        path = livetv.ensure("main", cfg, browser, now=NOW)
+
+        def check(carried):
+            livetv.prepare_lineups(cfg, browser, now=NOW)
+            root = self._parse_xml(path)
+            self.assertEqual(len(root.findall("channel")), int(carried))
+            self.assertEqual(len(root.findall("programme")), int(carried))
+
+        check(True)
+        cfg["providers"][0]["tv_only_groups"] = ["News"]
+        check(False)
+        for sid in ("42", "43"):
+            rows = [{"stationId": sid, "channel": "1"}]
+            with mock.patch.object(gracenote, "_get_json", return_value=rows):
+                gracenote.fetch_numbers("http://dvr", "USA-X")
+            check(sid == "42")
+        cfg["providers"][0]["tv_only_groups"] = []
+        check(True)
 
     def test_fallback_file_rewrite_changes_cache_key(self):
         """Rewriting today's cached XMLTV (the fallback source) changes _cache_key."""

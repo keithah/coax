@@ -9,7 +9,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from unittest import mock
 
-from app import guide
+from app import guide, xcapi
 from app.guide import output, xmltv
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "guide")
@@ -106,6 +106,64 @@ class XmltvTestBase(unittest.TestCase):
 
     def leftovers(self):
         return [n for n in os.listdir(self.tmp.name) if n.startswith(".tmp")]
+
+
+class TvOnlyGuideTests(XmltvTestBase):
+    def setUp(self):
+        super().setUp()
+        self.cfg = make_config()
+        self.cfg["providers"][0]["tv_only_groups"] = ["Restricted"]
+        self.cfg["lineups"].append({"id": "tv", "channels": [2], "number_lineup": "X1"})
+        for path, value in (
+                ("app.providers.catalog.find_stream", {"group": "Restricted"}),
+                ("app.guide.gracenote.cached_matcher", None),
+                ("app.guide.gracenote.lineup_numbers", {"stations": {"10142": "103", "10179": "205"}})):
+            patcher = mock.patch(path, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def check_ids(self, lineup, expected):
+        if lineup == "xc":
+            chunks = []
+            xcapi.write_xmltv(self.cfg, chunks.append)
+            root = ET.fromstring(b"".join(chunks))
+        else:
+            root = ET.parse(xmltv.guide_path(lineup)).getroot()
+        self.assertEqual({ch.get("id") for ch in root.findall("channel")}, expected)
+        self.assertEqual({p.get("channel") for p in root.findall("programme")}, expected)
+
+    def test_refresh_and_event_rewrite_keep_only_eligible_channels_and_games(self):
+        game = {"game_number": 6000, "name": "Game", "game": {"start": 2000000000, "end": 2000003600}}
+        with mock.patch("app.sports.channels.channels", return_value=[game]):
+            summary, _ = self.run_refresh(self.default_mapping(), self.cfg)
+            self.assertTrue(all(row["ok"] for row in summary["lineups"].values()), summary)
+            self.check_ids("main", {"coax-game-6000"})
+            self.check_ids("tv", {"coax-2", "coax-game-6000"})
+            self.check_ids("xc", {"coax-2", "coax-5", "coax-game-6000"})
+            self.assertEqual(xmltv.build_plan(self.cfg)[1]["main"], set())
+            self.cfg["lineups"][-1]["number_lineup"] = ""
+            self.assertTrue(xmltv.refresh_events(self.cfg)["lineups"]["tv"]["ok"])
+            self.check_ids("tv", {"coax-game-6000"})
+            self.check_ids("xc", {"coax-5", "coax-game-6000"})
+
+    def test_fills_respect_the_same_lineup_rule_as_provider_programs(self):
+        self.cfg["lineups"][-1]["channels"] = [1, 2]
+        for ch in self.cfg["channels"][:2]:
+            ch["guide"].update(mode="gracenote", xmltv_id="")
+        self.cfg["channels"][1]["guide"]["plex_key"] = "espn"
+        self.cfg["plex_guide"] = {"enabled": True}
+        with mock.patch.object(output, "tv_only_exclusions", wraps=output.tv_only_exclusions) as exclusions, \
+                mock.patch.object(xmltv, "_match_plex"), mock.patch.object(xmltv, "_fill_zap2it"), \
+                mock.patch("app.guide.zap2it.lineups", return_value=["X1"]), \
+                mock.patch("app.guide.zap2it.listings", return_value={"10142": [{}]}), \
+                mock.patch("app.guide.zap2it.programme_xml", return_value=ET.Element("programme")), \
+                mock.patch("app.guide.plexjob.load", return_value={}), \
+                mock.patch("app.guide.plexguide.listings", return_value=({"espn": [{}]}, [])), \
+                mock.patch("app.guide.plexguide.programme_xml", return_value=ET.Element("programme")):
+            self.run_refresh(self.default_mapping(), self.cfg)
+        self.assertEqual(exclusions.call_count, len(self.cfg["lineups"]))
+        self.check_ids("tv", {"coax-1", "coax-2"})
+        self.check_ids("main", set())
 
 
 class RefreshTests(XmltvTestBase):

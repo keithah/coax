@@ -3,6 +3,7 @@ imports these back until it is retired). Standard library only, so either side c
 
 import datetime
 import difflib
+import functools
 import re
 import unicodedata
 import zoneinfo
@@ -49,12 +50,17 @@ def _word_in(word, words, loose):
         len(w) >= 5 and difflib.SequenceMatcher(None, word, w).ratio() >= FUZZY for w in words)
 
 
+@functools.lru_cache(maxsize=8192)
+def _team_words(name):
+    """Normalize each team once while the index compares it with candidates at several levels."""
+    return tuple(w for w in _key(name).split() if w not in _STOP)
+
+
 def _same_team(ours, theirs, level=1):
     """Level 0: the same words. Level 1: every word of one name is in the other ("Devils" is "New Jersey Devils",
     "NY Jets" is "New York Jets"). Level 2: a word may also be misspelled ("Clevland"). Callers try the levels in
     turn (_hits), so "Kansas State" is Kansas State and not Kansas, and "Kansas" never becomes "Arkansas"."""
-    a, b = _key(ours).split(), _key(theirs).split()
-    a, b = [w for w in a if w not in _STOP], [w for w in b if w not in _STOP]
+    a, b = _team_words(ours or ""), _team_words(theirs or "")
     if not a or not b:
         return False
     if level == 0:

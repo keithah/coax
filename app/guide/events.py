@@ -2373,7 +2373,7 @@ def lineup_events(config, lineup_id, now=None, covered=None):
     return [(ch, parsed) for ch, parsed, _state, _team in _lineup_events(config, lineup_id, now, covered)]
 
 
-def _lineup_events(config, lineup_id, now=None, covered=None):
+def _lineup_events(config, lineup_id, now=None, covered=None, tv_excluded=None):
     """lineup_events as (channel, parsed, slot_state, team_state) tuples (a state is None for a channel not in a
     group of that kind; a team channel has parsed None). Every
     team channel is in, like a slot channel."""
@@ -2383,12 +2383,13 @@ def _lineup_events(config, lineup_id, now=None, covered=None):
         return []
     now = now or clock()
     zone = _zone(config)
-    off = output.off_providers(config)
     channels = {str(ch.get("id")): ch for ch in config.get("channels") or []}
+    # listing applies enabled/provider checks and the TV-lineup only group rule, and keeps source-only event channels.
+    shown = {str(ch.get("id")) for ch in output.listing(config, lineup, tv_excluded)}
     out, seen, memo = [], set(), {}
     for cid in lineup.get("channels") or []:
         ch = channels.get(str(cid))
-        if ch is None or str(cid) in seen or not output.listed(ch, off) or not ch.get("uuid"):
+        if ch is None or str(cid) in seen or str(cid) not in shown or not ch.get("uuid"):
             continue
         seen.add(str(cid))
         tag, stream = _event_stream(config, ch)
@@ -2468,7 +2469,7 @@ def _program(cid, start, stop, title, desc="", logo=""):
     return elem
 
 
-def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None):
+def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None, tv_excluded=None):
     """XMLTV channel and program elements for the lineup's event channels: (channels, programs).
     covered as in lineup_events; listed holds channel ids that already have a channel element; guide is the
     rebuild's Guide (one for every lineup, so Channels DVR is asked once).
@@ -2483,7 +2484,7 @@ def entries(config, lineup_id, now=None, covered=None, listed=(), guide=None):
     guide = guide or Guide(config, now=now)
     channels, programs = [], []
     warned, aired = set(), {}
-    for ch, p, state, team in _lineup_events(config, lineup_id, now, covered):
+    for ch, p, state, team in _lineup_events(config, lineup_id, now, covered, tv_excluded):
         nothing = "No game today"   # team channels only: a slot with nothing on says nothing (it is hidden)
         if team is not None and team["status"] == "unknown_team" and team["name"] not in warned:
             warned.add(team["name"])

@@ -307,7 +307,7 @@ def load_index(cdvr_url, country, postal, cache_dir=None, rebuild=False):
 # Channel numbers of a real TV lineup (Xfinity, DIRECTV...)
 # ----------------------------------------------------------------------
 
-_numbers_memo = {}       # path -> (mtime, numbers)
+_numbers_memo = {}       # path -> (file stamp, numbers)
 _numbers_busy = set()    # lineup ids being refreshed in the background
 _numbers_tried = {}      # lineup id -> when its numbers were last fetched (in place or in the background)
 _numbers_first = threading.Lock()   # one in-place fetch at a time; readers arriving meanwhile wait for its file
@@ -348,6 +348,15 @@ def tv_lineups(cdvr_url, countries):
 def _numbers_path(lineup_id, cache_dir=None):
     return os.path.join(cache_dir or guide.cache_dir(),
                         "lineup-numbers-%s.json" % re.sub(r"[^A-Za-z0-9-]", "", lineup_id))
+
+
+def _file_stamp(path):
+    """Include the inode so an atomic replacement with the same timestamp still counts."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size, stat.st_ino
 
 
 def fetch_numbers(cdvr_url, lineup_id, cache_dir=None, timeout=TIMEOUT):
@@ -404,11 +413,8 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
                     fetch_numbers(cdvr_url, lineup_id, cache_dir, timeout=5)   # Channels DVR is on the LAN
                 except Exception as e:  # noqa: BLE001 - coax numbers until the DVR answers
                     log.warning("Could not read the channel numbers of lineup %s: %s", lineup_id, e)
-    try:
-        mtime = os.path.getmtime(path)
-    except OSError:
-        mtime = None
-    if mtime is not None and _numbers_memo.get(path, (None,))[0] != mtime:
+    stamp = _file_stamp(path)
+    if stamp is not None and _numbers_memo.get(path, (None,))[0] != stamp:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
@@ -442,12 +448,12 @@ def lineup_numbers(cdvr_url, lineup_id, cache_dir=None):
             data["roots"] = roots
             # an SD number -> its network's HD number, for a match that only finds the SD station (by name)
             data["twin"] = {num: roots[_call_root(call)] for call, num in data.get("calls", {}).items()}
-            _numbers_memo[path] = (mtime, data)
+            _numbers_memo[path] = (stamp, data)
         except (OSError, ValueError, AttributeError, TypeError) as e:   # a damaged or hand-edited file
             log.warning("Could not read %s: %s", path, e)
-    data = _numbers_memo.get(path, (None, {}))[1] if mtime is not None else {}
-    if (cdvr_url and lineup_id not in _numbers_busy and mtime is not None
-            and (time.time() - mtime > INDEX_MAX_AGE or data.get("_old"))
+    data = _numbers_memo.get(path, (None, {}))[1] if stamp is not None else {}
+    if (cdvr_url and lineup_id not in _numbers_busy and stamp is not None
+            and (time.time() - stamp[0] / 1e9 > INDEX_MAX_AGE or data.get("_old"))
             and time.time() - _numbers_tried.get(lineup_id, 0) > 300):    # a failed refresh waits 5 minutes
         _numbers_busy.add(lineup_id)
         _numbers_tried[lineup_id] = time.time()
@@ -1107,13 +1113,23 @@ def regions_of(config):
             if isinstance(r, dict) and r.get("country")]
 
 
+def _matcher_stamps(countries, cache_dir=None):
+    paths = [os.path.join(cache_dir or guide.cache_dir(), "gracenote-index-%s.json"
+                          % re.sub(r"[^A-Za-z0-9]", "", f"{c.strip().upper()}_{p.strip()}")) for c, p in countries or []]
+    return tuple((p, stamp) for p in paths if (stamp := _file_stamp(p)) is not None)
+
+
+def lineup_stamps(lineup_ids, countries):
+    """The files that decide TV lineup membership, including name matches."""
+    return (tuple((lid, _file_stamp(_numbers_path(lid))) for lid in lineup_ids),
+            _matcher_stamps(countries))
+
+
 def cached_matcher(countries, cache_dir=None):
     """A Matcher over the lineup indexes already on disk for these regions, or None. Reads no network and builds
     nothing, so a page listing can ask every time; rebuilt only when an index file changes."""
-    paths = [os.path.join(cache_dir or guide.cache_dir(), "gracenote-index-%s.json"
-                          % re.sub(r"[^A-Za-z0-9]", "", f"{c.strip().upper()}_{p.strip()}")) for c, p in countries or []]
     try:
-        key = tuple((p, os.path.getmtime(p)) for p in paths if os.path.exists(p))
+        key = _matcher_stamps(countries, cache_dir)
         if not key:
             return None
         if _cached.get("key") != key:
