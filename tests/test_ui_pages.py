@@ -585,6 +585,25 @@ const out = { calls, before };"""
             self.assertNotIn("tv_only_groups", call)
             self.assertEqual(call["tv_only_changes"], {"Peacock": True, "Sports": False})
 
+    def test_groups_dialog_can_clear_tv_flag_without_selecting_group(self):
+        groups = [{"name": "Gone", "count": 0, "selected": False, "tv_only": True},
+                  {"name": "News", "count": 9, "selected": False, "tv_only": False},
+                  {"name": "Sports", "count": 1, "selected": True, "tv_only": True}]
+        steps = """
+const list = els["#gList"];
+list.listeners.change({ target: { dataset: { g: "Sports" }, checked: false } });
+const html = list.innerHTML;
+list.listeners.change({ target: { dataset: { tv: "Gone" }, checked: false } });
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { html, calls };"""
+        got = run(self.groups_script(groups, {"id": "p1"}, steps))
+        self.assertIn('checked data-tv="Gone"', got["html"])
+        self.assertIn('checked data-tv="Sports"', got["html"])
+        self.assertNotIn('data-tv="News"', got["html"])
+        self.assertNotIn("data-ev=", got["html"])
+        self.assertEqual(got["calls"][-1]["groups"], [])
+        self.assertEqual(got["calls"][-1]["tv_only_changes"], {"Gone": False})
+
     def test_event_control_hidden_for_unselected_group(self):
         groups = [{"name": "PPV", "count": 5, "selected": True, "event": {"kind": "slots", "zone": "UTC"}},
                   {"name": "News", "count": 9, "selected": False, "event": None}]

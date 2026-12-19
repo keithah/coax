@@ -376,7 +376,7 @@ function leagueSelectHtml(g, tag, ls) {
     + (!tag.league ? `<div class="ghint small" style="color:var(--bad)">Choose a league to save this group.</div>` : "")];
 }
 
-function eventHtml(g, tag, p, ls, tvOnly = false) {
+function eventHtml(g, tag, p, ls) {
   const kind = tag ? tag.kind : "off";
   const stale = p.refresh_hours != null && (p.refresh_hours === 0 || p.refresh_hours > 4);
   const kinds = [["off", "Off"], ["slots", "Slots"], ["teams", "Teams"]];
@@ -389,8 +389,7 @@ function eventHtml(g, tag, p, ls, tvOnly = false) {
     + (kind === "slots" && !tag.zone ? `<div class="ghint small" style="color:var(--bad)">Choose the time zone this group's event times are written in.</div>` : "")
     // What the names look like, offered only: nothing is tagged until the user presses Use and saves.
     + (kind === "off" && g.suggested ? `<div class="ghint small muted">${icon("wand", 'style="width:13px;height:13px;vertical-align:-2px"')} Looks like ${g.suggested.kind === "teams" ? "team channels" : "event slots"}: ${esc(g.suggested.why)}${g.suggested.zone ? `, times in ${esc((SLOT_ZONES.find(([z]) => z === g.suggested.zone) || [0, g.suggested.zone])[1])}` : ""}. <button type="button" class="btn btn-ghost btn-sm" data-suggest="${esc(g.name)}" aria-label="Use the suggestion for ${esc(g.name)}">Use</button></div>` : "")
-    + (kind === "slots" && stale ? `<div class="ghint muted small">${SLOT_HINT}</div>` : "")
-    + `<div class="ghint small"><label>${checkHtml(tvOnly, `data-tv="${esc(g.name)}"`)} Only list if the TV lineup carries it</label></div>`;
+    + (kind === "slots" && stale ? `<div class="ghint muted small">${SLOT_HINT}</div>` : "");
 }
 
 async function groupsModal(p) {
@@ -430,11 +429,21 @@ async function groupsModal(p) {
   }
   const loadedTvOnly = new Set(tvOnly);
   const filtered = () => { const q = $("#gQ", el).value.trim().toLowerCase(); return q ? groups.filter((g) => g.name.toLowerCase().includes(q)) : groups; };
+  const rowHtml = (g) => {
+    const name = esc(g.name), selected = sel.has(g.name), flagged = tvOnly.has(g.name);
+    // A saved flag can be cleared even when the group has left the catalog.
+    const showFlag = selected || flagged || loadedTvOnly.has(g.name);
+    return `<div class="group-item group-row"><label class="gpick">${checkHtml(selected, `data-g="${name}"`)}<span class="gname">${name}</span>`
+      + (g.count != null ? `<span class="gcount">${fmtInt(g.count)}</span>` : "") + `</label>`
+      + (selected ? eventHtml(g, tags.get(g.name), p, ls) : "")
+      + (showFlag ? `<div class="ghint small"><label>${checkHtml(flagged, `data-tv="${name}"`)} Only list if the TV lineup carries it</label></div>` : "")
+      + `</div>`;
+  };
   const draw = () => {
     const list = filtered();
     const keep = $("#gList", el).scrollTop;
     $("#gCount", el).textContent = `${sel.size} of ${groups.length} selected`;
-    $("#gList", el).innerHTML = list.length ? list.map((g) => `<div class="group-item group-row"><label class="gpick">${checkHtml(sel.has(g.name), `data-g="${esc(g.name)}"`)}<span class="gname">${esc(g.name)}</span>${g.count != null ? `<span class="gcount">${fmtInt(g.count)}</span>` : ""}</label>${sel.has(g.name) ? eventHtml(g, tags.get(g.name), p, ls, tvOnly.has(g.name)) : ""}</div>`).join("")
+    $("#gList", el).innerHTML = list.length ? list.map(rowHtml).join("")
       : `<div class="empty" style="padding:28px"><p>${groups.length ? "No groups match." : "No groups yet. Refresh the provider first."}</p></div>`;
     $("#gList", el).scrollTop = keep;
   };
