@@ -1471,6 +1471,10 @@ class DvrAdminBackupRoutes(ApiTestCase):
         resp.close.side_effect = resp.closed_event.set
         return resp
 
+    def assert_download_closed(self, resp):
+        self.assertTrue(resp.closed_event.wait(2), "upstream response was not closed")
+        resp.close.assert_called_once()
+
     # -- create / delete / restore ------------------------------------------
 
     def test_backup_create(self):
@@ -1533,8 +1537,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
         self.assertEqual(response.getheader("Content-Type"), "application/zip")
         self.assertEqual(response.getheader("Cache-Control"), "no-store")
         self.assertEqual(response.getheader("Content-Length"), str(len(b"".join(chunks))))
-        self.assertTrue(resp.closed_event.wait(2), "upstream response was not closed")
-        resp.close.assert_called_once()
+        self.assert_download_closed(resp)
 
     def test_download_non_latin1_name_sends_rfc5987_disposition(self):
         # A name http.server cannot latin-1 encode must not blow up send_header:
@@ -1575,8 +1578,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
             self.request("GET", "/api/dvr/backups/download?name=%s" % self.NAME)
         self.assertEqual(raised.exception.partial, b"first-chunk")
         self.assertTrue(any("boom mid-stream" in line for line in logs.output), logs.output)
-        self.assertTrue(resp.closed_event.wait(2), "upstream response was not closed")
-        resp.close.assert_called_once()
+        self.assert_download_closed(resp)
 
     def test_download_without_dvr_content_length_sends_none(self):
         resp = self.fake_download([b"zipbytes"], headers={"Content-Type": "application/zip"})
@@ -1636,8 +1638,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
         self.assertEqual(status, 502, out)
         self.assertIn("error", out)
         resp.iter_content.assert_not_called()         # no partial file
-        self.assertTrue(resp.closed_event.wait(2), "upstream response was not closed")
-        resp.close.assert_called_once()
+        self.assert_download_closed(resp)
 
     def test_download_invalid_name_400_no_upstream_call(self):
         # Name validation lives in dvradmin.backup_download_request; its 400 passes through and
@@ -1662,7 +1663,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
         # HEAD maps to the GET route in _dispatch. It must confirm existence
         # upstream (a cheap HEAD, not a body GET) and forward the length, but
         # never download the zip just to answer a HEAD.
-        resp = mock.Mock(status_code=200, headers={
+        resp = self.fake_download([], status=200, headers={
             "Content-Type": "application/zip", "Content-Length": "4242"})
         with self.patched("backup_download_request",
                           return_value=("http://dvr/backups/download?name=x", self.NAME)) as mk, \
@@ -1677,7 +1678,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
                                        headers={"Accept-Encoding": "identity"},
                                        timeout=(10, 120), allow_redirects=False)
         resp.iter_content.assert_not_called()
-        resp.close.assert_called_once()
+        self.assert_download_closed(resp)
         self.assertEqual(self.args_after_cfg(mk), (self.NAME,))
         disposition = response.getheader("Content-Disposition") or ""
         self.assertIn("attachment", disposition)
@@ -1689,7 +1690,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
     def test_download_head_missing_backup_502_like_get(self):
         # A HEAD for a backup the DVR does not have mirrors the GET's 502, not a
         # blind 200 (the old no-fetch HEAD lied about existence).
-        resp = mock.Mock(status_code=404, headers={})
+        resp = self.fake_download([], status=404, headers={})
         with self.patched("backup_download_request",
                           return_value=("http://dvr/backups/download?name=x", self.NAME)), \
                 mock.patch("requests.get") as getfn, \
@@ -1698,10 +1699,10 @@ class DvrAdminBackupRoutes(ApiTestCase):
                 "/api/dvr/backups/download?name=%s" % self.NAME)
         self.assertEqual(status, 502)
         getfn.assert_not_called()
-        resp.close.assert_called_once()
+        self.assert_download_closed(resp)
 
     def test_download_head_content_encoded_upstream_drops_content_length(self):
-        resp = mock.Mock(status_code=200, headers={
+        resp = self.fake_download([], status=200, headers={
             "Content-Type": "application/zip", "Content-Length": "999",
             "Content-Encoding": "gzip"})
         with self.patched("backup_download_request",
@@ -1711,7 +1712,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
                 "/api/dvr/backups/download?name=%s" % self.NAME)
         self.assertEqual(status, 200)
         self.assertIsNone(response.getheader("Content-Length"))
-        resp.close.assert_called_once()
+        self.assert_download_closed(resp)
 
     def test_download_head_invalid_name_400_no_upstream_call(self):
         with self.patched("backup_download_request",
