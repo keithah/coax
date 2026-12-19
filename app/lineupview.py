@@ -30,7 +30,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
     pnum_cfg, pnum_done = cfg, False
     lineups, rows, extra = [], [], []
     sent = set()                    # channel ids with a row
-    omitted = {}                    # channel id -> lineups that numbered successfully but omitted this member
+    omitted = {}                    # channel id -> lineups whose numbered or fallback listing omitted this member
     coax_on = set()                 # DeviceIDs of the switched-on lineups
     owners = {}                     # DeviceID -> lineup id, both parts: an extra source still belongs to its lineup
     for lineup in cfg.get("lineups") or []:

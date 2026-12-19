@@ -242,6 +242,12 @@ def main(argv=None):
         except Exception:  # noqa: BLE001 - catalog calls then use the first line
             log.exception("could not tell the provider client which lines are streaming")
     app = servermod.App(store, hub)
+    try:
+        from app.guide import output
+        store.listeners.append(lambda _o, _n: output.remember_tv_groups(store))
+        output.remember_tv_groups(store)
+    except Exception:  # noqa: BLE001 - the live catalog still identifies current streams
+        log.exception("could not load the last known TV groups")
     # Where provider traffic leaves the house: the downloads read the store directly, and the prober's timer is
     # started here so a switch happens without a restart. Switched off, every request is direct as before.
     try:

@@ -520,6 +520,11 @@ class App:
     def on_refresh(self, provider, report):
         """Hook after every successful refresh (manual or scheduled): auto_add new streams. Returns count."""
         self.catalogs.invalidate(provider.get("id"))
+        if provider.get("tv_only_groups"):
+            try:
+                lazy("app.guide.output").remember_tv_groups(self.store)
+            except Exception:  # noqa: BLE001 - never break a refresh
+                log.exception("could not remember TV groups after refreshing %s", provider.get("id"))
         if self.dvr is not None:
             # New provider numbers change the M3U of lineups sorted by them; the syncer pushes only real changes.
             try:

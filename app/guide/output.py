@@ -1,8 +1,9 @@
 """Lineup output for Channels DVR: the M3U playlist and the cached XMLTV file path."""
 
-from collections import OrderedDict
+import json
 import logging
 import math
+import os
 import re
 import threading
 import unicodedata
@@ -138,10 +139,52 @@ def source_only(config, ch):
         return False
 
 
-# Keep only group names, never stale play addresses. A catalog can disappear between two
-# DVR syncs. A fresh stream record (including a move to another group) always wins.
-_last_tv_groups = OrderedDict()
+# Only configured stream refs on providers with restrictions, never stale play addresses.
+_tv_snapshot = (None, {})
 _tv_groups_lock = threading.Lock()
+
+
+def remember_tv_groups(store):
+    """Keep the last known catalog groups across refreshes and restarts. Called on startup,
+    config changes and catalog refresh, never from a playlist request or a dry run."""
+    global _tv_snapshot
+    from app.providers import catalog
+    path = os.path.join(store.data_dir, "cache", "tv-groups.json")
+    with _tv_groups_lock:
+        cfg = store.get()
+        active = {p["id"] for p in cfg["providers"] if p.get("tv_only_groups")}
+        saved_path, previous = _tv_snapshot
+        if path != saved_path:
+            previous = {}
+            if not active and not os.path.exists(path):
+                return
+            try:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    previous = {pid: groups for pid, groups in data.items() if isinstance(groups, dict)}
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                log.warning("Could not read the saved TV groups", exc_info=True)
+        current, unreadable = {}, set()
+        for ch in cfg["channels"] if active else ():
+            for ref in ch.get("streams") or []:
+                pid, sid = ref.get("provider"), str(ref.get("stream_id"))
+                if pid not in active:
+                    continue
+                try:
+                    stream = None if pid in unreadable else catalog.find_stream(pid, sid)
+                except Exception:  # noqa: BLE001 - keep this provider's saved groups
+                    log.exception("Could not read provider %s for TV groups", pid)
+                    unreadable.add(pid)
+                    stream = None
+                group = stream.get("group") if stream is not None else previous.get(pid, {}).get(sid)
+                if isinstance(group, str) and group:
+                    current.setdefault(pid, {})[sid] = group
+        if current != previous:
+            catalog.atomic_write_json(path, current)
+        _tv_snapshot = (path, current)
 
 
 def in_tv_only_group(config, ch):
@@ -157,24 +200,17 @@ def in_tv_only_group(config, ch):
     if not names:
         return False
     from app.providers import catalog
-    key = (catalog.cache_path(ref.get("provider")), str(ref.get("stream_id")))
+    pid, sid = ref.get("provider"), str(ref.get("stream_id"))
     try:
-        stream = catalog.find_stream(ref.get("provider"), ref.get("stream_id"))
+        stream = catalog.find_stream(pid, sid)
     except Exception:  # noqa: BLE001 - use the same fallback as a missing catalog
         log.exception("TV-lineup only group lookup failed")
         stream = None
-    with _tv_groups_lock:
-        if stream is None:
-            return _last_tv_groups.get(key) in names
-        group = stream.get("group")
-        if not group:
-            _last_tv_groups.pop(key, None)
-            return False
-        _last_tv_groups[key] = group
-        _last_tv_groups.move_to_end(key)
-        if len(_last_tv_groups) > 50000:   # bound old ids from providers that change their stream ids
-            _last_tv_groups.popitem(last=False)
-        return group in names
+    if stream is not None:
+        return stream.get("group") in names
+    path, groups = _tv_snapshot
+    return (path == os.path.join(os.path.dirname(catalog.cache_path(pid)), "tv-groups.json")
+            and groups.get(pid, {}).get(sid) in names)
 
 
 def tv_only_lineups(config, lineup_id=None):
@@ -208,9 +244,12 @@ def _tv_carried(config, lineup, channels):
     out = set()
     for ch in channels:
         g = ch.get("guide") or {}
-        if (gracenote.number_for(numbers, g, matcher)
-                or gracenote.number_by_name(numbers, matcher, g, ch.get("name") or "")):
-            out.add(str(ch.get("id")))
+        try:
+            if (gracenote.number_for(numbers, g, matcher)
+                    or gracenote.number_by_name(numbers, matcher, g, ch.get("name") or "")):
+                out.add(str(ch.get("id")))
+        except Exception:  # noqa: BLE001 - no confirmed match for this channel, keep checking the rest
+            log.exception("Could not check TV membership of channel %s", ch.get("id"))
     return out
 
 
@@ -366,17 +405,19 @@ def numbered(config, lineup_id, stations_out=None):
     lineup, channels, entries = _numbering_input(config, lineup_id)
     # The whole game pool stays reserved while games are followed, so ordinary channels do not renumber as
     # games come and go. A legacy single all-HLS source carries no game channels (games() is [] there).
-    whole = (carries_games(lineup) and not lineup_direct_hls(config, lineup_id)
-             and bool((config.get("sports") or {}).get("guide")))
+    carries = carries_games(lineup)
+    direct = carries and lineup_direct_hls(config, lineup_id, [ch for ch, _, _ in entries])
+    whole = carries and not direct and bool((config.get("sports") or {}).get("guide"))
+    game_channels = games(config, lineup, direct=direct)
     if lineup.get("number_lineup"):
         reserved = set()
         return _claim_pool(_real_numbers(config, lineup, channels, entries, reserved_out=reserved,
-                                          stations_out=stations_out) + games(config, lineup),
+                                          stations_out=stations_out) + game_channels,
                            reserved, whole)
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     return _claim_pool([(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
-                        for ch, position, name in entries] + games(config, lineup), whole=whole)
+                        for ch, position, name in entries] + game_channels, whole=whole)
 
 
 def carries_games(lineup):
@@ -387,10 +428,14 @@ def carries_games(lineup):
     return (lineup.get("enabled", True) is not False and (lineup.get("guide") or "per-channel") != "gracenote")
 
 
-def games(config, lineup):
+def games(config, lineup, direct=None):
     """(channel, number, name) of the live game channels a lineup lists, after its own channels: their pool numbers
     as they are (no start number, no TV lineup numbers). Never in channel collections (grouped), as they come and go."""
-    if not carries_games(lineup) or lineup_direct_hls(config, lineup.get("id")):
+    if not carries_games(lineup):
+        return []
+    if direct is None:
+        direct = lineup_direct_hls(config, lineup.get("id"))
+    if direct:
         return []   # a single all-HLS source cannot carry game channels (their addresses 404 there)
     try:
         from app.sports import channels
@@ -683,7 +728,7 @@ def _channel_hls_served(config, lineup, ch):
     return bool(_hls_main_url(config, ch))
 
 
-def lineup_direct_hls(config, lineup_id):
+def lineup_direct_hls(config, lineup_id, listed=None):
     """True when an enabled lineup opts in ("direct_hls": true), transcoding is off, and every
     channel m3u() lists for it is HLS-served (_channel_hls_served).
 
@@ -698,10 +743,11 @@ def lineup_direct_hls(config, lineup_id):
     lineup = find_lineup(config, lineup_id)
     if not _hls_opted_in(config, lineup):
         return False
-    try:
-        listed = listed_channels(config, lineup_id)
-    except KeyError:
-        return False
+    if listed is None:
+        try:
+            listed = listed_channels(config, lineup_id)
+        except KeyError:
+            return False
     if not listed:
         return False
     return all(_channel_hls_served(config, lineup, ch) for ch in listed)

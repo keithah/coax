@@ -76,6 +76,9 @@ class TvOnlyGroupsTest(unittest.TestCase):
         directory.start()
         self.addCleanup(directory.stop)
         cfg = self.cfg
+        store = mock.Mock(data_dir=self.tmp)
+        store.get.return_value = cfg
+        snapshot = os.path.join(self.tmp, "cache", "tv-groups.json")
         cfg["lineups"][0]["number_lineup"] = ""
         cfg["channels"][1]["group"] = "Renamed by user"
 
@@ -87,27 +90,45 @@ class TvOnlyGroupsTest(unittest.TestCase):
 
         # A never-seen stream has no known provider group. Do not hide unrelated channels.
         with mock.patch("app.providers.catalog.find_stream", return_value=None):
+            output.remember_tv_groups(store)
             check([])
+        output.remember_tv_groups(store)
+        self.assertTrue(os.path.exists(snapshot))
         check([2, 3])
         with mock.patch("app.providers.catalog.find_stream", return_value=None):
+            # The provider removed both streams. A new process only has the saved groups.
+            with mock.patch.object(output, "_tv_snapshot", (None, {})):
+                output.remember_tv_groups(store)
+                check([2, 3])
             check([2, 3])
             cfg["providers"][0]["tv_only_groups"] = []
             check([])
             cfg["providers"][0]["tv_only_groups"] = ["Peacock"]
         with mock.patch("app.providers.catalog.find_stream", side_effect=OSError("unreadable")), \
-                self.assertLogs(output.log):
+                mock.patch.object(output, "_tv_snapshot", (None, {})), self.assertLogs(output.log):
+            output.remember_tv_groups(store)
             self.assertTrue(output.in_tv_only_group(cfg, cfg["channels"][1]))
         with mock.patch("app.providers.catalog.find_stream", return_value={"group": "News"}):
+            output.remember_tv_groups(store)
             check([])
         with mock.patch("app.providers.catalog.find_stream", return_value=None):
             check([])
+        cfg["channels"] = cfg["channels"][:1]
+        output.remember_tv_groups(store)
+        self.assertEqual(set(output._tv_snapshot[1]["p1"]), {"1"})
 
     def test_numbering_and_collections_use_one_listing_each(self):
+        self.cfg["lineups"][0]["direct_hls"] = True
         for build in (output.numbered, output.grouped):
             with self.subTest(build=build.__name__), \
                     mock.patch.object(output, "tv_only_exclusions", wraps=output.tv_only_exclusions) as checks:
                 self.assertEqual([row[0]["id"] for row in build(self.cfg, "main")], [1, 3])
                 self.assertEqual(checks.call_count, 1)
+
+    def test_one_broken_name_match_does_not_empty_the_playlist(self):
+        with mock.patch.object(gracenote, "number_by_name", side_effect=ValueError("bad name")), \
+                self.assertLogs(output.log):
+            self.assertEqual([c["id"] for c, _n, _ in output.numbered(self.cfg, "main")], [1, 3])
 
     def test_guide_rows_and_backup_targets_keep_carried_event_sources(self):
         stream = browse.Row("s:p1/4", "stream", "Backup", provider="p1", stream_id="4")
