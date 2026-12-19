@@ -255,10 +255,10 @@ def build_plan(config, extra=None, routes=None, tv_excluded=None):
     {provider_id: set of xmltv ids} of those only needed for them. routes, a dict when given, gets
     {(provider_id, xmltv_id, coax channel id): set of lineup ids that asked for it}: one channel can have its XMLTV
     id in one lineup and FastChannels' programs for its station in another, and each lineup gets only its own.
-    tv_excluded, when given, gets the excluded ids per lineup for the event and fill passes.
+    tv_excluded, when given, gets the excluded ids per lineup for the event and fill passes. Only use
+    cached TV numbers here because Settings also builds this plan.
     """
     from app.guide import output
-    output.prepare_tv_numbers(config)
     channels = {}
     for ch in config.get("channels") or []:
         try:
@@ -558,9 +558,11 @@ def _fill_zap2it(config):
 
 def _refresh(config, sinks):
     """(the summary, the ids of the sources that failed). Adds to sinks."""
+    from app.guide import output
     folder = guide.cache_dir()
     os.makedirs(folder, exist_ok=True)
     bonus, routes, tv_excluded = {}, {}, {}
+    output.prepare_tv_numbers(config)
     needs, lineup_providers = build_plan(config, bonus, routes, tv_excluded)
     summary = {"providers": {}, "lineups": {}, "finished_at": ""}
 

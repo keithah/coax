@@ -160,6 +160,21 @@ class TvOnlyGroupsTest(unittest.TestCase):
             self.assertEqual([r.channel_id for r in browser.rows(browse.Filters())], [1, 3])
 
     @mock.patch.object(gracenote, "_get_json", return_value=ROWS)
+    def test_xmltv_refresh_fetches_missing_numbers_but_settings_plan_stays_local(self, fetch):
+        self._cold_lineup([2, 3])
+        excluded = {}
+        xmltv.build_plan(self.cfg, tv_excluded=excluded)
+        fetch.assert_not_called()
+        self.assertEqual(excluded["main"], {"2", "3"})
+
+        with mock.patch("app.guide.schedule.refresh"), mock.patch.object(events, "resolve"), \
+                mock.patch.object(events, "entries", return_value=([], [])) as entries:
+            summary, _ = xmltv._refresh(self.cfg, [])
+        self.assertTrue(summary["lineups"]["main"]["ok"])
+        fetch.assert_called_once()
+        self.assertEqual(entries.call_args.kwargs["tv_excluded"], {"2"})
+
+    @mock.patch.object(gracenote, "_get_json", return_value=ROWS)
     def test_restricted_only_playlist_fetches_before_filtering(self, fetch):
         self._cold_lineup([2, 3])
         self.assertEqual([(c["id"], n) for c, n, _ in output.numbered(self.cfg, "main")], [(3, "56")])
