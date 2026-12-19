@@ -137,6 +137,11 @@ day and moment a slot's exact name first appeared, written by `events.seen` and 
 number orders a provider-sorted lineup; it stays while that stream is on the channel). Held suggestions are
 changed server-side only through `App.edit_held` (bumps `rev`, so an open page takes the new copy).
 
+A provider's `tv_only_groups` lists catalog group names independently of its selected `groups`. A restriction
+follows the channel's first enabled stream on an enabled provider in saved order (`events.main_ref`).
+Each lineup's `number_lineup` determines carriage by station, call sign or name (`output.tv_only_exclusions`).
+Without a TV lineup, restricted channels stay out. Event sources still reserve their numbers and supply games.
+
 Always change config through `ConfigStore.update(mutate)`: it deep-copies, validates, writes atomically and calls
 listeners (time zone, DVR sync). Never write the file directly.
 
@@ -723,6 +728,9 @@ provider, group and name.
 - A channel that is only in lineups switched off (`config.lineups_off`, also for Status) is the same on the
   Guide page: no row, no backup target, and its streams stay `added`. On the Channels page it lists on
   *Off / not sent* (`lineups_off`) once the lineup view is read, and is hidden by the no-view fallback.
+- The Guide hides a TV-only channel from rows and backup targets unless one of its enabled lineups
+  carries it (`output.hidden_tv_only_ids`). This also applies to slot and team channels, which always
+  stay out of playlists.
 - A stream on an enabled channel (`state` `added`) is a row only with its provider as the source. On disabled channels only
   it is `off`, with Turn on.
 - Programs, the first that has any: DVR channel: its own, then a matched station. Coax channel: its DVR guide, then a
@@ -1125,8 +1133,11 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   (`h_lineup_view`): builds with `lineupview.build` from `output.numbered` (game channels included; a lineup
   whose DVR source ignores playlist numbers shows the DVR-assigned number, its `dvr.start_number` plus the
   channel's place in its own part source, and no number diff),
-  `not_sent` in event, off, providers_off, no_lineup, lineups_off order, `matches` only from switched-on
-  providers' picked groups for providers the channel has no stream from (only a catalog that gives station
+  `not_sent` in event, off, providers_off, no_lineup, lineups_off, tv_only order. `tv_only_by_lineup` maps
+  each enabled lineup with TV exclusions to its excluded channel ids, including channels sent elsewhere.
+  A numbering failure still gives those exclusions when `output.listed_channels` succeeds.
+  `matches` comes only from picked groups on enabled providers the channel has no stream from
+  (only a catalog that gives station
   ids can match: FastChannels today; the xtream, m3u and hdhomerun catalogs carry `tvg_id`, not a Gracenote
   station id; streams FastChannels marks unplayable and event-group streams never match); reads
   `channels_dvr.devices` only when the DVR output is on and keeps the answer 30 s in
