@@ -19,8 +19,15 @@ export function tabRows(tab, view, channels, lineupId = "") {
   if (tab === "others") return (view.others || []).map((row, i) => ({ key: `other:${i}`, channel: null, row, reason: "" }));
   const byId = new Map(channels.map((c) => [c.id, c]));
   const sent = new Set((view.rows || []).map((r) => r.channel));
-  const rest = channels.filter((c) => !sent.has(c.id))
-    .map((c) => ({ key: `ch:${c.id}`, channel: c, row: null, reason: (view.not_sent || {})[c.id] || "" }))
+  // A selected lineup can omit a TV-only channel that has a row in another lineup.
+  const excluded = view.tv_only_by_lineup?.[lineupId];
+  const tvOnly = lineupId && view.tv_only_by_lineup ? new Set(Array.isArray(excluded) ? excluded : []) : null;
+  const rest = channels.filter((c) => {
+    if (tvOnly && (sent.has(c.id) || view.not_sent?.[c.id] === "tv_only")) return tvOnly.has(c.id);
+    return !sent.has(c.id);
+  })
+    .map((c) => ({ key: `ch:${c.id}`, channel: c, row: null,
+      reason: tvOnly?.has(c.id) ? "tv_only" : (view.not_sent || {})[c.id] || "" }))
     .filter((e) => !lineupId || (e.channel.lineups || []).includes(lineupId));
   if (tab === "dvr") {
     return (view.rows || []).filter((r) => !lineupId || r.lineup === lineupId)

@@ -30,6 +30,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
     pnum_cfg, pnum_done = cfg, False
     lineups, rows, extra = [], [], []
     sent = set()                    # channel ids with a row
+    omitted = {}                    # channel id -> lineups that numbered successfully but omitted this member
     coax_on = set()                 # DeviceIDs of the switched-on lineups
     owners = {}                     # DeviceID -> lineup id, both parts: an extra source still belongs to its lineup
     for lineup in cfg.get("lineups") or []:
@@ -147,6 +148,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
                         **({"numbering_failed": True} if numbering_failed else {}),
                         **({"missing": missing_parts} if missing_parts else {})})
         ids = {part: set() for part in parts}
+        unlisted = {str(cid) for cid in lineup.get("channels") or []} if not numbering_failed else set()
         for ch, number, name in numbered:
             coax_id = output.tvg_id(ch)
             # The source this channel is in, as output.m3u divides a split lineup; every part otherwise.
@@ -158,6 +160,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             game = output.is_game(ch)
             if not game:
                 sent.add(str(ch["id"]))
+                unlisted.discard(str(ch["id"]))
             station = output.sends_station(lineup, ch)
             mine = _station(station)    # "" for one that is no number: Channels DVR would never show it
             diff = []
@@ -180,6 +183,8 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
                         diff.append("station")
             rows.append({"key": "%s:%s" % (lid, coax_id), "lineup": lid, "channel": None if game else ch["id"],
                          "game": game, "number": number, "name": name, "station": station, "diff": diff})
+        for cid in unlisted:
+            omitted.setdefault(cid, []).append(lid)
         for part in parts:
             if part in refused:
                 continue   # a refused part claims nothing: the owning lineup attributes the source's extras
@@ -207,8 +212,18 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
             retired = part if part not in channels_dvr._parts(cfg, owner) else None
             extra += [_entry(owner, c, retired) for c in channels]
 
+    # TV carriage can differ by lineup. Keep not_sent global and check the group only once
+    # for a member sent elsewhere, using the actual rows instead of matching stations again.
+    not_sent = _not_sent(cfg, sent)
+    tv_only = {}
+    for ch in by_cid.values():
+        cid = str(ch["id"])
+        if cid in omitted and (not_sent.get(cid) == "tv_only" or (cid in sent and output.in_tv_only_group(cfg, ch))):
+            for lid in omitted[cid]:
+                tv_only.setdefault(lid, []).append(ch["id"])
     return {"checked": devices is not None, "checked_at": int(time.time()) if devices is not None else 0, "error": "",
-            "lineups": lineups, "rows": rows, "extra": extra, "not_sent": _not_sent(cfg, sent), "others": others,
+            "lineups": lineups, "rows": rows, "extra": extra, "not_sent": not_sent, "others": others,
+            "tv_only_by_lineup": tv_only,
             "matches": _matches(cfg, catalogs)}
 
 

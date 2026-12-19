@@ -98,6 +98,20 @@ console.log(JSON.stringify(out));
         others = self.rows("others")
         self.assertEqual(others, [["other:0", None, "4.1", ""]])
 
+    def test_tv_only_channel_sent_by_one_lineup_is_off_only_in_the_other(self):
+        view = dict(VIEW, rows=[view_row("main", 1, "9", RACCOON["name"])],
+                    not_sent={"2": "tv_only"}, tv_only_by_lineup={"main": [2], "kids": [1, 2]})
+        channels = [dict(ch, lineups=["main", "kids", "broken"]) for ch in (RACCOON, CATS)]
+        got = self.run_js("""
+const view = %s, channels = %s;
+return ["", "main", "kids", "broken"].map((lid) => [
+  tabCounts(view, channels, lid).dvr,
+  tabRows("off", view, channels, lid).map((e) => [e.channel.id, e.reason]),
+]);
+""" % (json.dumps(view), json.dumps(channels)))
+        self.assertEqual(got, [[1, [[2, "tv_only"]]], [1, [[2, "tv_only"]]],
+                               [0, [[1, "tv_only"], [2, "tv_only"]]], [0, []]])
+
     def test_first_pill_is_marked_and_disabled_stream_shown(self):
         ch = channel(7, "Raccoon Network HD", stream("p2", "71", disabled=True), stream("p1", "72"),
                      stream("p2", "73", missing=True))
