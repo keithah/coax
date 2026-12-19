@@ -71,6 +71,23 @@ class TvOnlyGroupsTest(unittest.TestCase):
         cfg["lineups"][0]["number_lineup"] = ""
         self.assertEqual([c["id"] for c in output.listed_channels(cfg, "main")], [1])
 
+    def test_guide_rows_and_backup_targets_keep_carried_event_sources(self):
+        stream = browse.Row("s:p1/4", "stream", "Backup", provider="p1", stream_id="4")
+        main = self.cfg["lineups"][0]
+        self.cfg["lineups"].append(dict(main, id="other", number_lineup=""))
+        self.cfg["lineups"].append(dict(main, id="news", channels=[1]))
+        for kind in (None, "slots", "teams"):
+            self.cfg["providers"][0]["event_groups"] = {"Peacock": {"kind": kind}} if kind else {}
+            for enabled in (True, False):
+                with self.subTest(kind=kind, enabled=enabled):
+                    main["enabled"] = enabled
+                    browser = browse.Browser(lambda: self.cfg, {})
+                    expected = {1, 3} if enabled else {1}
+                    self.assertEqual({r.channel_id for r in browser.rows(browse.Filters())}, expected)
+                    self.assertEqual({c["id"] for c in browser.backup_targets(stream)}, expected)
+                    if kind and enabled:
+                        self.assertEqual([c["id"] for c in output.listed_channels(self.cfg, "main")], [1])
+
     def test_numbers_replacement_changes_warm_guide_rows_and_exports(self):
         self.cfg["channels"][2]["guide"]["xmltv_id"] = "cnn"
         browser = browse.Browser(lambda: self.cfg, {})

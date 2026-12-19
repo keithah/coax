@@ -238,21 +238,20 @@ def listed_channels(config, lineup_id):
 
 
 def hidden_tv_only_ids(config):
-    """Ids (as strings) of channels in a TV-lineup only group that no enabled lineup lists right now: pages that
-    show only channels a player can actually get leave them out. Built once per page so a large hidden group is
-    not re-listed for every row."""
-    tv_only = {str(ch.get("id")) for ch in config.get("channels") or [] if in_tv_only_group(config, ch)}
-    if not tv_only:
-        return set()
-    shown = set()
+    """String ids of restricted channels that no enabled lineup they belong to carries. The Guide can
+    show carried event sources even though listed_channels always leaves them out of the playlist."""
+    restricted = {str(ch.get("id")): ch for ch in config.get("channels") or [] if in_tv_only_group(config, ch)}
+    hidden = set(restricted)
     for lineup in config.get("lineups") or []:
+        if not hidden:
+            break
         if lineup.get("enabled", True) is False:
             continue
-        try:
-            shown.update(str(ch.get("id")) for ch in listed_channels(config, lineup.get("id")))
-        except KeyError:
-            continue
-    return tv_only - shown
+        members = hidden.intersection(str(cid) for cid in lineup.get("channels") or [])
+        if members:
+            excluded = tv_only_exclusions(config, lineup, (restricted[cid] for cid in members))
+            hidden -= members - excluded
+    return hidden
 
 
 def unique_numbers(numbers, keep=bool, floor=0):
