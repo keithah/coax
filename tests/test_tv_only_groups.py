@@ -161,9 +161,26 @@ class TvOnlyGroupsTest(unittest.TestCase):
             # The first manual refresh has no previous catalog and skips auto-add.
             fresh = {"groups": ["News", "Peacock"], "streams": [
                 {"stream_id": sid, "group": name} for sid, name in GROUPS.items()]}
-            with mock.patch.object(catalog, "fetch", return_value=fresh):
+            with mock.patch.object(catalog, "fetch", return_value=fresh), \
+                    mock.patch.object(server, "wake_scheduler") as wake:
                 self.assertTrue(app._refresh(provider)["ok"])
+                wake.assert_called_once_with(guide=True)
+                wake.reset_mock()
+                self.assertTrue(app._refresh(provider)["ok"])
+                wake.assert_not_called()
             self.assertEqual(output._tv_snapshot[1]["p1"], GROUPS)
+            # A manual move restores ordinary programmes without waiting for the scheduled download.
+            moved = copy.deepcopy(fresh)
+            moved["streams"][1]["group"] = "News"
+            with mock.patch.object(catalog, "fetch", return_value=moved), \
+                    mock.patch.object(server, "wake_scheduler") as wake:
+                self.assertTrue(app._refresh(dict(provider, tv_only_groups=[]))["ok"])
+                self.assertEqual([ch["id"] for ch in output.listed_channels(store.get(), "main")], [1, 2])
+                wake.assert_called_once_with(guide=True)
+            with mock.patch.object(catalog, "fetch", return_value=fresh), \
+                    mock.patch.object(server, "wake_scheduler") as wake:
+                self.assertTrue(app._refresh(provider)["ok"])
+                wake.assert_called_once_with(guide=True)
             # The provider drops stream 2 and moves 3 into an unrestricted group.
             refresh({"1": "News", "3": "News"})
             # The refresh began before the restriction was set. Its provider copy is stale.
@@ -180,6 +197,25 @@ class TvOnlyGroupsTest(unittest.TestCase):
             self.assertEqual([ch["id"] for ch in output.listed_channels(other.get(), "main")], [1, 3])
             other.update(lambda cfg: cfg["channels"][1].update(streams=[]))
             self.assertNotIn("2", output._tv_snapshot[1]["p1"])
+
+    def test_manual_tv_exclusions_skip_lineups_whose_syncer_rebuilds_the_guide(self):
+        cfg = self.cfg
+        cfg["channels_dvr"]["url"] = "http://dvr"
+        lineup = cfg["lineups"][0]
+        app = server.App(mock.Mock(data_dir=self.tmp, get=lambda: cfg))
+        app.dvr = app.jellyfin_live = app.emby_live = mock.Mock()
+        for dest in ("dvr", "jellyfin", "emby"):
+            with self.subTest(dest=dest):
+                lineup[dest] = {"key": "main"}
+                if dest != "dvr":
+                    cfg[dest]["live_enabled"] = True
+                # CNN is carried, so only the unmatched channel needs a refresh.
+                self.assertEqual(app._manual_tv_exclusions("p1", first=True), {("main", "2")})
+                self.assertEqual(app._manual_tv_exclusions("p1", first=False), set())
+                del lineup[dest]
+        self.assertEqual(app._manual_tv_exclusions("p1", first=False), {("main", "2")})
+        lineup["enabled"] = False
+        self.assertEqual(app._manual_tv_exclusions("p1", first=False), set())
 
     def test_one_broken_name_match_does_not_empty_the_playlist(self):
         with mock.patch.object(gracenote, "number_by_name", side_effect=ValueError("bad name")), \

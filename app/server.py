@@ -438,6 +438,7 @@ class App:
             catalog_module = lazy("app.providers.catalog")
             old_entry = self.catalogs.get(pid)
             old_ids = set(old_entry["by_id"]) if old_entry else None
+            excluded = self._manual_tv_exclusions(pid, first=old_entry is None)
             report = catalog_module.refresh(provider) or catalog_module.load(pid) or {}
             self.catalogs.invalidate(pid)
             streams = report.get("streams") or []
@@ -467,6 +468,10 @@ class App:
                 self._remember_tv_groups()
                 if self.guide is not None:
                     self.guide.wake_events()
+            # Scheduled downloads already refresh the guide. A manual one normally leaves it alone,
+            # but moving a channel into or out of a restricted group changes ordinary XMLTV entries.
+            if excluded != self._manual_tv_exclusions(pid, first=old_entry is None):
+                wake_scheduler(guide=True)
         except Exception as exc:  # noqa: BLE001 - a refresh failure keeps the old catalog
             message = exc.message if isinstance(exc, ApiError) else redact(str(exc), provider)
             result.update(ok=False, state="error", error=message)
@@ -518,6 +523,31 @@ class App:
         if find_lineup(cfg, lineup_id).get("sort") == "provider":
             cfg = self.with_provider_numbers(cfg)
         return lazy("app.guide.output").m3u(cfg, lineup_id, part, livetv=livetv)
+
+    def _manual_tv_exclusions(self, pid, first):
+        """Restricted channel ids per lineup for this provider. Only read local caches."""
+        try:
+            cfg = self.store.get()
+            if not any(p["id"] == pid and p.get("tv_only_groups") for p in cfg["providers"]):
+                return set()
+            from app.guide import events, livetv, output
+            channels = {ch["id"]: ch for ch in cfg["channels"] if ch.get("enabled", True)
+                        and (events.main_ref(cfg, ch) or {}).get("provider") == pid}
+            excluded = set()
+            for lineup in cfg["lineups"]:
+                if not lineup.get("enabled", True):
+                    continue
+                # The first download skips on_refresh, so no syncer has been asked to rebuild.
+                if not first and (self.dvr is not None and _dvr_rebuilds_xmltv(cfg, lineup)
+                                  or self.jellyfin_live is not None and livetv.lineup_dest_on(cfg, lineup, "jellyfin")
+                                  or self.emby_live is not None and livetv.lineup_dest_on(cfg, lineup, "emby")):
+                    continue
+                members = (channels[cid] for cid in lineup["channels"] if cid in channels)
+                excluded.update((lineup["id"], cid) for cid in output.tv_only_exclusions(cfg, lineup, members))
+            return excluded
+        except Exception:  # noqa: BLE001 - never break a provider refresh
+            log.exception("could not check TV exclusions for provider %s", pid)
+            return set()
 
     def _remember_tv_groups(self):
         # The provider copy that started a download can predate a group edit.
@@ -913,6 +943,12 @@ def _sends_own_numbers(lineup, cfg):
     return True
 
 
+def _dvr_rebuilds_xmltv(cfg, lineup):
+    """DVR sync rebuilds XMLTV on membership changes, except for station-only sources."""
+    dvr = cfg.get("channels_dvr") or {}
+    return bool(dvr.get("url") and dvr.get("enabled", True) and lineup.get("dvr") and lineup.get("guide") != "gracenote")
+
+
 def _check_tv_only_edits(cfg, provider, previous):
     """Lifting a TV-only restriction can send a whole group at once, even splitting
     an all-HLS lineup. Compare each affected lineup once, leaving old clashes editable.
@@ -923,8 +959,6 @@ def _check_tv_only_edits(cfg, provider, previous):
     before = dict(cfg, providers=[previous if p is provider else p for p in cfg["providers"]])
     changed = {ch["id"] for ch in cfg["channels"]
                if output.in_tv_only_group(before, ch) != output.in_tv_only_group(cfg, ch)}
-    dvr = cfg.get("channels_dvr") or {}
-    syncing = dvr.get("url") and dvr.get("enabled", True)
     refresh = False
     for lineup in cfg["lineups"]:
         if changed.isdisjoint(lineup["channels"]) or not lineup.get("enabled", True):
@@ -935,8 +969,7 @@ def _check_tv_only_edits(cfg, provider, previous):
         now = {ch["id"] for ch in listed}
         if changed.isdisjoint(was ^ now):
             continue
-        # DVR sync rebuilds XMLTV when its listed members change, except on station-only sources.
-        if not syncing or not lineup.get("dvr") or lineup.get("guide") == "gracenote":
+        if not _dvr_rebuilds_xmltv(cfg, lineup):
             refresh = True
         joining = now - was
         if changed.isdisjoint(joining):

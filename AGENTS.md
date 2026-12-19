@@ -147,6 +147,11 @@ restrictions. Clearing the last flag stops tracking new refs. Existing groups ar
 as the stream is configured. A stream with no known group stays ordinary. The editable channel group
 never decides this.
 
+When a TV-only group edit changes a lineup's membership, request a full XMLTV refresh after the save
+unless Channels DVR sync already rebuilds it. Manual provider refresh compares TV exclusions before
+and after the download for lineups without a syncer rebuilding XMLTV. Scheduled catalog refreshes
+already run the guide refresh. An events-only rewrite cannot restore ordinary programmes.
+
 Always change config through `ConfigStore.update(mutate)`: it deep-copies, validates, writes atomically and calls
 listeners (time zone, DVR sync). Never write the file directly.
 
