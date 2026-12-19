@@ -70,6 +70,15 @@ class TvOnlyGroupsTest(unittest.TestCase):
         cfg["lineups"][0]["number_lineup"] = ""
         self.assertEqual([c["id"] for c in output.listed_channels(cfg, "main")], [1])
 
+    def test_tuner_number_does_not_decide_tv_carriage(self):
+        self.cfg["providers"][0]["type"] = "hdhomerun"
+        for tuners, numbers in [(True, [(1, "1"), (3, "3")]), (False, [(1, "38"), (3, "56")])]:
+            self.cfg["lineups"][0]["tuner_numbers"] = tuners
+            rows = output.numbered(self.cfg, "main")
+            self.assertEqual([(ch["id"], n) for ch, n, _ in rows], numbers)
+            groups = {ch["id"]: names for ch, names in output.grouped(self.cfg, "main")}
+            self.assertEqual("Xfinity lineup" in groups[3], not tuners)
+
     def test_a_group_deselected_on_the_provider_is_still_tv_lineup_only(self):
         cfg = copy.deepcopy(self.cfg)
         cfg["providers"][0]["groups"] = ["News"]

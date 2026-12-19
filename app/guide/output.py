@@ -157,8 +157,7 @@ def in_tv_only_group(config, ch):
 
 
 def _tv_carried(config, lineup, channels):
-    """Ids of channels the lineup's TV lineup (number_lineup) carries, by station, call sign or name, as
-    _real_numbers claims them (a tuner channel keeps its tuner number, so it is not carried here)."""
+    """Ids the TV lineup carries by station, call sign or name, even when a tuner supplies their numbers."""
     if not lineup.get("number_lineup"):
         return set()
     from app.guide import gracenote
@@ -169,12 +168,8 @@ def _tv_carried(config, lineup, channels):
     regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
                for r in (config.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
     matcher = gracenote.cached_matcher(regions)
-    providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
-    tuners = lineup.get("tuner_numbers", True) is not False
     out = set()
     for ch in channels:
-        if tuners and _tuner_number(providers, ch):
-            continue
         g = ch.get("guide") or {}
         if (gracenote.number_for(numbers, g, matcher)
                 or gracenote.number_by_name(numbers, matcher, g, ch.get("name") or "")):
