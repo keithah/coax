@@ -142,11 +142,15 @@ class TvOnlyGroupsTest(unittest.TestCase):
                 catalog.atomic_write_json(catalog.cache_path("p1"), {
                     "streams": [{"stream_id": sid, "group": name} for sid, name in groups.items()]})
 
-            refresh(GROUPS)
             main.start_tv_groups(store)
             store.update(lambda cfg: cfg.update(self.cfg))
-            self.assertEqual(output._tv_snapshot[1]["p1"], GROUPS)
             app = server.App(store)
+            # The first manual refresh has no previous catalog and skips auto-add.
+            fresh = {"groups": ["News", "Peacock"], "streams": [
+                {"stream_id": sid, "group": name} for sid, name in GROUPS.items()]}
+            with mock.patch.object(catalog, "fetch", return_value=fresh):
+                self.assertTrue(app._refresh(provider)["ok"])
+            self.assertEqual(output._tv_snapshot[1]["p1"], GROUPS)
             # The provider drops stream 2 and moves 3 into an unrestricted group.
             refresh({"1": "News", "3": "News"})
             # The refresh began before the restriction was set. Its provider copy is stale.
@@ -158,7 +162,11 @@ class TvOnlyGroupsTest(unittest.TestCase):
             main.start_tv_groups(other)
             self.assertEqual([ch["id"] for ch in output.listed_channels(other.get(), "main")], [1, 3])
             other.update(lambda cfg: cfg["providers"][0].update(tv_only_groups=[]))
-            self.assertEqual(output._tv_snapshot[1], {})
+            self.assertEqual([ch["id"] for ch in output.listed_channels(other.get(), "main")], [1, 2, 3])
+            other.update(lambda cfg: cfg["providers"][0].update(tv_only_groups=["Peacock"]))
+            self.assertEqual([ch["id"] for ch in output.listed_channels(other.get(), "main")], [1, 3])
+            other.update(lambda cfg: cfg["channels"][1].update(streams=[]))
+            self.assertNotIn("2", output._tv_snapshot[1]["p1"])
 
     def test_one_broken_name_match_does_not_empty_the_playlist(self):
         with mock.patch.object(gracenote, "number_by_name", side_effect=ValueError("bad name")), \

@@ -81,6 +81,7 @@ def make_stubs(data_dir):
     output.in_tv_only_group = real_output.in_tv_only_group
     output.listed_channels = real_output.listed_channels
     output.games = real_output.games
+    output.remember_tv_groups = real_output.remember_tv_groups
     output.m3u = lambda cfg, lineup, *a, **k: "#EXTM3U\n" + "".join(
         "#EXTINF:-1,%s\n%s/stream/%s.ts\n" % (c["name"], cfg["server"]["base_url"], c["uuid"])
         for c in cfg["channels"] if c["id"] in next(l for l in cfg["lineups"] if l["id"] == lineup)["channels"])

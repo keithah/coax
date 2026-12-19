@@ -139,7 +139,7 @@ def source_only(config, ch):
         return False
 
 
-# Only configured stream refs on providers with restrictions, never stale play addresses.
+# Only group names for configured stream refs, never stale play addresses.
 _tv_snapshot = (None, {})
 _tv_groups_lock = threading.Lock()
 
@@ -168,10 +168,12 @@ def remember_tv_groups(store):
             except (OSError, ValueError):
                 log.warning("Could not read the saved TV groups", exc_info=True)
         current, unreadable = {}, set()
-        for ch in cfg["channels"] if active else ():
+        for ch in cfg["channels"] if active or previous else ():
             for ref in ch.get("streams") or []:
                 pid, sid = ref.get("provider"), str(ref.get("stream_id"))
-                if pid not in active:
+                # Clearing the last restriction stops tracking new refs. Keep known groups
+                # until the ref itself is removed, even if the stream has since vanished.
+                if pid not in active and sid not in previous.get(pid, {}):
                     continue
                 try:
                     stream = None if pid in unreadable else catalog.find_stream(pid, sid)

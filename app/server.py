@@ -463,8 +463,10 @@ class App:
                 auto = self.on_refresh(provider, report)
                 if auto:
                     result["auto_added"] = auto
-            elif self.guide is not None:
-                self.guide.wake_events()
+            else:
+                self._remember_tv_groups()
+                if self.guide is not None:
+                    self.guide.wake_events()
         except Exception as exc:  # noqa: BLE001 - a refresh failure keeps the old catalog
             message = exc.message if isinstance(exc, ApiError) else redact(str(exc), provider)
             result.update(ok=False, state="error", error=message)
@@ -517,6 +519,13 @@ class App:
             cfg = self.with_provider_numbers(cfg)
         return lazy("app.guide.output").m3u(cfg, lineup_id, part, livetv=livetv)
 
+    def _remember_tv_groups(self):
+        # The provider copy that started a download can predate a group edit.
+        try:
+            lazy("app.guide.output").remember_tv_groups(self.store)
+        except Exception:  # noqa: BLE001 - never break a refresh
+            log.exception("could not remember TV groups after catalog refresh")
+
     def on_refresh(self, provider, report):
         """Hook after every successful refresh (manual or scheduled): auto_add new streams. Returns count."""
         self.catalogs.invalidate(provider.get("id"))
@@ -549,15 +558,10 @@ class App:
             self._apply_renamed(provider.get("id"), report.get("renamed") or {})
         except Exception:  # noqa: BLE001 - never break a refresh
             log.exception("could not carry renamed stream ids over for provider %s", provider.get("id"))
+        self._remember_tv_groups()
         try:
             cfg = self.store.get()
             current = next((p for p in cfg["providers"] if p["id"] == provider.get("id")), None)
-            # Group restrictions may have changed while the catalog was downloading.
-            if current and current.get("tv_only_groups"):
-                try:
-                    lazy("app.guide.output").remember_tv_groups(self.store)
-                except Exception:  # noqa: BLE001 - never break a refresh
-                    log.exception("could not remember TV groups after refreshing %s", current["id"])
             if not current or not current.get("auto_add"):
                 return 0
             ids = [str(i) for i in report.get("added_selected") or []]

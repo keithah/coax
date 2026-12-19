@@ -142,8 +142,9 @@ follows the channel's first enabled stream on an enabled provider in saved order
 Each lineup's `number_lineup` determines carriage by station, call sign or name (`output.tv_only_exclusions`).
 Without a TV lineup, restricted channels stay out. Event sources still reserve their numbers and supply games.
 If the catalog or stream disappears, use its last known group from `cache/tv-groups.json`. On startup,
-config changes and provider refresh, `output.remember_tv_groups` retains only configured stream refs on
-providers with restrictions. A stream with no known group stays ordinary. The editable channel group
+config changes and provider refresh, `output.remember_tv_groups` tracks streams on providers with
+restrictions. Clearing the last flag stops tracking new refs. Existing groups are kept only as long
+as the stream is configured. A stream with no known group stays ordinary. The editable channel group
 never decides this.
 
 Always change config through `ConfigStore.update(mutate)`: it deep-copies, validates, writes atomically and calls
