@@ -1852,8 +1852,11 @@ class Orders(Served):
             "streams": [{"stream_id": "9", "name": "Sports", "group": "Sports", "format": "ts"}],
             "groups": ["News", "Sports"]})
 
-    def _lift_tv_only(self, error=None, replace=False):
+    def _lift_tv_only(self, error=None, replace=False, event_groups=None):
         change = {"tv_only_groups": []} if replace else {"tv_only_changes": {"Sports": False}}
+        if event_groups is not None:
+            change["event_groups"] = event_groups
+        before = self.store.get()["providers"][0]
         for query in ("?dry_run=1", ""):
             with self.subTest(query=query):
                 code, body = self.req("PUT", "/api/providers/p1/groups" + query,
@@ -1861,12 +1864,27 @@ class Orders(Served):
                 self.assertEqual(code, 400 if error else 200, body)
                 if error:
                     self.assertIn(error, body["error"])
-                self.assertEqual(self.store.get()["providers"][0]["tv_only_groups"],
-                                 ["Sports"] if query or error else [])
+                provider = self.store.get()["providers"][0]
+                if query or error:
+                    self.assertEqual(provider, before)
+                else:
+                    self.assertEqual(provider["tv_only_groups"], [])
 
     def test_tv_only_split_into_a_dvr_source_collision_is_refused(self):
         self.store.update(self._tv_only_setup)
         self._lift_tv_only("share Channels DVR source")
+
+    def test_tv_only_removal_checks_the_resulting_event_group(self):
+        # Making Sports a slot group keeps its TS channel out, even as the TV restriction is lifted.
+        slot = {"kind": "slots", "zone": "America/New_York"}
+        self.store.update(self._tv_only_setup)
+        self._lift_tv_only(event_groups={"Sports": slot})
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"]["Sports"], slot)
+
+        # Removing both restrictions together would expose the TS channel and split main.
+        self.store.update(lambda cfg: cfg["providers"][0].update(tv_only_groups=["Sports"]))
+        self._lift_tv_only("share Channels DVR source", event_groups={"Sports": None})
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"]["Sports"], slot)
 
     def test_tv_only_duplicate_number_is_refused_only_with_own_numbers(self):
         def setup(cfg):
