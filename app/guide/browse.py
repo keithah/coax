@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 from app import backups, channels_dvr, guide
 from app import config as configmod
-from app.guide import dvrguide, eventindex, events, index, match, output, xmltv
+from app.guide import dvrguide, eventindex, events, gracenote, index, match, output, xmltv
 from app.providers import catalog
 
 log = logging.getLogger("coax.guide.browse")
@@ -436,7 +436,7 @@ class Browser:
         # Union of keys: a source removed (disabled) must count as changed too, or the
         # stamp mismatch never converges and the tick re-stats forever without rebuilding.
         _index_keys = {k for k in built.stamps
-                       if isinstance(k, str) and (k in ("dvr", "events") or k.startswith("xmltv-"))}
+                       if isinstance(k, str) and (k in ("dvr", "events", "tv-lineups") or k.startswith("xmltv-"))}
         _sources = set(stamps) | _index_keys
         # A removed source (disabled/deleted) counts as changed even when its stamp was
         # None; a merely added source with no index yet does not (value compare covers it
@@ -1142,11 +1142,23 @@ def _providers_on(config):
     return [str(p.get("id")) for p in config.get("providers") or [] if p.get("enabled", True) is not False]
 
 
+def _tv_lineups(config):
+    """The TV lineups whose numbers can change which channels have rows."""
+    if not any(p.get("tv_only_groups") for p in config.get("providers") or []):
+        return []
+    return sorted({lu["number_lineup"] for lu in config.get("lineups") or []
+                   if lu.get("enabled", True) is not False and lu.get("number_lineup")})
+
+
 def _index_stamps(config):
     """{index source: the stamp of its file, None without one} of what the rows are read from."""
     ids = _providers_on(config) + [str(s.get("id")) for s in config.get("xmltv_sources") or []
                                    if s.get("enabled", True) is not False]
-    return {"dvr": dvrguide.stamp(config), "events": _stamp("events"), **{"xmltv-" + i: _stamp("xmltv-" + i) for i in ids}}
+    stamps = {"dvr": dvrguide.stamp(config), "events": _stamp("events"), **{"xmltv-" + i: _stamp("xmltv-" + i) for i in ids}}
+    tv = _tv_lineups(config)
+    if tv:
+        stamps["tv-lineups"] = gracenote.lineup_stamps(tv, gracenote.regions_of(config))
+    return stamps
 
 
 class _Covered(dict):

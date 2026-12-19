@@ -2,6 +2,7 @@
 (number_lineup) carries them. They stay in config and the provider catalog, so Sports still finds their events."""
 
 import copy
+import os
 import shutil
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ from unittest import mock
 from app import config as configmod
 from app import channels_dvr, lineupview
 from app import guide
-from app.guide import events, gracenote, output
+from app.guide import browse, events, gracenote, livetv, output
 
 ROWS = [{"stationId": "10142", "callSign": "CNN", "channel": "56"},
         {"stationId": "10179", "callSign": "ESPN", "channel": "38"}]
@@ -69,6 +70,48 @@ class TvOnlyGroupsTest(unittest.TestCase):
         cfg = copy.deepcopy(self.cfg)
         cfg["lineups"][0]["number_lineup"] = ""
         self.assertEqual([c["id"] for c in output.listed_channels(cfg, "main")], [1])
+
+    def test_numbers_replacement_changes_warm_guide_rows_and_exports(self):
+        self.cfg["channels"][2]["guide"]["xmltv_id"] = "cnn"
+        browser = browse.Browser(lambda: self.cfg, {})
+        lineup = self.cfg["lineups"][0]["number_lineup"]
+
+        def check(carried):
+            self.assertEqual({r.channel_id for r in browser.rows(browse.Filters())}, {1, 3} if carried else {1})
+            self.assertEqual(browser.programmes("main", 100, 200), {3: ["News"]} if carried else {})
+
+        with mock.patch.object(browse, "_stamp", return_value=1), \
+                mock.patch.object(browse.index, "open_reader") as reader:
+            source = reader.return_value
+            source.damaged = False
+            source.covered.return_value = {"cnn"}
+            source.programs.return_value = {"cnn": ["News"]}
+            check(True)
+            with mock.patch.object(gracenote, "_get_json", return_value=ROWS[1:]):
+                gracenote.fetch_numbers("http://dvr", lineup)
+            check(False)
+            with mock.patch.object(gracenote, "_get_json", return_value=ROWS):
+                gracenote.fetch_numbers("http://dvr", lineup)
+            check(True)
+
+    def test_name_match_index_appearing_and_disappearing_changes_both_guides(self):
+        self.cfg["gracenote"]["regions"] = [{"country": "USA", "postal": "12345"}]
+        self.cfg["channels"][1]["name"] = "Cable News Network"
+        browser = browse.Browser(lambda: self.cfg, {})
+        path = os.path.join(self.tmp, "gracenote-index-USA12345.json")
+
+        def check(carried):
+            self.assertEqual(2 in {r.channel_id for r in browser.rows(browse.Filters())}, carried)
+            key = livetv._cache_key("main", self.cfg, browser)
+            self.assertIsNotNone(key)
+            return key
+
+        before = check(False)
+        station = {"station_id": "10142", "name": "Cable News Network", "call_sign": "CNN"}
+        gracenote._write_json_atomic(path, {"stations": {"10142": station}})
+        self.assertNotEqual(check(True), before)
+        os.unlink(path)
+        self.assertEqual(check(False), before)
 
     def test_tuner_number_does_not_decide_tv_carriage(self):
         self.cfg["providers"][0]["type"] = "hdhomerun"

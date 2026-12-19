@@ -127,7 +127,7 @@ def _cache_key(lineup_id, cfg, browser=None):
 
     Key = (RENDERER_VERSION, sorted(_index_stamps(cfg).items()),
            sha256(json of lineup-dict + its channel-dicts' fields + enabled provider ids
-                  + per-provider event_groups tags + gracenote regions + sports guide),
+                  + per-provider event_groups and tv_only_groups + gracenote regions + sports guide),
            _catalog_stamps(browser), _fallback_stamp(lineup_id))
 
     The catalog stamps fold in so a provider catalog-only change (which can move a channel's
@@ -162,7 +162,7 @@ def _cache_key(lineup_id, cfg, browser=None):
         # Type and selected groups feed the same decisions (FastChannels station selection,
         # event_group source-only treatment): both belong in the fingerprint.
         event_groups_fp = {str(p.get("id")): (p.get("type"), p.get("groups"), p.get("event_groups"),
-                                             p.get("transcode_input") is True)
+                                             p.get("tv_only_groups"), p.get("transcode_input") is True)
                            for p in providers}
         regions = (cfg.get("gracenote") or {}).get("regions")
         sports_guide = (cfg.get("sports") or {}).get("guide")

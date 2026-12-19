@@ -165,9 +165,7 @@ def _tv_carried(config, lineup, channels):
     numbers = gracenote.lineup_numbers(cdvr, lineup["number_lineup"])
     if not numbers.get("stations"):
         return set()
-    regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
-               for r in (config.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
-    matcher = gracenote.cached_matcher(regions)
+    matcher = gracenote.cached_matcher(gracenote.regions_of(config))
     out = set()
     for ch in channels:
         g = ch.get("guide") or {}
@@ -435,9 +433,7 @@ def _real_numbers(config, lineup, entries, carried=None, reserved_out=None, stat
             reserved_out.update((_n, "") for _n in range(_sports.FIRST, _sports.LAST + 1))
         own = unique_numbers([ch.get("number") or "" for ch, _p, _n in entries])
         return [(ch, n if ch.get("number") else "", name) for (ch, _p, name), n in zip(entries, own)]
-    regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
-               for r in (config.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
-    matcher = gracenote.cached_matcher(regions)
+    matcher = gracenote.cached_matcher(gracenote.regions_of(config))
     providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     tuners = lineup.get("tuner_numbers", True) is not False
     block = lineup.get("block_start")
