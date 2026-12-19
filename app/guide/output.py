@@ -177,6 +177,14 @@ def _tv_carried(config, lineup, channels):
     return out
 
 
+def tv_only_exclusions(config, lineup, channels):
+    """String ids among the supplied channels that this lineup's TV carriage rule excludes."""
+    restricted = [ch for ch in channels if in_tv_only_group(config, ch)]
+    if not restricted:
+        return set()
+    return {str(ch.get("id")) for ch in restricted} - _tv_carried(config, lineup, restricted)
+
+
 def listing(config, lineup):
     """The channels a lineup's M3U goes through, in its order: each id once, listed (not off), with a uuid, the
     source only channels (source_only) included. A channel in a TV-lineup only group (in_tv_only_group) is left
@@ -192,12 +200,11 @@ def listing(config, lineup):
             continue
         seen.add(str(cid))
         candidates.append(ch)
-    tv_only = {str(ch.get("id")) for ch in candidates if in_tv_only_group(config, ch)}
-    if tv_only:
-        carried = _tv_carried(config, lineup, candidates) if lineup.get("number_lineup") else set()
-        candidates = [ch for ch in candidates
-                      if str(ch.get("id")) not in tv_only or str(ch.get("id")) in carried]
-    yield from candidates
+    excluded = tv_only_exclusions(config, lineup, candidates)
+    for ch in candidates:
+        # Event sources still reserve their numbers and supply events. _entries omits them from the playlist.
+        if str(ch.get("id")) not in excluded or source_only(config, ch):
+            yield ch
 
 
 def listed_channels(config, lineup_id):

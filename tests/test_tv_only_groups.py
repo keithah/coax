@@ -10,7 +10,7 @@ from unittest import mock
 from app import config as configmod
 from app import channels_dvr, lineupview
 from app import guide
-from app.guide import gracenote, output
+from app.guide import events, gracenote, output
 
 ROWS = [{"stationId": "10142", "callSign": "CNN", "channel": "56"},
         {"stationId": "10179", "callSign": "ESPN", "channel": "38"}]
@@ -83,6 +83,23 @@ class TvOnlyGroupsTest(unittest.TestCase):
         cfg = copy.deepcopy(self.cfg)
         cfg["providers"][0]["groups"] = ["News"]
         self.assertEqual([c["id"] for c in output.listed_channels(cfg, "main")], [1, 3])
+
+    def test_event_sources_still_take_their_places_and_get_processed(self):
+        cfg = self.cfg
+        cfg["channels"].append(channel(4, "1", "Local"))
+        lineup = cfg["lineups"][0]
+        lineup.update(channels=[1, 2, 3, 4], start_number=100, block_start=2000)
+        tv = lineup["number_lineup"]
+        for kind in ("slots", "teams"):
+            cfg["providers"][0]["event_groups"] = {"Peacock": {"kind": kind}}
+            for number_lineup, expected in [("", [(1, "100"), (4, "103")]), (tv, [(1, "38"), (4, "2001")])]:
+                with self.subTest(kind=kind, tv=number_lineup):
+                    lineup["number_lineup"] = number_lineup
+                    rows = output.numbered(cfg, "main")
+                    self.assertEqual([(ch["id"], n) for ch, n, _ in rows], expected)
+                    with mock.patch.object(events, "_slot", return_value={"parsed": None}), \
+                            mock.patch.object(events, "_team", return_value={}):
+                        self.assertEqual([ch["id"] for ch, _ in events.lineup_events(cfg, "main")], [2, 3])
 
     def test_snapshot_members_and_not_sent_reason_agree(self):
         with mock.patch("app.guide.events.visible", return_value=True), \
