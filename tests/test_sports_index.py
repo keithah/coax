@@ -503,6 +503,42 @@ class SportsIndexTest(unittest.TestCase):
         other["teams"] = PREM["teams"]
         self.assertEqual([g["key"] for g in index._build(raw, NOW + 3.5 * H)["games"]], ["justwatch:9"])
 
+    def test_a_second_schedule_cannot_revive_a_finished_fight_card(self):
+        from app.sports import guide as sports
+
+        card = dict(ONE, id="44", sport="Combat", teams=[], title="UFC 334", league="UFC", league_id="mma/ufc",
+                    start=NOW, final=True)
+        other = dict(card, source="thesportsdb", id="900", league_id="123", final=False)
+        self.fakes.espn["20261211"] = [card]
+        self.fakes.sdb["20261211"] = [other]
+        for elapsed in (2.5, 3.5, 5.5):
+            if elapsed == 5.5:
+                card["stop"] = NOW + 3 * H
+            now = NOW + elapsed * H
+            self.refresh(now)
+            games = [g for g in index.games(NOW, NOW + H) if g["sport"] == "Combat"]
+            self.assertEqual([(g["key"], g["final"]) for g in games], [("espn:44", True)])
+            cfg = {"sports": {"guide": [{"kind": "league", "key": games[0]["league_key"]}]}}
+            self.assertEqual(bool(sports.chosen(games, cfg, now)), elapsed < 3)
+        self.refresh(NOW + 7 * H + 1)
+        self.assertEqual(index.games(NOW, NOW + H), [])
+
+    def test_a_late_final_keeps_the_stored_card_from_returning(self):
+        from app import config
+        from app.sports import channels
+
+        card = dict(ONE, id="44", sport="Combat", teams=[], title="UFC 334", league="UFC", league_id="mma/ufc", start=NOW)
+        self.fakes.espn["20261211"] = [card]
+        cfg = {"sports": {"guide": [{"kind": "game", "key": "espn:44"}]}}
+        with mock.patch.object(config, "DATA_DIR", self.dir), mock.patch("app.guide.xmltv.refresh_events"):
+            self.refresh(NOW + H)
+            self.assertEqual(channels.plan(cfg, NOW + H)["6000"]["end"], NOW + 7 * H)
+            card["final"] = True
+            now = NOW + 4 * H
+            self.refresh(now)
+            self.assertEqual(index.games(NOW, NOW + H), [])
+            self.assertEqual(channels.plan(cfg, now), {})
+
     def test_final_is_carried_and_a_long_game_stays_until_its_expected_end(self):
         nfl = dict(game("espn", "7", "NFL", "football/nfl", NOW + H, ("Bears", "11"), ("Packers", "12"),
                         country="United States"), sport="American Football")
