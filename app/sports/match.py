@@ -87,6 +87,7 @@ CLOCK = re.compile(r"\d(?::\d{2}|\s*[ap]\.?m\b)", re.I)
 # Shows around a fight card that are not the card (the prelims and a multiview are); never proof of a teamless game
 # unless its own title says so. Two-team matching never reads these.
 NOT_CARD = re.compile(r"\b(?:weigh[\s-]?ins?|press\s+conference|countdown|embedded)\b", re.I)
+PROMO = re.compile(r"\b(?:promos?|promotional|trailers?|teasers?|interviews?|ceremonial|face[\s-]?offs?)\b", re.I)
 FIGHT_FEED = re.compile(r"(?:hd|sd|fhd|uhd|4k|1080p?|720p?|english|(?:en |in )?(?:%s))" % events.LANGUAGE, re.I)
 
 
@@ -115,11 +116,15 @@ def _fight_names(title):
     return None
 
 
-def whole_card(game):
-    """Only a timed, open-ended combat event can need a later main broadcast."""
+def _open_card(game):
     title = game.get("title") or ""
     return (game.get("sport") == "Combat" and bool(title) and game.get("timed", True) and not game.get("teams")
-            and not game.get("stop") and not game.get("final") and not card_parts(title))
+            and not game.get("stop") and not game.get("final") and not card_parts(MAIN_CARD.sub(" ", title)))
+
+
+def whole_card(game):
+    """Only a timed, open-ended combat event can need a later main broadcast."""
+    return _open_card(game) and not MAIN_CARD.search(game["title"])
 
 
 def _main_time(game, key, surnames, rows, programs):
@@ -416,13 +421,15 @@ def _feed(rec):
     return str(rec.get("provider")), str(rec.get("stream_id")), rec.get("name")
 
 
-def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_program=None, on_main=None):
+def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_program=None, on_main=None,
+         on_broadcast=None):
     """{game key: [source]} for every game, best first. catalogs ({provider id: catalog}) defaults to the provider
     cache; guide ({provider id: app.guide.index.Reader}) is optional; now (an aware datetime) defaults to now.
     stations ({"calls": {call sign: affiliate network}}) lets a tuner's call-sign channels match the network
     a game names; without it they match nothing by name.
     on_program(game, program) receives the matching provider airings, also while a game is on.
     on_main(game, utc_seconds, explicit) receives a card's proven main broadcast time, when known.
+    on_broadcast(game, start, stop) receives the provider guide's own times for a single proven card airing.
     After kickoff a guide listing can confirm an existing guide source for this fixture or fill in
     details. It cannot add a new source.
 
@@ -431,6 +438,9 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
     Within one provider, proof comes before guesses. UHD feeds are never candidates."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     streams = _Streams(config, catalogs, common._zone(config), now, stations)
+    if guide:
+        guide = {pid: reader for pid, reader in guide.items()
+                 if pid in streams.tvgs and getattr(reader, "source", None) != "events"}
     packages = {}
     out = {}
     for game in games:
@@ -498,12 +508,18 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
             if read_guide or (guide and on_main and whole_card(game)
                               and -(CARD_HOURS + common.PPV_HOURS) * 3600 < ahead < 0):
                 programs = _guide_event(guide, streams, key, lo, hi, shows)
-            if on_main and whole_card(game):
+            timing = guide and on_broadcast and -GUIDE_AHEAD < ahead <= GUIDE_AHEAD and _open_card(game)
+            main = None
+            if (on_main or timing) and whole_card(game):
                 main = _main_time(game, key, surnames, rows, programs)
-                if main:
+                if main and on_main:
                     on_main(game, *main)
+            if timing:
+                broadcast = _broadcast(guide, streams, game, main)
+                if broadcast:
+                    on_broadcast(game, *broadcast)
         for rec, prog in programs:
-            if ahead >= 0 or (_feed(rec) in proven and prog.stop > now.timestamp()):
+            if ahead >= 0 or (_feed(rec) in proven and (getattr(prog, "stop", None) or 0) > now.timestamp()):
                 hits.append((rec, True, GUIDE, "guide %s" % prog.title))
             if on_program and game.get("timed", True):
                 on_program(game, prog)
@@ -529,6 +545,81 @@ def _guide_streams(streams, pid, channel):
 def _live_program(label):
     """A replay or UHD tag in either the title or subtitle rules out the program."""
     return not (NOT_LIVE.search(label) or UHD.search(common._key(label)))
+
+
+def _card_name(text):
+    return common._key(re.sub(r"\blive\b", " ", MAIN_CARD.sub(" ", text), flags=re.I))
+
+
+def _pair(name):
+    pair = re.fullmatch(r"(.+?) (?:vs?|versus) (.+)", name)
+    return frozenset(pair.groups()) if pair else None
+
+
+def _same_card(name, number, title, subtitle):
+    """A card number must agree. Otherwise require the exact name or two exact sides in one field.
+    A title and subtitle naming different fights cannot prove a broadcast."""
+    name = name[len(number):].strip()
+    pair, short = _pair(name), _fight_names(name)
+    found = False
+    for field in (_card_name(title), _card_name(subtitle)):
+        numbered = number and (field == number or field.startswith(number + " "))
+        if numbered:
+            found = True
+            field = field[len(number):].strip()
+        if not field:
+            continue
+        sides = _pair(field)
+        if field == name or (sides and sides in (pair, short)):
+            if not number:
+                found = True
+        elif any(w.isdecimal() for w in field.split()) or (sides and name) or (numbered and not sides):
+            return False
+    return found
+
+
+def _broadcast(guide, streams, game, main):
+    """A provider's actual interval. Search independently of tune evidence: a surname or subtitle can
+    identify the broadcast without qualifying a new stream. Prefer a labeled main, then a later airing,
+    then the whole card. Ties must agree on both clocks."""
+    name = _card_name(game["title"])
+    prefix = re.match(r"([a-z ]+ \d+)\b", name)
+    number = prefix[1] if prefix else ""
+    key = _fight_names(name) or _event_key(number or name)
+    if not key or PROMO.search(game["title"]) or not _live_program(game["title"]):
+        return
+    start = game["start"]
+    near = int(common.CLOCK_NEAR.total_seconds())
+    last = start + (near if MAIN_CARD.search(game["title"]) else CARD_HOURS * 3600)
+    main_start = main[0] if main else game.get("main_start") or start
+    explicit, later, whole = set(), set(), set()
+    for pid, reader in guide.items():
+        source = getattr(reader, "source", None)
+        if isinstance(source, str) and source != f"xmltv-{pid}":
+            continue
+        for prog in reader.search(" ".join(sorted(key)), streams.tvgs[pid], start, last + 1, 100):
+            subtitle = getattr(prog, "subtitle", "") or ""
+            label = prog.title + " " + subtitle
+            if not start <= prog.start <= last or not _same_card(name, number, prog.title, subtitle):
+                continue
+            for rec in _guide_streams(streams, pid, prog.channel):
+                text = " ".join((label, rec["name"], rec["group"]))
+                if not _live_program(text) or PROMO.search(text) or card_parts(MAIN_CARD.sub(" ", text)):
+                    continue
+                labeled = MAIN_CARD.search(label)
+                if labeled or prog.start > start + near:
+                    main_start = max(main_start, prog.start)
+                stop = getattr(prog, "stop", None)
+                supplied = getattr(reader, "has_explicit_stop", None)
+                if stop and stop > prog.start and (not supplied or supplied(prog)):
+                    clocks = explicit if labeled else later if prog.start > start + near else whole
+                    clocks.add((prog.start, stop))
+                break
+    clocks = explicit or later or whole
+    if len(clocks) == 1:
+        (when, stop), = clocks
+        if explicit or stop > main_start:
+            return when, stop
 
 
 def _guide(guide, streams, game, teams):

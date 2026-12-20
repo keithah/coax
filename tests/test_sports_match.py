@@ -563,6 +563,100 @@ class TeamlessTest(unittest.TestCase):
         self.assertEqual([s["stream_id"] for s in found], [0])
         self.assertNotIn("3/3", names)
 
+    def test_guide_broadcast_uses_both_surnames_and_rechecks_the_stop_after_kickoff(self):
+        fight = event("fight", "Devin Haney vs Liam Paro", KICKOFF)
+        cats = {3: {"streams": [stream(1, "Boxing", tvg="box")]}}
+        main = KICKOFF + 5 * 3600
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            for elapsed, stop in ((-60, main + 12600), (8 * 3600, main + 15300)):
+                now = datetime.datetime.fromtimestamp(KICKOFF + elapsed, datetime.timezone.utc)
+                with index.Writer("xmltv-3", now=now.timestamp()) as writer:
+                    writer.program("box", main, stop, "Boxing", "Haney vs. Paro (Main Card)")
+                    writer.commit()
+                times, fill = mock.Mock(), mock.Mock()
+                with index.Reader("xmltv-3") as reader:
+                    got = match.find(CONFIG, [fight], catalogs=cats, guide={3: reader}, now=now,
+                                     on_broadcast=times, on_program=fill)
+                times.assert_called_once_with(fight, main, stop)
+                self.assertEqual(fight["start"], KICKOFF)
+                self.assertEqual(got["fight"], [])
+                fill.assert_not_called()
+
+    def test_broadcast_prefers_one_main_program_over_the_first_part_of_the_card(self):
+        fight = event("fight", "UFC 335: Oliveira vs. Lopes", KICKOFF)
+        cats = {3: {"streams": [stream(1, "Sports", tvg="ch"), stream(2, "Sports HD", tvg="ch")]}}
+        Program = namedtuple("Program", "channel start stop title subtitle")
+        main = KICKOFF + 7200
+        full = Program("ch", KICKOFF, main, "UFC 335", "")
+        live = Program("ch", main, main + 10800, "UFC 335", "Main Card")
+        reader = mock.Mock()
+        for g, programs, expected in (
+                (fight, [full], full),
+                (fight, [full, live, live], live),
+                (fight, [live, full._replace(start=live.stop, stop=live.stop + 3600)], live),
+                (fight, [full, live._replace(subtitle="Oliveira vs Lopes")], live),
+                (dict(fight, title="UFC 335: Main Card", start=main), [live], live),
+                (dict(fight, title="UFC 335 Main Card", start=main), [live._replace(subtitle="")], live),
+                (dict(fight, main_start=main), [full], None),
+                (fight, [full, live._replace(stop=None)], None),
+                (fight, [live._replace(stop=main)], None),
+                (fight, [live._replace(title="UFC 335: Inside the Camp")], None),
+                (fight, [live._replace(subtitle="Gomez vs Lopes")], None),
+                (fight, [live, live._replace(stop=live.stop + 60)], None),
+                (fight, [live, live._replace(start=main + 3600)], None)):
+            with self.subTest(game=g, programs=programs):
+                reader.search.return_value = programs
+                times = mock.Mock()
+                find([g], cats, guide={3: reader}, on_broadcast=times)
+                if expected:
+                    times.assert_called_once_with(g, expected.start, expected.stop)
+                else:
+                    times.assert_not_called()
+        reader.search.return_value = [live]
+        reader.has_explicit_stop.return_value = False
+        times = mock.Mock()
+        find([fight], cats, guide={3: reader}, on_broadcast=times)
+        times.assert_not_called()
+
+    def test_broadcast_rejects_unrelated_rows_and_sideshows_in_either_field(self):
+        fight = event("fight", "Devin Haney vs Liam Paro", KICKOFF)
+        cats = {3: {"streams": [stream(1, "Boxing", tvg="ch"), stream(2, "UHD", tvg="ultra")]}}
+        Program = namedtuple("Program", "channel start stop title subtitle")
+        live = Program("ch", KICKOFF, KICKOFF + 10800, fight["title"], "")
+        reader = mock.Mock()
+        bad = [live._replace(channel="CH"), live._replace(channel="ultra"), live._replace(stop=None),
+               live._replace(start=KICKOFF - 86400), live._replace(start=KICKOFF + 86400, stop=KICKOFF + 90000)]
+        bad += [live._replace(title=s) for s in ("Haney and Paro", "Other Haney vs Liam Paro", "Haney vs. Jones",
+                                                "Devin Haney vs Liam Paro 2", "Haney vs. Paro: Countdown")]
+        for label in ("Replay", "Promo", "Weigh-in", "Prelims", "Under Card", "Pre-Fight", "Post Show",
+                      "Preview", "Multiview", "Highlights", "Main Card (4K)"):
+            bad.extend([live._replace(title=live.title + " " + label), live._replace(subtitle=label)])
+        for p in bad:
+            with self.subTest(program=p):
+                reader.search.return_value = [p]
+                times = mock.Mock()
+                find([fight], cats, guide={3: reader}, on_broadcast=times)
+                times.assert_not_called()
+        reader.search.return_value = [live._replace(title="UFC 336", subtitle="UFC 335: Main Card")]
+        times = mock.Mock()
+        find([dict(fight, title="UFC 335")], cats, guide={3: reader}, on_broadcast=times)
+        times.assert_not_called()
+
+    def test_broadcast_uses_only_provider_guide_and_open_timed_teamless_cards(self):
+        fight = event("fight", "UFC 335", KICKOFF)
+        cats = {3: {"streams": [stream(1, "Sports", tvg="ch")]}}
+        reader = mock.Mock(source="events")
+        times = mock.Mock()
+        find([fight], cats, guide={3: reader}, on_broadcast=times)
+        reader.search.assert_not_called()
+        reader.source = "xmltv-3"
+        reader.search.return_value = [index.Program("ch", KICKOFF, KICKOFF + 9000, "UFC 335", "", "", "", "")]
+        for g in (dict(fight, final=True), dict(fight, timed=False), dict(fight, sport="Golf"),
+                  dict(fight, teams=[{"name": "One"}, {"name": "Two"}]), dict(fight, stop=KICKOFF + 3600),
+                  dict(fight, title="UFC 335: Early Prelims"), dict(fight, title="UFC 335: Main Card Preview")):
+            find([g], cats, guide={3: reader}, on_broadcast=times)
+        times.assert_not_called()
+
     def test_a_race_is_found_by_its_title(self):
         start = UFC - 13 * 3600     # 09:00Z, TheSportsDB's time
         self.assertEqual(self.ids(event("gs", "Mens Giant Slalom at Val d'Isère", start, "Winter Sports")), [(11, True)])
