@@ -345,12 +345,17 @@ def _days(now, zone):
 
 def _default_sources():
     """The real source functions; a module not built yet is left out (its source is skipped)."""
-    from . import dazn, sources
+    from . import sources
     triller = events.Trillertv()   # one schedule and page allowance shared by all days in this refresh
     found = {"espn": sources.espn_day, "espn_leagues": sources.espn_leagues,
              "sportsdb": lambda key, day: sources.sportsdb_day(key, day, triller=triller),
              "sportsdb_tv": sources.sportsdb_tv, "sportsdb_event": sources.sportsdb_event,
-             "sportsdb_search": sources.sportsdb_search, "dazn": dazn.Schedule().broadcast}
+             "sportsdb_search": sources.sportsdb_search}
+    try:
+        from . import dazn
+        found["dazn"] = dazn.Schedule().broadcast
+    except ImportError:
+        log.info("DAZN schedule not available")
     try:
         from . import justwatch
         found["justwatch"], found["justwatch_countries"] = justwatch.day, justwatch.countries

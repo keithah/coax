@@ -38,6 +38,20 @@ class ScheduleTest(unittest.TestCase):
         self.reads.append(url)
         return self.pages[url]
 
+    def test_missing_dazn_module_keeps_other_sports_sources(self):
+        from app.sports import index
+        sources = index._default_sources()
+        self.assertIn("dazn", sources)
+        original = __import__
+
+        def without_dazn(name, globals=None, locals=None, fromlist=(), level=0):
+            if level and "dazn" in (fromlist or ()):
+                raise ImportError
+            return original(name, globals, locals, fromlist, level)
+
+        with patch("builtins.__import__", without_dazn):
+            self.assertEqual(index._default_sources().keys(), sources.keys() - {"dazn"})
+
     def test_main_only_across_midnight(self):
         others = ["Perez vs Smith: Prelims", "Perez vs Smith (en Español)", "Replay: Perez vs Smith",
                   "Countdown: Perez vs Smith", "Paul Perez vs John Smith", "Perez vs Woods"]
