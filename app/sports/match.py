@@ -80,7 +80,8 @@ HEAD = re.compile(r":| - | \| ")
 # Shows around a fight card that are not the card (the prelims and a multiview are); never proof of a teamless game
 # unless its own title says so. Two-team matching never reads these.
 NOT_CARD = re.compile(r"\b(?:weigh[\s-]?ins?|press\s+conference|countdown|embedded)\b", re.I)
-FIGHT_FEED = re.compile(r"(?:english|(?:en |in )?(?:%s))" % events.LANGUAGE, re.I)
+FIGHT_PART = re.compile(r"\b(?:prelims?|preliminar(?:y|ies)|under[\s-]?card|(?:pre|post)[\s-]?fight)\b", re.I)
+FIGHT_FEED = re.compile(r"(?:hd|sd|fhd|uhd|4k|1080p?|720p?|english|(?:en |in )?(?:%s))" % events.LANGUAGE, re.I)
 CARD_HOURS = 7      # a card from its first prelims: UFC 335's main card began 4 h after (Dec 12, 2026: 5 and 9 PM ET)
 
 
@@ -414,7 +415,7 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
                 hi = max(hi, game["start"] + CARD_HOURS * 3600)
             shows = None if NOT_CARD.search(game.get("title") or "") else NOT_CARD
             hits += [(rec, True, EVENT, "event %s" % parsed["event"]) for rec, parsed in streams.titled(key, lo, hi)
-                     if not (shows and shows.search(" ".join([parsed["event"], *parsed["notes"]])))]
+                     if not (shows and shows.search(" ".join([parsed["label"], parsed["event"], *parsed["notes"]])))]
             # DAZN lists the main broadcast as "Haney vs. Paro". A partial match against a longer
             # name could be another fighter, a prelims-only stream or a show about the fight.
             surnames = _fight_names(game["title"]) if game.get("sport") == "Combat" else None
@@ -422,6 +423,7 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
                 for rec, parsed in streams.titled(surnames, lo, hi):
                     if (re.fullmatch(r"[a-z]+ vs? [a-z]+", common._key(parsed["event"]))
                             and frozenset(map(common._key, parsed["sides"])) == surnames
+                            and not NOT_CARD.search(parsed["label"]) and not FIGHT_PART.search(parsed["label"])
                             and all(FIGHT_FEED.fullmatch(note) for note in parsed["notes"])):
                         hits.append((rec, True, EVENT, "event %s" % parsed["event"]))
             if read_guide:

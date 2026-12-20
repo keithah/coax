@@ -380,6 +380,15 @@ class TeamlessTest(unittest.TestCase):
         self.assertEqual(self.ids(event("gt", "Grant Thornton Invitational", thu, "Golf", stop=thu + 3 * 86400)),
                          [(10, True)])
 
+    def test_surname_match_checks_show_prefix_and_accepts_quality_notes(self):
+        fight = event("x", "Devin Haney vs Liam Paro", UFC)
+        for label, note, matches in (("PPV", " (HD)", True), ("Prelims", "", False),
+                                     ("Undercard", " (HD)", False), ("Preliminaries", "", False),
+                                     ("Post-Fight Show", "", False), ("Countdown", "", False)):
+            with self.subTest(label=label):
+                name = "%s 01: Haney vs Paro @ 12 Dec 09:00 PM ET%s" % (label, note)
+                self.assertEqual(bool(find([fight], {3: {"streams": [stream(1, name)]}})["x"]), matches)
+
     def test_named_fight_can_be_listed_by_both_surnames(self):
         cats = {3: {"streams": [stream(i, "DAZN US %02d: %s @ 12 Dec 08:00 PM ET" % (i, title))
                                 for i, title in enumerate(("Haney vs. Paro", "Paro v Haney (en Espanol)",
