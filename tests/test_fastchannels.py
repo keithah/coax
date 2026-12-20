@@ -105,7 +105,11 @@ class ProviderTypeTests(ApiTestCase):
             self.assertEqual(status, 200, data)
             return data
 
+        hinted = edit([a, dict(b, format="hls")])
+        self.assertEqual(fastchannels.bridged(hinted)["2"], "http://fc/b")
+        self.assertEqual(providers.stream_format(hinted, {"stream_id": "2"}), "hls")
         moved = edit([dict(b, max_streams=3), duplicate])
+        self.assertEqual(providers.stream_format(moved, {"stream_id": "2"}), "ts")
         self.assertEqual([l["id"] for l in moved["lines"][1:]], ["bridge-2", "bridge"])
         self.assertEqual(len(fastchannels.bridged(moved)), 2)
         self.app.refreshing.add(pid)
@@ -132,6 +136,9 @@ class ProviderTypeTests(ApiTestCase):
             retry.assert_called_once_with(pid)
             self.assertNotIn(pid, self.app.refresh_pending)
             self.assertNotIn(pid, self.app.refresh_results)
+            prior = {"state": "ok", "streams": 42}
+            self.app._refresh(created, prior)
+            self.assertEqual(self.app.refresh_results[pid], prior)
 
     def test_legacy_client_preserves_full_playlist_and_tune_limit(self):
         url = "http://fc/feeds/sports/m3u/charon/mixed"

@@ -422,15 +422,16 @@ class App:
             if provider_id in self.refreshing:
                 return {"provider": provider_id, "state": "running"}
             self.refreshing.add(provider_id)
-            self.refresh_results[provider_id] = dict(self.refresh_results.get(provider_id) or {},
+            previous = self.refresh_results.get(provider_id)
+            self.refresh_results[provider_id] = dict(previous or {},
                                                      state="running", started_at=now_iso())
         if wait:
-            return self._refresh(copy.deepcopy(provider))
-        threading.Thread(target=self._refresh, args=(copy.deepcopy(provider),), name="refresh-" + provider_id,
+            return self._refresh(copy.deepcopy(provider), previous)
+        threading.Thread(target=self._refresh, args=(copy.deepcopy(provider), previous), name="refresh-" + provider_id,
                          daemon=True).start()
         return {"provider": provider_id, "state": "running"}
 
-    def _refresh(self, provider):
+    def _refresh(self, provider, previous=None):
         pid = provider["id"]
         started = time.time()
         result = {"provider": pid, "name": provider.get("name", ""), "started_at": now_iso(), "at": now_iso()}
@@ -487,7 +488,11 @@ class App:
         with self.refresh_lock:
             self.refreshing.discard(pid)
             if result.get("stale"):
-                self.refresh_results.pop(pid, None)
+                current = next((p for p in self.store.get()["providers"] if p["id"] == pid), None)
+                if previous and current and current.get("type") == provider.get("type"):
+                    self.refresh_results[pid] = previous
+                else:
+                    self.refresh_results.pop(pid, None)
             else:
                 self.refresh_results[pid] = result
             retry = pid in self.refresh_pending
