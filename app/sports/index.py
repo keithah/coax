@@ -78,7 +78,7 @@ from app.guide import events
 from . import common, plugins, taxonomy
 from . import details as event_info
 from .guide import broadcast_stop, card_parts, end, estimated_card_end, session
-from .match import CARD_HOURS, SQUAD, _open_card, _words, whole_card
+from .match import CARD_HOURS, GUIDE_AHEAD, SQUAD, _country, _group_country, _open_card, _words, whole_card
 
 log = logging.getLogger("coax.sports.index")
 
@@ -345,12 +345,12 @@ def _days(now, zone):
 
 def _default_sources():
     """The real source functions; a module not built yet is left out (its source is skipped)."""
-    from . import sources
+    from . import dazn, sources
     triller = events.Trillertv()   # one schedule and page allowance shared by all days in this refresh
     found = {"espn": sources.espn_day, "espn_leagues": sources.espn_leagues,
              "sportsdb": lambda key, day: sources.sportsdb_day(key, day, triller=triller),
              "sportsdb_tv": sources.sportsdb_tv, "sportsdb_event": sources.sportsdb_event,
-             "sportsdb_search": sources.sportsdb_search}
+             "sportsdb_search": sources.sportsdb_search, "dazn": dazn.Schedule().broadcast}
     try:
         from . import justwatch
         found["justwatch"], found["justwatch_countries"] = justwatch.day, justwatch.countries
@@ -524,6 +524,73 @@ def _event_feeds(refs):
             yield (str(ref.get("provider")), str(ref.get("stream_id")), str(ref.get("name")))
 
 
+def _us_dazn(game, feeds):
+    """The US schedule needs a US broadcast or a proven DAZN stream with no contrary region."""
+    for cast in game["broadcasts"]:
+        if _country(cast.get("country")) == "US" and common._key(cast["name"]) in ("dazn", "dazn us", "dazn ppv"):
+            return True
+    for feed in feeds:
+        if not feed.get("evidence"):
+            continue
+        regions = {_country(feed.get("country"))}
+        named = False
+        for label in (feed.get("name") or "", feed.get("group") or ""):
+            regions.add(_group_country(label) or _country(label))
+            words = common._key(label).split()
+            if "dazn" in words:
+                named = True
+                # A region can follow the package name too ("DAZN UK 31").
+                i = words.index("dazn")
+                regions.update(_country(w) for w in words[max(0, i - 1):i + 2])
+        if named and regions <= {None, "US"}:
+            return True
+    return False
+
+
+def _dazn_time(game, feeds, now, read):
+    """Ask once per fixture during refresh only. DAZN can correct its own times, never a provider stop."""
+    if not (read and -GUIDE_AHEAD < game["start"] - now <= GUIDE_AHEAD and whole_card(game)
+            and _us_dazn(game, feeds)):
+        return
+    try:
+        answer = read(game)
+        if not answer:
+            return
+        main, stop = answer
+        if type(main) is not int or not game["start"] <= main <= game["start"] + CARD_HOURS * 3600:
+            return
+        if stop is not None and broadcast_stop(dict(game, main_start=main, guide_stop=stop)) is None:
+            return
+        game.update(main_start=main, _main_explicit=True)
+        return stop
+    except Exception as exc:  # noqa: BLE001 - an unavailable schedule must never lose a match
+        log.warning("DAZN broadcast time unavailable (%s)", type(exc).__name__)
+
+
+def _save_card_time(game, feeds, now, dazn):
+    """Use the guide first. Only DAZN's own saved times may be replaced by a DAZN recheck."""
+    provider = "guide_stop" in game
+    if not provider:
+        game["guide_stop"] = _dazn_time(game, feeds, now, dazn) or game.get("_dazn_stop")
+    if broadcast_stop(game) is None:
+        game.pop("guide_stop", None)
+    if "main_start" not in game and "guide_stop" not in game:
+        return None
+    saved = {k: game[k] for k in ("league_key", "start", "title", "main_start", "_main_explicit", "guide_stop")
+             if k in game}
+    if "guide_stop" in game:
+        if not provider:
+            saved["dazn"] = True
+        # A provider can keep the dated name in its slot after a short airing ended.
+        # Preserve only its identity so the Guide cannot fall back to the longer estimate.
+        fallback = estimated_card_end(dict(game, guide_stop=None))
+        if now < max(game["guide_stop"], fallback or 0):
+            refs = _event_feeds(feeds or game.get("_previous_sources"))
+            names = [key for key in refs if all("://" not in field for field in key)]
+            saved["feeds"] = names or game.get("_previous_feeds") or []
+    return saved
+
+
 def _kept_keys(con):
     """The key aliases (source "key") of the last build: {(source, old key, kind): key}."""
     return {(s, sid, kind): key for s, sid, kind, key in con.execute("SELECT * FROM alias WHERE source = 'key'")}
@@ -551,7 +618,8 @@ def refresh(config, now=None, sources=None, sleep=time.sleep, on_publish=None):
     """Read what is due from every source, then build the index again. sources: {"espn": day -> games,
     "justwatch": (country, day) -> games, "justwatch_countries": () -> [country], "sportsdb": (key, day) -> games,
     "sportsdb_tv": (key, day) -> {event id: [broadcast]}, "sportsdb_event": (key, event id) -> game,
-    "sportsdb_search": (key, title, day) -> games, "match": (config, games) -> {game key: [source]},
+    "sportsdb_search": (key, title, day) -> games, "dazn": game -> (main start, optional stop) or None,
+    "match": (config, games) -> {game key: [source]},
     "badge": [source] -> str or None}; a missing function skips its part. Never raises. on_publish, when given,
     runs after the intermediate (cold-start) publish too, so game channels can be planned from the ESPN-only
     index instead of waiting for the whole build (Dec 2026 review)."""
@@ -682,6 +750,8 @@ def _refresh(config, now, fns, sleep, on_publish=None):
                 g["_main_explicit"] = old.get("_main_explicit") is True
             if "guide_stop" in g:
                 g["_previous_feeds"] = old.get("feeds")
+                if old.get("dazn") is True:
+                    g["_dazn_stop"] = g.pop("guide_stop")
         if last and "match" in fns:
             try:
                 found = fns["match"](config, built["games"]) or {}
@@ -695,17 +765,10 @@ def _refresh(config, now, fns, sleep, on_publish=None):
         for g in built["games"]:
             open_card = _open_card(g)
             if open_card:
-                if broadcast_stop(g) is None:
-                    g.pop("guide_stop", None)
-                if "main_start" in g or "guide_stop" in g:
-                    clocks[g["key"]] = {k: g[k] for k in ("league_key", "start", "title", "main_start",
-                                                          "_main_explicit", "guide_stop") if k in g}
-                if "guide_stop" in g and now < max(g["guide_stop"], estimated_card_end(dict(g, guide_stop=None))):
-                    # A provider can keep the dated name in its slot after a short airing ended.
-                    # Preserve only its identity so the Guide cannot fall back to the longer estimate.
-                    refs = matched.get(g["key"], ([],))[0] or g.get("_previous_sources")
-                    feeds = [key for key in _event_feeds(refs) if all("://" not in field for field in key)]
-                    clocks[g["key"]]["feeds"] = feeds or g.get("_previous_feeds") or []
+                feeds = matched.get(g["key"], ([], None))[0]
+                clock = _save_card_time(g, feeds, now, fns.get("dazn") if last else None)
+                if clock:
+                    clocks[g["key"]] = clock
             if open_card or (g["sport"] == "Combat" and g.get("stop") and not g.get("final")):
                 if now >= end(g):
                     closed[g["key"]] = first

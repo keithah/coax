@@ -991,6 +991,70 @@ class SportsIndexTest(unittest.TestCase):
         self.refresh(NOW + 3 * H)
         self.assertNotIn("main_start", index.followed([], [], ["thesportsdb:900"])[0])
 
+    def test_dazn_corrections_follow_only_the_same_card_and_yield_to_the_provider_guide(self):
+        from app.sports import guide as sports
+
+        start = NOW + 4 * H
+        fight = dict(SDB, league="Boxing", league_id="boxing", sport="Combat", title="Devin Haney vs Liam Paro",
+                     start=start, teams=[], broadcasts=[{"name": "DAZN", "country": "United States"}])
+        self.fakes.sdb = {"20261211": [fight]}
+        lookup = mock.Mock(return_value=(start + 2 * H, None))
+        fns = dict(self.fakes.sources(), dazn=lookup)
+
+        def refresh(at):
+            index.refresh({"thesportsdb_key": "k"}, now=at, sources=fns, sleep=lambda s: None)
+            return index.followed([], [], ["thesportsdb:900"])[0]
+
+        game = refresh(NOW + H)
+        self.assertEqual((game["start"], game["main_start"], sports.end(game)), (start, start + 2 * H, start + 6 * H))
+        self.assertNotIn("guide_stop", game)
+        lookup.return_value = (start + 3 * H, start + 8 * H)
+        self.assertEqual(refresh(NOW + 2 * H)["guide_stop"], start + 8 * H)
+        lookup.return_value = (start + 3 * H, start + 5 * H)
+        self.assertEqual(refresh(NOW + 3 * H)["guide_stop"], start + 5 * H)
+        lookup.side_effect = OSError("unavailable")
+        with self.assertLogs("coax.sports.index", level="WARNING"):
+            self.assertEqual(refresh(start)["guide_stop"], start + 5 * H)
+
+        def provider(config, games):
+            for g in games:
+                if g["sport"] == "Combat":
+                    g["guide_stop"] = start + 6 * H
+            return {}
+        fns["match"] = provider
+        lookup.reset_mock(side_effect=True)
+        self.assertEqual(refresh(start + H)["guide_stop"], start + 6 * H)
+        lookup.assert_not_called()
+        fns["match"] = lambda *args: {}
+        self.assertEqual(refresh(start + 2 * H)["guide_stop"], start + 6 * H)
+        fight.update(title="Replacement", broadcasts=[])
+        self.assertNotIn("guide_stop", refresh(start + 3 * H))
+
+    def test_dazn_lookup_requires_a_nearby_open_whole_card_and_us_evidence(self):
+        from app.sports import dazn
+
+        self.assertIsInstance(index._default_sources()["dazn"].__self__, dazn.Schedule)
+        base = dict(SDB, league="Boxing", league_id="boxing", sport="Combat", teams=[], start=NOW + 2 * H)
+        feeds = {"1": ("DAZN US 1", "", True), "2": ("Fight TV", "DAZN", True),
+                 "3": ("DAZN UK 3", "", True), "4": ("DAZN 4", "Canada", True),
+                 "5": ("DAZN", "", False), "6": ("NotDAZN", "", True)}
+        rows = [dict(base, id=i, title="Fight " + i) for i in feeds]
+        us = [{"name": "DAZN", "country": "US"}]
+        rows.extend(dict(base, id=str(i), **({"title": "Show %d" % i, "broadcasts": us} | changes))
+                    for i, changes in enumerate((dict(title="UFC 334: Main Card"), dict(title="UFC 335: Prelims"),
+                                                 dict(final=True), dict(stop=NOW + 4 * H), dict(timed=False),
+                                                 dict(start=NOW + 2 * D), dict(sport="Tennis"),
+                                                 dict(broadcasts=[{"name": "DAZN", "country": "GB"}])), 10))
+        self.fakes.sdb = {"20261211": rows}
+        self.fakes.match = lambda *_: {"thesportsdb:" + k: [{"name": n, "group": g, "evidence": e}]
+                                       for k, (n, g, e) in feeds.items()}
+        lookup = mock.Mock(return_value=(NOW + 3 * H, NOW + 5 * H))
+        index.refresh({"thesportsdb_key": "k"}, now=NOW + H, sources=dict(self.fakes.sources(), dazn=lookup),
+                      sleep=lambda s: None)
+        self.assertEqual([c.args[0]["title"] for c in lookup.call_args_list], ["Fight 1", "Fight 2"])
+        self.assertEqual([g["guide_stop"] for g in index.followed([], [], ["thesportsdb:1", "thesportsdb:2"])],
+                         [NOW + 5 * H] * 2)
+
     def test_optional_failures_do_not_change_schedule_coverage(self):
         search = mock.Mock(return_value=None)
         fns = dict(self.fakes.sources(), sportsdb_search=search)
