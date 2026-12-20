@@ -82,6 +82,8 @@ LEADING = {"us", "usa", "uk", "gb", "au", "aus", "nz", "ie", "ca"}   # codes a g
 EVENT_SKIP = {"s", "at", "in", "and", "vs", "v", "presented", "by"}
 EVENT_SAME = {"mens": "men", "womens": "women"}
 HEAD = re.compile(r":| - | \| ")
+# A teamless event can give its date in parentheses, without a "vs" or an "@".
+CLOCK = re.compile(r"\d(?::\d{2}|\s*[ap]\.?m\b)", re.I)
 # Shows around a fight card that are not the card (the prelims and a multiview are); never proof of a teamless game
 # unless its own title says so. Two-team matching never reads these.
 NOT_CARD = re.compile(r"\b(?:weigh[\s-]?ins?|press\s+conference|countdown|embedded)\b", re.I)
@@ -350,7 +352,8 @@ class _Streams:
                     # and ask by the id as written, so case variants never merge onto one another.
                     self.by_tvg.setdefault((pid, raw), []).append(rec)
                     self.tvgs.setdefault(pid, set()).add(raw)
-                parsed = events.parse(_women(name), zone, now) if common._SIDES.search(name) else None
+                sides = common._SIDES.search(name)
+                parsed = events.parse(_women(name), zone, now) if sides or CLOCK.search(name) else None
                 # A tagged "8pm AEW Worlds End" has a clock and a day in the catalog's first-seen
                 # file. Never assign today's date to a leftover name or a renamed slot.
                 if rec["group"] in slots and (not parsed or parsed["kind"] == "undated"):
@@ -363,7 +366,7 @@ class _Streams:
                 if parsed and parsed.get("kind") in ("event", "undated") and len(parsed.get("sides") or []) == 2:
                     rec["sides"], rec["parsed"] = _both_women(name, parsed["sides"]), parsed
                     self._row(rec, rec["sides"], parsed)
-                elif common._SIDES.search(name):
+                elif sides:
                     rec["sides"], rec["parsed"] = _both_women(name, _sides(name)), {}
         self.tvgs = {pid: sorted(ids) for pid, ids in self.tvgs.items()}
 

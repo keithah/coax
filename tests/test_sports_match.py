@@ -501,6 +501,17 @@ class TeamlessTest(unittest.TestCase):
                   dict(fight, sport="Tennis"), dict(fight, teams=[{"name": "Haney"}, {"name": "Paro"}])):
             self.assertEqual(times(main, game=g), [])
 
+    def test_main_card_time_does_not_need_a_sides_separator(self):
+        g = event("ufc", "UFC 335: Oliveira vs. Lopes", UFC)
+        for date in ("(12 Dec 09:00 PM ET)", "@ 12 Dec 09:00 PM ET"):
+            rows = [stream(1, "PPV 01: UFC 335: Main Card " + date), stream(2, "Sports HD")]
+            main = mock.Mock()
+            with mock.patch.object(match.events, "parse", wraps=match.events.parse) as parse:
+                got = find([g], {3: {"streams": rows}}, on_main=main)["ufc"]
+            self.assertEqual([s["stream_id"] for s in got], [1], date)
+            main.assert_called_once_with(g, UFC + 4 * 3600, True)
+            self.assertEqual(parse.call_count, 1)
+
     def test_no_main_time_from_shows_stale_or_unproven_feeds(self):
         fight = dict(event("x", "Devin Haney vs Liam Paro", UFC), broadcasts=[cast("Fox")])
         rows = ["Fox", "DAZN 10: Haney vs Paro @ 11 Dec 08:00 PM ET", "Haney vs Paro",
