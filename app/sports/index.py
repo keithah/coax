@@ -1026,7 +1026,8 @@ def _has_details(con):
 
 def event_details():
     """Proven matches for the Guide's dated event rows, read once per rebuild. A reused slot must still
-    have the same name, including its time. Two games claiming the same row leave it alone."""
+    have the same name, including its time. Two games claiming the same row leave it alone. The sport
+    lets the Guide recognize a fight even when the provider names only the fighters."""
     def read(con):
         found = {}
         if not _has_details(con):
@@ -1044,7 +1045,7 @@ def event_details():
                     continue
                 key = (str(ref.get("provider")), str(ref.get("stream_id")), str(ref.get("name")))
                 end = start + (CARD_HOURS * 3600 if sport == "Combat" else NEAR)
-                found[key] = None if key in found else (start - NEAR, end, desc, image)
+                found[key] = None if key in found else (start - NEAR, end, desc, image, sport)
         return found
     return _read(read, {})
 

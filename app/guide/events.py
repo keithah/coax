@@ -63,8 +63,8 @@ import urllib.error
 import xml.etree.ElementTree as ET
 import zoneinfo
 
-from app.sports.common import (CARD_PART, CLOCK_NEAR, GENERIC_HOURS, OVERTIME, ZONES, _CARD_PART, _SIDES,  # noqa: F401
-                             _STOP, _key, _same_team, _zone)
+from app.sports.common import (CARD_PART, CLOCK_NEAR, FIGHT_PART, GENERIC_HOURS, OVERTIME, PPV_HOURS, ZONES,  # noqa: F401
+                               _CARD_PART, _SIDES, _STOP, _key, _same_team, _zone)
 
 log = logging.getLogger("coax.guide.events")
 
@@ -2916,7 +2916,7 @@ def game_airing(p, game, guide, zone, logo="", team_ids=True):
             "key": game_key(game.get("game_id") or "%s:%s" % (game["source"], game["id"]), p["notes"])}
 
 
-def _airing(p, game, guide, zone):
+def _airing(p, game, guide, zone, default_hours=GENERIC_HOURS):
     """What the airing says: Gracenote's own listing when the guide has the game, else what the name gives."""
     notes = "".join(" (%s)" % n for n in p["notes"])
     if game is not None:
@@ -2943,7 +2943,7 @@ def _airing(p, game, guide, zone):
                 "kickoff": espn["start"], "start": espn["start"] - START_PAD, "stop": espn["start"] + datetime.timedelta(hours=GENERIC_HOURS),
                 "categories": [espn["genre"]] + list(CATEGORIES), "live": True, "new": True, "teams": [],
                 "key": p["key"]}
-    title, genre, hours = LEAGUES.get(p["league"], (p["event"], "", GENERIC_HOURS))
+    title, genre, hours = LEAGUES.get(p["league"], (p["event"], "", default_hours))
     # A game only the provider carries: its team ids let a team pass record it.
     return {"title": title, "name": p["event"], "desc": p["event"] + notes,
             "image": guide.espn.logo(p["league"], p), "kickoff": p["start"], "start": p["start"] - START_PAD,
@@ -2954,6 +2954,18 @@ def _airing(p, game, guide, zone):
 
 # The hours before an event ("6:00 PM PST / 9:00 PM EST: ...", "Sat 6:00 ...") and a team channel's filler.
 _NOT_A_PROGRAM = re.compile(r"^(?:(?:[a-z]{3} )?\d{1,2}:\d\d [ap]m [a-z]{2,5} / |no (?:event|game) (?:scheduled|today))", re.I)
+
+
+def _main_ppv(name, sport):
+    """A main broadcast by label or proven fight match. Check the whole name, including notes and replay tags."""
+    if sport and sport != "Combat":
+        return False
+    text = _key(name)
+    if not sport and not re.search(r"\b(?:ppv|pay ?per ?view|main ?card)\b", text):
+        return False
+    parts = re.sub(r"\bmain ?card\b", "", text)
+    return not (_REPLAY.search(text) or _CARD_PART.search(parts) or FIGHT_PART.search(parts)
+                or re.search(r"\b(?:buy ?in|(?:pre|post) ?show|press)\b", parts))
 
 
 def stream_airing(config, provider, stream, now=None, memo=None):
@@ -2990,8 +3002,6 @@ def stream_airing(config, provider, stream, now=None, memo=None):
             p = state["parsed"]
             if p is not None and state.get("resolved") and p["kind"] in ("event", "untimed"):
                 airing = game_airing(p, state["resolved"], guide, zone)
-            elif p is not None and p["kind"] == "event":
-                airing = _airing(p, guide.match(p), guide, zone)
             elif p is None or p["kind"] == "untimed":
                 title = p["event"] if p is not None else name.strip()
                 if title and (p is not None or state["visible"]):
@@ -3000,16 +3010,22 @@ def stream_airing(config, provider, stream, now=None, memo=None):
                               "start": hour, "stop": hour + datetime.timedelta(hours=FILLER_HOURS)}
     elif any(c.isdigit() for c in name):    # a dated event needs a date and a time: most names have no digit
         p = parse(name, zone, now)
-        if p is not None and p["kind"] == "event":
-            airing = _airing(p, guide.match(p), guide, zone)
-    card = fight_card(p, guide, now) if airing is not None else ""
-    if airing is not None and p is not None:
+    details = None
+    if p is not None and p["kind"] == "event":
         key = (str(provider.get("id")), str(stream.get("stream_id")), name)
         details = memo.get("event_details", {}).get(key)
+        if details and not details[0] <= p["start"].timestamp() <= details[1]:
+            details = None
+        if airing is None:
+            sport = details[4] if details and len(details) > 4 else None
+            hours = PPV_HOURS if _main_ppv(name, sport) else GENERIC_HOURS
+            airing = _airing(p, guide.match(p), guide, zone, default_hours=hours)
+    card = fight_card(p, guide, now) if airing is not None else ""
+    if airing is not None and p is not None:
         notes = "".join(" (%s)" % n for n in p["notes"])
         needs_text = not card and (not airing["desc"] or airing["desc"] == p["event"] + notes)
-        if details and p["kind"] == "event" and details[0] <= p["start"].timestamp() <= details[1]:
-            _, _, summary, picture = details
+        if details:
+            _, _, summary, picture = details[:4]
             if needs_text and summary:
                 card = summary + notes
             airing["image"] = airing["image"] or picture

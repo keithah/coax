@@ -1,5 +1,6 @@
 import datetime
 import glob
+import json
 import os
 import sqlite3
 import tempfile
@@ -1325,6 +1326,53 @@ class EventIndexTest(unittest.TestCase):
         _channels, found = self.programs()
         chicago = datetime.timezone(datetime.timedelta(hours=-6))
         self.assertEqual(found["p1/1"][0].start, int(datetime.datetime(2026, 12, 6, 13, tzinfo=chicago).timestamp()))
+
+    def test_proven_fight_feeds_get_four_hours_from_their_own_main_start(self):
+        from app.sports import index as sports
+        self.now = datetime.datetime(2026, 12, 19, 23, 30, tzinfo=NY)
+        start = int(datetime.datetime(2026, 12, 20, 1, tzinfo=datetime.timezone.utc).timestamp())
+        streams = [{"name": "DAZN US 31: Haney vs. Paro @ 19 Dec 08:00 PM ET", "group": "Other"},
+                   {"name": "LIVE EVENT 06 - 8pm Haney v Paro"},
+                   {"name": "LIVE EVENT 05 - 6pm Prelims Haney v Paro"},
+                   {"name": "DAZN US 32: Haney vs. Paro @ 19 Dec 08:00 PM ET"},
+                   {"name": "PPV 03: Otter vs. Badger @ 19 Dec 08:00 PM ET"},
+                   {"name": "DAZN US 33: Haney vs. Paro @ 20 Dec 08:00 PM ET"}]
+        db = sqlite3.connect(sports.path())
+        self.addCleanup(db.close)
+        db.executescript(sports._SCHEMA)
+        for sport, at, ids in (("Combat", start - 7200, [1, 2, 3, 4, 6]), ("Soccer", start, [5])):
+            refs = [{"provider": "p1", "stream_id": str(i), "name": streams[i - 1]["name"],
+                     "evidence": "match" if i != 4 else ""} for i in ids]
+            db.execute("INSERT INTO league (key, sport) VALUES (?, ?)", (sport, sport))
+            db.execute("INSERT INTO game (key, league_key, start, timed, description, image) VALUES (?, ?, ?, 1, ?, '')",
+                       (sport, sport, at, "From the schedule."))
+            db.execute("INSERT INTO sources VALUES (?, ?, '')", (sport, json.dumps(refs)))
+        db.commit()
+        self.build(streams, tags={"G": {"kind": "slots", "zone": "America/New_York"}})
+        found = self.programs()[1]
+        for key in ("p1/1", "p1/2"):
+            [p] = found[key]
+            self.assertEqual((p.start, p.stop, p.desc), (start, start + 4 * 3600, "From the schedule."))
+        for key in ("p1/3", "p1/4", "p1/5", "p1/6"):
+            [p] = found[key]
+            self.assertEqual(p.stop - p.start, 3 * 3600)
+
+    def test_explicit_ppv_main_broadcast_excludes_other_shows(self):
+        titles = {"UFC 334 Main Card": 4, "Haney vs. Paro": 4, "Haney vs. Paro (Early Prelims)": 3,
+                  "Haney vs. Paro (Buy-In)": 3, "UFC 334 Press Conference": 3, "UFC 334 Main Card (Replay)": 3}
+        self.build([{"name": f"PPV {i:02d}: {title} @ 06 Dec 08:00 PM ET"} for i, title in enumerate(titles, 1)])
+        found = self.programs()[1]
+        for i, (title, hours) in enumerate(titles.items(), 1):
+            [p] = found[f"p1/{i}"]
+            self.assertEqual(p.stop - p.start, hours * 3600, title)
+
+    def test_ppv_keeps_a_guide_stop_even_when_it_is_three_hours(self):
+        end = self.now + datetime.timedelta(hours=3)
+        game = dict(title="Boxing", event="Haney vs. Paro", genres=[], categories=[], summary="",
+                    image="", start=self.now, stop=end, live=True, new=True)
+        with mock.patch.object(events.Guide, "match", return_value=game):
+            self.build([{"name": "PPV 03: Haney vs. Paro @ 06 Dec 09:00 AM ET"}])
+        self.assertEqual(self.programs()[1]["p1/1"][0].stop, end.timestamp())
 
     def test_provider_guide_fills_the_named_segment_without_changing_its_time(self):
         start = int(self.now.timestamp())
