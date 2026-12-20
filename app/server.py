@@ -837,15 +837,15 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     """A sports index game for the browser: only the listed fields, its league and teams marked "in_guide" from
     follows (league keys, team keys), each stream source cut to who carries it and why, a motorsport game's
     "session" and its league's "sessions" (from picked, app.sports.guide.sessions; None when not in the guide),
-    and "watch": the Guide page row and feed of its best source that is not 4K (else the best), None without one. The
+    and "watch": the Guide page row and feed of its best non-UHD source, None without one. The
     stream id is the one the Guide page's rows and the watch page's address already carry; URLs and credentials never
     leave the server."""
-    sources = g["sources"]
     match = lazy("app.sports.match")
-    uhd = match.UHD
+    # A cached index can still contain UHD feeds until the next successful match.
+    sources = [s for s in g["sources"] if not match.is_uhd(s)]
     # the networks carrying it, by the matcher's US-for-display rule, de-duplicated there
     on = [c["name"] for c in match.us_broadcasts(g.get("broadcasts"))]
-    best = next((s for s in sources if not uhd.search(s.get("name") or "")), sources[0] if sources else None)
+    best = sources[0] if sources else None
     watch = None
     if best and best.get("provider") and best.get("stream_id") not in (None, ""):
         pid, sid = str(best["provider"]), str(best["stream_id"])
@@ -861,7 +861,7 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     return {"key": g["key"], "start": g["start"], "stop": g["stop"], "title": g["title"], **more,
             "timed": g.get("timed", True), "final": bool(g.get("final")),
             "league": {**g["league"], "in_guide": g["league"].get("key") in follows[0], **league},
-            "teams": [{**t, "in_guide": t.get("key") in follows[1]} for t in g["teams"]], "badge": g["badge"], "on": on,
+            "teams": [{**t, "in_guide": t.get("key") in follows[1]} for t in g["teams"]], "badge": match.badge(sources), "on": on,
             "sources": [{"provider": s.get("provider_name") or s.get("provider") or "",
                          "provider_id": str(s.get("provider") or ""), "provider_kind": s.get("provider_kind") or "",
                          "name": s.get("name") or "",

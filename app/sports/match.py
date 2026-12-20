@@ -44,12 +44,12 @@ WORDS = {"net": "network", "ntwk": "network", "chnl": "channel", "chan": "channe
 ALIASES = {"fox sports 1": "fs1", "fox sports 2": "fs2", "espn 2": "espn2", "espnu": "espnu", "the cw": "cw",
            "cbs sports network": "cbssn", "cbs sports": "cbssn", "nfl net": "nfl network",
            "paramount": "paramount+", "big ten network": "btn", "nbc sports ba": "nbc sports bay area",
-           "nbc sports bo": "nbc sports boston", "paramount+ essential": "paramount+"}
+           "nbc sports bo": "nbc sports boston", "paramount+ essential": "paramount+", "peacock premium": "peacock"}
 PACKAGES = {"peacock", "paramount+", "kayo", "dazn", "espn+", "prime video", "amazon prime video", "apple tv",
             "apple tv+", "fubo", "max", "stan sport", "optus sport", "sling", "nfl+", "mlb tv", "nba league pass",
             "nhl tv", "tsn+", "sportsnet+", "fox one", "foxtel", "now", "sky go", "jiocinema", "jiohotstar", "hotstar",
             "netflix", "ppv"}   # a live event carried only there (WWE on Netflix, a PPV fight): a schedule may list it as a plain channel, not "streaming"
-UHD = re.compile(r"\b(?:4k|uhd|2160p?)\b", re.I)    # a 4K/UHD feed: never picked automatically (here or in hub failover)
+UHD = re.compile(r"\b(?:4k|uhd|ultra ?hd|(?:3840x)?2160(?:p(?:50|60)?)?)\b", re.I)    # a 4K/UHD feed: never picked automatically (here or in hub failover)
 QUALITY = re.compile(r"\b(?:4k|uhd|2160p?|fhd|hd|sd|hevc|h265|1080p?|720p?|60fps|50fps|raw|backup|east|feed)\b", re.I)
 BRACKETS = re.compile(r"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}")
 # "classic" alone is a tournament name (World Baseball Classic, Winter Classic), not a replay: only replay wording counts.
@@ -60,6 +60,9 @@ WOMEN = re.compile(r"\(\s*w\s*\)|\b(?:lionesses|femenino|feminino|femenil|frauen
 NCAA_WOMEN = re.compile(r"\bncaaw\b", re.I)
 SQUAD = {"women", "womens", "ladies", "u17", "u18", "u19", "u20", "u21", "u23", "b", "ii", "reserves", "res"}
 VAGUE = {"united", "city"}
+# Short names on Peacock event feeds. Compare whole sides only, after checking the squad.
+CLUB_NAMES = {"man city": "manchester city", "man united": "manchester united",
+              "nott m forest": "nottingham forest", "spurs": "tottenham hotspur"}
 PREFIX = re.compile(r"^\s*\[?([A-Za-z]{2,3})\]?\s*[:|│｜\]]")
 COUNTRIES = {"us": "US", "usa": "US", "united states": "US", "uk": "GB", "gb": "GB", "united kingdom": "GB",
              "england": "GB", "scotland": "GB", "wales": "GB", "au": "AU", "aus": "AU", "australia": "AU",
@@ -83,6 +86,11 @@ NOT_CARD = re.compile(r"\b(?:weigh[\s-]?ins?|press\s+conference|countdown|embedd
 FIGHT_PART = re.compile(r"\b(?:prelims?|preliminar(?:y|ies)|under[\s-]?card|(?:pre|post)[\s-]?fight)\b", re.I)
 FIGHT_FEED = re.compile(r"(?:hd|sd|fhd|uhd|4k|1080p?|720p?|english|(?:en |in )?(?:%s))" % events.LANGUAGE, re.I)
 CARD_HOURS = 7      # a card from its first prelims: UFC 335's main card began 4 h after (Dec 12, 2026: 5 and 9 PM ET)
+
+
+def is_uhd(stream):
+    """A quality tag on the feed or its group. Normalize provider typography such as Uᴴᴰ."""
+    return any(UHD.search(common._key(str(stream.get(k) or ""))) for k in ("name", "group"))
 
 
 def _event_words(text):
@@ -215,7 +223,8 @@ def _same_team(side, team):
     a, b = _words(side), _words(team)
     if SQUAD.intersection(a) != SQUAD.intersection(b) or not set(a) - VAGUE - SQUAD or not set(b) - VAGUE - SQUAD:
         return False
-    return common._same_team(" ".join(a), " ".join(b))
+    left, right = " ".join(a), " ".join(b)
+    return common._same_team(left, right) or CLUB_NAMES.get(left) == right or CLUB_NAMES.get(right) == left
 
 
 def _same(sides, teams):
@@ -271,7 +280,7 @@ class _Streams:
                 name = str(s.get("name") or "")
                 if NOT_LIVE.search(name):
                     continue   # a replay or highlights is never the game
-                if UHD.search(name):
+                if is_uhd(s):
                     continue   # a 4K/UHD feed is never picked for a game, by any tier (a 4K stream a user
                                # adds to a channel by hand still plays on that channel; automatic choice skips it)
                 rec = {"rank": rank, "order": order, "provider": pid, "provider_name": prov.get("name") or str(pid),
@@ -366,8 +375,7 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
 
     A source's "evidence" is true for proof (an event row with both teams and a time that agrees, a guide program
     naming both teams within 30 min of the start) and false for a guess (broadcaster channel, package group).
-    Within one provider, proof comes before guesses, and an HD stream before a 4K one (4K only when nothing else
-    carries the game)."""
+    Within one provider, proof comes before guesses. UHD feeds are never candidates."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     streams = _Streams(config, catalogs, common._zone(config), now, stations)
     packages = {}
@@ -439,8 +447,7 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
             k = (str(rec["provider"]), str(rec["stream_id"]))
             if k not in best or (not hit[1], hit[2]) < (not best[k][1], best[k][2]):
                 best[k] = hit
-        ranked = sorted(best.values(), key=lambda h: (h[0]["rank"], not h[1], bool(UHD.search(h[0]["name"])),
-                                                         h[2], h[0]["order"]))
+        ranked = sorted(best.values(), key=lambda h: (h[0]["rank"], not h[1], h[2], h[0]["order"]))
         out[game["key"]] = [{f: rec[f] for f in ("provider", "provider_name", "provider_kind", "stream_id", "name", "group")}
                             | {"why": why, "evidence": evidence} for rec, evidence, _tier, why in ranked]
     return out
@@ -455,7 +462,7 @@ def _guide_streams(streams, pid, channel):
 
 def _guide(guide, streams, game, teams):
     """Programs naming both teams that start within 30 min of the game, mapped to the provider's streams by tvg-id.
-    The search asks for each team's longest word; the title must then give both teams."""
+    The search asks for each team's longest word. The title or subtitle must then give both teams."""
     words = [max(set(_words(t)) - SQUAD, key=len, default="") for t in teams]
     if not all(words):
         return []
@@ -464,8 +471,12 @@ def _guide(guide, streams, game, teams):
     for pid, reader in guide.items():
         for prog in reader.search(" ".join(words), streams.tvgs.get(pid, []), game["start"] - near,
                                   game["start"] + near, 20):
-            sides = _both_women(prog.title, _sides(prog.title))
-            if abs(prog.start - game["start"]) > near or NOT_LIVE.search(prog.title) or not (sides and _same(sides, teams)):
+            subtitle = getattr(prog, "subtitle", "") or ""
+            label = prog.title + " " + subtitle
+            if abs(prog.start - game["start"]) > near or NOT_LIVE.search(label) or UHD.search(common._key(label)):
+                continue
+            sides = _both_women(label, _sides(prog.title) or _sides(subtitle))
+            if not sides or not _same(sides, teams):
                 continue
             hits += [(rec, prog) for rec in _guide_streams(streams, pid, prog.channel)]
     return hits

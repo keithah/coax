@@ -34,7 +34,7 @@ from app import config as configmod
 from app.guide import events
 
 from . import common, guide
-from .match import UHD
+from .match import is_uhd
 
 log = logging.getLogger("coax.sports.channels")
 
@@ -132,8 +132,8 @@ def with_stored(games, stored=None):
 
 
 def _streams(parts, config):
-    """The parts' sources once each as {provider, stream_id}, in provider priority. No 4K/UHD/2160 stream unless the
-    game has nothing else: they are often refused to the device with an error picture that plays as good video (Fubo's
+    """The parts' sources once each as {provider, stream_id}, in provider priority. Skip even a lone UHD source.
+    Such feeds are often refused to the device with an error picture that plays as good video (Fubo's
     "Unable to stream in 4K"), so no failover leaves it, and the tune's provider priority put one first. A stream
     disabled on a config channel is left out (Dec 2026 review): match excludes disabled refs when it runs, but its
     answer is snapshotted here, so a stream disabled mid-hour stayed playable until the next match."""
@@ -144,11 +144,10 @@ def _streams(parts, config):
     for g in parts:
         for s in g.get("sources") or []:
             k = (str(s.get("provider")), str(s.get("stream_id")))
-            if s.get("stream_id") in (None, "") or k in seen or k in off:
+            if s.get("stream_id") in (None, "") or k in seen or k in off or is_uhd(s):
                 continue
             seen.add(k)
             found.append(s)
-    found = [s for s in found if not UHD.search(s.get("name") or "")] or found
     # Stored refs carry no name and arrive in the plan's order already, so an all-stored list keeps it (CodeRabbit
     # review).
     if any(s.get("name") for s in found):

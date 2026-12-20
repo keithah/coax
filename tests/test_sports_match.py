@@ -33,6 +33,42 @@ def find(games, catalogs, config=CONFIG, **kw):
 
 
 class FindTest(unittest.TestCase):
+    def test_peacock_short_club_names_match_both_sides_before_iptv(self):
+        for home, away, listing, package in (
+                ("Manchester City", "Hull City", "Man City v. Hull City", "Peacock"),
+                ("Liverpool", "Tottenham Hotspur", "Liverpool v. Spurs", "Peacock Premium"),
+                ("Nottingham Forest", "Everton", "Nott'm Forest v. Everton", "Peacock"),
+                ("Arsenal", "Manchester United", "Arsenal v. Man United", "Peacock Premium")):
+            with self.subTest(listing=listing):
+                cats = {1: {"streams": [stream(1, listing, "Peacock"), stream(2, listing + " (4K)", "Peacock"),
+                                        stream(3, "Man United v. Hull City", "Peacock"),
+                                        stream(4, "Man City Women v. Hull City Women", "Peacock")]},
+                        3: {"streams": [stream(5, "NBCSN")]}}
+                g = game(teams=(away, home), casts=[cast(package, "streaming"), cast("NBCSN")])
+                self.assertEqual([s["stream_id"] for s in find([g], cats)["g1"]], [1, 5])
+
+    def test_matchup_in_guide_subtitle_checks_time_squad_and_replays(self):
+        Program = namedtuple("Program", "channel start title subtitle")
+        title, sides = "Premier League Soccer", "Manchester City vs Hull City"
+        programs = [Program("main", KICKOFF - 600, title, sides),
+                    Program("other", KICKOFF, title, "Manchester United vs Hull City"),
+                    Program("late", KICKOFF + 3600, title, sides),
+                    Program("women", KICKOFF, "Women's Super League", sides),
+                    Program("replay", KICKOFF, title, sides + " (Replay)"),
+                    Program("ultra", KICKOFF, title, sides + " (4K)")]
+        reader = mock.Mock()
+        reader.search.return_value = programs
+        cats = {1: {"streams": [stream(p.channel, "NBC Sports 1", tvg=p.channel) for p in programs]}}
+        hits = find([game(teams=("Hull City", "Manchester City"))], cats, guide={1: reader})["g1"]
+        self.assertEqual([(s["stream_id"], s["evidence"]) for s in hits], [("main", True)])
+
+    def test_uhd_variants_are_not_sports_sources(self):
+        names = ["ESPN Uᴴᴰ", "Sky Ultra HD 1", "Ultra-HD", "UltraHD", "2160p50", "3840x2160", "ESPN FHD"]
+        cats = {3: {"streams": [stream(i, "Arsenal v. Bournemouth (" + name + ")", "Peacock")
+                                for i, name in enumerate(names)] + [stream(7, "US: NBCSN", "EN | 4K UHD")]}}
+        hits = find([game(casts=[cast("Peacock"), cast("NBCSN")])], cats)["g1"]
+        self.assertEqual([s["stream_id"] for s in hits], [6])
+
     def test_peacock_event_row_for_peacock_broadcast(self):
         cats = {3: {"streams": [stream(7, "Arsenal v. Bournemouth", "US| Peacock Events"),
                                 stream(8, "Chelsea v. Everton", "US| Peacock Events")]}}

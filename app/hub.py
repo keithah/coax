@@ -240,22 +240,15 @@ def _tc_preset(cfg, provider):
 
 
 def _is_uhd(provider_id, stream):
-    """True when this stream is a 4K/UHD feed, by the name it carries (the ref's own, else the catalog's).
+    """True when this stream is a 4K/UHD feed, by its name or group (the ref's own, else the catalog's).
     Fail-soft: a name that cannot be read is not 4K, so nothing is ever skipped for want of a lookup.
-    The one definition is app.sports.match.UHD, shared with the sports matcher."""
-    name = str((stream or {}).get("name") or "")
-    if not name:
-        try:
-            from app.providers import catalog
-            found = catalog.find_stream(provider_id, (stream or {}).get("stream_id"))
-            name = str((found or {}).get("name") or "")
-        except Exception:  # noqa: BLE001
-            return False
-    if not name:
-        return False
+    The one definition is app.sports.match.is_uhd, shared with the sports matcher."""
     try:
-        from app.sports.match import UHD
-        return bool(UHD.search(name))
+        from app.sports.match import is_uhd
+        if not stream.get("name"):
+            from app.providers import catalog
+            stream = catalog.find_stream(provider_id, stream.get("stream_id")) or stream
+        return is_uhd(stream)
     except Exception:  # noqa: BLE001
         return False
 
@@ -1633,7 +1626,11 @@ class Hub:
         providers = self._providers(cfg)
         # Health before preference (CodeRabbit review, PR #48): a just-failed FastChannels feed must not
         # outrank a healthy IPTV one at tune time; the provider rank breaks ties among the healthy.
-        cands = sorted(self._candidates(channel_cfg, providers),
+        streams = self._candidates(channel_cfg, providers)
+        if channel_cfg.get("game") is not None:
+            # Stored game refs have no names and may predate a catalog change or a new quality rule.
+            streams = ((s, p) for s, p in streams if not _is_uhd(p.get("id"), s))
+        cands = sorted(streams,
                        key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
                                        _provider_rank(sp[1])))

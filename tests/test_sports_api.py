@@ -158,7 +158,10 @@ class SportsApiCase(SportsBase):
         base = {"key": "g", "start": 0, "stop": None, "title": "", "league": {}, "teams": [], "badge": "iptv"}
         pick = lambda *s: servermod.sports_game({**base, "sources": list(s)})["watch"]["stream_id"]
         self.assertEqual(pick(src("1", "US: FOX 4K"), src("2", "US: FOX HD")), "2")
-        self.assertEqual(pick(src("1", "US: FOX UHD")), "1")                    # 4K only when nothing else
+        old = servermod.sports_game({**base, "sources": [src("1", "US: FOX UHD"), src("2", "Sky Ultra HD 1")]})
+        self.assertIsNone(old["watch"])
+        self.assertIsNone(old["badge"])
+        self.assertEqual(old["sources"], [])
         self.assertEqual(pick(src("3", "Peacock 01"), src("4", "FOX")), "3")
 
     def test_on_lists_the_us_networks(self):

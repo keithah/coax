@@ -4,6 +4,7 @@ import os
 import threading
 import time
 import unittest
+from unittest import mock
 
 from app import hub as hubmod
 from tests.fixtures.hub.support import EngineCommand, Reader, channel, config, fake_stream_url, provider
@@ -788,6 +789,21 @@ class CrossEngineFailoverTest(unittest.TestCase):
 
 
 class RankedFailoverTest(unittest.TestCase):
+    def test_saved_game_refs_recheck_quality_but_manual_channels_still_tune(self):
+        feeds = [("p1", "a"), ("p1", "b"), ("p1", "c")]
+        cfg = config([provider("p1", 0)], [dict(channel(1, feeds), game={"key": "match"}), channel(2, feeds)])
+        hub, _ = make(cfg)
+        labels = {"a": "Sky Ultra HD 1", "b": "ESPN Uᴴᴰ", "c": "ESPN FHD"}
+        with mock.patch("app.providers.catalog.find_stream", side_effect=lambda pid, sid: {"name": labels[sid]}):
+            session = hub.open("uuid-1", "ip", "ua")
+            self.addCleanup(session.close)
+            self.assertEqual(session.stream_id, "c")
+            self.assertEqual(hub.backup_urls(1), ["fake://p1/l1/c"])
+            manual = hub.open("uuid-2", "ip", "ua")
+            self.addCleanup(manual.close)
+            self.assertEqual(manual.stream_id, "a")
+            self.assertEqual(hub.backup_urls(2), ["fake://p1/l1/a", "fake://p1/l1/c"])
+
     def test_failover_list_in_score_order_playing_first(self):
         cfg = config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b"), ("p1", "c")])])
         hub, _ = make(cfg)
