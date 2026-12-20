@@ -25,6 +25,7 @@ from app import server as servermod
 from app.channels_dvr import DvrError
 # Imported before any test puts its stub catalog in sys.modules: schedule takes atomic_write_json from the real one.
 from app.guide import schedule
+from app.guide import output as real_output
 from app.guide.gracenote import explicit_callsign as _real_explicit_callsign
 
 STUB_NAMES = ("app.providers.catalog", "app.providers.scheduler", "app.guide.output", "app.guide.gracenote",
@@ -65,6 +66,7 @@ def make_stubs(data_dir):
         return next((st for st in data.get("streams") or [] if str(st.get("stream_id")) == str(stream_id)), None)
 
     catalog.load, catalog.refresh, catalog.stream_url = load, refresh, stream_url
+    catalog.cache_path = path
     catalog.find_stream = find_stream
 
     providers_pkg = types.ModuleType("app.providers")
@@ -77,6 +79,11 @@ def make_stubs(data_dir):
     providers_pkg.test_connection = test_connection
 
     output = types.ModuleType("app.guide.output")
+    # Check group edits against the fixture catalog even when running this module on its own.
+    output.in_tv_only_group = real_output.in_tv_only_group
+    output.listed_channels = real_output.listed_channels
+    output.games = real_output.games
+    output.remember_tv_groups = real_output.remember_tv_groups
     output.m3u = lambda cfg, lineup, *a, **k: "#EXTM3U\n" + "".join(
         "#EXTINF:-1,%s\n%s/stream/%s.ts\n" % (c["name"], cfg["server"]["base_url"], c["uuid"])
         for c in cfg["channels"] if c["id"] in next(l for l in cfg["lineups"] if l["id"] == lineup)["channels"])
@@ -254,10 +261,14 @@ class EventGroupRoutes(ApiTestCase):
     def guides(self):
         return [(c["guide"]["mode"], c["guide"].get("station_id")) for c in self.store.get()["channels"]]
 
-    def put_groups(self, groups=("US| NEWS",), tags=None, query=""):
+    def put_groups(self, groups=("US| NEWS",), tags=None, query="", tv_only=None, tv_changes=None):
         body = {"groups": list(groups)}
         if tags is not None:
             body["event_groups"] = tags
+        if tv_only is not None:
+            body["tv_only_groups"] = tv_only
+        if tv_changes is not None:
+            body["tv_only_changes"] = tv_changes
         return self.request("PUT", "/api/providers/p1/groups" + query, body)
 
     def test_get_groups_reports_event_tag(self):
@@ -273,13 +284,52 @@ class EventGroupRoutes(ApiTestCase):
         status, groups, _ = self.request("GET", "/api/providers/p1/groups")
         self.assertEqual(status, 200)
         gone = [g for g in groups["groups"] if g["name"] == "US| GONE"]
-        self.assertEqual(gone, [{"name": "US| GONE", "count": 0, "selected": False, "event": tag}])
+        self.assertEqual(gone, [{"name": "US| GONE", "count": 0, "selected": False, "event": tag,
+                                 "tv_only": False}])
 
     def test_save_stores_event_groups(self):
         status, out, _ = self.put_groups(tags={"US| NEWS": {"kind": "teams", "league": "nfl"}, "": {}})
         self.assertEqual(status, 200, out)
         self.assertEqual(self.store.get()["providers"][0]["event_groups"],
                          {"US| NEWS": {"kind": "teams", "league": "nfl"}})
+
+    def test_tv_only_groups_save_and_show_in_get(self):
+        status, out, _ = self.put_groups(tv_only=["US| SPORTS", "US| SPORTS", ""])
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.store.get()["providers"][0]["tv_only_groups"], ["US| SPORTS"])
+        by_name = {g["name"]: g["tv_only"] for g in self.request("GET", "/api/providers/p1/groups")[1]["groups"]}
+        self.assertEqual(by_name, {"US| NEWS": False, "US| SPORTS": True})
+        status, out, _ = self.put_groups(tv_only=["US| NEWS", "US| NEWS"])
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.store.get()["providers"][0]["tv_only_groups"], ["US| NEWS"])
+        status, out, _ = self.put_groups(tv_only="US| NEWS")
+        self.assertEqual(status, 400, out)
+        status, out, _ = self.put_groups(tv_only=[1])
+        self.assertEqual(status, 400, out)
+
+    def test_tv_only_group_changes_keep_other_dialog_edits(self):
+        self.put_groups(tv_only=["US| GONE"])
+        # A second dialog marks Sports while the first is editing News and clearing a vanished group.
+        self.assertEqual(self.put_groups(tv_changes={"US| SPORTS": True})[0], 200)
+        changes = {"US| NEWS": True, "US| GONE": False}
+        self.assertEqual(self.put_groups(tv_changes=changes, query="?dry_run=1")[0], 200)
+        self.assertCountEqual(self.store.get()["providers"][0]["tv_only_groups"], ["US| GONE", "US| SPORTS"])
+        self.assertEqual(self.put_groups(tv_changes=changes)[0], 200)
+        self.assertCountEqual(self.store.get()["providers"][0]["tv_only_groups"], ["US| NEWS", "US| SPORTS"])
+
+    def test_omitting_tv_only_group_changes_preserves_flags(self):
+        self.put_groups(tv_only=["US| NEWS"])
+        self.assertEqual(self.put_groups(groups=())[0], 200)
+        self.assertEqual(self.store.get()["providers"][0]["tv_only_groups"], ["US| NEWS"])
+
+    def test_invalid_tv_only_group_changes_are_refused(self):
+        self.put_groups(tv_only=["US| NEWS"])
+        for changes in (None, [], {" ": True}, {"US| NEWS": 0}, {"US| NEWS": "false"}):
+            with self.subTest(changes=changes):
+                body = {"groups": [], "tv_only_changes": changes}
+                self.assertEqual(self.request("PUT", "/api/providers/p1/groups", body)[0], 400)
+        self.assertEqual(self.put_groups(tv_only=[], tv_changes={"US| NEWS": False})[0], 400)
+        self.assertEqual(self.store.get()["providers"][0]["tv_only_groups"], ["US| NEWS"])
 
     def test_groups_carry_a_suggestion_only_while_untagged(self):
         cat = {"fetched_at": "2026-01-01T00:00:00Z", "groups": ["Raccoon Pass", "US| NEWS"], "streams": [
@@ -581,9 +631,10 @@ class ProviderRoutes(ApiTestCase):
         self.refreshed_provider()
         status, groups, _ = self.request("GET", "/api/providers/p1/groups")
         self.assertEqual(status, 200)
-        self.assertEqual(groups["groups"], [{"name": "US| NEWS", "count": 2, "selected": True, "event": None},
+        self.assertEqual(groups["groups"], [{"name": "US| NEWS", "count": 2, "selected": True,
+                                             "event": None, "tv_only": False},
                                             {"name": "US| SPORTS", "count": 1, "selected": False,
-                                             "event": None}])
+                                             "event": None, "tv_only": False}])
         status, page, _ = self.request("GET", "/api/catalog/streams")
         self.assertEqual(page["total"], 2)
         status, page, _ = self.request("GET", "/api/catalog/streams?q=cnn&provider=p1")
@@ -1418,7 +1469,14 @@ class DvrAdminBackupRoutes(ApiTestCase):
             "Content-Type": "application/zip",
             "Content-Length": str(sum(len(c) for c in chunks))}
         resp.iter_content = mock.Mock(return_value=iter(chunks))
+        # The client can reach EOF before the server's finally block runs.
+        resp.closed_event = threading.Event()
+        resp.close.side_effect = resp.closed_event.set
         return resp
+
+    def assert_download_closed(self, resp):
+        self.assertTrue(resp.closed_event.wait(2), "upstream response was not closed")
+        resp.close.assert_called_once()
 
     # -- create / delete / restore ------------------------------------------
 
@@ -1482,7 +1540,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
         self.assertEqual(response.getheader("Content-Type"), "application/zip")
         self.assertEqual(response.getheader("Cache-Control"), "no-store")
         self.assertEqual(response.getheader("Content-Length"), str(len(b"".join(chunks))))
-        resp.close.assert_called_once()
+        self.assert_download_closed(resp)
 
     def test_download_non_latin1_name_sends_rfc5987_disposition(self):
         # A name http.server cannot latin-1 encode must not blow up send_header:
@@ -1523,7 +1581,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
             self.request("GET", "/api/dvr/backups/download?name=%s" % self.NAME)
         self.assertEqual(raised.exception.partial, b"first-chunk")
         self.assertTrue(any("boom mid-stream" in line for line in logs.output), logs.output)
-        resp.close.assert_called_once()
+        self.assert_download_closed(resp)
 
     def test_download_without_dvr_content_length_sends_none(self):
         resp = self.fake_download([b"zipbytes"], headers={"Content-Type": "application/zip"})
@@ -1583,7 +1641,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
         self.assertEqual(status, 502, out)
         self.assertIn("error", out)
         resp.iter_content.assert_not_called()         # no partial file
-        resp.close.assert_called_once()
+        self.assert_download_closed(resp)
 
     def test_download_invalid_name_400_no_upstream_call(self):
         # Name validation lives in dvradmin.backup_download_request; its 400 passes through and
@@ -1608,7 +1666,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
         # HEAD maps to the GET route in _dispatch. It must confirm existence
         # upstream (a cheap HEAD, not a body GET) and forward the length, but
         # never download the zip just to answer a HEAD.
-        resp = mock.Mock(status_code=200, headers={
+        resp = self.fake_download([], status=200, headers={
             "Content-Type": "application/zip", "Content-Length": "4242"})
         with self.patched("backup_download_request",
                           return_value=("http://dvr/backups/download?name=x", self.NAME)) as mk, \
@@ -1623,7 +1681,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
                                        headers={"Accept-Encoding": "identity"},
                                        timeout=(10, 120), allow_redirects=False)
         resp.iter_content.assert_not_called()
-        resp.close.assert_called_once()
+        self.assert_download_closed(resp)
         self.assertEqual(self.args_after_cfg(mk), (self.NAME,))
         disposition = response.getheader("Content-Disposition") or ""
         self.assertIn("attachment", disposition)
@@ -1635,7 +1693,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
     def test_download_head_missing_backup_502_like_get(self):
         # A HEAD for a backup the DVR does not have mirrors the GET's 502, not a
         # blind 200 (the old no-fetch HEAD lied about existence).
-        resp = mock.Mock(status_code=404, headers={})
+        resp = self.fake_download([], status=404, headers={})
         with self.patched("backup_download_request",
                           return_value=("http://dvr/backups/download?name=x", self.NAME)), \
                 mock.patch("requests.get") as getfn, \
@@ -1644,10 +1702,10 @@ class DvrAdminBackupRoutes(ApiTestCase):
                 "/api/dvr/backups/download?name=%s" % self.NAME)
         self.assertEqual(status, 502)
         getfn.assert_not_called()
-        resp.close.assert_called_once()
+        self.assert_download_closed(resp)
 
     def test_download_head_content_encoded_upstream_drops_content_length(self):
-        resp = mock.Mock(status_code=200, headers={
+        resp = self.fake_download([], status=200, headers={
             "Content-Type": "application/zip", "Content-Length": "999",
             "Content-Encoding": "gzip"})
         with self.patched("backup_download_request",
@@ -1657,7 +1715,7 @@ class DvrAdminBackupRoutes(ApiTestCase):
                 "/api/dvr/backups/download?name=%s" % self.NAME)
         self.assertEqual(status, 200)
         self.assertIsNone(response.getheader("Content-Length"))
-        resp.close.assert_called_once()
+        self.assert_download_closed(resp)
 
     def test_download_head_invalid_name_400_no_upstream_call(self):
         with self.patched("backup_download_request",

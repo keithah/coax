@@ -440,6 +440,7 @@ class App:
             stale_error = catalog_module.StaleRefresh
             old_entry = self.catalogs.get(pid)
             old_ids = set(old_entry["by_id"]) if old_entry else None
+            excluded = self._manual_tv_exclusions(pid, first=old_entry is None)
             options = {"get_config": self.store.get} if provider.get("type") == "fastchannels" else {}
             report = catalog_module.refresh(provider, **options) or catalog_module.load(pid) or {}
             self.catalogs.invalidate(pid)
@@ -466,8 +467,14 @@ class App:
                 auto = self.on_refresh(provider, report)
                 if auto:
                     result["auto_added"] = auto
-            elif self.guide is not None:
-                self.guide.wake_events()
+            else:
+                self._remember_tv_groups()
+                if self.guide is not None:
+                    self.guide.wake_events()
+            # Scheduled downloads already refresh the guide. A manual one normally leaves it alone,
+            # but moving a channel into or out of a restricted group changes ordinary XMLTV entries.
+            if excluded != self._manual_tv_exclusions(pid, first=old_entry is None):
+                wake_scheduler(guide=True)
         except stale_error:
             result.update(state="superseded", stale=True)
         except Exception as exc:  # noqa: BLE001 - a refresh failure keeps the old catalog
@@ -532,6 +539,38 @@ class App:
             cfg = self.with_provider_numbers(cfg)
         return lazy("app.guide.output").m3u(cfg, lineup_id, part, livetv=livetv)
 
+    def _manual_tv_exclusions(self, pid, first):
+        """Restricted channel ids per lineup for this provider. Only read local caches."""
+        try:
+            cfg = self.store.get()
+            if not any(p["id"] == pid and p.get("tv_only_groups") for p in cfg["providers"]):
+                return set()
+            from app.guide import events, livetv, output
+            channels = {ch["id"]: ch for ch in cfg["channels"] if ch.get("enabled", True)
+                        and (events.main_ref(cfg, ch) or {}).get("provider") == pid}
+            excluded = set()
+            for lineup in cfg["lineups"]:
+                if not lineup.get("enabled", True):
+                    continue
+                # The first download skips on_refresh, so no syncer has been asked to rebuild.
+                if not first and (self.dvr is not None and _dvr_rebuilds_xmltv(cfg, lineup)
+                                  or self.jellyfin_live is not None and livetv.lineup_dest_on(cfg, lineup, "jellyfin")
+                                  or self.emby_live is not None and livetv.lineup_dest_on(cfg, lineup, "emby")):
+                    continue
+                members = (channels[cid] for cid in lineup["channels"] if cid in channels)
+                excluded.update((lineup["id"], cid) for cid in output.tv_only_exclusions(cfg, lineup, members))
+            return excluded
+        except Exception:  # noqa: BLE001 - never break a provider refresh
+            log.exception("could not check TV exclusions for provider %s", pid)
+            return set()
+
+    def _remember_tv_groups(self):
+        # The provider copy that started a download can predate a group edit.
+        try:
+            lazy("app.guide.output").remember_tv_groups(self.store)
+        except Exception:  # noqa: BLE001 - never break a refresh
+            log.exception("could not remember TV groups after catalog refresh")
+
     def on_refresh(self, provider, report):
         """Hook after every successful refresh (manual or scheduled): auto_add new streams. Returns count."""
         self.catalogs.invalidate(provider.get("id"))
@@ -564,6 +603,7 @@ class App:
             self._apply_renamed(provider.get("id"), report.get("renamed") or {})
         except Exception:  # noqa: BLE001 - never break a refresh
             log.exception("could not carry renamed stream ids over for provider %s", provider.get("id"))
+        self._remember_tv_groups()
         try:
             cfg = self.store.get()
             current = next((p for p in cfg["providers"] if p["id"] == provider.get("id")), None)
@@ -972,6 +1012,63 @@ def _sends_own_numbers(lineup, cfg):
     if isinstance(lineup.get("start_number"), int) and not isinstance(lineup.get("start_number"), bool):
         return False
     return True
+
+
+def _dvr_rebuilds_xmltv(cfg, lineup):
+    """DVR sync rebuilds XMLTV on membership changes, except for station-only sources."""
+    dvr = cfg.get("channels_dvr") or {}
+    return bool(dvr.get("url") and dvr.get("enabled", True) and lineup.get("dvr") and lineup.get("guide") != "gracenote")
+
+
+def _check_tv_only_edits(cfg, provider, previous):
+    """Lifting a TV-only restriction can send a whole group at once, even splitting
+    an all-HLS lineup. Compare each affected lineup once, leaving old clashes editable.
+    Return whether a lineup needs an XMLTV rebuild outside the Channels DVR sync."""
+    from app.guide import output
+    if set(previous.get("tv_only_groups") or []) == set(provider.get("tv_only_groups") or []):
+        return False
+    before = dict(cfg, providers=[previous if p is provider else p for p in cfg["providers"]])
+    changed = {ch["id"] for ch in cfg["channels"]
+               if output.in_tv_only_group(before, ch) != output.in_tv_only_group(cfg, ch)}
+    refresh = False
+    for lineup in cfg["lineups"]:
+        if changed.isdisjoint(lineup["channels"]) or not lineup.get("enabled", True):
+            continue
+        lid = lineup["id"]
+        was = {ch["id"] for ch in output.listed_channels(before, lid)}
+        listed = output.listed_channels(cfg, lid)
+        now = {ch["id"] for ch in listed}
+        if changed.isdisjoint(was ^ now):
+            continue
+        if not _dvr_rebuilds_xmltv(cfg, lineup):
+            refresh = True
+        joining = now - was
+        if changed.isdisjoint(joining):
+            continue
+        if lineup.get("direct_hls"):
+            clashes = lineup_source_clashes(cfg, lineup) - lineup_source_clashes(before, lineup)
+            if clashes:
+                key, other = min(clashes)
+                raise bad_request("this change would make lineup %s share Channels DVR source %s "
+                                  "with lineup %s" % (lid, key, other))
+        if not _sends_own_numbers(lineup, cfg):
+            continue
+        # A new split can start sending games beside an unchanged member.
+        held = {number_value(n) for _, n, _ in output.games(cfg, lineup)}
+        old_held = {number_value(n) for _, n, _ in output.games(before, lineup)} if held else set()
+        seen = {}
+        for ch in listed:
+            value = number_value(ch.get("number"))
+            if value is None:
+                continue
+            if value in seen and (ch["id"] in joining or seen[value] in joining):
+                raise bad_request("number %s is already used by another channel in lineup %s"
+                                  % (ch["number"], lid))
+            seen[value] = ch["id"]
+            if value in held and (ch["id"] in joining or value not in old_held):
+                raise bad_request("number %s is held by a live game channel in lineup %s"
+                                  % (ch["number"], lid))
+    return refresh
 
 
 def _sent_baseline(cfg, channel_id, lineup_ids, want_sent=True):
@@ -1748,9 +1845,14 @@ class Handler(BaseHTTPRequestHandler):
         lineup_id = raw_id
         try:
             from app.guide import output as _output
-            if raw_id.endswith("-hls") and _output.lineup_split(cfg, raw_id[:-4]):
+
+            def split(key):
+                _output.prepare_tv_numbers(cfg, key)
+                return _output.lineup_split(cfg, key)
+
+            if raw_id.endswith("-hls") and split(raw_id[:-4]):
                 lineup_id, part = raw_id[:-4], "hls"
-            elif _output.lineup_split(cfg, raw_id):
+            elif split(raw_id):
                 part = "ts"   # a split lineup's own address is its MPEG-TS part (the address its DVR source already holds)
         except Exception:  # noqa: BLE001 - a failed check serves the literal lineup below
             pass
@@ -2727,19 +2829,24 @@ class Handler(BaseHTTPRequestHandler):
         tags = provider.get("event_groups") or {}
         # A tag on a deselected group the catalog no longer lists is listed too, so the dialog shows it and can
         # remove it; a save that leaves it alone keeps it for when the group comes back.
+        tv_only = set(provider.get("tv_only_groups") or [])
         if not entry:
-            groups = [{"name": g, "count": 0, "selected": True, "event": tags.get(g)} for g in provider["groups"]]
-            groups += [{"name": g, "count": 0, "selected": False, "event": tags[g]}
+            groups = [{"name": g, "count": 0, "selected": True, "event": tags.get(g),
+                       "tv_only": g in tv_only} for g in provider["groups"]]
+            groups += [{"name": g, "count": 0, "selected": False, "event": tags[g],
+                        "tv_only": g in tv_only}
                        for g in sorted(tags) if g not in selected]
+            groups += [{"name": g, "count": 0, "selected": False, "event": None, "tv_only": True}
+                       for g in sorted(tv_only) if g not in selected and g not in tags]
             return {"provider": provider_id, "fetched_at": None, "groups": groups}
         names = list(entry["catalog"].get("groups") or [])
         seen = set(names)
         names += sorted(g for g in entry["group_counts"] if g not in seen)
         names += [g for g in provider["groups"] if g not in seen and g not in entry["group_counts"]]
         known = set(names)
-        names += sorted(g for g in tags if g not in known)
+        names += sorted(g for g in set(tags) | tv_only if g not in known)
         groups = [{"name": g, "count": entry["group_counts"].get(g, 0), "selected": g in selected,
-                   "event": tags.get(g)} for g in names]
+                   "event": tags.get(g), "tv_only": g in tv_only} for g in names]
         # What an untagged group's names look like (events.suggest_group): shown as a suggestion, never saved here.
         by_group = {}
         for s in entry["catalog"].get("streams") or []:
@@ -2765,6 +2872,15 @@ class Handler(BaseHTTPRequestHandler):
         tagged = body.get("event_groups")
         if tagged is not None and not isinstance(tagged, dict):
             raise bad_request("event_groups must be an object of group name to tag (null removes a tag)")
+        tv_only = body.get("tv_only_groups")
+        if tv_only is not None and (not isinstance(tv_only, list) or not all(isinstance(g, str) for g in tv_only)):
+            raise bad_request("tv_only_groups must be a list of group names")
+        tv_changes = body.get("tv_only_changes", {})
+        if "tv_only_changes" in body and "tv_only_groups" in body:
+            raise bad_request("Send either tv_only_changes or tv_only_groups")
+        if not isinstance(tv_changes, dict) or not all(
+                isinstance(g, str) and g.strip() and isinstance(enabled, bool) for g, enabled in tv_changes.items()):
+            raise bad_request("tv_only_changes must map nonempty group names to booleans")
         if tagged and any(t is not None for t in tagged.values()) and not self.app.catalogs.get(provider_id):
             # Which channels are in a group comes from the catalog: without one nothing would switch to XMLTV now,
             # and after the next refresh those channels would be event channels still holding a station.
@@ -2772,9 +2888,10 @@ class Handler(BaseHTTPRequestHandler):
 
         def apply(cfg):
             """Apply the groups and tags to cfg, switch the channels now in an event group to XMLTV, and return
-            (tagged count, switched count, channels that lose a station)."""
+            (tagged count, switched count, channels that lose a station, full guide refresh needed)."""
             from app.guide import events
             provider = find_provider(cfg, provider_id)
+            previous = provider.copy()
             provider["groups"] = list(dict.fromkeys(groups))
             if tagged is not None:
                 # A change set, not the whole map: a tag the dialog did not change stays as saved, so a dialog
@@ -2786,6 +2903,14 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         merged[name] = tag
                 provider["event_groups"] = configmod.normalize_event_groups(merged)
+            if tv_only is not None:
+                provider["tv_only_groups"] = list(dict.fromkeys(g.strip() for g in tv_only if g.strip()))
+            elif tv_changes:
+                # Merge against the latest list so an older dialog preserves edits to other groups.
+                flags = dict.fromkeys(provider.get("tv_only_groups") or [], True)
+                flags.update((g.strip(), enabled) for g, enabled in tv_changes.items())
+                provider["tv_only_groups"] = [g for g, enabled in flags.items() if enabled]
+            refresh = _check_tv_only_edits(cfg, provider, previous)
             switched = lost = 0
             for ch in cfg["channels"]:
                 if not events.event_group(cfg, ch):
@@ -2797,16 +2922,19 @@ class Handler(BaseHTTPRequestHandler):
                     switched += 1
                 guide["mode"] = "xmltv"
                 configmod.one_guide(guide)
-            return len(provider.get("event_groups") or {}), switched, lost
+            return len(provider.get("event_groups") or {}), switched, lost, refresh
 
         if self.query.get("dry_run") in ("1", "true"):
             lost = apply(copy.deepcopy(self.app.store.get()))[2]
             return {"switch_to_xmltv": lost}
-        counts = self.app.store.update(apply)
+        tagged_count, switched, _, refresh = self.app.store.update(apply)
+        if refresh:
+            # An events-only rewrite cannot restore ordinary programmes that were filtered out.
+            wake_scheduler(guide=True)
         log.info("provider %s: %d groups selected, %d event groups, %d channels switched to XMLTV",
-                 provider_id, len(groups), counts[0], counts[1])
+                 provider_id, len(groups), tagged_count, switched)
         out = self.h_provider_groups(provider_id)
-        out["switched_to_xmltv"] = counts[1]
+        out["switched_to_xmltv"] = switched
         return out
 
     def h_provider_vod(self, provider_id):
@@ -7021,7 +7149,7 @@ def forget_source_ids(source_id):
 
 
 def wake_scheduler(guide=False):
-    """Ask the scheduler to check now; guide=True also refreshes the guide (an XMLTV source changed)."""
+    """Ask the scheduler to check now; guide=True also refreshes the guide."""
     try:
         scheduler = importlib.import_module("app.providers.scheduler")
         name = "request_guide" if guide else "wake"

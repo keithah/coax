@@ -118,7 +118,7 @@ scripts/make_logo.py brand asset generator
 
 `/data/config.json` (mode 0600, holds passwords) is the only source of truth for settings. Keys: `server`
 (port, base_url), `channels_dvr.url`, `transcode` (`off` or a preset like `1080p60`), `providers` (each with
-`lines`, `groups`, `format` hls|ts, `max_streams`, `enabled`), `channels` (id, uuid, number, name, group, logo, enabled,
+`lines`, `groups`, `tv_only_groups`, `format` hls|ts, `max_streams`, `enabled`), `channels` (id, uuid, number, name, group, logo, enabled,
 `streams` = ordered list of `{provider, stream_id}`, optionally `"disabled": true`, `guide` =
 mode gracenote|xmltv|none, station_id, xmltv_id, ...; one source only: `config.one_guide` keeps the station and
 drops the XMLTV id beside it, on every load and save; new channels start as gracenote with the provider tvg-id
@@ -136,6 +136,21 @@ day and moment a slot's exact name first appeared, written by `events.seen` and 
 `next_provider_id` (provider ids are never reused), and per channel `number_stream` (the stream whose provider
 number orders a provider-sorted lineup; it stays while that stream is on the channel). Held suggestions are
 changed server-side only through `App.edit_held` (bumps `rev`, so an open page takes the new copy).
+
+A provider's `tv_only_groups` lists catalog group names independently of its selected `groups`. A restriction
+follows the channel's first enabled stream on an enabled provider in saved order (`events.main_ref`).
+Each lineup's `number_lineup` determines carriage by station, call sign or name (`output.tv_only_exclusions`).
+Without a TV lineup, restricted channels stay out. Event sources still reserve their numbers and supply games.
+If the catalog or stream disappears, use its last known group from `cache/tv-groups.json`. On startup,
+config changes and provider refresh, `output.remember_tv_groups` tracks streams on providers with
+restrictions. Clearing the last flag stops tracking new refs. Existing groups are kept only as long
+as the stream is configured. A stream with no known group stays ordinary. The editable channel group
+never decides this.
+
+When a TV-only group edit changes a lineup's membership, request a full XMLTV refresh after the save
+unless Channels DVR sync already rebuilds it. Manual provider refresh compares TV exclusions before
+and after the download for lineups without a syncer rebuilding XMLTV. Scheduled catalog refreshes
+already run the guide refresh. An events-only rewrite cannot restore ordinary programmes.
 
 Always change config through `ConfigStore.update(mutate)`: it deep-copies, validates, writes atomically and calls
 listeners (time zone, DVR sync). Never write the file directly.
@@ -726,6 +741,9 @@ provider, group and name.
 - A channel that is only in lineups switched off (`config.lineups_off`, also for Status) is the same on the
   Guide page: no row, no backup target, and its streams stay `added`. On the Channels page it lists on
   *Off / not sent* (`lineups_off`) once the lineup view is read, and is hidden by the no-view fallback.
+- The Guide hides a TV-only channel from rows and backup targets unless one of its enabled lineups
+  carries it (`output.hidden_tv_only_ids`). This also applies to slot and team channels, which always
+  stay out of playlists.
 - A stream on an enabled channel (`state` `added`) is a row only with its provider as the source. On disabled channels only
   it is `off`, with Turn on.
 - Programs, the first that has any: DVR channel: its own, then a matched station. Coax channel: its DVR guide, then a
@@ -1128,8 +1146,11 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   (`h_lineup_view`): builds with `lineupview.build` from `output.numbered` (game channels included; a lineup
   whose DVR source ignores playlist numbers shows the DVR-assigned number, its `dvr.start_number` plus the
   channel's place in its own part source, and no number diff),
-  `not_sent` in event, off, providers_off, no_lineup, lineups_off order, `matches` only from switched-on
-  providers' picked groups for providers the channel has no stream from (only a catalog that gives station
+  `not_sent` in event, off, providers_off, no_lineup, lineups_off, tv_only order. `tv_only_by_lineup` maps
+  each enabled lineup with TV exclusions to its excluded channel ids, including channels sent elsewhere.
+  A numbering failure still gives those exclusions when `output.listed_channels` succeeds.
+  `matches` comes only from picked groups on enabled providers the channel has no stream from
+  (only a catalog that gives station
   ids can match: FastChannels today; the xtream, m3u and hdhomerun catalogs carry `tvg_id`, not a Gracenote
   station id; streams FastChannels marks unplayable and event-group streams never match); reads
   `channels_dvr.devices` only when the DVR output is on and keeps the answer 30 s in

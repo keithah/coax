@@ -540,6 +540,8 @@ def add_or_update(store, lineup_id, opts):
     opts = clean_opts(cfg, lineup_id, opts)
     require_on(cfg)
     base_url(cfg)
+    from app.guide import output
+    output.prepare_tv_numbers(cfg, lineup_id)
     for part in _parts(cfg, lineup_id):
         clash = part_source_clash(cfg, _find_lineup(cfg, lineup_id), part)
         if clash:
@@ -619,17 +621,18 @@ _visible_failing = set()   # channel ids whose visibility check is failing, each
 
 def _snapshot(cfg, lineup_id, m3u_func):
     """What the DVR cares about for one lineup: playlist text, visible member channels (listed and not hidden as
-    an idle event slot, and no slot or team channel: output.source_only), all listed members and guide fields."""
+    an idle event slot, with no slot or team channel: output.source_only, and no TV-lineup only group channel
+    its TV lineup does not carry), all listed members and guide fields."""
     from app.guide import output
     lineup = _find_lineup(cfg, lineup_id)
+    output.prepare_tv_numbers(cfg, lineup_id)
     by_id = {c.get("id"): c for c in cfg.get("channels") or []}
-    # Only channels that are in the playlist: adding a disabled channel (auto-add) changes nothing for the DVR,
-    # and switching a lineup or provider back on downloads the guide for the channels it brings back.
-    off = output.off_providers(cfg)
-    # A slot or team channel (output.source_only) is in no output, so it is no member here either.
+    # Only channels that are in the playlist (output.listed_channels): adding a disabled channel (auto-add) changes
+    # nothing for the DVR, and switching a lineup or provider back on downloads the guide for the channels it brings
+    # back. A slot or team channel (output.source_only) and a channel in a TV-lineup only group its TV lineup does
+    # not carry are in no output, so neither is a member here.
     members = [] if lineup.get("enabled", True) is False else [
-        cid for cid in lineup.get("channels") or []
-        if output.listed(by_id.get(cid) or {}, off) and not output.source_only(cfg, by_id.get(cid) or {})]
+        ch["id"] for ch in output.listed_channels(cfg, lineup_id)]
     from app.guide import events
     visible = set()
     memo = {}   # team schedules, asked once per league and day
@@ -647,7 +650,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
         if shown:
             visible.add(cid)
     guide_fields = []
-    for cid in members:
+    for cid in sorted(members, key=str):   # a playlist sort alone needs no guide rebuild
         g = (by_id.get(cid) or {}).get("guide") or {}
         # plex_key included: setting a Plex station by hand (or the plex_guide toggle below) changes the
         # lineup XMLTV's programs, so the snapshot must see it or the DVR keeps the old guide until the

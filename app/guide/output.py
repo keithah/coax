@@ -1,8 +1,11 @@
 """Lineup output for Channels DVR: the M3U playlist and the cached XMLTV file path."""
 
+import json
 import logging
 import math
+import os
 import re
+import threading
 import unicodedata
 
 from app.guide import events, xmltv
@@ -104,7 +107,7 @@ def find_lineup(config, lineup_id):
     return None
 
 
-def _entries(config, lineup_id):
+def _entries(config, lineup_id, channels=None):
     """(channel, position, name) for each channel m3u() lists for a lineup, in its order: [] when the lineup is
     switched off. Raises KeyError if the lineup does not exist. position counts from 1 and includes the channels
     left out as sources only (source_only), so their neighbors keep their numbers. name is the channel's own."""
@@ -115,7 +118,9 @@ def _entries(config, lineup_id):
         return []
     out = []
     position = 0
-    for ch in listing(config, lineup):
+    if channels is None:
+        channels = listing(config, lineup)
+    for ch in channels:
         position += 1    # a source only channel still takes its number, so its neighbors keep theirs
         if not source_only(config, ch):
             out.append((ch, position, ch.get("name") or ""))
@@ -134,20 +139,165 @@ def source_only(config, ch):
         return False
 
 
-def listing(config, lineup):
+# Only group names for configured stream refs, never stale play addresses.
+_tv_snapshot = (None, {})
+_tv_groups_lock = threading.Lock()
+
+
+def remember_tv_groups(store):
+    """Keep the last known catalog groups across refreshes and restarts. Called on startup,
+    config changes and catalog refresh, never from a playlist request or a dry run."""
+    global _tv_snapshot
+    from app.providers import catalog
+    path = os.path.join(store.data_dir, "cache", "tv-groups.json")
+    with _tv_groups_lock:
+        cfg = store.get()
+        active = {p["id"] for p in cfg["providers"] if p.get("tv_only_groups")}
+        saved_path, previous = _tv_snapshot
+        if path != saved_path:
+            previous = {}
+            if not active and not os.path.exists(path):
+                return
+            try:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    previous = {pid: groups for pid, groups in data.items() if isinstance(groups, dict)}
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                log.warning("Could not read the saved TV groups", exc_info=True)
+        current, unreadable = {}, set()
+        for ch in cfg["channels"] if active or previous else ():
+            for ref in ch.get("streams") or []:
+                pid, sid = ref.get("provider"), str(ref.get("stream_id"))
+                # Clearing the last restriction stops tracking new refs. Keep known groups
+                # until the ref itself is removed, even if the stream has since vanished.
+                if pid not in active and sid not in previous.get(pid, {}):
+                    continue
+                try:
+                    stream = None if pid in unreadable else catalog.find_stream(pid, sid)
+                except Exception:  # noqa: BLE001 - keep this provider's saved groups
+                    log.exception("Could not read provider %s for TV groups", pid)
+                    unreadable.add(pid)
+                    stream = None
+                group = stream.get("group") if stream is not None else previous.get(pid, {}).get(sid)
+                if isinstance(group, str) and group:
+                    current.setdefault(pid, {})[sid] = group
+        if current != previous:
+            catalog.atomic_write_json(path, current)
+        _tv_snapshot = (path, current)
+
+
+def in_tv_only_group(config, ch):
+    """Whether the channel's main stream is in a provider group marked TV-lineup only (providers[].tv_only_groups):
+    such a channel is left out of a lineup unless its TV lineup (number_lineup) carries it. It stays in config and
+    the provider catalog, so Sports can still find its events and game channels."""
+    ref = events.main_ref(config, ch)
+    if ref is None:
+        return False
+    provider = next((p for p in config.get("providers") or []
+                     if str(p.get("id")) == str(ref.get("provider"))), None)
+    names = (provider or {}).get("tv_only_groups") or []
+    if not names:
+        return False
+    from app.providers import catalog
+    pid, sid = ref.get("provider"), str(ref.get("stream_id"))
+    try:
+        stream = catalog.find_stream(pid, sid)
+    except Exception:  # noqa: BLE001 - use the same fallback as a missing catalog
+        log.exception("TV-lineup only group lookup failed")
+        stream = None
+    if stream is not None:
+        return stream.get("group") in names
+    path, groups = _tv_snapshot
+    return (path == os.path.join(os.path.dirname(catalog.cache_path(pid)), "tv-groups.json")
+            and groups.get(pid, {}).get(sid) in names)
+
+
+def tv_only_lineups(config, lineup_id=None):
+    """TV lineup ids whose numbers can affect membership, once per TV lineup."""
+    if not any(p.get("tv_only_groups") for p in config.get("providers") or []):
+        return []
+    return sorted({lu["number_lineup"] for lu in config.get("lineups") or []
+                   if lu.get("enabled", True) is not False and lu.get("number_lineup") and lu.get("channels")
+                   and (lineup_id is None or str(lu.get("id")) == str(lineup_id))})
+
+
+def prepare_tv_numbers(config, lineup_id=None):
+    """Fetch missing numbers before deciding membership or splitting a playlist, even if every channel
+    needs a TV match. Only for output and background jobs. Listings under a lock read the cache alone."""
+    cdvr = ((config.get("channels_dvr") or {}).get("url") or "").strip()
+    if cdvr:
+        from app.guide import gracenote
+        for lid in tv_only_lineups(config, lineup_id):
+            gracenote.lineup_numbers(cdvr, lid)
+
+
+def _tv_table(config, lineup, *, fetch):
+    """Keep the TV numbers and station index together for one listing, even during a background refresh."""
+    from app.guide import gracenote
+    cdvr = ((config.get("channels_dvr") or {}).get("url") or "").strip() if fetch else ""
+    numbers = gracenote.lineup_numbers(cdvr, lineup["number_lineup"])
+    matcher = gracenote.cached_matcher(gracenote.regions_of(config)) if numbers.get("stations") else None
+    return numbers, matcher
+
+
+def _tv_carried(config, lineup, channels, table=None):
+    """Ids the TV lineup carries by station, call sign or name, even when a tuner supplies their numbers."""
+    if not lineup.get("number_lineup"):
+        return set()
+    from app.guide import gracenote
+    numbers, matcher = table or _tv_table(config, lineup, fetch=False)
+    if not numbers.get("stations"):
+        return set()
+    out = set()
+    for ch in channels:
+        g = ch.get("guide") or {}
+        try:
+            if (gracenote.number_for(numbers, g, matcher)
+                    or gracenote.number_by_name(numbers, matcher, g, ch.get("name") or "")):
+                out.add(str(ch.get("id")))
+        except Exception:  # noqa: BLE001 - no confirmed match for this channel, keep checking the rest
+            log.exception("Could not check TV membership of channel %s", ch.get("id"))
+    return out
+
+
+def tv_only_exclusions(config, lineup, channels=None, table=None):
+    """String ids the TV carriage rule excludes from this lineup. XMLTV checks its own membership list
+    without imposing the playlist's other requirements (such as a stream uuid)."""
+    if not any(p.get("tv_only_groups") for p in config.get("providers") or []):
+        return set()
+    if channels is None:
+        members = {str(cid) for cid in lineup.get("channels") or []}
+        channels = (ch for ch in config.get("channels") or [] if str(ch.get("id")) in members)
+    restricted = [ch for ch in channels if in_tv_only_group(config, ch)]
+    if not restricted:
+        return set()
+    return {str(ch.get("id")) for ch in restricted} - _tv_carried(config, lineup, restricted, table)
+
+
+def listing(config, lineup, tv_excluded=None, *, table=None):
     """The channels a lineup's M3U goes through, in its order: each id once, listed (not off), with a uuid, the
-    source only channels (source_only) included."""
+    source only channels (source_only) included. Other channels in a TV-lineup only group (in_tv_only_group)
+    are left out unless the lineup's TV lineup carries them."""
     channels = {}
     for ch in config.get("channels") or []:
         channels.setdefault(str(ch.get("id")), ch)
     off = off_providers(config)
-    seen = set()
+    seen, candidates = set(), []
     for cid in ordered_ids(lineup, channels):
         ch = channels.get(str(cid))
         if ch is None or str(cid) in seen or not listed(ch, off) or not ch.get("uuid"):
             continue
         seen.add(str(cid))
-        yield ch
+        candidates.append(ch)
+    if tv_excluded is None:
+        tv_excluded = tv_only_exclusions(config, lineup, candidates, table)
+    for ch in candidates:
+        # Event sources still reserve their numbers and supply events. _entries omits them from the playlist.
+        if str(ch.get("id")) not in tv_excluded or source_only(config, ch):
+            yield ch
 
 
 def listed_channels(config, lineup_id):
@@ -155,6 +305,24 @@ def listed_channels(config, lineup_id):
     if the lineup does not exist. Channel collections use this so a collection holds exactly what the DVR loads:
     a source only channel is not in its collection either."""
     return [ch for ch, _position, _name in _entries(config, lineup_id)]
+
+
+def hidden_tv_only_ids(config):
+    """Hide restricted channels unless one of their enabled lineups carries them. The Guide can
+    show carried event sources even though listed_channels always leaves them out of the playlist."""
+    if not any(p.get("tv_only_groups") for p in config.get("providers") or []):
+        return set()
+    restricted = {str(ch.get("id")): ch for ch in config.get("channels") or [] if in_tv_only_group(config, ch)}
+    hidden = set(restricted)
+    for lineup in config.get("lineups") or []:
+        if not hidden:
+            break
+        if lineup.get("enabled", True) is False:
+            continue
+        members = hidden.intersection(str(cid) for cid in lineup.get("channels") or [])
+        if members:
+            hidden -= _tv_carried(config, lineup, (restricted[cid] for cid in members))
+    return hidden
 
 
 def unique_numbers(numbers, keep=bool, floor=0):
@@ -234,25 +402,34 @@ def _claim_pool(rows, reserved=(), whole=False):
     return out
 
 
+def _numbering_input(config, lineup_id):
+    """Use one membership decision for visible entries and source-only number reservations."""
+    lineup = find_lineup(config, lineup_id)
+    table = _tv_table(config, lineup, fetch=True) if lineup and tv_only_lineups(config, lineup_id) else None
+    channels = list(listing(config, lineup, table=table)) if lineup and lineup.get("enabled", True) is not False else []
+    return lineup, channels, _entries(config, lineup_id, channels), table
+
+
 def numbered(config, lineup_id, stations_out=None):
     """(channel, channel number, name) for each channel m3u() lists for a lineup, in its order. A lineup with a start
     number numbers its channels in its own order from there; a lineup with a TV lineup (number_lineup) takes that
     lineup's numbers (_real_numbers); else a channel keeps its own number ("" for none)."""
-    entries = _entries(config, lineup_id)    # raises KeyError for an unknown lineup
-    lineup = find_lineup(config, lineup_id)
+    lineup, channels, entries, table = _numbering_input(config, lineup_id)
     # The whole game pool stays reserved while games are followed, so ordinary channels do not renumber as
     # games come and go. A legacy single all-HLS source carries no game channels (games() is [] there).
-    whole = (carries_games(lineup) and not lineup_direct_hls(config, lineup_id)
-             and bool((config.get("sports") or {}).get("guide")))
+    carries = carries_games(lineup)
+    direct = carries and lineup_direct_hls(config, lineup_id, [ch for ch, _, _ in entries])
+    whole = carries and not direct and bool((config.get("sports") or {}).get("guide"))
+    game_channels = games(config, lineup, direct=direct)
     if lineup.get("number_lineup"):
         reserved = set()
-        return _claim_pool(_real_numbers(config, lineup, entries, reserved_out=reserved,
-                                          stations_out=stations_out) + games(config, lineup),
+        return _claim_pool(_real_numbers(config, lineup, channels, entries, table, reserved_out=reserved,
+                                          stations_out=stations_out) + game_channels,
                            reserved, whole)
     start = lineup.get("start_number")
     start = start if isinstance(start, int) and not isinstance(start, bool) else None
     return _claim_pool([(ch, str(start + position - 1) if start is not None else (ch.get("number") or ""), name)
-                        for ch, position, name in entries] + games(config, lineup), whole=whole)
+                        for ch, position, name in entries] + game_channels, whole=whole)
 
 
 def carries_games(lineup):
@@ -263,10 +440,14 @@ def carries_games(lineup):
     return (lineup.get("enabled", True) is not False and (lineup.get("guide") or "per-channel") != "gracenote")
 
 
-def games(config, lineup):
+def games(config, lineup, direct=None):
     """(channel, number, name) of the live game channels a lineup lists, after its own channels: their pool numbers
     as they are (no start number, no TV lineup numbers). Never in channel collections (grouped), as they come and go."""
-    if not carries_games(lineup) or lineup_direct_hls(config, lineup.get("id")):
+    if not carries_games(lineup):
+        return []
+    if direct is None:
+        direct = lineup_direct_hls(config, lineup.get("id"))
+    if direct:
         return []   # a single all-HLS source cannot carry game channels (their addresses 404 there)
     try:
         from app.sports import channels
@@ -317,16 +498,15 @@ def tv_group(lineup):
 def grouped(config, lineup_id):
     """(channel, group names) for each channel m3u() lists for a lineup: its own group, and the TV lineup's group
     (tv_group) when its number comes from there. Raises KeyError if the lineup does not exist."""
-    entries = _entries(config, lineup_id)
-    lineup = find_lineup(config, lineup_id)
+    lineup, channels, entries, table = _numbering_input(config, lineup_id)
     carried, tv = set(), tv_group(lineup)
     if tv:
-        _real_numbers(config, lineup, entries, carried)
+        _real_numbers(config, lineup, channels, entries, table, carried)
     return [(ch, list(dict.fromkeys(g for g in (ch.get("group") or "", tv if str(ch.get("id")) in carried else "")
                                     if g))) for ch, _p, _n in entries]
 
 
-def _real_numbers(config, lineup, entries, carried=None, reserved_out=None, stations_out=None):
+def _real_numbers(config, lineup, channels, entries, table, carried=None, reserved_out=None, stations_out=None):
     """Numbers from a real TV lineup (number_lineup, e.g. Xfinity), claimed in this order, each in coax order:
 
     1. a channel on an HDHomeRun tuner keeps the tuner's number (unless the lineup's tuner_numbers is off);
@@ -343,8 +523,7 @@ def _real_numbers(config, lineup, entries, carried=None, reserved_out=None, stat
     if not entries:
         return []   # switched off or empty: no reason to ask the DVR
     from app.guide import gracenote
-    cdvr = ((config.get("channels_dvr") or {}).get("url") or "").strip()
-    numbers = gracenote.lineup_numbers(cdvr, lineup["number_lineup"])
+    numbers, matcher = table or _tv_table(config, lineup, fetch=True)
     if stations_out is not None:
         stations_out.append(bool(numbers.get("stations")))   # the one read numbering itself used
     if not numbers.get("stations"):
@@ -353,14 +532,10 @@ def _real_numbers(config, lineup, entries, carried=None, reserved_out=None, stat
             reserved_out.update((_n, "") for _n in range(_sports.FIRST, _sports.LAST + 1))
         own = unique_numbers([ch.get("number") or "" for ch, _p, _n in entries])
         return [(ch, n if ch.get("number") else "", name) for (ch, _p, name), n in zip(entries, own)]
-    regions = [(str(r.get("country", "")).strip().upper(), str(r.get("postal", "")).strip())
-               for r in (config.get("gracenote") or {}).get("regions") or [] if isinstance(r, dict)]
-    matcher = gracenote.cached_matcher(regions)
     providers = {p["id"]: p for p in config.get("providers") or [] if p.get("enabled", True) is not False}
     tuners = lineup.get("tuner_numbers", True) is not False
     block = lineup.get("block_start")
     block = block if isinstance(block, int) and not isinstance(block, bool) else block_start(numbers["stations"])
-    channels = list(listing(config, lineup))
     reserved = {_num(n) for n in numbers["stations"].values()}   # the TV lineup's own numbers: never handed out
     from app.sports import guide as sports
     reserved |= {(n, "") for n in range(sports.FIRST, sports.LAST + 1)}   # nor the game channel pool's (D5)
@@ -563,7 +738,7 @@ def _channel_hls_served(config, lineup, ch):
     return bool(_hls_main_url(config, ch))
 
 
-def lineup_direct_hls(config, lineup_id):
+def lineup_direct_hls(config, lineup_id, listed=None):
     """True when an enabled lineup opts in ("direct_hls": true), transcoding is off, and every
     channel m3u() lists for it is HLS-served (_channel_hls_served).
 
@@ -578,10 +753,11 @@ def lineup_direct_hls(config, lineup_id):
     lineup = find_lineup(config, lineup_id)
     if not _hls_opted_in(config, lineup):
         return False
-    try:
-        listed = listed_channels(config, lineup_id)
-    except KeyError:
-        return False
+    if listed is None:
+        try:
+            listed = listed_channels(config, lineup_id)
+        except KeyError:
+            return False
     if not listed:
         return False
     return all(_channel_hls_served(config, lineup, ch) for ch in listed)

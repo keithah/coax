@@ -1621,8 +1621,19 @@ with the same commands; everything coax keeps is in `data`.
 4. **Groups.** coax fetches the provider's live groups. Tick the ones you want (search helps with large
    lists). Only streams in these groups are offered when adding channels, and only they are suggested as
    backups by Auto-match. Optionally turn on *auto add* to
-   add new streams in those groups as disabled channels at each refresh.
-5. **Channels.** The list opens on *In Channels DVR*: every lineup coax sends, game channels included, in DVR number order. Each channel row shows the channel's streams as provider pills in their saved order, with the stream that plays first marked (coax tries HDHomeRun tuners, then FastChannels, then IPTV, then saved order within a type, skipping disabled, vanished and blocked streams). For example, *Raccoon News* might show Alpha TV first, then Beta IPTV. Hover a pill to see its stream; a disabled or vanished stream is marked as such. Game channels are read-only rows that link to the Sports page. Tabs with counts hold the rest: *Event sources* for slot and team channels marked *Source only*, *Off / not sent* with the reason each channel is not sent (switched off, only on providers switched off, in no lineup, or only in lineups switched off), and read-only *Other tuners* for channels Channels DVR has from other sources. A channel in two lineups has two rows, one for each lineup, and selecting either selects the channel. A lineup split into an MPEG-TS and an HLS source is still one list of rows; each channel is checked against the source it is in. Press **+ Add channels** to open the catalog as a panel over the list, tick streams and press **Add selected**; new channels appear in the list at once. A plain click on a row (not its checkbox) opens its side panel: drag its streams into order, use *Play first*, disable or remove a stream, or open its guide, name and number, lineups, or Add backup dialogs. Saving a stream order never switches a stream that is playing. To reorder the channels themselves, pick *Coax order* in the sort menu; drag handles show only there.
+   add new streams in those groups as disabled channels at each refresh. A group can also be marked
+   *Only list if the TV lineup carries it*. This applies when the channel's main stream (the first enabled stream
+   on an enabled provider in saved order) belongs to that group, even if you later deselect the group.
+   Each lineup lists the channel only if its TV lineup (for example Xfinity) carries it. With no TV lineup
+   selected, the channel stays out. Its streams remain available for Sports events and game channels.
+   When this setting or a move between provider groups adds or removes channels, coax refreshes the
+   lineup's XMLTV guide in the background.
+   Select a lineup on the Channels page to see its exclusions under *Off / not sent* as *Not in the TV lineup*.
+   *All lineups* shows that reason only when no lineup sends the channel.
+   If a stream disappears from the catalog, coax remembers its last known provider group across restarts.
+   Removing the stream from all channels clears that memory. A backup keeps the settings, but a fresh
+   installation needs the catalog to identify groups. Streams with unknown groups follow the usual listing rules.
+5. **Channels.** The list opens on *In Channels DVR*: every lineup coax sends, game channels included, in DVR number order. Each channel row shows the channel's streams as provider pills in their saved order, with the stream that plays first marked (coax tries HDHomeRun tuners, then FastChannels, then IPTV, then saved order within a type, skipping disabled, vanished and blocked streams). For example, *Raccoon News* might show Alpha TV first, then Beta IPTV. Hover a pill to see its stream; a disabled or vanished stream is marked as such. Game channels are read-only rows that link to the Sports page. Tabs with counts hold the rest: *Event sources* for slot and team channels marked *Source only*, *Off / not sent* with the reason each channel is not sent (switched off, only on providers switched off, in no lineup, only in lineups switched off, or *Not in the TV lineup*), and read-only *Other tuners* for channels Channels DVR has from other sources. A channel in two lineups has two rows, one for each lineup, and selecting either selects the channel. A lineup split into an MPEG-TS and an HLS source is still one list of rows; each channel is checked against the source it is in. Press **+ Add channels** to open the catalog as a panel over the list, tick streams and press **Add selected**; new channels appear in the list at once. A plain click on a row (not its checkbox) opens its side panel: drag its streams into order, use *Play first*, disable or remove a stream, or open its guide, name and number, lineups, or Add backup dialogs. Saving a stream order never switches a stream that is playing. To reorder the channels themselves, pick *Coax order* in the sort menu; drag handles show only there.
 
    **Checked against Channels DVR.** The status line under the tabs says when the page last checked Channels DVR, or that it was not checked, with the reason when Channels DVR did not answer. Nothing is marked different until a check succeeds. If a switched-on lineup is not added to Channels DVR, the header names it. If Channels DVR differs from coax (a channel missing there, or another number, name or station, or an extra channel there), the header counts the differences and offers a **Sync** button for that lineup, the same sync as on the Lineups page. Extras left by a retired part source (a split part the lineup no longer serves) count as differences but offer no Sync on their own — Sync reloads the parts the lineup serves now and cannot remove a retired source; delete that source in Channels DVR to clear it. The page changes nothing in Channels DVR by itself. A row that needs a look carries one badge, in this order: *DVR differs*, *Guide doubt*, *Stream vanished*, *No backup*, *To review*.
 
@@ -2352,8 +2363,10 @@ play video here.
 
 A provider's guide comes from the download coax already makes for your lineups, with the full guide refresh: every 12
 hours (sooner when an XMLTV source asks), after a scheduled refresh of a provider's channel list, when the XMLTV
-sources change, and when a lineup in Channels DVR needs its whole guide again. *Refresh* on the Providers page does
-not download the guide by itself. A copy less than 4 hours old is kept. Channels DVR's guide is read every 4 hours, so
+sources change, when a TV-only group edit changes a lineup's channels, and when a lineup in Channels DVR
+needs its whole guide again. *Refresh* on the Providers page also requests a guide refresh if a change
+in provider groups changes which channels the TV-only rule leaves out.
+A copy less than 4 hours old is kept. Channels DVR's guide is read every 4 hours, so
 a change there can take that long to show; after a read that failed or gave no programs, coax tries again in 15
 minutes. Events in stream names are read again every hour, after each channel list refresh and when coax downloads
 new schedules. The page shows how old the guides of Channels DVR, your providers and your XMLTV sources are, and which
@@ -2673,9 +2686,9 @@ list also has TheSportsDB's leagues.
 - **Schedules come from ESPN.** coax reads ESPN's public scoreboards for yesterday, today and tomorrow. They
   are unofficial and can change or go away; when ESPN does not answer, the last copy coax saved is used. The
   schedules are fetched only with the full guide refresh: every 12 hours (sooner when an XMLTV source asks),
-  after a scheduled refresh of a provider's channel list, when the XMLTV sources change, and when a lineup in
-  Channels DVR needs its whole guide again (its channels or guide settings changed). Everything else only
-  reads the saved copies.
+  after a scheduled refresh of a provider's channel list, when the XMLTV sources change, when TV-only
+  groups change a lineup's channels, and when a lineup in Channels DVR needs its whole guide again
+  (its channels or guide settings changed). Everything else only reads the saved copies.
 - **TheSportsDB (optional).** Paste a key in **Settings > Sports schedules** to add the leagues ESPN does not
   cover, and to fill in a league and day that ESPN does not answer for and coax has no copy of. TheSportsDB
   spells some teams its own way (`Brighton and Hove Albion`), so on such a day the team is matched loosely. The key is saved in the config, is never shown

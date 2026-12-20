@@ -161,7 +161,10 @@ def default_provider():
         "user_agent": "", "format": "hls", "refresh_hours": 24, "lines": [], "auto_add": False, "groups": [],
         "max_streams": 0, "enabled": True, "transcode_input": False,   # play this provider through the transcoder even with the global setting off
         # group name -> {"kind": "slots", "zone": zone} or {"kind": "teams", "league": league}
-        "event_groups": {}, "vod": {"movies": [], "series": [], "all": {"movies": [], "series": []},
+        "event_groups": {},
+        # groups whose channels are left out of outputs unless the lineup's TV lineup (number_lineup) carries them
+        "tv_only_groups": [],
+        "vod": {"movies": [], "series": [], "all": {"movies": [], "series": []},
                                                     "picks": {"movies": [], "series": []},
                                                     "plex_all": {"movies": [], "series": []},
                                                     "plex_picks": {"movies": [], "series": []},
@@ -332,6 +335,9 @@ def fill_defaults(cfg):
                 vod["all"] = {"movies": list(vod.get("movies") or []), "series": list(vod.get("series") or [])}
             _fill(provider, default_provider())
             provider["event_groups"] = normalize_event_groups(provider.get("event_groups"))
+            tv_only = provider.get("tv_only_groups")
+            provider["tv_only_groups"] = list(dict.fromkeys(
+                g.strip() for g in tv_only if isinstance(g, str) and g.strip())) if isinstance(tv_only, list) else []
             for line in provider.get("lines") or []:
                 if isinstance(line, dict):
                     _fill(line, default_line())

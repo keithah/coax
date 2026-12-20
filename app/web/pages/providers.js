@@ -466,11 +466,15 @@ async function groupsModal(p) {
   let groups = [], sel = new Set();
   const ls = { list: null, error: "", started: false };   // league list for team groups, loaded when first needed
   const tags = new Map();   // group name -> event tag, as edited here
+  const tvOnly = new Set();   // group names whose channels are listed only when the TV lineup carries them
   let loaded = new Map();   // the tags as the server gave them: a save sends only what changed (lesson 46)
   try {
     const data = await api.getGroups(p.id);
     ({ groups, selected: sel } = normalizeGroups(data, p));
-    for (const g of (data && data.groups) || []) if (g && g.event) tags.set(g.name, g.event);
+    for (const g of (data && data.groups) || []) {
+      if (g && g.event) tags.set(g.name, g.event);
+      if (g && g.tv_only) tvOnly.add(g.name);
+    }
     const hints = new Map(((data && data.groups) || []).filter((g) => g && g.suggested).map((g) => [g.name, g.suggested]));
     for (const g of groups) g.suggested = hints.get(g.name) || null;
     loaded = new Map(tags);
@@ -481,12 +485,23 @@ async function groupsModal(p) {
     if (save) { save.disabled = true; save.textContent = "Save groups (unavailable)"; }
     return;
   }
+  const loadedTvOnly = new Set(tvOnly);
   const filtered = () => { const q = $("#gQ", el).value.trim().toLowerCase(); return q ? groups.filter((g) => g.name.toLowerCase().includes(q)) : groups; };
+  const rowHtml = (g) => {
+    const name = esc(g.name), selected = sel.has(g.name), flagged = tvOnly.has(g.name);
+    // A saved flag can be cleared even when the group has left the catalog.
+    const showFlag = g.name.trim() !== "" && (selected || flagged || loadedTvOnly.has(g.name));
+    return `<div class="group-item group-row"><label class="gpick">${checkHtml(selected, `data-g="${name}"`)}<span class="gname">${name}</span>`
+      + (g.count != null ? `<span class="gcount">${fmtInt(g.count)}</span>` : "") + `</label>`
+      + (selected ? eventHtml(g, tags.get(g.name), p, ls) : "")
+      + (showFlag ? `<div class="ghint small"><label>${checkHtml(flagged, `data-tv="${name}"`)} Only list if the TV lineup carries it</label></div>` : "")
+      + `</div>`;
+  };
   const draw = () => {
     const list = filtered();
     const keep = $("#gList", el).scrollTop;
     $("#gCount", el).textContent = `${sel.size} of ${groups.length} selected`;
-    $("#gList", el).innerHTML = list.length ? list.map((g) => `<div class="group-item group-row"><label class="gpick">${checkHtml(sel.has(g.name), `data-g="${esc(g.name)}"`)}<span class="gname">${esc(g.name)}</span>${g.count != null ? `<span class="gcount">${fmtInt(g.count)}</span>` : ""}</label>${sel.has(g.name) ? eventHtml(g, tags.get(g.name), p, ls) : ""}</div>`).join("")
+    $("#gList", el).innerHTML = list.length ? list.map(rowHtml).join("")
       : `<div class="empty" style="padding:28px"><p>${groups.length ? "No groups match." : "No groups yet. Refresh the provider first."}</p></div>`;
     $("#gList", el).scrollTop = keep;
   };
@@ -502,6 +517,10 @@ async function groupsModal(p) {
   $("#gQ", el).addEventListener("input", debounce(draw, 80));
   $("#gList", el).addEventListener("change", (e) => {
     const d = e.target.dataset;
+    if (d.tv != null) {
+      e.target.checked ? tvOnly.add(d.tv) : tvOnly.delete(d.tv);
+      return;
+    }
     if (d.ev != null) {
       const k = e.target.value, was = tags.get(d.ev);
       if (k === "slots") tags.set(d.ev, { kind: "slots", zone: SLOT_ZONES[0][0] });
@@ -547,11 +566,14 @@ async function groupsModal(p) {
       const noZone = [...tags.keys()].filter((n) => tags.get(n).kind === "slots" && !tags.get(n).zone);   // never the server's default
       if (noZone.length) { toastError("Could not save groups", new Error(`Choose a time zone for ${noZone.length === 1 ? `"${noZone[0]}"` : `${noZone.length} event groups`}.`)); return; }
       if (noLeague.length) { toastError("Could not save groups", new Error(`Choose a league for ${noLeague.length === 1 ? `"${noLeague[0]}"` : `${noLeague.length} team groups`}.`)); return; }
+      const tvOnlyChanges = Object.create(null);
+      for (const name of tvOnly) if (!loadedTvOnly.has(name)) tvOnlyChanges[name] = true;
+      for (const name of loadedTvOnly) if (!tvOnly.has(name)) tvOnlyChanges[name] = false;
       // Always asked: the save switches every event channel in the config, other providers' included.
-      const dry = await api.setGroups(p.id, ordered, eventGroups, { dryRun: true });
+      const dry = await api.setGroups(p.id, ordered, eventGroups, { dryRun: true, tvOnlyChanges });
       const n = (dry && dry.switch_to_xmltv) || 0;
       if (n > 0 && !(await confirmDialog({ title: "Switch to XMLTV?", message: `${fmtInt(n)} channel${n === 1 ? "" : "s"} will switch to XMLTV and lose their Gracenote station.`, confirm: "Switch and save", danger: true }))) return;
-      await api.setGroups(p.id, ordered, eventGroups);
+      await api.setGroups(p.id, ordered, eventGroups, { tvOnlyChanges });
       invalidate("providers");
       toast("Groups saved", `${ordered.length} group${ordered.length === 1 ? "" : "s"} selected`, "ok");
       m.close();

@@ -8,6 +8,7 @@ export const TABS = [["dvr", "In Channels DVR"], ["events", "Event sources"], ["
 export const REASONS = {
   event: "Event source", off: "Switched off", providers_off: "Only on providers switched off",
   no_lineup: "In no lineup", lineups_off: "Only in lineups switched off",
+  tv_only: "Not in the TV lineup",
 };
 
 // The rows of a tab, in the view's order: [{key, channel, row, reason}]. `channel` is the /api/channels entry (null
@@ -18,8 +19,15 @@ export function tabRows(tab, view, channels, lineupId = "") {
   if (tab === "others") return (view.others || []).map((row, i) => ({ key: `other:${i}`, channel: null, row, reason: "" }));
   const byId = new Map(channels.map((c) => [c.id, c]));
   const sent = new Set((view.rows || []).map((r) => r.channel));
-  const rest = channels.filter((c) => !sent.has(c.id))
-    .map((c) => ({ key: `ch:${c.id}`, channel: c, row: null, reason: (view.not_sent || {})[c.id] || "" }))
+  // A selected lineup can omit a TV-only channel that has a row in another lineup.
+  const excluded = view.tv_only_by_lineup?.[lineupId];
+  const tvOnly = lineupId && view.tv_only_by_lineup ? new Set(Array.isArray(excluded) ? excluded : []) : null;
+  const rest = channels.filter((c) => {
+    if (tvOnly && (sent.has(c.id) || view.not_sent?.[c.id] === "tv_only")) return tvOnly.has(c.id);
+    return !sent.has(c.id);
+  })
+    .map((c) => ({ key: `ch:${c.id}`, channel: c, row: null,
+      reason: tvOnly?.has(c.id) ? "tv_only" : (view.not_sent || {})[c.id] || "" }))
     .filter((e) => !lineupId || (e.channel.lineups || []).includes(lineupId));
   if (tab === "dvr") {
     return (view.rows || []).filter((r) => !lineupId || r.lineup === lineupId)

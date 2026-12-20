@@ -1843,6 +1843,128 @@ class Orders(Served):
         cfg["lineups"] = [{"id": "main", "name": "Main", "channels": [7, 8], "direct_hls": True},
                           {"id": "main-hls", "name": "Main HLS", "channels": [7]}]
 
+    def _tv_only_setup(self, cfg):
+        # The hidden TS channel would split all-HLS main when the restriction is lifted.
+        self._split_clash_setup(cfg)
+        cfg["providers"][0].update(groups=["News", "Sports"], tv_only_groups=["Sports"])
+        cfg["channels"][1]["streams"] = refs("9")
+        catalog.atomic_write_json(catalog.cache_path("p1"), {
+            "streams": [{"stream_id": "9", "name": "Sports", "group": "Sports", "format": "ts"}],
+            "groups": ["News", "Sports"]})
+
+    def _lift_tv_only(self, error=None, replace=False, event_groups=None):
+        change = {"tv_only_groups": []} if replace else {"tv_only_changes": {"Sports": False}}
+        if event_groups is not None:
+            change["event_groups"] = event_groups
+        before = self.store.get()["providers"][0]
+        for query in ("?dry_run=1", ""):
+            with self.subTest(query=query):
+                code, body = self.req("PUT", "/api/providers/p1/groups" + query,
+                                      {"groups": ["News", "Sports"], **change})
+                self.assertEqual(code, 400 if error else 200, body)
+                if error:
+                    self.assertIn(error, body["error"])
+                provider = self.store.get()["providers"][0]
+                if query or error:
+                    self.assertEqual(provider, before)
+                else:
+                    self.assertEqual(provider["tv_only_groups"], [])
+
+    def test_tv_only_split_into_a_dvr_source_collision_is_refused(self):
+        self.store.update(self._tv_only_setup)
+        with mock.patch.object(servermod, "wake_scheduler") as wake:
+            self._lift_tv_only("share Channels DVR source")
+            wake.assert_not_called()
+
+    def test_tv_only_edits_refresh_standalone_xmltv_after_membership_changes(self):
+        self.store.update(self._tv_only_setup)
+        self.store.update(lambda cfg: cfg["lineups"].pop())
+        seen = []
+
+        def refresh(guide=False):
+            seen.append((guide, [ch["id"] for ch in output.listed_channels(self.store.get(), "main")]))
+
+        with mock.patch.object(servermod, "wake_scheduler", refresh):
+            self._lift_tv_only()  # preview and commit
+            self._lift_tv_only(replace=True)  # already clear
+            self.assertEqual(seen, [(True, [7, 8])])
+            for flags in (["Unused"], ["Sports"], ["Sports", "Unused"]):
+                code, body = self.req("PUT", "/api/providers/p1/groups",
+                                      {"groups": ["News", "Sports"], "tv_only_groups": flags})
+                self.assertEqual(code, 200, body)
+            self.assertEqual(seen, [(True, [7, 8]), (True, [7])])
+
+    def test_tv_only_refresh_defers_to_active_dvr_xmltv_sync(self):
+        def setup(cfg):
+            self._tv_only_setup(cfg)
+            cfg["lineups"] = [{"id": "main", "name": "Main", "channels": [7, 8],
+                               "guide": "xmltv", "dvr": {"key": "coaxmain"}}]
+            cfg["channels_dvr"] = {"url": "http://dvr.example", "enabled": True}
+        self.store.update(setup)
+        with mock.patch.object(servermod, "wake_scheduler") as wake:
+            self._lift_tv_only()
+            wake.assert_not_called()
+            self.store.update(lambda cfg: cfg["channels_dvr"].update(enabled=False))
+            code, body = self.req("PUT", "/api/providers/p1/groups",
+                                  {"groups": ["News", "Sports"], "tv_only_changes": {"Sports": True}})
+            self.assertEqual(code, 200, body)
+            wake.assert_called_once_with(guide=True)
+
+    def test_tv_only_removal_checks_the_resulting_event_group(self):
+        # Making Sports a slot group keeps its TS channel out, even as the TV restriction is lifted.
+        slot = {"kind": "slots", "zone": "America/New_York"}
+        self.store.update(self._tv_only_setup)
+        self._lift_tv_only(event_groups={"Sports": slot})
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"]["Sports"], slot)
+
+        # Removing both restrictions together would expose the TS channel and split main.
+        self.store.update(lambda cfg: cfg["providers"][0].update(tv_only_groups=["Sports"]))
+        self._lift_tv_only("share Channels DVR source", event_groups={"Sports": None})
+        self.assertEqual(self.store.get()["providers"][0]["event_groups"]["Sports"], slot)
+
+    def test_tv_only_duplicate_number_is_refused_only_with_own_numbers(self):
+        def setup(cfg):
+            self._tv_only_setup(cfg)
+            cfg["lineups"] = [{"id": "main", "name": "Main", "channels": [7, 8]}]
+            cfg["channels"][1]["number"] = "47.0"
+        self.store.update(setup)
+        self._lift_tv_only("already used", replace=True)
+        self.store.update(lambda cfg: cfg["lineups"][0].update(start_number=100))
+        self._lift_tv_only(replace=True)
+
+    def test_tv_only_new_member_at_game_number_is_refused(self):
+        def setup(cfg):
+            self._tv_only_setup(cfg)
+            cfg["lineups"] = [{"id": "main", "name": "Main", "channels": [7, 8], "number_lineup": "tv"}]
+            cfg["channels_dvr"]["url"] = "http://dvr.example"
+            cfg["channels"][1]["number"] = "6000.0"
+        self.store.update(setup)
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]), \
+                mock.patch("app.guide.gracenote.lineup_numbers", return_value={}) as numbers:
+            self._lift_tv_only("live game")
+            self.assertTrue(numbers.called)
+            self.assertTrue(all(call.args[0] == "" for call in numbers.call_args_list))
+
+    def test_tv_only_split_checks_existing_members_when_games_start(self):
+        def setup(cfg):
+            self._tv_only_setup(cfg)
+            cfg["lineups"].pop()
+            cfg["channels"][0]["number"] = "6000"
+        self.store.update(setup)
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]):
+            self._lift_tv_only("live game")
+
+    def test_tv_only_preexisting_clashes_stay_editable(self):
+        def setup(cfg):
+            self._tv_only_setup(cfg)
+            # Main already splits into main-hls. Two members already share a game number.
+            cfg["channels"][0]["number"] = "6000"
+            cfg["channels"].append(channel(10, "TS Ten", "6000"))
+            cfg["lineups"][0]["channels"].append(10)
+        self.store.update(setup)
+        with mock.patch("app.sports.channels.channels", return_value=[dict(GAME)]):
+            self._lift_tv_only()
+
     def test_attach_order_that_would_split_into_a_collision_is_refused(self):
         # Round 44: the Status-card reorder route runs the same resulting-state guard as PUT.
         self.store.update(self._split_clash_setup)

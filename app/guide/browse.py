@@ -3,8 +3,8 @@ streams, each with the index (app.guide.index) and channel its programs come fro
 grid, the airings a search finds with every place to watch them, one airing, and the filter bar. For a stream that is
 added from the page: the guides it can get and the channels it can be a backup of.
 
-Reads the config, the cached catalogs and the index files only: no stream is opened and no request is made. Stream
-URLs never reach a Row, and logins never an answer."""
+Page requests read only the config, the cached catalogs and the index files. The timer can refresh TV lineup
+numbers before preparing rows. Stream URLs never reach a Row, and logins never an answer."""
 
 import collections
 import dataclasses
@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 from app import backups, channels_dvr, guide
 from app import config as configmod
-from app.guide import dvrguide, eventindex, events, index, match, output, xmltv
+from app.guide import dvrguide, eventindex, events, gracenote, index, match, output, xmltv
 from app.providers import catalog
 
 log = logging.getLogger("coax.guide.browse")
@@ -349,10 +349,12 @@ class Browser:
         config, entry = self._get_config(), self._catalog(row.provider)
         logins, off = guide.Logins(config), output.off_providers(config)
         numbers = {r.channel_id: r.number for r in self._all_rows() if r.kind == "coax"}    # as the page shows them
+        hidden_tv_only = output.hidden_tv_only_ids(config)
         channels, likely = [], {}
         for ch in config.get("channels") or []:
             on = streams_on_channels({"channels": [ch]}, {row.provider: entry})
             if (output.listed(ch, off) and not configmod.lineups_off(config, ch)
+                    and str(ch.get("id")) not in hidden_tv_only
                     and (row.provider, row.stream_id) not in on):
                 name, g = channel_name(ch, logins), ch.get("guide") or {}
                 channels.append({"id": ch["id"], "number": numbers.get(ch["id"], str(ch.get("number") or "")),
@@ -423,18 +425,20 @@ class Browser:
 
     def prepare(self):
         """Build the rows again when an index was replaced since: for a timer, so the next request finds them ready. Does
-        nothing before the first request has built them: the page may never be opened. Nothing else is looked at, not
-        even a failed build again: a config change and programs that ended wait for the next request. The
+        nothing before the first request has built them: the page may never be opened. The timer fetches missing
+        TV numbers outside the build lock. A config change and programs that ended wait for the next request. The
         index of a source that was just switched on counts as new."""
         with self._lock:
             if not self._built:
                 return
             built = self._built.get(False) or next(iter(self._built.values()))
-        stamps = _index_stamps(self._get_config())
+        config = self._get_config()
+        output.prepare_tv_numbers(config)
+        stamps = _index_stamps(config)
         # Union of keys: a source removed (disabled) must count as changed too, or the
         # stamp mismatch never converges and the tick re-stats forever without rebuilding.
         _index_keys = {k for k in built.stamps
-                       if isinstance(k, str) and (k in ("dvr", "events") or k.startswith("xmltv-"))}
+                       if isinstance(k, str) and (k in ("dvr", "events", "tv-lineups") or k.startswith("xmltv-"))}
         _sources = set(stamps) | _index_keys
         # A removed source (disabled/deleted) counts as changed even when its stamp was
         # None; a merely added source with no index yet does not (value compare covers it
@@ -1144,7 +1148,11 @@ def _index_stamps(config):
     """{index source: the stamp of its file, None without one} of what the rows are read from."""
     ids = _providers_on(config) + [str(s.get("id")) for s in config.get("xmltv_sources") or []
                                    if s.get("enabled", True) is not False]
-    return {"dvr": dvrguide.stamp(config), "events": _stamp("events"), **{"xmltv-" + i: _stamp("xmltv-" + i) for i in ids}}
+    stamps = {"dvr": dvrguide.stamp(config), "events": _stamp("events"), **{"xmltv-" + i: _stamp("xmltv-" + i) for i in ids}}
+    tv = output.tv_only_lineups(config)
+    if tv:
+        stamps["tv-lineups"] = gracenote.lineup_stamps(tv, gracenote.regions_of(config))
+    return stamps
 
 
 class _Covered(dict):
@@ -1319,11 +1327,13 @@ def _dvr_rows(dvr, covered, allowed, logins):
 
 def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False):
     off = output.off_providers(config)
+    hidden_tv_only = output.hidden_tv_only_ids(config)
     rows = []
     for ch in config.get("channels") or []:
         copies = dvr.copies.get("coax-%s" % ch.get("id"), [])
         if not output.listed(ch, off) or configmod.lineups_off(config, ch) or (
-                not include_dvr_hidden and not copies and "coax-%s" % ch.get("id") in dvr.hidden):
+                not include_dvr_hidden and not copies and "coax-%s" % ch.get("id") in dvr.hidden) \
+                or str(ch.get("id")) in hidden_tv_only:
             continue
         name, group = logins.text(ch.get("name")), ch.get("group") or ""
         g = ch.get("guide") or {}
