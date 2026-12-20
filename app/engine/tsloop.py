@@ -155,9 +155,8 @@ def fatal_status(c):
     # restarting; 407 is the proxy asking for credentials; 408, 425 and 429 are temporary.
     return c in (410, 451)
 
-def status_text(c, rs=None):
-    names = {410: "Gone", 451: "Unavailable For Legal Reasons"}
-    return "HTTP %s %s" % (c, names.get(c) or getattr(rs, "reason", "") or "Error")
+def status_text(c):
+    return "HTTP %s %s" % (c, {410: "Gone", 451: "Unavailable For Legal Reasons"}.get(c, "Error"))
 
 run = 1
 WR = 95443.717688888
@@ -1846,7 +1845,7 @@ while not gone():
                 gap = max(gap or 0.0, RES) if pend else gap
             sl0 = 0.0
             ph += 1
-            handoff(status_text(c, rs) if fatal else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]))
+            handoff(status_text(c) if fatal else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]))
             if not stalled:
                 err = 0
                 e0 = None

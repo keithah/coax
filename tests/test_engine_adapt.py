@@ -486,7 +486,6 @@ class HttpStatusTest(unittest.TestCase):
                 self.assertEqual(ns["status_text"](410), "HTTP 410 Gone")
                 self.assertEqual(ns["status_text"](451), "HTTP 451 Unavailable For Legal Reasons")
                 self.assertEqual(ns["status_text"](404), "HTTP 404 Error")
-                self.assertEqual(ns["status_text"](599, SimpleNamespace(reason="Custom")), "HTTP 599 Custom")
         defs = {}
         for name in ENGINES:
             tree = ast.parse(engine_source(name))
@@ -590,6 +589,7 @@ class GoneTest(unittest.TestCase):
                       rwait=lambda ra, sent: 2, **helpers)
             with self.subTest(engine=name, case="derived-or-sticky"):
                 if name == "hlsloop":
+                    failure._coax_playlist = True
                     ns.update(url="http://s/variant.m3u8", media="http://s/variant.m3u8")
                 else:
                     ns.update(url="http://s/cached.ts", sticky=None)
@@ -601,6 +601,18 @@ class GoneTest(unittest.TestCase):
                     ns.update(media="http://s/variant.m3u8", handoff=Mock(), time=Mock(), log=Mock())
                     exec(compile(test, name, "exec"), ns)
                     ns["handoff"].assert_called_once()
+                    # Init or key failures and an already late outage do not refresh a derived playlist.
+                    for attrs in ({"_coax_playlist": False}, {"_coax_playlist": True, "late": True}):
+                        f = OSError("init gone")
+                        f.response = SimpleNamespace(status_code=410, headers={})
+                        if attrs.get("_coax_playlist"):
+                            f._coax_playlist = True
+                        probe = dict(ns, failure=f, media="http://s/variant.m3u8", media_refresh=False,
+                                     handoff=Mock(), time=Mock(), log=Mock(), mono=lambda: 100,
+                                     got=1 if attrs.get("late") else 99)
+                        exec(compile(test, "hlsloop", "exec"), probe)
+                        probe["handoff"].assert_called_once()
+                        self.assertFalse(probe["media_refresh"])
                 else:
                     ns["time"].sleep.assert_called_once_with(0.2)
             without_media = dict(ns, media=None, media_refresh=False)
@@ -643,12 +655,13 @@ class GoneTest(unittest.TestCase):
         ns.update(failure=OSError("variant expired"), handoff=Mock(), media="http://s/variant.m3u8",
                   media_refresh=False, err=2, e0=1, time=Mock(), log=Mock(), inc=Mock())
         ns["failure"].response = SimpleNamespace(status_code=410, headers={})
+        ns["failure"]._coax_playlist = True
         test2 = ast.parse("for _ in [0]:\n    try: raise failure\n    except Exception: pass")
         test2.body[0].body[0].handlers = [handler]
         exec(compile(test2, "hlsloop", "exec"), ns)
         self.assertTrue(ns["media_refresh"])
         ns["handoff"].assert_not_called()
-        self.assertEqual(ns["err"], 0)
+        self.assertEqual(ns["err"], 2)
         ns["inc"].assert_not_called()
         ns["time"].sleep.assert_not_called()
 

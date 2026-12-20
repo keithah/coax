@@ -164,9 +164,8 @@ def fatal_status(c):
     # 429 are temporary.
     return c in (410, 451)
 
-def status_text(c, rs=None):
-    names = {410: "Gone", 451: "Unavailable For Legal Reasons"}
-    return "HTTP %s %s" % (c, names.get(c) or getattr(rs, "reason", "") or "Error")
+def status_text(c):
+    return "HTTP %s %s" % (c, {410: "Gone", 451: "Unavailable For Legal Reasons"}.get(c, "Error"))
 
 AV = {1, 2, 3, 4, 6, 15, 17, 27, 36, 129, 135}
 run = 1
@@ -1866,8 +1865,13 @@ if rstk:
 while not gone():
     rb = mono()
     try:
-        r = s.get(media or cur, timeout=(5, 10), stream=True)
-        L = [x.strip() for x in grab(r, 30, 2000000).decode("utf-8", "replace").splitlines() if x.strip()]
+        try:
+            r = s.get(media or cur, timeout=(5, 10), stream=True)
+            playlist = grab(r, 30, 2000000)
+        except Exception as e:
+            e._coax_playlist = True
+            raise
+        L = [x.strip() for x in playlist.decode("utf-8", "replace").splitlines() if x.strip()]
         if not L or not L[0].startswith("#EXTM3U"):
             raise ValueError("response is not an m3u8 playlist")
         v = [(int(m.group(1)) if (m := bw.search(x)) else 0, L[i + 1]) for i, x in enumerate(L[:-1]) if x.startswith("#EXT-X-STREAM-INF")]
@@ -2211,13 +2215,15 @@ while not gone():
         rs = getattr(e, "response", None)
         c = getattr(rs, "status_code", 0)
         fatal = fatal_status(c)
-        if fatal and not getattr(e, "_coax_segment", False) and media is not None and media != cur and not media_refresh:
+        untimely = (mono() - got > max(cushlim(), DEADT)
+                    or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0))
+        if (fatal and getattr(e, "_coax_playlist", False) and media is not None and media != cur
+                and not media_refresh and not untimely):
             # A derived variant or media playlist can expire while the configured address still works.
             # Refresh it through cur once before holding the stream failed; the next failure hands off.
+            # An init-segment or key failure is not a playlist expiry, and an already late outage hands off.
             media_refresh = True
             media = None
-            err = 0
-            e0 = None
             log("playlist error (%s); refreshing the playlist from the configured address" % e)
             continue
         elif fatal:
@@ -2225,7 +2231,7 @@ while not gone():
             # backoff, since a successful playlist probe proves no video.
             gone_streak += 1
         if fatal or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
-            handoff(status_text(c, rs) if fatal else "feed unreachable for %ds" % (mono() - e0))
+            handoff(status_text(c) if fatal else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
                 # Failed handoffs already wait below. Pace only repeated successful switches.
                 if fatal and gone_streak > 1:
