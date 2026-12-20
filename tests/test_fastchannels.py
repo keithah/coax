@@ -160,6 +160,34 @@ class ProviderTypeTests(ApiTestCase):
             if address:
                 self.assertEqual(data["bridges"][0]["url"], address + "/channels.m3u8")
 
+    def test_legacy_editor_targets_bridge_id_after_reorder_and_removal(self):
+        old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir
+        self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)
+        a = {"url": "http://wv/channels.m3u8", "max_streams": 2, "format": "auto"}
+        b = {"url": "http://fc/feed/", "max_streams": 4, "format": "ts"}
+        status, data, _ = self.request("POST", "/api/providers", dict(FC, bridges=[a, b]))
+        self.assertEqual(status, 200, data)
+        self.addCleanup(fastchannels.forget_bridged, data["id"])
+        path = "/api/providers/" + data["id"]
+
+        def edit(**changes):
+            status, result, _ = self.request("PUT", path, changes)
+            self.assertEqual(status, 200, result)
+            return result
+
+        moved = edit(bridges=[b, a])
+        tuned = edit(lines=moved["lines"], bridge=a["url"], bridge_tunes=3)
+        self.assertEqual(tuned["bridges"], [b, dict(a, max_streams=3)])
+        self.assertEqual([l["id"] for l in tuned["lines"][1:]], ["bridge-2", "bridge"])
+        removed = edit(lines=tuned["lines"], bridge="", bridge_tunes=1)
+        self.assertEqual(removed["bridges"], [b])
+        renamed = edit(lines=removed["lines"], name="Renamed", bridge="", bridge_tunes=1)
+        self.assertEqual(renamed["bridges"], [b])
+        self.assertEqual(renamed["lines"][1]["id"], "bridge-2")
+        added = edit(lines=renamed["lines"], bridge="http://new", bridge_tunes=2)
+        self.assertEqual(added["bridges"], [b, dict(a, url="http://new/channels.m3u8")])
+        self.assertEqual([l["id"] for l in added["lines"][1:]], ["bridge-2", "bridge-3"])
+
     def test_new_fastchannels_provider_is_direct(self):
         status, data, _ = self.request("POST", "/api/providers", FC)
         self.assertEqual(status, 200, data)

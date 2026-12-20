@@ -2643,8 +2643,15 @@ class Handler(BaseHTTPRequestHandler):
                     raise bad_request("bridges must be a list of playlists")
                 bridges = normalize_bridges(provider, bridges, rows)
             elif "bridge" in body or "bridge_tunes" in body:
-                # Legacy clients edit the first bridge by base address.
-                bridge = bridges[0] if bridges else None
+                # The old editor posts its lines and only displays the literal "bridge" ID.
+                # If absent, a blank field leaves other tuners alone and a new address adds one.
+                # Address-only API edits still operate on the first row.
+                slot = 0
+                if "lines" in body:
+                    slot = len(bridges)
+                    if any(l.get("id") == fastchannels.BRIDGE_LINE for l in lines):
+                        slot = next((i for i, l in enumerate(bridges) if l["id"] == fastchannels.BRIDGE_LINE), slot)
+                bridge = bridges[slot] if slot < len(bridges) else None
                 address = body.get("bridge", (bridge or {}).get("server", ""))
                 tunes = body.get("bridge_tunes", (bridge or {}).get("max_streams", 1))
                 if not isinstance(address, str):
@@ -2657,12 +2664,13 @@ class Handler(BaseHTTPRequestHandler):
                 rows = fastchannels.bridge_rows(existing) if bridges else []
                 unchanged = bridge and ("bridge" not in body or address == fix_url(bridge["server"]))
                 if unchanged:
-                    rows[0]["max_streams"] = tunes
+                    rows[slot]["max_streams"] = tunes
                 else:
-                    rows[:1] = [{"url": address + fastchannels.BRIDGE_PLAYLIST, "max_streams": tunes}] if address else []
+                    rows[slot:slot + 1] = ([{"url": address + fastchannels.BRIDGE_PLAYLIST, "max_streams": tunes}]
+                                           if address else [])
                 bridges = normalize_bridges(provider, bridges, rows)
                 if address and not unchanged:
-                    bridges[0].update(server=address, playlist=False)
+                    bridges[slot].update(server=address, playlist=False)
             provider["lines"] = keep + bridges
         if provider.get("type") in ("hdhomerun", "dvrhdhr"):
             # MPEG-TS only, one line; its tuner count is the line's limit (0: a busy tuner answers 503 and coax fails over).
