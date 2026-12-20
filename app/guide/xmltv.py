@@ -871,22 +871,11 @@ def _add_events(config, lineup_id, writer, event_guide=None):
 
 
 SPORT_CATEGORY = {"Unamerican Football": "Soccer"}   # the sports index's label, as guides name the genre
-_LEAGUE_LABELS = {
-    "english premier league": "EPL", "national football league": "NFL",
-    "national hockey league": "NHL", "national basketball association": "NBA",
-    "major league baseball": "MLB", "major league soccer": "MLS",
-    "women's national basketball association": "WNBA", "game changer wrestling": "GCW",
-    "all elite wrestling": "AEW", "ultimate fighting championship": "UFC",
-}
 
 
 def _upcoming_name(game, name):
-    league = game.get("league") or {}
-    label = (league.get("name") or "").strip()
-    key = league.get("key") or ""
-    if label.casefold() == "premier league" and ("/england/" in key or key.endswith("/epl")):
-        label = "EPL"
-    label = _LEAGUE_LABELS.get(label.casefold(), label)
+    from app.sports.common import league_label
+    label = league_label(game)
     if not label or not name or re.match(re.escape(label) + r"(?=\W|$)", name, re.I):
         return name
     return "%s - %s" % (label, name)

@@ -211,6 +211,22 @@ class GuideTest(unittest.TestCase):
         ufc[1]["final"] = True
         self.assertEqual(guide.plan(ufc, cfg(("league", "l/ufc")), NOW + 5 * H + 1), {})
 
+    def test_new_numbers_follow_display_labels_then_start_without_moving_existing_games(self):
+        names = {"jets": "National Football League", "heat": "National Basketball Association",
+                 "rams": "NFL", "cup": "English Premier League", "fight": "Boxing", "ice": "NHL"}
+        games = [dict(game(k, NOW + i * H), league={"name": name}) for i, (k, name) in enumerate(names.items())]
+        follows = cfg(("league", "l/epl"))
+        def order(rows, held):
+            plan = guide.plan(rows, follows, NOW, held=held)
+            self.assertEqual(len({p["channel"] for p in plan.values()}), len(rows))
+            for k, n in held.items():
+                self.assertEqual(plan[k]["channel"], n)
+            return sorted(plan, key=lambda k: plan[k]["channel"])
+        expected = ["fight", "cup", "heat", "jets", "rams", "ice"]
+        self.assertEqual(order(games, {}), expected)
+        self.assertEqual(order(games, {"cup": 6040, "ice": 6250}), expected)
+        self.assertEqual(order(games, {"ice": 6000, "fight": 6001})[2:], expected[1:-1])
+
     def test_numbers_lowest_free_and_no_source(self):
         games = [game("g1", NOW + 2 * H), game("g2", NOW + 2 * H, sources=False),
                  game("g3", NOW + 28 * H),      # from NOW + 4 h: g1 and g2 still hold theirs

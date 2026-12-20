@@ -17,7 +17,7 @@ channels.) When the schedule changes and a moment goes over, the games placed la
 window keeps its place, then a team follow beats a league follow, then the earlier start, then provider priority.
 
 Numbers: a game with a stored number (app.sports.channels, passed in as held) keeps it, outside the cap; the rest
-take the lowest number from FIRST not held by another placed game whose channel overlaps, in order of "from".
+group by displayed league label and then start time, leaving room for later additions between leagues.
 
 Sessions (D6): a motorsport league may be followed for some of practice, sprint, qualifying and race only (its
 entry's "sessions"; all four by default). A game of a session not picked is not chosen: no channel, not in the cap
@@ -329,17 +329,36 @@ def plan(games, config, now, held=None):
 
     for g, b, parts in refused:
         put(g, b, parts, "over_limit", None)
-    taken = []      # (from, end, number)
-    for g, b, parts in sorted(placed, key=lambda x: (mine(x[2]) is None, x[0]["start"], x[0]["key"])):
+    # Placement has already decided admission. Numbering must never change who gets a channel.
+    labels = {g["key"]: common.league_label(g).casefold() for g, _, _ in placed}
+    leagues = sorted(set(labels.values()))
+    # Spread groups across the pool so the next hourly refresh can insert games between them.
+    width = (LAST - FIRST + 1 - LIMIT) // max(1, len(leagues))
+    preferred = {label: FIRST + i * width for i, label in enumerate(leagues)}
+    reserved = set(held.values())
+    taken = []
+
+    def order(unit):
+        g, _, parts = unit
+        return mine(parts) is None, labels[g["key"]], g["start"], g["key"]
+
+    for g, b, parts in sorted(placed, key=order):
         lo, hi = g["start"] - AHEAD, end(g)
         number = mine(parts)
-        # a held number is never given to another game, even one that ends before it (a postponed game)
-        busy = {n for f, e, n in taken if f <= hi and lo <= e}
-        if number is not None and number in busy:
-            number = None   # overlapping units may not share a number, held or not: this one takes a free number
-        if number is None:
-            number = next((n for n in range(FIRST, LAST + 1) if n not in busy | set(held.values())), None)
-        taken.append((lo, hi, number))
+        label = labels[g["key"]]
+        overlap = [(n, other) for f, e, n, other in taken if f <= hi and lo <= e]
+        busy = {n for n, _ in overlap}
+        if number is None or number in busy:
+            free = [n for n in range(FIRST, LAST + 1) if n not in busy and n not in reserved]
+            # Existing assignments can predate grouping. Keep them even if no ordered gap exists.
+            lower = max((n for n, other in overlap if other < label), default=FIRST - 1)
+            upper = min((n for n, other in overlap if other > label), default=LAST + 1)
+            gap = [n for n in free if lower < n < upper] or free
+            # Leave space above the target for later kickoffs in the same group.
+            target = min(preferred[label], gap[-LIMIT]) if len(gap) >= LIMIT else FIRST
+            number = next((n for n in gap if n >= target), gap[0] if gap else None)
+        if number is not None:
+            taken.append((lo, hi, number, label))
         put(g, b, parts, "over_limit" if number is None else "no_source" if not g.get("sources") else "in_guide",
             number)
     for g, b in _followed(games, config):

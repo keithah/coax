@@ -2458,6 +2458,10 @@ There are two controls, and they do different things:
   off removes those channels at the next refresh. Pins and switches are saved in coax, so every device sees the same
   page.
 
+New game channels group alphabetically by the league label shown in the guide, then by start time.
+Coax leaves gaps for later additions. Existing channels keep their numbers, so a new game can appear
+outside its group if no number fits between the surrounding leagues.
+
 **What a game channel shows in the guide.** Both the title and subtitle name the teams so you can see the
 matchup in the Channels DVR grid. The game description includes the league. For boxing, MMA and other
 fight cards, the subtitle shows the fighters when the title or main event names them. Separate prelims
