@@ -1357,6 +1357,17 @@ class EventIndexTest(unittest.TestCase):
         p = self.programs()[1]["p1/1"][0]
         self.assertEqual((p.desc, p.image), ("Otter vs. Badger", "https://img/game.jpg"))
 
+    def test_replay_description_rules_out_the_picture_too(self):
+        start = int(self.now.timestamp())
+        with index.Writer("xmltv-p1", now=start) as writer:
+            writer.program("a", start, start + 3600, "Otter vs. Badger",
+                           desc="Replay of last year's matchup.", image="https://img/replay.jpg")
+            writer.commit()
+        self.build([{"name": "DAZN US 12: Otter vs. Badger @ 06 Dec 09:00 AM ET", "tvg_id": "a"}])
+        p = self.programs()[1]["p1/1"][0]
+        self.assertEqual(p.desc, "Otter vs. Badger")
+        self.assertNotEqual(p.image, "https://img/replay.jpg")
+
     def test_conflicting_times_and_replays_never_fill_an_event(self):
         start = int(self.now.timestamp())
         with index.Writer("xmltv-p1", now=start) as writer:

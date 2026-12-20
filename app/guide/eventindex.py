@@ -71,7 +71,7 @@ def _fill_matchups(pending, channels):
             continue
         with reader:
             for p in reader.starting(spans, ids, lambda title, _: wanted_title(title)):
-                if p.subtitle or events._REPLAY.search(p.title):
+                if p.subtitle or events._REPLAY.search(p.title) or events._REPLAY.match((p.desc or "").lstrip()):
                     continue
                 matches.setdefault(_matchup(p.title), []).append(p)
     for key, airing, logo, *_ in pending:
