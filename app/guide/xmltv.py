@@ -911,23 +911,27 @@ def game_entries(config, lineup_id, now=None):
         cats = [c for c in ("Sports event", SPORT_CATEGORY.get(g.get("sport"), g.get("sport"))) if c]
         start = g.get("start") or 0
         kickoff = when(start).astimezone(zone).strftime("%a %b %-d, %-I:%M %p")
-        teams = " v ".join(t.get("name") or "" for t in reversed(g.get("teams") or []))   # [away, home]: home first
+        sides = [t["name"] for t in g.get("teams") or [] if t.get("name")]
+        teams = " v ".join(reversed(sides)) if len(sides) == 2 else ""   # [away, home]: home first
         about = "%s, %s." % (teams, league) if teams else "%s." % (ch.get("name") or league)
         info = g.get("info") or {}      # an enricher's (app.sports.plugins): Gracenote's description and picture
         if info.get("desc"):
             about = "%s %s" % (about, info["desc"]) if teams else info["desc"]
         picture = info.get("image") or logo
-        # Channels DVR shows a programme's title, so the titles carry the game: when it starts (the Upcoming
-        # countdown and kickoff), then the matchup itself. The league names nothing on its own: it is the
-        # subtitle, and the description keeps it. (A bare league title read as "National Basketball
-        # Association" in the guide, matchup only in the subtitle nobody sees.)
+        parts = sorted(g.get("parts") or [{"key": g.get("key"), "start": start}], key=lambda p: p["start"])
+        matchup = teams
+        if g.get("sport") == "Combat" and not teams and len(parts) == 1:
+            matchup = events.fight_subtitle(ch.get("name") or "", info.get("desc") or "")
+        # Channels DVR shows the Upcoming countdown and kickoff in the title, then the matchup itself.
+        # Its sports grid can show the subtitle alone. Keep both teams in both fields so neither view
+        # reads only "National Basketball Association". The description keeps the league. Without two
+        # named teams, use the event or card part's title, which may itself name both sides.
         soon_title = "Starts in %s · %s" % (_countdown(start - (now or time.time())), kickoff)
         soon = events._program(cid, when(start - sports.AHEAD), when(start), soon_title,
                                "Starts %s. The stream opens at the start; until then this channel may show "
                                "nothing. %s" % (kickoff, about), picture)
-        events._text(soon, "sub-title", ch.get("name") or "", lang="en")
+        events._text(soon, "sub-title", matchup or ch.get("name") or "", lang="en")
         programs.append(events._order(soon))
-        parts = sorted(g.get("parts") or [{"key": g.get("key"), "start": start}], key=lambda p: p["start"])
         for i, part in enumerate(parts):
             stop = parts[i + 1]["start"] if i + 1 < len(parts) else g.get("end") or start
             if stop <= part["start"]:
@@ -937,7 +941,7 @@ def game_entries(config, lineup_id, now=None):
             part_desc = part_info.get("desc") or (name if len(parts) > 1 else about)
             elem = events._program(cid, when(part["start"]), when(stop), name, part_desc,
                                    part_info.get("image") or picture)
-            events._text(elem, "sub-title", league, lang="en")
+            events._text(elem, "sub-title", matchup or name or league, lang="en")
             for cat in cats:
                 events._text(elem, "category", cat, lang="en")
             events._text(elem, "episode-num", "episode/" + str(part.get("key") or g.get("key")), system="coax")

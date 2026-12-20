@@ -105,6 +105,35 @@ class GracenoteAiringsTest(unittest.TestCase):
         self.assertEqual(game_prog.find("icon").get("src"), "http://gracenote/nfl.jpg")
         self.assertNotIn("EP3", "".join(e.text or "" for e in game_prog.iter()))   # the Gracenote id stays ours
 
+    def test_boxing_and_mma_fighters_reach_the_grid_without_team_records(self):
+        from app.guide import xmltv
+        from tests.test_event_fight_card import bout
+        date = "2026-12-11T20:00Z"
+        boxing = {"id": "81", "name": "Championship Boxing", "date": date,
+                  "competitions": [bout(date, "Heavyweight", "Leo Lynx", "Sam Shrew")]}
+        mma = {"id": "82", "name": "Fight Night", "date": date,
+               "competitions": [bout(date, "Flyweight", "Ada Ant", "Bea Bee"),
+                                bout(date, "Lightweight", "Oz Otter", "Bo Badger")]}
+        named = {"idEvent": "83", "strSport": "Fighting", "strLeague": "Boxing",
+                 "strEvent": "Hal Heron vs. Stu Stoat", "strTimestamp": date}
+        cfg = configmod.default_config()
+        cfg["thesportsdb_key"] = "k"
+        cfg["lineups"] = [{"id": "main", "name": "Main", "guide": "xmltv", "channels": []}]
+        boards = [sources._espn_game(boxing, "boxing", None), sources._espn_game(mma, "mma", None)]
+        fns = {"espn": lambda day: boards if day == "20261211" else [],
+               "sportsdb": lambda key, day: [sources._sportsdb_game(named)] if day == "20261211" else []}
+        sports_index.refresh(cfg, now=NOW, sources=fns, sleep=lambda s: None)
+        leagues = {g["league_key"] for g in sports_index.games(NOW, NOW + 3 * H)}
+        cfg["sports"]["guide"] = [{"kind": "league", "key": key} for key in sorted(leagues)]
+        with mock.patch("app.guide.xmltv.refresh_events"):
+            channels.plan(cfg, NOW)
+        _, programs = xmltv.game_entries(cfg, "main", now=NOW)
+        self.assertEqual({p.findtext("title"): p.findtext("sub-title") for p in programs if p.find("live") is not None},
+                         {"Championship Boxing": "Leo Lynx vs. Sam Shrew", "Fight Night": "Oz Otter vs. Bo Badger",
+                          "Hal Heron vs. Stu Stoat": "Hal Heron vs. Stu Stoat"})
+        self.assertCountEqual([p.findtext("sub-title") for p in programs if p.findtext("title").startswith("Starts in ")],
+                              ["Leo Lynx vs. Sam Shrew", "Oz Otter vs. Bo Badger", "Hal Heron vs. Stu Stoat"])
+
     def test_ppv_from_the_day_schedule_reaches_both_programs_and_the_sports_panel(self):
         from app import server
         from app.guide import xmltv

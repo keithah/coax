@@ -2454,9 +2454,12 @@ There are two controls, and they do different things:
   off removes those channels at the next refresh. Pins and switches are saved in coax, so every device sees the same
   page.
 
-**What a game channel shows in the guide.** Its program is titled with the matchup (the league is its subtitle),
-with an *Upcoming* program before the start that says when the game begins ("Starts in 2h 15m · Sat Dec 13,
-3:00 PM"). With a Gracenote guide picked under Settings > Guide > *Gracenote details*
+**What a game channel shows in the guide.** Both the title and subtitle name the teams so you can see the
+matchup in the Channels DVR grid. The game description includes the league. For boxing, MMA and other
+fight cards, the subtitle shows the fighters when the title or main event names them. Separate prelims
+and main cards keep their own titles. Other events show their names, including race sessions. Before the
+game, an *Upcoming* program says when the game begins ("Starts in 2h 15m · Sat Dec 13, 3:00 PM").
+With a Gracenote guide picked under Settings > Guide > *Gracenote details*
 (your Channels DVR's guide, or your Plex guide sources), a game that guide also lists (an airing that names both
 teams and starts within half an hour of the game) takes that listing's description and picture. For an event
 without two teams, the competition and event name must agree, including the session. Nothing extra is downloaded for it, and the

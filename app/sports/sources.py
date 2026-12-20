@@ -269,7 +269,9 @@ def _espn_game(e, sport, lg):
     final = (status.get("completed") or "post" in (status.get("state"), e.get("status"))
              or status.get("name") == "STATUS_FINAL")
     preview = _preview(e, comp, sport, final) if teams else ""
-    card = _PUBLIC.text(events.espn_card(e)) if sport == "mma" else ""
+    # ESPN lists fighters as athletes. Only MMA has a known bout order on a multi-fight card.
+    single_fight = sport == "boxing" and len(e.get("competitions") or []) == 1
+    card = _PUBLIC.text(events.espn_card(e)) if sport == "mma" or single_fight else ""
     return {"source": "espn", "id": str(e["id"]), "sport": label,
             "country": "" if kind == "international" else (lg or {}).get("country", ""),
             "league": name, "league_id": "%s/%s" % (sport, lg["slug"]) if lg and lg["slug"] else "",

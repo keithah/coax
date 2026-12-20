@@ -1385,7 +1385,7 @@ def board_games(path, data):
                       "logo": home.get("logo") or "", "place": place, "path": path,
                       "genre": SPORTS.get(sport, sport.replace("-", " ").capitalize())})
         if sport == "mma":
-            games[-1]["card"] = _card(event)
+            games[-1]["card"], _ = _card(event)
     return games
 
 
@@ -1395,20 +1395,23 @@ def _card(event):
     for a title, "start": the bout's listed time as ESPN writes it}]. Plain values only, so the kept days file
     holds it as it is. The scoreboard names no card segment: the bouts of one segment share a start time
     (fight_card). It marks no title fight either, only the belt a fighter holds: a five-round bout at the weight
-    of a belt one of the two holds is read as a title fight (a fight for a vacant title is not marked)."""
-    card = []
+    of a belt one of the two holds is read as a title fight (a fight for a vacant title is not marked).
+    Return the card and whether the last scheduled bout names both fighters. An incomplete main event
+    must not promote the last undercard fight to the headline."""
+    card, last_named = [], False
     for comp in event.get("competitions") or []:
         athletes = [c.get("athlete") or {}
                     for c in sorted(comp.get("competitors") or [], key=lambda c: c.get("order") or 0)]
         fighters = [a.get("displayName") or "" for a in athletes]
-        if len(fighters) != 2 or not all(fighters):
+        last_named = len(fighters) == 2 and all(fighters)
+        if not last_named:
             continue    # a bout with a fighter still to be named is left out
         weight = re.sub(r"^W ", "Women's ", (comp.get("type") or {}).get("abbreviation") or "")
         belts = {b.get("name") for a in athletes for b in a.get("accolades") or [] if b.get("type") == "Belt"}
         title = (((comp.get("format") or {}).get("regulation") or {}).get("periods") == 5
                  and bool(belts & {"UFC %s Title" % weight, "UFC Interim %s Title" % weight}))
         card.append({"fighters": fighters, "weight": weight, "title": title, "start": comp.get("date") or ""})
-    return card
+    return card, last_named
 
 
 class Espn:
@@ -2799,8 +2802,24 @@ def fight_card(p, guide, now):
 
 def espn_card(event):
     """The Sports schedule has the whole event, including every competition on its scoreboard."""
-    bouts = _card(event)
-    return _bout_text(bouts, True) if bouts else ""
+    bouts, main = _card(event)
+    return _bout_text(bouts, main) if bouts else ""
+
+
+_VERSUS = re.compile(r"\s+(?:vs?\.?|versus)\s+", re.I)
+
+
+def fight_subtitle(title, desc):
+    """Use the billed main event for a card with a generic title. Keep an individual part's own billing."""
+    if _VERSUS.search(title) or _CARD_PART.search(title):
+        return title
+    # _bout_text puts the weight class, other bouts and venue after the headliners.
+    match = re.match(r"Main event:\s*([^\n(]+?)(?= \(|\. (?:Also:|At )|\n|$)", desc, re.I)
+    if match:
+        names = match[1].rstrip(". ")
+        if len(_VERSUS.split(names)) == 2 and not re.search(r"\?|\b(?:TBA|TBD)\b", names, re.I):
+            return names
+    return title
 
 
 def _bout_text(bouts, main):

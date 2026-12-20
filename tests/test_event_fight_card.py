@@ -121,6 +121,15 @@ class FightCardTests(unittest.TestCase):
         self.assertIn("and 2 more", g["desc"])
         self.assertNotIn("T-Mobile Arena", g["desc"])  # the venue is added once, after merging
 
+    def test_grid_uses_only_a_named_main_event_for_a_generic_card(self):
+        desc = events.espn_card(NUMBERED)
+        self.assertEqual(events.fight_subtitle("UFC 334", desc), "Oz Otter vs. Bo Badger")
+        for title in ("UFC 334: Prelims", "UFC 334: Main Card", "Otter vs. Badger"):
+            self.assertEqual(events.fight_subtitle(title, desc), title)
+        incomplete = dict(NUMBERED, competitions=NUMBERED["competitions"][:-1] + [{"competitors": []}])
+        for desc in (events.espn_card(incomplete), "Main event: Otter vs. TBA.", "Undercard: Lynx vs. Mole."):
+            self.assertEqual(events.fight_subtitle("UFC 334", desc), "UFC 334")
+
     def setUp(self):
         STREAMS.clear()
         for f in ("event-resolved.json", "espn-days.json", "espn-days-at.json", "event-names.json",
