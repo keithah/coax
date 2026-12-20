@@ -1094,6 +1094,18 @@ class StatusAndLog(ApiTestCase):
         self.assertEqual(play["client_host"], "dns.google")
         self.assertEqual(play["client_location"]["city"], "Mountain View")
 
+    def test_status_shows_game_channel_watchers(self):
+        self.hub.status = lambda: [{"channel_id": "900000245", "channel": "Game",
+                                    "clients": [{"ip": "172.21.0.1"}]}]
+        watching = {900000245: [{"name": "Den", "ip": "24.22.93.246", "device": "AppleTV11,1",
+                                 "platform": "tvOS 27"}]}
+        with unittest.mock.patch.object(servermod.viewers, "dvr_watchers", return_value=watching), \
+                unittest.mock.patch.object(servermod.viewers, "describe", side_effect=lambda ip: {"location": {"country": "US"}}):
+            status, st, _ = self.request("GET", "/api/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(st["sessions"][0]["watchers"][0]["name"], "Den")
+        self.assertEqual(st["sessions"][0]["watchers"][0]["ip"], "24.22.93.246")
+
     def test_status_lines_and_log(self):
         self.add_provider()
         status, st, _ = self.request("GET", "/api/status")

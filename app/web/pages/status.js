@@ -132,7 +132,8 @@ const kpi = (label, value, ic, sub) => `<div class="card kpi"><div class="kpi-ic
 function joinPlays(sessions, dvr) {
   const left = new Set(dvr);
   const mine = sessions.map((x) => {
-    const p = x.kind === "watch" ? [] : [...left].filter((d) => d.kind === "live" && d.coax_id === x.channel_id);
+    const p = x.kind === "watch" ? [] : [...left].filter((d) => d.kind === "live" && d.coax_id != null &&
+      x.channel_id != null && String(d.coax_id) === String(x.channel_id));
     p.forEach((d) => left.delete(d));
     return p;
   });

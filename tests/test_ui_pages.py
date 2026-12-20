@@ -141,6 +141,11 @@ class UiPageTests(unittest.TestCase):
         both = [{"channel_id": 1, "watchers": [{"name": "Den"}, {"name": "Porch"}], "clients": [{}]}] * 2
         self.assertEqual(run(fns + "console.log(JSON.stringify(countViewers(%s, [{}], %s)))"
                              % (json.dumps(both), json.dumps(dvr))), 5)   # 2 on the channel, 2 other plays, 1 on demand
+        # A game channel's session id is a string, while its play's coax_id is an int.
+        game = [{"channel_id": "900000100"}]
+        play = [{"key": "g", "kind": "live", "coax_id": 900000100, "client": "Den"}]
+        self.assertEqual(run(fns + "const j = joinPlays(%s, %s); console.log(JSON.stringify([j.mine[0].map((d) => d.key), j.left]))"
+                             % (json.dumps(game), json.dumps(play))), [["g"], []])
 
     def test_status_card_lists_only_the_playing_stream_until_opened(self):
         js = source("status.js")

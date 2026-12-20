@@ -7059,8 +7059,16 @@ class Handler(BaseHTTPRequestHandler):
         # The people behind Channels DVR's connection, from its activity (browser watches have no DVR in between).
         watching = viewers.dvr_watchers(cfg, [l["id"] for l in cfg["lineups"]]) if sessions else {}
         for s in sessions:
-            if s.get("kind") != "watch" and watching.get(s.get("channel_id")):
-                s["watchers"] = [dict(w, **viewers.describe(w["ip"])) for w in watching[s["channel_id"]]]
+            if s.get("kind") == "watch":
+                continue
+            cid = s.get("channel_id")
+            people = watching.get(cid)
+            if people is None and cid is not None:
+                people = watching.get(str(cid))
+                if people is None and isinstance(cid, str) and cid.isdigit():
+                    people = watching.get(int(cid))    # game channel ids are strings; the viewer map uses ints
+            if people:
+                s["watchers"] = [dict(w, **viewers.describe(w["ip"])) for w in people]
         for p in plays:
             seen = viewers.describe(p.get("client_ip"))
             if seen:
