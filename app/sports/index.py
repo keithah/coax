@@ -646,7 +646,14 @@ def _refresh(config, now, fns, sleep, on_publish=None):
         if last:
             try:
                 cached = {scope for source, scope, _ in fetched if source == "thesportsdb-event"}
-                event_info.fill(config, built["games"], matched, now, meta, fns, read, built["fixtures"], cached)
+                withdrawn = event_info.fill(config, built["games"], matched, now, meta, fns, read,
+                                            built["fixtures"], cached)
+                if withdrawn:
+                    # A sparse day would inherit the old draw again, even without another lookup.
+                    removed = {_fixture_key(g) for g in withdrawn}
+                    for key, (at, games) in raw.items():
+                        if key[0] == "thesportsdb":
+                            raw[key] = (at, [dict(g, desc="") if _fixture_key(g) in removed else g for g in games])
             except Exception as exc:  # noqa: BLE001 - an optional lookup must never lose the schedule
                 log.warning("Sports event details skipped (%s)", type(exc).__name__)
         mine = {k: v for k, v in failed.items() if k[0] != "thesportsdb-event" and k[2] >= first}
@@ -737,24 +744,25 @@ def _merged_raw(raw):
     return list(games.values()), tv
 
 
+def _fixture_key(g):
+    return (g["id"], g.get("league_id"), g["start"], g.get("title"),
+            tuple((t.get("id"), t.get("name")) for t in g.get("teams") or ()))
+
+
 def _keep_details(games, previous):
     """Fill a partial answer from the same fixture on the previous refresh. Never carry over
     status, records, TV listings, or details from a rescheduled game or changed matchup."""
-    def identity(g):
-        return (g["id"], g.get("league_id"), g["start"], g.get("title"),
-                tuple((t.get("id"), t.get("name")) for t in g.get("teams") or ()))
-
-    known = {identity(g): g for g in previous}
+    known = {_fixture_key(g): g for g in previous}
     # A TrillerTV recheck may miss a US card. Only restore a confirmed time for the same
     # show on the original local date, and always take a new time when given.
-    confirmed = {identity(dict(g, start=g["date_only_start"])): g for g in previous if "date_only_start" in g}
+    confirmed = {_fixture_key(dict(g, start=g["date_only_start"])): g for g in previous if "date_only_start" in g}
     out = []
     for g in games:
         if g.get("timed") is False:
-            card = confirmed.get(identity(g))
+            card = confirmed.get(_fixture_key(g))
             if card and all(g.get(k) == card.get(k) for k in ("sport", "country", "league")):
                 g = dict(g, date_only_start=g["start"], start=card["start"], timed=True)
-        old = known.get(identity(g))
+        old = known.get(_fixture_key(g))
         missing = {k: old[k] for k in ("desc", "place", "image") if old and old.get(k) and not g.get(k)}
         if g.get("desc_withdrawn"):
             missing.pop("desc", None)

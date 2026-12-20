@@ -160,6 +160,29 @@ class SportsIndexTest(unittest.TestCase):
             self.assertEqual("Badger" in g["details"]["desc"], i == 1)
         self.assertEqual(lookup.call_count, 2)
 
+    def test_an_event_lookup_can_also_withdraw_the_daily_draw(self):
+        row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
+               "strTimestamp": "2026-12-12T04:00:00", "strVenue": "Otter Hall"}
+        draw = "World Title Match\nOtter vs. "
+        bout, tbd, new = [sources._sportsdb_game(dict(row, strDescriptionEN=draw + name))
+                          for name in ("Badger", "TBD", "Beaver")]
+        lookup = mock.Mock(side_effect=[bout, tbd])
+        sparse = sources._sportsdb_game(row)
+        for hour, fixture, opponent in ((1, bout, "Badger"), (2, sparse, "Badger"), (7, sparse, ""),
+                                        (8, sparse, ""), (9, new, "Beaver")):
+            self.fakes.sdb["20261212"] = [fixture]
+            fns = self.fakes.sources()
+            if hour < 8:    # even the daily cache on its own must have let go of the old opponent
+                fns["sportsdb_event"] = lookup
+            index.refresh({"thesportsdb_key": "k"}, now=NOW + hour * H, sources=fns, sleep=lambda s: None)
+            g, = index.followed([], [], ["thesportsdb:1234"])
+            desc = g["details"]["desc"]
+            if opponent:
+                self.assertIn(opponent, desc)
+            else:
+                self.assertEqual(desc, "At Otter Hall.")
+        self.assertEqual(lookup.call_count, 2)
+
     def test_card_lookups_are_bounded_and_never_take_another_show(self):
         rows = [dict(SDB, id=str(i), sport="Combat", teams=[], title="Card %d" % i,
                      start=NOW + 2 * H + i) for i in range(16)]
