@@ -672,6 +672,20 @@ class TimerTest(GuideCase):
             self.at(300)
             self.assertEqual(rebuild.call_count, 4)
 
+    def test_only_xmltv_indexes_of_enabled_providers_rebuild_events(self):
+        self.store.config.update(providers=[{"id": "p1"}, {"id": "p2", "enabled": False}],
+                                 xmltv_sources=[{"id": "extra"}])
+        self.at(0)
+        for second, source, count in ((60, "extra", 1), (120, "p2", 1), (180, "p1", 2), (240, "p1", 3)):
+            with index.Writer("xmltv-" + source, now=NOW) as writer:
+                writer.program("boxing", NOW, NOW + HOUR, "Otter vs Badger", desc="Round %d" % second)
+                writer.commit()
+            self.at(second)
+            self.assertEqual(len(self.rebuilds), count, source)
+        os.unlink(index.path("xmltv-p1"))
+        self.at(300)
+        self.assertEqual(len(self.rebuilds), 4)
+
     def test_wake_events_rebuilds_events_only(self):
         self.at(0)
         self.timer.wake_events()

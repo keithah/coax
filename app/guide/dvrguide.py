@@ -276,12 +276,14 @@ class Timer:
 
     def _events(self):
         now, previous = self._clock(), self._schedules
-        self._schedules = eventindex.schedules()   # keep the latest details even when equal, so we compare them once
-        if (self._events_due.is_set() or self._schedules != previous
-                or not 0 <= now - self._events_at < EVENTS_SECONDS):
-            self._events_due.clear()    # before the rebuild: a refresh during it counts for the next one
+        requested = self._events_due.is_set()
+        if requested:
+            self._events_due.clear()    # before reading config: a refresh during the rebuild counts for the next one
+        config = self.store.get()
+        self._schedules = eventindex.schedules(config)  # keep the latest details even when equal, compare them once
+        if requested or self._schedules != previous or not 0 <= now - self._events_at < EVENTS_SECONDS:
             self._events_at = now
-            self._rebuild(self.store.get())
+            self._rebuild(config)
 
     def _between(self):
         """During a read. Only what was asked for: a refresh writes its schedules one by one."""

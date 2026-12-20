@@ -13,8 +13,12 @@ from app.guide import events, index
 log = logging.getLogger("coax.guide.eventindex")
 
 
+def _stamp(st):
+    return st.st_ino, st.st_mtime_ns, st.st_size
+
+
 @functools.lru_cache(maxsize=1)
-def _read_details(path, inode, mtime_ns, size):
+def _read_details(path, stamp):
     """Read once per sports index, also for the rebuild that follows a change."""
     from app.sports import index as sports
     return sports.event_details()
@@ -27,15 +31,18 @@ def _details():
         st = os.stat(path)
     except OSError:
         return {}
-    return _read_details(path, st.st_ino, st.st_mtime_ns, st.st_size)
+    return _read_details(path, _stamp(st))
 
 
-def schedules():
+def schedules(config):
     """Compare the details the events use. Sports rewrites its index even when only the refresh time changed."""
+    # _fill_matchups only reads guides of enabled providers, never standalone XMLTV sources.
+    guides = {"guide-xmltv-%s.db" % p.get("id") for p in config.get("providers") or []
+              if p.get("enabled", True) is not False}
     try:
         with os.scandir(guide.cache_dir()) as files:
-            stamps = {f.name: f.stat().st_mtime_ns for f in files
-                      if f.name.startswith(("espn-", "sportsdb-", "guide-xmltv-"))}
+            stamps = {f.name: _stamp(f.stat()) for f in files
+                      if f.name.startswith(("espn-", "sportsdb-")) or f.name in guides}
     except OSError:         # no folder yet, or a file went away
         stamps = {}
     stamps["sports.db"] = _details()
