@@ -138,7 +138,7 @@ def with_stored(games, stored=None):
     return list(games) + missing
 
 
-def _streams(parts, config):
+def _streams(parts, config, fc_catalogs=None):
     """The parts' sources once each as {provider, stream_id}, in provider priority. Skip even a lone UHD source.
     Such feeds are often refused to the device with an error picture that plays as good video (Fubo's
     "Unable to stream in 4K"), so no failover leaves it, and the tune's provider priority put one first. A stream
@@ -147,12 +147,25 @@ def _streams(parts, config):
     order = {str(p.get("id")): i for i, p in enumerate(config.get("providers") or [])}
     off = {(str(s.get("provider")), str(s.get("stream_id")))
            for ch in config.get("channels") or [] for s in ch.get("streams") or [] if s.get("disabled")}
+    from app.providers import catalog
+    fc_catalogs = {} if fc_catalogs is None else fc_catalogs
+    fc = {str(p["id"]) for p in config.get("providers") or [] if p.get("type") == "fastchannels"}
     seen, found = set(), []
     for g in parts:
         for s in g.get("sources") or []:
             k = (str(s.get("provider")), str(s.get("stream_id")))
             if s.get("stream_id") in (None, "") or k in seen or k in off or is_uhd(s):
                 continue
+            # FC can withdraw an unauthorized channel between hourly Sports matches.
+            # A missing catalog is not evidence that a stream disappeared.
+            if k[0] in fc:
+                if k[0] not in fc_catalogs:
+                    rows = (catalog.load(k[0]) or {}).get("streams") or []
+                    fc_catalogs[k[0]] = {str(r["stream_id"]) for r in rows
+                                         if r.get("fc_state") not in ("Dead", "NotAuthorized")} if rows else None
+                ids = fc_catalogs[k[0]]
+                if ids is not None and k[1] not in ids:
+                    continue
             seen.add(k)
             found.append(s)
     # Stored refs carry no name and arrive in the plan's order already, so an all-stored list keeps it (CodeRabbit
@@ -233,6 +246,7 @@ def _plan(config, now, health, games):
     channels, notified = {}, {k: e for k, e in state["notified"].items() if e > now}
     from . import plugins
     info = plugins.enrich(config, [g for members in units.values() for g, _ in members])   # local reads only, never a request
+    fc_catalogs = {}
     for key, members in units.items():
         parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
         p = members[0][1]
@@ -273,7 +287,7 @@ def _plan(config, now, health, games):
                        **({"guide_stop": g["guide_stop"]} if g.get("guide_stop") else {}),
                        **({"info": info[g["key"]]} if len(parts) > 1 and g["key"] in info else {}),
                        **({"final": True} if g.get("final") else {})} for g in parts],
-            "streams": _streams(parts, config), **({"info": info[lead["key"]]} if lead["key"] in info else {})}
+            "streams": _streams(parts, config, fc_catalogs), **({"info": info[lead["key"]]} if lead["key"] in info else {})}
     state = {"channels": channels, "notified": notified, "next_id": next_id}
     if state != old:
         try:
