@@ -503,12 +503,12 @@ def open_reader(source, now=None):
 
 
 def stamp(source):
-    """(mtime_ns, size) of the file, for caches. None when missing."""
+    """(inode, mtime_ns, size) for caches. A replacement can keep both time and size. None when missing."""
     try:
         st = os.stat(path(source))
     except FileNotFoundError:
         return None
-    return (st.st_mtime_ns, st.st_size)
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
 
 
 def note(source, error, at=None):

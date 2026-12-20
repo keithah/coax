@@ -302,10 +302,16 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(index.status(), {})
 
     def test_stamp_changes(self):
+        """A changed stop can fit in the same number of pages within one filesystem clock tick."""
         n = self.now
         self.write("dvr", [(n, n + 60, "A")])
+        path = index.path("dvr")
+        os.utime(path, (n, n))
+        size = os.path.getsize(path)
         a = index.stamp("dvr")
-        self.write("dvr", [(n, n + 60, "A"), (n + 60, n + 120, "B")])
+        self.write("dvr", [(n, n + 120, "A")])
+        os.utime(path, (n, n))
+        self.assertEqual(os.path.getsize(path), size)
         self.assertNotEqual(a, index.stamp("dvr"))
 
     def test_replaced_while_open(self):
