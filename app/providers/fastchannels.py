@@ -414,13 +414,23 @@ def _routes(provider, channels, state, keys):
     routes, owners, guides, failed, errors = {}, {}, {}, set(), []
     for line in bridge_lines(provider):
         lid = line["id"]
+        label = line.get("name") or "DRM bridge"
         try:
+            # Old configs accepted malformed authorities. Isolate them before any request
+            # and never parse the URL inside the failure handler.
+            try:
+                parts = urlsplit(playlist_url(line))
+                if parts.scheme not in ("http", "https") or not parts.hostname or parts.port == 0:
+                    raise ValueError
+                label = f"{label} ({parts.hostname})"
+            except ValueError:
+                raise ProviderError("invalid playlist address") from None
             entries = bridge_entries(provider, line)
             if not entries and any(state["bridge_lines"].get(i, BRIDGE_LINE) == lid for i in state["bridged"]):
                 raise ProviderError("the DRM bridge answered with an empty channel list")
         except ProviderError as exc:
             failed.add(lid)
-            errors.append(f"{line.get('name') or 'DRM bridge'} ({urlsplit(playlist_url(line)).hostname}): {exc}")
+            errors.append(f"{label}: {exc}")
             log.warning("DRM bridge %s of FastChannels provider %s failed (%s); keeping its last channel list",
                         lid, provider.get("id"), exc)
             continue
@@ -673,9 +683,11 @@ def fetch_catalog(provider, save=True, pending=None):
         fmt = "hls"
         if sid in owners:
             hint = formats[owners[sid]]
-            detected = m3u.stream_format_for_url(play)
-            # Never force a known HLS playlist through the TS engine.
-            fmt = "hls" if detected == "hls" or hint == "hls" else (detected or hint)
+            # A numeric FastChannels path is not evidence of an Xtream TS stream.
+            # Prefer HLS for known playlists and /live/ addresses with an HLS form.
+            path = urlsplit(play).path.lower().rstrip("/")
+            if not path.endswith(".m3u8") and not m3u.has_hls_form(play):
+                fmt = "ts" if hint == "ts" or (hint == "auto" and path.endswith(".ts")) else "hls"
         logo = channel.get("logo_display_url") or ""
         drm_block = _catalog_drm(root, resolved) if sid in bridge else {}
         streams.append({

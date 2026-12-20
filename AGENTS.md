@@ -367,7 +367,9 @@ threads). `hlsloop.py` is the recommended path.
   an Xtream `/live/<u>/<p>/<id>` address (`.ts` or no extension) is HLS unless the provider is set to `ts`
   (hlsloop's `HSX` and `hub._HSX` rewrite it to `<id>.m3u8`); any other `.ts` address, and the short Xtream
   form `/<u>/<p>/<id>` without `/live/` or an extension, is TS (no HLS form); anything else follows the
-  provider's setting.
+  provider's setting. FastChannels direct streams stay on HLS. Bridge playlists use the catalog's
+  per-stream format. Numeric paths default to HLS, and Auto uses MPEG-TS for explicit .ts paths
+  without an HLS form. An extensionless TS bridge needs a format hint.
 - **Hand switch state:** on `COAX_NEWSTREAM` both engines also clear `rcur`, so the stream the hub chose plays,
   not the old engine's last failover stream. After a switch from the other engine, `newer()` reads that engine's
   state file (`XJ`, if it wrote last within `RSW`): only the output clock, audio format, player lead and the
