@@ -41,8 +41,6 @@ def stream_format(provider, stream):
     `stream` may be a catalog stream dict, a channel's stream ref or a stream id (looked up in the cache).
     """
     provider = provider or {}
-    if _kind(provider) == "fastchannels":
-        return "hls"
     if _kind(provider) in ("hdhomerun", "dvrhdhr"):
         return "ts"   # the tuner (direct, or through Channels DVR) only sends MPEG-TS
     fmt, url = "", ""
@@ -54,6 +52,12 @@ def stream_format(provider, stream):
     elif stream is not None:
         cached = catalog.find_stream(provider.get("id"), str(stream)) or {}
         fmt, url = cached.get("format") or "", cached.get("url") or ""
+    if _kind(provider) == "fastchannels":
+        # Catalog entries know the selected transport. A bare preview URL is HLS,
+        # even when it resembles an Xtream stream. Older Charon URLs identify TS.
+        if not fmt and url and "/play/charon/" in url.partition("?")[0]:
+            fmt = m3u.stream_format_for_url(url)
+        return "ts" if str(fmt).lower() == "ts" else "hls"
     if not fmt and url:
         fmt = m3u.stream_format_for_url(url)
     chosen = provider.get("format") or "hls"

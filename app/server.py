@@ -273,6 +273,7 @@ class App:
         self.refresh_lock = threading.Lock()
         self.refresh_results = {}   # provider id -> last result dict
         self.refreshing = set()
+        self.refresh_pending = set()
         self.dvr = None             # app.channels_dvr.Syncer, set by main (created on demand otherwise)
         self.vod = None             # app.vod.Library, set by main
         self.vod_plays = None       # app.vodproxy.Plays, set by main
@@ -416,9 +417,8 @@ class App:
 
     # -- refresh
     def start_refresh(self, provider_id, wait=False):
-        cfg = self.store.get()
-        provider = find_provider(cfg, provider_id)
         with self.refresh_lock:
+            provider = find_provider(self.store.get(), provider_id)
             if provider_id in self.refreshing:
                 return {"provider": provider_id, "state": "running"}
             self.refreshing.add(provider_id)
@@ -434,12 +434,15 @@ class App:
         pid = provider["id"]
         started = time.time()
         result = {"provider": pid, "name": provider.get("name", ""), "started_at": now_iso(), "at": now_iso()}
+        stale_error = ()
         try:
             catalog_module = lazy("app.providers.catalog")
+            stale_error = catalog_module.StaleRefresh
             old_entry = self.catalogs.get(pid)
             old_ids = set(old_entry["by_id"]) if old_entry else None
             excluded = self._manual_tv_exclusions(pid, first=old_entry is None)
-            report = catalog_module.refresh(provider) or catalog_module.load(pid) or {}
+            options = {"get_config": self.store.get} if provider.get("type") == "fastchannels" else {}
+            report = catalog_module.refresh(provider, **options) or catalog_module.load(pid) or {}
             self.catalogs.invalidate(pid)
             streams = report.get("streams") or []
             new_ids = {str(s.get("stream_id")) for s in streams}
@@ -472,6 +475,8 @@ class App:
             # but moving a channel into or out of a restricted group changes ordinary XMLTV entries.
             if excluded != self._manual_tv_exclusions(pid, first=old_entry is None):
                 wake_scheduler(guide=True)
+        except stale_error:
+            result.update(state="superseded", stale=True)
         except Exception as exc:  # noqa: BLE001 - a refresh failure keeps the old catalog
             message = exc.message if isinstance(exc, ApiError) else redact(str(exc), provider)
             result.update(ok=False, state="error", error=message)
@@ -481,7 +486,17 @@ class App:
         result["seconds"] = round(time.time() - started, 2)
         with self.refresh_lock:
             self.refreshing.discard(pid)
-            self.refresh_results[pid] = result
+            if result.get("stale"):
+                self.refresh_results.pop(pid, None)
+            else:
+                self.refresh_results[pid] = result
+            retry = pid in self.refresh_pending
+            self.refresh_pending.discard(pid)
+        if retry:
+            try:
+                self.start_refresh(pid)
+            except ApiError:
+                pass  # provider deleted while the old read was finishing
         return result
 
     def provider_num(self, channel):
@@ -770,6 +785,62 @@ def fix_url(value):
     text = str(value or "").strip()
     text = re.sub(r"^(https?):/*", lambda m: m.group(1).lower() + "://", text, flags=re.I)
     return text.rstrip("/")
+
+
+def _playlist_key(url):
+    from app.providers.fastchannels import http_origin
+    parts = urllib.parse.urlsplit(url)
+    # Preserve path, credentials and query case. Host names and default ports are equivalent.
+    return (http_origin(parts), parts.username, parts.password, parts.path or "/", parts.query)
+
+
+def normalize_bridges(provider, existing, rows):
+    """Remember a tuner's ID by URL. Never recycle a retired slot while a viewer may still hold it."""
+    from app.providers import fastchannels
+    previous = {}
+    for line in existing:
+        try:
+            previous[_playlist_key(fastchannels.playlist_url(line))] = line
+        except ValueError:
+            continue  # A malformed legacy address must still be removable in the editor.
+    last = max([provider.get("last_bridge_id", 0)] +
+               [1 if line["id"] == "bridge" else int(line["id"].split("-")[1]) for line in existing])
+    seen = set()
+    bridges = []
+    for index, row in enumerate(rows, 1):
+        address = row.get("url")
+        # A playlist is a resource, not a base URL. Preserve its exact path and signed query.
+        url = address.strip() if isinstance(address, str) else ""
+        url = re.sub(r"^(https?):/*", lambda m: m.group(1).lower() + "://", url, flags=re.I)
+        try:
+            parts = urllib.parse.urlsplit(url)
+            if (parts.scheme not in ("http", "https") or not parts.hostname or parts.port == 0
+                    or parts.fragment or re.search(r"\s", url)):
+                raise ValueError
+        except ValueError:
+            raise bad_request("each bridge needs a valid HTTP or HTTPS playlist URL")
+        key = _playlist_key(url)
+        if key in seen:
+            raise bad_request("each bridge needs a different playlist URL")
+        seen.add(key)
+        tunes = row.get("max_streams", 1)
+        if type(tunes) is not int or not 1 <= tunes <= 100:
+            raise bad_request("the DRM bridge tune count must be a whole number from 1 to 100")
+        fmt = row.get("format", "auto")
+        if fmt not in ("auto", "ts", "hls"):
+            raise bad_request("bridge format must be auto, ts or hls")
+        legacy = False
+        if key in previous:
+            lid = previous[key]["id"]
+            legacy = not previous[key].get("playlist")
+            url = previous[key]["server"]
+        else:
+            last += 1
+            lid = "bridge" if last == 1 else f"bridge-{last}"
+        bridges.append(dict(configmod.default_line(), id=lid, name=f"DRM bridge {index}",
+                            server=url, playlist=not legacy, max_streams=tunes, bridge_format=fmt))
+    provider["last_bridge_id"] = last
+    return bridges
 
 
 def check_base_url(url):
@@ -2519,7 +2590,9 @@ class Handler(BaseHTTPRequestHandler):
                            if entry else None)
         view["refresh"] = self.app.refresh_status().get(provider["id"])
         if provider.get("type") == "fastchannels":
-            state = lazy("app.providers.fastchannels").load_state(provider["id"])
+            fc = lazy("app.providers.fastchannels")
+            view["bridges"] = fc.bridge_rows(provider)
+            state = fc.load_state(provider["id"])
             sync = state["sync"]
             view["fc_sync"] = {"at": sync.get("at"), "error": sync.get("error") or "",
                                "enabled": sync.get("enabled") or 0, "disabled": sync.get("disabled") or 0,
@@ -2554,19 +2627,24 @@ class Handler(BaseHTTPRequestHandler):
         if provider.get("type") in ("m3u", "fastchannels", "hdhomerun", "dvrhdhr") and not provider.get("lines"):
             provider["lines"] = [dict(configmod.default_line(), name="Default", max_streams=0)]
         if provider.get("type") == "fastchannels":
-            # One line with no limit (plus the optional DRM bridge line below), HLS, no provider-wide cap: the dialog hides these, so values left from another
+            # One unlimited direct HLS line plus independent tuners, no provider-wide cap. The dialog hides these, so values left from another
             # type (an Xtream provider switched to FastChannels) must not cap FastChannels unseen.
             provider["max_streams"], provider["format"] = 0, "hls"
             from app.providers import fastchannels
             lines = [l for l in provider.get("lines") or [] if isinstance(l, dict)]
-            keep = [l for l in lines if l.get("id") != fastchannels.BRIDGE_LINE][:1]
+            keep = [l for l in lines if not fastchannels.is_bridge(l.get("id"))][:1]
             if (existing or {}).get("type") != "fastchannels" or not keep:
                 keep = [dict(configmod.default_line(), name="Default")]
             keep[0]["max_streams"] = 0
-            # The DRM bridge: a second line, its address the line's server and its tune count the line's limit.
-            # "bridge" left out of the body keeps the one there is; an empty address removes it.
-            bridge = fastchannels.bridge_line(existing) if (existing or {}).get("type") == "fastchannels" else None
-            if "bridge" in body or "bridge_tunes" in body:
+            bridges = fastchannels.bridge_lines(existing) if (existing or {}).get("type") == "fastchannels" else []
+            if "bridges" in body:
+                rows = body["bridges"]
+                if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                    raise bad_request("bridges must be a list of playlists")
+                bridges = normalize_bridges(provider, bridges, rows)
+            elif "bridge" in body or "bridge_tunes" in body:
+                # Legacy clients edit the first bridge by base address.
+                bridge = bridges[0] if bridges else None
                 address = body.get("bridge", (bridge or {}).get("server", ""))
                 tunes = body.get("bridge_tunes", (bridge or {}).get("max_streams", 1))
                 if not isinstance(address, str):
@@ -2576,9 +2654,16 @@ class Handler(BaseHTTPRequestHandler):
                     raise bad_request("the DRM bridge address must start with http:// or https://")
                 if address and (isinstance(tunes, bool) or not isinstance(tunes, int) or not 1 <= tunes <= 100):
                     raise bad_request("the DRM bridge tune count must be a whole number from 1 to 100")
-                bridge = dict(configmod.default_line(), id=fastchannels.BRIDGE_LINE, name="DRM bridge",
-                              server=address, max_streams=tunes) if address else None
-            provider["lines"] = keep + ([bridge] if bridge else [])
+                rows = fastchannels.bridge_rows(existing) if bridges else []
+                unchanged = bridge and ("bridge" not in body or address == fix_url(bridge["server"]))
+                if unchanged:
+                    rows[0]["max_streams"] = tunes
+                else:
+                    rows[:1] = [{"url": address + fastchannels.BRIDGE_PLAYLIST, "max_streams": tunes}] if address else []
+                bridges = normalize_bridges(provider, bridges, rows)
+                if address and not unchanged:
+                    bridges[0].update(server=address, playlist=False)
+            provider["lines"] = keep + bridges
         if provider.get("type") in ("hdhomerun", "dvrhdhr"):
             # MPEG-TS only, one line; its tuner count is the line's limit (0: a busy tuner answers 503 and coax fails over).
             # dvrhdhr is the same tuner reached through Channels DVR's stream endpoint. The dialog hides these, so
@@ -2647,27 +2732,31 @@ class Handler(BaseHTTPRequestHandler):
                     cfg["providers"][index] = updated
                     return provider, updated
             raise not_found("unknown provider %s" % provider_id)
-        before, provider = self.app.store.update(mutate)
-        if provider.get("type") == "fastchannels":
-            from app.providers import fastchannels
-            if before.get("type") == "fastchannels" and fastchannels.base(before) != fastchannels.base(provider):
-                # Another FC server: its channel ids are not the old one's (small integers), so what coax turned on
-                # or resolved there means nothing here; keeping it could turn off a channel the user turned on.
-                with fastchannels.state_lock(provider_id):
-                    state = fastchannels.load_state(provider_id)
-                    state.update({"owned": [], "resolved": {}, "in_use": [], "drm": {}, "bridged": {},
-                                  "server": fastchannels.base(provider)})
-                    fastchannels.new_server(provider_id)   # a sync or DRM mark still running for the old one is dropped
-                    fastchannels.save_state(provider_id, state)
-                    fastchannels.forget_bridged(provider_id)
-                log.info("provider %s points at another FastChannels server; its sync state was reset", provider_id)
-            elif (fastchannels.bridge_line(before) or {}).get("server") != (fastchannels.bridge_line(provider) or {}).get("server"):
-                # Another bridge, or none: its play addresses are gone until the catalog reads the new one.
-                with fastchannels.state_lock(provider_id):
-                    state = fastchannels.load_state(provider_id)
-                    state["bridged"] = {}
-                    fastchannels.save_state(provider_id, state)
-                    fastchannels.forget_bridged(provider_id)
+        # Exclude only the commit phase of a catalog refresh, never its network reads.
+        from app.providers import catalog
+        with catalog.publication_lock:
+            before, provider = self.app.store.update(mutate)
+            if provider.get("type") == "fastchannels":
+                from app.providers import fastchannels
+                changed = fastchannels.bridge_settings(before) != fastchannels.bridge_settings(provider)
+                moved = before.get("type") == "fastchannels" and fastchannels.base(before) != fastchannels.base(provider)
+                if moved:
+                    # Another FC server: its channel ids are not the old one's (small integers), so what coax turned on
+                    # or resolved there means nothing here; keeping it could turn off a channel the user turned on.
+                    with fastchannels.state_lock(provider_id):
+                        state = fastchannels.load_state(provider_id)
+                        state.update({"owned": [], "resolved": {}, "in_use": [], "drm": {}, "bridged": {}, "bridge_lines": {},
+                                      "server": fastchannels.base(provider)})
+                        fastchannels.new_server(provider_id)   # a sync or DRM mark still running for the old one is dropped
+                        fastchannels.save_state(provider_id, state)
+                        fastchannels.forget_bridged(provider_id)
+                    log.info("provider %s points at another FastChannels server; its sync state was reset", provider_id)
+                elif changed:
+                    fastchannels.retain_routes(before, provider)
+                if moved or changed:
+                    with self.app.refresh_lock:
+                        if provider_id in self.app.refreshing:
+                            self.app.refresh_pending.add(provider_id)
         self.app.catalogs.invalidate(provider_id)
         return self._provider_view(provider)
 

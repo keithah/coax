@@ -137,7 +137,10 @@ def has_hls_form(url):
 
 def stream_format_for_url(url):
     """"hls" for a .m3u8 path, "ts" for a .ts path or an Xtream live path, else ""."""
-    path = (urlsplit(url.strip()).path or "").lower().rstrip("/")
+    try:
+        path = (urlsplit(url.strip()).path or "").lower().rstrip("/")
+    except ValueError:
+        return ""
     if path.endswith(".m3u8"):
         return "hls"
     if path.endswith(".ts"):

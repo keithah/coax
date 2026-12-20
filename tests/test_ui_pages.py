@@ -226,11 +226,12 @@ console.log(JSON.stringify(toChannels));""" % line
 
     # ---- FastChannels (Providers page and stream warnings)
     PROVIDER_STUBS = ("const esc = (s) => String(s); const icon = () => ''; const fmtInt = String; const fmtAgo = () => 'now';"
-                      "const switchHtml = () => ''; const redact = (u) => u;")
+                      "const switchHtml = () => '';")
 
     def provider_card(self, provider):
         fn = re.search(r"^function cardHtml\(.*?^}\n", source("providers.js"), re.S | re.M).group(0)
-        return run(self.PROVIDER_STUBS + fn + "console.log(JSON.stringify(cardHtml(%s)))" % json.dumps(provider))
+        redact = re.search(r"^const redact = .*?^};", source("providers.js"), re.S | re.M).group(0)
+        return run(self.PROVIDER_STUBS + redact + fn + "console.log(JSON.stringify(cardHtml(%s)))" % json.dumps(provider))
 
     def fc_provider(self, **extra):
         return dict({"id": "p9", "name": "FastChannels", "type": "fastchannels", "server": "http://fc:5523", "format": "hls",
@@ -301,7 +302,7 @@ const tick = () => new Promise((ok) => setTimeout(ok, 0));
     def test_provider_dialog_has_a_fastchannels_type_with_one_url_field(self):
         src = source("providers.js")
         fn = re.search(r"^function editModal\(.*?^}\n", src, re.S | re.M).group(0)
-        blank = re.search(r"^const ADDRESS_ONLY.*?^function blankLine\(.*?^}\n", src, re.S | re.M).group(0)
+        blank = re.search(r"^const ADDRESS_ONLY.*?^function bridgeRow\(.*?^}\n", src, re.S | re.M).group(0)
         script = (self.PROVIDER_STUBS + blank + fn + """
 let body = ""; const openModal = (o) => { body = o.body; throw new Error("stop"); };
 const p = %s; try { editModal(p); } catch (e) { if (e.message !== "stop") throw e; }
@@ -311,9 +312,87 @@ console.log(JSON.stringify(body));""")
         self.assertIn(">FastChannels</button>", fc)
         self.assertIn('placeholder="http://host:5523"', fc)
         self.assertEqual(fc.count('id="fServer"'), 1)
+        self.assertIn("data-add-bridge", fc)
+        provider = self.fc_provider(bridges=[{"url": "http://wv/channels.m3u8", "max_streams": 8, "format": "auto"},
+                                             {"url": "http://fc/mixed", "max_streams": 2, "format": "ts"}])
+        form = run(script % json.dumps(provider))
+        self.assertEqual(form.count("data-remove-bridge"), 2)
+        self.assertIn('aria-label="Remove bridge 1"', form)
+        self.assertIn('aria-label="Remove bridge 2"', form)
+        self.assertIn('value="ts" selected', form)
+        self.assertIn("http://wv/channels.m3u8", form)
+        self.assertIn("http://fc/mixed", form)
+        self.assertNotIn("mixed/channels.m3u8", form)
+        html = self.provider_card(self.fc_provider(bridges=[
+            {"url": "http://fc/feeds/peacock/m3u/charon/mixed?token=secret"},
+            {"url": "http://fc/feeds/sports/m3u/charon/mixed"},
+            {"url": "http://fc/private-key/channels.m3u8"}]))
+        self.assertIn("http://fc · peacock", html)
+        self.assertIn("http://fc · sports", html)
+        self.assertNotIn("secret", html)
+        self.assertNotIn("private-key", html)
         # the dialog hides Xtream and M3U-only fields and the lines editor for this type
         self.assertIn("data-fc", fc)
         self.assertIn("[data-lines]", src)
+
+    def test_bridge_editor_add_remove_and_collect(self):
+        src = source("providers.js")
+        click = src[src.index('    if (e.target.closest("[data-add-bridge]"))'):src.index('    const t = e.target.closest("[data-type]")')]
+        collect = src[src.index('$$("[data-bridge]", el).map'):src.index(' } : {}),', src.index('$$("[data-bridge]", el).map'))]
+        row = re.search(r"^function bridgeRow\(.*?^}\n", src, re.S | re.M).group(0)
+        result = run(self.PROVIDER_STUBS + row + """
+let focus = "", rows = [];
+const el = {}, add = {focus: () => focus = "add"};
+const list = {
+  get childElementCount() { return rows.length; },
+  get lastElementChild() { return rows.at(-1); },
+  insertAdjacentHTML(_, html) {
+    const index = rows.length;
+    const input = {value: "http://host/" + index, focus: () => focus = input.value};
+    const button = {setAttribute: (_, label) => button.label = label};
+    rows.push({button, querySelector: () => input, "[data-url]":input, "[data-format]":{value:"ts"},
+      "[data-tunes]":{value:"2"}, remove() { rows.splice(rows.indexOf(this), 1); },
+      get nextElementSibling() {return rows[rows.indexOf(this)+1];}});
+  }
+};
+const $ = (sel, node) => sel === "#fBridges" ? list : sel === "[data-add-bridge]" ? add : node[sel];
+const $$ = (sel) => sel === "[data-bridge]" ? rows : rows.map(r => r.button);
+function press(action) {
+  const e = {target:{closest: sel => sel === "[data-bridge]" ? rows[0] : sel === "[data-"+action+"-bridge]"}};
+""" + click + """
+}
+press("add"); press("add"); press("remove");
+const data = """ + collect + """;
+const kept = [focus, rows[0].button.label, data];
+press("remove");
+console.log(JSON.stringify([...kept,focus]));
+""")
+        self.assertEqual(result, ["http://host/1", "Remove bridge 1",
+                                  [{"url": "http://host/1", "max_streams": 2, "format": "ts"}], "add"])
+
+
+    def test_running_refresh_has_no_stream_count(self):
+        fn = re.search(r"^function drawRefresh\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
+        html = run(self.PROVIDER_STUBS + "const el = {}, root = {}, $ = () => el;" + fn +
+                   'drawRefresh({p1:{provider:"p1",state:"running"}});console.log(JSON.stringify(el.innerHTML));')
+        self.assertIn("Reading catalog", html)
+        self.assertNotIn("undefined streams", html)
+
+    def test_provider_address_hides_credentials_and_query(self):
+        fn = re.search(r"^const redact = .*?^};", source("providers.js"), re.S | re.M).group(0)
+        self.assertEqual(run(fn + 'console.log(JSON.stringify(redact("http://user:pass@host:80/feed?token=secret")))'),
+                         "http://host:80")
+
+    def test_refresh_after_bridge_edits(self):
+        src = source("providers.js")
+        fn = re.search(r"^function bridgeRefreshNeeded\(.*?^}\n", src, re.S | re.M).group(0)
+        self.assertIn("if (bridgeRefreshNeeded(p, saved))", src)
+        self.assertEqual(run(fn + """
+const p = {server:"http://fc", bridges:[{url:"http://wv", max_streams:8, format:"auto"}]};
+console.log(JSON.stringify([p, {...p, bridges:[]}, {...p, server:"http://moved"},
+  {...p, bridges:[{...p.bridges[0],format:"ts"}]}, {...p, bridges:[...p.bridges, {url:"http://extra"}]},
+  {...p, bridges:[{...p.bridges[0],max_streams:2}]}, {server:p.server}].map(b => bridgeRefreshNeeded(p,b))));
+"""), [False, True, True, True, True, False, False])
 
     def test_fc_stream_pill_text_and_escaping(self):
         fn = re.search(r"^const fcPill = .*?;\n", source("channels.js"), re.S | re.M).group(0)

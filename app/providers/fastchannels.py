@@ -4,9 +4,9 @@ FC is a local aggregator with no sign-in. Its channels come from /api/channels (
 from /api/sources. Only usable channels are offered: active, approved or still in review, not a duplicate, HLS, no DRM bridge. A channel
 coax already uses stays in the catalog with a short reason in "fc_state" so the user sees why it stopped working.
 
-A DRM channel FC serves only through a bridge plays in coax when the provider has a DRM bridge line (BRIDGE_LINE: the
-bridge's address and its tune count) and the bridge's playlist (<address>/channels.m3u8) lists it: coax then tunes it
-at the bridge, on that line only, so the bridge never gets more tunes than it has.
+DRM channels use the first matching bridge playlist. Each tuner has a stable line ID
+(bridge, bridge-2, ...) and its own tune limit. Legacy addresses expand to <address>/channels.m3u8.
+A line with playlist=True stores the full URL, including extensionless FastChannels feed paths.
 
 State file {data_dir}/cache/fastchannels-<provider_id>.json:
   {"resolved": {fc_id: {"play_url", "xmltv_id", and when a preview carries them, raw for the Kodi handoff:
@@ -18,7 +18,8 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
    "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes),
    "plain_guide": true when FC's native output is off (see GUIDE),
    "drm": {fc_id: when} coax's engine found DRM-protected, for DRM_FOR seconds (see mark_drm),
-   "bridged": {fc_id: play URL at the bridge} from the last catalog read that reached the bridge}
+   "bridged": {fc_id: play URL at the bridge} from the last catalog read that reached the bridge,
+   "bridge_lines": {fc_id: line id} (defaults to BRIDGE_LINE for old caches)}
 
 The guide is FC's native feed (GUIDE): every channel with its own programs, those with a Gracenote station included.
 FC's plain /m3u and /epg.xml leave those out (they go to its Gracenote M3U, which has no XMLTV), so coax reads the
@@ -31,7 +32,7 @@ import os
 import re
 import threading
 import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 
 def _abs_url(root, play):
@@ -55,6 +56,7 @@ def _abs_url(root, play):
     return root.rstrip("/") + "/" + play.lstrip("/")
 
 import requests
+import urllib3
 
 from . import catalog, m3u
 from .net import RETRY_STATUSES, ProviderError, get, get_json, read_body
@@ -101,7 +103,7 @@ def state_lock(provider_id):
 
 def _empty_state():
     return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False,
-            "drm": {}, "bridged": {}, "capture_cursor": 0, "no_server_reported": False}
+            "drm": {}, "bridged": {}, "bridge_lines": {}, "capture_cursor": 0, "no_server_reported": False}
 
 
 def load_state(provider_id):
@@ -215,23 +217,85 @@ def drm_marks(state, now=None):
 
 BRIDGE_LINE = "bridge"   # id of the FastChannels provider's DRM bridge line; its server is the bridge's address
 BRIDGE_PLAYLIST = "/channels.m3u8"
-_bridged = {}   # provider id -> {fc_id: bridge play URL}, the state's "bridged" kept in memory (line_serves runs in
-                # the hub's lock on every tune)
+# Provider ID to BridgeRoutes. The hub reads URLs and their tuner IDs together on every tune.
+_bridged = {}
 
 
-def bridge_line(provider):
-    """The provider's DRM bridge line, or None."""
-    return next((l for l in (provider or {}).get("lines") or []
-                 if isinstance(l, dict) and l.get("id") == BRIDGE_LINE and (l.get("server") or "").strip()), None)
+def is_bridge(line_id):
+    return bool(re.fullmatch(r"bridge(?:-[0-9]+)?", str(line_id)))
+
+
+def bridge_lines(provider):
+    return [l for l in (provider or {}).get("lines") or []
+            if isinstance(l, dict) and is_bridge(l.get("id")) and (l.get("server") or "").strip()]
+
+
+def playlist_url(line):
+    address = line["server"].strip()
+    return address if line.get("playlist") else address.rstrip("/") + BRIDGE_PLAYLIST
+
+
+def bridge_settings(provider):
+    return tuple((line["id"], playlist_url(line), line.get("bridge_format", "auto"))
+                 for line in bridge_lines(provider))
+
+
+def bridge_rows(provider):
+    """The editor and provider cards use the same expanded URLs as catalog refresh."""
+    return [{"url": playlist_url(line), "max_streams": line.get("max_streams", 1),
+             "format": line.get("bridge_format", "auto")} for line in bridge_lines(provider)]
+
+
+def retain_routes(before, provider):
+    """Keep the last good routes for unchanged tuners, including during an outage."""
+    pid = provider["id"]
+    previous = {line["id"]: playlist_url(line) for line in bridge_lines(before)}
+    keep = {line["id"] for line in bridge_lines(provider)
+            if previous.get(line["id"]) == playlist_url(line)}
+    with state_lock(pid):
+        state = load_state(pid)
+        owners = state["bridge_lines"]
+        routes = {sid: url for sid, url in state["bridged"].items() if owners.get(sid, BRIDGE_LINE) in keep}
+        state["bridged"] = routes
+        state["bridge_lines"] = {sid: owners.get(sid, BRIDGE_LINE) for sid in routes}
+        save_state(pid, state)
+        _bridged[str(pid)] = BridgeRoutes(routes, state["bridge_lines"])
+
+
+def publish_routes(pid, changes, commit_catalog=None):
+    """Merge only catalog fields so concurrent resolver and sync writes survive."""
+    with state_lock(pid):
+        state = load_state(pid)
+        changed = any(state[key] != value for key, value in changes.items())
+        if changed:
+            # A tune must keep reading the committed routes while the two files are replaced.
+            # Seed a cold cache before writing so a failed catalog commit cannot expose staged URLs.
+            _bridged.setdefault(str(pid), BridgeRoutes(state["bridged"], state["bridge_lines"]))
+            save_state(pid, dict(state, **changes))
+        if commit_catalog:
+            try:
+                commit_catalog()
+            except Exception:
+                if changed:
+                    save_state(pid, state)
+                raise
+        _bridged[str(pid)] = BridgeRoutes(changes["bridged"], changes["bridge_lines"])
+
+
+class BridgeRoutes(dict):
+    """Publish URLs and tuner ownership together, keeping the legacy id-to-URL mapping."""
+    def __init__(self, urls, owners):
+        super().__init__(urls)
+        self.owners = owners
 
 
 def bridged(provider):
-    """{fc_id: bridge play URL} of the channels this provider plays through its bridge ({} without a bridge line)."""
-    if bridge_line(provider) is None:
+    if not bridge_lines(provider):
         return {}
     pid = str(provider.get("id"))
     if pid not in _bridged:
-        _bridged[pid] = load_state(pid)["bridged"]
+        state = load_state(pid)
+        _bridged.setdefault(pid, BridgeRoutes(state["bridged"], state["bridge_lines"]))
     return _bridged[pid]
 
 
@@ -241,44 +305,134 @@ def forget_bridged(provider_id):
 
 
 def line_serves(provider, line, fc_id):
-    """A bridged channel plays on the bridge line only, every other channel on the other line."""
-    return (str(fc_id) in bridged(provider)) == ((line or {}).get("id") == BRIDGE_LINE)
+    return _serves(bridged(provider), line, str(fc_id))
+
+
+def _serves(routes, line, fc_id):
+    lid = (line or {}).get("id")
+    if fc_id not in routes:
+        return not is_bridge(lid)
+    return lid == getattr(routes, "owners", {}).get(fc_id, BRIDGE_LINE)
 
 
 def _playlist_body(fetch, label):
     """A playlist body, fetched and read under one retry (CodeRabbit review, PR #43): streaming the read
     after get() returned means a connection dropping mid-body is not covered by net.get's retry loop, so the
-    pair retries together once. A 404 from the request itself never retries (the feed fallback keys on it)."""
+    pair retries together once. A second dropped body is a provider error so a failed guide
+    leaves streams playable and a failed bridge retains its last routes. A 404 from the request itself never retries (the feed fallback keys on it)."""
     for attempt in range(2):
         resp = fetch()
         try:
             return read_body(resp, time.monotonic() + PLAYLIST_DEADLINE, label, m3u.DOWNLOAD_CAP)
-        except requests.RequestException:
+        except (requests.RequestException, urllib3.exceptions.HTTPError, OSError):
             # A dropped connection mid-body: retry the pair once. ProviderError (deadline, size cap) is
             # deterministic, so it propagates without a wasted second attempt.
             if attempt:
-                raise
+                raise ProviderError(f"{label} body could not be read") from None
             log.warning("%s: body read failed, retrying once", label)
         finally:
             resp.close()
     raise ProviderError("%s not read" % label)   # unreachable: the loop returns or raises
 
 
-def bridge_entries(provider):
-    """{(number, name): (play URL, XMLTV id)} of the bridge's playlist. The bridge lists FC's channels under FC's own
-    number and name, so both together join them (as feed_ids does): a renumber between the two reads must not hand
-    a channel another one's stream."""
-    line = bridge_line(provider)
-    root = line["server"].strip().rstrip("/")
+def bridge_entries(provider, line):
+    url = playlist_url(line)
     # Streamed and capped (Dec 2026 review): resp.content would read a hostile bridge's endless body whole.
-    body = _playlist_body(lambda: get(root + BRIDGE_PLAYLIST, provider, label="DRM bridge playlist", stream=True),
+    body = _playlist_body(lambda: get(url, provider, label="DRM bridge playlist", stream=True, sensitive_url=True),
                           "DRM bridge playlist")
     if not body.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
         # An error or proxy page, or a bridge still starting: not a list of no channels.
         raise ProviderError("the DRM bridge answered with something other than a playlist")
-    entries = m3u.parse_bytes(body)["entries"]
-    return {(e["num"], e["tvg_name"] or e["name"]): (_abs_url(root, e["url"]), e["tvg_id"])
-            for e in entries if e["num"] and e["url"]}
+    return m3u.parse_bytes(body)["entries"]
+
+
+def _number_keys(channels):
+    """Reserve internal numbers first. Never give a shared alternate to two channels."""
+    keys = {}
+    for field in ("number", "pinned_chno", "provider_number"):
+        candidates = {}
+        for ch in channels:
+            if field == "provider_number" and (ch.get("number_pinned") or ch.get("pinned_chno")):
+                continue
+            number = str(ch.get(field) or "")
+            if number and ch.get("name") and ch.get("id") is not None:
+                candidates.setdefault((number, ch["name"]), set()).add(str(ch["id"]))
+        for key, ids in candidates.items():
+            keys.setdefault(key, next(iter(ids)) if len(ids) == 1 else None)
+    return keys
+
+
+def http_origin(parts):
+    port = parts.port
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return parts.scheme, parts.hostname, port
+
+
+def _bridge_matches(line, entries, by_id, keys, fc_base):
+    url = playlist_url(line)
+    feed = urlsplit(url)
+    fc = urlsplit(fc_base)
+    own_feed = (http_origin(feed) == http_origin(fc)
+                and feed.path.startswith(fc.path.rstrip("/") + "/feeds/") and "/m3u/" in feed.path)
+    matches = {}
+    for entry in entries:
+        name = entry["tvg_name"] or entry["name"]
+        if not entry["url"]:
+            continue
+        try:
+            play = (urljoin(url, entry["url"]) if line.get("playlist")
+                    else _abs_url(url[:-len(BRIDGE_PLAYLIST)], entry["url"]))
+            parts = urlsplit(play)
+            if parts.scheme not in ("http", "https") or not parts.hostname or parts.port == 0:
+                continue
+        except ValueError:
+            continue
+        # FastChannels feed numbers can differ from the provider's, or be absent.
+        direct = re.search(r"/play/[^/]+/(\d+)\.ts$", parts.path) if own_feed else None
+        if direct:
+            sid = direct[1]
+            ch = by_id.get(sid)
+            source = parse_qs(parts.query).get("src", [""])[0]
+            if not ch or name != ch.get("name") or (source and source != ch.get("source_name")):
+                continue
+            rank = 0
+        else:
+            sid = keys.get((entry["num"], name))
+            if sid not in by_id:
+                continue
+            rank = 1 if entry["num"] == str(by_id[sid].get("number")) else 2
+        matches.setdefault(sid, {}).setdefault(rank, set()).add((play, entry["tvg_id"]))
+    for sid, ranked in matches.items():
+        best = ranked[min(ranked)]
+        if len(best) == 1:
+            yield sid, best.pop()
+
+
+def _routes(provider, channels, state, keys):
+    by_id = {str(c["id"]): c for c in channels if c.get("id") is not None and drm(c) == "bridge"}
+    routes, owners, guides, failed, errors = {}, {}, {}, set(), []
+    for line in bridge_lines(provider):
+        lid = line["id"]
+        try:
+            entries = bridge_entries(provider, line)
+            if not entries and any(state["bridge_lines"].get(i, BRIDGE_LINE) == lid for i in state["bridged"]):
+                raise ProviderError("the DRM bridge answered with an empty channel list")
+        except ProviderError as exc:
+            failed.add(lid)
+            errors.append(f"{line.get('name') or 'DRM bridge'} ({urlsplit(playlist_url(line)).hostname}): {exc}")
+            log.warning("DRM bridge %s of FastChannels provider %s failed (%s); keeping its last channel list",
+                        lid, provider.get("id"), exc)
+            continue
+        for sid, (play, guide) in _bridge_matches(line, entries, by_id, keys, base(provider)):
+            if sid not in routes:
+                routes[sid], owners[sid], guides[sid] = play, lid, guide
+    # Prefer a fresh match on any line to stale data from an unavailable bridge.
+    for sid, play in state["bridged"].items():
+        owner = state["bridge_lines"].get(sid, BRIDGE_LINE)
+        if owner in failed and sid in by_id and sid not in routes:
+            routes[sid], owners[sid] = play, owner
+    return routes, owners, guides, "; ".join(errors)
 
 
 UNMARKS = {}   # (provider id, fc_id) -> times the mark was cleared by hand; a mark found before the last one is dropped
@@ -368,7 +522,7 @@ def set_plain_guide(provider, plain):
             save_state(provider.get("id"), state)
 
 
-def feed_ids(provider, save=True):
+def feed_ids(provider, save=True, pending=None):
     """{(number, name): XMLTV id} of the channels in FC's feed. FC's XMLTV covers exactly these, under the feed's
     tvg-id; /api/channels gives no XMLTV id, but its "number" and "name" are the feed's tvg-chno and tvg-name, so the
     feed names the guide of a channel coax has not resolved yet. The native feed (GUIDE) answers 404 while FC's
@@ -392,7 +546,9 @@ def feed_ids(provider, save=True):
         if not _is_playlist(body):
             raise ProviderError("FastChannels feed is not a playlist")
     entries = m3u.parse_bytes(body)["entries"]
-    if save:
+    if pending is not None:
+        pending["plain_guide"] = plain
+    elif save:
         set_plain_guide(provider, plain)   # a Test (save=False) leaves state as it is, plain_guide included
     return {(e["num"], e["tvg_name"]): e["tvg_id"] for e in entries if e["num"] and e["tvg_id"]}
 
@@ -456,8 +612,8 @@ def _catalog_drm(root, resolved):
     return block
 
 
-def fetch_catalog(provider, save=True):
-    """{"groups", "streams"}, and with a DRM bridge line "bridged" (how many channels it plays) and "bridge_error".
+def fetch_catalog(provider, save=True, pending=None):
+    """{"groups", "streams"}, and with bridge playlists "bridged" (total routed) and "bridge_error" (per-tuner errors).
     save=False (a Test) leaves the state as it is."""
     channels = list_channels(provider)
     try:
@@ -468,7 +624,7 @@ def fetch_catalog(provider, save=True):
         names = {}
     feed_down = False
     try:
-        feed = feed_ids(provider, save=save)
+        feed = feed_ids(provider, save=save, pending=pending)
     except ProviderError as exc:
         # Guide ids only: the channels still play, and those coax has resolved keep their own id.
         log.warning("FastChannels feed of provider %s failed (%s); unresolved channels have no guide id",
@@ -476,20 +632,13 @@ def fetch_catalog(provider, save=True):
         feed = {}
         feed_down = True
     state = load_state(provider.get("id"))
-    bridge, at_bridge, bridge_error = {}, None, ""
-    if bridge_line(provider) is not None:
-        try:
-            at_bridge = bridge_entries(provider)
-            if not at_bridge and state["bridged"]:
-                # A bridge starting up, or one that really lists nothing (then remove its address to drop them all).
-                raise ProviderError("the DRM bridge answered with an empty channel list")
-        except ProviderError as exc:
-            at_bridge = None
-            bridge_error = str(exc)
-            # The streams it played still play from the last read; channels new on it wait for the next refresh.
-            log.warning("DRM bridge of FastChannels provider %s failed (%s); keeping its last channel list",
-                        provider.get("id"), exc)
-            bridge = state["bridged"]
+    keys = _number_keys(channels)
+    bridge, owners, guides, bridge_error = _routes(provider, channels, state, keys)
+    formats = {line["id"]: line.get("bridge_format", "auto") for line in bridge_lines(provider)}
+    native_ids = {}
+    for key, sid in keys.items():
+        if sid and key in feed:
+            native_ids.setdefault(sid, feed[key])
     in_use = {str(i) for i in state["in_use"]}
     root = base(provider)
     groups, streams = [], []
@@ -497,12 +646,10 @@ def fetch_catalog(provider, save=True):
         sid = str(channel.get("id"))
         reason = channel_state(channel)
         num, name = str(channel.get("number") or ""), channel.get("name") or ""
-        bridge_tvg = ""
-        if drm(channel) == "bridge" and at_bridge is not None and (num, name) in at_bridge:
-            bridge[sid], bridge_tvg = at_bridge[(num, name)]
+        bridge_tvg = guides.get(sid, "")
         if sid in bridge:
             reason = ""
-        elif drm(channel) == "bridge" and bridge_line(provider) is not None:
+        elif drm(channel) == "bridge" and bridge_lines(provider):
             reason = "not on the DRM bridge"
         if reason and sid not in in_use:
             continue
@@ -518,11 +665,17 @@ def fetch_catalog(provider, save=True):
         if sid in bridge:
             # Feed up: the feed's id (matching fc_tvg below). Feed down: the preview-resolved
             # id remains the channel's identity here — only the guide save (fc_tvg) waits.
-            catalog_guide = ((feed.get((num, name), "") if not feed_down else "")
+            catalog_guide = ((native_ids.get(sid, "") if not feed_down else "")
                              or resolved.get("xmltv_id") or bridge_tvg)
         else:
             catalog_guide = resolved.get("xmltv_id") or feed.get((num, name), "") or bridge_tvg
         play = bridge.get(sid) or resolved.get("play_url") or ""
+        fmt = "hls"
+        if sid in owners:
+            hint = formats[owners[sid]]
+            detected = m3u.stream_format_for_url(play)
+            # Never force a known HLS playlist through the TS engine.
+            fmt = "hls" if detected == "hls" or hint == "hls" else (detected or hint)
         logo = channel.get("logo_display_url") or ""
         drm_block = _catalog_drm(root, resolved) if sid in bridge else {}
         streams.append({
@@ -536,7 +689,7 @@ def fetch_catalog(provider, save=True):
             "tvg_id": catalog_guide,
             "station_id": str(channel.get("gracenote_id") or ""),
             "url": _abs_url(root, play),
-            "format": "hls",
+            "format": "ts" if fmt == "ts" else "hls",
             "fc_state": reason,
             # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
             # only this (a bridge id saved as the guide would outlive FC's feed coming back).
@@ -546,7 +699,7 @@ def fetch_catalog(provider, save=True):
             # coax holds and poison the guide for good. While the feed itself is unreadable
             # it is withheld too — absent and down look alike there. The preview id remains
             # the channel's tvg_id identity above; it just never becomes the saved guide.
-            **({"fc_tvg": feed.get((num, name), "")}
+            **({"fc_tvg": native_ids.get(sid, "")}
                if sid in bridge else {}),
             # The bridge's own tvg-id for this channel: a channel created from this stream
             # before fc_tvg existed (or while the feed was down) carries it as its guide
@@ -555,15 +708,12 @@ def fetch_catalog(provider, save=True):
             **({"drm": drm_block} if drm_block else {}),
         })
     pid = str(provider.get("id"))
-    if save:
-        with state_lock(pid):
-            state = load_state(pid)
-            if state["bridged"] != bridge:
-                state["bridged"] = bridge
-                save_state(pid, state)
-            _bridged[pid] = bridge
+    if pending is not None:
+        pending.update(bridged=bridge, bridge_lines=owners)
+    elif save:
+        publish_routes(pid, {"bridged": bridge, "bridge_lines": owners})
     result = {"groups": groups, "streams": streams}
-    if bridge_line(provider) is not None:
+    if bridge_lines(provider):
         result.update(bridged=len(bridge), bridge_error=bridge_error)
     return result
 
@@ -736,11 +886,12 @@ def resolve(provider, fc_id, deadline=None, gen=None):
 
 def stream_url(provider, stream_id, line=None):
     """The playable address of one channel on one line; resolves it first when coax has not yet (briefly, see
-    TUNE_DEADLINE). A bridged channel plays at the bridge, on the bridge line only (line_serves)."""
-    if line is not None and not line_serves(provider, line, stream_id):
+    TUNE_DEADLINE). A bridged channel plays only on its assigned tuner (line_serves)."""
+    routes = bridged(provider)
+    if line is not None and not _serves(routes, line, str(stream_id)):
         raise ProviderError("FastChannels channel %s does not play on line %s" % (stream_id, line.get("id")))
-    if str(stream_id) in bridged(provider):
-        return bridged(provider)[str(stream_id)]
+    if str(stream_id) in routes:
+        return routes[str(stream_id)]
     entry = load_state(provider.get("id"))["resolved"].get(str(stream_id)) or {}
     play = entry.get("play_url")
     if not play:
@@ -766,7 +917,7 @@ def test_connection(provider):
         return {"ok": False, "error": str(exc)}
     result = {"ok": True, "streams": len(catalog_["streams"])}
     if catalog_.get("bridge_error"):
-        result.update(ok=False, error="FastChannels answered, but the DRM bridge did not: " + catalog_["bridge_error"])
+        result.update(ok=False, error="FastChannels answered, but a DRM bridge did not: " + catalog_["bridge_error"])
     elif "bridged" in catalog_:
         result["bridged"] = catalog_["bridged"]
     return result

@@ -1462,7 +1462,9 @@ class Hub:
             session.extra_slots = []
             # Another provider's line, or a FastChannels provider's DRM bridge line (or back from it). Other lines of
             # the session's own provider share one URL, so a remembered line there says nothing about the slot.
-            other = pid != session.provider_id or (lid != session.line_id and "bridge" in (lid, session.line_id))
+            from app.providers import fastchannels
+            other = pid != session.provider_id or (lid != session.line_id and
+                                                   any(map(fastchannels.is_bridge, (lid, session.line_id))))
             if other and session in self._sessions:
                 self._hold_locked(session, (pid, lid))
                 session.extra_slots.append((pid, lid))
@@ -1486,8 +1488,8 @@ class Hub:
 
     def _lines(self, provider, stream_id=None):
         """Enabled lines that can play stream_id (any stream when None), a line released in the last LINE_COOLDOWN
-        seconds last. A FastChannels channel played through the DRM bridge has the bridge line only, every other
-        stream every line but that one."""
+        seconds last. Each bridged FastChannels stream uses its assigned tuner only.
+        Plain streams use none of the bridge lines."""
         now = time.monotonic()
         lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)
                  and self._line_serves(provider, l, stream_id)]
