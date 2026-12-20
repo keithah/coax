@@ -449,6 +449,33 @@ class SportsIndexTest(unittest.TestCase):
         self.assertNotIn(("P", "7", label), index.event_details())
         self.assertEqual((changed["sources"], changed["badge"]), ([], None))
 
+    def test_a_failed_match_follows_only_declared_league_and_team_key_changes(self):
+        cup = game("espn", "50", "Champions League", "soccer/uefa.champions", NOW + 7 * H, ("Arsenal", "21"),
+                   ("Ajax", "52"), kind="international", country="")
+        self.fakes.espn["20261211"] = [ONE, PREM, cup]
+        self.refresh(NOW + H)
+        old, = index.followed([], [], ["espn:50"])
+        self.assertTrue(old["sources"])
+
+        # ESPN expands the league name and a domestic game files Ajax under its country.
+        cup["league"] = "UEFA Champions League"
+        self.fakes.espn["20261212"] = [game("espn", "60", "Dutch Eredivisie", "soccer/ned.1", NOW + 26 * H,
+                                          ("PSV", "61"), ("Ajax", "52"), country="Netherlands")]
+        self.fakes.match = mock.Mock(side_effect=RuntimeError("unavailable"))
+        with self.assertLogs("coax.sports.index", level="ERROR"):
+            self.refresh(NOW + 2 * H)
+        new, = index.followed([], [], ["espn:50"])
+        self.assertNotEqual(old["league_key"], new["league_key"])
+        self.assertNotEqual(old["teams"][1]["key"], new["teams"][1]["key"])
+        self.assertEqual((new["sources"], new["badge"]), (old["sources"], old["badge"]))
+
+        # Same title, teams and time in another competition with no alias.
+        cup.update(league="UEFA Europa League", league_id="soccer/uefa.europa")
+        with self.assertLogs("coax.sports.index", level="ERROR"):
+            self.refresh(NOW + 3 * H)
+        other, = index.followed([], [], ["espn:50"])
+        self.assertEqual((other["sources"], other["badge"]), ([], None))
+
     def test_provider_descriptions_and_artwork_follow_proven_games_only(self):
         from app.guide import index as listings
         when = int(time.time()) + 1800

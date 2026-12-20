@@ -464,6 +464,13 @@ def _match_fixture(game):
             [(team["key"], team["name"]) for team in game["teams"]])
 
 
+def _current_fixture(saved, aliases):
+    """Resolve only the old keys the new build explicitly moved. It already follows alias chains."""
+    league, start, timed, title, teams = saved
+    return (aliases.get(("key", league, "league"), league), start, timed, title,
+            [(aliases.get(("key", key, "team"), key), name) for key, name in teams])
+
+
 def _load(con):
     raw = {(s, sc, d): (at, json.loads(data)) for s, sc, d, at, data in con.execute("SELECT * FROM raw")}
     fetched = {(s, sc, d): at for s, sc, d, at in con.execute("SELECT * FROM fetched")}
@@ -638,7 +645,7 @@ def _refresh(config, now, fns, sleep, on_publish=None):
         matched = {}
         for g in built["games"]:
             saved = previous.get(g["key"])
-            if saved and saved[0] == _match_fixture(g):
+            if saved and _current_fixture(saved[0], built["aliases"]) == _match_fixture(g):
                 matched[g["key"]] = saved[1:]
                 g["_previous_sources"] = saved[1]
             old = mains.get(g["key"])
