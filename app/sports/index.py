@@ -78,7 +78,7 @@ from app.guide import events
 from . import common, plugins, taxonomy
 from . import details as event_info
 from .guide import end, session
-from .match import CARD_HOURS, SQUAD, _words
+from .match import CARD_HOURS, SQUAD, _words, whole_card
 
 log = logging.getLogger("coax.sports.index")
 
@@ -406,6 +406,10 @@ def _match_with_guide(match):
         readers = {}
         clean = guide.Logins(config)
 
+        def main(game, when, explicit):
+            if explicit or not game.get("_main_explicit"):
+                game.update(main_start=when, _main_explicit=explicit)
+
         def fill(game, program):
             # A card's prelims can be a stream for the card, but describe only part of it.
             title = program.title + " " + program.subtitle
@@ -434,7 +438,8 @@ def _match_with_guide(match):
                 except Exception:  # noqa: BLE001 - an unreadable index loses its evidence, but say so
                     log.warning("sports matching: guide index of provider %s not read", p["id"])
                     continue
-            return match.find(config, games, guide=readers or None, stations=_stations_of(match, config), on_program=fill)
+            return match.find(config, games, guide=readers or None, stations=_stations_of(match, config),
+                              on_program=fill, on_main=main)
         finally:
             for reader in readers.values():
                 reader.close()
@@ -454,6 +459,20 @@ def _load(con):
     meta = dict(con.execute("SELECT k, v FROM meta"))
     matched = {k: (json.loads(data), badge) for k, data, badge in con.execute("SELECT * FROM sources")}
     return raw, fetched, meta, matched
+
+
+def _main_starts(con):
+    """The last proven main broadcast per fixture, absent from older indexes."""
+    row = con.execute("SELECT v FROM meta WHERE k = 'main_starts'").fetchone()
+    try:
+        saved = json.loads(row[0]) if row else {}
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    return {k: v for k, v in saved.items() if isinstance(v, list) and len(v) == 4 and isinstance(v[1], str)
+            and isinstance(v[0], int) and isinstance(v[2], int) and v[0] <= v[2] <= v[0] + CARD_HOURS * 3600
+            and isinstance(v[3], bool)}
 
 
 def _kept_keys(con):
@@ -488,10 +507,12 @@ def refresh(config, now=None, sources=None, sleep=time.sleep, on_publish=None):
 
 def _refresh(config, now, fns, sleep, on_publish=None):
     raw, fetched, meta, matched, kept, rows = {}, {}, {}, {}, {}, {}
+    mains = {}
     if os.path.exists(path()):
         try:
             with sqlite3.connect(path()) as con:
                 raw, fetched, meta, matched = _load(con)
+                mains = _main_starts(con)
                 kept, rows = _kept_keys(con), _kept_rows(con)
         except (sqlite3.Error, ValueError) as exc:   # a kept row that is no JSON too: it stopped every refresh
             log.warning("sports index not readable, built again (%s)", exc)
@@ -583,6 +604,11 @@ def _refresh(config, now, fns, sleep, on_publish=None):
             filed = {}
         built = _build(raw, now, kept, known or (), filed, rows)
         meta["filed"] = json.dumps(built["filed"], sort_keys=True)
+        # A provider may rotate a slot or miss a refresh. Never carry its time to a rescheduled card.
+        for g in built["games"]:
+            old = mains.get(g["key"])
+            if old and old[:2] == [g["start"], g["title"]] and whole_card(g):
+                g["main_start"], g["_main_explicit"] = old[2:]
         if last and "match" in fns:
             try:
                 found = fns["match"](config, built["games"]) or {}
@@ -590,6 +616,12 @@ def _refresh(config, now, fns, sleep, on_publish=None):
                 matched = {k: (v, badge(v)) for k, v in found.items()}
             except Exception:  # noqa: BLE001 - the games stay listed with their previous sources
                 log.exception("sports stream matching failed")
+        # Only now can we expire a whole card. Its main broadcast may start hours after the first bout.
+        built["games"] = [g for g in built["games"] if not whole_card(g) or now <= (
+            g["main_start"] + common.PPV_HOURS * 3600 if "main_start" in g else g["start"] + CARD_HOURS * 3600)]
+        meta["main_starts"] = json.dumps({
+            g["key"]: [g["start"], g["title"], g["main_start"], g.get("_main_explicit", False)]
+            for g in built["games"] if "main_start" in g})
         keys = {g["key"] for g in built["games"]}
         matched = {k: v for k, v in matched.items() if k in keys}
         if last:
@@ -729,6 +761,8 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
     def last(g):
         if g.get("timed") is False:
             return g["start"] + UNTIMED_KEEP
+        if whole_card(g):   # give matching the full window to locate the main broadcast before pruning
+            return g["start"] + (CARD_HOURS + common.PPV_HOURS) * 3600
         return g.get("stop") or max(g["start"] + KEEP_BEFORE, end(dict(g, league={"name": g.get("league")})))
     # a league's country is counted over every game kept (since yesterday), the ones over too: a league with one or
     # two games left would otherwise take the venue of those
@@ -1068,8 +1102,10 @@ def _games(con, where="1", args=()):
         casts.setdefault(gk, []).append({"country": country, "name": name, "kind": kind, "source": source})
     for gk, data, badge in con.execute("SELECT * FROM sources WHERE game_key IN (%s)" % sub, args):
         found[gk] = (json.loads(data), badge)
+    mains = _main_starts(con)
     return [{"key": k, "league_key": lk, "league": {"key": lk, "name": ln, **({"logo": logo} if logo else {})},
              "sport": sport, "start": start,
+             **({"main_start": mains[k][2]} if k in mains else {}),
              "stop": stop, "timed": bool(timed), "final": bool(final), "title": title, "teams": teams.get(k, []),
              "broadcasts": casts.get(k, []), "sources": found.get(k, ([], None))[0],
              "badge": found.get(k, ([], None))[1], "details": {"desc": desc, "image": image}}

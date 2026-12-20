@@ -624,6 +624,66 @@ class SportsIndexTest(unittest.TestCase):
         self.assertIn("20261225", calls)
         self.assertEqual(index.games(now - H, now)[0]["details"]["desc"], "Title fight.")
 
+    def test_main_card_survives_late_refresh_and_match_failure(self):
+        from app import config
+        from app.sports import channels
+
+        start = NOW + 8 * D + 4 * H   # Dec 19, 22:00 UTC
+        fight = dict(SDB, league="Boxing", league_id="boxing", sport="Combat", title="Devin Haney vs Liam Paro",
+                     start=start, teams=[])
+        feed = {"stream_id": 31, "name": "DAZN US 31: Haney vs. Paro @ 19 Dec 08:00 PM ET"}
+        cfg = {"thesportsdb_key": "k", "providers": [{"id": "P"}]}
+        fns = {"sportsdb": lambda k, day: [fight] if day == "20261219" else [],
+               "match": index._match_with_guide(match)}
+
+        def refresh(at):
+            now = datetime.datetime.fromtimestamp(at, datetime.timezone.utc)
+            real = match.find
+            with mock.patch.object(match, "find", lambda *a, **kw: real(*a, now=now, **kw)), \
+                    mock.patch.object(match, "_load", return_value={"streams": [feed]}):
+                index.refresh(cfg, now=at, sources=fns, sleep=lambda s: None)
+            return index.followed([], [], ["thesportsdb:900"])
+
+        game, = refresh(start - H)
+        self.assertEqual((game["start"], game["main_start"]), (start, start + 3 * H))
+        self.assertEqual(index.games(start, start + H)[0]["main_start"], start + 3 * H)
+        cfg["sports"] = {"guide": [{"kind": "game", "key": game["key"]}]}
+        with mock.patch.object(config, "DATA_DIR", self.dir), mock.patch("app.guide.xmltv.refresh_events"):
+            saved = channels.plan(cfg, start)["6000"]
+        self.assertEqual(saved["parts"][0]["main_start"], start + 3 * H)
+        self.assertEqual(saved["streams"], [{"provider": "P", "stream_id": "31"}])
+        feed["name"] = "DAZN US 31: Haney vs. Paro (Main Card) @ 19 Dec 09:00 PM ET"
+        self.assertEqual(refresh(start)[0]["main_start"], start + 4 * H)
+        feed["name"] = "DAZN US 31: Haney vs. Paro @ 19 Dec 08:00 PM ET"
+        self.assertEqual(refresh(start + H)[0]["main_start"], start + 4 * H)
+        fns["match"] = mock.Mock(side_effect=RuntimeError("unavailable"))
+        with self.assertLogs("coax.sports.index", level="ERROR"):
+            live, = refresh(start + 7.5 * H)
+        self.assertEqual(live["main_start"], start + 4 * H)
+        del fns["match"]
+        self.assertEqual(refresh(start + 8 * H + 1), [])
+
+    def test_new_schedule_with_same_id_discards_main_time(self):
+        fight = dict(SDB, league="Boxing", league_id="boxing", sport="Combat", title="Devin Haney vs Liam Paro",
+                     start=NOW + 4 * H, teams=[])
+        self.fakes.sdb = {"20261211": [fight]}
+
+        def matched(config, games):
+            for g in games:
+                if g["sport"] == "Combat":
+                    g["main_start"] = g["start"] + 3 * H
+            return {}
+
+        self.fakes.match = matched
+        self.refresh(NOW + H)
+        self.assertEqual(index.followed([], [], ["thesportsdb:900"])[0]["main_start"], NOW + 7 * H)
+        self.fakes.match = lambda *args: {}
+        self.refresh(NOW + 2 * H)
+        self.assertEqual(index.followed([], [], ["thesportsdb:900"])[0]["main_start"], NOW + 7 * H)
+        fight["start"] += H
+        self.refresh(NOW + 3 * H)
+        self.assertNotIn("main_start", index.followed([], [], ["thesportsdb:900"])[0])
+
     def test_optional_failures_do_not_change_schedule_coverage(self):
         search = mock.Mock(return_value=None)
         fns = dict(self.fakes.sources(), sportsdb_search=search)

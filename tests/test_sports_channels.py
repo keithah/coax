@@ -221,6 +221,16 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(out["6000"]["game_key"], "prelims")
         self.assertEqual([p["key"] for p in out["6000"]["parts"]], ["early", "prelims", "main"])
 
+    def test_main_start_survives_a_missing_schedule_without_moving_the_full_card(self):
+        c = cfg(("league", "l/boxing"))
+        card = game("fight", NOW, league="l/boxing", teams=(), sport="Combat", title="Devin Haney vs Liam Paro")
+        card["main_start"] = NOW + 3 * H
+        channels.plan(c, NOW, games=[card])
+        channels.plan(c, NOW + H, games=[])
+        part, = self.stored()["channels"]["6000"]["parts"]
+        self.assertEqual((part["start"], part["main_start"]), (NOW, NOW + 3 * H))
+        self.assertEqual(channels.with_stored([])[0]["main_start"], NOW + 3 * H)
+
     def test_a_fight_cards_parts_keep_their_own_pictures_and_descriptions(self):
         from app.guide import xmltv
         c = cfg(("league", "l/ufc"))

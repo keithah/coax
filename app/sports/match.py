@@ -31,7 +31,7 @@ from app.providers import is_enabled
 
 from . import common
 from .common import FIGHT_PART
-from .guide import CARD_HOURS, base_end
+from .guide import CARD_HOURS, MAIN_CARD, base_end
 
 KINDS = {"xtream": "iptv", "m3u": "iptv", "fastchannels": "fastchannels", "hdhomerun": "hdhomerun",
          "dvrhdhr": "hdhomerun"}   # DVR-proxied tuner plays and matches like the direct tuner
@@ -86,6 +86,7 @@ HEAD = re.compile(r":| - | \| ")
 # unless its own title says so. Two-team matching never reads these.
 NOT_CARD = re.compile(r"\b(?:weigh[\s-]?ins?|press\s+conference|countdown|embedded)\b", re.I)
 FIGHT_FEED = re.compile(r"(?:hd|sd|fhd|uhd|4k|1080p?|720p?|english|(?:en |in )?(?:%s))" % events.LANGUAGE, re.I)
+NOT_MAIN = re.compile(r"\b(?:buy[\s-]?in|(?:pre|post)[\s-]?show|multi[\s-]?view|preview|analysis)\b", re.I)
 
 
 def is_uhd(stream):
@@ -111,6 +112,47 @@ def _fight_names(title):
     if pair and pair[1] != pair[2]:
         return frozenset(pair.groups())
     return None
+
+
+def whole_card(game):
+    """Only a timed, open-ended combat event can need a later main broadcast."""
+    title = game.get("title") or ""
+    return (game.get("sport") == "Combat" and bool(title) and game.get("timed", True) and not game.get("teams")
+            and not game.get("stop") and not game.get("final") and not common._CARD_PART.search(title)
+            and not FIGHT_PART.search(title) and not NOT_MAIN.search(title) and not MAIN_CARD.search(title))
+
+
+def _main_time(game, key, surnames, rows, programs):
+    """A matching feed may start with the first prelims. Trust an explicit main card first, else a later
+    airing of the same event. Close listings can include a short lead-in. Conflicting clocks prove neither."""
+    explicit, later = set(), set()
+    titles = {_event_words(game["title"]), surnames}
+    league = game.get("league")
+    if isinstance(league, dict):
+        league = league.get("name")
+    if league:
+        titles.add(_event_words(league) | _event_words(game["title"]))
+    if any(w.isdecimal() for w in key):
+        titles.add(key)  # "UFC 335: Main Card" for "UFC 335: Oliveira vs. Lopes"
+
+    def consider(when, title, label, rec):
+        text = " ".join((label, rec["name"], rec["group"]))
+        if (not game["start"] <= when <= game["start"] + CARD_HOURS * 3600 or not _live_program(text)
+                or NOT_CARD.search(text) or FIGHT_PART.search(text) or NOT_MAIN.search(text)
+                or _event_words(MAIN_CARD.sub(" ", title)) not in titles):
+            return
+        if MAIN_CARD.search(label):
+            explicit.add(int(when))
+        elif when - game["start"] > common.CLOCK_NEAR.total_seconds():
+            later.add(int(when))
+
+    for rec, parsed in rows:
+        consider(parsed["start"].timestamp(), parsed["event"], rec["name"], rec)
+    for rec, prog in programs:
+        consider(prog.start, prog.title, prog.title + " " + (getattr(prog, "subtitle", "") or ""), rec)
+    times = explicit or later
+    if times and max(times) - min(times) <= common.CLOCK_NEAR.total_seconds():
+        return max(times), bool(explicit)
 
 
 def _canon(text):
@@ -369,12 +411,13 @@ def _other_match(rec, teams):
     return bool(rec.get("sides")) and (len(teams) != 2 or not _same(rec["sides"], teams))
 
 
-def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_program=None):
+def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_program=None, on_main=None):
     """{game key: [source]} for every game, best first. catalogs ({provider id: catalog}) defaults to the provider
     cache; guide ({provider id: app.guide.index.Reader}) is optional; now (an aware datetime) defaults to now.
     stations ({"calls": {call sign: affiliate network}}) lets a tuner's call-sign channels match the network
     a game names; without it they match nothing by name.
     on_program(game, program) receives the matching provider airings, also while a game is on.
+    on_main(game, utc_seconds, explicit) receives a card's proven main broadcast time, when known.
     A guide program found after kickoff can fill in details but never changes stream selection.
 
     A source's "evidence" is true for proof (an event row with both teams and a time that agrees, a guide program
@@ -426,20 +469,27 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
             if game.get("sport") == "Combat":
                 hi = max(hi, game["start"] + CARD_HOURS * 3600)
             shows = None if NOT_CARD.search(game.get("title") or "") else NOT_CARD
-            hits += [(rec, True, EVENT, "event %s" % parsed["event"]) for rec, parsed in streams.titled(key, lo, hi)
-                     if not (shows and shows.search(" ".join([parsed["label"], parsed["event"], *parsed["notes"]])))]
+            rows = [(rec, parsed) for rec, parsed in streams.titled(key, lo, hi)
+                    if not (shows and shows.search(" ".join([parsed["label"], parsed["event"], *parsed["notes"]])))]
             # DAZN lists the main broadcast as "Haney vs. Paro". A partial match against a longer
             # name could be another fighter, a prelims-only stream or a show about the fight.
             surnames = _fight_names(game["title"]) if game.get("sport") == "Combat" else None
             if surnames:
                 for rec, parsed in streams.titled(surnames, lo, hi):
-                    if (re.fullmatch(r"[a-z]+ vs? [a-z]+", common._key(parsed["event"]))
-                            and frozenset(map(common._key, parsed["sides"])) == surnames
+                    pair = re.fullmatch(r"([a-z]+) vs? ([a-z]+)", common._key(MAIN_CARD.sub(" ", parsed["event"])))
+                    if (pair and frozenset(pair.groups()) == surnames
                             and not NOT_CARD.search(parsed["label"]) and not FIGHT_PART.search(parsed["label"])
-                            and all(FIGHT_FEED.fullmatch(note) for note in parsed["notes"])):
-                        hits.append((rec, True, EVENT, "event %s" % parsed["event"]))
-            if read_guide:
+                            and all(FIGHT_FEED.fullmatch(n) or MAIN_CARD.fullmatch(n) for n in parsed["notes"])):
+                        rows.append((rec, parsed))
+            hits += [(rec, True, EVENT, "event %s" % parsed["event"]) for rec, parsed in rows]
+            # A late guide refresh can provide the first proof that the main broadcast is still on.
+            if read_guide or (guide and on_main and whole_card(game)
+                              and -(CARD_HOURS + common.PPV_HOURS) * 3600 < ahead < 0):
                 programs = _guide_event(guide, streams, key, lo, hi, shows)
+            if on_main and whole_card(game):
+                main = _main_time(game, key, surnames, rows, programs)
+                if main:
+                    on_main(game, *main)
         for rec, prog in programs:
             if ahead >= 0:
                 hits.append((rec, True, GUIDE, "guide %s" % prog.title))

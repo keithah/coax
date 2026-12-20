@@ -479,6 +479,53 @@ class TeamlessTest(unittest.TestCase):
                       dict(fight, title="UFC 335: Devin Haney vs Liam Paro")):
             self.assertEqual(find([other], cats)["x"], [])
 
+    def test_full_card_takes_the_later_fight_broadcast_or_an_explicit_main_card(self):
+        fight = event("x", "Devin Haney vs Liam Paro", UFC)
+
+        def times(*rows, game=fight):
+            out = []
+            cats = {3: {"streams": [stream(i, row) for i, row in enumerate(rows)]}}
+            find([game], cats, on_main=lambda g, when, explicit: out.append((when, explicit)))
+            return out
+
+        whole = "PPV 01: Devin Haney vs Liam Paro @ 12 Dec 05:00 PM ET"
+        for gap in (1, 2, 3, 4):
+            later = "DAZN US 31: Haney vs. Paro @ 12 Dec %02d:00 PM ET" % (5 + gap)
+            self.assertEqual(times(whole, later), [(UFC + gap * 3600, False)])
+        self.assertEqual(times(whole), [])    # it could be the first prelims
+        self.assertEqual(times(later, "PPV 02: Devin Haney vs Liam Paro @ 12 Dec 06:00 PM ET"), [])
+        main = "PPV 02: Haney vs Paro (Main Card) @ 12 Dec 07:00 PM ET"
+        self.assertEqual(times(later, main), [(UFC + 7200, True)])
+        for g in (dict(fight, final=True), dict(fight, stop=UFC + 3600), dict(fight, timed=False),
+                  dict(fight, sport="Tennis"), dict(fight, teams=[{"name": "Haney"}, {"name": "Paro"}])):
+            self.assertEqual(times(main, game=g), [])
+
+    def test_no_main_time_from_shows_stale_or_unproven_feeds(self):
+        fight = dict(event("x", "Devin Haney vs Liam Paro", UFC), broadcasts=[cast("Fox")])
+        rows = ["Fox", "DAZN 10: Haney vs Paro @ 11 Dec 08:00 PM ET", "Haney vs Paro",
+                "DAZN 10: Haney vs Paro @ 12 Dec 04:45 PM ET", "DAZN 10: Haney vs Paro @ 13 Dec 01:00 AM ET",
+                "DAZN 10: Devin Haney vs Liam Paro 2 @ 12 Dec 08:00 PM ET"]
+        rows += ["PPV 01: Devin Haney vs Liam Paro (%s) @ 12 Dec 08:00 PM ET" % tag for tag in
+                 ("Prelims", "Undercard", "Replay", "Countdown", "Pre-Fight Show", "UHD", "Multiview", "Buy-In")]
+        times = mock.Mock()
+        find([fight], {3: {"streams": [stream(i, name) for i, name in enumerate(rows)]}}, on_main=times)
+        times.assert_not_called()
+
+    def test_proven_main_card_guide_airing_can_time_a_live_game_without_adding_a_stream(self):
+        Program = namedtuple("Program", "channel start title subtitle")
+        reader = mock.Mock()
+        reader.search.return_value = [Program("ch", UFC + 3600, "UFC 335", "Prelims"),
+                                      Program("ch", UFC + 7200, "UFC 335", "Main Card"),
+                                      Program("ch", UFC + 10800, "UFC 335", "Main Card Replay"),
+                                      Program("other", UFC + 14400, "UFC 335", "Main Card")]
+        game = event("x", "UFC 335: Oliveira vs. Lopes", UFC)
+        times = mock.Mock()
+        got = match.find(CONFIG, [game], catalogs={3: {"streams": [stream(1, "Sports", tvg="ch")]}},
+                         now=datetime.datetime.fromtimestamp(UFC + 5 * 3600, datetime.timezone.utc),
+                         guide={3: reader}, on_program=mock.Mock(), on_main=times)
+        times.assert_called_once_with(game, UFC + 7200, True)
+        self.assertEqual(got["x"], [])
+
     def test_a_bare_ppv_time_needs_the_tag_and_the_day_this_name_first_appeared(self):
         name = "LIVE EVENT 07 - 8pm AEW Worlds End"
         cats = {3: {"streams": [stream(i, name, "PPV") for i in range(4)]}}
@@ -494,6 +541,13 @@ class TeamlessTest(unittest.TestCase):
         with mock.patch.object(match.events, "_read_names", return_value=names):
             self.assertEqual(find([card], cats)["x"], [])
             found = find([card], cats, config={"providers": [provider]})["x"]
+            times = mock.Mock()
+            early = dict(card, start=UFC, league="AEW")
+            find([early], cats, config={"providers": [provider]}, on_main=times)
+            times.assert_called_once_with(early, UFC + 3 * 3600, False)
+            names.pop("3/0")
+            find([early], cats, config={"providers": [provider]}, on_main=times)
+            self.assertEqual(times.call_count, 1)
         self.assertEqual([s["stream_id"] for s in found], [0])
         self.assertNotIn("3/3", names)
 
