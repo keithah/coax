@@ -458,12 +458,19 @@ def _error(exc):
 
 # ---------------------------------------------------------------- refresh
 
+def _match_fixture(game):
+    """The schedule may reuse an event ID for another matchup or move the start of the same one."""
+    return (game["league_key"], game["start"], game["timed"], game["title"],
+            [(team["key"], team["name"]) for team in game["teams"]])
+
+
 def _load(con):
     raw = {(s, sc, d): (at, json.loads(data)) for s, sc, d, at, data in con.execute("SELECT * FROM raw")}
     fetched = {(s, sc, d): at for s, sc, d, at in con.execute("SELECT * FROM fetched")}
     meta = dict(con.execute("SELECT k, v FROM meta"))
-    matched = {k: (json.loads(data), badge) for k, data, badge in con.execute("SELECT * FROM sources")}
-    return raw, fetched, meta, matched
+    previous = {g["key"]: (_match_fixture(g), g["sources"], g["badge"])
+                for g in _games(con, "g.key IN (SELECT game_key FROM sources WHERE data != '[]')")}
+    return raw, fetched, meta, previous
 
 
 def _main_starts(con):
@@ -511,12 +518,12 @@ def refresh(config, now=None, sources=None, sleep=time.sleep, on_publish=None):
 
 
 def _refresh(config, now, fns, sleep, on_publish=None):
-    raw, fetched, meta, matched, kept, rows = {}, {}, {}, {}, {}, {}
+    raw, fetched, meta, previous, kept, rows = {}, {}, {}, {}, {}, {}
     mains = {}
     if os.path.exists(path()):
         try:
             with sqlite3.connect(path()) as con:
-                raw, fetched, meta, matched = _load(con)
+                raw, fetched, meta, previous = _load(con)
                 mains = _main_starts(con)
                 kept, rows = _kept_keys(con), _kept_rows(con)
         except (sqlite3.Error, ValueError) as exc:   # a kept row that is no JSON too: it stopped every refresh
@@ -597,7 +604,6 @@ def _refresh(config, now, fns, sleep, on_publish=None):
     cold = "refreshed_at" not in meta
 
     def publish(last):
-        nonlocal matched
         try:
             known = fns["espn_leagues"]() if "espn_leagues" in fns else None
         except Exception:  # noqa: BLE001 - the leagues with games are listed all the same
@@ -609,8 +615,12 @@ def _refresh(config, now, fns, sleep, on_publish=None):
             filed = {}
         built = _build(raw, now, kept, known or (), filed, rows)
         meta["filed"] = json.dumps(built["filed"], sort_keys=True)
-        # A provider may rotate a slot or miss a refresh. Never carry its time to a rescheduled card.
+        # Only the same fixture can inherit evidence when the matcher fails or a provider rotates a slot.
+        matched = {}
         for g in built["games"]:
+            saved = previous.get(g["key"])
+            if saved and saved[0] == _match_fixture(g):
+                matched[g["key"]] = saved[1:]
             old = mains.get(g["key"])
             if old and old[:2] == [g["start"], g["title"]] and whole_card(g):
                 g["main_start"], g["_main_explicit"] = old[2:]

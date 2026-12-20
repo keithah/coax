@@ -348,6 +348,26 @@ class SportsIndexTest(unittest.TestCase):
         for i in (1, 2, 3):
             self.assertNotEqual(programs["P/%d" % i][0].desc, p.desc)
 
+    def test_a_failed_match_reuses_sources_only_for_the_same_fixture(self):
+        label = "MAX UK 01: Arsenal vs Bournemouth @ 11 Dec 09:00 PM London"
+        row = {"provider": "P", "stream_id": "7", "name": label, "evidence": True}
+        self.fakes.match = lambda config, games: {"espn:2": [row]}
+        self.refresh(NOW + H)
+        self.fakes.match = mock.Mock(side_effect=RuntimeError("unavailable"))
+        with self.assertLogs("coax.sports.index", level="ERROR"):
+            self.refresh(NOW + 2 * H)
+        self.assertIn(("P", "7", label), index.event_details())
+        self.assertEqual(index.followed([], [], ["espn:2"])[0]["sources"], [row])
+        # Same ID, title and time, but different teams.
+        replacement = dict(PREM, teams=CUP["teams"], preview="Replacement.", image="https://img/other.jpg")
+        self.fakes.espn["20261211"] = [ONE, replacement]
+        with self.assertLogs("coax.sports.index", level="ERROR"):
+            self.refresh(NOW + 3 * H)
+        changed, = index.followed([], [], ["espn:2"])
+        self.assertEqual(changed["details"]["desc"], "Replacement.")
+        self.assertNotIn(("P", "7", label), index.event_details())
+        self.assertEqual((changed["sources"], changed["badge"]), ([], None))
+
     def test_provider_descriptions_and_artwork_follow_proven_games_only(self):
         from app.guide import index as listings
         when = int(time.time()) + 1800
