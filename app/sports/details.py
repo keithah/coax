@@ -87,7 +87,7 @@ def _apply(game, extra):
     game["place"] = place or extra.get("place", "")
 
 
-def fill(config, games, matched, now, meta, fns, read, fixtures):
+def fill(config, games, matched, now, meta, fns, read, fixtures, cached=()):
     """Use the remaining gaps after the full day's data and local guide matches.
     Keep successful fields between reads. A moved game or a reused identifier needs a fresh match."""
     key = str(config.get("thesportsdb_key") or "").strip()
@@ -101,7 +101,8 @@ def fill(config, games, matched, now, meta, fns, read, fixtures):
     local = airings.find(config, [g for g in near if g["key"] in selected]) if airings.enabled(config) else {}
     clean = guide.Logins(config)
     old = json.loads(meta.get("details") or "{}")
-    kept = {}
+    # A fixture can disappear for a refresh and return before its next lookup is due.
+    kept = {identity: extra for identity, extra in old.items() if identity in cached}
     left = {True: GUIDE_LOOKUPS, False: OTHER_LOOKUPS}
 
     def priority(g):

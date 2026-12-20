@@ -594,7 +594,8 @@ def _refresh(config, now, fns, sleep, on_publish=None):
         matched = {k: v for k, v in matched.items() if k in keys}
         if last:
             try:
-                event_info.fill(config, built["games"], matched, now, meta, fns, read, built["fixtures"])
+                cached = {scope for source, scope, _ in fetched if source == "thesportsdb-event"}
+                event_info.fill(config, built["games"], matched, now, meta, fns, read, built["fixtures"], cached)
             except Exception as exc:  # noqa: BLE001 - an optional lookup must never lose the schedule
                 log.warning("Sports event details skipped (%s)", type(exc).__name__)
         mine = {k: v for k, v in failed.items() if k[0] != "thesportsdb-event" and k[2] >= first}

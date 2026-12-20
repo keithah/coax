@@ -212,6 +212,23 @@ class SportsIndexTest(unittest.TestCase):
             self.assertEqual(index.games(NOW, NOW + D)[1]["details"]["desc"], "A rematch.")
         search.assert_called_once()
 
+    def test_cached_details_survive_a_missing_schedule_row_until_the_next_lookup(self):
+        show = dict(SDB, sport="Combat", teams=[], title="Worlds End", start=NOW + 10 * H)
+        other = dict(show, id="901", title="Another show", image="https://img/show.jpg",
+                     desc="Opening round.", place="Otter Hall")
+        lookup = mock.Mock(return_value=dict(show, desc="Title match.", image="https://img/card.jpg"))
+        fns = dict(self.fakes.sources(), sportsdb_event=lookup)
+        for i in (1, 2, 3, 7):
+            self.fakes.sdb["20261211"] = [other] if i == 2 else [show, other]
+            index.refresh({"thesportsdb_key": "k"}, now=NOW + i * H, sources=fns, sleep=lambda s: None)
+            games = {g["key"]: g for g in index.games(NOW, NOW + D)}
+            if i == 2:
+                self.assertNotIn("thesportsdb:900", games)
+            else:
+                self.assertEqual(games["thesportsdb:900"]["details"],
+                                 {"desc": "Title match.", "image": "https://img/card.jpg"})
+            self.assertEqual(lookup.call_count, 2 if i == 7 else 1)
+
     def test_merged_date_only_session_matches_its_own_lookup(self):
         title = "British Grand Prix Qualifying"
         race = session("espn", "q", title, NOW + 2 * H)
