@@ -142,7 +142,8 @@ _MON = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|au
         r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?")
 _WDAY = (r"(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?"
          r"|sun(?:day)?)\b\.?,?")
-_ZONE = r"(?:%s)" % "|".join(sorted(ZONES, key=len, reverse=True))
+# "7pm London Knights" starts the team name. Accept London only at the end or before a closing parenthesis.
+_ZONE = r"(?:%s|London(?=\s*(?:\)|$)))" % "|".join(sorted(ZONES.keys() - {"LONDON"}, key=len, reverse=True))
 
 # The slot label: an optional country ("USA | "), a label of up to four words ("NHL", "ESPN+", "DAZN US"), the
 # slot number, then ":" or "|" or " - ". "NFL  | 02 - 1pm Ravens at Bills" and "NHL 01: ..." both read.
