@@ -127,7 +127,7 @@ def whole_card(game):
     return _open_card(game) and not MAIN_CARD.search(game["title"])
 
 
-def _main_time(game, key, surnames, rows, programs):
+def _main_time(game, key, surnames, rows, programs, airings):
     """A matching feed may start with the first prelims. Trust an explicit main card first, else a later
     airing of the same event. Close listings can include a short lead-in. Conflicting clocks prove neither."""
     explicit, later = set(), set()
@@ -140,21 +140,26 @@ def _main_time(game, key, surnames, rows, programs):
     if any(w.isdecimal() for w in key):
         titles.add(key)  # "UFC 335: Main Card" for "UFC 335: Oliveira vs. Lopes"
 
+    def add(when, labeled):
+        if labeled:
+            explicit.add(int(when))
+        elif when - game["start"] > common.CLOCK_NEAR.total_seconds():
+            later.add(int(when))
+
     def consider(when, title, label, rec):
         text = " ".join((label, rec["name"], rec["group"]))
         if (not game["start"] <= when <= game["start"] + CARD_HOURS * 3600 or not _live_program(text)
                 or NOT_CARD.search(text) or FIGHT_PART.search(text) or NOT_MAIN.search(text)
                 or _event_words(MAIN_CARD.sub(" ", title)) not in titles):
             return
-        if MAIN_CARD.search(label):
-            explicit.add(int(when))
-        elif when - game["start"] > common.CLOCK_NEAR.total_seconds():
-            later.add(int(when))
+        add(when, MAIN_CARD.search(label))
 
     for rec, parsed in rows:
         consider(parsed["start"].timestamp(), parsed["event"], rec["name"], rec)
     for rec, prog in programs:
         consider(prog.start, prog.title, prog.title + " " + (getattr(prog, "subtitle", "") or ""), rec)
+    for when, _, labeled in airings:
+        add(when, labeled)
     times = explicit or later
     if times and max(times) - min(times) <= common.CLOCK_NEAR.total_seconds():
         return max(times), bool(explicit)
@@ -508,14 +513,15 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
             if read_guide or (guide and on_main and whole_card(game)
                               and -(CARD_HOURS + common.PPV_HOURS) * 3600 < ahead < 0):
                 programs = _guide_event(guide, streams, key, lo, hi, shows)
-            timing = guide and on_broadcast and -GUIDE_AHEAD < ahead <= GUIDE_AHEAD and _open_card(game)
+            timing = guide and (on_broadcast or on_main) and -GUIDE_AHEAD < ahead <= GUIDE_AHEAD and _open_card(game)
+            airings = list(_card_airings(guide, streams, game)) if timing else []
             main = None
             if (on_main or timing) and whole_card(game):
-                main = _main_time(game, key, surnames, rows, programs)
+                main = _main_time(game, key, surnames, rows, programs, airings)
                 if main and on_main:
                     on_main(game, *main)
-            if timing:
-                broadcast = _broadcast(guide, streams, game, main)
+            if airings and on_broadcast:
+                broadcast = _broadcast(game, main, airings)
                 if broadcast:
                     on_broadcast(game, *broadcast)
         for rec, prog in programs:
@@ -578,10 +584,9 @@ def _same_card(name, number, title, subtitle):
     return found
 
 
-def _broadcast(guide, streams, game, main):
-    """A provider's actual interval. Search independently of tune evidence: a surname or subtitle can
-    identify the broadcast without qualifying a new stream. Prefer a labeled main, then a later airing,
-    then the whole card. Ties must agree on both clocks."""
+def _card_airings(guide, streams, game):
+    """A surname or subtitle can prove a card's start without qualifying a new stream.
+    Keep the provider's stop only when supplied."""
     name = _card_name(game["title"])
     prefix = re.match(r"([a-z ]+ \d+)\b", name)
     number = prefix[1] if prefix else ""
@@ -591,8 +596,6 @@ def _broadcast(guide, streams, game, main):
     start = game["start"]
     near = int(common.CLOCK_NEAR.total_seconds())
     last = start + (near if MAIN_CARD.search(game["title"]) else CARD_HOURS * 3600)
-    main_start = main[0] if main else game.get("main_start") or start
-    explicit, later, whole = set(), set(), set()
     for pid, reader in guide.items():
         source = getattr(reader, "source", None)
         if isinstance(source, str) and source != f"xmltv-{pid}":
@@ -606,15 +609,26 @@ def _broadcast(guide, streams, game, main):
                 text = " ".join((label, rec["name"], rec["group"]))
                 if not _live_program(text) or PROMO.search(text) or card_parts(MAIN_CARD.sub(" ", text)):
                     continue
-                labeled = MAIN_CARD.search(label)
-                if labeled or prog.start > start + near:
-                    main_start = max(main_start, prog.start)
                 stop = getattr(prog, "stop", None)
                 supplied = getattr(reader, "has_explicit_stop", None)
-                if stop and stop > prog.start and (not supplied or supplied(prog)):
-                    clocks = explicit if labeled else later if prog.start > start + near else whole
-                    clocks.add((prog.start, stop))
+                if not stop or stop <= prog.start or (supplied and not supplied(prog)):
+                    stop = None
+                yield prog.start, stop, bool(MAIN_CARD.search(label))
                 break
+
+
+def _broadcast(game, main, airings):
+    """Prefer a labeled main, then a later airing, then the whole card. Ties must agree on both clocks."""
+    start = game["start"]
+    near = int(common.CLOCK_NEAR.total_seconds())
+    main_start = main[0] if main else game.get("main_start") or start
+    explicit, later, whole = set(), set(), set()
+    for when, stop, labeled in airings:
+        if labeled or when > start + near:
+            main_start = max(main_start, when)
+        if stop:
+            clocks = explicit if labeled else later if when > start + near else whole
+            clocks.add((when, stop))
     clocks = explicit or later or whole
     if len(clocks) == 1:
         (when, stop), = clocks

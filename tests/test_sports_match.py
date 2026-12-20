@@ -573,14 +573,61 @@ class TeamlessTest(unittest.TestCase):
                 with index.Writer("xmltv-3", now=now.timestamp()) as writer:
                     writer.program("box", main, stop, "Boxing", "Haney vs. Paro (Main Card)")
                     writer.commit()
-                times, fill = mock.Mock(), mock.Mock()
+                times, fill, starts = mock.Mock(), mock.Mock(), mock.Mock()
                 with index.Reader("xmltv-3") as reader:
                     got = match.find(CONFIG, [fight], catalogs=cats, guide={3: reader}, now=now,
-                                     on_broadcast=times, on_program=fill)
+                                     on_broadcast=times, on_program=fill, on_main=starts)
                 times.assert_called_once_with(fight, main, stop)
+                starts.assert_called_once_with(fight, main, True)
                 self.assertEqual(fight["start"], KICKOFF)
                 self.assertEqual(got["fight"], [])
                 fill.assert_not_called()
+
+    def test_surname_listing_can_time_the_main_card_without_a_guide_stop(self):
+        fight = event("fight", "Devin Haney vs Liam Paro", KICKOFF)
+        cats = {3: {"streams": [stream(1, "Boxing", tvg="box")]}}
+        main = KICKOFF + 4 * 3600
+        Program = namedtuple("Program", "channel start stop title subtitle")
+        live = Program("box", main, main + 1800, "Haney vs. Paro", "Main Card")
+        for programs, expected in (
+                ([live], (main, True)),
+                ([live._replace(stop=None, subtitle="")], (main, False)),
+                ([live, live._replace(start=main - 7200, subtitle="")], (main, True)),
+                ([live, live._replace(start=main - 7200)], None),
+                ([live._replace(start=KICKOFF, subtitle="")], None),
+                ([live._replace(subtitle="Main Card Promo")], None),
+                ([live._replace(subtitle="Prelims")], None)):
+            with self.subTest(programs=programs):
+                reader = mock.Mock(source="xmltv-3")
+                reader.search.return_value = programs
+                reader.has_explicit_stop.return_value = False
+                starts, times, fill = mock.Mock(), mock.Mock(), mock.Mock()
+                got = find([fight], cats, guide={3: reader}, on_main=starts, on_broadcast=times, on_program=fill)
+                if expected:
+                    starts.assert_called_once_with(fight, *expected)
+                else:
+                    starts.assert_not_called()
+                times.assert_not_called()
+                fill.assert_not_called()
+                self.assertEqual(got["fight"], [])
+                self.assertEqual(reader.search.call_count, 2)
+
+    def test_main_time_checks_surname_listing_against_dated_feed(self):
+        fight = event("fight", "Devin Haney vs Liam Paro", KICKOFF)
+        reader = mock.Mock(source="xmltv-3")
+        main = KICKOFF + 4 * 3600
+        reader.search.return_value = [index.Program("box", main, main + 3600, "Haney vs. Paro", "Main Card", "", "", "")]
+        reader.has_explicit_stop.return_value = False
+        for label in ("", " (Main Card)"):
+            row = stream(2, "PPV 02: Haney vs Paro%s @ 13 Dec 12:00 PM ET" % label)
+            cats = {3: {"streams": [stream(1, "Boxing", tvg="box"), row]}}
+            starts = mock.Mock()
+            hits = find([fight], cats, guide={3: reader}, on_main=starts, on_broadcast=mock.Mock())["fight"]
+            self.assertEqual([s["stream_id"] for s in hits], [2])
+            if label:
+                starts.assert_not_called()  # the two labeled times disagree
+            else:
+                starts.assert_called_once_with(fight, main, True)
 
     def test_broadcast_prefers_one_main_program_over_the_first_part_of_the_card(self):
         fight = event("fight", "UFC 335: Oliveira vs. Lopes", KICKOFF)
