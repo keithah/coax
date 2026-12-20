@@ -52,10 +52,14 @@ def stream_format(provider, stream):
     elif stream is not None:
         cached = catalog.find_stream(provider.get("id"), str(stream)) or {}
         fmt, url = cached.get("format") or "", cached.get("url") or ""
+    if _kind(provider) == "fastchannels":
+        # Catalog entries know the selected transport. A bare preview URL is HLS,
+        # even when it resembles an Xtream stream. Older Charon URLs identify TS.
+        if not fmt and url and "/play/charon/" in url.partition("?")[0]:
+            fmt = m3u.stream_format_for_url(url)
+        return "ts" if str(fmt).lower() == "ts" else "hls"
     if not fmt and url:
         fmt = m3u.stream_format_for_url(url)
-    if _kind(provider) == "fastchannels":
-        return "ts" if str(fmt).lower() == "ts" else "hls"
     chosen = provider.get("format") or "hls"
     if fmt == "ts" and (chosen == "ts" or not m3u.has_hls_form(url)):
         return "ts"

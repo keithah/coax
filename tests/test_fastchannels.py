@@ -86,7 +86,7 @@ class ProviderTypeTests(ApiTestCase):
     def test_bridge_edits_preserve_ids_routes_and_pending_refresh(self):
         old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir
         self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)
-        a = {"url": "http:/wv/channels.m3u8/", "max_streams": 8}
+        a = {"url": "http:/wv/channels.m3u8", "max_streams": 8}
         b = {"url": "http://fc/feeds/p/m3u/charon/mixed", "max_streams": 2, "format": "ts"}
         status, created, _ = self.request("POST", "/api/providers", dict(FC, bridges=[a, b]))
         self.assertEqual(status, 200, created)
@@ -120,7 +120,7 @@ class ProviderTypeTests(ApiTestCase):
         self.assertEqual(self.request("PUT", path, {"bridges": [dict(b, format="bad")]})[0], 400)
         self.assertEqual(self.request("PUT", path, {"bridges": [a, created["bridges"][0]]})[0], 400)
         self.assertEqual(fastchannels.bridged(edit([a])), {})
-        signed = "https://third/playlist?next=/channel/"
+        signed = "https://third/playlist/?next=/channel/"
         self.assertEqual(edit([{"url": signed}])["bridges"][0]["url"], signed)
         stub = self.stubs["app.providers.catalog"]
         with patch.object(self.app, "start_refresh") as retry, patch.object(
@@ -128,6 +128,7 @@ class ProviderTypeTests(ApiTestCase):
             self.assertEqual(self.app._refresh(created)["state"], "superseded")
             retry.assert_called_once_with(pid)
             self.assertNotIn(pid, self.app.refresh_pending)
+            self.assertNotIn(pid, self.app.refresh_results)
 
     def test_legacy_client_preserves_full_playlist_and_tune_limit(self):
         url = "http://fc/feeds/sports/m3u/charon/mixed"
@@ -138,6 +139,23 @@ class ProviderTypeTests(ApiTestCase):
             self.assertEqual(status, 200, data)
             self.assertEqual(data["bridges"], [{"url": url, "format": "ts", "max_streams": 3}])
             self.assertEqual(data["lines"][1]["id"], "bridge")
+
+    def test_legacy_replace_then_remove_keeps_second_tuner(self):
+        old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir
+        self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)
+        rows = [{"url": "http://wv/channels.m3u8"}, {"url": "http://fc/feed/", "max_streams": 2}]
+        status, data, _ = self.request("POST", "/api/providers", dict(FC, bridges=rows))
+        self.assertEqual(status, 200, data)
+        pid = data["id"]
+        self.addCleanup(fastchannels.forget_bridged, pid)
+        for address in ("http://replacement", ""):
+            status, data, _ = self.request("PUT", "/api/providers/" + pid, {"bridge": address})
+            self.assertEqual(status, 200, data)
+            self.assertEqual(data["lines"][-1]["id"], "bridge-2")
+            self.assertEqual(data["bridges"][-1]["url"], "http://fc/feed/")
+            self.assertEqual(len(data["bridges"]), 2 if address else 1)
+            if address:
+                self.assertEqual(data["bridges"][0]["url"], address + "/channels.m3u8")
 
     def test_new_fastchannels_provider_is_direct(self):
         status, data, _ = self.request("POST", "/api/providers", FC)
@@ -398,6 +416,9 @@ class CatalogTests(unittest.TestCase):
         self.fake.set("/wvb/channels.m3u8", (200, {}, body.replace("99999.ts", "live").encode()))
         line["bridge_format"] = "ts"
         self.assertEqual(self.streams()["&TV"]["format"], "ts")
+        self.fake.set("/wvb/channels.m3u8", (200, {}, self.BRIDGE_M3U.encode()))
+        self.assertEqual(self.streams()["&TV"]["format"], "hls")
+        self.fake.set("/wvb/channels.m3u8", (200, {}, body.encode()))
         line["bridge_format"] = "hls"
         self.assertEqual(self.streams()["&TV"]["format"], "hls")
         self.fake.set("/wvb/channels.m3u8", (200, {}, body.replace("remote/", "remote:bad/").encode()))
@@ -483,6 +504,9 @@ class CatalogTests(unittest.TestCase):
                 refreshed = self.streams()
             self.assertIn("new.m3u8", refreshed["&TV"]["url"])
             self.assertEqual(refreshed["Sports"]["url"], streams["Sports"]["url"])
+            fastchannels.forget_bridged("p9")
+            self.assertTrue(fastchannels.line_serves(self.provider, second, 999))
+            self.assertFalse(fastchannels.line_serves(self.provider, self.provider["lines"][1], 999))
             self.fake.set(path, (200, {}, body.replace(b"src=abc", b"src=other")))
             self.assertNotIn("Sports", self.streams())
 
@@ -987,6 +1011,7 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "format": "hls", "url": ""}),
                          "hls")
         self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "url": ""}), "hls")
+        self.assertEqual(providers.stream_format(self.provider, {"url": "http://fc/preview/2709.ts"}), "hls")
         # A bridge playlist can mix HLS and Charon's MPEG-TS entries.
         self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "format": "ts", "url": ""}),
                          "ts")

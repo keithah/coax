@@ -479,7 +479,10 @@ class App:
         result["seconds"] = round(time.time() - started, 2)
         with self.refresh_lock:
             self.refreshing.discard(pid)
-            self.refresh_results[pid] = result
+            if result.get("stale"):
+                self.refresh_results.pop(pid, None)
+            else:
+                self.refresh_results[pid] = result
             retry = pid in self.refresh_pending
             self.refresh_pending.discard(pid)
         if retry:
@@ -766,9 +769,9 @@ def normalize_bridges(provider, existing, rows):
     bridges = []
     for index, row in enumerate(rows, 1):
         address = row.get("url")
-        # Repair the scheme without trimming a trailing slash inside a signed query.
-        path, sep, query = address.strip().partition("?") if isinstance(address, str) else ("", "", "")
-        url = fix_url(path) + sep + query
+        # A playlist is a resource, not a base URL. Preserve its exact path and signed query.
+        url = address.strip() if isinstance(address, str) else ""
+        url = re.sub(r"^(https?):/*", lambda m: m.group(1).lower() + "://", url, flags=re.I)
         try:
             parts = urllib.parse.urlsplit(url)
             if (parts.scheme not in ("http", "https") or not parts.hostname or parts.port == 0
@@ -2518,7 +2521,7 @@ class Handler(BaseHTTPRequestHandler):
         if provider.get("type") in ("m3u", "fastchannels", "hdhomerun", "dvrhdhr") and not provider.get("lines"):
             provider["lines"] = [dict(configmod.default_line(), name="Default", max_streams=0)]
         if provider.get("type") == "fastchannels":
-            # One line with no limit (plus the optional DRM bridge line below), HLS, no provider-wide cap: the dialog hides these, so values left from another
+            # One unlimited direct HLS line plus independent tuners, no provider-wide cap. The dialog hides these, so values left from another
             # type (an Xtream provider switched to FastChannels) must not cap FastChannels unseen.
             provider["max_streams"], provider["format"] = 0, "hls"
             from app.providers import fastchannels

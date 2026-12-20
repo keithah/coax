@@ -666,7 +666,12 @@ def fetch_catalog(provider, save=True, pending=None):
         else:
             catalog_guide = resolved.get("xmltv_id") or feed.get((num, name), "") or bridge_tvg
         play = bridge.get(sid) or resolved.get("play_url") or ""
-        fmt = formats[owners[sid]] if sid in owners else "hls"
+        fmt = "hls"
+        if sid in owners:
+            hint = formats[owners[sid]]
+            detected = m3u.stream_format_for_url(play)
+            # Never force a known HLS playlist through the TS engine.
+            fmt = "hls" if detected == "hls" or hint == "hls" else (detected or hint)
         logo = channel.get("logo_display_url") or ""
         drm_block = _catalog_drm(root, resolved) if sid in bridge else {}
         streams.append({
@@ -680,7 +685,7 @@ def fetch_catalog(provider, save=True, pending=None):
             "tvg_id": catalog_guide,
             "station_id": str(channel.get("gracenote_id") or ""),
             "url": _abs_url(root, play),
-            "format": fmt if fmt in ("ts", "hls") else m3u.stream_format_for_url(play) or "hls",
+            "format": "ts" if fmt == "ts" else "hls",
             "fc_state": reason,
             # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
             # only this (a bridge id saved as the guide would outlive FC's feed coming back).
