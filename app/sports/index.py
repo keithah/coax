@@ -693,8 +693,15 @@ def _keep_details(games, previous):
                 tuple((t.get("id"), t.get("name")) for t in g.get("teams") or ()))
 
     known = {identity(g): g for g in previous}
+    # A TrillerTV recheck may miss a US card. Only restore a confirmed time for the same
+    # show on the original local date, and always take a new time when given.
+    confirmed = {identity(dict(g, start=g["date_only_start"])): g for g in previous if "date_only_start" in g}
     out = []
     for g in games:
+        if g.get("timed") is False:
+            card = confirmed.get(identity(g))
+            if card and all(g.get(k) == card.get(k) for k in ("sport", "country", "league")):
+                g = dict(g, date_only_start=g["start"], start=card["start"], timed=True)
         old = known.get(identity(g))
         missing = {k: old[k] for k in ("desc", "place", "image") if old and old.get(k) and not g.get(k)}
         out.append(dict(g, **missing) if missing else g)

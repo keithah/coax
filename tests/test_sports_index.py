@@ -243,6 +243,26 @@ class SportsIndexTest(unittest.TestCase):
         g = next(g for g in index.games(NOW, NOW + D) if g["key"] == "thesportsdb:1234")
         self.assertEqual((g["start"], g["details"]["desc"]), (NOW + 7 * H, "Otter vs. Badger."))
 
+    def test_failed_recheck_keeps_a_confirmed_card_on_its_original_local_date(self):
+        row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
+               "dateEvent": "2026-12-11", "strCountry": "United States"}
+        site = mock.Mock()
+        show = (NOW + 7 * H, "https://img/card.jpg")
+        moved = (NOW + 8 * H, "https://img/later.jpg")
+        site.broadcast.side_effect = [show, TimeoutError(), moved, None]
+
+        def day(key, date):
+            return sources.sportsdb_day(key, date, lambda url: {"events": [row]}, site) if date == "20261211" else []
+
+        for i, expected in enumerate((show, show, moved, None)):
+            if expected is None:
+                row["strEvent"] = "Another show"
+            index.refresh({"thesportsdb_key": "k"}, now=NOW + (5.5 + i) * H, sources={"sportsdb": day},
+                          sleep=lambda s: None)
+            g = next(g for g in index.games(NOW - D, NOW + D) if g["key"] == "thesportsdb:1234")
+            self.assertEqual(g["timed"], expected is not None)
+            self.assertEqual((g["start"], g["details"]["image"]), expected or (NOW - 6 * H, ""))
+
     def test_search_skips_different_squads_and_unconfirmed_results(self):
         game = dict(PREM, title="Arsenal vs Bournemouth", league={"name": "Premier League"})
         fixture = dict(PREM, source="thesportsdb", id="99", image="https://img/test.jpg")
