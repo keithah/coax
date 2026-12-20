@@ -407,17 +407,20 @@ def http_origin(parts):
     return parts.scheme, parts.hostname, port
 
 
-def _bridge_matches(line, entries, by_id, keys, fc_base, final_url=None):
+def _bridge_matches(line, entries, by_id, keys, fc_base, final_url=None, *, require_channels=False):
     url = playlist_url(line)
     feed = urlsplit(url)
     fc = urlsplit(fc_base)
     own_feed = (http_origin(feed) == http_origin(fc)
                 and feed.path.startswith(fc.path.rstrip("/") + "/feeds/") and "/m3u/" in feed.path)
     matches = {}
+    has_channels = False
     for entry in entries:
         name = entry["tvg_name"] or entry["name"]
-        if not entry["url"]:
+        if not entry["url"] or not name:
             continue
+        if entry["num"]:
+            has_channels = True
         try:
             play = (urljoin(final_url or url, entry["url"]) if line.get("playlist")
                     else _abs_url(url[:-len(BRIDGE_PLAYLIST)], entry["url"]))
@@ -429,6 +432,7 @@ def _bridge_matches(line, entries, by_id, keys, fc_base, final_url=None):
         # FastChannels feed numbers can differ from the provider's, or be absent.
         direct = re.search(r"/play/[^/]+/(\d+)\.ts$", parts.path) if own_feed else None
         if direct:
+            has_channels = True
             sid = direct[1]
             ch = by_id.get(sid)
             source = parse_qs(parts.query).get("src", [""])[0]
@@ -441,6 +445,10 @@ def _bridge_matches(line, entries, by_id, keys, fc_base, final_url=None):
                 continue
             rank = 1 if entry["num"] == str(by_id[sid].get("number")) else 2
         matches.setdefault(sid, {}).setdefault(rank, set()).add((play, entry["tvg_id"]))
+    # A master playlist or a list of HLS segments can contain URLs but no channel keys.
+    # A valid lineup that no longer matches any of our channels can still clear old routes.
+    if require_channels and not has_channels:
+        raise ProviderError("the DRM bridge answered with an empty channel list")
     for sid, ranked in matches.items():
         best = ranked[min(ranked)]
         if len(best) == 1:
@@ -450,6 +458,7 @@ def _bridge_matches(line, entries, by_id, keys, fc_base, final_url=None):
 def _routes(provider, channels, state, keys):
     by_id = {str(c["id"]): c for c in channels if c.get("id") is not None and drm(c) == "bridge"}
     routes, owners, guides, failed, errors = {}, {}, {}, set(), []
+    previous = {state["bridge_lines"].get(sid, BRIDGE_LINE) for sid in state["bridged"]}
     for line in _active_bridges(provider):
         lid = line["id"]
         label = line.get("name") or "DRM bridge"
@@ -464,17 +473,16 @@ def _routes(provider, channels, state, keys):
             except ValueError:
                 raise ProviderError("invalid playlist address") from None
             entries, final_url = bridge_entries(provider, line)
-            if not entries and any(state["bridge_lines"].get(i, BRIDGE_LINE) == lid for i in state["bridged"]):
-                raise ProviderError("the DRM bridge answered with an empty channel list")
+            for sid, (play, guide) in _bridge_matches(line, entries, by_id, keys, base(provider), final_url,
+                                                      require_channels=lid in previous):
+                if sid not in routes:
+                    routes[sid], owners[sid], guides[sid] = play, lid, guide
         except ProviderError as exc:
             failed.add(lid)
             errors.append(f"{label}: {exc}")
             log.warning("DRM bridge %s of FastChannels provider %s failed (%s); keeping its last channel list",
                         lid, provider.get("id"), exc)
             continue
-        for sid, (play, guide) in _bridge_matches(line, entries, by_id, keys, base(provider), final_url):
-            if sid not in routes:
-                routes[sid], owners[sid], guides[sid] = play, lid, guide
     # Prefer a fresh match on any line to stale data from an unavailable bridge.
     for sid, play in state["bridged"].items():
         owner = state["bridge_lines"].get(sid, BRIDGE_LINE)
