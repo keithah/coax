@@ -342,7 +342,8 @@ def plan(games, config, now, held=None):
         g, _, parts = unit
         return mine(parts) is None, labels[g["key"]], g["start"], g["key"]
 
-    for g, b, parts in sorted(placed, key=order):
+    ordered_games = sorted(placed, key=order)
+    for pos, (g, b, parts) in enumerate(ordered_games):
         lo, hi = g["start"] - AHEAD, end(g)
         number = mine(parts)
         label = labels[g["key"]]
@@ -364,6 +365,12 @@ def plan(games, config, now, held=None):
                 ordered = [n for n in gap if (before is None or n > before) and (after is None or n < after)]
                 gap = ordered or gap
             target = before + 1 if before is not None else min(preferred[label], upper - LIMIT)
+            if before is None and after is not None and gap and gap[-1] < after:
+                # Fill from just below the first held kickoff, leaving room for earlier games.
+                stop_rank = next(other for n, other in group if n == after)
+                count = sum((labels[x["key"]], x["start"], x["key"]) < stop_rank
+                            for x, _, _ in ordered_games[pos:] if labels[x["key"]] == label)
+                target = gap[-min(len(gap), count)]
             number = next((n for n in gap if n >= target), gap[0] if gap else None)
         if number is not None:
             taken.append((lo, hi, number, rank))

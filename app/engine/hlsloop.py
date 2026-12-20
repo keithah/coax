@@ -2048,9 +2048,9 @@ while not gone():
                 except Exception as e:
                     d = None
                     if getattr(getattr(e, "response", None), "status_code", 0) == 410:
-                        if not stalled:
+                        if not stalled and not gone_streak:
                             raise  # first 410 goes straight to handoff
-                        break  # no usable backup: keep the normal missing-segment skip path
+                        break  # no media since handoff: keep the normal missing-segment skip path
                     log("segment %d: %s" % (n, e))
                     if getattr(getattr(e, "response", None), "status_code", 0) in BUSY:
                         rb = mono() + 2

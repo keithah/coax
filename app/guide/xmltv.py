@@ -876,6 +876,8 @@ SPORT_CATEGORY = {"Unamerican Football": "Soccer"}   # the sports index's label,
 def _upcoming_name(game, name):
     from app.sports.common import league_label
     label = league_label(game)
+    if name == (game.get("league") or {}).get("name"):
+        return name
     if not label or not name or re.match(re.escape(label) + r"(?=\W|$)", name, re.I):
         return name
     return "%s - %s" % (label, name)

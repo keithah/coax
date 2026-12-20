@@ -498,6 +498,10 @@ class GoneTest(unittest.TestCase):
                     exec(compile(test, name, "exec"), ns)
                     ns["time"].sleep.assert_called_once_with(1)
                     self.assertEqual(handoff.call_count, 2)
+                else:
+                    ns.update(stalled=True, ph=0)
+                    exec(compile(test, name, "exec"), ns)
+                    ns["time"].sleep.assert_called_once_with(0.2)
 
     def test_segment_gone_escapes_first_fetch_but_can_be_skipped_after_failed_handoff(self):
         from types import SimpleNamespace
@@ -509,11 +513,17 @@ class GoneTest(unittest.TestCase):
         code = compile(ast.Module([retry], type_ignores=[]), "hlsloop", "exec")
         failure = OSError("gone")
         failure.response = SimpleNamespace(status_code=410)
-        ns = dict(q={}, fetch=Mock(side_effect=failure), stalled=False)
+        ns = dict(q={}, fetch=Mock(side_effect=failure), stalled=False, gone_streak=0)
         with self.assertRaises(OSError):
             exec(code, ns)
         ns["fetch"].assert_called_once()
-        ns.update(stalled=True, d=b"old")
+        # The backup playlist also starts with an expired segment, then delivers video.
+        ns.update(gone_streak=1, fetch=Mock(side_effect=[failure, b"video"]))
+        exec(code, ns)
+        self.assertIsNone(ns["d"])
+        exec(code, ns)
+        self.assertEqual(ns["d"], b"video")
+        ns.update(stalled=True, d=b"old", fetch=Mock(side_effect=failure))
         exec(code, ns)
         self.assertIsNone(ns["d"])
 
