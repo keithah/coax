@@ -129,7 +129,12 @@ def with_stored(games, stored=None):
     plan from the same games. stored defaults to the stored game channels."""
     stored = _renamed(_load()["channels"]) if stored is None else stored
     known = {g["key"] for g in games}
-    return list(games) + [p for a in stored.values() for p in _stored_parts(a) if p["key"] not in known]
+    missing = [p for a in stored.values() for p in _stored_parts(a) if p["key"] not in known]
+    if missing:
+        from . import index
+        closed = index.closed()
+        missing = [p for p in missing if p["key"] not in closed]
+    return list(games) + missing
 
 
 def _streams(parts, config):

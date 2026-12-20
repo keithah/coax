@@ -492,6 +492,15 @@ def _kept_keys(con):
     return {(s, sid, kind): key for s, sid, kind, key in con.execute("SELECT * FROM alias WHERE source = 'key'")}
 
 
+def _closed(value):
+    """Fixture keys the planner should not recover from an older channel assignment."""
+    try:
+        days = json.loads(value or "{}")
+        return {k: d for k, d in days.items() if isinstance(d, str)} if isinstance(days, dict) else {}
+    except ValueError:
+        return {}
+
+
 def _kept_rows(con):
     """The leagues and teams of the last build: {(kind, key): [(source, id as in the alias table)]}."""
     rows = {("league", key): [(r["source"], r["id"]) for r in json.loads(refs) if r.get("id")]
@@ -581,7 +590,15 @@ def _refresh(config, now, fns, sleep, on_publish=None):
         return None
 
     def keep(r, answer):
-        gone = {g["id"] for g in answer if isinstance(g, dict) and g.get("gone")} if isinstance(answer, list) else ()
+        gone = set()
+        for g in answer if isinstance(answer, list) else ():
+            key = "%s:%s" % (r.raw, g["id"])
+            if g.get("gone"):
+                gone.add(str(g["id"]))
+            if g.get("gone") or (g.get("final") and g.get("sport") == "Combat"):
+                closed[key] = r.day
+            else:
+                closed.pop(key, None)    # back on the schedule, possibly at a different time
         if gone:    # canceled or postponed: the copy an earlier read kept goes, even with no game left that day
             answer = [g for g in answer if not g.get("gone")]
             for k in [k for k in raw if k[0] == r.raw and k[2] == r.day]:
@@ -598,6 +615,7 @@ def _refresh(config, now, fns, sleep, on_publish=None):
     first = min(eastern[0], utc[0])
     # and yesterday's answers: a game that started late yesterday can still be on (_build drops those that are over)
     since = min(_days(now - 86400, ZONE)[0], _days(now - 86400, datetime.timezone.utc)[0])
+    closed = {key: day for key, day in _closed(meta.get("closed")).items() if day >= since}
     raw = {k: v for k, v in raw.items() if k[2] >= since}
     fetched = {k: v for k, v in fetched.items() if
                (now - v < events.SPORTSDB_RECHECK if k[0] == "thesportsdb-event" else k[2] >= first)}
@@ -615,6 +633,7 @@ def _refresh(config, now, fns, sleep, on_publish=None):
             filed = {}
         built = _build(raw, now, kept, known or (), filed, rows)
         meta["filed"] = json.dumps(built["filed"], sort_keys=True)
+        meta["closed"] = json.dumps(closed)
         # Only the same fixture can inherit evidence when the matcher fails or a provider rotates a slot.
         matched = {}
         for g in built["games"]:
@@ -643,7 +662,14 @@ def _refresh(config, now, fns, sleep, on_publish=None):
         if last:
             try:
                 cached = {scope for source, scope, _ in fetched if source == "thesportsdb-event"}
-                event_info.fill(config, built["games"], matched, now, meta, fns, read, built["fixtures"], cached)
+                withdrawn = event_info.fill(config, built["games"], matched, now, meta, fns, read,
+                                            built["fixtures"], cached)
+                if withdrawn:
+                    # A sparse day would inherit the old draw again, even without another lookup.
+                    removed = {_fixture_key(g) for g in withdrawn}
+                    for key, (at, games) in raw.items():
+                        if key[0] == "thesportsdb":
+                            raw[key] = (at, [dict(g, desc="") if _fixture_key(g) in removed else g for g in games])
             except Exception as exc:  # noqa: BLE001 - an optional lookup must never lose the schedule
                 log.warning("Sports event details skipped (%s)", type(exc).__name__)
         mine = {k: v for k, v in failed.items() if k[0] != "thesportsdb-event" and k[2] >= first}
@@ -734,24 +760,25 @@ def _merged_raw(raw):
     return list(games.values()), tv
 
 
+def _fixture_key(g):
+    return (g["id"], g.get("league_id"), g["start"], g.get("title"),
+            tuple((t.get("id"), t.get("name")) for t in g.get("teams") or ()))
+
+
 def _keep_details(games, previous):
     """Fill a partial answer from the same fixture on the previous refresh. Never carry over
     status, records, TV listings, or details from a rescheduled game or changed matchup."""
-    def identity(g):
-        return (g["id"], g.get("league_id"), g["start"], g.get("title"),
-                tuple((t.get("id"), t.get("name")) for t in g.get("teams") or ()))
-
-    known = {identity(g): g for g in previous}
+    known = {_fixture_key(g): g for g in previous}
     # A TrillerTV recheck may miss a US card. Only restore a confirmed time for the same
     # show on the original local date, and always take a new time when given.
-    confirmed = {identity(dict(g, start=g["date_only_start"])): g for g in previous if "date_only_start" in g}
+    confirmed = {_fixture_key(dict(g, start=g["date_only_start"])): g for g in previous if "date_only_start" in g}
     out = []
     for g in games:
         if g.get("timed") is False:
-            card = confirmed.get(identity(g))
+            card = confirmed.get(_fixture_key(g))
             if card and all(g.get(k) == card.get(k) for k in ("sport", "country", "league")):
                 g = dict(g, date_only_start=g["start"], start=card["start"], timed=True)
-        old = known.get(identity(g))
+        old = known.get(_fixture_key(g))
         missing = {k: old[k] for k in ("desc", "place", "image") if old and old.get(k) and not g.get(k)}
         if g.get("desc_withdrawn"):
             missing.pop("desc", None)
@@ -784,10 +811,10 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
     # two games left would otherwise take the venue of those
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
     everything = [_espn_country(g) if g["source"] == "espn" else g for g in source_games if g.get("sport")]
-    # Another schedule may start up to NEAR later and include overtime. Keep ESPN's final through
-    # grouping so the game never comes back as a live channel. Drop expired singletons below.
-    source_games = [g for g in everything if last(g) >= now or
-                    (g.get("final") and len(g.get("teams") or []) == 2 and last(dict(g, final=False)) + NEAR >= now)]
+    # Another schedule may start up to NEAR later and include overtime or a full card.
+    # Keep ESPN's final through grouping so the game never comes back as a live channel.
+    source_games = [g for g in everything if last(g) >= now or (g.get("final") and (
+        g["sport"] == "Combat" or len(g.get("teams") or []) == 2 and last(dict(g, final=False)) + NEAR >= now))]
     # TheSportsDB names where a game is played: its league takes one country (_sportsdb_countries)
     filed, espn_filed = _sportsdb_countries(everything, filed)
     source_games = [dict(g, country=filed[g["league_id"]], kind=g.get("kind") if filed[g["league_id"]]
@@ -892,7 +919,13 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
             if group not in buckets.setdefault(k, []):
                 buckets[k].append(group)
         group["members"].append((g, lkey, tkeys))
-    groups = [group for group in groups if any(not g.get("final") or last(g) >= now for g, _, _ in group["members"])]
+
+    def current(group):
+        # A finished card will never need the longer window reserved for finding its main broadcast.
+        if not any(g.get("final") for g, _, _ in group["members"]):
+            return True
+        return any((end(g) if whole_card(g) else last(g)) >= now for g, _, _ in group["members"])
+    groups = [group for group in groups if current(group)]
     _join_numbers(groups)
     _join_untimed(groups)
     _join_rounds(groups)
@@ -1271,6 +1304,12 @@ def canonical(kind, keys):
     return _read(lambda con: dict(con.execute(
         "SELECT source_id, key FROM alias WHERE source = 'key' AND kind = ? AND source_id IN (%s)"
         % ",".join("?" * len(keys)), [kind] + keys)), {}) if keys else {}
+
+
+def closed():
+    """Explicit schedule decisions that override a missing game's stored channel."""
+    row = _read(lambda con: con.execute("SELECT v FROM meta WHERE k = 'closed'").fetchone())
+    return set(_closed(row[0])) if row else set()
 
 
 def renamed(keys):

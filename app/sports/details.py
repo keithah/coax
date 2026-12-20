@@ -92,10 +92,11 @@ def _apply(game, extra):
 
 def fill(config, games, matched, now, meta, fns, read, fixtures, cached=()):
     """Use the remaining gaps after the full day's data and local guide matches.
-    Keep successful fields between reads. A moved game or a reused identifier needs a fresh match."""
+    Keep successful fields between reads. Return any fixtures whose daily draw was withdrawn."""
     key = str(config.get("thesportsdb_key") or "").strip()
     if not key or not ("sportsdb_event" in fns or "sportsdb_search" in fns):
-        return
+        return []
+    withdrawn = []
     near = [g for g in games if g["timed"] and not g["final"] and g["start"] <= now + sports.AHEAD
             and now < sports.end(g)]
     selected = sports.chosen(near, config, now)
@@ -144,9 +145,15 @@ def fill(config, games, matched, now, meta, fns, read, fixtures, cached=()):
             found = read("thesportsdb-event", identity, day, 0, fetch, events.SPORTSDB_RECHECK)
             if found:
                 extra.update(found)
+                if eid and found.get("desc") == "" and fixture.get("desc"):
+                    withdrawn.append(fixture)
+                    # A merged game may have a different schedule's description.
+                    if info["desc"] == events.event_description(fixture["desc"], g.get("place")):
+                        info["desc"] = ""
         if fixture.get("desc_withdrawn"):
             extra.pop("desc", None)
         if extra:
             _apply(g, extra)
             kept[identity] = extra
     meta["details"] = json.dumps(kept)
+    return withdrawn

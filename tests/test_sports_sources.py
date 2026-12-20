@@ -293,6 +293,20 @@ class EspnDayTest(Base):
         self.assertNotIn("final", sources._espn_game(cricket, "cricket", None))     # stumps: state "in"
         self.assertIs(sources._espn_game(dict(cricket, status="post"), "cricket", None)["final"], True)
 
+    def test_fight_card_status_belongs_to_the_event(self):
+        done = {"type": {"state": "post", "completed": True}}
+        canceled = {"type": {"name": "STATUS_CANCELED"}}
+        main = {"status": {"type": {"state": "pre"}}}
+        for sport in ("mma", "boxing"):
+            event = {"id": "1", "date": "2026-12-19T20:00Z", "name": "Title Fight",
+                     "competitions": [{"status": done}, main]}
+            live = dict(event, status={"type": {"state": "in"}})
+            self.assertNotIn("final", sources._espn_game(live, sport, None))
+            event["competitions"][0]["status"] = canceled
+            self.assertNotIn("gone", sources._espn_game(event, sport, None))
+            self.assertTrue(sources._espn_game(dict(event, status=done), sport, None)["final"])
+            self.assertEqual(sources._espn_game(dict(event, status=canceled), sport, None), {"gone": True, "id": "1"})
+
     def test_header_status_as_text(self):
         # ESPN's header gives a cricket event "status": "post" (text) beside a fullStatus object
         event = load("cricket-header-20261212.json")["sports"][0]["leagues"][0]["events"][0]

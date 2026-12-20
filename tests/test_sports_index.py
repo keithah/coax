@@ -160,6 +160,29 @@ class SportsIndexTest(unittest.TestCase):
             self.assertEqual("Badger" in g["details"]["desc"], i == 1)
         self.assertEqual(lookup.call_count, 2)
 
+    def test_an_event_lookup_can_also_withdraw_the_daily_draw(self):
+        row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
+               "strTimestamp": "2026-12-12T04:00:00", "strVenue": "Otter Hall"}
+        draw = "World Title Match\nOtter vs. "
+        bout, tbd, new = [sources._sportsdb_game(dict(row, strDescriptionEN=draw + name))
+                          for name in ("Badger", "TBD", "Beaver")]
+        lookup = mock.Mock(side_effect=[bout, tbd])
+        sparse = sources._sportsdb_game(row)
+        for hour, fixture, opponent in ((1, bout, "Badger"), (2, sparse, "Badger"), (7, sparse, ""),
+                                        (8, sparse, ""), (9, new, "Beaver")):
+            self.fakes.sdb["20261212"] = [fixture]
+            fns = self.fakes.sources()
+            if hour < 8:    # even the daily cache on its own must have let go of the old opponent
+                fns["sportsdb_event"] = lookup
+            index.refresh({"thesportsdb_key": "k"}, now=NOW + hour * H, sources=fns, sleep=lambda s: None)
+            g, = index.followed([], [], ["thesportsdb:1234"])
+            desc = g["details"]["desc"]
+            if opponent:
+                self.assertIn(opponent, desc)
+            else:
+                self.assertEqual(desc, "At Otter Hall.")
+        self.assertEqual(lookup.call_count, 2)
+
     def test_card_lookups_are_bounded_and_never_take_another_show(self):
         rows = [dict(SDB, id=str(i), sport="Combat", teams=[], title="Card %d" % i,
                      start=NOW + 2 * H + i) for i in range(16)]
@@ -299,6 +322,32 @@ class SportsIndexTest(unittest.TestCase):
         index.refresh({"thesportsdb_key": "k"}, now=NOW + H, sources=fns, sleep=lambda s: None)
         g = next(g for g in index.games(NOW, NOW + D) if g["key"] == "thesportsdb:1234")
         self.assertEqual((g["start"], g["details"]["desc"]), (NOW + 7 * H, "Otter vs. Badger."))
+
+    def test_postponement_removes_the_confirmed_time_and_stored_channel(self):
+        from app import config
+        from app.sports import channels
+
+        row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
+               "dateEvent": "2026-12-11", "strCountry": "United States"}
+        triller = mock.Mock()
+        triller.broadcast.return_value = (NOW + 7 * H, "")
+        cfg = {"thesportsdb_key": "k", "sports": {"guide": [{"kind": "game", "key": "thesportsdb:1234"}]}}
+
+        def refresh(hour, rows):
+            def day(key, date):
+                return sources.sportsdb_day(key, date, lambda url: {"events": rows}, triller) if date == "20261211" else []
+            now = NOW + hour * H
+            index.refresh(cfg, now=now, sources={"sportsdb": day}, sleep=lambda s: None)
+            return channels.plan(cfg, now)
+
+        with mock.patch.object(config, "DATA_DIR", self.dir), mock.patch("app.guide.xmltv.refresh_events"):
+            self.assertEqual(refresh(1, [row])["6000"]["start"], NOW + 7 * H)
+            self.assertEqual(refresh(2, [])["6000"]["start"], NOW + 7 * H)
+            self.assertEqual(refresh(3, [dict(row, strPostponed="yes")]), {})
+            self.assertEqual(index.followed([], [], ["thesportsdb:1234"]), [])
+            triller.broadcast.assert_called_once()
+            triller.broadcast.return_value = (NOW + 8 * H, "")
+            self.assertEqual(refresh(4, [row])["6000"]["start"], NOW + 8 * H)
 
     def test_failed_recheck_keeps_a_confirmed_card_on_its_original_local_date(self):
         row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
@@ -589,6 +638,42 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(index._build(raw, other["start"] + 4 * H + 1)["games"], [])
         other["teams"] = PREM["teams"]
         self.assertEqual([g["key"] for g in index._build(raw, NOW + 3.5 * H)["games"]], ["justwatch:9"])
+
+    def test_a_second_schedule_cannot_revive_a_finished_fight_card(self):
+        from app.sports import guide as sports
+
+        card = dict(ONE, id="44", sport="Combat", teams=[], title="UFC 334", league="UFC", league_id="mma/ufc",
+                    start=NOW, final=True)
+        other = dict(card, source="thesportsdb", id="900", league_id="123", final=False)
+        self.fakes.espn["20261211"] = [card]
+        self.fakes.sdb["20261211"] = [other]
+        for elapsed in (2.5, 3.5, 5.5):
+            if elapsed == 5.5:
+                card["stop"] = NOW + 3 * H
+            now = NOW + elapsed * H
+            self.refresh(now)
+            games = [g for g in index.games(NOW, NOW + H) if g["sport"] == "Combat"]
+            self.assertEqual([(g["key"], g["final"]) for g in games], [("espn:44", True)])
+            cfg = {"sports": {"guide": [{"kind": "league", "key": games[0]["league_key"]}]}}
+            self.assertEqual(bool(sports.chosen(games, cfg, now)), elapsed < 3)
+        self.refresh(NOW + 7 * H + 1)
+        self.assertEqual(index.games(NOW, NOW + H), [])
+
+    def test_a_late_final_keeps_the_stored_card_from_returning(self):
+        from app import config
+        from app.sports import channels
+
+        card = dict(ONE, id="44", sport="Combat", teams=[], title="UFC 334", league="UFC", league_id="mma/ufc", start=NOW)
+        self.fakes.espn["20261211"] = [card]
+        cfg = {"sports": {"guide": [{"kind": "game", "key": "espn:44"}]}}
+        with mock.patch.object(config, "DATA_DIR", self.dir), mock.patch("app.guide.xmltv.refresh_events"):
+            self.refresh(NOW + H)
+            self.assertEqual(channels.plan(cfg, NOW + H)["6000"]["end"], NOW + 7 * H)
+            card["final"] = True
+            now = NOW + 4 * H
+            self.refresh(now)
+            self.assertEqual(index.games(NOW, NOW + H), [])
+            self.assertEqual(channels.plan(cfg, now), {})
 
     def test_final_is_carried_and_a_long_game_stays_until_its_expected_end(self):
         nfl = dict(game("espn", "7", "NFL", "football/nfl", NOW + H, ("Bears", "11"), ("Packers", "12"),
