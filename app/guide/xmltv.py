@@ -922,15 +922,18 @@ def game_entries(config, lineup_id, now=None):
         matchup = teams
         if g.get("sport") == "Combat" and not teams and len(parts) == 1:
             matchup = events.fight_subtitle(ch.get("name") or "", info.get("desc") or "")
-        # Channels DVR shows the Upcoming countdown and kickoff in the title, then the matchup itself.
+        # Title-only guide cells can truncate the end, so put the matchup before the countdown.
         # Its sports grid can show the subtitle alone. Keep both teams in both fields so neither view
         # reads only "National Basketball Association". The description keeps the league. Without two
         # named teams, use the event or card part's title, which may itself name both sides.
         soon_title = "Starts in %s · %s" % (_countdown(start - (now or time.time())), kickoff)
+        upcoming = matchup or ch.get("name") or league
+        if upcoming:
+            soon_title = "%s · %s" % (upcoming, soon_title)
         soon = events._program(cid, when(start - sports.AHEAD), when(start), soon_title,
                                "Starts %s. The stream opens at the start; until then this channel may show "
                                "nothing. %s" % (kickoff, about), picture)
-        events._text(soon, "sub-title", matchup or ch.get("name") or "", lang="en")
+        events._text(soon, "sub-title", upcoming, lang="en")
         programs.append(events._order(soon))
         for i, part in enumerate(parts):
             stop = parts[i + 1]["start"] if i + 1 < len(parts) else g.get("end") or start

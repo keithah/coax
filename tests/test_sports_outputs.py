@@ -177,7 +177,7 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual({p.get("channel") for p in programs}, {"coax-game-6000"})
         # the Upcoming row says when the game starts (countdown and clock), not just the league
         local = datetime.datetime.fromtimestamp(start, events._zone(config())).strftime("%a %b %-d, %-I:%M %p")
-        self.assertTrue(soon.findtext("title").startswith("Starts in "))
+        self.assertTrue(soon.findtext("title").startswith("Home v Away · Starts in "))
         self.assertIn(local, soon.findtext("title"))
         self.assertEqual(soon.findtext("sub-title"), "Home v Away")
         self.assertEqual(soon.findtext("desc"), "Starts %s. The stream opens at the start; until then this channel "
