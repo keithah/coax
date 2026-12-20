@@ -288,6 +288,13 @@ class ChannelsTest(unittest.TestCase):
                         {"sources": [{"provider": "p1", "stream_id": "a", "name": "A", "evidence": True}]}]
         streams = channels._streams(across_parts, cfg(("league", "l/ufc")))
         self.assertEqual([r["stream_id"] for r in streams], ["b", "a"])
+        # Evidence on a later copy makes the stream a guess in either part order, not a stored ref ahead of guesses.
+        stored_then_guess = [{"sources": [{"provider": "p1", "stream_id": "a"}]},
+                             {"sources": [{"provider": "p1", "stream_id": "a", "name": "A", "evidence": False},
+                                          {"provider": "p1", "stream_id": "b", "name": "B", "evidence": True}]}]
+        guess_then_stored = [stored_then_guess[1], stored_then_guess[0]]
+        for parts in (stored_then_guess, guess_then_stored):
+            self.assertEqual([r["stream_id"] for r in channels._streams(parts, cfg(("league", "l/ufc")))], ["b", "a"])
 
     def test_main_start_survives_a_missing_schedule_without_moving_the_full_card(self):
         c = cfg(("league", "l/boxing"))

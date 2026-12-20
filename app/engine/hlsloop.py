@@ -831,7 +831,8 @@ def grab(r, lim, cap=0):
         r.close()
 
 def playlist_fetch(sock, address):
-    """Fetch a playlist (with its cap and deadline), marking only its HTTP failures for the derived-playlist refresh."""
+    """Fetch a playlist (with its cap and deadline), tagging its failure so the handler can tell a playlist
+    fetch error from init-segment, key or segment errors (only a fatal 410/451 then refreshes a derived playlist)."""
     try:
         r = sock.get(address, timeout=(5, 10), stream=True)
         return r.url, grab(r, 30, 2000000)

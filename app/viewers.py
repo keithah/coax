@@ -127,35 +127,44 @@ def dvr_read(cfg, devices, call=None):
         if streams:
             if time.time() - _dvr["maps_at"] >= DVR_MAP_TTL:
                 listed = {d: call("/devices/%s/channels" % d) or [] for d in devices}
-                # Game channels have coax-game-<number> IDs, not coax-<numeric id>; their channel id is in the
-                # game-channel store (sports-channels.json), so map them too. Otherwise their DVR connection
-                # falls back to the Docker gateway (172.21.0.1) instead of the viewer's public IP.
-                game_ids = {}
-                if any(str(c.get("ID") or "").startswith("coax-game-")
-                       for rows in listed.values() for c in rows if isinstance(c, dict)):
-                    try:
-                        from app.sports import channels as games
-                        game_ids = {str(ch.get("number")): int(ch["id"]) for ch in games.channels()
-                                    if str(ch.get("id") or "").isdigit()}
-                    except Exception as exc:  # noqa: BLE001 - keep matching ordinary channels
-                        log.info("viewers: could not read game channel ids (%s)", type(exc).__name__)
-                maps = {}
+                maps, game_rows = {}, {}
                 for d, rows in listed.items():
-                    by_number = {}
+                    by_number, games_here = {}, {}
                     for c in rows:
                         if not isinstance(c, dict):
                             continue
                         cid = str(c.get("ID") or "")
+                        number = str(c.get("GuideNumber"))
                         if cid.startswith("coax-game-"):
-                            found_id = game_ids.get(cid[len("coax-game-"):])
-                            if found_id is not None:
-                                by_number[str(c.get("GuideNumber"))] = found_id
+                            games_here[number] = cid[len("coax-game-"):]
                         elif re.fullmatch(r"coax-\d+", cid):
-                            by_number[str(c.get("GuideNumber"))] = int(cid[5:])
+                            by_number[number] = int(cid[5:])
                     maps[d] = by_number
-                _dvr["maps"] = maps
+                    if games_here:
+                        game_rows[d] = games_here
+                # Game channels have coax-game-<number> IDs, not coax-<numeric id>. Game numbers are reused
+                # by later games while their channel ids are not, so keep the channel list cached and resolve
+                # game numbers to their current channel id on every read. Otherwise a new game would briefly
+                # fall back to the Docker gateway (172.21.0.1) or the old game's channel id.
+                _dvr["_list_maps"] = maps
+                _dvr["_game_rows"] = game_rows
                 _dvr["maps_at"] = time.time()
-            found = watchers_from(streams, call("/dvr/clients/info") or [], _dvr["maps"])
+            maps = {d: dict(v) for d, v in _dvr.get("_list_maps", _dvr["maps"]).items()}
+            game_rows = _dvr.get("_game_rows") or {}
+            if game_rows:
+                try:
+                    from app.sports import channels as games
+                    game_ids = {str(ch.get("number")): int(ch["id"]) for ch in games.channels()
+                                if str(ch.get("id") or "").isdigit()}
+                except Exception as exc:  # noqa: BLE001 - keep matching ordinary channels
+                    log.info("viewers: could not read game channel ids (%s)", type(exc).__name__)
+                    game_ids = {}
+                for d, rows in game_rows.items():
+                    for number, number_id in rows.items():
+                        if number_id in game_ids:
+                            maps.setdefault(d, {})[number] = game_ids[number_id]
+            _dvr["maps"] = maps
+            found = watchers_from(streams, call("/dvr/clients/info") or [], maps)
     except Exception as exc:  # noqa: BLE001 - Status shows the DVR's own connection when this fails
         if not _dvr.get("down"):
             log.info("viewers: could not read who is watching from Channels DVR (%s); trying again later",

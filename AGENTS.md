@@ -362,7 +362,7 @@ threads). `hlsloop.py` is the recommended path.
   broken segment, or segments that left the playlist during an outage ("lost N segments ...").
   No new video for 60 s hands off, sooner when the reserve is nearly empty (HLS about three segments, TS about
   8 s). Slow feed: HLS below 0.75x while the reserve drains, TS below 0.85x with the reserve nearly empty, for
-  5 minutes. HTTP 410/451 hands off at once (`fatal_status`; 401/403/404/406/407/408/425/429 retry). In
+  5 minutes. HTTP 410/451 hands off at once (`fatal_status`; every other 4xx retries). In
   tsloop a 410/451 on a sticky redirect ticket (`url != cur`) retries the configured URL; in hlsloop a segment
   410/451 is skipped once a fatal handoff is already counted (`gone_streak`) or while stalled, else it hands
   off. An HLS derived variant or media playlist

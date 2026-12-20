@@ -54,10 +54,22 @@ class ViewerTests(unittest.TestCase):
         }
         want = {2: [{"name": "Den", "ip": "192.168.1.20", "device": "AppleTV14,1", "platform": "tvOS 27"}],
                 900000100: [{"name": "Em House", "ip": "24.22.93.246", "device": "AppleTV11,1", "platform": "tvOS 27"}]}
-        with mock.patch("app.sports.channels.channels", return_value=[{"id": "900000100", "number": "6000"}]):
+        games = mock.Mock(return_value=[{"id": "900000100", "number": "6000"}])
+        with mock.patch("app.sports.channels.channels", games):
             self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=answers.__getitem__), want)
             self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=started.append), want)
             self.assertEqual(viewers.channel_of("M3U-coaxmain", "6000"), 900000100)
+            # A new game on the same number gets its new channel id without waiting for the channel-list cache.
+            games.return_value = [{"id": "900000101", "number": "6000"}]
+            want_new = {2: want[2], 900000101: want[900000100]}
+            self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=answers.__getitem__), want_new)
+            self.assertEqual(viewers.channel_of("M3U-coaxmain", "6000"), 900000101)
+            # Missing game row and a failing game store leave ordinary channels mapped.
+            games.return_value = []
+            self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=answers.__getitem__), {2: want[2]})
+            self.assertIsNone(viewers.channel_of("M3U-coaxmain", "6000"))
+            games.side_effect = RuntimeError("store down")
+            self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=answers.__getitem__), {2: want[2]})
         named = viewers.watchers_from([stream("M3U-coaxmain", "4001", "Living Room (2)")],
                                       [{"hostname": "Living Room", "remote_ip": "203.0.113.1"},
                                        {"hostname": "Living Room (2)", "remote_ip": "203.0.113.2"}], {"M3U-coaxmain": {"4001": 2}})
