@@ -1341,6 +1341,21 @@ class Hub:
                 # (a busy answer or a probe not reached yet is not a failure) and the order holds; wait for it.
                 old = (str(session.cur_key[0]), str(session.cur_key[1]))
                 for provider, _l, sid, _r, reach, bad, playing in plan:
+                    if playing and not reach and provider.get("type") == "fastchannels":
+                        # A refreshed bridge can serve the same channel in the other format.
+                        # Retune it without charging a failure or takeover to the same stream ID.
+                        if old != (str(provider.get("id")), sid):
+                            return   # a hand Switch landed after the plan was made
+                        try:
+                            moved = self.switch(session.channel_id, session.instance, old[0], sid,
+                                                "Stream %s changed format; restarted its engine" % sid,
+                                                session=session, expect_cur=old)
+                        except ValueError:
+                            continue   # unavailable now or a direct HLS session: consider other backups
+                        if moved and bad:
+                            with self._lock:
+                                self._bad.pop(old, None)
+                        return
                     if bad or playing:
                         continue
                     if reach:
@@ -1529,12 +1544,19 @@ class Hub:
                     else:
                         before = (session.provider_id, session.line_id, session.url)
                     old = (session.provider_id, session.line_id)
-                    # This session's own slot must not count against the provider-wide limit when it changes lines.
-                    self._drop_locked(session, old)
                     sid_ = session.cur_key[1] if session.cur_key and session.cur_key[0] == session.provider_id \
                         else session.stream_id
+                    fmt = session.fmt
+                    if provider.get("type") == "fastchannels":
+                        from app.providers import stream_format
+                        fmt = stream_format(provider, sid_)
+                        if fmt == "ts" and getattr(session, "hls_last_seen", None) is not None:
+                            return False
+                    # This session's own slot must not count against the provider-wide limit when it changes lines.
+                    self._drop_locked(session, old)
                     new = next((l for l in self._lines(provider, sid_)
-                                if l.get("id") != session.line_id and self._free_locked(provider, l)), None)
+                                if (l.get("id") != session.line_id or fmt != session.fmt)
+                                and self._free_locked(provider, l)), None)
                     if new is None:
                         self._hold_locked(session, old)
                     else:
@@ -1556,7 +1578,6 @@ class Hub:
             if evicted:
                 self._done_evicting(pids, owner)
         try:
-            sid_ = session.cur_key[1] if session.cur_key and session.cur_key[0] == session.provider_id else session.stream_id
             url = self._stream_url(provider, new, sid_)
         except Exception:  # noqa: BLE001
             url = None
@@ -1574,6 +1595,8 @@ class Hub:
                     or getattr(session, "fresh", False):
                 return False
             session.url = url
+            if fmt != session.fmt:
+                session.fmt, session.input_fmt, session.fresh = fmt, {}, True
         self._remember(url, session.provider_id, session.line_id, sid_)
         # The new engine starts on the stream that was playing, so a move to another line never rubber-bands.
         with self._lock:
@@ -1994,6 +2017,8 @@ class Hub:
             return []
         hand, cut = [], False
         for provider, line, stream_id, route, reach, bad, playing in plan:
+            if playing and not reach and provider.get("type") == "fastchannels":
+                continue   # same channel ID, but a refreshed bridge now requires another engine
             if playing or (reach and not cut):
                 hand.append((provider, line, stream_id, route))
             elif not reach and not bad:
