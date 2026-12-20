@@ -1391,6 +1391,7 @@ if rcur:
 bw = re.compile("(?<![A-Z-])BANDWIDTH=(\\d+)")
 media = None
 err = 0
+gone_streak = 0
 e0 = None
 gap = xgap
 fresh = mono()
@@ -2046,6 +2047,11 @@ while not gone():
                     break
                 except Exception as e:
                     d = None
+                    if getattr(getattr(e, "response", None), "status_code", 0) == 410:
+                        if not stalled and not gone_streak:
+                            raise  # first 410 goes straight to handoff
+                        log("segment %d: HTTP 410 Gone" % n)
+                        break  # no media since handoff: keep the normal missing-segment skip path
                     log("segment %d: %s" % (n, e))
                     if getattr(getattr(e, "response", None), "status_code", 0) in BUSY:
                         rb = mono() + 2
@@ -2122,6 +2128,7 @@ while not gone():
             ns += 1
             last = n
             bad.discard(n)
+            gone_streak = 0
             seen.append(q["p"])
             gap = None
             got = mono()
@@ -2184,16 +2191,23 @@ while not gone():
     except Exception as e:
         if e0 is None:
             e0 = mono()
-        if mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
-            handoff("feed unreachable for %ds" % (mono() - e0))
+        rs = getattr(e, "response", None)
+        c = getattr(rs, "status_code", 0)
+        if c == 410:
+            # Two live playlists can both point at expired segments. Only delivered media
+            # clears this backoff, since a successful playlist probe proves no video.
+            gone_streak += 1
+        if c == 410 or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
+            handoff("HTTP 410 Gone" if c == 410 else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
+                # Failed handoffs already wait below. Pace only repeated successful switches.
+                if c == 410 and gone_streak > 1:
+                    time.sleep(min(gone_streak - 1, 5))
                 err = 0
                 e0 = None
                 continue
         err += 1
         media = None
-        rs = getattr(e, "response", None)
-        c = getattr(rs, "status_code", 0)
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
         dl = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
         if cold_empty(isinstance(e, ValueError) and "empty playlist" in str(e).lower(), SV[0], e0, mono()):

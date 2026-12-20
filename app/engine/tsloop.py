@@ -293,7 +293,13 @@ def avlead(d, k):
 def ffcmd():
     b = [FF, "-hide_banner", "-loglevel", "error", "-dts_delta_threshold", "86400", "-fflags", "+discardcorrupt", "-probesize", "1000000", "-analyzeduration", "1000000"]
     if not TRANSCODE:
-        return b + ["-i", "pipe:0", "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-copyts"] + (["-output_ts_offset", "%.3f" % off] if off else []) + ["-f", "mpegts", "pipe:1"]
+        # Charon copies Chrome H.264 without usable VUI timing. Channels DVR can mistake the
+        # 90 kHz transport clock for fps and fail VAAPI encoding. Signal the capture ceiling
+        # (two ticks per frame) without forcing a fixed cadence or changing packet timestamps.
+        timing = []
+        if re.search(r"/play/charon/[0-9]+[.]ts$", up.urlsplit(wcur).path):
+            timing = ["-bsf:v", "h264_metadata=tick_rate=120/1"]
+        return b + ["-i", "pipe:0", "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-copyts"] + timing + (["-output_ts_offset", "%.3f" % off] if off else []) + ["-f", "mpegts", "pipe:1"]
     # Decode Dolby at the provider's own levels: ffmpeg applies the stream's dynamic range compression by
     # default (drc_scale 1), a gain that rides the program up and down by several dB, heard as the sound going
     # quiet and coming back. A receiver playing the provider's Dolby directly does not do that.
@@ -1197,6 +1203,7 @@ def writer():
                     Q.popleft()
                     nrx[0] -= 1
                 if len(it) > 4:
+                    wcur = it[4]   # the queued switch, even when the reader has moved further ahead
                     AQ.update(ever=False, n=0, next=0.0)   # a new stream: the silent-audio guard judges it on its own
                     if FEED:
                         FEED.reset()   # and its audio tracks and clock are read afresh
@@ -1210,6 +1217,10 @@ def writer():
                 else:
                     remux(it[1])
                 continue
+            if not TRANSCODE and it[4] != wcur:
+                # A cold failure before the first video has no output clock to splice.
+                wcur = it[4]
+                remux("new feed before first video")
             d = it[1]
             ix = it[5]
             i = it[6]
@@ -1602,7 +1613,7 @@ def conn(r):
                     om = moff
                     moff = qend + max(0.1, pd + 0.02) - ts
                     why = "joining the backup stream (offset %.3fs, %.1fs behind its live edge)" % (qend + max(0.1, pd + 0.02) - ts, dif(hw, ts) if hw is not None else -1) if pend else "replaying %.0fs to keep playback going, keeping timestamps continuous" % -dif(ts, ref) if nowait and ref is not None else "provider skipped %.0fs, keeping timestamps continuous" % dif(ts, ref) if ref is not None and 0 < dif(ts, ref) < 600 else "stream timeline changed, keeping timestamps continuous"
-                    enq(["remux", why, 0, moff] + (["new"] if pend else []))
+                    enq(["remux", why, 0, moff] + ([cur] if pend else []))
                     sh = om - moff
                     le = {k: v + sh for k, v in le.items() if k != prim}
                     last = {}
@@ -1774,22 +1785,22 @@ while not gone():
             if not sl0 or mono() - sl1 > 120:
                 sl0 = mono()
             sl1 = mono()
-        if ng > FAILT or (ng > STALL and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
+        rs = getattr(e, "response", None)
+        c = getattr(rs, "status_code", 0)
+        if str(e) != "stream ended":   # the provider closing a short connection is what `short` counts
+            short = 0
+        if c == 410 or ng > FAILT or (ng > STALL and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
             if sl0 and mono() - sl0 > 300:
                 e = ValueError("feed has been slower than real time for 5 minutes")
                 gap = max(gap or 0.0, RES) if pend else gap
             sl0 = 0.0
             ph += 1
-            handoff("no new video for %ds (%s)" % (mono() - got, str(e)[:80]))
+            handoff("HTTP 410 Gone" if c == 410 else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]))
             if not stalled:
                 err = 0
                 e0 = None
                 continue
         err += 1
-        if str(e) != "stream ended":   # the provider closing a short connection is what `short` counts
-            short = 0
-        rs = getattr(e, "response", None)
-        c = getattr(rs, "status_code", 0)
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
         dl_ = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else 0.2 if err == 1 else min(err - 1, 5)
         if stalled and Qs[0] <= RLOW and (mono() - lv > FAILT):

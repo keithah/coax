@@ -121,7 +121,7 @@ def _stored_parts(a):
              **({"guide_stop": p["guide_stop"]} if p.get("guide_stop") else {}),
              "title": p.get("title") or a.get("name") or "",
              "details": p.get("info") or (a.get("info", {}) if len(parts) == 1 else {}),
-             "teams": a.get("teams") or [], "sources": (a.get("streams") or []) if i == 0 else []}
+             "teams": a.get("teams") or [], "sources": (a.get("candidates") or a.get("streams") or []) if i == 0 else []}
             for i, p in enumerate(parts)]
 
 
@@ -138,7 +138,7 @@ def with_stored(games, stored=None):
     return list(games) + missing
 
 
-def _streams(parts, config):
+def _streams(parts, config, fc_catalogs=None, candidates=None):
     """The parts' sources once each as {provider, stream_id}, in provider priority. Skip even a lone UHD source.
     Such feeds are often refused to the device with an error picture that plays as good video (Fubo's
     "Unable to stream in 4K"), so no failover leaves it, and the tune's provider priority put one first. A stream
@@ -147,6 +147,9 @@ def _streams(parts, config):
     order = {str(p.get("id")): i for i, p in enumerate(config.get("providers") or [])}
     off = {(str(s.get("provider")), str(s.get("stream_id")))
            for ch in config.get("channels") or [] for s in ch.get("streams") or [] if s.get("disabled")}
+    from app.providers import catalog
+    fc_catalogs = {} if fc_catalogs is None else fc_catalogs
+    fc = {str(p["id"]) for p in config.get("providers") or [] if p.get("type") == "fastchannels"}
     seen, found = set(), []
     for g in parts:
         for s in g.get("sources") or []:
@@ -159,7 +162,22 @@ def _streams(parts, config):
     # review).
     if any(s.get("name") for s in found):
         found.sort(key=lambda s: order.get(str(s.get("provider")), len(order)))
-    return [{"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))} for s in found]
+    refs = [{"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))} for s in found]
+    # Keep matched refs for rechecking stored games even after they leave the index.
+    if candidates is not None:
+        candidates.extend(refs)
+    playable = []
+    for ref in refs:
+        pid = str(ref["provider"])
+        if pid in fc:
+            if pid not in fc_catalogs:
+                rows = (catalog.load(pid) or {}).get("streams") or []
+                fc_catalogs[pid] = {str(r["stream_id"]) for r in rows if not r.get("fc_state")} if rows else None
+            ids = fc_catalogs[pid]
+            if ids is not None and ref["stream_id"] not in ids:
+                continue
+        playable.append(ref)
+    return playable
 
 
 def _name(g, parts):
@@ -233,6 +251,7 @@ def _plan(config, now, health, games):
     channels, notified = {}, {k: e for k, e in state["notified"].items() if e > now}
     from . import plugins
     info = plugins.enrich(config, [g for members in units.values() for g, _ in members])   # local reads only, never a request
+    fc_catalogs = {}
     for key, members in units.items():
         parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
         p = members[0][1]
@@ -260,7 +279,10 @@ def _plan(config, now, health, games):
         cid = ids.get(game_key)
         if cid is None:
             cid, next_id = next_id, next_id + 1
+        candidates = []
+        streams = _streams(parts, config, fc_catalogs, candidates)
         channels[str(number)] = {
+            **({"candidates": candidates} if candidates != streams else {}),
             "game_key": game_key, "channel_id": cid, "from": p["from"], "end": end, "by": p["by"], "name": _name(lead, parts),
             "logo": logo, "league": {"key": lead.get("league_key"), "name": league.get("name"),
                                      **({"logo": league["logo"]} if league.get("logo") else {})},
@@ -273,7 +295,7 @@ def _plan(config, now, health, games):
                        **({"guide_stop": g["guide_stop"]} if g.get("guide_stop") else {}),
                        **({"info": info[g["key"]]} if len(parts) > 1 and g["key"] in info else {}),
                        **({"final": True} if g.get("final") else {})} for g in parts],
-            "streams": _streams(parts, config), **({"info": info[lead["key"]]} if lead["key"] in info else {})}
+            "streams": streams, **({"info": info[lead["key"]]} if lead["key"] in info else {})}
     state = {"channels": channels, "notified": notified, "next_id": next_id}
     if state != old:
         try:

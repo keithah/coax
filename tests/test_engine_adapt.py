@@ -471,6 +471,68 @@ class RetryAfterTest(unittest.TestCase):
             self.assertIn("rwait(ra, SV[0]) if ra.isdigit()", engine_source(name))
 
 
+class GoneTest(unittest.TestCase):
+    def test_first_gone_hands_off_even_with_a_full_reserve(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        for name in ENGINES:
+            with self.subTest(engine=name):
+                loop = next(n for n in reversed(ast.parse(engine_source(name)).body) if isinstance(n, ast.While))
+                handler = next(n for n in loop.body if isinstance(n, ast.Try)).handlers[-1]
+                # Run the real input error handler once, before the normal outage deadline.
+                test = ast.parse("for _ in [0]:\n    try: raise failure\n    except Exception: pass")
+                test.body[0].body[0].handlers = [handler]
+                failure = OSError("gone")
+                failure.response = SimpleNamespace(status_code=410, headers={})
+                handoff = Mock()
+                ns = dict(failure=failure, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
+                          e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
+                          FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
+                          BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
+                          RLOW=5, QUIET=5, cold_empty=lambda *args: False)
+                exec(compile(test, name, "exec"), ns)
+                handoff.assert_called_once()
+                ns["time"].sleep.assert_not_called()
+                if name == "hlsloop":
+                    exec(compile(test, name, "exec"), ns)
+                    ns["time"].sleep.assert_called_once_with(1)
+                    self.assertEqual(handoff.call_count, 2)
+                    ns["time"].sleep.reset_mock()
+                    ns.update(stalled=True)
+                    exec(compile(test, name, "exec"), ns)
+                    ns["time"].sleep.assert_called_once_with(1)
+                else:
+                    self.assertEqual(ns["short"], 0)
+                    ns.update(stalled=True, ph=0)
+                    exec(compile(test, name, "exec"), ns)
+                    ns["time"].sleep.assert_called_once_with(0.2)
+
+    def test_segment_gone_escapes_first_fetch_but_can_be_skipped_after_failed_handoff(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        tree = ast.parse(engine_source("hlsloop"))
+        retry = next(n for n in ast.walk(tree) if isinstance(n, ast.For)
+                     and isinstance(n.target, ast.Name) and n.target.id == "t" and "fetch(q)" in ast.unparse(n))
+        code = compile(ast.Module([retry], type_ignores=[]), "hlsloop", "exec")
+        failure = OSError("gone")
+        failure.response = SimpleNamespace(status_code=410)
+        ns = dict(q={}, n=42, log=Mock(), fetch=Mock(side_effect=failure), stalled=False, gone_streak=0)
+        with self.assertRaises(OSError):
+            exec(code, ns)
+        ns["fetch"].assert_called_once()
+        # The backup playlist also starts with an expired segment, then delivers video.
+        ns.update(gone_streak=1, fetch=Mock(side_effect=[failure, b"video"]))
+        exec(code, ns)
+        self.assertIsNone(ns["d"])
+        exec(code, ns)
+        self.assertEqual(ns["d"], b"video")
+        ns.update(stalled=True, d=b"old", fetch=Mock(side_effect=failure))
+        exec(code, ns)
+        self.assertIsNone(ns["d"])
+
+
 class ColdEmptyTest(unittest.TestCase):
     """A live-but-empty playlist (DRM bridge cold start) polls fast before the first video, briefly."""
 
@@ -489,6 +551,31 @@ if __name__ == "__main__":
 
 
 class FfmpegArgsTest(unittest.TestCase):
+    def test_only_charon_passthrough_supplies_h264_timing(self):
+        ns = extract("tsloop", {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=0, re=re, up=urllib.parse))
+        for path, charon in [("/play/charon/42.ts?src=test", True), ("/other/42.ts", False),
+                             ("/live/charon/42.ts", False), ("/play/charon/42.ts", True)]:
+            ns["wcur"] = "http://fc" + path
+            cmd = ns["ffcmd"]()
+            self.assertEqual("h264_metadata=tick_rate=120/1" in cmd, charon)
+            self.assertIn("-copyts", cmd)
+            self.assertIn("copy", cmd)
+
+    def test_cold_switch_rebuilds_passthrough_for_the_queued_feed(self):
+        tree = ast.parse(engine_source("tsloop"))
+        writer = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "writer")
+        switch = next(n for n in ast.walk(writer) if isinstance(n, ast.If) and "wcur" in ast.unparse(n.test))
+        code = compile(ast.Module([switch], type_ignores=[]), "tsloop", "exec")
+        ns = extract("tsloop", {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=0, re=re, up=urllib.parse))
+        charon = "http://fc/play/charon/42.ts"
+        plain = "http://fc/42.ts"
+        commands = []
+        ns.update(wcur=charon, cur=charon, remux=lambda why: commands.append(ns["ffcmd"]()))
+        for url in (plain, plain, charon):
+            ns["it"] = ["seg", b"", 0, {}, url]
+            exec(code, ns)
+        self.assertEqual(["-bsf:v" in cmd for cmd in commands], [False, True])
+
     def test_both_paths_probe_long_and_add_no_mux_delay(self):
         import os
         for name in ("hlsloop", "tsloop"):

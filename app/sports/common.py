@@ -78,3 +78,21 @@ def _zone(config):
         return zoneinfo.ZoneInfo(tz.effective(config)[0])
     except (zoneinfo.ZoneInfoNotFoundError, ValueError):
         return datetime.timezone.utc
+
+
+_LEAGUE_LABELS = {
+    "english premier league": "EPL", "national football league": "NFL",
+    "national hockey league": "NHL", "national basketball association": "NBA",
+    "major league baseball": "MLB", "major league soccer": "MLS",
+    "women's national basketball association": "WNBA", "game changer wrestling": "GCW",
+    "all elite wrestling": "AEW", "ultimate fighting championship": "UFC",
+}
+
+
+def league_label(game):
+    league = game.get("league") or {}
+    label = (league.get("name") or "").strip()
+    key = league.get("key") or ""
+    if label.casefold() == "premier league" and ("/england/" in key or key.endswith("/epl")):
+        label = "EPL"
+    return _LEAGUE_LABELS.get(label.casefold(), label)

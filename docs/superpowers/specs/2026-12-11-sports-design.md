@@ -71,8 +71,8 @@ overtime (a viewer can still be watching the post-game).
 
 **Numbers.** Game channels are numbered from 6000 in every lineup (D5). The range 6000 to 6299 is reserved, not
 listed: a number is in the playlist only while a game holds it. No followed game in the window means no game
-channel at all. Each number has a fixed channel id (`coax-game-<n>`) and a fixed tvg-id. A game takes the lowest
-free number when it enters its window and holds it to the end. The 50 cap keeps it far from running out. The pool
+channel at all. Each number has a fixed channel id (`coax-game-<n>`) and a fixed tvg-id. A game keeps its
+number until it ends. New assignments group by league label, then kickoff, where held numbers allow. The 50 cap keeps it far from running out. The pool
 never moves, so no renumber and no whole-guide refresh is ever needed for game channels: Channels DVR files guide
 programs by channel number (Dec 9), and with fixed numbers each number's programs stay right.
 

@@ -196,6 +196,25 @@ class ChannelsTest(unittest.TestCase):
         page = guide.plan(channels.with_stored([new]), cfg(("team", "t/a")), NOW, held=channels.held())
         self.assertEqual((page["nfl"]["channel"], page["new"]["channel"]), (6000, 6001))
 
+    def test_fastchannels_removed_after_matching_drops_only_the_dead_game_feed(self):
+        c = cfg(("league", "l/epl"))
+        c["providers"][0]["type"] = "fastchannels"
+        g = game("game", NOW, sources=[("p1", "1", "NHL Network"), ("p1", "2", "NHL HD"), ("p2", "3", "Backup")])
+        with mock.patch("app.providers.catalog.load", return_value=None):
+            self.assertEqual(len(channels.plan(c, NOW, games=[g])["6000"]["streams"]), 3)
+        with mock.patch("app.providers.catalog.load", return_value={"streams": [{"stream_id": "2"}]}):
+            refs = channels.plan(c, NOW, games=[g])["6000"]["streams"]
+        self.assertEqual([r["stream_id"] for r in refs], ["2", "3"])
+        for reason in ("Dead", "NotAuthorized", "inactive"):
+            rows = [{"stream_id": "1", "fc_state": reason}, {"stream_id": "2", "fc_state": ""}]
+            with mock.patch("app.providers.catalog.load", return_value={"streams": rows}):
+                self.assertEqual(channels.plan(c, NOW, games=[g])["6000"]["streams"], refs)
+
+
+        with mock.patch("app.providers.catalog.load", return_value={"streams": [{"stream_id": "1"}, {"stream_id": "2"}]}):
+            restored = channels.plan(c, NOW, games=[])["6000"]["streams"]
+        self.assertEqual([r["stream_id"] for r in restored], ["1", "2", "3"])
+
     def test_a_source_found_later_joins_and_no_source_keeps_the_channel(self):
         g = game("g1", NOW + 2 * H)
         self.assertEqual(channels.plan(cfg(("league", "l/epl")), NOW, games=[g])["6000"]["streams"], [])
