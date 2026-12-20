@@ -437,6 +437,17 @@ class CatalogTests(unittest.TestCase):
             self.assertTrue(stream["url"].endswith(path))
             self.assertEqual(providers.stream_format(self.provider, stream), "hls")
 
+    def test_numeric_bridge_path_without_extension_defaults_to_hls(self):
+        body = self.BRIDGE_M3U.replace("http://wvb.local:8765/fc/s/tv/playlist.m3u8",
+                                      "http://remote/play/sports/42?src=s")
+        self.with_bridge(body)
+        line = self.provider["lines"][-1]
+        for hint, expected in (("auto", "hls"), ("ts", "ts")):
+            line["bridge_format"] = hint
+            stream = self.streams()["&TV"]
+            self.assertEqual(stream["format"], expected)
+            self.assertEqual(providers.stream_format(self.provider, stream), expected)
+
     def test_signed_bridge_failure_omits_url_from_logs_and_errors(self):
         self.with_bridge(None)
         self.provider["lines"][-1].update(playlist=True, server="https://example.org/private-path?sig=private-key")
