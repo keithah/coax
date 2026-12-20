@@ -275,11 +275,12 @@ class Timer:
             log.warning("%s: %s", what, _error(e))
 
     def _events(self):
-        now, schedules = self._clock(), eventindex.schedules()
-        if (self._events_due.is_set() or schedules != self._schedules
+        now, previous = self._clock(), self._schedules
+        self._schedules = eventindex.schedules()   # keep the latest details even when equal, so we compare them once
+        if (self._events_due.is_set() or self._schedules != previous
                 or not 0 <= now - self._events_at < EVENTS_SECONDS):
             self._events_due.clear()    # before the rebuild: a refresh during it counts for the next one
-            self._events_at, self._schedules = now, schedules
+            self._events_at = now
             self._rebuild(self.store.get())
 
     def _between(self):

@@ -13,14 +13,33 @@ from app.guide import events, index
 log = logging.getLogger("coax.guide.eventindex")
 
 
+@functools.lru_cache(maxsize=1)
+def _read_details(path, inode, mtime_ns, size):
+    """Read once per sports index, also for the rebuild that follows a change."""
+    from app.sports import index as sports
+    return sports.event_details()
+
+
+def _details():
+    from app.sports import index as sports
+    path = sports.path()
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    return _read_details(path, st.st_ino, st.st_mtime_ns, st.st_size)
+
+
 def schedules():
-    """{name: time written} of the cached schedules and team lists, which a guide refresh downloads."""
+    """Compare the details the events use. Sports rewrites its index even when only the refresh time changed."""
     try:
         with os.scandir(guide.cache_dir()) as files:
-            return {f.name: f.stat().st_mtime_ns for f in files
-                    if f.name == "sports.db" or f.name.startswith(("espn-", "sportsdb-", "guide-xmltv-"))}
+            stamps = {f.name: f.stat().st_mtime_ns for f in files
+                      if f.name.startswith(("espn-", "sportsdb-", "guide-xmltv-"))}
     except OSError:         # no folder yet, or a file went away
-        return {}
+        stamps = {}
+    stamps["sports.db"] = _details()
+    return stamps
 
 
 def rebuild(config, now=None):
@@ -87,11 +106,10 @@ def _fill_matchups(pending, channels):
 
 def _rebuild(config, now):
     from app.providers import catalog
-    from app.sports import index as sports
     failures = []
     logins = guide.Logins(config)
     with index.Writer("events", now=now.timestamp(), logins=logins) as writer:
-        memo = {"event_details": sports.event_details()}
+        memo = {"event_details": _details()}
         pending, channels = [], {}
 
         def add(key, name, airing):

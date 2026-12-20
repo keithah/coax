@@ -15,7 +15,7 @@ import urllib3
 from app import channels_dvr, guide, main, server
 from app.channels_dvr import DvrError
 from app.config import ConfigStore
-from app.guide import browse, dvrguide, index
+from app.guide import browse, dvrguide, eventindex, index
 
 NOW = 1796587200        # the fixtures' "now"
 HOUR, DAY = 3600, 86400
@@ -632,6 +632,45 @@ class TimerTest(GuideCase):
                     f.write("{}")
             self.at(second)
             self.assertEqual(len(self.rebuilds), rebuilds, name)
+
+    def test_only_changed_event_details_in_a_new_sports_index_rebuild_events(self):
+        from app.sports import index as sports
+
+        def publish(desc, at):
+            tmp = sports.path() + ".tmp"
+            db = sqlite3.connect(tmp)
+            try:
+                db.executescript(sports._SCHEMA)
+                db.execute("INSERT INTO meta VALUES ('refreshed_at', ?)", (at,))
+                db.execute("INSERT INTO league (key, sport) VALUES ('l', 'Soccer')")
+                db.execute("INSERT INTO game (key, league_key, start, timed, description) VALUES ('g', 'l', ?, 1, ?)",
+                           (NOW, desc))
+                ref = {"provider": "p1", "stream_id": "1", "name": "Otter vs Badger", "evidence": "name"}
+                db.execute("INSERT INTO sources (game_key, data) VALUES ('g', ?)", (json.dumps([ref]),))
+                db.commit()
+            finally:
+                db.close()
+            os.utime(tmp, (at, at))
+            os.replace(tmp, sports.path())
+
+        rebuild = mock.Mock(wraps=eventindex.rebuild)
+        self.timer = self.make(rebuild=rebuild)
+        self.at(0)
+        with mock.patch.object(sports, "event_details", wraps=sports.event_details) as details:
+            publish("Round one", NOW)
+            self.at(60)
+            self.assertEqual(rebuild.call_count, 2)
+            publish("Round one", NOW + 1)      # only the refresh time changed
+            self.at(120)
+            self.at(180)
+            self.assertEqual(rebuild.call_count, 2)
+            self.assertEqual(details.call_count, 2)
+            publish("Round two", NOW + 1)      # same size and timestamp, new file
+            self.at(240)
+            self.assertEqual(rebuild.call_count, 3)
+            os.unlink(sports.path())
+            self.at(300)
+            self.assertEqual(rebuild.call_count, 4)
 
     def test_wake_events_rebuilds_events_only(self):
         self.at(0)
