@@ -230,8 +230,7 @@ console.log(JSON.stringify(toChannels));""" % line
 
     def provider_card(self, provider):
         fn = re.search(r"^function cardHtml\(.*?^}\n", source("providers.js"), re.S | re.M).group(0)
-        helpers = re.search(r"^function bridgeRows\(.*?^}\n", source("providers.js"), re.S | re.M).group(0)
-        return run(self.PROVIDER_STUBS + helpers + fn + "console.log(JSON.stringify(cardHtml(%s)))" % json.dumps(provider))
+        return run(self.PROVIDER_STUBS + fn + "console.log(JSON.stringify(cardHtml(%s)))" % json.dumps(provider))
 
     def fc_provider(self, **extra):
         return dict({"id": "p9", "name": "FastChannels", "type": "fastchannels", "server": "http://fc:5523", "format": "hls",
@@ -313,10 +312,11 @@ console.log(JSON.stringify(body));""")
         self.assertIn('placeholder="http://host:5523"', fc)
         self.assertEqual(fc.count('id="fServer"'), 1)
         self.assertIn("data-add-bridge", fc)
-        provider = self.fc_provider(lines=[{"id": "l1"}, {"id": "bridge", "server": "http://wv", "max_streams": 8},
-                                           {"id": "bridge-2", "server": "http://fc/mixed", "playlist": True, "max_streams": 2}])
+        provider = self.fc_provider(bridges=[{"url": "http://wv/channels.m3u8", "max_streams": 8, "format": "auto"},
+                                             {"url": "http://fc/mixed", "max_streams": 2, "format": "ts"}])
         form = run(script % json.dumps(provider))
         self.assertEqual(form.count("data-remove-bridge"), 2)
+        self.assertIn('value="ts" selected', form)
         for html in (form, self.provider_card(provider)):
             self.assertIn("http://wv/channels.m3u8", html)
             self.assertIn("http://fc/mixed", html)
@@ -324,6 +324,16 @@ console.log(JSON.stringify(body));""")
         # the dialog hides Xtream and M3U-only fields and the lines editor for this type
         self.assertIn("data-fc", fc)
         self.assertIn("[data-lines]", src)
+
+    def test_refresh_after_bridge_edits(self):
+        src = source("providers.js")
+        fn = re.search(r"^function bridgeRefreshNeeded\(.*?^}\n", src, re.S | re.M).group(0)
+        self.assertIn("if (bridgeRefreshNeeded(p, b))", src)
+        self.assertEqual(run(fn + """
+const p = {server:"http://fc", bridges:[{url:"http://wv", max_streams:8, format:"auto"}]};
+console.log(JSON.stringify([p, {...p, bridges:[]}, {...p, server:"http://moved"},
+  {...p, bridges:[{...p.bridges[0],format:"ts"}]}, {...p, bridges:[...p.bridges, {url:"http://extra"}]},
+  {server:p.server}].map(b => bridgeRefreshNeeded(p,b))));"""), [False, True, True, True, True, False])
 
     def test_fc_stream_pill_text_and_escaping(self):
         fn = re.search(r"^const fcPill = .*?;\n", source("channels.js"), re.S | re.M).group(0)

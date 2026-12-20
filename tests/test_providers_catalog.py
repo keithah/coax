@@ -205,7 +205,7 @@ class SchedulerTests(CatalogTestCase):
         fc = {"id": "p9", "type": "fastchannels", "refresh_hours": 24}
         calls = []
         ages = {"p9": 1.5}
-        with mock.patch.object(scheduler, "refresh_provider", side_effect=lambda p, h: calls.append(p["id"]) or {"ok": True}), \
+        with mock.patch.object(scheduler, "refresh_provider", side_effect=lambda p, h, get_config=None: calls.append(p["id"]) or {"ok": True}), \
                 mock.patch.object(scheduler.catalog, "load", side_effect=lambda pid: {"pid": pid}), \
                 mock.patch.object(scheduler.catalog, "age_hours", side_effect=lambda c: ages[c["pid"]]):
             state = {"guide_at": scheduler.clock()}

@@ -414,7 +414,7 @@ def _fc_providers(cfg):
 
 def _fingerprint(cfg):
     """What a reconcile depends on in the config: each switched-on FC provider's address, its DRM
-    bridge line's address (bridged() reads it: adding/removing the bridge line must schedule a
+    bridge playlists and their order (adding, removing or changing a playlist must schedule a
     pass), and desired ids."""
     def _main_slice(p):
         # fill_guides depends on each channel's main ref + guide emptiness: reordering

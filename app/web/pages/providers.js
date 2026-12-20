@@ -90,7 +90,7 @@ async function move(p, step) {
 
 function cardHtml(p) {
   const lines = p.lines || [];
-  const bridges = bridgeRows(lines);
+  const bridges = p.bridges || [];
   const slots = lines.reduce((a, l) => (a === Infinity || !Number(l.max_streams) ? Infinity : a + Number(l.max_streams)), 0);
   const cat = p.catalog || {};
   const r = p.refresh || {};
@@ -118,7 +118,7 @@ function cardHtml(p) {
           <span class="badge">${typeLabel}</span><span class="badge">${esc((p.format || "hls").toUpperCase())}</span>${on ? state : `<span class="badge badge-warn"><span class="dot"></span>Off</span>`}${expires}</div>
         <div class="faint small mono ellip" style="margin-top:4px">${esc(redact(host || ""))}</div>
         ${r.state === "error" && r.error ? `<div class="small" style="color:var(--bad);margin-top:6px">${esc(r.error)}</div>` : ""}
-        ${fc ? bridges.map((bridge) => `<div class="faint small mono ellip" style="margin-top:4px">DRM bridge, ${fmtInt(Number(bridge.max_streams) || 1)} tune${Number(bridge.max_streams) === 1 ? "" : "s"}: ${esc(redact(bridge.url))}</div>`).join("") : ""}
+        ${fc ? bridges.map((bridge, index) => `<div class="faint small mono ellip" style="margin-top:4px">DRM bridge ${index + 1}, ${fmtInt(Number(bridge.max_streams) || 1)} tune${Number(bridge.max_streams) === 1 ? "" : "s"}: ${esc(redact(bridge.url))}</div>`).join("") : ""}
         ${fcLine}
         ${r.vanished_count ? `<div class="small" style="color:var(--warn);margin-top:6px">${fmtInt(r.vanished_count)} streams vanished in the last refresh. Affected channels are flagged on the Channels page.</div>` : ""}
       </div>
@@ -147,7 +147,7 @@ function cardHtml(p) {
 const redact = (u) => {
   const s = String(u || "");
   const m = s.match(/^([a-z][a-z0-9+.-]*:\/\/[^/?#]+)/i);
-  return m ? m[1] : s.split("/")[0];
+  return m ? m[1].replace(/\/\/.*@/, "//") : s.split("/")[0];
 };
 
 async function onClick(e) {
@@ -225,7 +225,7 @@ function showTest(r) {
   if (r.max_connections != null) bits.push(`${r.active_connections ?? r.active_cons ?? 0}/${r.max_connections} connections`);
   if (Number(r.expires) > 0) bits.push(`expires ${new Date(Number(r.expires) * 1000).toLocaleDateString()}`);
   if (r.streams != null) bits.push(`${fmtInt(r.streams)} streams`);
-  if (r.bridged != null) bits.push(`${fmtInt(r.bridged)} through the DRM bridge`);
+  if (r.bridged != null) bits.push(`${fmtInt(r.bridged)} via DRM`);
   toast("Connection OK", bits.join(" · ") || r.message || "connected", "ok", 6000);
 }
 
@@ -235,17 +235,21 @@ const ADDRESS_ONLY = ["fastchannels", "hdhomerun", "dvrhdhr"];
 const serverHint = (type) => (type === "fastchannels" ? "http://host:5523" : type === "hdhomerun" ? "http://192.168.1.50" : type === "dvrhdhr" ? "http://channels-dvr:8089" : "http://host:80");
 function blankLine(i, type) { return { name: `Line ${i}`, username: "", password: "", max_streams: type === "m3u" ? 0 : 1, search: "", replace: "" }; }
 
-function bridgeRows(lines) {
-  return lines.filter((l) => /^bridge(?:-\d+)?$/.test(l.id) && l.server).map((l) => ({
-    url: l.playlist ? l.server : l.server.replace(/\/+$/, "") + "/channels.m3u8",
-    max_streams: Number(l.max_streams) || 1,
-  }));
+function bridgeRefreshNeeded(previous, next) {
+  return Boolean(previous && next.bridges && (previous.server !== next.server ||
+    JSON.stringify(previous.bridges || []) !== JSON.stringify(next.bridges)));
 }
 
 function bridgeRow(bridge = {}) {
   return `<div class="row row-wrap" data-bridge>
     <label class="field" style="flex:1 1 16rem">Playlist URL
       <input class="input mono" data-url autocomplete="off" spellcheck="false" value="${esc(bridge.url || "")}" placeholder="http://host:8765/channels.m3u8"></label>
+    <label class="field">Stream format
+      <select class="input" data-format>
+        <option value="auto">Auto</option>
+        <option value="ts" ${bridge.format === "ts" ? "selected" : ""}>MPEG-TS</option>
+        <option value="hls" ${bridge.format === "hls" ? "selected" : ""}>HLS</option>
+      </select></label>
     <label class="field" style="width:6rem">Tunes
       <input class="input mono" data-tunes type="number" min="1" max="100" value="${esc(bridge.max_streams || 1)}"></label>
     <button type="button" class="btn btn-ghost btn-icon btn-danger" data-remove-bridge aria-label="Remove bridge">${icon("trash")}</button>
@@ -255,7 +259,7 @@ function bridgeRow(bridge = {}) {
 function editModal(p) {
   const d = p ? JSON.parse(JSON.stringify(p)) : { name: "", type: "xtream", server: "", m3u_url: "", xmltv_url: "", user_agent: "", format: "hls", refresh_hours: 24, max_streams: 0, auto_add: false, lines: [blankLine(1, "xtream")] };
   if (!d.lines?.length) d.lines = [blankLine(1, d.type)];
-  const bridges = bridgeRows(d.lines);
+  const bridges = d.bridges || [];
   const m = openModal({
     title: p ? `Edit ${p.name}` : "Add provider",
     wide: true,
@@ -271,7 +275,7 @@ function editModal(p) {
         <div class="stack" style="grid-column:1/-1" data-fc>
           <div class="row row-wrap"><strong>DRM bridges</strong>
             <button type="button" class="btn btn-sm" data-add-bridge>Add bridge</button></div>
-          <span class="hint">Enter each full M3U playlist URL and its simultaneous tune limit. The first matching playlist wins.</span>
+          <span class="hint">Enter each full M3U playlist URL and its simultaneous tune limit. The first matching playlist wins. Use Auto for mixed playlists. Choose MPEG-TS for TS streams without an extension.</span>
           <div class="stack" id="fBridges">${bridges.map(bridgeRow).join("")}</div>
         </div>
         <div class="field" data-m><label for="fM3u">M3U URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fM3u" value="${esc(d.m3u_url)}" placeholder="http://host/playlist.m3u"></div>
@@ -343,7 +347,7 @@ function editModal(p) {
       format: $("#fFormat", el).value, max_streams: Number($("#fMax", el).value) || 0, refresh_hours: $("#fRefresh", el).value === "" ? 24 : Number($("#fRefresh", el).value),
       auto_add: $("#fAuto", el).checked, transcode_input: $("#fTcInput", el).checked,
       ...(d.type === "fastchannels" ? { bridges: $$("[data-bridge]", el).map((row) => ({
-        url: $("[data-url]", row).value.trim(), max_streams: Number($("[data-tunes]", row).value),
+        url: $("[data-url]", row).value.trim(), max_streams: Number($("[data-tunes]", row).value), format: $("[data-format]", row).value,
       })) } : {}),
       // FastChannels and HDHomeRun have one implicit line: coax makes it, so a new one sends none.
       lines: ADDRESS_ONLY.includes(d.type) && p?.type !== d.type ? [] : d.lines.map((l) => ({ ...(l.id ? { id: l.id } : {}), name: l.name, username: l.username || "", password: l.password || "", server: (l.server || "").trim(), max_streams: Number(l.max_streams) || 0, search: l.search || "", replace: l.replace || "" })),
@@ -375,8 +379,11 @@ function editModal(p) {
       invalidate("providers");
       toast(p ? "Provider saved" : "Provider added", b.name, "ok");
       await load();
-      if (p && b.bridges && (p.server !== b.server || JSON.stringify(bridges) !== JSON.stringify(b.bridges))) {
-        try { await api.refreshProvider(p.id); } catch (err) { if (gen === pageGen) toastError("Bridge refresh failed", err); }
+      if (bridgeRefreshNeeded(p, b)) {
+        try {
+          const result = await api.refreshProvider(p.id);
+          if (gen === pageGen && result?.ok === false) toast("Bridge refresh failed", result.error, "bad");
+        } catch (err) { if (gen === pageGen) toastError("Bridge refresh failed", err); }
         if (gen === pageGen) await load();
       }
       if (!p && saved?.id) {

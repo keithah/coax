@@ -117,7 +117,12 @@ def fetch(provider):
     raise ProviderError("unknown provider type %r" % kind)
 
 
-def refresh(provider):
+# Serializes the final configuration check and local writes with provider edits.
+# Network reads use only the existing per-provider refresh lock.
+publication_lock = threading.RLock()
+
+
+def refresh(provider, get_config=None):
     """Download, cache atomically, and return the catalog plus a change report.
 
     Returned dict is the cached catalog plus:
@@ -130,7 +135,12 @@ def refresh(provider):
     if not provider_id:
         raise ProviderError("provider has no id")
     with _lock_for(provider_id):
-        fresh = fetch(provider)
+        pending = {}
+        if provider.get("type") == "fastchannels":
+            from . import fastchannels
+            fresh = fastchannels.fetch_catalog(provider, save=False, pending=pending)
+        else:
+            fresh = fetch(provider)
         previous = load(provider_id)
         if not fresh.get("streams") and (previous or {}).get("streams"):
             # A panel hiccup can answer an empty list; never trade a good catalog for it.
@@ -151,7 +161,18 @@ def refresh(provider):
             expires = xtream.expiry((previous or {}).get("expires"))   # the read failed this time: keep the last one
         if expires:
             catalog["expires"] = expires   # Xtream plan expiry (Unix time)
-        atomic_write_json(cache_path(provider_id), catalog)
+        if pending:
+            with publication_lock:
+                if get_config:
+                    current = next((p for p in get_config()["providers"] if p["id"] == provider_id), None)
+                    if (not current or current.get("type") != "fastchannels"
+                            or fastchannels.base(current) != fastchannels.base(provider)
+                            or fastchannels.bridge_settings(current) != fastchannels.bridge_settings(provider)):
+                        raise ProviderError("FastChannels settings changed during refresh")
+                atomic_write_json(cache_path(provider_id), catalog)
+                fastchannels.publish_routes(provider_id, pending)
+        else:
+            atomic_write_json(cache_path(provider_id), catalog)
         if fresh.get("vod") is not None:
             from . import vod
             try:

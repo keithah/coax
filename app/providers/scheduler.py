@@ -73,13 +73,13 @@ def _record(provider_id, result):
         _results[str(provider_id)] = result
 
 
-def refresh_provider(provider, on_refresh=None):
+def refresh_provider(provider, on_refresh=None, get_config=None):
     """Refresh one provider, record the outcome, never raise. Returns the summary dict."""
     pid = provider.get("id")
     started = clock()
     summary = {"provider": pid, "at": catalog.now_iso()}
     try:
-        result = catalog.refresh(provider)
+        result = catalog.refresh(provider, get_config=get_config) if get_config else catalog.refresh(provider)
     except Exception as exc:  # noqa: BLE001 - a refresh must never take the server down
         from .net import redact, secrets_of
         message = redact(exc, secrets_of(provider))
@@ -180,7 +180,7 @@ def run_once(get_config, state, on_refresh=None):
             due = _is_due(provider, now, next_retry)
             if not due and not _local_due(provider, now, next_retry):
                 continue
-            summary = refresh_provider(provider, on_refresh)
+            summary = refresh_provider(provider, on_refresh, get_config if provider.get("type") == "fastchannels" else None)
         except Exception:  # noqa: BLE001
             log.exception("scheduler error for provider %s", provider.get("id"))
             continue
