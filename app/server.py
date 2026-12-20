@@ -2453,14 +2453,38 @@ class Handler(BaseHTTPRequestHandler):
             provider["max_streams"], provider["format"] = 0, "hls"
             from app.providers import fastchannels
             lines = [l for l in provider.get("lines") or [] if isinstance(l, dict)]
-            keep = [l for l in lines if l.get("id") != fastchannels.BRIDGE_LINE][:1]
+            keep = [l for l in lines if not fastchannels.is_bridge(l.get("id"))][:1]
             if (existing or {}).get("type") != "fastchannels" or not keep:
                 keep = [dict(configmod.default_line(), name="Default")]
             keep[0]["max_streams"] = 0
-            # The DRM bridge: a second line, its address the line's server and its tune count the line's limit.
-            # "bridge" left out of the body keeps the one there is; an empty address removes it.
-            bridge = fastchannels.bridge_line(existing) if (existing or {}).get("type") == "fastchannels" else None
-            if "bridge" in body or "bridge_tunes" in body:
+            bridges = fastchannels.bridge_lines(existing) if (existing or {}).get("type") == "fastchannels" else []
+            if "bridges" in body:
+                rows = body["bridges"]
+                if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                    raise bad_request("bridges must be a list of playlists")
+                bridges = []
+                seen = set()
+                for index, row in enumerate(rows, 1):
+                    url = row.get("url")
+                    tunes = row.get("max_streams", 1)
+                    try:
+                        parts = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+                        if (not parts or parts.scheme not in ("http", "https") or not parts.hostname
+                                or parts.port == 0 or parts.fragment or re.search(r"\s", url)):
+                            raise ValueError
+                    except ValueError:
+                        raise bad_request("each bridge needs a valid HTTP or HTTPS playlist URL")
+                    if url in seen:
+                        raise bad_request("each bridge needs a different playlist URL")
+                    seen.add(url)
+                    if type(tunes) is not int or not 1 <= tunes <= 100:
+                        raise bad_request("the DRM bridge tune count must be a whole number from 1 to 100")
+                    suffix = "" if index == 1 else f"-{index}"
+                    bridges.append(dict(configmod.default_line(), id="bridge" + suffix, name=f"DRM bridge {index}",
+                                        server=url, playlist=True, max_streams=tunes))
+            elif "bridge" in body or "bridge_tunes" in body:
+                # Legacy clients edit the first bridge by base address.
+                bridge = bridges[0] if bridges else None
                 address = body.get("bridge", (bridge or {}).get("server", ""))
                 tunes = body.get("bridge_tunes", (bridge or {}).get("max_streams", 1))
                 if not isinstance(address, str):
@@ -2470,9 +2494,12 @@ class Handler(BaseHTTPRequestHandler):
                     raise bad_request("the DRM bridge address must start with http:// or https://")
                 if address and (isinstance(tunes, bool) or not isinstance(tunes, int) or not 1 <= tunes <= 100):
                     raise bad_request("the DRM bridge tune count must be a whole number from 1 to 100")
-                bridge = dict(configmod.default_line(), id=fastchannels.BRIDGE_LINE, name="DRM bridge",
-                              server=address, max_streams=tunes) if address else None
-            provider["lines"] = keep + ([bridge] if bridge else [])
+                if "bridge" not in body and bridge:
+                    bridges[0] = dict(bridge, max_streams=tunes)
+                else:
+                    bridges[:1] = [dict(configmod.default_line(), id=fastchannels.BRIDGE_LINE, name="DRM bridge",
+                                        server=address, max_streams=tunes)] if address else []
+            provider["lines"] = keep + bridges
         if provider.get("type") in ("hdhomerun", "dvrhdhr"):
             # MPEG-TS only, one line; its tuner count is the line's limit (0: a busy tuner answers 503 and coax fails over).
             # dvrhdhr is the same tuner reached through Channels DVR's stream endpoint. The dialog hides these, so
@@ -2549,17 +2576,18 @@ class Handler(BaseHTTPRequestHandler):
                 # or resolved there means nothing here; keeping it could turn off a channel the user turned on.
                 with fastchannels.state_lock(provider_id):
                     state = fastchannels.load_state(provider_id)
-                    state.update({"owned": [], "resolved": {}, "in_use": [], "drm": {}, "bridged": {},
+                    state.update({"owned": [], "resolved": {}, "in_use": [], "drm": {}, "bridged": {}, "bridge_lines": {},
                                   "server": fastchannels.base(provider)})
                     fastchannels.new_server(provider_id)   # a sync or DRM mark still running for the old one is dropped
                     fastchannels.save_state(provider_id, state)
                     fastchannels.forget_bridged(provider_id)
                 log.info("provider %s points at another FastChannels server; its sync state was reset", provider_id)
-            elif (fastchannels.bridge_line(before) or {}).get("server") != (fastchannels.bridge_line(provider) or {}).get("server"):
+            elif fastchannels.bridge_settings(before) != fastchannels.bridge_settings(provider):
                 # Another bridge, or none: its play addresses are gone until the catalog reads the new one.
                 with fastchannels.state_lock(provider_id):
                     state = fastchannels.load_state(provider_id)
                     state["bridged"] = {}
+                    state["bridge_lines"] = {}
                     fastchannels.save_state(provider_id, state)
                     fastchannels.forget_bridged(provider_id)
         self.app.catalogs.invalidate(provider_id)

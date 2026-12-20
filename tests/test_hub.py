@@ -1235,6 +1235,20 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.addCleanup(fastchannels._bridged.pop, "p9", None)
         self.h, _ = make(self.cfg)
 
+    def test_two_independent_bridge_lines(self):
+        fc = self.cfg["providers"][0]
+        fc["lines"].append(dict(fc["lines"][-1], id="bridge-2", server="http://second"))
+        routes = self.fastchannels._bridged["p9"]
+        self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(routes, {"y": "bridge-2"})
+        first = self.h.open("uuid-1", "ip", "ua")
+        self.addCleanup(first.close)
+        second = self.h.open("uuid-2", "ip", "ua")
+        self.addCleanup(second.close)
+        self.assertEqual((first.line_id, second.line_id), ("bridge", "bridge-2"))
+        plain = self.h.open("uuid-4", "ip", "ua")
+        self.addCleanup(plain.close)
+        self.assertEqual([url for url, _ in self.h.backup_streams(4)], ["fake://p9/l1/a"])
+
     def test_bridged_channels_take_the_bridge_line_up_to_its_tune_count(self):
         s = self.h.open("uuid-1", "ip", "ua")
         self.assertEqual((s.provider_id, s.line_id), ("p9", "bridge"))

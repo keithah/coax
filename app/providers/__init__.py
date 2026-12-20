@@ -41,21 +41,6 @@ def stream_format(provider, stream):
     `stream` may be a catalog stream dict, a channel's stream ref or a stream id (looked up in the cache).
     """
     provider = provider or {}
-    if _kind(provider) == "fastchannels":
-        # FastChannels direct streams are HLS, but its one bridge playlist can mix HLS (an external
-        # bridge) and MPEG-TS (Charon): the stream's own address decides.
-        fmt, url = "", ""
-        if isinstance(stream, dict):
-            fmt, url = stream.get("format") or "", stream.get("url") or ""
-            if not fmt and not url and stream.get("stream_id") not in (None, ""):
-                cached = catalog.find_stream(provider.get("id"), str(stream["stream_id"])) or {}
-                fmt, url = cached.get("format") or "", cached.get("url") or ""
-        elif stream is not None:
-            cached = catalog.find_stream(provider.get("id"), str(stream)) or {}
-            fmt, url = cached.get("format") or "", cached.get("url") or ""
-        if not fmt and url:
-            fmt = m3u.stream_format_for_url(url)
-        return "ts" if str(fmt).lower() == "ts" else "hls"
     if _kind(provider) in ("hdhomerun", "dvrhdhr"):
         return "ts"   # the tuner (direct, or through Channels DVR) only sends MPEG-TS
     fmt, url = "", ""
@@ -69,6 +54,8 @@ def stream_format(provider, stream):
         fmt, url = cached.get("format") or "", cached.get("url") or ""
     if not fmt and url:
         fmt = m3u.stream_format_for_url(url)
+    if _kind(provider) == "fastchannels":
+        return "ts" if str(fmt).lower() == "ts" else "hls"
     chosen = provider.get("format") or "hls"
     if fmt == "ts" and (chosen == "ts" or not m3u.has_hls_form(url)):
         return "ts"

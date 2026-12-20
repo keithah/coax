@@ -230,7 +230,8 @@ console.log(JSON.stringify(toChannels));""" % line
 
     def provider_card(self, provider):
         fn = re.search(r"^function cardHtml\(.*?^}\n", source("providers.js"), re.S | re.M).group(0)
-        return run(self.PROVIDER_STUBS + fn + "console.log(JSON.stringify(cardHtml(%s)))" % json.dumps(provider))
+        helpers = re.search(r"^function bridgeRows\(.*?^}\n", source("providers.js"), re.S | re.M).group(0)
+        return run(self.PROVIDER_STUBS + helpers + fn + "console.log(JSON.stringify(cardHtml(%s)))" % json.dumps(provider))
 
     def fc_provider(self, **extra):
         return dict({"id": "p9", "name": "FastChannels", "type": "fastchannels", "server": "http://fc:5523", "format": "hls",
@@ -301,7 +302,7 @@ const tick = () => new Promise((ok) => setTimeout(ok, 0));
     def test_provider_dialog_has_a_fastchannels_type_with_one_url_field(self):
         src = source("providers.js")
         fn = re.search(r"^function editModal\(.*?^}\n", src, re.S | re.M).group(0)
-        blank = re.search(r"^const ADDRESS_ONLY.*?^function blankLine\(.*?^}\n", src, re.S | re.M).group(0)
+        blank = re.search(r"^const ADDRESS_ONLY.*?^function bridgeRow\(.*?^}\n", src, re.S | re.M).group(0)
         script = (self.PROVIDER_STUBS + blank + fn + """
 let body = ""; const openModal = (o) => { body = o.body; throw new Error("stop"); };
 const p = %s; try { editModal(p); } catch (e) { if (e.message !== "stop") throw e; }
@@ -311,6 +312,15 @@ console.log(JSON.stringify(body));""")
         self.assertIn(">FastChannels</button>", fc)
         self.assertIn('placeholder="http://host:5523"', fc)
         self.assertEqual(fc.count('id="fServer"'), 1)
+        self.assertIn("data-add-bridge", fc)
+        provider = self.fc_provider(lines=[{"id": "l1"}, {"id": "bridge", "server": "http://wv", "max_streams": 8},
+                                           {"id": "bridge-2", "server": "http://fc/mixed", "playlist": True, "max_streams": 2}])
+        form = run(script % json.dumps(provider))
+        self.assertEqual(form.count("data-remove-bridge"), 2)
+        for html in (form, self.provider_card(provider)):
+            self.assertIn("http://wv/channels.m3u8", html)
+            self.assertIn("http://fc/mixed", html)
+            self.assertNotIn("mixed/channels.m3u8", html)
         # the dialog hides Xtream and M3U-only fields and the lines editor for this type
         self.assertIn("data-fc", fc)
         self.assertIn("[data-lines]", src)

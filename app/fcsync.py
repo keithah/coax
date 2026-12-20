@@ -416,10 +416,6 @@ def _fingerprint(cfg):
     """What a reconcile depends on in the config: each switched-on FC provider's address, its DRM
     bridge line's address (bridged() reads it: adding/removing the bridge line must schedule a
     pass), and desired ids."""
-    def _bridge_server(p):
-        line = fastchannels.bridge_line(p)
-        return (line.get("server") or "").strip() if line else ""
-
     def _main_slice(p):
         # fill_guides depends on each channel's main ref + guide emptiness: reordering
         # streams or clearing a guide must schedule a pass (desired() is a set: blind).
@@ -437,7 +433,7 @@ def _fingerprint(cfg):
                         "filled" if _filled else (g.get("xmltv_id") or ""), g.get("station_id") or "",
                         g.get("xmltv_provider") or ""))
         return tuple(out)
-    return {p.get("id"): (p.get("server"), _bridge_server(p), frozenset(desired(cfg, p.get("id"))),
+    return {p.get("id"): (p.get("server"), fastchannels.bridge_settings(p), frozenset(desired(cfg, p.get("id"))),
                           frozenset(used(cfg, p.get("id"))), _main_slice(p))
             for p in _fc_providers(cfg)}
 
