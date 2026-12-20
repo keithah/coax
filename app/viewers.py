@@ -126,8 +126,34 @@ def dvr_read(cfg, devices, call=None):
                    if (s.get("tuner") or {}).get("device_id") in devices and WATCHING.match(s.get("activity") or "")]
         if streams:
             if time.time() - _dvr["maps_at"] >= DVR_MAP_TTL:
-                _dvr["maps"] = {d: {str(c.get("GuideNumber")): int(c["ID"][5:]) for c in call("/devices/%s/channels" % d) or []
-                                    if re.fullmatch(r"coax-\d+", str(c.get("ID") or ""))} for d in devices}
+                listed = {d: call("/devices/%s/channels" % d) or [] for d in devices}
+                # Game channels have coax-game-<number> IDs, not coax-<numeric id>; their channel id is in the
+                # game-channel store (sports-channels.json), so map them too. Otherwise their DVR connection
+                # falls back to the Docker gateway (172.21.0.1) instead of the viewer's public IP.
+                game_ids = {}
+                if any(str(c.get("ID") or "").startswith("coax-game-")
+                       for rows in listed.values() for c in rows if isinstance(c, dict)):
+                    try:
+                        from app.sports import channels as games
+                        game_ids = {str(ch.get("number")): int(ch["id"]) for ch in games.channels()
+                                    if str(ch.get("id") or "").isdigit()}
+                    except Exception as exc:  # noqa: BLE001 - keep matching ordinary channels
+                        log.info("viewers: could not read game channel ids (%s)", type(exc).__name__)
+                maps = {}
+                for d, rows in listed.items():
+                    by_number = {}
+                    for c in rows:
+                        if not isinstance(c, dict):
+                            continue
+                        cid = str(c.get("ID") or "")
+                        if cid.startswith("coax-game-"):
+                            found_id = game_ids.get(cid[len("coax-game-"):])
+                            if found_id is not None:
+                                by_number[str(c.get("GuideNumber"))] = found_id
+                        elif re.fullmatch(r"coax-\d+", cid):
+                            by_number[str(c.get("GuideNumber"))] = int(cid[5:])
+                    maps[d] = by_number
+                _dvr["maps"] = maps
                 _dvr["maps_at"] = time.time()
             found = watchers_from(streams, call("/dvr/clients/info") or [], _dvr["maps"])
     except Exception as exc:  # noqa: BLE001 - Status shows the DVR's own connection when this fails

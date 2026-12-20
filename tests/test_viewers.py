@@ -41,15 +41,23 @@ class ViewerTests(unittest.TestCase):
                                        "tuner": {"device_id": dev, "channel": ch}}
         answers = {
             "/dvr/activity": {"streams": [stream("M3U-coaxmain", "4001", "Den"), stream("107AD491", "7.1", "Den"),
+                                          stream("M3U-coaxmain", "6000", "Em House"),
                                           {"activity": "Recording ch4000", "tuner": {"device_id": "M3U-coaxmain", "channel": "4000"}}]},
-            "/devices/M3U-coaxmain/channels": [{"ID": "coax-2", "GuideNumber": "4001"}, {"ID": "x", "GuideNumber": "9"}],
+            "/devices/M3U-coaxmain/channels": [{"ID": "coax-2", "GuideNumber": "4001"},
+                                               {"ID": "coax-game-6000", "GuideNumber": "6000"},
+                                               {"ID": "x", "GuideNumber": "9"}],
             "/dvr/clients/info": [{"hostname": "Den", "connected": True, "local_ip": "192.168.1.20", "remote_ip": "203.0.113.9",
                                    "device": "AppleTV14,1", "platform": "tvOS 27"},
+                                  {"hostname": "Em House", "connected": True, "remote_ip": "24.22.93.246",
+                                   "device": "AppleTV11,1", "platform": "tvOS 27"},
                                   {"hostname": "Den", "connected": False, "remote_ip": "198.51.100.1", "seen_at": 9}],
         }
-        want = {2: [{"name": "Den", "ip": "192.168.1.20", "device": "AppleTV14,1", "platform": "tvOS 27"}]}
-        self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=answers.__getitem__), want)
-        self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=started.append), want)
+        want = {2: [{"name": "Den", "ip": "192.168.1.20", "device": "AppleTV14,1", "platform": "tvOS 27"}],
+                900000100: [{"name": "Em House", "ip": "24.22.93.246", "device": "AppleTV11,1", "platform": "tvOS 27"}]}
+        with mock.patch("app.sports.channels.channels", return_value=[{"id": "900000100", "number": "6000"}]):
+            self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=answers.__getitem__), want)
+            self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=started.append), want)
+            self.assertEqual(viewers.channel_of("M3U-coaxmain", "6000"), 900000100)
         named = viewers.watchers_from([stream("M3U-coaxmain", "4001", "Living Room (2)")],
                                       [{"hostname": "Living Room", "remote_ip": "203.0.113.1"},
                                        {"hostname": "Living Room (2)", "remote_ip": "203.0.113.2"}], {"M3U-coaxmain": {"4001": 2}})
