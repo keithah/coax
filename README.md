@@ -2470,10 +2470,16 @@ without two teams, the competition and event name must agree, including the sess
 listing's own program id is never written into coax's guide, so a Channels DVR pass for the original airing does not
 also record the game channel.
 
-For a pay-per-view fight with no scheduled end or final result, coax keeps the game channel for four
-hours from the start of the main card. If the undercard starts at 2 PM and the main broadcast starts
-at 5 PM, the channel stays up until 9 PM. When the schedule lists the whole card and coax cannot find
-the main broadcast time, it allows seven hours from the listed start. Both estimates include time for delays.
+**Pay-per-view fight times.** When a provider's XMLTV guide lists the live broadcast of the whole event
+or main card, coax uses the end time from that listing. It ignores estimates added to fill missing times.
+For a DAZN fight, coax also checks DAZN's public US schedule as needed during a Sports refresh. A matching
+listing may give only the main broadcast start, or both start and end times. The schedule can be unavailable.
+
+Without a scheduled end or final result, coax allows four hours from the start of the main broadcast.
+Earlier listed coverage stays in the guide. If the undercard starts at 2 PM and the main broadcast at
+5 PM, the guide shows coverage from 2 PM to 9 PM, regardless of when the fighters walk to the ring.
+If only the whole event's start is known, coax allows seven hours from then. A later Sports refresh
+replaces either estimate with a listed end time, even if it's earlier.
 
 ESPN and TheSportsDB fill in missing descriptions and pictures on the game and its *Upcoming* program.
 Along with the venue, a game can show the teams' records and rankings, the football week or the playoff round.
