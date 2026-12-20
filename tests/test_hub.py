@@ -822,17 +822,23 @@ class RankedFailoverTest(unittest.TestCase):
 
     def test_game_channel_keeps_matched_order_across_providers(self):
         # The game planner already ranked proven feeds before local tuner guesses. Tuning must not put
-        # the HDHomeRun station first again (it aired the wrong regional game on every game channel).
-        fc = dict(provider("p5", 0), type="fastchannels")   # provider type ranks ahead of IPTV
-        iptv = provider("p1", 0)
-        cfg = config([fc, iptv], [dict(channel(1, [("p1", "proven"), ("p5", "local"), ("p1", "next")]),
-                                         game={"key": "match"})])
-        hub, _ = make(cfg)
-        session = hub.open("uuid-1", "ip", "ua")
-        self.addCleanup(session.close)
-        self.assertEqual((session.provider_id, session.stream_id), ("p1", "proven"))
-        self.assertEqual(hub.backup_urls(1),
-                         ["fake://p1/l1/proven", "fake://p5/l1/local", "fake://p1/l1/next"])
+        # an HDHomeRun or FastChannels station first again (it aired the wrong regional game).
+        for kind in ("hdhomerun", "fastchannels"):
+            with self.subTest(kind=kind):
+                tuner = dict(provider("p5", 0), type=kind)   # provider type ranks ahead of IPTV
+                cfg = config([tuner, provider("p1", 0)],
+                             [dict(channel(1, [("p1", "proven"), ("p5", "local"), ("p1", "next")]),
+                                   game={"key": "match"})])
+                hub, _ = make(cfg)
+                session = hub.open("uuid-1", "ip", "ua")
+                self.addCleanup(session.close)
+                self.assertEqual((session.provider_id, session.stream_id), ("p1", "proven"))
+                self.assertEqual([item[2] for item in hub._failover_plan(1)[2]], ["proven", "local", "next"])
+                if kind == "fastchannels":
+                    self.assertEqual(hub.backup_urls(1),
+                                     ["fake://p1/l1/proven", "fake://p5/l1/local", "fake://p1/l1/next"])
+                hub._bad[("p5", "local")] = (time.monotonic() + 60,)
+                self.assertEqual([item[2] for item in hub._failover_plan(1)[2]], ["proven", "next", "local"])
 
     def test_game_channel_failover_and_switch_keep_matched_order_over_health_score(self):
         fc = dict(provider("p5", 0), type="fastchannels")

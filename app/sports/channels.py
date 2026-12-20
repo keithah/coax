@@ -150,21 +150,33 @@ def _streams(parts, config, fc_catalogs=None, candidates=None):
     from app.providers import catalog
     fc_catalogs = {} if fc_catalogs is None else fc_catalogs
     fc = {str(p["id"]) for p in config.get("providers") or [] if p.get("type") == "fastchannels"}
-    seen, found = set(), []
+    seen, found, proven = set(), [], set()
+    named = len(parts) > 1
     for g in parts:
         for s in g.get("sources") or []:
             k = (str(s.get("provider")), str(s.get("stream_id")))
-            if s.get("stream_id") in (None, "") or k in seen or k in off or is_uhd(s):
+            if s.get("stream_id") in (None, "") or k in off or is_uhd(s):
+                continue
+            if s.get("evidence") is True:
+                proven.add(k)
+            if k in seen:
                 continue
             seen.add(k)
+            named = named or "evidence" in s
             found.append(s)
     # Keep the order match.find ranked (proof before guesses, then provider priority). Stored refs carry no
     # name and arrive in the plan's order already, so an all-stored list keeps it too. A grouped card has
-    # several parts, each ranked separately: merge their named sources across parts by evidence and provider
-    # priority, keeping the concatenated order within each evidence/provider group (CodeRabbit review).
-    if len(parts) > 1 and any("evidence" in s for s in found):
+    # several parts, each ranked separately: merge their named sources across parts by evidence (a proof in
+    # any part counts for that stream) and provider priority, keeping stored refs in their stored order
+    # ahead of fresh guesses (CodeRabbit reviews).
+    if named and len(parts) > 1:
         order = {str(p.get("id")): i for i, p in enumerate(config.get("providers") or [])}
-        found.sort(key=lambda s: (s.get("evidence") is not True, order.get(str(s.get("provider")), len(order))))
+        pos = {id(s): i for i, s in enumerate(found)}
+        found.sort(key=lambda s: (
+            0 if (str(s.get("provider")), str(s.get("stream_id"))) in proven
+            else 1 if "evidence" not in s else 2,
+            order.get(str(s.get("provider")), len(order)) if "evidence" in s else pos[id(s)],
+        ))
     refs = [{"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))} for s in found]
     # Keep matched refs for rechecking stored games even after they leave the index.
     if candidates is not None:

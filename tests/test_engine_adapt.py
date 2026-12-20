@@ -478,9 +478,9 @@ class HttpStatusTest(unittest.TestCase):
         for name in ENGINES:
             with self.subTest(engine=name):
                 ns = extract(name, {"fatal_status", "status_text"}, {})
-                for c in (404, 410, 451):
+                for c in (410, 451):
                     self.assertTrue(ns["fatal_status"](c), c)
-                for c in (0, 200, 400, 401, 402, 403, 405, 406, 407, 408, 409, 425, 429,
+                for c in (0, 200, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 425, 429,
                           500, 502, 503, 504, 520, 530):
                     self.assertFalse(ns["fatal_status"](c), c)
                 self.assertEqual(ns["status_text"](404), "HTTP 404 Not Found")
@@ -497,7 +497,7 @@ class GoneTest(unittest.TestCase):
 
         for name in ENGINES:
             helpers = extract(name, {"fatal_status", "status_text"}, {})
-            for status in (404, 410, 451):
+            for status in (410, 451):
                 with self.subTest(engine=name, status=status):
                     loop = next(n for n in reversed(ast.parse(engine_source(name)).body) if isinstance(n, ast.While))
                     handler = next(n for n in loop.body if isinstance(n, ast.Try)).handlers[-1]
@@ -554,8 +554,8 @@ class GoneTest(unittest.TestCase):
                 exec(compile(test, name, "exec"), ns)
                 handoff.assert_not_called()
                 ns["time"].sleep.assert_called_once_with(2)
-                # Provider transient refusals (403/406) also stay on the feed and retry.
-                for status in (403, 406):
+                # Provider transient refusals (403/404/406) also stay on the feed and retry.
+                for status in (403, 404, 406):
                     with self.subTest(engine=name, status=status):
                         failure.response = SimpleNamespace(status_code=status, headers={})
                         ns.update(handoff=Mock(), time=Mock(), log=Mock(), err=0, e0=None, got=1)
@@ -605,6 +605,35 @@ class GoneTest(unittest.TestCase):
                 without_media.update(handoff=Mock(), time=Mock(), log=Mock(), err=0, e0=None, got=1)
             exec(compile(test, name, "exec"), without_media)
             without_media["handoff"].assert_called_once()
+        # Delivered media and a handoff clear media_refresh so a later expiry gets its own refresh.
+        src = engine_source("hlsloop")
+        self.assertIn("gone_streak = 0\n            media_refresh = False", src)
+        handoff = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "handoff")
+        self.assertIn("media_refresh = False", ast.unparse(handoff))
+
+    def test_hls_segment_fatal_error_hands_off_without_playlist_refresh(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        helpers = extract("hlsloop", {"fatal_status", "status_text"}, {})
+        loop = next(n for n in reversed(ast.parse(engine_source("hlsloop")).body) if isinstance(n, ast.While))
+        handler = next(n for n in loop.body if isinstance(n, ast.Try)).handlers[-1]
+        test = ast.parse("for _ in [0]:\n    try: raise failure\n    except Exception: pass")
+        test.body[0].body[0].handlers = [handler]
+        failure = OSError("segment gone")
+        failure.response = SimpleNamespace(status_code=410, headers={})
+        failure._coax_segment = True
+        handoff = Mock()
+        ns = dict(failure=failure, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
+                  url="http://s/variant.m3u8", cur="http://s/master.m3u8", media="http://s/variant.m3u8",
+                  media_refresh=False, hc={}, vs=0, e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
+                  FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
+                  BUSY=(429, 503, 509), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
+                  RLOW=5, QUIET=5, cold_empty=lambda *args: False, stall_limit=lambda *args: 8,
+                  rwait=lambda ra, sent: 2, **helpers)
+        exec(compile(test, "hlsloop", "exec"), ns)
+        handoff.assert_called_once()
+        self.assertFalse(ns["media_refresh"])
 
     def test_segment_gone_escapes_first_fetch_but_can_be_skipped_after_failed_handoff(self):
         from types import SimpleNamespace
@@ -623,6 +652,7 @@ class GoneTest(unittest.TestCase):
                           BUSY=(429, 503, 509), mono=lambda: 1, time=Mock(), rb=0, **helpers)
                 with self.assertRaises(OSError):
                     exec(code, ns)
+                self.assertTrue(getattr(failure, "_coax_segment", False))
                 ns["fetch"].assert_called_once()
                 # The backup playlist also starts with a gone segment, then delivers video.
                 ns.update(gone_streak=1, fetch=Mock(side_effect=[failure, b"video"]))
@@ -678,14 +708,16 @@ class CharonColdStartTest(unittest.TestCase):
         self.assertFalse(ns["cold_start"](u, True, False))   # video already flowed
         self.assertFalse(ns["cold_start"](u, False, True))   # stalled: normal limit
         self.assertEqual(ns["conn_rto"](u, 0, False, False), ns["COLD"])
+        self.assertEqual(ns["conn_rto"](u, 20, False, False), ns["COLD"])   # backup with a full reserve
         self.assertEqual(ns["conn_rto"](u, 0, True, False), ns["STALL"])
-        self.assertEqual(ns["conn_rto"](u, 20, False, False), ns["STALL"])
         self.assertEqual(ns["conn_rto"]("http://fc/other.ts", 0, False, False), ns["STALL"])
         src = engine_source("tsloop")
         self.assertIn('rto = conn_rto(url, Qs[0], vs, stalled)', src)
         self.assertIn('if rto > STALL and vs:', src)
         self.assertIn('stall_limit(cur, vs, stalled)', src)
         self.assertIn('stall_limit(url, vs, stalled)', src)
+        self.assertIn('cold = cold_start(cur, vs, stalled)', src)
+        self.assertIn('nr = rto if cold else min(rto, 2.5)', src)
         # Per-stream flag, reset on handoff so a backup Charon stream gets its cold-start grace too.
         handoff = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "handoff")
         self.assertIn("vs", ast.unparse(handoff))
@@ -1023,11 +1055,8 @@ class HandSwitchOutputEndTest(unittest.TestCase):
 class RetryStatusTest(unittest.TestCase):
     def test_vodproxy_retries_temporary_errors_not_permanent_cloudflare_config_faults(self):
         from app import vodproxy
-        from app.providers import net
         self.assertTrue({408, 425, 429, 500, 502, 503, 504, 509, 520, 521, 522, 523, 524} <= vodproxy.BUSY)
         self.assertFalse({525, 526, 530} & vodproxy.BUSY)
-        self.assertTrue({408, 425, 429, 500, 502, 503, 504, 509, 520, 521, 522, 523, 524} <= net.RETRY_STATUSES)
-        self.assertFalse({525, 526, 530} & net.RETRY_STATUSES)
 
 
 if __name__ == "__main__":

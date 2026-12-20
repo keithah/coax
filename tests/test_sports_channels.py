@@ -253,12 +253,18 @@ class ChannelsTest(unittest.TestCase):
             return game(key, NOW + h * H, league="l/ufc", teams=(), sport="Combat", title="UFC 335: " + name)
         prelims = part("prelims", 4, "Prelims")
         main = part("main", 6, "Main Card")
-        prelims["sources"] = [{"provider": "p2", "stream_id": "21", "name": "Fight A", "evidence": True},
+        prelims["sources"] = [{"provider": "p2", "stream_id": "21", "name": "Fight A", "evidence": False},
                               {"provider": "p2", "stream_id": "22", "name": "FOX", "evidence": False}]
         main["sources"] = [{"provider": "p1", "stream_id": "11", "name": "Fight B", "evidence": True},
+                           {"provider": "p2", "stream_id": "21", "name": "Fight A", "evidence": True},
                            {"provider": "p1", "stream_id": "12", "name": "ESPN", "evidence": False}]
         out = channels.plan(cfg(("league", "l/ufc")), NOW, games=[prelims, main])
         self.assertEqual([s["stream_id"] for s in out["6000"]["streams"]], ["11", "21", "12", "22"])
+        # Stored refs (no evidence or name) keep their stored order ahead of fresh broadcaster guesses.
+        stored_then_guess = [{"sources": [{"provider": "p2", "stream_id": "99"}]},
+                             {"sources": [{"provider": "p1", "stream_id": "12", "name": "ESPN", "evidence": False}]}]
+        streams = channels._streams(stored_then_guess, cfg(("league", "l/ufc")))
+        self.assertEqual([r["stream_id"] for r in streams], ["99", "12"])
 
     def test_main_start_survives_a_missing_schedule_without_moving_the_full_card(self):
         c = cfg(("league", "l/boxing"))

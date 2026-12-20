@@ -150,10 +150,10 @@ mono = time.monotonic
 BUSY = (429, 503, 509)
 
 def fatal_status(c):
-    # A 4xx answer that will not clear by retrying: gone, legal block, or a missing address.
-    # 401/402/403/406 can be line-wide or passing provider errors (CLAUDE.md section 6: 403 and 406);
-    # 407 is the proxy asking for credentials; 408, 425 and 429 are temporary.
-    return c in (404, 410, 451)
+    # A 4xx answer that will not clear by retrying: gone or a legal block. 401/402/403/406 can be
+    # line-wide or passing provider errors (CLAUDE.md section 6: 403 and 406); 404 can be a panel
+    # restarting; 407 is the proxy asking for credentials; 408, 425 and 429 are temporary.
+    return c in (410, 451)
 
 def status_text(c, rs=None):
     names = {400: "Bad Request", 401: "Unauthorized", 402: "Payment Required", 403: "Forbidden",
@@ -221,7 +221,7 @@ def stall_limit(u, seen, down):
     return COLD if cold_start(u, seen, down) else STALL
 
 def conn_rto(u, qs, seen, down):
-    if cold_start(u, seen, down) and qs <= 0:
+    if cold_start(u, seen, down):
         return COLD
     return STALL if down and qs <= RLOW or qs <= 0 else max(4.0, min(STALL, qs - RLOW))
 
@@ -1533,8 +1533,9 @@ def conn(r):
         lc = rb
         if not run or gone():
             break
+        cold = cold_start(cur, vs, stalled)
         pw = mode is None and pre and pend
-        nr = min(rto, 2.5) if pw else max(4.0, min(STALL, Qs[0] - RLOW))
+        nr = rto if cold else min(rto, 2.5) if pw else max(4.0, min(STALL, Qs[0] - RLOW))
         if nr > rto + 0.5 or (pw and nr < rto):
             rto = nr
             try:

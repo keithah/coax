@@ -158,11 +158,11 @@ mono = time.monotonic
 BUSY = (429, 503, 509)
 
 def fatal_status(c):
-    # A 4xx answer that will not clear by retrying: gone, legal block, or a missing playlist address.
-    # 401/402/403/406 can be line-wide or passing provider errors (CLAUDE.md section 6: 403 and 406);
-    # 407 is the proxy asking for credentials; 408, 425 and 429 are temporary. A 404 on a segment is
-    # handled as a normal missing segment, not a fatal stream error.
-    return c in (404, 410, 451)
+    # A 4xx answer that will not clear by retrying: gone or a legal block. 401/402/403/406 can be
+    # line-wide or passing provider errors (CLAUDE.md section 6: 403 and 406); 404 can be a panel
+    # restarting or a segment at the live edge; 407 is the proxy asking for credentials; 408, 425 and
+    # 429 are temporary.
+    return c in (410, 451)
 
 def status_text(c, rs=None):
     names = {400: "Bad Request", 401: "Unauthorized", 402: "Payment Required", 403: "Forbidden",
@@ -2064,8 +2064,9 @@ while not gone():
                 except Exception as e:
                     d = None
                     sc = getattr(getattr(e, "response", None), "status_code", 0)
-                    if fatal_status(sc) and sc != 404:
+                    if fatal_status(sc):
                         if not stalled and not gone_streak:
+                            e._coax_segment = True
                             raise  # first fatal HTTP error goes straight to handoff
                         log("segment %d: %s" % (n, status_text(sc)))
                         break  # no media since handoff: keep the normal missing-segment skip path
@@ -2212,8 +2213,8 @@ while not gone():
         rs = getattr(e, "response", None)
         c = getattr(rs, "status_code", 0)
         fatal = fatal_status(c)
-        if fatal and media is not None and media != cur and not media_refresh:
-            # A derived variant or media address can expire while the configured address still works.
+        if fatal and not getattr(e, "_coax_segment", False) and media is not None and media != cur and not media_refresh:
+            # A derived variant or media playlist can expire while the configured address still works.
             # Refresh it through cur once before holding the stream failed; the next failure hands off.
             media_refresh = True
             media = None
