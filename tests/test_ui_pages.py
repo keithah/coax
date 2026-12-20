@@ -226,11 +226,12 @@ console.log(JSON.stringify(toChannels));""" % line
 
     # ---- FastChannels (Providers page and stream warnings)
     PROVIDER_STUBS = ("const esc = (s) => String(s); const icon = () => ''; const fmtInt = String; const fmtAgo = () => 'now';"
-                      "const switchHtml = () => ''; const redact = (u) => u;")
+                      "const switchHtml = () => '';")
 
     def provider_card(self, provider):
         fn = re.search(r"^function cardHtml\(.*?^}\n", source("providers.js"), re.S | re.M).group(0)
-        return run(self.PROVIDER_STUBS + fn + "console.log(JSON.stringify(cardHtml(%s)))" % json.dumps(provider))
+        redact = re.search(r"^const redact = .*?^};", source("providers.js"), re.S | re.M).group(0)
+        return run(self.PROVIDER_STUBS + redact + fn + "console.log(JSON.stringify(cardHtml(%s)))" % json.dumps(provider))
 
     def fc_provider(self, **extra):
         return dict({"id": "p9", "name": "FastChannels", "type": "fastchannels", "server": "http://fc:5523", "format": "hls",
@@ -319,13 +320,27 @@ console.log(JSON.stringify(body));""")
         self.assertIn('aria-label="Remove bridge 1"', form)
         self.assertIn('aria-label="Remove bridge 2"', form)
         self.assertIn('value="ts" selected', form)
-        for html in (form, self.provider_card(provider)):
-            self.assertIn("http://wv/channels.m3u8", html)
-            self.assertIn("http://fc/mixed", html)
-            self.assertNotIn("mixed/channels.m3u8", html)
+        self.assertIn("http://wv/channels.m3u8", form)
+        self.assertIn("http://fc/mixed", form)
+        self.assertNotIn("mixed/channels.m3u8", form)
+        html = self.provider_card(self.fc_provider(bridges=[
+            {"url": "http://fc/feeds/peacock/m3u/charon/mixed?token=secret"},
+            {"url": "http://fc/feeds/sports/m3u/charon/mixed"},
+            {"url": "http://fc/private-key/channels.m3u8"}]))
+        self.assertIn("http://fc · peacock", html)
+        self.assertIn("http://fc · sports", html)
+        self.assertNotIn("secret", html)
+        self.assertNotIn("private-key", html)
         # the dialog hides Xtream and M3U-only fields and the lines editor for this type
         self.assertIn("data-fc", fc)
         self.assertIn("[data-lines]", src)
+
+    def test_superseded_refresh_has_no_stream_count(self):
+        fn = re.search(r"^function drawRefresh\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
+        html = run(self.PROVIDER_STUBS + "const el = {}, root = {}, $ = () => el;" + fn +
+                   'drawRefresh({p1:{provider:"p1",state:"superseded"}});console.log(JSON.stringify(el.innerHTML));')
+        self.assertIn("Settings changed", html)
+        self.assertNotIn("undefined streams", html)
 
     def test_provider_address_hides_credentials_and_query(self):
         fn = re.search(r"^const redact = .*?^};", source("providers.js"), re.S | re.M).group(0)

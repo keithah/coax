@@ -159,7 +159,7 @@ their last-seen time on the next start).
    provider's DRM bridge plays uses only its assigned line). Each playlist has a stable line ID
    (`bridge`, `bridge-2`, etc.) and a separate tune limit. Plain channels use the default line.
    `Hub._lines(provider, stream_id)` and `fastchannels.line_serves` enforce this at tune, Switch and
-   `_move_line`. A failover between bridge lines holds the destination slot once reported.
+   `_move_line`. A failover onto or off a bridge, including between bridges, holds the destination slot once reported.
    The hub starts playback and returns a `Session`
    (`Hub.open()` returns just that). With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
    "We've reached our stream limit", paced, then the stream ends); an unknown or disabled channel gets 503.

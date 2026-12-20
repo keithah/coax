@@ -91,6 +91,11 @@ async function move(p, step) {
 function cardHtml(p) {
   const lines = p.lines || [];
   const bridges = p.bridges || [];
+  // Show only a known feed slug. Arbitrary playlist paths and queries can contain credentials.
+  const bridgeLabel = (url) => {
+    const slug = String(url).split(/[?#]/, 1)[0].match(/\/feeds\/([a-z0-9_-]+)\/m3u\//i)?.[1];
+    return slug ? `${redact(url)} · ${slug}` : redact(url);
+  };
   const slots = lines.reduce((a, l) => (a === Infinity || !Number(l.max_streams) ? Infinity : a + Number(l.max_streams)), 0);
   const cat = p.catalog || {};
   const r = p.refresh || {};
@@ -118,7 +123,7 @@ function cardHtml(p) {
           <span class="badge">${typeLabel}</span><span class="badge">${esc((p.format || "hls").toUpperCase())}</span>${on ? state : `<span class="badge badge-warn"><span class="dot"></span>Off</span>`}${expires}</div>
         <div class="faint small mono ellip" style="margin-top:4px">${esc(redact(host || ""))}</div>
         ${r.state === "error" && r.error ? `<div class="small" style="color:var(--bad);margin-top:6px">${esc(r.error)}</div>` : ""}
-        ${fc ? bridges.map((bridge, index) => `<div class="faint small mono ellip" style="margin-top:4px">DRM bridge ${index + 1}, ${fmtInt(Number(bridge.max_streams) || 1)} tune${Number(bridge.max_streams) === 1 ? "" : "s"}: ${esc(redact(bridge.url))}</div>`).join("") : ""}
+        ${fc ? bridges.map((bridge, index) => `<div class="faint small mono ellip" style="margin-top:4px">DRM bridge ${index + 1}, ${fmtInt(Number(bridge.max_streams) || 1)} tune${Number(bridge.max_streams) === 1 ? "" : "s"}: ${esc(bridgeLabel(bridge.url))}</div>`).join("") : ""}
         ${fcLine}
         ${r.vanished_count ? `<div class="small" style="color:var(--warn);margin-top:6px">${fmtInt(r.vanished_count)} streams vanished in the last refresh. Affected channels are flagged on the Channels page.</div>` : ""}
       </div>
@@ -172,7 +177,9 @@ async function onClick(e) {
       busy(a, async () => {
         try {
           const r = await api.refreshProvider(p.id);
-          if (r && (r.ok === false || r.state === "error")) toast(`Refresh failed: ${p.name}`, r.error || "The old catalog is kept.", "bad");
+          if (r?.state === "superseded") toast("Settings changed", "Discarded the previous catalog request.", "info");
+          else if (r?.state === "running") toast("Refresh in progress", p.name, "info");
+          else if (r && (r.ok === false || r.state === "error")) toast(`Refresh failed: ${p.name}`, r.error || "The old catalog is kept.", "bad");
           else toast(`Refreshed ${p.name}`, r ? `${fmtInt(r.streams)} streams, ${fmtInt(r.added || 0)} new, ${fmtInt(r.vanished_count || 0)} vanished` : "", "ok");
           invalidate("providers");
           await load();

@@ -666,7 +666,7 @@ def fetch_catalog(provider, save=True, pending=None):
         else:
             catalog_guide = resolved.get("xmltv_id") or feed.get((num, name), "") or bridge_tvg
         play = bridge.get(sid) or resolved.get("play_url") or ""
-        fmt = formats.get(owners.get(sid), "auto")
+        fmt = formats[owners[sid]] if sid in owners else "hls"
         logo = channel.get("logo_display_url") or ""
         drm_block = _catalog_drm(root, resolved) if sid in bridge else {}
         streams.append({

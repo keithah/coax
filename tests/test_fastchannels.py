@@ -381,6 +381,13 @@ class CatalogTests(unittest.TestCase):
             tv["number_pinned"] = True
             self.assertNotIn("&TV", self.streams())
 
+    def test_plain_channel_keeps_hls_for_numeric_and_ts_preview_paths(self):
+        for path in ("/play/source/2709", "/preview/2709.ts"):
+            fastchannels.save_state("p9", {"resolved": {"2709": {"play_url": path}}})
+            stream = self.streams()["A&E"]
+            self.assertTrue(stream["url"].endswith(path))
+            self.assertEqual(providers.stream_format(self.provider, stream), "hls")
+
     def test_generic_playlist_numeric_path_format_and_invalid_port(self):
         body = self.BRIDGE_M3U.replace("http://wvb.local:8765/fc/s/tv/playlist.m3u8",
                                       "http://remote/play/sports/99999.ts")
