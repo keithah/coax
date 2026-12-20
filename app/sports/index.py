@@ -767,6 +767,15 @@ def _refresh(config, now, fns, sleep, on_publish=None):
         # Keep even an expired stop while its fixture is in raw. Losing it on the next refresh
         # would bring back a short card until its estimated end, or restore an older saved channel.
         clocks, active = {}, []
+        # A result can remove the game before the Guide's estimate runs out. Keep the
+        # confirmed end for its exact feeds, without putting the game back on the schedule.
+        for g in built.pop("finished_cards"):
+            card = dict(g, final=False, stop=None)
+            saved = _restore_card(card, times)
+            stop = card.pop("guide_stop", None)
+            if (saved.get("feeds") and stop is not None and g.get("stop") in (None, stop)
+                    and stop <= now < (estimated_card_end(card) or 0)):
+                clocks[g["key"]] = saved
         for g in built["games"]:
             open_card = _open_card(g)
             if open_card:
@@ -1047,10 +1056,15 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
                 buckets[k].append(group)
         group["members"].append((g, lkey, tkeys))
 
+    finished_cards = []
+
     def current(group):
         # A finished card will never need the longer window reserved for finding its main broadcast.
         if not any(g.get("final") for g, _, _ in group["members"]):
             return True
+        for g, league, _ in group["members"]:
+            if g["sport"] == "Combat":
+                finished_cards.append(dict(g, key="%s:%s" % (g["source"], g["id"]), league_key=league))
         return any((end(g) if whole_card(g) else last(g)) >= now for g, _, _ in group["members"])
     groups = [group for group in groups if current(group)]
     _join_numbers(groups)
@@ -1159,7 +1173,7 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
     # Keep the original fixture for ID lookups even when another schedule supplied the display time and names.
     fixtures = {str(g["id"]): g for g in source_games if g["source"] == "thesportsdb"}
     return {"leagues": leagues, "teams": teams, "aliases": aliases, "games": games, "filed": espn_filed,
-            "fixtures": fixtures}
+            "fixtures": fixtures, "finished_cards": finished_cards}
 
 
 _SURROGATES = re.compile("[\ud800-\udfff]")
@@ -1270,8 +1284,12 @@ def event_details():
                     estimate = estimated_card_end(game)
                     if estimate is not None:
                         card = (estimate, "main_start" in game)
+            saved = times.get(game_key) if final else None
             for key in _event_feeds(refs):
-                live.add(game_key)
+                if not isinstance(saved, dict) or not isinstance(saved.get("feeds"), list):
+                    live.add(game_key)
+                elif list(key) in saved["feeds"]:
+                    continue  # a final row still in the schedule gets its confirmed stop below
                 add(key, start, sport, desc, image, card, guide_stop)
         for game_key, saved in times.items():
             if game_key in live or not isinstance(saved, dict) or not isinstance(saved.get("feeds"), list):

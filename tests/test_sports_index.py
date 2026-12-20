@@ -970,6 +970,53 @@ class SportsIndexTest(unittest.TestCase):
         self.assertNotIn("guide_stop", replacement)
         self.assertNotIn(key, index.event_details())
 
+    def test_final_keeps_the_short_broadcast_stop_only_until_the_guide_estimate(self):
+        from app import config
+        from app.guide import eventindex, index as listings
+        from app.sports import channels
+
+        start, main, stop, fallback = (NOW + h * H for h in (1, 3, 5, 7))
+        fight = dict(SDB, league="UFC", league_id="ufc", sport="Combat", title="UFC 334", start=start, teams=[])
+        moved = dict(fight, id="901", title="UFC 335")
+        self.fakes.sdb = {"20261211": [fight, moved]}
+        row = {"provider": "P", "stream_id": "7", "name": "PPV US 07: UFC 334 (Main Card) @ 11 Dec 04:00 PM ET",
+               "evidence": True}
+        other = dict(row, stream_id="8", name="PPV US 08: UFC 335 (Main Card) @ 11 Dec 04:00 PM ET")
+        key = ("P", "7", row["name"])
+        cfg = {"providers": [{"id": "P"}], "sports": {"guide": [{"kind": "game", "key": "thesportsdb:900"}]}}
+
+        def matched(config, games):
+            for g in games:
+                if g["sport"] == "Combat":
+                    g.update(main_start=main, guide_stop=stop)
+            return {"thesportsdb:900": [row], "thesportsdb:901": [other]}
+
+        with mock.patch.object(config, "DATA_DIR", self.dir), mock.patch("app.guide.xmltv.refresh_events"):
+            self.fakes.match = matched
+            self.refresh(start)
+            self.assertEqual(index.event_details()[key][5:], ((fallback, True), stop))
+            self.assertEqual(index.event_details()[("P", "8", other["name"])][6], stop)
+            self.assertEqual(channels.plan(cfg, start)["6000"]["end"], stop)
+            fight.update(final=True, stop=stop)
+            moved.update(final=True, stop=stop, start=start + H // 2)  # different fixture with the same ID
+            self.fakes.match = lambda *args: {"thesportsdb:900": [row]}
+            self.refresh(stop)
+            self.assertEqual(index.event_details()[key][6], stop)
+            self.fakes.match = lambda *args: {}
+            for at in (stop + H // 2, stop + H):
+                self.refresh(at)
+                self.assertEqual(index.followed([], [], ["thesportsdb:900"]), [])
+                self.assertEqual(channels.plan(cfg, at), {})
+            with mock.patch("app.providers.catalog.load", return_value={"streams": [row, other]}):
+                eventindex.rebuild(cfg, datetime.datetime.fromtimestamp(at, datetime.timezone.utc))
+            with listings.open_reader("events") as reader:
+                shows = reader.programs(["P/7", "P/8"], at, fallback)
+                self.assertTrue(shows.get("P/8"))
+                self.assertFalse(shows.get("P/7"))
+            self.assertEqual(index.event_details()[key][6], stop)
+            self.refresh(fallback)
+            self.assertNotIn(key, index.event_details())
+
     def test_new_schedule_with_same_id_discards_main_time(self):
         fight = dict(SDB, league="Boxing", league_id="boxing", sport="Combat", title="Devin Haney vs Liam Paro",
                      start=NOW + 4 * H, teams=[])
