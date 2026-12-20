@@ -252,10 +252,12 @@ def _preview(e, comp, sport, final):
 def _espn_game(e, sport, lg):
     """A normalized game of a scoreboard or header event; lg is its league (from _league), or None."""
     comp = (e.get("competitions") or [e])[0]
-    # a header event's "status" is text ("post"); its object is fullStatus
-    status = next((s for s in (comp.get("status"), e.get("status"), e.get("fullStatus")) if isinstance(s, dict)),
-                  {}).get("type") or {}
     label = taxonomy.sport_of("espn", sport)
+    # A finished or canceled bout says nothing about the rest of the card.
+    multi = label == "Combat" and len(e.get("competitions") or []) > 1
+    # a header event's "status" is text ("post"); its object is fullStatus
+    statuses = (None if multi else comp.get("status"), e.get("status"), e.get("fullStatus"))
+    status = next((s for s in statuses if isinstance(s, dict)), {}).get("type") or {}
     start = _unix(e.get("date") or comp.get("date"))
     if not label or start is None or not e.get("id"):
         return None
