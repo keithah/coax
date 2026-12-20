@@ -403,6 +403,10 @@ class SportsIndexTest(unittest.TestCase):
         (g,) = index._build(raw, NOW + 3.5 * H)["games"]
         self.assertEqual((g["key"], g["final"], g["details"]["desc"]), ("espn:1", True, "At Otter Arena."))
         self.assertEqual(index._build(raw, NOW + 4 * H + 1)["games"], [])
+        other["start"] += 15 * 60
+        (g,) = index._build(raw, NOW + 4 * H + 6 * 60)["games"]
+        self.assertEqual((g["key"], g["final"], g["details"]["desc"]), ("espn:1", True, "At Otter Arena."))
+        self.assertEqual(index._build(raw, other["start"] + 4 * H + 1)["games"], [])
         other["teams"] = PREM["teams"]
         self.assertEqual([g["key"] for g in index._build(raw, NOW + 3.5 * H)["games"]], ["justwatch:9"])
 

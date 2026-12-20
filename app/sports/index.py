@@ -724,10 +724,10 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
     # two games left would otherwise take the venue of those
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
     everything = [_espn_country(g) if g["source"] == "espn" else g for g in source_games if g.get("sport")]
-    # A second schedule can still show a game during the overtime hour after ESPN says final.
-    # Keep the final result in the merge or the game comes back as a new live channel without its details.
+    # Another schedule may start up to NEAR later and include overtime. Keep ESPN's final through
+    # grouping so the game never comes back as a live channel. Drop expired singletons below.
     source_games = [g for g in everything if last(g) >= now or
-                    (g.get("final") and len(g.get("teams") or []) == 2 and last(dict(g, final=False)) >= now)]
+                    (g.get("final") and len(g.get("teams") or []) == 2 and last(dict(g, final=False)) + NEAR >= now)]
     # TheSportsDB names where a game is played: its league takes one country (_sportsdb_countries)
     filed, espn_filed = _sportsdb_countries(everything, filed)
     source_games = [dict(g, country=filed[g["league_id"]], kind=g.get("kind") if filed[g["league_id"]]
