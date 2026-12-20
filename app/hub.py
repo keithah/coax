@@ -2254,14 +2254,12 @@ class Hub:
                                   if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
                         if s is None or s.closed or (session is not None and s is not session):
                             raise LookupError("this channel is not playing")
-                    # Within the session's provider when its line can play the stream: a FastChannels channel played
-                    # through the DRM bridge needs the bridge line (and back), which this treats as another provider.
-                    # Replacing a bridge playlist retires its line ID. Reserve its replacement before
-                    # releasing the old slot, just as when switching between two configured tuners.
+                    # A line can be disabled or removed while playing. Reserve a replacement just as
+                    # when a FastChannels stream needs a different bridge line on the same provider.
                     own_line = next((l for l in provider.get("lines") or []
                                      if l.get("id") == s.line_id and l.get("enabled", True)), None)
-                    same = provider_id == str(s.provider_id) and (provider.get("type") != "fastchannels"
-                           or (own_line is not None and self._line_serves(provider, own_line, stream_id)))
+                    same = (provider_id == str(s.provider_id) and own_line is not None
+                            and self._line_serves(provider, own_line, stream_id))
                     reuse = False
                     if same:
                         line = own_line
@@ -2279,7 +2277,7 @@ class Hub:
                     break
                 # A browser watch on that provider gives its line up, then the switch looks again.
                 usable = self._usable_lines([(provider, stream_id)])
-                if attempt or same or not self._evict_watch({provider_id}, s.name, owner, lines=usable):
+                if attempt or not self._evict_watch({provider_id}, s.name, owner, lines=usable):
                     raise ValueError("no free line on that stream's provider")
                 evicted = True
         finally:

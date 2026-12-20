@@ -1133,6 +1133,28 @@ class HandSwitchTest(unittest.TestCase):
     def setUp(self):
         hubmod.RESTART_DELAY = 0.05
 
+    def test_switch_replaces_a_disabled_or_removed_line_on_the_same_provider(self):
+        for removed in (False, True):
+            with self.subTest(removed=removed):
+                cfg = config([provider("p1", 1, 1)], [channel(1, [("p1", "a"), ("p1", "b")])])
+                h, _ = make(cfg)
+                s = h.open("uuid-1", "ip", "ua")
+                self.addCleanup(s.close)
+                lines = cfg["providers"][0]["lines"]
+                if removed:
+                    lines.pop(0)
+                else:
+                    lines[0]["enabled"] = False
+                held = []
+                with mock.patch.object(s, "proc", object()), \
+                        mock.patch.object(s, "_kill", side_effect=lambda *a, **kw: held.append(h.busy_lines("p1"))):
+                    h.switch(1, 0, "p1", "b")
+                self.assertEqual(held, [{"l1", "l2"}])
+                self.assertEqual((s.line_id, s.url), ("l2", "fake://p1/l2/b"))
+                self.assertEqual(h.busy_lines("p1"), {"l2"})
+                s.close()
+                self.assertEqual(h.busy_lines("p1"), set())
+
     def test_old_line_held_until_old_engine_is_dead(self):
         cfg = config([provider("a", 1), provider("b", 1)],
                      [channel(1, [("a", "s1"), ("b", "s2")]), channel(2, [("a", "s3")])])
