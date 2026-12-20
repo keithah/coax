@@ -250,6 +250,33 @@ class GameOutputs(unittest.TestCase):
         self.assertIn('<channel id="coax-game-6000">', text)
         self.assertEqual(text.count('channel="coax-game-6000"'), 2)
 
+    def test_whole_card_keeps_its_channel_through_the_late_bouts(self):
+        from app.guide import xmltv
+        from app.sports import channels
+        start = 1797717600   # Dec 19, 2026 22:00 UTC. The main PPV starts at 01:00 UTC.
+        during = start + 5 * H + 6 * 60
+        cfg = config()
+        cfg["sports"]["guide"] = [{"kind": "league", "key": "l/box"}]
+        card = {"key": "fight", "sport": "Combat", "league_key": "l/box", "league": {"name": "Boxing"},
+                "start": start, "main_start": start + 3 * H, "stop": None, "title": "Devin Haney vs Liam Paro", "teams": [],
+                "sources": [{"provider": "p1", "stream_id": "11", "name": "Haney vs. Paro"}]}
+        with mock.patch("app.guide.xmltv.refresh_events"):
+            first = channels.plan(cfg, start, games=[card])["6000"]
+            # A refresh at 03:06 and then a missing schedule must keep the same tune.
+            for games in ([card], []):
+                plan = channels.plan(cfg, during, games=games)
+                self.assertIn("6000", plan)
+                self.assertEqual(plan["6000"]["channel_id"], first["channel_id"])
+                self.assertEqual(plan["6000"]["streams"], [{"provider": "p1", "stream_id": "11"}])
+            with mock.patch("time.time", return_value=during):
+                self.assertIn("/stream/game-6000.ts", output.m3u(cfg, "main"))
+                _, programs = xmltv.game_entries(cfg, "main")
+                self.assertEqual((programs[-1].get("start"), programs[-1].get("stop")),
+                                 ("20261219220000 +0000", "20261220050000 +0000"))
+            self.assertTrue(channels.find(uuid="game-6000", now=start + 7 * H - 1))
+            self.assertFalse(channels.find(uuid="game-6000", now=start + 7 * H))
+            self.assertEqual(channels.plan(cfg, start + 7 * H, games=[card]), {})
+
     def test_xmltv_fight_card_parts_are_programs(self):
         from app.guide import xmltv
         start = int(NOW // 60 * 60) + H

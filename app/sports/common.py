@@ -9,6 +9,7 @@ import unicodedata
 import zoneinfo
 
 GENERIC_HOURS = 3.0          # an event of no known league
+PPV_HOURS = 4                # from the start of the main broadcast, including delays
 OVERTIME = datetime.timedelta(hours=1)   # a game stays listed this long past its expected end (overtime, delays)
 CLOCK_NEAR = datetime.timedelta(minutes=30)    # a name with one team matches a game starting this close to its time
 
@@ -27,6 +28,7 @@ ZONES = {
 CARD_PART = (r"(?:early\s+)?prelim(?:s|inary(?:\s+card)?)?|main\s*card|multi[\s-]?view|weigh[\s-]?ins?"
              r"|press\s+conference|countdown|embedded")
 _CARD_PART = re.compile(r"\b(?:%s)\b" % CARD_PART, re.I)
+FIGHT_PART = re.compile(r"\b(?:prelims?|preliminar(?:y|ies)|under[\s-]?card|(?:pre|post)[\s-]?fight)\b", re.I)
 _SIDES = re.compile(r"\s+(?:vs\.?|v\.?|versus|x|at|@)\s+", re.I)
 
 _STOP = {"the", "fc", "sc", "cf", "afc", "club", "university", "of"}

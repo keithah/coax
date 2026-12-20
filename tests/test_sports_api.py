@@ -152,6 +152,18 @@ class SportsApiCase(SportsBase):
         self.assertEqual(data["games"][1]["sources"], [])
         self.assertIsNone(data["games"][1]["watch"])
 
+    def test_whole_card_estimate_keeps_the_schedule_stop_unknown(self):
+        card = {"key": "g", "sport": "Combat", "league": {"name": "Boxing"}, "title": "Devin Haney vs Liam Paro",
+                "teams": [], "sources": [], "start": self.now, "stop": None}
+        self.assertEqual(servermod.sports_game(card)["estimated_end"], self.now + 7 * H)
+        self.assertEqual(servermod.sports_game(dict(card, title="UFC 334: Main Card"))["estimated_end"], self.now + 4 * H)
+        card["main_start"] = self.now + 2 * H
+        shown = servermod.sports_game(card)
+        self.assertIsNone(shown["stop"])
+        self.assertEqual(shown["estimated_end"], self.now + 6 * H)
+        for change in ({"stop": self.now + H}, {"title": "UFC 334 Prelims"}, {"final": True}, {"timed": False}):
+            self.assertNotIn("estimated_end", servermod.sports_game(dict(card, **change)), change)
+
     def test_watch_is_the_best_source_that_is_not_4k(self):
         def src(sid, name):
             return {"provider": "p1", "provider_name": "One", "provider_kind": "iptv", "stream_id": sid, "name": name}

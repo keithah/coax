@@ -153,6 +153,27 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(guide.end(t20), 5 * H)
         self.assertEqual(guide.end(game("g", 0, sport="Cricket")), 9 * H)
 
+    def test_whole_card_ends_four_hours_after_the_main_broadcast(self):
+        card = dict(game("fight", NOW, league="l/box", teams=(), sport="Combat"), title="Devin Haney vs Liam Paro")
+        self.assertEqual(guide.end(card), NOW + 7 * H)    # no main broadcast found
+        timed = dict(card, main_start=NOW + 2 * H + 1800)
+        self.assertEqual(guide.end(timed), NOW + 6 * H + 1800)
+        self.assertEqual(guide.end(dict(card, main_start=NOW + 4 * H)), NOW + 8 * H)
+        self.assertEqual(guide.end(dict(timed, title="UFC 334 Main Card")), NOW + 4 * H)
+        self.assertEqual(guide.end(dict(timed, final=True)), NOW + 3 * H)
+        self.assertEqual(guide.end(dict(timed, stop=NOW + 2 * H)), NOW + 3 * H)
+        self.assertEqual(guide.end(dict(timed, timed=False)), NOW + 4 * H)
+        self.assertEqual(guide.end(dict(card, teams=game("g", NOW)["teams"])), NOW + 4 * H)
+        for part in ("Early Prelims", "Preliminaries", "Undercard", "Main Card", "Multiview", "Weigh-ins"):
+            self.assertEqual(guide.end(dict(card, title="UFC 334: " + part)), NOW + 4 * H, part)
+
+    def test_a_whole_card_estimate_does_not_pull_in_later_unrelated_parts(self):
+        card = game("fight", NOW, league="l/box", teams=(), sport="Combat")
+        parts = [dict(card, key="pre", title="North Hall Prelims"),
+                 dict(card, start=NOW + H, title="North Hall"),
+                 dict(card, key="other", start=NOW + 6 * H, title="South Hall Main Card")]
+        self.assertEqual(guide.cards(parts), {"pre": "pre", "fight": "pre"})
+
     def test_a_final_game_ends_without_the_overtime_and_never_sooner(self):
         g = dict(game("g", NOW - H), final=True)                    # football: expected end NOW + 1 h, + 1 h overtime
         self.assertEqual((guide.end(g), guide.end(game("g", NOW - H))), (NOW + H, NOW + 2 * H))

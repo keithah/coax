@@ -4,6 +4,8 @@
 A game is chosen when its league is in config["sports"]["guide"] or one of its teams is (a team covers every
 competition it plays in; "by" says which, the team winning). A chosen game holds a channel from 24 hours before its
 start (its "from") to its expected end: its own stop, else the start plus its sport's length, plus common.OVERTIME.
+A fight card with no stop or final runs four hours from the main broadcast, or CARD_HOURS in all when its
+main start is unknown. Both limits already include time for delays.
 A game ESPN marks final (the index's "final") ends without the overtime: its channel goes at the first plan after
 ESPN said so, never before the expected end minus the overtime (a viewer can still be watching the post-game).
 
@@ -49,6 +51,8 @@ FIRST, LAST = 6000, 6299         # the reserved pool (D5)
 AHEAD = 24 * 3600                # a game's channel appears this long before its start
 WINDOW = 24 * 3600               # the cap's window
 OVERTIME = int(common.OVERTIME.total_seconds())
+CARD_HOURS = 7      # match window and fallback from the first prelims when the main start is unknown
+MAIN_CARD = re.compile(r"\bmain[\s-]*card\b", re.I)
 HOURS = {"Unamerican Football": 2, "American Football": 3.5, "Tennis": 12, "Golf": 12}   # tennis, golf: day blocks
 CRICKET_SHORT = re.compile(r"\b(?:t20i?|t10|twenty20|hundred)\b")
 MESSAGE = ("%s to %s would have %d game channels. coax allows %d at any one time: Channels DVR lists only the first "
@@ -64,10 +68,31 @@ def hours(game):
     return HOURS.get(game.get("sport"), common.GENERIC_HOURS)
 
 
-def end(game):
-    """When the game's channel ends: its stop, else its start plus its sport's length, plus OVERTIME unless ESPN
-    has marked it final."""
+def estimated_card_end(game):
+    """Four hours from the main broadcast, including delays. A whole card may start at the undercard."""
+    if game.get("sport") != "Combat" or not game.get("timed", True) or game.get("stop") or game.get("final"):
+        return None
+    title = game.get("title") or ""
+    if common.FIGHT_PART.search(title) or common._CARD_PART.search(MAIN_CARD.sub(" ", title)):
+        return None
+    start = int(game["start"])
+    main = start if MAIN_CARD.search(title) else game.get("main_start")
+    if isinstance(main, (int, float)) and start <= main <= start + CARD_HOURS * 3600:
+        return int(main) + common.PPV_HOURS * 3600
+    if title.strip() and not game.get("teams"):
+        return start + CARD_HOURS * 3600
+    return None
+
+
+def base_end(game):
+    """Ordinary end for matching and grouping. Keeping a channel longer must not join unrelated events."""
     return int(game.get("stop") or game["start"] + hours(game) * 3600) + (0 if game.get("final") else OVERTIME)
+
+
+def end(game):
+    """The channel's end. A card estimate already includes the allowance for delays."""
+    estimate = estimated_card_end(game)
+    return estimate if estimate is not None else base_end(game)
 
 
 # A motorsport game's session, from its title. TheSportsDB lists each session as its own event ("Spanish Grand Prix
@@ -182,10 +207,10 @@ def cards(games):
                 and not (nums and card["nums"] and nums.isdisjoint(card["nums"]))
                 and (_stem(g) and _stem(g) in card["stems"] or g["start"] < card["end"] and card["parts"]
                      and common._CARD_PART.search(g.get("title") or ""))):
-            card["end"], card["stems"] = max(card["end"], end(g)), card["stems"] | {_stem(g)}
+            card["end"], card["stems"] = max(card["end"], base_end(g)), card["stems"] | {_stem(g)}
             card["nums"] |= nums
         else:
-            card = {"key": g["key"], "league": g.get("league_key"), "start": g["start"], "end": end(g),
+            card = {"key": g["key"], "league": g.get("league_key"), "start": g["start"], "end": base_end(g),
                     "stems": {_stem(g)}, "nums": nums,
                     "parts": bool(common._CARD_PART.search(g.get("title") or ""))}
         out[g["key"]] = card["key"]

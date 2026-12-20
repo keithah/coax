@@ -928,6 +928,10 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     if g.get("sport") == "Motorsport":
         more = {"session": lazy("app.sports.guide").session(g)}
         league = {"sessions": (picked or {}).get(g["league"].get("key"))}
+    elif g.get("sport") == "Combat":
+        estimate = lazy("app.sports.guide").estimated_card_end(g)
+        if estimate is not None:
+            more["estimated_end"] = estimate
     if (g.get("details") or {}).get("desc"):
         more["desc"] = g["details"]["desc"]
     if (g.get("details") or {}).get("image"):

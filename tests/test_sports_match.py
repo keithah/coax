@@ -448,6 +448,12 @@ class TeamlessTest(unittest.TestCase):
         self.assertEqual(self.ids(event("gt", "Grant Thornton Invitational", thu, "Golf", stop=thu + 3 * 86400)),
                          [(10, True)])
 
+    def test_late_main_broadcast_does_not_widen_the_card_match_window(self):
+        fight = dict(event("x", "Devin Haney vs Liam Paro", UFC), main_start=UFC + 4 * 3600)
+        cats = {3: {"streams": [stream(1, "DAZN US 01: Haney vs. Paro @ 12 Dec 08:00 PM ET"),
+                                stream(2, "DAZN US 02: Haney vs. Paro @ 13 Dec 12:30 AM ET")]}}
+        self.assertEqual([s["stream_id"] for s in find([fight], cats)["x"]], [1])
+
     def test_surname_match_checks_show_prefix_and_accepts_quality_notes(self):
         fight = event("x", "Devin Haney vs Liam Paro", UFC)
         for label, note, matches in (("PPV", " (HD)", True), ("Prelims", "", False),

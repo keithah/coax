@@ -2470,6 +2470,11 @@ without two teams, the competition and event name must agree, including the sess
 listing's own program id is never written into coax's guide, so a Channels DVR pass for the original airing does not
 also record the game channel.
 
+For a pay-per-view fight with no scheduled end or final result, coax keeps the game channel for four
+hours from the start of the main card. If the undercard starts at 2 PM and the main broadcast starts
+at 5 PM, the channel stays up until 9 PM. When the schedule lists the whole card and coax cannot find
+the main broadcast time, it allows seven hours from the listed start. Both estimates include time for delays.
+
 ESPN and TheSportsDB fill in missing descriptions and pictures on the game and its *Upcoming* program.
 Along with the venue, a game can show the teams' records and rankings, the football week or the playoff round.
 MMA cards list bouts and weight classes. Wrestling cards list whole matchups and skip unannounced opponents.

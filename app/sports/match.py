@@ -13,7 +13,7 @@ find(config, games) returns {game_key: [source]} where a source is
   A tagged slot's bare time uses the same first-seen day and group zone as the Guide.
   A game without two sides (a card, a race, a tournament) is found by its event's name instead (_event_words):
   an event row or guide program whose event text has every word of it and whose time is within the game, from
-  CLOCK_NEAR before its start to its end (app.sports.guide.end; a fight card CARD_HOURS), never a show around a
+  CLOCK_NEAR before its start to its end (app.sports.guide.base_end; a fight card CARD_HOURS), never a show around a
   card (NOT_CARD: weigh-ins, countdown). A fight named solely for two fighters also matches a dated row
   naming just their surnames. Its broadcasters count as for any game.
 
@@ -30,7 +30,8 @@ from app.guide import events, gracenote
 from app.providers import is_enabled
 
 from . import common
-from .guide import end
+from .common import FIGHT_PART
+from .guide import CARD_HOURS, base_end
 
 KINDS = {"xtream": "iptv", "m3u": "iptv", "fastchannels": "fastchannels", "hdhomerun": "hdhomerun",
          "dvrhdhr": "hdhomerun"}   # DVR-proxied tuner plays and matches like the direct tuner
@@ -84,9 +85,7 @@ HEAD = re.compile(r":| - | \| ")
 # Shows around a fight card that are not the card (the prelims and a multiview are); never proof of a teamless game
 # unless its own title says so. Two-team matching never reads these.
 NOT_CARD = re.compile(r"\b(?:weigh[\s-]?ins?|press\s+conference|countdown|embedded)\b", re.I)
-FIGHT_PART = re.compile(r"\b(?:prelims?|preliminar(?:y|ies)|under[\s-]?card|(?:pre|post)[\s-]?fight)\b", re.I)
 FIGHT_FEED = re.compile(r"(?:hd|sd|fhd|uhd|4k|1080p?|720p?|english|(?:en |in )?(?:%s))" % events.LANGUAGE, re.I)
-CARD_HOURS = 7      # a card from its first prelims: UFC 335's main card began 4 h after (Dec 12, 2026: 5 and 9 PM ET)
 
 
 def is_uhd(stream):
@@ -418,12 +417,12 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
                     hits.append((rec, True, EVENT, "event %s" % parsed.get("event", rec["name"])))
         ahead = game["start"] - now.timestamp()
         read_guide = guide and (0 <= ahead <= GUIDE_AHEAD or
-                                (on_program and ahead < 0 and not game.get("final") and now.timestamp() < end(game)))
+                                (on_program and ahead < 0 and not game.get("final") and now.timestamp() < base_end(game)))
         programs = _guide(guide, streams, game, teams) if read_guide and len(teams) == 2 else []
         key = _event_key(game.get("title")) if len(teams) != 2 and game.get("timed", True) else None
         if key:
             # to its expected end even once a source says it is over, a card to its main card
-            lo, hi = game["start"] - int(common.CLOCK_NEAR.total_seconds()), end(dict(game, final=False))
+            lo, hi = game["start"] - int(common.CLOCK_NEAR.total_seconds()), base_end(dict(game, final=False))
             if game.get("sport") == "Combat":
                 hi = max(hi, game["start"] + CARD_HOURS * 3600)
             shows = None if NOT_CARD.search(game.get("title") or "") else NOT_CARD

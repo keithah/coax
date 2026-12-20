@@ -7,7 +7,7 @@ import { api } from "../api.js";
 import { $, esc, icon, shortProvider, fmtAgo, fmtInt, emptyState, logo, openModal, switchHtml, toastError } from "../ui.js";
 
 const SOURCE = { espn: "ESPN", justwatch: "JustWatch", thesportsdb: "TheSportsDB" };
-// shortcut: a game without a stop time reads LIVE for 3 h after its start; drop it when every source sends a stop.
+// A game without a stop or a server estimate reads LIVE for 3 h after its start.
 const LIVE_FOR = 3 * 3600;
 const SESSIONS = [["practice", "Practice"], ["sprint", "Sprint"], ["qualifying", "Qualifying"], ["race", "Race"]];
 
@@ -568,10 +568,9 @@ export function scheduleHtml(d) {
   return `<div class="sp-days">${strip}</div>${st.picking ? '<p class="faint small sp-pad">Loading...</p>' : body}`;
 }
 
-// an untimed game (a date with no clock; start is 12:00 UTC of that date) is never LIVE; a game ESPN marks final is over
-const isLive = (g, now = Date.now() / 1000) => g.timed !== false && !g.final && g.start <= now && now < (g.stop || g.start + LIVE_FOR);
 // an untimed game's start is 12:00 UTC of its date: it is not over until that date is over everywhere (as Record allows)
-const isOver = (g, now = Date.now() / 1000) => !!g.final || now >= (g.stop || g.start + (g.timed === false ? 86400 : LIVE_FOR));
+const isOver = (g, now = Date.now() / 1000) => !!g.final || now >= (g.stop || g.estimated_end || g.start + (g.timed === false ? 86400 : LIVE_FOR));
+const isLive = (g, now = Date.now() / 1000) => g.timed !== false && g.start <= now && !isOver(g, now);
 const dateOnly = (ts, opts) => new Date(ts * 1000).toLocaleDateString([], { ...opts, timeZone: "UTC" });
 
 // The watch page in its own tab, on the game's best stream (the server picks HD before 4K).

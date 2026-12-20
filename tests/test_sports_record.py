@@ -51,6 +51,13 @@ class RecordStoreTest(unittest.TestCase):
         self.assertTrue(record.requests(NOW)["espn:1"]["added"])
         self.assertEqual(record.requests(NOW + 5 * H), {})                # over: not listed
 
+    def test_record_request_ends_four_hours_after_the_main_card(self):
+        card = dict(game("fight", start=NOW), sport="Combat", teams=[], title="Devin Haney vs Liam Paro",
+                    main_start=NOW + 2 * H)
+        record.hold(card, added=True)
+        self.assertIn("fight", record.requests(NOW + 6 * H - 1))
+        self.assertEqual(record.requests(NOW + 6 * H), {})
+
     def test_failed_reports_a_reason_once_and_scheduled_clears_it(self):
         record.hold(game("espn:1"), added=False)
         self.assertTrue(record.failed("espn:1", "Channels DVR answered 500"))

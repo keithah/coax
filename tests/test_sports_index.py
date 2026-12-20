@@ -275,6 +275,16 @@ class SportsIndexTest(unittest.TestCase):
         self.assertFalse(details._same(fixture, dict(answer, start=fixture["start"] + D), "900"))
         self.assertFalse(details._same(dict(fixture, timed=True), answer, "900"))
 
+    def test_whole_boxing_card_survives_refresh_after_five_hours(self):
+        start = NOW + 4 * H   # 22:00 UTC, with the main PPV three hours later
+        self.fakes.sdb["20261211"] = [dict(SDB, id="901", sport="Combat", teams=[], league="Boxing", league_id="123",
+                                           title="Devin Haney vs Liam Paro", start=start)]
+        for now in (start, start + 5 * H + 6 * 60, start + 7 * H - 1):
+            self.refresh(now)
+            self.assertEqual([g["key"] for g in index.games(start, start + H)], ["thesportsdb:901"])
+        self.refresh(start + 7 * H + 1)
+        self.assertEqual(index.games(start, start + H), [])
+
     def test_confirmed_card_matches_only_its_original_date(self):
         row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
                "dateEvent": "2026-12-11", "strCountry": "United States"}
