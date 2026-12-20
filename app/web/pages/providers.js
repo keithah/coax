@@ -284,7 +284,7 @@ function editModal(p) {
         <div class="stack" style="grid-column:1/-1" data-fc>
           <div class="row row-wrap"><strong>DRM bridges</strong>
             <button type="button" class="btn btn-sm" data-add-bridge>Add bridge</button></div>
-          <span class="hint">Enter each full M3U playlist URL and its simultaneous tune limit. The first matching playlist wins. Use Auto for mixed playlists. Choose MPEG-TS for TS streams without an extension.</span>
+          <span class="hint">Enter each full M3U playlist URL and its simultaneous tune limit. The first matching playlist wins. Use Auto for mixed playlists. Choose MPEG-TS for TS-only streams without an extension or with an Xtream /live/ path.</span>
           <div class="stack" id="fBridges">${bridges.map(bridgeRow).join("")}</div>
         </div>
         <div class="field" data-m><label for="fM3u">M3U URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fM3u" value="${esc(d.m3u_url)}" placeholder="http://host/playlist.m3u"></div>
@@ -398,7 +398,10 @@ function editModal(p) {
       if (bridgeRefreshNeeded(p, saved)) {
         try {
           const result = await api.refreshProvider(p.id);
-          if (gen === pageGen && result?.ok === false) toast("Bridge refresh failed", result.error, "bad");
+          if (gen !== pageGen) return;
+          if (result?.ok === false) toast("Bridge refresh failed", result.error, "bad");
+          else if (result?.state === "running") toast("Refresh in progress", p.name, "info");
+          else if (result?.state === "superseded") toast("Settings changed", "Discarded the previous catalog request.", "info");
         } catch (err) { if (gen === pageGen) toastError("Bridge refresh failed", err); }
         if (gen === pageGen) await load();
       }

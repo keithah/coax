@@ -1235,6 +1235,15 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.addCleanup(fastchannels._bridged.pop, "p9", None)
         self.h, _ = make(self.cfg)
 
+    def test_tune_by_id_uses_bridge_format_without_catalog(self):
+        from unittest.mock import patch
+        from app.providers import catalog
+        self.fastchannels._bridged["p9"]["x"] = "http://fc/play/charon/123.ts"
+        with patch.object(catalog, "find_stream", return_value=None):
+            session = self.h.open("uuid-1", "ip", "ua")
+            self.addCleanup(session.close)
+            self.assertEqual((session.line_id, session.fmt), ("bridge", "ts"))
+
     def test_failover_between_bridges_holds_destination_until_close(self):
         fc = self.cfg["providers"][0]
         fc["lines"].append(dict(fc["lines"][-1], id="bridge-2", server="http://second"))

@@ -305,6 +305,31 @@ def forget_bridged(provider_id):
     _bridged.pop(str(provider_id), None)
 
 
+def bridge_format(play, hint):
+    """Use the same transport for catalog rows and tunes from persisted routes."""
+    # A numeric FastChannels path is not evidence of an Xtream TS stream.
+    # An Xtream-shaped path suggests an HLS alternative, but a TS-only
+    # bridge may not serve it. Only a literal playlist always requires HLS.
+    try:
+        path = urlsplit(play).path.lower().rstrip("/")
+    except ValueError:
+        return "hls"
+    auto_ts = hint == "auto" and path.endswith(".ts") and not m3u.has_hls_form(play)
+    return "ts" if not path.endswith(".m3u8") and (hint == "ts" or auto_ts) else "hls"
+
+
+def routed_format(provider, stream_id):
+    """A cached route can outlive the catalog or a format edit. Prefer its current tuner."""
+    routes = bridged(provider)
+    sid = str(stream_id)
+    if sid in routes:
+        owner = getattr(routes, "owners", {}).get(sid, BRIDGE_LINE)
+        for line in bridge_lines(provider):
+            if line["id"] == owner:
+                return bridge_format(routes[sid], line.get("bridge_format", "auto"))
+    return None
+
+
 def line_serves(provider, line, fc_id):
     return _serves(bridged(provider), line, str(fc_id))
 
@@ -681,16 +706,7 @@ def fetch_catalog(provider, save=True, pending=None):
         else:
             catalog_guide = resolved.get("xmltv_id") or feed.get((num, name), "") or bridge_tvg
         play = bridge.get(sid) or resolved.get("play_url") or ""
-        fmt = "hls"
-        if sid in owners:
-            hint = formats[owners[sid]]
-            # A numeric FastChannels path is not evidence of an Xtream TS stream.
-            # An Xtream-shaped path suggests an HLS alternative, but a TS-only
-            # bridge may not serve it. Only a literal playlist always requires HLS.
-            path = urlsplit(play).path.lower().rstrip("/")
-            auto_ts = hint == "auto" and path.endswith(".ts") and not m3u.has_hls_form(play)
-            if not path.endswith(".m3u8") and (hint == "ts" or auto_ts):
-                fmt = "ts"
+        fmt = bridge_format(play, formats[owners[sid]]) if sid in owners else "hls"
         logo = channel.get("logo_display_url") or ""
         drm_block = _catalog_drm(root, resolved) if sid in bridge else {}
         streams.append({
@@ -704,7 +720,7 @@ def fetch_catalog(provider, save=True, pending=None):
             "tvg_id": catalog_guide,
             "station_id": str(channel.get("gracenote_id") or ""),
             "url": _abs_url(root, play),
-            "format": "ts" if fmt == "ts" else "hls",
+            "format": fmt,
             "fc_state": reason,
             # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
             # only this (a bridge id saved as the guide would outlive FC's feed coming back).

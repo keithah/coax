@@ -50,6 +50,11 @@ def stream_format(provider, stream):
     if isinstance(stream, dict):
         fmt, url = stream.get("format") or "", stream.get("url") or ""
     elif stream is not None:
+        if _kind(provider) == "fastchannels":
+            from . import fastchannels
+            routed = fastchannels.routed_format(provider, stream)
+            if routed:
+                return routed
         cached = catalog.find_stream(provider.get("id"), str(stream)) or {}
         fmt, url = cached.get("format") or "", cached.get("url") or ""
     if _kind(provider) == "fastchannels":
