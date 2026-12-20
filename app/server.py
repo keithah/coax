@@ -450,14 +450,14 @@ class App:
             selected = set(provider.get("groups") or [])
             if "added_selected" not in report:
                 # Older catalog modules return only the catalog; work out the change report here.
-                previous = old_ids if old_ids is not None else set()
+                previous_ids = old_ids if old_ids is not None else set()
                 report = dict(report)
                 report["added"] = [str(s.get("stream_id")) for s in streams
-                                   if str(s.get("stream_id")) not in previous]
+                                   if str(s.get("stream_id")) not in previous_ids]
                 report["added_selected"] = [str(s.get("stream_id")) for s in streams
-                                            if str(s.get("stream_id")) not in previous
+                                            if str(s.get("stream_id")) not in previous_ids
                                             and s.get("group") in selected]
-                report["removed"] = sorted(previous - new_ids)
+                report["removed"] = sorted(previous_ids - new_ids)
             removed = list(report.get("removed") or [])
             result.update(ok=True, error="", state="ok", streams=len(streams),
                           groups=len(report.get("groups") or []),
