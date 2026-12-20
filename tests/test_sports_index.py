@@ -371,6 +371,20 @@ class SportsIndexTest(unittest.TestCase):
         self.assertNotIn("EP42", str(found))
         self.assertNotIn("https://", str(found))
 
+    def test_a_side_show_cannot_supply_the_whole_cards_details(self):
+        from app.guide import index as listings
+        when = int(time.time()) + 1800
+        card = dict(PREM, key="card", start=when, title="UFC 334", teams=[], sport="Combat", details={})
+        with listings.Writer("xmltv-P", now=when) as writer:
+            for i, part in enumerate(("Undercard", "Post-Fight", "Analysis", "Main-Card")):
+                writer.program("ch", when + i * 60, when + H, "UFC 334 " + part, desc=part, image="https://img/part.jpg")
+            writer.program("ch", when + 600, when + H, "UFC 334", "Preview", desc="A look ahead.")
+            writer.commit()
+        with mock.patch.object(match, "_load", return_value={"streams": [{"stream_id": 7, "tvg_id": "ch"}]}):
+            found = index._match_with_guide(match)({"providers": [{"id": "P"}]}, [card])
+        self.assertTrue(found["card"])
+        self.assertEqual(card["details"], {})
+
     def test_failed_or_partial_source_keeps_rows(self):
         self.fakes.espn = {"20261211": [PREM]}      # League One's scoreboard did not answer
         self.fakes.sdb = None

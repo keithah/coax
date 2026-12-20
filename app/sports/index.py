@@ -77,7 +77,7 @@ from app.guide import events
 
 from . import common, plugins, taxonomy
 from . import details as event_info
-from .guide import end, session
+from .guide import card_parts, end, session
 from .match import CARD_HOURS, SQUAD, _words, whole_card
 
 log = logging.getLogger("coax.sports.index")
@@ -413,8 +413,12 @@ def _match_with_guide(match):
         def fill(game, program):
             # A card's prelims can be a stream for the card, but describe only part of it.
             title = program.title + " " + program.subtitle
-            if (match.NOT_LIVE.search(title) or common._CARD_PART.search(title)
-                    or re.search(r"\bbuy[ -]?in\b", title, re.I)):
+            if match.NOT_LIVE.search(title):
+                return
+            if game.get("sport") == "Combat":
+                if card_parts(title):
+                    return
+            elif common._CARD_PART.search(title) or re.search(r"\bbuy[ -]?in\b", title, re.I):
                 return
             details = game["details"]
             if not details.get("image"):
