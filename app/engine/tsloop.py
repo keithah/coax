@@ -225,6 +225,15 @@ def conn_rto(u, qs, seen, down):
         return COLD
     return STALL if down and qs <= RLOW or qs <= 0 else max(4.0, min(STALL, qs - RLOW))
 
+def read_rto(rto, cold, pw, qs):
+    # Socket timeout for the next read: keep the cold-start grace even with pre-buffer bytes, else shorten
+    # the timeout while waiting for the first video and keep it short enough for the reserve.
+    return rto if cold else min(rto, 2.5) if pw else max(4.0, min(STALL, qs - RLOW))
+
+def settled_rto(rto, seen):
+    # After the first video, a cold-start socket timeout drops back to the normal stall limit.
+    return STALL if rto > STALL and seen else rto
+
 ff = None
 off = 0.0
 tout = 0.0
@@ -1535,7 +1544,7 @@ def conn(r):
             break
         cold = cold_start(cur, vs, stalled)
         pw = mode is None and pre and pend
-        nr = rto if cold else min(rto, 2.5) if pw else max(4.0, min(STALL, Qs[0] - RLOW))
+        nr = read_rto(rto, cold, pw, Qs[0])
         if nr > rto + 0.5 or (pw and nr < rto):
             rto = nr
             try:
@@ -1659,8 +1668,9 @@ def conn(r):
             pk = pre
             pre = []
         emit(pk)
-        if rto > STALL and vs:
-            rto = STALL
+        settled = settled_rto(rto, vs)
+        if settled != rto:
+            rto = settled
             try:
                 r.raw._fp.fp.raw._sock.settimeout(rto)
             except Exception:
@@ -1749,7 +1759,7 @@ while not gone():
     try:
         url = sticky if usest and sticky and mono() - ste < 3 else cur   # the ticket only works right away
         usest = False
-        rto = conn_rto(url, Qs[0], vs, stalled)
+        rto = conn_rto(cur, Qs[0], vs, stalled)
         if prr and prr[0] == url:
             r = prr[1]
             prr = None
@@ -1822,7 +1832,7 @@ while not gone():
             time.sleep(0.2)
             continue
         ng = mono() - got
-        lm = stall_limit(url, vs, stalled)
+        lm = stall_limit(cur, vs, stalled)
         if "slower than real time" in str(e):
             if not sl0 or mono() - sl1 > 120:
                 sl0 = mono()

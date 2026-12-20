@@ -640,6 +640,18 @@ class GoneTest(unittest.TestCase):
         exec(compile(test, "hlsloop", "exec"), ns)
         handoff.assert_called_once()
         self.assertFalse(ns["media_refresh"])
+        # The one derived-playlist refresh does not count as a playlist error or sleep through backoff.
+        ns.update(failure=OSError("variant expired"), handoff=Mock(), media="http://s/variant.m3u8",
+                  media_refresh=False, err=2, e0=1, time=Mock(), log=Mock(), inc=Mock())
+        ns["failure"].response = SimpleNamespace(status_code=410, headers={})
+        test2 = ast.parse("for _ in [0]:\n    try: raise failure\n    except Exception: pass")
+        test2.body[0].body[0].handlers = [handler]
+        exec(compile(test2, "hlsloop", "exec"), ns)
+        self.assertTrue(ns["media_refresh"])
+        ns["handoff"].assert_not_called()
+        self.assertEqual(ns["err"], 0)
+        ns["inc"].assert_not_called()
+        ns["time"].sleep.assert_not_called()
 
     def test_segment_gone_escapes_first_fetch_but_can_be_skipped_after_failed_handoff(self):
         from types import SimpleNamespace
@@ -718,12 +730,18 @@ class CharonColdStartTest(unittest.TestCase):
         self.assertEqual(ns["conn_rto"](u, 0, True, False), ns["STALL"])
         self.assertEqual(ns["conn_rto"]("http://fc/other.ts", 0, False, False), ns["STALL"])
         src = engine_source("tsloop")
-        self.assertIn('rto = conn_rto(url, Qs[0], vs, stalled)', src)
-        self.assertIn('if rto > STALL and vs:', src)
-        self.assertIn('stall_limit(cur, vs, stalled)', src)
-        self.assertIn('stall_limit(url, vs, stalled)', src)
+        self.assertIn('rto = conn_rto(cur, Qs[0], vs, stalled)', src)
+        self.assertIn('lm = stall_limit(cur, vs, stalled)', src)
         self.assertIn('cold = cold_start(cur, vs, stalled)', src)
-        self.assertIn('nr = rto if cold else min(rto, 2.5)', src)
+        self.assertIn('nr = read_rto(rto, cold, pw, Qs[0])', src)
+        self.assertIn('settled = settled_rto(rto, vs)', src)
+        helpers2 = extract("tsloop", {"read_rto", "settled_rto"}, dict(STALL=ns["STALL"], RLOW=ns["RLOW"]))
+        self.assertEqual(helpers2["read_rto"](10.0, True, True, 20.0), 10.0)
+        self.assertEqual(helpers2["read_rto"](10.0, False, True, 20.0), 2.5)
+        self.assertEqual(helpers2["read_rto"](8.0, False, False, 20.0), 8.0)
+        self.assertEqual(helpers2["settled_rto"](10.0, 0), 10.0)
+        self.assertEqual(helpers2["settled_rto"](10.0, 1), ns["STALL"])
+        self.assertEqual(helpers2["settled_rto"](8.0, 1), 8.0)
         # Drive the real main-loop error handler: no video for 9 s hands off after video flowed (STALL 8),
         # but not on a cold Charon stream (COLD 10).
         from unittest.mock import Mock
@@ -1081,9 +1099,20 @@ class HandSwitchOutputEndTest(unittest.TestCase):
 
 class RetryStatusTest(unittest.TestCase):
     def test_vodproxy_retries_temporary_errors_not_permanent_cloudflare_config_faults(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
         from app import vodproxy
         self.assertTrue({408, 425, 429, 500, 502, 503, 504, 509, 520, 521, 522, 523, 524} <= vodproxy.BUSY)
         self.assertFalse({525, 526, 530} & vodproxy.BUSY)
+        for code in (408, 425):
+            first = SimpleNamespace(status_code=code, raw=SimpleNamespace(), close=Mock())
+            ok = SimpleNamespace(status_code=200, raw=SimpleNamespace(), close=Mock())
+            play = SimpleNamespace(provider_id="p1", name="Title", gen=0, stopped=False)
+            plays = SimpleNamespace(http=SimpleNamespace(get=Mock(side_effect=[first, ok])))
+            with patch.object(vodproxy.netmod, "proxies_for", return_value=None), \
+                    patch.object(vodproxy, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda _s: None)):
+                self.assertIs(vodproxy.Plays._open(plays, play, 0, "http://provider/file", None), ok)
+            self.assertEqual(plays.http.get.call_count, 2)
 
 
 if __name__ == "__main__":

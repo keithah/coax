@@ -150,7 +150,8 @@ def _streams(parts, config, fc_catalogs=None, candidates=None):
     from app.providers import catalog
     fc_catalogs = {} if fc_catalogs is None else fc_catalogs
     fc = {str(p["id"]) for p in config.get("providers") or [] if p.get("type") == "fastchannels"}
-    seen, found, proven, within = set(), [], set(), {}
+    seen, found, proven = set(), [], set()
+    proof_at, guess_at = {}, {}
     named = False
     for g in parts:
         for i, s in enumerate(g.get("sources") or []):
@@ -159,8 +160,10 @@ def _streams(parts, config, fc_catalogs=None, candidates=None):
                 continue
             if s.get("evidence") is True:
                 proven.add(k)
+                proof_at.setdefault(k, i)
+            elif "evidence" in s:
+                guess_at.setdefault(k, i)
             named = named or "evidence" in s
-            within.setdefault(k, i)
             if k in seen:
                 continue
             seen.add(k)
@@ -177,10 +180,10 @@ def _streams(parts, config, fc_catalogs=None, candidates=None):
         def merge_key(s):
             k = (str(s.get("provider")), str(s.get("stream_id")))
             if k in proven:
-                return 0, order.get(k[0], len(order)), within.get(k, 0)
+                return 0, order.get(k[0], len(order)), proof_at.get(k, 0)
             if "evidence" not in s:
                 return 1, pos[id(s)]
-            return 2, order.get(k[0], len(order)), within.get(k, 0)
+            return 2, order.get(k[0], len(order)), guess_at.get(k, 0)
 
         found.sort(key=merge_key)
     refs = [{"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))} for s in found]

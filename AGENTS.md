@@ -174,7 +174,9 @@ their last-seen time on the next start).
    provider's DRM bridge plays uses only its assigned line). Each playlist has a stable line ID
    (`bridge`, `bridge-2`, etc.) and a separate tune limit. Plain channels use the default line.
    `Hub._lines(provider, stream_id)` and `fastchannels.line_serves` enforce this at tune, Switch and
-   `_move_line`. A failover onto or off a bridge, including between bridges, holds the destination slot once reported.
+   `_move_line`. Game channels (`ch["game"]`) keep their stored matched order (proof before guesses, then
+   provider priority) at tune, failover and Switch; `_stream_order` skips provider type and Smart Standby
+   score does not reorder them (blocked and recently failed streams still go last). A failover onto or off a bridge, including between bridges, holds the destination slot once reported.
    The hub starts playback and returns a `Session`
    (`Hub.open()` returns just that). With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
    "We've reached our stream limit", paced, then the stream ends); an unknown or disabled channel gets 503.
@@ -360,7 +362,10 @@ threads). `hlsloop.py` is the recommended path.
   broken segment, or segments that left the playlist during an outage ("lost N segments ...").
   No new video for 60 s hands off, sooner when the reserve is nearly empty (HLS about three segments, TS about
   8 s). Slow feed: HLS below 0.75x while the reserve drains, TS below 0.85x with the reserve nearly empty, for
-  5 minutes.
+  5 minutes. HTTP 410/451 hands off at once (`fatal_status`; 401/403/404/406/407/408/425/429 retry). An HLS
+  derived variant or media playlist gets one refresh through `cur` (`media_refresh`) before handoff. Charon
+  TS streams (`/play/charon/`) get a 10 s first-video grace (`COLD` and per-stream `vs`) instead of the 8 s
+  `STALL`, on their first stream and after handoff.
 - **A/V hold:** a feed whose own audio/video timestamps are more than 3 s apart (`pts0` / `PSK` in hlsloop)
   keeps playing up to 30 s while the engine tries the next stream, then switches; tsloop passes such a stream
   over at connect. There is

@@ -2218,8 +2218,10 @@ while not gone():
             # Refresh it through cur once before holding the stream failed; the next failure hands off.
             media_refresh = True
             media = None
-            fatal = False
+            err = 0
+            e0 = None
             log("playlist error (%s); refreshing the playlist from the configured address" % e)
+            continue
         elif fatal:
             # A stream can be gone or legally blocked (410, 451). Only delivered media clears this
             # backoff, since a successful playlist probe proves no video.

@@ -840,6 +840,18 @@ class RankedFailoverTest(unittest.TestCase):
                 hub._bad[("p5", "local")] = (time.monotonic() + 60,)
                 self.assertEqual([item[2] for item in hub._failover_plan(1)[2]], ["proven", "next", "local"])
 
+                class Blocked:
+                    def is_blocked(self, ch, key):
+                        return key[1] == "proven"
+
+                blocked_hub, _ = make(cfg)
+                blocked_hub.health = Blocked()
+                blocked_session = blocked_hub.open("uuid-1", "ip", "ua")
+                self.addCleanup(blocked_session.close)
+                self.assertEqual((blocked_session.provider_id, blocked_session.stream_id),
+                                 ("p5", "local"))
+                self.assertEqual([item[2] for item in blocked_hub._failover_plan(1)[2]], ["local", "next"])
+
     def test_game_channel_failover_and_switch_keep_matched_order_over_health_score(self):
         fc = dict(provider("p5", 0), type="fastchannels")
         cfg = config([fc, provider("p1", 0)],

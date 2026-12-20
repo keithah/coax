@@ -275,6 +275,14 @@ class ChannelsTest(unittest.TestCase):
                       {"sources": [{"provider": "p2", "stream_id": "98", "name": "Fight", "evidence": True}]}]
         streams = channels._streams(stored_dup, cfg(("league", "l/ufc")))
         self.assertEqual([r["stream_id"] for r in streams], ["98", "99"])
+        # The proof's own within-part position breaks a same-provider tie, not its earlier guess position.
+        same_provider = [{"sources": [{"provider": "p1", "stream_id": "z", "name": "Z", "evidence": False},
+                                      {"provider": "p1", "stream_id": "w", "name": "W", "evidence": False},
+                                      {"provider": "p1", "stream_id": "x", "name": "X", "evidence": False}]},
+                         {"sources": [{"provider": "p1", "stream_id": "x", "name": "X", "evidence": True},
+                                      {"provider": "p1", "stream_id": "y", "name": "Y", "evidence": True}]}]
+        streams = channels._streams(same_provider, cfg(("league", "l/ufc")))
+        self.assertEqual([r["stream_id"] for r in streams], ["x", "y", "z", "w"])
 
     def test_main_start_survives_a_missing_schedule_without_moving_the_full_card(self):
         c = cfg(("league", "l/boxing"))
