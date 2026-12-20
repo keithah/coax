@@ -240,15 +240,17 @@ def _tc_preset(cfg, provider):
 
 
 def _is_uhd(provider_id, stream):
-    """True when this stream is a 4K/UHD feed, by its name or group (the ref's own, else the catalog's).
+    """Check the ref's name and group for 4K/UHD, then the catalog if either field is missing.
     Fail-soft: a name that cannot be read is not 4K, so nothing is ever skipped for want of a lookup.
     The one definition is app.sports.match.is_uhd, shared with the sports matcher."""
     try:
         from app.sports.match import is_uhd
-        if not stream.get("name"):
-            from app.providers import catalog
-            stream = catalog.find_stream(provider_id, stream.get("stream_id")) or stream
-        return is_uhd(stream)
+        if is_uhd(stream):
+            return True
+        if stream.get("name") and stream.get("group"):
+            return False
+        from app.providers import catalog
+        return is_uhd(catalog.find_stream(provider_id, stream.get("stream_id")) or {})
     except Exception:  # noqa: BLE001
         return False
 

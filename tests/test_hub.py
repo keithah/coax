@@ -791,6 +791,20 @@ class CrossEngineFailoverTest(unittest.TestCase):
 
 
 class RankedFailoverTest(unittest.TestCase):
+    def test_partial_refs_exclude_uhd_groups_from_automatic_failover(self):
+        feeds = [("p1", sid) for sid in ("a", "b", "c", "d")]
+        cfg = config([provider("p1", 0)], [channel(1, feeds)])
+        refs = cfg["channels"][0]["streams"]
+        refs[1]["name"] = "Sports"          # only the catalog group says UHD
+        refs[2]["group"] = "Sports 4K"      # the ref alone says 4K
+        refs[3]["name"] = "News"            # no catalog entry, still eligible
+        catalog = {"b": {"name": "Sports", "group": "Sports UHD"}, "c": {"name": "Sports"}}
+        hub, _ = make(cfg)
+        with mock.patch("app.providers.catalog.find_stream", side_effect=lambda pid, sid: catalog.get(sid)):
+            session = hub.open("uuid-1", "ip", "ua")
+            self.addCleanup(session.close)
+            self.assertEqual(hub.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/d"])
+
     def test_saved_game_refs_recheck_quality_but_manual_channels_still_tune(self):
         feeds = [("p1", "a"), ("p1", "b"), ("p1", "c")]
         cfg = config([provider("p1", 0)], [dict(channel(1, feeds), game={"key": "match"}), channel(2, feeds)])
