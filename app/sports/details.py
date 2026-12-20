@@ -42,8 +42,10 @@ def _same(game, row, eid):
     if not row or row.get("sport") != game["sport"]:
         return False
     if eid:
-        # A TrillerTV time replaces the original date-only noon marker on the schedule alone.
-        start = game["start"] if row.get("timed", True) else game.get("date_only_start")
+        # An untimed fixture still carries its noon marker. TrillerTV moves it to date_only_start.
+        start = game["start"]
+        if not row.get("timed", True) and game.get("timed", True):
+            start = game.get("date_only_start")
         if row.get("id") != eid or row["start"] != start:
             return False
     elif not row.get("timed", True) or abs(row["start"] - game["start"]) > common.CLOCK_NEAR.total_seconds():

@@ -212,6 +212,22 @@ class SportsIndexTest(unittest.TestCase):
             self.assertEqual(index.games(NOW, NOW + D)[1]["details"]["desc"], "A rematch.")
         search.assert_called_once()
 
+    def test_merged_date_only_session_matches_its_own_lookup(self):
+        title = "British Grand Prix Qualifying"
+        race = session("espn", "q", title, NOW + 2 * H)
+        fixture = dict(session("thesportsdb", "900", title, NOW - 6 * H), timed=False)
+        answer = dict(fixture, desc="Qualifying at Silverstone.", image="https://img/race.jpg")
+        self.fakes.espn["20261211"] = [race]
+        self.fakes.sdb["20261211"] = [fixture]
+        lookup = mock.Mock(return_value=answer)
+        cfg = {"thesportsdb_key": "k", "sports": {"guide": [{"kind": "game", "key": "espn:q"}]}}
+        index.refresh(cfg, now=NOW + H, sources=dict(self.fakes.sources(), sportsdb_event=lookup), sleep=lambda s: None)
+        lookup.assert_called_once_with("k", "900")
+        g = next(g for g in index.games(NOW, NOW + D) if g["key"] == "espn:q")
+        self.assertEqual(g["details"], {"desc": answer["desc"], "image": answer["image"]})
+        self.assertFalse(details._same(fixture, dict(answer, start=fixture["start"] + D), "900"))
+        self.assertFalse(details._same(dict(fixture, timed=True), answer, "900"))
+
     def test_confirmed_card_matches_only_its_original_date(self):
         row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
                "dateEvent": "2026-12-11", "strCountry": "United States"}
