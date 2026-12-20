@@ -498,6 +498,10 @@ class GoneTest(unittest.TestCase):
                     exec(compile(test, name, "exec"), ns)
                     ns["time"].sleep.assert_called_once_with(1)
                     self.assertEqual(handoff.call_count, 2)
+                    ns["time"].sleep.reset_mock()
+                    ns.update(stalled=True)
+                    exec(compile(test, name, "exec"), ns)
+                    ns["time"].sleep.assert_called_once_with(1)
                 else:
                     self.assertEqual(ns["short"], 0)
                     ns.update(stalled=True, ph=0)
@@ -514,7 +518,7 @@ class GoneTest(unittest.TestCase):
         code = compile(ast.Module([retry], type_ignores=[]), "hlsloop", "exec")
         failure = OSError("gone")
         failure.response = SimpleNamespace(status_code=410)
-        ns = dict(q={}, fetch=Mock(side_effect=failure), stalled=False, gone_streak=0)
+        ns = dict(q={}, n=42, log=Mock(), fetch=Mock(side_effect=failure), stalled=False, gone_streak=0)
         with self.assertRaises(OSError):
             exec(code, ns)
         ns["fetch"].assert_called_once()

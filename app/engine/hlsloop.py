@@ -2050,6 +2050,7 @@ while not gone():
                     if getattr(getattr(e, "response", None), "status_code", 0) == 410:
                         if not stalled and not gone_streak:
                             raise  # first 410 goes straight to handoff
+                        log("segment %d: HTTP 410 Gone" % n)
                         break  # no media since handoff: keep the normal missing-segment skip path
                     log("segment %d: %s" % (n, e))
                     if getattr(getattr(e, "response", None), "status_code", 0) in BUSY:
@@ -2195,12 +2196,13 @@ while not gone():
         if c == 410:
             # Two live playlists can both point at expired segments. Only delivered media
             # clears this backoff, since a successful playlist probe proves no video.
-            if gone_streak:
-                time.sleep(min(gone_streak, 5))
             gone_streak += 1
         if c == 410 or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
             handoff("HTTP 410 Gone" if c == 410 else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
+                # Failed handoffs already wait below. Pace only repeated successful switches.
+                if c == 410 and gone_streak > 1:
+                    time.sleep(min(gone_streak - 1, 5))
                 err = 0
                 e0 = None
                 continue
