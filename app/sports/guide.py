@@ -347,18 +347,26 @@ def plan(games, config, now, held=None):
         number = mine(parts)
         label = labels[g["key"]]
         overlap = [(n, other) for f, e, n, other in taken if f <= hi and lo <= e]
+        rank = (label, g["start"], g["key"])
         busy = {n for n, _ in overlap}
         if number is None or number in busy:
             free = [n for n in range(FIRST, LAST + 1) if n not in busy and n not in reserved]
             # Existing assignments can predate grouping. Keep them even if no ordered gap exists.
-            lower = max((n for n, other in overlap if other < label), default=FIRST - 1)
-            upper = min((n for n, other in overlap if other > label), default=LAST + 1)
+            lower = max((n for n, other in overlap if other[0] < label), default=FIRST - 1)
+            upper = min((n for n, other in overlap if other[0] > label), default=LAST + 1)
             gap = [n for n in free if lower < n < upper] or free
             # Leave space above the target for later kickoffs in the same group.
-            target = min(preferred[label], gap[-LIMIT]) if len(gap) >= LIMIT else FIRST
+            # Count from the league boundary, not from the shrinking set of free numbers.
+            group = [(n, other) for n, other in overlap if other[0] == label and n in reserved]
+            before = max((n for n, other in group if other < rank), default=None)
+            after = min((n for n, other in group if other > rank), default=None)
+            if before is not None or after is not None:
+                ordered = [n for n in gap if (before is None or n > before) and (after is None or n < after)]
+                gap = ordered or gap
+            target = before + 1 if before is not None else min(preferred[label], upper - LIMIT)
             number = next((n for n in gap if n >= target), gap[0] if gap else None)
         if number is not None:
-            taken.append((lo, hi, number, label))
+            taken.append((lo, hi, number, rank))
         put(g, b, parts, "over_limit" if number is None else "no_source" if not g.get("sources") else "in_guide",
             number)
     for g, b in _followed(games, config):

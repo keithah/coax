@@ -227,7 +227,13 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(order(games, {"cup": 6040, "ice": 6250}), expected)
         self.assertEqual(order(games, {"ice": 6000, "fight": 6001})[2:], expected[1:-1])
 
-    def test_numbers_lowest_free_and_no_source(self):
+    def test_held_group_stays_together_when_another_league_joins(self):
+        rows = [dict(game(str(i), NOW + i * H), league={"name": name})
+                for i, name in enumerate(["EPL", "NBA", "NFL", "NFL"])]
+        plan = guide.plan(rows, cfg(("league", "l/epl")), NOW, held={"2": 6125})
+        self.assertEqual(plan["3"]["channel"], 6126)
+
+    def test_numbers_reused_after_expiry_and_no_source(self):
         games = [game("g1", NOW + 2 * H), game("g2", NOW + 2 * H, sources=False),
                  game("g3", NOW + 28 * H),      # from NOW + 4 h: g1 and g2 still hold theirs
                  game("g4", NOW + 50 * H),      # from NOW + 26 h: g1 and g2 are over, 6000 is free again
@@ -296,6 +302,14 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(guide.counter(live + soon, plan, NOW), {"used": 50, "limit": 50})
         # once the games under way are over, the same 30 are no trouble
         self.assertIsNone(guide.check(live + soon, cfg(("league", "l/epl")), both, NOW + 2 * H + 30))
+
+    def test_later_kickoffs_do_not_reverse_in_a_gap_before_a_held_league(self):
+        rows = [dict(game(str(i), NOW + i * H), league={"name": name})
+                for i, name in enumerate(["EPL", "NFL", "NFL", "NFL", "NHL"])]
+        plan = guide.plan(rows, cfg(("league", "l/epl")), NOW, held={"4": 6084})
+        numbers = [plan[g["key"]]["channel"] for g in rows]
+        self.assertEqual(numbers, sorted(set(numbers)))
+        self.assertEqual(numbers[-1], 6084)
 
     def test_held_numbers_never_move(self):
         # late holds 6000 (stored); a team follow brings in an earlier game already in its window: it takes 6001
