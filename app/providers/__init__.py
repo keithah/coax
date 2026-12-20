@@ -43,6 +43,12 @@ def stream_format(provider, stream):
     provider = provider or {}
     if _kind(provider) in ("hdhomerun", "dvrhdhr"):
         return "ts"   # the tuner (direct, or through Channels DVR) only sends MPEG-TS
+    if _kind(provider) == "fastchannels":
+        from . import fastchannels
+        if isinstance(provider, fastchannels.TuneSnapshot):
+            # A plain preview always plays as HLS. The catalog may already describe a newer bridge.
+            sid = stream.get("stream_id") if isinstance(stream, dict) else stream
+            return fastchannels.routed_format(provider, sid) or "hls"
     fmt, url = "", ""
     if isinstance(stream, dict) and not stream.get("format") and not stream.get("url") \
             and stream.get("stream_id") not in (None, ""):
@@ -51,7 +57,6 @@ def stream_format(provider, stream):
         fmt, url = stream.get("format") or "", stream.get("url") or ""
     elif stream is not None:
         if _kind(provider) == "fastchannels":
-            from . import fastchannels
             routed = fastchannels.routed_format(provider, stream)
             if routed:
                 return routed

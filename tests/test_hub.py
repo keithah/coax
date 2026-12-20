@@ -1261,6 +1261,26 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
             self.addCleanup(session.close)
             self.assertEqual((session.line_id, session.fmt), ("bridge", "ts"))
 
+    def test_refresh_between_url_and_format_keeps_the_tuned_bridge_snapshot(self):
+        from app.providers import stream_url
+        fc = self.cfg["providers"][0]
+        fc["lines"].append(dict(fc["lines"][-1], id="bridge-2", server="http://second"))
+        original = self.fastchannels._bridged["p9"]["x"]
+        updated = "http://second/stream.ts"
+
+        def publish_after_url(provider, line, sid):
+            url = stream_url(provider, line, sid)
+            self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes({"x": updated}, {"x": "bridge-2"})
+            return url
+
+        h = hubmod.Hub(lambda: self.cfg, stream_url=publish_after_url)
+        session = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(session.close)
+        self.assertEqual((session.line_id, session.url, session.fmt), ("bridge", original, "hls"))
+        watch = h.open_watch("p9", "x", "News", "ip", "ua")
+        self.addCleanup(watch.close)
+        self.assertEqual((watch.line_id, watch.url, watch.fmt), ("bridge-2", updated, "ts"))
+
     def test_failover_between_bridges_holds_destination_until_close(self):
         fc = self.cfg["providers"][0]
         fc["lines"].append(dict(fc["lines"][-1], id="bridge-2", server="http://second"))

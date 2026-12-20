@@ -1126,7 +1126,9 @@ class Hub:
 
     @staticmethod
     def _providers(cfg):
-        return {p.get("id"): p for p in cfg.get("providers") or [] if p.get("id") is not None}
+        from app.providers import fastchannels
+        return {p["id"]: fastchannels.TuneSnapshot(p) if p.get("type") == "fastchannels" else p
+                for p in cfg.get("providers") or [] if p.get("id") is not None}
 
     @staticmethod
     def _candidates(channel_cfg, providers):

@@ -32,6 +32,7 @@ import os
 import re
 import threading
 import time
+from functools import cached_property
 from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 
@@ -299,8 +300,23 @@ class BridgeRoutes(dict):
         return BridgeRoutes({sid: url for sid, url in self.items() if self.owners[sid] in active}, self.owners)
 
 
+class TuneSnapshot(dict):
+    """Pin the published routes to one hub operation, including its line and format checks.
+
+    Refresh replaces the whole BridgeRoutes object. Keep a reference outside the provider's
+    fields so the URLs never become part of config or its serialized form.
+    """
+    @cached_property
+    def routes(self):
+        return _published_routes(self)
+
+
 def bridged(provider):
     """Last committed play URLs by FC channel ID, or an empty map without enabled bridge lines."""
+    return provider.routes if isinstance(provider, TuneSnapshot) else _published_routes(provider)
+
+
+def _published_routes(provider):
     active = {line["id"] for line in _active_bridges(provider)}
     if not active:
         return {}
