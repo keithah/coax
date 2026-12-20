@@ -1467,7 +1467,7 @@ class Hub:
             for key in list(session.extra_slots):
                 self._drop_locked(session, key)
             session.extra_slots = []
-            # Another provider's line, or a FastChannels provider's DRM bridge line (or back from it). Other lines of
+            # Another provider, or a move between FastChannels tuners (including the plain line). Other lines of
             # the session's own provider share one URL, so a remembered line there says nothing about the slot.
             from app.providers import fastchannels
             other = pid != session.provider_id or (lid != session.line_id and
