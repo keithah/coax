@@ -1332,6 +1332,28 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.assertIsNone(self.h.open("uuid-1", "ip", "ua"))
         s.close()
 
+    def test_switch_reserves_replacement_bridge_when_the_original_line_is_gone(self):
+        self.cfg["channels"].append(channel(5, [("p9", "x"), ("p9", "y")]))
+        h = hubmod.Hub(lambda: self.cfg)
+        session = h.open("uuid-5", "ip", "ua")
+        self.addCleanup(session.close)
+        lines = self.cfg["providers"][0]["lines"]
+        lines[-1] = dict(lines[-1], id="bridge-2", server="http://second")
+        routes = {"x": "http://second/x.m3u8", "y": "http://second/y.m3u8"}
+        self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(routes, dict.fromkeys(routes, "bridge-2"))
+        session.proc = object()
+        held = []
+        with mock.patch.object(session, "_kill", side_effect=lambda *a, **kw: held.append(h.busy_lines("p9"))):
+            try:
+                h.switch(5, 0, "p9", "y")
+            finally:
+                session.proc = None
+        self.assertEqual(held, [{"bridge", "bridge-2"}])
+        self.assertEqual((session.line_id, session.url), ("bridge-2", routes["y"]))
+        self.assertEqual(h.busy_lines("p9"), {"bridge-2"})
+        session.close()
+        self.assertEqual(h.busy_lines("p9"), set())
+
     def test_a_full_bridge_frees_only_the_bridge_line_never_a_plain_watch(self):
         from unittest import mock
         s = self.h.open("uuid-1", "ip", "ua")                   # the bridge's one tune

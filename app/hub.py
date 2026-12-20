@@ -2228,12 +2228,15 @@ class Hub:
                             raise LookupError("this channel is not playing")
                     # Within the session's provider when its line can play the stream: a FastChannels channel played
                     # through the DRM bridge needs the bridge line (and back), which this treats as another provider.
-                    own_line = next((l for l in provider.get("lines") or [] if l.get("id") == s.line_id), None)
-                    same = provider_id == str(s.provider_id) and \
-                        (own_line is None or self._line_serves(provider, own_line, stream_id))
+                    # Replacing a bridge playlist retires its line ID. Reserve its replacement before
+                    # releasing the old slot, just as when switching between two configured tuners.
+                    own_line = next((l for l in provider.get("lines") or []
+                                     if l.get("id") == s.line_id and l.get("enabled", True)), None)
+                    same = provider_id == str(s.provider_id) and (provider.get("type") != "fastchannels"
+                           or (own_line is not None and self._line_serves(provider, own_line, stream_id)))
                     reuse = False
                     if same:
-                        line = next((l for l in provider.get("lines") or [] if l.get("id") == s.line_id), None)
+                        line = own_line
                     else:
                         # A line this session already holds for a backup on that provider is free for it to use.
                         line = next((l for l in self._lines(provider, stream_id)
