@@ -460,6 +460,11 @@ def _guide_streams(streams, pid, channel):
     return streams.by_tvg.get((pid, str(channel)), [])
 
 
+def _live_program(label):
+    """A replay or UHD tag in either the title or subtitle rules out the program."""
+    return not (NOT_LIVE.search(label) or UHD.search(common._key(label)))
+
+
 def _guide(guide, streams, game, teams):
     """Programs naming both teams that start within 30 min of the game, mapped to the provider's streams by tvg-id.
     The search asks for each team's longest word. The title or subtitle must then give both teams."""
@@ -473,7 +478,7 @@ def _guide(guide, streams, game, teams):
                                   game["start"] + near, 20):
             subtitle = getattr(prog, "subtitle", "") or ""
             label = prog.title + " " + subtitle
-            if abs(prog.start - game["start"]) > near or NOT_LIVE.search(label) or UHD.search(common._key(label)):
+            if abs(prog.start - game["start"]) > near or not _live_program(label):
                 continue
             sides = _both_women(label, _sides(prog.title) or _sides(subtitle))
             if not sides or not _same(sides, teams):
@@ -488,8 +493,9 @@ def _guide_event(guide, streams, key, lo, hi, shows=None):
     hits = []
     for pid, reader in guide.items():
         for prog in reader.search(" ".join(sorted(key)), streams.tvgs.get(pid, []), lo, hi, 20):
-            if not lo <= prog.start <= hi or NOT_LIVE.search(prog.title) or not key <= _event_words(prog.title) \
-                    or shows and shows.search(prog.title):
+            label = prog.title + " " + (getattr(prog, "subtitle", "") or "")
+            if (not lo <= prog.start <= hi or not _live_program(label) or not key <= _event_words(prog.title)
+                    or shows and shows.search(label)):
                 continue
             hits += [(rec, prog) for rec in _guide_streams(streams, pid, prog.channel)]
     return hits

@@ -487,3 +487,21 @@ class TeamlessTest(unittest.TestCase):
         got = match.find(CONFIG, [g], catalogs=cats, now=now, guide={3: reader})["ufc"]
         self.assertEqual([(s["stream_id"], s["evidence"]) for s in got], [(9, True)])
         self.assertEqual(reader.asked, "335 ufc")     # every word, in any order
+
+    def test_card_guide_checks_title_and_subtitle_before_matching_or_filling_details(self):
+        Program = namedtuple("Program", "channel start title subtitle")
+        live = Program("main", KICKOFF, "UFC 335", "Oliveira vs. Lopes")
+        programs = [live, Program("replay", KICKOFF, "UFC 335", "Replay"),
+                    Program("show", KICKOFF, "UFC 335", "Countdown"),
+                    Program("4k", KICKOFF, "UFC 335 (4K)", ""),
+                    Program("ultra", KICKOFF, "UFC 335", "Oliveira vs. Lopes (Uᴴᴰ)")]
+        reader = mock.Mock()
+        reader.search.return_value = programs
+        cats = {3: {"streams": [stream(p.channel, "Sports", tvg=p.channel) for p in programs]}}
+        g = event("ufc", "UFC 335: Oliveira vs. Lopes", KICKOFF)
+        hits = find([g], cats, guide={3: reader})["ufc"]
+        self.assertEqual([(s["stream_id"], s["evidence"]) for s in hits], [("main", True)])
+        fill = mock.Mock()
+        now = datetime.datetime.fromtimestamp(KICKOFF + 60, datetime.timezone.utc)
+        match.find(CONFIG, [g], catalogs=cats, now=now, guide={3: reader}, on_program=fill)
+        fill.assert_called_once_with(g, live)
