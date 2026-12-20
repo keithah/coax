@@ -148,6 +148,18 @@ PXE = [-1e9]   # when the provider last answered 407 Proxy Authentication Requir
 s.hooks["response"].append(lambda r, *a, **k: PXE.__setitem__(0, mono()) if r.status_code == 407 else None)
 mono = time.monotonic
 BUSY = (429, 503, 509)
+
+def fatal_status(c):
+    # A 4xx answer about this stream's own address: retrying it will not help. 407 is the line-wide
+    # proxy asking for credentials; 408, 425 and 429 are temporary.
+    return 400 <= c < 500 and c not in (407, 408, 425, 429)
+
+def status_text(c, rs=None):
+    names = {400: "Bad Request", 401: "Unauthorized", 402: "Payment Required", 403: "Forbidden",
+             404: "Not Found", 405: "Method Not Allowed", 406: "Not Acceptable", 410: "Gone",
+             451: "Unavailable For Legal Reasons"}
+    return "HTTP %s %s" % (c, names.get(c) or getattr(rs, "reason", "") or "Error")
+
 run = 1
 WR = 95443.717688888
 CL = 3.0
@@ -158,7 +170,7 @@ vlj = 0.0
 xo = 0.0
 dmx = 0.0
 STALL = 8.0
-COLD = 30.0   # Charon bridge cold start: Widevine setup can hold the first video longer than STALL
+COLD = 10.0   # Charon bridge cold start: Widevine setup can hold the first video longer than STALL
 FAILT = 60.0
 QUIET = 4.0
 SIL = 6.0
@@ -1813,13 +1825,13 @@ while not gone():
         c = getattr(rs, "status_code", 0)
         if str(e) != "stream ended":   # the provider closing a short connection is what `short` counts
             short = 0
-        if c == 410 or ng > FAILT or (ng > lm and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
+        if fatal_status(c) or ng > FAILT or (ng > lm and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
             if sl0 and mono() - sl0 > 300:
                 e = ValueError("feed has been slower than real time for 5 minutes")
                 gap = max(gap or 0.0, RES) if pend else gap
             sl0 = 0.0
             ph += 1
-            handoff("HTTP 410 Gone" if c == 410 else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]))
+            handoff(status_text(c, rs) if fatal_status(c) else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]))
             if not stalled:
                 err = 0
                 e0 = None

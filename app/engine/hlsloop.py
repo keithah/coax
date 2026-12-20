@@ -156,6 +156,18 @@ PXE = [-1e9]   # when the provider last answered 407 Proxy Authentication Requir
 s.hooks["response"].append(lambda r, *a, **k: PXE.__setitem__(0, mono()) if r.status_code == 407 else None)
 mono = time.monotonic
 BUSY = (429, 503, 509)
+
+def fatal_status(c):
+    # A 4xx answer about this stream's own address or segment: retrying it will not help. 407 is the
+    # line-wide proxy asking for credentials; 408, 425 and 429 are temporary.
+    return 400 <= c < 500 and c not in (407, 408, 425, 429)
+
+def status_text(c, rs=None):
+    names = {400: "Bad Request", 401: "Unauthorized", 402: "Payment Required", 403: "Forbidden",
+             404: "Not Found", 405: "Method Not Allowed", 406: "Not Acceptable", 410: "Gone",
+             451: "Unavailable For Legal Reasons"}
+    return "HTTP %s %s" % (c, names.get(c) or getattr(rs, "reason", "") or "Error")
+
 AV = {1, 2, 3, 4, 6, 15, 17, 27, 36, 129, 135}
 run = 1
 CL = 4.0
@@ -2047,13 +2059,14 @@ while not gone():
                     break
                 except Exception as e:
                     d = None
-                    if getattr(getattr(e, "response", None), "status_code", 0) == 410:
-                        if not stalled and not gone_streak:
-                            raise  # first 410 goes straight to handoff
-                        log("segment %d: HTTP 410 Gone" % n)
+                    sc = getattr(getattr(e, "response", None), "status_code", 0)
+                    if fatal_status(sc):
+                        if not stalled and (sc not in (404, 410) or not gone_streak):
+                            raise  # first fatal HTTP error goes straight to handoff
+                        log("segment %d: %s" % (n, status_text(sc)))
                         break  # no media since handoff: keep the normal missing-segment skip path
                     log("segment %d: %s" % (n, e))
-                    if getattr(getattr(e, "response", None), "status_code", 0) in BUSY:
+                    if sc in BUSY:
                         rb = mono() + 2
                         time.sleep(2)
             if d is None:
@@ -2193,15 +2206,15 @@ while not gone():
             e0 = mono()
         rs = getattr(e, "response", None)
         c = getattr(rs, "status_code", 0)
-        if c == 410:
-            # Two live playlists can both point at expired segments. Only delivered media
-            # clears this backoff, since a successful playlist probe proves no video.
+        if fatal_status(c):
+            # A stream can disappear or refuse its address (401, 403, 404, 410, 451...).
+            # Only delivered media clears this backoff, since a successful playlist probe proves no video.
             gone_streak += 1
-        if c == 410 or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
-            handoff("HTTP 410 Gone" if c == 410 else "feed unreachable for %ds" % (mono() - e0))
+        if fatal_status(c) or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
+            handoff(status_text(c, rs) if fatal_status(c) else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
                 # Failed handoffs already wait below. Pace only repeated successful switches.
-                if c == 410 and gone_streak > 1:
+                if fatal_status(c) and gone_streak > 1:
                     time.sleep(min(gone_streak - 1, 5))
                 err = 0
                 e0 = None

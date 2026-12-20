@@ -471,42 +471,86 @@ class RetryAfterTest(unittest.TestCase):
             self.assertIn("rwait(ra, SV[0]) if ra.isdigit()", engine_source(name))
 
 
+class HttpStatusTest(unittest.TestCase):
+    def test_fatal_4xx_codes_and_retryable_ones(self):
+        from types import SimpleNamespace
+
+        for name in ENGINES:
+            with self.subTest(engine=name):
+                ns = extract(name, {"fatal_status", "status_text"}, {})
+                for c in (400, 401, 402, 403, 404, 405, 406, 409, 410, 451):
+                    self.assertTrue(ns["fatal_status"](c), c)
+                for c in (0, 200, 407, 408, 425, 429, 500, 502, 503, 504, 520, 530):
+                    self.assertFalse(ns["fatal_status"](c), c)
+                self.assertEqual(ns["status_text"](404), "HTTP 404 Not Found")
+                self.assertEqual(ns["status_text"](410), "HTTP 410 Gone")
+                self.assertEqual(ns["status_text"](403), "HTTP 403 Forbidden")
+                self.assertEqual(ns["status_text"](451), "HTTP 451 Unavailable For Legal Reasons")
+                self.assertEqual(ns["status_text"](599, SimpleNamespace(reason="Custom")), "HTTP 599 Custom")
+
+
 class GoneTest(unittest.TestCase):
-    def test_first_gone_hands_off_even_with_a_full_reserve(self):
+    def test_first_fatal_http_error_hands_off_even_with_a_full_reserve(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
 
         for name in ENGINES:
+            helpers = extract(name, {"fatal_status", "status_text"}, {})
+            for status in (400, 401, 403, 404, 410, 451):
+                with self.subTest(engine=name, status=status):
+                    loop = next(n for n in reversed(ast.parse(engine_source(name)).body) if isinstance(n, ast.While))
+                    handler = next(n for n in loop.body if isinstance(n, ast.Try)).handlers[-1]
+                    # Run the real input error handler once, before the normal outage deadline.
+                    test = ast.parse("for _ in [0]:\n    try: raise failure\n    except Exception: pass")
+                    test.body[0].body[0].handlers = [handler]
+                    failure = OSError("gone")
+                    failure.response = SimpleNamespace(status_code=status, headers={})
+                    handoff = Mock()
+                    ns = dict(failure=failure, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
+                              url="http://s/live/a/b/1.ts", hc={}, e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
+                              FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
+                              BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
+                              RLOW=5, QUIET=5, cold_empty=lambda *args: False, stall_limit=lambda *args: 8, **helpers)
+                    exec(compile(test, name, "exec"), ns)
+                    handoff.assert_called_once()
+                    ns["time"].sleep.assert_not_called()
+                    if name == "hlsloop":
+                        exec(compile(test, name, "exec"), ns)
+                        ns["time"].sleep.assert_called_once_with(1)
+                        self.assertEqual(handoff.call_count, 2)
+                        ns["time"].sleep.reset_mock()
+                        ns.update(stalled=True)
+                        exec(compile(test, name, "exec"), ns)
+                        ns["time"].sleep.assert_called_once_with(1)
+                    else:
+                        self.assertEqual(ns["short"], 0)
+                        ns.update(stalled=True, ph=0)
+                        exec(compile(test, name, "exec"), ns)
+                        ns["time"].sleep.assert_called_once_with(0.2)
+
+    def test_temporary_http_error_does_not_hand_off_immediately(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        for name in ENGINES:
+            helpers = extract(name, {"fatal_status", "status_text"}, {})
             with self.subTest(engine=name):
                 loop = next(n for n in reversed(ast.parse(engine_source(name)).body) if isinstance(n, ast.While))
                 handler = next(n for n in loop.body if isinstance(n, ast.Try)).handlers[-1]
-                # Run the real input error handler once, before the normal outage deadline.
                 test = ast.parse("for _ in [0]:\n    try: raise failure\n    except Exception: pass")
                 test.body[0].body[0].handlers = [handler]
-                failure = OSError("gone")
-                failure.response = SimpleNamespace(status_code=410, headers={})
+                failure = OSError("busy")
+                failure.response = SimpleNamespace(status_code=429, headers={})
                 handoff = Mock()
                 ns = dict(failure=failure, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
                           url="http://s/live/a/b/1.ts", hc={}, e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
                           FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
-                          BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
-                          RLOW=5, QUIET=5, cold_empty=lambda *args: False, stall_limit=lambda *args: 8)
+                          BUSY=(429, 503, 509), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
+                          RLOW=5, QUIET=5, RLOW_SHORT=2, cold_empty=lambda *args: False, stall_limit=lambda *args: 8,
+                          rwait=lambda ra, sent: 2, **helpers)
                 exec(compile(test, name, "exec"), ns)
-                handoff.assert_called_once()
-                ns["time"].sleep.assert_not_called()
-                if name == "hlsloop":
-                    exec(compile(test, name, "exec"), ns)
-                    ns["time"].sleep.assert_called_once_with(1)
-                    self.assertEqual(handoff.call_count, 2)
-                    ns["time"].sleep.reset_mock()
-                    ns.update(stalled=True)
-                    exec(compile(test, name, "exec"), ns)
-                    ns["time"].sleep.assert_called_once_with(1)
-                else:
-                    self.assertEqual(ns["short"], 0)
-                    ns.update(stalled=True, ph=0)
-                    exec(compile(test, name, "exec"), ns)
-                    ns["time"].sleep.assert_called_once_with(0.2)
+                handoff.assert_not_called()
+                ns["time"].sleep.assert_called_once_with(2)
 
     def test_segment_gone_escapes_first_fetch_but_can_be_skipped_after_failed_handoff(self):
         from types import SimpleNamespace
@@ -516,21 +560,36 @@ class GoneTest(unittest.TestCase):
         retry = next(n for n in ast.walk(tree) if isinstance(n, ast.For)
                      and isinstance(n.target, ast.Name) and n.target.id == "t" and "fetch(q)" in ast.unparse(n))
         code = compile(ast.Module([retry], type_ignores=[]), "hlsloop", "exec")
-        failure = OSError("gone")
-        failure.response = SimpleNamespace(status_code=410)
-        ns = dict(q={}, n=42, log=Mock(), fetch=Mock(side_effect=failure), stalled=False, gone_streak=0)
-        with self.assertRaises(OSError):
-            exec(code, ns)
-        ns["fetch"].assert_called_once()
-        # The backup playlist also starts with an expired segment, then delivers video.
-        ns.update(gone_streak=1, fetch=Mock(side_effect=[failure, b"video"]))
-        exec(code, ns)
-        self.assertIsNone(ns["d"])
-        exec(code, ns)
-        self.assertEqual(ns["d"], b"video")
-        ns.update(stalled=True, d=b"old", fetch=Mock(side_effect=failure))
-        exec(code, ns)
-        self.assertIsNone(ns["d"])
+        helpers = extract("hlsloop", {"fatal_status", "status_text"}, {})
+        for status in (404, 410):
+            with self.subTest(status=status):
+                failure = OSError("gone")
+                failure.response = SimpleNamespace(status_code=status)
+                ns = dict(q={}, n=42, log=Mock(), fetch=Mock(side_effect=failure), stalled=False, gone_streak=0,
+                          BUSY=(429, 503, 509), mono=lambda: 1, time=Mock(), rb=0, **helpers)
+                with self.assertRaises(OSError):
+                    exec(code, ns)
+                ns["fetch"].assert_called_once()
+                # The backup playlist also starts with a gone segment, then delivers video.
+                ns.update(gone_streak=1, fetch=Mock(side_effect=[failure, b"video"]))
+                exec(code, ns)
+                self.assertIsNone(ns["d"])
+                exec(code, ns)
+                self.assertEqual(ns["d"], b"video")
+                ns.update(stalled=True, d=b"old", fetch=Mock(side_effect=failure))
+                exec(code, ns)
+                self.assertIsNone(ns["d"])
+        for status in (400, 401, 403, 451):
+            with self.subTest(status=status):
+                failure = OSError("refused")
+                failure.response = SimpleNamespace(status_code=status)
+                ns = dict(q={}, n=42, log=Mock(), fetch=Mock(side_effect=failure), stalled=False, gone_streak=0,
+                          BUSY=(429, 503, 509), mono=lambda: 1, time=Mock(), rb=0, **helpers)
+                with self.assertRaises(OSError):
+                    exec(code, ns)
+                ns.update(gone_streak=1, fetch=Mock(side_effect=failure))
+                with self.assertRaises(OSError):
+                    exec(code, ns)
 
 
 class ColdEmptyTest(unittest.TestCase):
@@ -556,6 +615,7 @@ class CharonColdStartTest(unittest.TestCase):
     def test_first_video_gets_a_longer_limit_then_normal_stall(self):
         ns = extract("tsloop", {"charon", "cold_start", "stall_limit", "conn_rto", "COLD", "STALL", "RLOW"},
                      dict(re=re, up=urllib.parse))
+        self.assertEqual(ns["COLD"], 10.0)
         self.assertGreater(ns["COLD"], ns["STALL"])
         for path, want in [("/play/charon/42.ts?src=test", True), ("/other/42.ts", False),
                            ("/live/charon/42.ts", False), ("/play/charon/42.ts", True),

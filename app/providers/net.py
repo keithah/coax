@@ -21,8 +21,9 @@ TIMEOUT = (10, 60)
 RETRIES = 3
 BACKOFF_SECONDS = 2.0
 
-# Status codes worth retrying: timeouts, rate limits, server errors.
-RETRY_STATUSES = {408, 425, 429, 500, 502, 503, 504, 509, 520, 521, 522, 523, 524}
+# Status codes worth retrying: timeouts, rate limits, server and Cloudflare origin errors.
+RETRY_STATUSES = {408, 425, 429, 500, 502, 503, 504, 509,
+                  520, 521, 522, 523, 524, 525, 526, 527, 529, 530}
 
 # Overridable by tests so retries do not actually wait.
 sleep = time.sleep

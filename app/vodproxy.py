@@ -129,7 +129,8 @@ SEND_WAIT = 1.0              # a write to a player that is not taking bytes look
 QUIET_MOVE = 1.0             # the connection has sent nothing this long, no player is waiting on its next bytes, and a
                              # read elsewhere waits with nothing: it moves now, not when the silence ends
 TAKING = 3.0                 # a player that took bytes of a read this lately is reading it (a slow one: a chunk a second)
-BUSY = {429, 500, 502, 503, 504, 509, 520, 521, 522, 523, 524}
+BUSY = {408, 425, 429, 500, 502, 503, 504, 509,
+        520, 521, 522, 523, 524, 525, 526, 527, 529, 530}
 CONTENT_TYPES = {"mkv": "video/x-matroska", "mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/quicktime",
                  "avi": "video/x-msvideo", "ts": "video/mp2t", "mpg": "video/mpeg", "mpeg": "video/mpeg",
                  "webm": "video/webm", "wmv": "video/x-ms-wmv", "flv": "video/x-flv"}
