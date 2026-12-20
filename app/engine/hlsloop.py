@@ -1240,7 +1240,7 @@ def probe(u, socks=None):
                 v = [l.strip() for l in t.splitlines() if l.strip() and (not l.startswith("#"))]
                 if not v:
                     return False
-                r = s.get(up.urljoin(playlist_url, v[0]), timeout=(2, 3), stream=True, **px)
+                r = s.get(up.urljoin(r.url, v[0]), timeout=(2, 3), stream=True, **px)
                 t = grab(r, 6, 2000000).decode("utf-8", "replace")
             if "#EXTINF" in t:
                 return "#EXT-X-ENDLIST" not in t

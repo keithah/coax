@@ -869,6 +869,43 @@ class CharonColdStartTest(unittest.TestCase):
         self.assertIn("vs = 1", src)
 
 
+class BackupProbeTest(unittest.TestCase):
+    def test_probe_resolves_relative_backup_variant_from_the_backup_response(self):
+        import urllib.parse
+        from types import SimpleNamespace
+
+        class Resp:
+            def __init__(self, url, data):
+                self.url, self.data = url, data
+
+        class FakeS:
+            def __init__(self):
+                self.urls = []
+
+            def get(self, url, **kwargs):
+                self.urls.append(url)
+                if url == "http://backup/live/1.ts":
+                    return Resp("http://backup/redirect/master.m3u8", b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvariant/index.m3u8\n")
+                if url == "http://backup/redirect/variant/index.m3u8":
+                    return Resp(url, b"#EXTM3U\n#EXTINF:6,\nseg1.ts\n")
+                if url == "http://other/live/1.ts":
+                    return Resp("http://other/redirect/master.m3u8", b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttp://absolute/variant.m3u8\n")
+                if url == "http://absolute/variant.m3u8":
+                    return Resp(url, b"#EXTM3U\n#EXTINF:6,\nseg1.ts\n")
+                raise AssertionError("unexpected URL " + url)
+
+        fake = FakeS()
+        ns = extract("hlsloop", {"probe", "BZ", "BZN", "PR"},
+                     {"s": fake, "grab": lambda r, *a, **k: r.data, "time": SimpleNamespace(sleep=lambda _s: None),
+                      "BUSY": (429, 503, 509), "up": urllib.parse,
+                      "playlist_url": "http://playing/other/master.m3u8"})
+        self.assertTrue(ns["probe"]("http://backup/live/1.ts"))
+        self.assertEqual(fake.urls, ["http://backup/live/1.ts", "http://backup/redirect/variant/index.m3u8"])
+        fake.urls.clear()
+        self.assertTrue(ns["probe"]("http://other/live/1.ts"))
+        self.assertEqual(fake.urls, ["http://other/live/1.ts", "http://absolute/variant.m3u8"])
+
+
 class FfmpegArgsTest(unittest.TestCase):
     def test_only_charon_passthrough_supplies_h264_timing(self):
         ns = extract("tsloop", {"ffcmd", "charon"}, dict(FF="ffmpeg", TRANSCODE=False, off=0, re=re, up=urllib.parse))

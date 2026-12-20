@@ -364,7 +364,8 @@ threads). `hlsloop.py` is the recommended path.
   8 s). Slow feed: HLS below 0.75x while the reserve drains, TS below 0.85x with the reserve nearly empty, for
   5 minutes. HTTP 410/451 hands off at once (`fatal_status`; 401/403/404/406/407/408/425/429 retry). In
   tsloop a 410/451 on a sticky redirect ticket (`url != cur`) retries the configured URL; in hlsloop a segment
-  410/451 after a failed handoff is skipped instead of handing off. An HLS derived variant or media playlist
+  410/451 is skipped once a fatal handoff is already counted (`gone_streak`) or while stalled, else it hands
+  off. An HLS derived variant or media playlist
   gets one refresh through `cur` (`media_refresh`) only when the failure is a playlist fetch error
   (`_coax_playlist`) and the outage deadline has not passed; init-segment and key failures do not get it,
   and only delivered media or a successful handoff resets `media_refresh`. Charon TS streams
