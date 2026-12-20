@@ -216,8 +216,8 @@ def drm_marks(state, now=None):
 
 BRIDGE_LINE = "bridge"   # id of the FastChannels provider's DRM bridge line; its server is the bridge's address
 BRIDGE_PLAYLIST = "/channels.m3u8"
-_bridged = {}   # provider id -> {fc_id: bridge play URL}, the state's "bridged" kept in memory (line_serves runs in
-                # the hub's lock on every tune)
+# Provider ID to BridgeRoutes. The hub reads URLs and their tuner IDs together on every tune.
+_bridged = {}
 
 
 def is_bridge(line_id):
@@ -261,13 +261,20 @@ def retain_routes(before, provider):
         _bridged[str(pid)] = BridgeRoutes(routes, state["bridge_lines"])
 
 
-def publish_routes(pid, changes):
+def publish_routes(pid, changes, commit_catalog=None):
     """Merge only catalog fields so concurrent resolver and sync writes survive."""
     with state_lock(pid):
         state = load_state(pid)
-        if any(state[key] != value for key, value in changes.items()):
-            state.update(changes)
-            save_state(pid, state)
+        changed = any(state[key] != value for key, value in changes.items())
+        if changed:
+            save_state(pid, dict(state, **changes))
+        if commit_catalog:
+            try:
+                commit_catalog()
+            except Exception:
+                if changed:
+                    save_state(pid, state)
+                raise
         _bridged[str(pid)] = BridgeRoutes(changes["bridged"], changes["bridge_lines"])
 
 
@@ -351,11 +358,18 @@ def _number_keys(channels):
     return keys
 
 
+def http_origin(parts):
+    port = parts.port
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return parts.scheme, parts.hostname, port
+
+
 def _bridge_matches(line, entries, by_id, keys, fc_base):
     url = playlist_url(line)
     feed = urlsplit(url)
     fc = urlsplit(fc_base)
-    own_feed = (feed.scheme == fc.scheme and feed.netloc.lower() == fc.netloc.lower()
+    own_feed = (http_origin(feed) == http_origin(fc)
                 and feed.path.startswith(fc.path.rstrip("/") + "/feeds/") and "/m3u/" in feed.path)
     matches = {}
     for entry in entries:
@@ -363,7 +377,7 @@ def _bridge_matches(line, entries, by_id, keys, fc_base):
         if not entry["url"]:
             continue
         try:
-            play = (urljoin(url, entry["url"]) if line.get("playlist") and not url.endswith(BRIDGE_PLAYLIST)
+            play = (urljoin(url, entry["url"]) if line.get("playlist")
                     else _abs_url(url[:-len(BRIDGE_PLAYLIST)], entry["url"]))
             parts = urlsplit(play)
             if parts.scheme not in ("http", "https") or not parts.hostname or parts.port == 0:

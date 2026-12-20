@@ -434,8 +434,10 @@ class App:
         pid = provider["id"]
         started = time.time()
         result = {"provider": pid, "name": provider.get("name", ""), "started_at": now_iso(), "at": now_iso()}
+        stale_error = ()
         try:
             catalog_module = lazy("app.providers.catalog")
+            stale_error = catalog_module.StaleRefresh
             old_entry = self.catalogs.get(pid)
             old_ids = set(old_entry["by_id"]) if old_entry else None
             options = {"get_config": self.store.get} if provider.get("type") == "fastchannels" else {}
@@ -466,6 +468,8 @@ class App:
                     result["auto_added"] = auto
             elif self.guide is not None:
                 self.guide.wake_events()
+        except stale_error:
+            result.update(state="superseded", stale=True)
         except Exception as exc:  # noqa: BLE001 - a refresh failure keeps the old catalog
             message = exc.message if isinstance(exc, ApiError) else redact(str(exc), provider)
             result.update(ok=False, state="error", error=message)
@@ -741,10 +745,10 @@ def fix_url(value):
 
 
 def _playlist_key(url):
+    from app.providers.fastchannels import http_origin
     parts = urllib.parse.urlsplit(url)
     # Preserve path, credentials and query case. Host names and default ports are equivalent.
-    return (parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == "https" else 80),
-            parts.username, parts.password, parts.path or "/", parts.query)
+    return (http_origin(parts), parts.username, parts.password, parts.path or "/", parts.query)
 
 
 def normalize_bridges(provider, existing, rows):
@@ -782,14 +786,16 @@ def normalize_bridges(provider, existing, rows):
         fmt = row.get("format", "auto")
         if fmt not in ("auto", "ts", "hls"):
             raise bad_request("bridge format must be auto, ts or hls")
+        legacy = False
         if key in previous:
             lid = previous[key]["id"]
-            url = fastchannels.playlist_url(previous[key])
+            legacy = not previous[key].get("playlist")
+            url = previous[key]["server"]
         else:
             last += 1
             lid = "bridge" if last == 1 else f"bridge-{last}"
         bridges.append(dict(configmod.default_line(), id=lid, name=f"DRM bridge {index}",
-                            server=url, playlist=True, max_streams=tunes, bridge_format=fmt))
+                            server=url, playlist=not legacy, max_streams=tunes, bridge_format=fmt))
     provider["last_bridge_id"] = last
     return bridges
 
@@ -2540,12 +2546,13 @@ class Handler(BaseHTTPRequestHandler):
                 if address and (isinstance(tunes, bool) or not isinstance(tunes, int) or not 1 <= tunes <= 100):
                     raise bad_request("the DRM bridge tune count must be a whole number from 1 to 100")
                 rows = fastchannels.bridge_rows(existing) if bridges else []
-                if "bridge" not in body and bridge:
+                unchanged = bridge and ("bridge" not in body or address == fix_url(bridge["server"]))
+                if unchanged:
                     rows[0]["max_streams"] = tunes
                 else:
                     rows[:1] = [{"url": address + fastchannels.BRIDGE_PLAYLIST, "max_streams": tunes}] if address else []
                 bridges = normalize_bridges(provider, bridges, rows)
-                if address and "bridge" in body:
+                if address and not unchanged:
                     bridges[0].update(server=address, playlist=False)
             provider["lines"] = keep + bridges
         if provider.get("type") in ("hdhomerun", "dvrhdhr"):

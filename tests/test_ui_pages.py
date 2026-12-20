@@ -327,6 +327,11 @@ console.log(JSON.stringify(body));""")
         self.assertIn("data-fc", fc)
         self.assertIn("[data-lines]", src)
 
+    def test_provider_address_hides_credentials_and_query(self):
+        fn = re.search(r"^const redact = .*?^};", source("providers.js"), re.S | re.M).group(0)
+        self.assertEqual(run(fn + 'console.log(JSON.stringify(redact("http://user:pass@host:80/feed?token=secret")))'),
+                         "http://host:80")
+
     def test_refresh_after_bridge_edits(self):
         src = source("providers.js")
         fn = re.search(r"^function bridgeRefreshNeeded\(.*?^}\n", src, re.S | re.M).group(0)

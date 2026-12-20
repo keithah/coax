@@ -173,8 +173,8 @@ def refresh(provider, get_config=None):
                             or fastchannels.base(current) != fastchannels.base(provider)
                             or fastchannels.bridge_settings(current) != fastchannels.bridge_settings(provider)):
                         raise StaleRefresh("FastChannels settings changed during refresh")
-                atomic_write_json(cache_path(provider_id), catalog)
-                fastchannels.publish_routes(provider_id, pending)
+                fastchannels.publish_routes(provider_id, pending,
+                                            lambda: atomic_write_json(cache_path(provider_id), catalog))
         else:
             atomic_write_json(cache_path(provider_id), catalog)
         if fresh.get("vod") is not None:

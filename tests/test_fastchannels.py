@@ -122,11 +122,22 @@ class ProviderTypeTests(ApiTestCase):
         self.assertEqual(fastchannels.bridged(edit([a])), {})
         signed = "https://third/playlist?next=/channel/"
         self.assertEqual(edit([{"url": signed}])["bridges"][0]["url"], signed)
+        stub = self.stubs["app.providers.catalog"]
         with patch.object(self.app, "start_refresh") as retry, patch.object(
-                self.stubs["app.providers.catalog"], "refresh", side_effect=ProviderError("stale")):
-            self.app._refresh(created)
+                stub, "refresh", side_effect=stub.StaleRefresh("stale")):
+            self.assertEqual(self.app._refresh(created)["state"], "superseded")
             retry.assert_called_once_with(pid)
             self.assertNotIn(pid, self.app.refresh_pending)
+
+    def test_legacy_client_preserves_full_playlist_and_tune_limit(self):
+        url = "http://fc/feeds/sports/m3u/charon/mixed"
+        status, data, _ = self.request("POST", "/api/providers", dict(FC, bridges=[{"url": url, "format": "ts"}]))
+        self.assertEqual(status, 200, data)
+        for body in ({"bridge_tunes": 3}, {"bridge": url}):
+            status, data, _ = self.request("PUT", "/api/providers/" + data["id"], body)
+            self.assertEqual(status, 200, data)
+            self.assertEqual(data["bridges"], [{"url": url, "format": "ts", "max_streams": 3}])
+            self.assertEqual(data["lines"][1]["id"], "bridge")
 
     def test_new_fastchannels_provider_is_direct(self):
         status, data, _ = self.request("POST", "/api/providers", FC)
@@ -401,6 +412,34 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(tv["fc_tvg"], "")
         self.assertIn("playlist.m3u8", tv["url"])
 
+    def test_default_port_feed_uses_channel_id_only_on_matching_origin(self):
+        entry = dict(num="", name="Sports", tvg_name="Sports", tvg_id="", url="/play/charon/42.ts")
+        for scheme, port in (("http", 80), ("https", 443)):
+            line = dict(playlist=True, server=f"{scheme}://FC:{port}/feeds/p/m3u/charon/mixed")
+            args = (line, [entry], {"42": {"name": "Sports"}}, {})
+            self.assertEqual(len(list(fastchannels._bridge_matches(*args, f"{scheme}://fc"))), 1)
+            self.assertFalse(list(fastchannels._bridge_matches(*args, f"{scheme}://fc:8080")))
+
+    def test_catalog_and_routes_keep_previous_values_on_write_failure(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        self.serve_pages()
+        catalog.refresh(self.provider)
+        previous = catalog.load("p9")
+        routes = dict(fastchannels.bridged(self.provider))
+        self.fake.set("/wvb/channels.m3u8", (200, {}, self.BRIDGE_M3U.replace("playlist", "new").encode()))
+        write = catalog.atomic_write_json
+        for target in (catalog.cache_path("p9"), fastchannels.state_path("p9")):
+            def fail(path, data):
+                if path == target:
+                    raise OSError("disk unavailable")
+                write(path, data)
+            self.serve_pages()
+            with patch.object(catalog, "atomic_write_json", side_effect=fail), self.assertRaises(OSError):
+                catalog.refresh(self.provider)
+            self.assertEqual(catalog.load("p9"), previous)
+            self.assertEqual(fastchannels.load_state("p9")["bridged"], routes)
+            self.assertEqual(fastchannels.bridged(self.provider), routes)
+
     def test_late_refresh_cannot_publish_old_routes_or_catalog(self):
         self.with_bridge(self.BRIDGE_M3U)
         self.serve_pages()
@@ -591,6 +630,11 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(fastchannels.load_state("p9")["resolved"][sid],
                          {"play_url": "/play/fubo/tv.m3u8", "xmltv_id": "fubo.tv"})
         self.assertNotIn("drm", self.streams()["&TV"])
+
+    def test_full_playlist_resolves_root_absolute_stream_from_origin(self):
+        self.with_bridge(self.BRIDGE_M3U.replace("http://wvb.local:8765/", "/"))
+        self.provider["lines"][-1].update(playlist=True, server=self.fake.url + "/wvb/channels.m3u8")
+        self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/fc/s/tv/playlist.m3u8")
 
     def test_a_relative_bridge_address_is_joined_to_the_bridge(self):
         self.with_bridge(self.BRIDGE_M3U.replace("http://wvb.local:8765/", "/"))

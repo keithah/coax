@@ -1495,8 +1495,8 @@ class Hub:
 
     def _lines(self, provider, stream_id=None):
         """Enabled lines that can play stream_id (any stream when None), a line released in the last LINE_COOLDOWN
-        seconds last. A FastChannels channel played through the DRM bridge has the bridge line only, every other
-        stream every line but that one."""
+        seconds last. Each bridged FastChannels stream uses its assigned tuner only.
+        Plain streams use none of the bridge lines."""
         now = time.monotonic()
         lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)
                  and self._line_serves(provider, l, stream_id)]

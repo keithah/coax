@@ -33,6 +33,7 @@ STUB_NAMES = ("app.providers.catalog", "app.providers.scheduler", "app.guide.out
 
 def make_stubs(data_dir):
     catalog = types.ModuleType("app.providers.catalog")
+    catalog.StaleRefresh = type("StaleRefresh", (Exception,), {})
     catalog.publication_lock = threading.RLock()
     catalog.refresh_calls = []
 

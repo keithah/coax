@@ -334,7 +334,10 @@ function editModal(p) {
       return;
     }
     if (e.target.closest("[data-remove-bridge]")) {
-      e.target.closest("[data-bridge]").remove();
+      const row = e.target.closest("[data-bridge]");
+      const neighbor = row.nextElementSibling || row.previousElementSibling;
+      row.remove();
+      (neighbor?.querySelector("[data-url]") || $("[data-add-bridge]", el)).focus();
       $$("[data-remove-bridge]", el).forEach((button, i) => button.setAttribute("aria-label", `Remove bridge ${i + 1}`));
       return;
     }
