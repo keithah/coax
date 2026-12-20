@@ -70,6 +70,7 @@ from app.sports.guide import card_parts
 log = logging.getLogger("coax.guide.events")
 
 START_PAD = datetime.timedelta(minutes=15)   # a game read from a name or ESPN starts this early (pregame, early starts)
+MAX_AIRING_SECONDS = 7 * 86400   # discard implausible durations from guide listings
 FILLER_HOURS = 24            # a block with nothing on covers this much from the hour it was built in
 FAR_DAYS = 30                # a date further than this from today is a sentinel ("2098 12 31"), not an event
 ROLL_HOURS = 12              # a bare time already over when its name appeared is the next day's, if this near
@@ -1679,7 +1680,7 @@ def _game(series, a):
     start = datetime.datetime.fromtimestamp(_time, datetime.timezone.utc)
     tags = a.get("Tags") if isinstance(a.get("Tags"), list) else []
     _dur = a.get("Duration")
-    _dur = _dur if isinstance(_dur, (int, float)) and not isinstance(_dur, bool) and 0 < _dur <= 7 * 86400 else 0
+    _dur = _dur if isinstance(_dur, (int, float)) and not isinstance(_dur, bool) and 0 < _dur <= MAX_AIRING_SECONDS else 0
 
     def _s(v):
         return v if isinstance(v, str) else ""
@@ -2969,8 +2970,7 @@ def _main_ppv(name, sport):
     if not sport and not re.search(r"\b(?:ppv|pay ?per ?view|main ?card)\b", text):
         return False
     parts = re.sub(r"\bmain ?card\b", "", text)
-    return not (_REPLAY.search(text) or _CARD_PART.search(parts) or FIGHT_PART.search(parts)
-                or re.search(r"\b(?:buy ?in|(?:pre|post) ?show|press)\b", parts))
+    return not (_REPLAY.search(text) or card_parts(parts) or re.search(r"\bpress\b", parts))
 
 
 def stream_airing(config, provider, stream, now=None, memo=None):
@@ -3025,10 +3025,14 @@ def stream_airing(config, provider, stream, now=None, memo=None):
             sport = details[4] if details and len(details) > 4 else None
             stop = None
             if _main_ppv(name, sport):
-                # Whole-card feeds share the confirmed end. With only a fallback, a later clock may be the main.
+                # The matched broadcast ends at the listed time even if this feed joins it late.
                 start = p["start"].timestamp()
+                listed = details[6] if details and len(details) > 6 else None
                 end = start + PPV_HOURS * 3600
-                if details and len(details) > 5 and details[5] and not card_parts(name):
+                if isinstance(listed, int) and start < listed <= start + MAX_AIRING_SECONDS:
+                    end = listed
+                elif details and len(details) > 5 and details[5] and not card_parts(name):
+                    # Only whole-card feeds can borrow an estimate. A later clock may be the main.
                     card_end, main_known = details[5]
                     if start < card_end and (main_known or end < card_end):
                         end = card_end

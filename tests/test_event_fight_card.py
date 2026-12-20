@@ -300,6 +300,43 @@ class FightCardTests(unittest.TestCase):
         airing = events.stream_airing(cfg, cfg["providers"][0], stream, NOW, memo)
         self.assertEqual((airing["desc"], airing["image"]), (MAIN_CARD, "https://img/ufc.jpg"))
 
+    def search_ppv(self, title, clock, *timing, until=2 ** 40):
+        cfg = config()
+        name = "PPV 03: %s @ 12 Dec %s PM ET" % (title, clock)
+        stream = {"stream_id": "10", "group": "Events", "name": name}
+        memo = {"event_details": {("p1", "10", name): (0, until, "", "", "Combat", *timing)}}
+        return events.stream_airing(cfg, cfg["providers"][0], stream, NOW, memo)
+
+    def test_ppv_search_uses_the_broadcast_end_across_different_feed_starts(self):
+        main = datetime.datetime(2026, 12, 13, 3, tzinfo=UTC)
+        for minutes, estimate in ((173, (int(main.timestamp()) + 4 * 3600, True)), (271, None)):
+            stop = main + datetime.timedelta(minutes=minutes)
+            for title, clock, offset in (("UFC 334", "07:00", -180), ("UFC 334 Main Card", "10:00", 0),
+                                         ("UFC 334", "10:15", 15)):
+                with self.subTest(minutes=minutes, clock=clock):
+                    airing = self.search_ppv(title, clock, estimate, int(stop.timestamp()))
+                    self.assertEqual(airing["start"], main + datetime.timedelta(minutes=offset))
+                    self.assertEqual(airing["stop"], stop)
+
+    def test_ppv_search_keeps_other_programs_separate(self):
+        end = int(NOW.timestamp()) + 12 * 3600 + 37 * 60
+        for part in ("Prelims", "Main Card (Replay)", "Weigh-In", "Pre-Show", "Preview", "Analysis"):
+            with self.subTest(part=part):
+                airing = self.search_ppv("UFC 334 " + part, "08:00", None, end)
+                self.assertEqual(airing["stop"], airing["start"] + datetime.timedelta(hours=events.GENERIC_HOURS))
+
+    def test_ppv_search_falls_back_when_the_stop_is_unusable(self):
+        main = datetime.datetime(2026, 12, 13, 3, tzinfo=UTC)
+        fallback = main + datetime.timedelta(hours=4)
+        estimate = (int(fallback.timestamp()), True)
+        for timing in ((estimate,), (estimate, None), (estimate, "unknown"), (estimate, 10 ** 30),
+                       (estimate, int(main.timestamp()) - 3 * 3600)):
+            with self.subTest(timing=timing):
+                self.assertEqual(self.search_ppv("UFC 334", "07:00", *timing)["stop"], fallback)
+        old = self.search_ppv("UFC 334 Main Card", "10:00", None, int(main.timestamp()) + 900,
+                              until=int(main.timestamp()) - 1)
+        self.assertEqual(old["stop"], fallback)
+
     def test_a_slot_and_a_game_show_the_named_matches_before_the_card_is_cut(self):
         raw = "Semi Final Match\r\n??? vs. ???\r\n\r\n" * 6 + (
             "Tag Team Match\r\nA & B vs. C & D\r\n\r\nWorld Title Match\r\nOtter vs. Badger")
