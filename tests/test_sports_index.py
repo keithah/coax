@@ -300,6 +300,32 @@ class SportsIndexTest(unittest.TestCase):
         g = next(g for g in index.games(NOW, NOW + D) if g["key"] == "thesportsdb:1234")
         self.assertEqual((g["start"], g["details"]["desc"]), (NOW + 7 * H, "Otter vs. Badger."))
 
+    def test_postponement_removes_the_confirmed_time_and_stored_channel(self):
+        from app import config
+        from app.sports import channels
+
+        row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
+               "dateEvent": "2026-12-11", "strCountry": "United States"}
+        triller = mock.Mock()
+        triller.broadcast.return_value = (NOW + 7 * H, "")
+        cfg = {"thesportsdb_key": "k", "sports": {"guide": [{"kind": "game", "key": "thesportsdb:1234"}]}}
+
+        def refresh(hour, rows):
+            def day(key, date):
+                return sources.sportsdb_day(key, date, lambda url: {"events": rows}, triller) if date == "20261211" else []
+            now = NOW + hour * H
+            index.refresh(cfg, now=now, sources={"sportsdb": day}, sleep=lambda s: None)
+            return channels.plan(cfg, now)
+
+        with mock.patch.object(config, "DATA_DIR", self.dir), mock.patch("app.guide.xmltv.refresh_events"):
+            self.assertEqual(refresh(1, [row])["6000"]["start"], NOW + 7 * H)
+            self.assertEqual(refresh(2, [])["6000"]["start"], NOW + 7 * H)
+            self.assertEqual(refresh(3, [dict(row, strPostponed="yes")]), {})
+            self.assertEqual(index.followed([], [], ["thesportsdb:1234"]), [])
+            triller.broadcast.assert_called_once()
+            triller.broadcast.return_value = (NOW + 8 * H, "")
+            self.assertEqual(refresh(4, [row])["6000"]["start"], NOW + 8 * H)
+
     def test_failed_recheck_keeps_a_confirmed_card_on_its_original_local_date(self):
         row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
                "dateEvent": "2026-12-11", "strCountry": "United States"}

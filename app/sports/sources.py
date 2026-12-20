@@ -369,7 +369,10 @@ def espn_day(day, get_json=None):
 
 # ---------------------------------------------------------------- TheSportsDB
 
-def _sportsdb_game(e):
+def _sportsdb_game(e, *, daily=False):
+    if str(e.get("strPostponed") or "").strip().lower() == "yes":
+        # Only a schedule read can remove a fixture. A detail lookup remains a miss.
+        return {"gone": True, "id": str(e["idEvent"])} if daily and e.get("idEvent") else None
     label = taxonomy.sport_of("thesportsdb", e.get("strSport"))
     start = _unix(e.get("strTimestamp"))
     away, home = e.get("strAwayTeam") or "", e.get("strHomeTeam") or ""
@@ -380,7 +383,7 @@ def _sportsdb_game(e):
     if untimed:
         day = _unix(e.get("dateEvent")) if e.get("dateEvent") else start
         start = None if day is None else day - day % 86400 + 12 * 3600
-    if not label or start is None or not e.get("idEvent") or str(e.get("strPostponed") or "").lower() == "yes":
+    if not label or start is None or not e.get("idEvent"):
         return None
     league = (e.get("strLeague") or "").strip()     # " FIS Cross-Country Ski World Cup" (Dec 12, 2026)
     kind = taxonomy.league_kind(league)
@@ -455,7 +458,7 @@ def sportsdb_day(key, day, get_json=None, triller=None):
         rows = data.get("events") or []
         if len(rows) >= SPORTSDB_DAY_MOST:
             log.warning("TheSportsDB day %s: %d games, the most one answer holds; some may be missing", day, len(rows))
-        games = [g for g in map(_sportsdb_game, rows) if g]
+        games = [g for e in rows if (g := _sportsdb_game(e, daily=True))]
     except Exception as exc:  # noqa: BLE001
         log.warning("TheSportsDB day %s not read (%s)", day, _failed("thesportsdb", exc))
         return None

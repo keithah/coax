@@ -578,14 +578,15 @@ def _refresh(config, now, fns, sleep, on_publish=None):
         return None
 
     def keep(r, answer):
-        if r.raw == "espn":
-            for g in answer or ():
-                key = "%s:%s" % (r.raw, g["id"])
-                if g.get("final") and g.get("sport") == "Combat":
-                    closed[key] = r.day
-                else:
-                    closed.pop(key, None)
-        gone = {g["id"] for g in answer if isinstance(g, dict) and g.get("gone")} if isinstance(answer, list) else ()
+        gone = set()
+        for g in answer if isinstance(answer, list) else ():
+            key = "%s:%s" % (r.raw, g["id"])
+            if g.get("gone"):
+                gone.add(str(g["id"]))
+            if g.get("gone") or (g.get("final") and g.get("sport") == "Combat"):
+                closed[key] = r.day
+            else:
+                closed.pop(key, None)    # back on the schedule, possibly at a different time
         if gone:    # canceled or postponed: the copy an earlier read kept goes, even with no game left that day
             answer = [g for g in answer if not g.get("gone")]
             for k in [k for k in raw if k[0] == r.raw and k[2] == r.day]:
