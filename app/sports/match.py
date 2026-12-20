@@ -623,7 +623,10 @@ def _broadcast(game, main, airings):
     near = int(common.CLOCK_NEAR.total_seconds())
     main_start = main[0] if main else game.get("main_start") or start
     explicit, later, whole = set(), set(), set()
+    labeled_starts = set()
     for when, stop, labeled in airings:
+        if labeled:
+            labeled_starts.add(when)
         if labeled or when > start + near:
             main_start = max(main_start, when)
         if stop:
@@ -632,7 +635,12 @@ def _broadcast(game, main, airings):
     clocks = explicit or later or whole
     if len(clocks) == 1:
         (when, stop), = clocks
-        if explicit or stop > main_start:
+        if explicit:
+            # Even without a stop, a second Main Card listing can contradict the first.
+            main_start = max(labeled_starts)
+            if main_start - min(labeled_starts) > near:
+                return
+        if stop > main_start:
             return when, stop
 
 

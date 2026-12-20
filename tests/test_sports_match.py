@@ -636,10 +636,17 @@ class TeamlessTest(unittest.TestCase):
         main = KICKOFF + 7200
         full = Program("ch", KICKOFF, main, "UFC 335", "")
         live = Program("ch", main, main + 10800, "UFC 335", "Main Card")
+        short = live._replace(stop=main + 1800)
+        partial = live._replace(stop=None)
         reader = mock.Mock()
         for g, programs, expected in (
                 (fight, [full], full),
                 (fight, [full, live, live], live),
+                (fight, [short, partial], short),
+                (fight, [short, partial._replace(start=main + 900)], short),
+                (fight, [short, partial._replace(start=short.stop)], None),
+                (fight, [short, partial._replace(start=main + 3600)], None),
+                (fight, [partial._replace(start=main + 3600), live], None),
                 (fight, [live, full._replace(start=live.stop, stop=live.stop + 3600)], live),
                 (fight, [full, live._replace(subtitle="Oliveira vs Lopes")], live),
                 (dict(fight, title="UFC 335: Main Card", start=main), [live], live),
