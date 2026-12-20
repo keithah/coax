@@ -21,6 +21,8 @@ class SuggestGroupTest(unittest.TestCase):
         got = self.suggest("USA | Raccoon+", slots("Raccoon+", 8, ["Otters vs. Badgers @ 9 Dec 08:15 PM ET",
                                                                  "Cat Courtroom Live @ 9 Dec 10:00 PM ET"]))
         self.assertEqual((got["kind"], got["zone"]), ("slots", "America/New_York"))
+        got = self.suggest("UK | MAX Sports Event", slots("MAX UK", 8, ["A v B @ 9 Dec 08:15 PM London"]))
+        self.assertEqual(got["zone"], "Europe/London")
 
     def test_a_bare_time_never_gets_a_zone(self):
         got = self.suggest("Live Pay-Per View", ["LIVE EVENT %02d - %s" % (i, "1:30pm Huni v TKV" if i < 3 else "")

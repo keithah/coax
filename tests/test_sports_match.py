@@ -1,6 +1,7 @@
 import datetime
 import unittest
 from collections import namedtuple
+from unittest import mock
 
 from app.sports import match
 
@@ -134,6 +135,18 @@ class FindTest(unittest.TestCase):
         self.assertEqual(reader.asked, ("bournemouth arsenal", ["CH.ONE", "ch.two"]))
         late = game(start=KICKOFF + 2 * 86400)
         self.assertEqual(find([late], cats, guide={3: reader})["g1"], [])
+
+    def test_program_after_kickoff_can_fill_details_without_adding_a_stream(self):
+        cats = {3: {"streams": [stream(1, "Live TV", tvg="feed")]}}
+        p = namedtuple("Program", "channel start title")("feed", KICKOFF, "Bournemouth vs Arsenal")
+        reader = mock.Mock()
+        reader.search.return_value = [p]
+        fill = mock.Mock()
+        live = game()
+        got = match.find(CONFIG, [live], catalogs=cats, guide={3: reader}, on_program=fill,
+                         now=datetime.datetime.fromtimestamp(KICKOFF + 60, datetime.timezone.utc))
+        self.assertEqual(got["g1"], [])
+        fill.assert_called_once_with(live, p)
 
     def test_evidence_before_guess_in_one_provider(self):
         cats = {3: {"streams": [stream(1, "FOX"), stream(2, "EPL 01: Arsenal vs Bournemouth @ 10:00 AM ET")]}}
@@ -366,6 +379,33 @@ class TeamlessTest(unittest.TestCase):
         thu = UFC - 41 * 3600       # Dec 11 05:00Z to Dec 14 05:00Z, as ESPN lists it
         self.assertEqual(self.ids(event("gt", "Grant Thornton Invitational", thu, "Golf", stop=thu + 3 * 86400)),
                          [(10, True)])
+
+    def test_named_fight_can_be_listed_by_both_surnames(self):
+        cats = {3: {"streams": [stream(i, "DAZN US %02d: %s @ 12 Dec 08:00 PM ET" % (i, title))
+                                for i, title in enumerate(("Haney vs. Paro", "Paro v Haney (en Espanol)",
+                                                           "Other Haney vs Liam Paro", "Haney vs. Jones",
+                                                           "Haney vs. Paro: Prelims", "Haney vs. Paro Replay",
+                                                           "Haney vs. Paro Countdown", "Haney and Paro"))]}}
+        fight = event("x", "Devin Haney vs Liam Paro", UFC)
+        self.assertEqual([s["stream_id"] for s in find([fight], cats)["x"]], [0, 1])
+        for other in (dict(fight, sport="Tennis"), dict(fight, timed=False), dict(fight, start=UFC - 86400),
+                      dict(fight, title="UFC 335: Devin Haney vs Liam Paro")):
+            self.assertEqual(find([other], cats)["x"], [])
+
+    def test_a_bare_ppv_time_needs_the_tag_and_the_day_this_name_first_appeared(self):
+        name = "LIVE EVENT 07 - 8pm AEW Worlds End"
+        cats = {3: {"streams": [stream(i, name, "PPV") for i in range(4)]}}
+        provider = dict(CONFIG["providers"][2], groups=["PPV"],
+                        event_groups={"PPV": {"kind": "slots", "zone": "America/New_York"}})
+        names = {"3/0": {"name": name, "day": "2026-12-12"},
+                 "3/1": {"name": name, "day": "2026-12-11"},
+                 "3/2": {"name": "An old name", "day": "2026-12-12"}}
+        card = event("x", "Worlds End", UFC + 3 * 3600)
+        with mock.patch.object(match.events, "_read_names", return_value=names):
+            self.assertEqual(find([card], cats)["x"], [])
+            found = find([card], cats, config={"providers": [provider]})["x"]
+        self.assertEqual([s["stream_id"] for s in found], [0])
+        self.assertNotIn("3/3", names)
 
     def test_a_race_is_found_by_its_title(self):
         start = UFC - 13 * 3600     # 09:00Z, TheSportsDB's time

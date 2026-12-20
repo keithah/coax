@@ -196,6 +196,18 @@ Date.now = () => %d;
         self.assertNotIn("Watch", ended)
         self.assertNotIn("Record", ended)
 
+    def test_event_panel_shows_the_schedule_description_as_text(self):
+        game = dict(WWE_RAW, desc="World Title Match <live> · Ant vs. Bee\nAt Otter Hall.",
+                    image="https://img/card.jpg?a=1&b=2")
+        html = self.run_js("return panelHtml(%s);" % json.dumps(game))
+        self.assertIn('src="https://img/card.jpg?a=1&amp;b=2"', html)
+        self.assertIn('referrerpolicy="no-referrer"', html)
+        unsafe = self.run_js("return panelHtml(%s);" % json.dumps(dict(game, image="javascript:bad")))
+        self.assertNotIn("sp-art", unsafe)
+        self.assertIn("<b>World Title Match &lt;live&gt;</b><br>Ant vs. Bee", html)
+        self.assertIn("<p>At Otter Hall.</p>", html)
+        self.assertNotIn("<live>", html)
+
     def test_an_untimed_game_can_be_recorded_all_its_date(self):
         untimed = {**GAME_NONE, "timed": False, "start": NOW - 8 * 3600, "stop": None}    # 12:00 UTC of its date
         html = self.run_js("return panelHtml(%s);" % json.dumps(untimed))

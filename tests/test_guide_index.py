@@ -1326,6 +1326,48 @@ class EventIndexTest(unittest.TestCase):
         chicago = datetime.timezone(datetime.timedelta(hours=-6))
         self.assertEqual(found["p1/1"][0].start, int(datetime.datetime(2026, 12, 6, 13, tzinfo=chicago).timestamp()))
 
+    def test_provider_guide_fills_the_named_segment_without_changing_its_time(self):
+        start = int(self.now.timestamp())
+        with index.Writer("xmltv-p1", now=start) as writer:
+            writer.channel("boxing", {"name": "Fight TV"})
+            writer.program("boxing", start, start + 2700, "Haney vs Paro", desc="Main event.")
+            writer.program("boxing", start + 2700, start + 5400, "Haney vs. Paro: Prelims",
+                           desc="First fights on the undercard.", image="https://img/prelims.jpg")
+            writer.program("boxing", start + 5400, start + 9000, "AEW Worlds End: Buy In 2026",
+                           desc="The panel previews tonight's title matches.")
+            writer.program("other", start, start + 3600, "Otter vs. Badger", desc="Not in the catalog.")
+            writer.commit()
+        streams = [{"name": "Fight TV", "tvg_id": "boxing"},
+                   {"name": "LIVE EVENT 05 - 9am Prelims Haney v Paro"},
+                   {"name": "DAZN US 30: AEW Worlds End 2026 | Buy-In @ 06 Dec 10:30 AM ET"},
+                   {"name": "DAZN US 31: Otter vs. Badger @ 06 Dec 09:00 AM ET"}]
+        self.build(streams, tags={"G": {"kind": "slots", "zone": "America/New_York"}})
+        programs = self.programs()[1]
+        p = programs["p1/2"][0]
+        self.assertEqual((p.desc, p.image, p.start), ("First fights on the undercard.", "https://img/prelims.jpg", start))
+        self.assertEqual(programs["p1/3"][0].desc, "The panel previews tonight's title matches.")
+        self.assertEqual(programs["p1/4"][0].desc, "Otter vs. Badger")
+
+    def test_a_picture_without_a_description_can_still_fill_a_matchup(self):
+        start = int(self.now.timestamp())
+        with index.Writer("xmltv-p1", now=start) as writer:
+            writer.program("a", start, start + 3600, "Otter vs. Badger", image="https://img/game.jpg")
+            writer.commit()
+        self.build([{"name": "DAZN US 12: Otter vs. Badger @ 06 Dec 09:00 AM ET", "tvg_id": "a"}])
+        p = self.programs()[1]["p1/1"][0]
+        self.assertEqual((p.desc, p.image), ("Otter vs. Badger", "https://img/game.jpg"))
+
+    def test_conflicting_times_and_replays_never_fill_an_event(self):
+        start = int(self.now.timestamp())
+        with index.Writer("xmltv-p1", now=start) as writer:
+            for offset in (-900, 900):
+                writer.program("a", start + offset, start + offset + 1800, "Otter vs. Badger", desc="Ambiguous.")
+            writer.program("b", start, start + 1800, "Otter vs. Badger", subtitle="Replay", desc="Yesterday.")
+            writer.commit()
+        self.build([{"name": "DAZN US 12: Otter vs. Badger @ 06 Dec 09:00 AM ET", "tvg_id": "a"},
+                    {"name": "Fight TV", "tvg_id": "b"}])
+        self.assertEqual(self.programs()[1]["p1/1"][0].desc, "Otter vs. Badger")
+
     def test_idle_slot_has_nothing(self):
         tags = {"G": {"kind": "slots", "zone": "America/Chicago"}}
         self.assertEqual(self.build([{"name": "NFL 03: NO EVENT"}], tags=tags), 0)

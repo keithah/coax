@@ -113,6 +113,14 @@ def desc(name, source):
 
 
 class FightCardTests(unittest.TestCase):
+    def test_espn_sports_schedule_keeps_named_bouts_and_their_weight_classes(self):
+        from app.sports import sources
+        g = sources._espn_game(NUMBERED, "mma", None)
+        self.assertTrue(g["desc"].startswith("Main event: Oz Otter vs. Bo Badger (Lightweight title)."))
+        self.assertIn("Cal Cat vs. Dov Dog (Welterweight)", g["desc"])
+        self.assertIn("and 2 more", g["desc"])
+        self.assertNotIn("T-Mobile Arena", g["desc"])  # the venue is added once, after merging
+
     def setUp(self):
         STREAMS.clear()
         for f in ("event-resolved.json", "espn-days.json", "espn-days-at.json", "event-names.json",
@@ -210,6 +218,88 @@ class FightCardTests(unittest.TestCase):
             _chans, progs = events.entries(cfg, "main", NOW, guide=guide)
         self.assertEqual(len(asked), 4)   # one search and one day list, once
         self.assertEqual({p.findtext("desc") for p in progs if p.findtext("title") == "Vole Night 12"}, {"Vole Night 12"})
+
+    def test_a_timed_card_picks_up_new_bouts_and_keeps_its_artwork(self):
+        p = events.parse("LIVE EVENT 03 - 8pm Otter Cup 12", cfg_zone(), NOW, group_zone=cfg_zone())
+        first = {"idEvent": "100", "strEvent": "Otter Cup 12", "strTimestamp": "2026-12-13T01:00:00Z",
+                 "strVenue": "Arena", "strThumb": "https://img/poster.jpg"}
+        more = dict(first, strDescriptionEN="Otter meets Badger.", strVenue="New Hall", strThumb=None)
+        fetch = mock.Mock(return_value={"event": [first]})
+
+        def refresh(hours, offline=False):
+            when = NOW + datetime.timedelta(hours=hours)
+            with mock.patch.object(events, "clock", return_value=when):
+                return events.Sportsdb("k", get_json=fetch, offline=offline).event(p, when)
+
+        old = refresh(0)
+        fetch.return_value = {"event": [more]}
+        self.assertEqual(refresh(1), old)
+        self.assertEqual(refresh(6, offline=True), old)
+        self.assertEqual(fetch.call_count, 1)
+        fresh = refresh(6)
+        self.assertEqual((fresh["desc"], fresh["image"], fresh["place"]),
+                         ("Otter meets Badger.", "https://img/poster.jpg", "New Hall"))
+        fetch.return_value = {"event": []}
+        self.assertEqual(refresh(12), fresh)
+        self.assertEqual(refresh(12, offline=True), fresh)
+        self.assertEqual(fetch.call_count, 4)
+
+    def test_retrying_a_missed_card_does_not_take_the_new_name_budget(self):
+        slots = [events.parse("PPV 03: Otter Cup %d @ 12 Dec 08:00 PM ET" % n, cfg_zone(), NOW) for n in range(5)]
+        first = events.Sportsdb("k", get_json=lambda url: {})
+        for p in slots[:-1]:
+            self.assertIsNone(first.event(p, NOW))
+        later = NOW + datetime.timedelta(hours=6)
+        with mock.patch.object(events, "clock", return_value=later):
+            second = events.Sportsdb("k", get_json=lambda url: {})
+            for p in slots:
+                second.event(p, later)
+        self.assertEqual((second._again, second._asked), (events.SPORTSDB_AGAIN, 1))
+
+    def test_an_existing_card_can_still_pick_up_the_schedules_picture(self):
+        stream = {"stream_id": "10", "group": "Events", "name": "PPV 03: UFC 334 Main Card @ 12 Dec 10:00 PM ET"}
+        cfg = config()
+        memo = {("guide",): events.Guide(cfg, now=NOW, espn=espn(NUMBERED)),
+                "event_details": {("p1", "10", stream["name"]): (0, 2 ** 40, "Short.", "https://img/ufc.jpg")}}
+        airing = events.stream_airing(cfg, cfg["providers"][0], stream, NOW, memo)
+        self.assertEqual((airing["desc"], airing["image"]), (MAIN_CARD, "https://img/ufc.jpg"))
+
+    def test_a_slot_and_a_game_show_the_named_matches_before_the_card_is_cut(self):
+        raw = "Semi Final Match\r\n??? vs. ???\r\n\r\n" * 6 + (
+            "Tag Team Match\r\nA & B vs. C & D\r\n\r\nWorld Title Match\r\nOtter vs. Badger")
+        source = events.Guide({}, now=NOW, espn=events.Espn(offline=True))
+        source.sportsdb.event = lambda p, now: {"desc": raw, "place": "Arena", "image": "", "name": "Finals"}
+        slot = events.parse("LIVE EVENT 03 - 8pm Finals", cfg_zone(), NOW, group_zone=cfg_zone())
+        text, _ = events.event_blurb(slot, source, NOW)
+        self.assertEqual(text, "World Title Match · Otter vs. Badger.\nTag Team Match · A & B vs. C & D.\nAt Arena.")
+        self.assertEqual(events.event_description("Singles Match\nTBD vs. Badger", "Arena"), "At Arena.")
+
+    def test_a_pair_of_start_times_is_only_stripped_for_the_fight_lookup(self):
+        def fetch(url):
+            return {"events": [{"strEvent": "Ada Ant vs Bea Bee", "strTimestamp": "2026-12-12T20:00:00",
+                                "strVenue": "Hall"}]} if "eventsday" in url else {}
+        slot = events.parse("LIVE EVENT 03 - 11:30am/2pm Ant v Bee", cfg_zone(), NOW, group_zone=cfg_zone())
+        self.assertEqual(events.Sportsdb("k", get_json=fetch).event(slot, NOW)["place"], "Hall")
+        self.assertEqual((slot["kind"], slot["event"]), ("untimed", "11:30am/2pm Ant v Bee"))
+
+    def test_bkb_uses_only_the_matching_number_date_and_headliners(self):
+        page = ('<span>Event</span><br><b style="color:red">BKB 63</b> FOXWOODS</span>'
+                '<span>Date</span><br>Saturday - December 12, 2026</span>'
+                '<span>Venue</span><br>Otter Hall, Riverton</span>'
+                '<span>Headliners</span><br> ANT vs BEE</span>')
+        get = mock.Mock(return_value=page)
+        source = events.Bkb(get_text=get)
+        slot = events.parse("LIVE EVENT 09 - 8pm BKB 63 Ant v Bee", cfg_zone(), NOW, group_zone=cfg_zone())
+        self.assertIsNone(source.event(dict(slot, event="Boxing 63"), NOW))
+        get.assert_not_called()
+        card = source.event(slot, NOW)
+        self.assertEqual(card["place"], "Otter Hall, Riverton")
+        self.assertIn("Ant vs. Bee", card["desc"])
+        self.assertEqual(events.Bkb(offline=True).event(slot, NOW), card)
+        for bad in (dict(slot, event="BKB 63 Ant v Vole"), dict(slot, event="BKB 64"),
+                    dict(slot, start=slot["start"] + datetime.timedelta(days=1))):
+            self.assertIsNone(source.event(bad, NOW))
+        get.assert_called_once_with("https://bkbbareknuckle.com/schedule/")
 
     def test_a_fight_card_no_other_source_knows_is_named_from_the_whofights_list(self):
         asked = []
@@ -330,6 +420,19 @@ class FightCardTests(unittest.TestCase):
                 slot = events.parse("LIVE EVENT 03 - 6pm Otter 46", cfg_zone(), NOW, group_zone=cfg_zone())
                 self.assertIn("Main event: Hal Heron", source.event(slot, NOW)["desc"])
         self.assertEqual(broken.call_count, 2)     # the list once (which ends that rebuild), the card once
+
+    def test_cage_fury_short_name_keeps_the_card_number(self):
+        source = events.Sherdog(offline=True)
+        source._kept = {"events": [{"url": "/events/1", "name": "CFFC 163 - Cage Fury Fighting Championships 163",
+                                    "start": "2026-12-12T00:00:00+00:00"}], "cards": {}}
+        slot = events.parse("LIVE EVENT 10 - 9pm Cage Fury FC 163", cfg_zone(), NOW, group_zone=cfg_zone())
+        self.assertIn("CFFC 163", source.event(slot, NOW)["desc"])
+        self.assertIsNone(source.event(dict(slot, event="Cage Fury FC 162"), NOW))
+
+    def test_trillertv_billing_instead_of_repeating_the_address(self):
+        page = {"desc": "Live Stream ✓ GCW ✓ LIVE 8PM ✓ Ant, Bee, Moth ✓ Otter Hall ✓ 42 River St",
+                "place": "Otter Hall, 42 River St"}
+        self.assertEqual(events.Trillertv()._text(page), "Featuring Ant, Bee, Moth.")
 
     def test_a_show_takes_its_promotions_words_from_trillertv(self):
         row = ('<li class="sch-item"><time datetime="%s">x</time><a href="https://www.trillertv.com/watch/%s/" '

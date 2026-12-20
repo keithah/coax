@@ -19,7 +19,7 @@ ZONES = {
     "CT": "America/Chicago", "CST": "America/Chicago", "CDT": "America/Chicago",
     "MT": "America/Denver", "MST": "America/Denver", "MDT": "America/Denver",
     "PT": "America/Los_Angeles", "PST": "America/Los_Angeles", "PDT": "America/Los_Angeles",
-    "GMT": "UTC", "UTC": "UTC", "UK": "Europe/London", "BST": "Europe/London",
+    "GMT": "UTC", "UTC": "UTC", "UK": "Europe/London", "BST": "Europe/London", "LONDON": "Europe/London",
     "CET": "Europe/Berlin", "CEST": "Europe/Berlin",
 }
 

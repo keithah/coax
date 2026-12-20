@@ -701,8 +701,11 @@ def _snapshot(cfg, lineup_id, m3u_func):
     # guide and downloads it. Their numbers never count as a renumber: each number keeps its channel id, and their
     # XMLTV programs are healed by the lineup's own guide download.
     # A card part's start or title is a program of its own in the XMLTV: a part that moves is a change too.
+    # A late fight announcement or picture changes the XMLTV even when every channel and time stays put.
     games = tuple((ch["game_number"], ch["id"], ch["game"].get("start"), ch["game"].get("end"), name,
-                   tuple((p.get("key"), p.get("start"), p.get("title")) for p in ch["game"].get("parts") or []))
+                   tuple((p.get("key"), p.get("start"), p.get("title"), p.get("info", {}).get("desc"),
+                          p.get("info", {}).get("image")) for p in ch["game"].get("parts") or []),
+                   ch["game"]["info"].get("desc") or "", ch["game"]["info"].get("image") or ch.get("logo") or "")
                   for ch, _n, name in output.games(cfg, lineup))
     numbers = {cid: n for cid, n in _numbers(text, start).items() if not cid.startswith("coax-game-")} if built else None
     if numbers is not None and "hls" in parts:

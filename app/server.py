@@ -854,6 +854,10 @@ def sports_game(g, follows=(frozenset(), frozenset()), picked=None):
     if g.get("sport") == "Motorsport":
         more = {"session": lazy("app.sports.guide").session(g)}
         league = {"sessions": (picked or {}).get(g["league"].get("key"))}
+    if (g.get("details") or {}).get("desc"):
+        more["desc"] = g["details"]["desc"]
+    if (g.get("details") or {}).get("image"):
+        more["image"] = g["details"]["image"]
     return {"key": g["key"], "start": g["start"], "stop": g["stop"], "title": g["title"], **more,
             "timed": g.get("timed", True), "final": bool(g.get("final")),
             "league": {**g["league"], "in_guide": g["league"].get("key") in follows[0], **league},

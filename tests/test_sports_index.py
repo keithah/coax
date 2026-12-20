@@ -1,5 +1,6 @@
 """app.sports.index with fake source functions: no network."""
 
+import datetime
 import json
 import os
 import shutil
@@ -11,7 +12,7 @@ from unittest import mock
 
 from app import guide
 from app.guide import events
-from app.sports import index, match, sources
+from app.sports import details, index, match, sources
 
 NOW = 1797012000    # Dec 11, 2026 18:00 UTC
 H, D = 3600, 86400
@@ -85,6 +86,153 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual([(g["key"], g["league"]["name"]) for g in wrex["games"]],
                          [("espn:1", "English League One"), ("espn:3", "English FA Cup")])
         self.assertIsNone(index.team("nope"))
+
+    def test_merged_game_keeps_the_schedule_details_across_refreshes(self):
+        self.fakes.espn["20261211"] = [dict(ONE, place="Otter Hall", preview="Team records."),
+                                      dict(PREM, preview="Week 15.", place="Badger Bowl")]
+        self.fakes.sdb["20261211"] = [dict(SDB, place="Other Hall", desc="A rematch.", image="https://img/game.jpg")]
+        self.refresh(NOW + H)
+        self.fakes.sdb = None   # next refresh keeps the last answer
+        self.refresh(NOW + 2 * H)
+        g = index.games(NOW, NOW + D)[0]
+        self.assertEqual(g["key"], "espn:1")
+        self.assertEqual(g["details"], {"desc": "A rematch. At Otter Hall.", "image": "https://img/game.jpg"})
+        self.assertEqual(index.games(NOW, NOW + D)[1]["details"]["desc"], "Week 15. At Badger Bowl.")
+
+    def test_partial_schedule_answers_fill_each_other_only_for_the_same_event(self):
+        self.fakes.sdb["20261211"] = [dict(SDB, desc="Opening round.", image="https://img/one.jpg")]
+        self.refresh(NOW + H)
+        self.fakes.sdb["20261211"] = [dict(SDB, desc="", place="Otter Hall", image="https://img/two.jpg")]
+        self.refresh(NOW + 2 * H)
+        self.assertEqual(index.games(NOW, NOW + D)[0]["details"],
+                         {"desc": "Opening round. At Otter Hall.", "image": "https://img/two.jpg"})
+        self.fakes.sdb["20261211"] = [dict(SDB, title="A different match", start=NOW + 5 * H)]
+        self.refresh(NOW + 3 * H)
+        self.assertEqual(index.games(NOW + 5 * H, NOW + D)[0]["details"], {"desc": "", "image": ""})
+
+    def test_sparse_ppv_uses_the_exact_event_and_keeps_the_result(self):
+        row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
+               "strTimestamp": "2026-12-11T20:00:00", "strDescriptionEN": "Worlds End."}
+        card = dict(row, strDescriptionEN="Title Ladder Match\nOtter vs. Badger", strVenue="Target Center",
+                    strCity="Minneapolis, MN", strThumb="https://img/card.jpg")
+        urls = []
+
+        def lookup(key, eid):
+            return sources.sportsdb_event(key, eid, lambda url: urls.append(url) or {"events": [card]})
+
+        fns = {"sportsdb": lambda k, day: [sources._sportsdb_game(row)] if day == "20261211" else [],
+               "sportsdb_event": lookup}
+        for now in (NOW + H, NOW + 2 * H):
+            index.refresh({"thesportsdb_key": "k"}, now=now, sources=fns, sleep=lambda s: None)
+            game = next(g for g in index.games(NOW, NOW + D) if g["key"] == "thesportsdb:1234")
+            self.assertEqual(game["details"], {"desc": "Title Ladder Match · Otter vs. Badger.\n"
+                                                       "At Target Center, Minneapolis, MN.",
+                                              "image": "https://img/card.jpg"})
+        self.assertEqual([url.split("/")[-1] for url in urls], ["lookupevent.php?id=1234"])
+
+    def test_card_lookups_are_bounded_and_never_take_another_show(self):
+        rows = [dict(SDB, id=str(i), sport="Combat", teams=[], title="Card %d" % i,
+                     start=NOW + 2 * H + i) for i in range(16)]
+        requests = []
+
+        def lookup(key, eid):
+            requests.append(eid)
+            return dict(rows[int(eid)], title="Different show", desc="Wrong.", image="https://img/wrong.jpg")
+
+        fns = {"sportsdb": lambda k, day: rows if day == "20261211" else [], "sportsdb_event": lookup}
+        for now in (NOW + H, NOW + 2 * H):
+            index.refresh({"thesportsdb_key": "k"}, now=now, sources=fns, sleep=lambda s: None)
+            for g in index.games(NOW, NOW + D):
+                self.assertEqual(g["details"], {"desc": "", "image": ""})
+        self.assertEqual(requests, [str(i) for i in range(2 * details.OTHER_LOOKUPS)])
+
+    def test_a_previous_index_still_serves_games_before_the_first_refresh(self):
+        import sqlite3
+        with sqlite3.connect(index.path()) as db:
+            db.execute("ALTER TABLE game DROP COLUMN description")
+            db.execute("ALTER TABLE game DROP COLUMN image")
+        self.assertEqual([g["key"] for g in index.games(NOW, NOW + D)], ["espn:1", "espn:2"])
+        self.assertEqual(index.event_details(), {})
+        self.refresh(NOW + H)
+        self.assertEqual(index.games(NOW, NOW + D)[0]["key"], "espn:1")
+
+    def test_espn_game_art_is_specific_to_the_meeting_and_a_schedule_photo_wins(self):
+        jets = dict(ONE, league="National Hockey League", sport="Hockey", league_id="hockey/nhl",
+                    id="401892968", start=NOW + H)
+        later = dict(jets, id="401892973", start=NOW + 23 * H)
+        raw = {("espn", "nhl", "20261211"): (NOW, [jets, later])}
+        first, second = index._build(raw, NOW)["games"]
+        self.assertIn("/hockey/nhl/events/401892968.png?", first["details"]["image"])
+        self.assertIn("/hockey/nhl/events/401892973.png?", second["details"]["image"])
+        self.assertEqual(details.matchup_image(dict(jets, teams=[])), "")
+        self.assertEqual(details.matchup_image(dict(jets, league_id="hockey/../../other")), "")
+        self.assertEqual(details.matchup_image(dict(jets, source="justwatch")), "")
+        raw["thesportsdb", "", "20261211"] = (NOW, [
+            dict(jets, source="thesportsdb", id="99", image="https://img/game.jpg")])
+        self.assertEqual(index._build(raw, NOW)["games"][0]["details"]["image"], "https://img/game.jpg")
+
+    def test_selected_game_search_uses_both_teams_and_keeps_the_venue_and_preview(self):
+        row = dict(PREM, preview="Week 2.")
+        found = dict(row, source="thesportsdb", id="72", image="https://img/fixture.jpg", place="The Oval")
+        search = mock.Mock(return_value=[dict(found, start=NOW + 9 * H), found])
+        cfg = {"thesportsdb_key": "k", "sports": {"guide": [{"kind": "game", "key": "espn:2"}]}}
+        fns = {"espn": lambda day: [row] if day == "20261211" else [], "sportsdb_search": search}
+        for now in (NOW + H, NOW + 2 * H):
+            index.refresh(cfg, now=now, sources=fns, sleep=lambda s: None)
+            game = next(g for g in index.games(NOW, NOW + D) if g["key"] == "espn:2")
+            self.assertEqual(game["details"], {"desc": "Week 2. At The Oval.", "image": "https://img/fixture.jpg"})
+        search.assert_called_once_with("k", "Bournemouth vs Arsenal", "20261211")
+
+    def test_search_skips_different_squads_and_unconfirmed_results(self):
+        game = dict(PREM, title="Arsenal vs Bournemouth", league={"name": "Premier League"})
+        fixture = dict(PREM, source="thesportsdb", id="99", image="https://img/test.jpg")
+        for rows in ([fixture, dict(fixture, id="98")], [dict(fixture, timed=False)],
+                     [dict(fixture, teams=[dict(t, name=t["name"] + " Women") for t in fixture["teams"]])],
+                     [dict(fixture, sport="Rugby")], [dict(fixture, start=fixture["start"] - H)]):
+            fns = {"sportsdb_search": lambda *args: rows}
+            self.assertEqual(details._lookup(game, "k", "", game["title"], "20261211", fns), {})
+
+    def test_event_search_reuses_only_a_unique_match_on_the_same_stream_and_name(self):
+        from app.guide import eventindex, index as listings
+        label = "MAX UK 01: Arsenal vs Bournemouth @ 11 Dec 09:00 PM London"
+        rows = [{"stream_id": str(i), "name": label} for i in range(4)]
+        self.fakes.espn["20261211"] = [ONE, dict(PREM, preview="Season opener.", image="https://img/game.jpg")]
+        hits = [dict(r, provider="P", evidence=i != 1) for i, r in enumerate(rows)]
+        self.fakes.match = lambda config, games: {"espn:2": hits, "espn:1": [hits[2]]}
+        self.refresh(NOW + H)
+        rows[3]["name"] = label.replace("Arsenal", "Everton")  # slot changed after the match
+        with mock.patch("app.providers.catalog.load", return_value={"streams": rows}):
+            self.assertEqual(eventindex.rebuild({"providers": [{"id": "P"}]},
+                                                datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc)), 4)
+        with listings.open_reader("events") as reader:
+            programs = reader.programs(list(reader.channels()), NOW, NOW + D)
+        p = programs["P/0"][0]
+        self.assertEqual((p.desc, p.image, p.start), ("Season opener.", "https://img/game.jpg", NOW + 3 * H))
+        for i in (1, 2, 3):
+            self.assertNotEqual(programs["P/%d" % i][0].desc, p.desc)
+
+    def test_provider_descriptions_and_artwork_follow_proven_games_only(self):
+        from app.guide import index as listings
+        when = int(time.time()) + 1800
+        cfg = {"providers": [{"id": "P", "lines": [{"username": "account", "password": "secretpass"}]}]}
+        catalog = {"streams": [{"stream_id": 7, "tvg_id": "ch", "name": "Channel"}]}
+        with listings.Writer("xmltv-P", now=when) as writer:
+            writer.program("ch", when, when + H, "Arsenal v Bournemouth", desc="A derby.",
+                           image="https://img/game.jpg", program_id="EP42")
+            writer.program("ch", when, when + H, "UFC 334 Prelims", desc="The early bouts.")
+            writer.program("ch", when, when + H, "UFC 334", desc="Fight night.", image="https://host/secretpass/img")
+            writer.program("ch", when, when + H, "UFC 335", subtitle="Replay", desc="An old fight.")
+            writer.commit()
+        team = dict(PREM, key="team", start=when, place="Otter Hall", details={"desc": "At Otter Hall.", "image": ""})
+        card = dict(team, key="card", teams=[], title="UFC 334", sport="Combat", details={"desc": "Named bouts."})
+        replay = dict(card, key="other", title="UFC 335", details={})
+        with mock.patch.object(match, "_load", return_value=catalog):
+            found = index._match_with_guide(match)(cfg, [team, card, replay])
+        self.assertEqual(team["details"], {"desc": "A derby. At Otter Hall.", "image": "https://img/game.jpg"})
+        self.assertEqual(card["details"], {"desc": "Named bouts."})
+        self.assertEqual(replay["details"], {})
+        self.assertNotIn("EP42", str(found))
+        self.assertNotIn("https://", str(found))
 
     def test_failed_or_partial_source_keeps_rows(self):
         self.fakes.espn = {"20261211": [PREM]}      # League One's scoreboard did not answer
@@ -203,6 +351,17 @@ class SportsIndexTest(unittest.TestCase):
                          {"cricket/intl/big-bash-league": "cricket/australia/big-bash-league",
                           "cricket/intl/logan-cup": "cricket/zimbabwe/logan-cup"})
 
+    def test_a_second_schedule_cannot_revive_the_same_game_without_its_details(self):
+        nhl = dict(ONE, sport="Hockey", league="National Hockey League", league_id="hockey/nhl",
+                   country="United States", start=NOW, final=True, place="Otter Arena")
+        other = dict(nhl, source="justwatch", id="9", country="", teams=list(reversed(nhl["teams"])), final=False, place="")
+        raw = {("espn", "", "20261211"): (NOW, [nhl]), ("justwatch", "US", "20261211"): (NOW, [other])}
+        (g,) = index._build(raw, NOW + 3.5 * H)["games"]
+        self.assertEqual((g["key"], g["final"], g["details"]["desc"]), ("espn:1", True, "At Otter Arena."))
+        self.assertEqual(index._build(raw, NOW + 4 * H + 1)["games"], [])
+        other["teams"] = PREM["teams"]
+        self.assertEqual([g["key"] for g in index._build(raw, NOW + 3.5 * H)["games"]], ["justwatch:9"])
+
     def test_final_is_carried_and_a_long_game_stays_until_its_expected_end(self):
         nfl = dict(game("espn", "7", "NFL", "football/nfl", NOW + H, ("Bears", "11"), ("Packers", "12"),
                         country="United States"), sport="American Football")
@@ -304,6 +463,21 @@ class SportsIndexTest(unittest.TestCase):
         fakes["espn"] = lambda day: None
         index.refresh({}, now=NOW + 18 * H + 180, sources=fakes, sleep=lambda s: None)
         self.assertIn("espn:3", [g["key"] for g in index.games(NOW, NOW + 3 * D)])
+
+    def test_an_evening_refresh_still_reads_cards_that_started_before_midnight_utc(self):
+        now = NOW + 6 * H  # midnight UTC, still Friday in New York
+        show = dict(SDB, id="1", league="Boxing", league_id="boxing", sport="Combat", title="A vs B",
+                    start=now - H, teams=[], desc="Title fight.")
+        calls = []
+
+        def fetch(key, day):
+            calls.append(day)
+            return [show] if day == "20261211" else []
+
+        index.refresh({"thesportsdb_key": "k"}, now=now, sources={"sportsdb": fetch}, sleep=lambda s: None)
+        self.assertEqual(calls.count("20261211"), 1)
+        self.assertIn("20261225", calls)
+        self.assertEqual(index.games(now - H, now)[0]["details"]["desc"], "Title fight.")
 
     def test_fourteen_days_near_hourly_far_every_6_hours(self):
         asked = []

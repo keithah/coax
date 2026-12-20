@@ -10,7 +10,8 @@ from unittest import mock
 from app import config as configmod
 from app import guide
 from app.guide import dvrguide, index
-from app.sports import airings, channels, plugins
+from app.sports import airings, channels, plugins, sources
+from app.sports import index as sports_index
 
 NOW = 1797012000    # Fri Dec 11, 2026 18:00 UTC
 H = 3600
@@ -69,6 +70,16 @@ class GracenoteAiringsTest(unittest.TestCase):
         self.assertFalse(plugins.Gracenote().enabled(off))
         self.assertEqual(plugins.enrich(off, [game()]), {})
 
+    def test_a_race_needs_the_series_and_session_and_can_take_art_from_a_second_airing(self):
+        start = NOW + 2 * H
+        race = dict(game(), teams=[], title="Miami Grand Prix Qualifying", league={"name": "Formula 1"})
+        self.write([("c1", start, start + H, "Formula 1", race["title"], "Grid positions.", "", "EP1"),
+                    ("c2", start, start + H, "Formula 1", race["title"], "", "https://img/session.jpg", "EP2"),
+                    ("c3", start, start + H, "Formula 2", race["title"], "Another series.", "https://img/x", "EP3")])
+        self.assertEqual(plugins.enrich(DVR, [race])[race["key"]], {
+            "desc": "Grid positions.", "image": "https://img/session.jpg", "program_id": "EP1"})
+        self.assertEqual(plugins.enrich(DVR, [dict(race, title="Miami Grand Prix")]), {})
+
     def test_another_servers_copy_is_not_read(self):
         self.write(self.airings(), config=dict(DVR, channels_dvr={"url": "http://other:8089"}))
         self.assertEqual(airings.find(DVR, [game()]), {})
@@ -93,6 +104,70 @@ class GracenoteAiringsTest(unittest.TestCase):
         self.assertTrue(game_prog.findtext("desc").endswith("From Arrowhead Stadium."))
         self.assertEqual(game_prog.find("icon").get("src"), "http://gracenote/nfl.jpg")
         self.assertNotIn("EP3", "".join(e.text or "" for e in game_prog.iter()))   # the Gracenote id stays ours
+
+    def test_ppv_from_the_day_schedule_reaches_both_programs_and_the_sports_panel(self):
+        from app import server
+        from app.guide import xmltv
+        row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
+               "strTimestamp": "2026-12-11T20:00:00", "strVenue": "Arena", "strCity": "Minneapolis, MN",
+               "strDescriptionEN": "Classic Semi Final Match\r\n??? vs. ???\r\n\r\n" * 8
+                                   + "World Title Ladder Match (vacant)\r\nOtter vs. Badger",
+               "strThumb": "https://img/card.jpg"}
+        cfg = configmod.default_config()
+        cfg["thesportsdb_key"] = "k"
+        cfg["providers"] = [{"id": "p1"}]
+        cfg["lineups"] = [{"id": "main", "name": "Main", "guide": "xmltv", "channels": []}]
+        fns = {"sportsdb": lambda key, day: [sources._sportsdb_game(row)] if day == "20261211" else [],
+               "match": lambda config, games: {g["key"]: game()["sources"] for g in games}}
+        sports_index.refresh(cfg, now=NOW, sources=fns, sleep=lambda s: None)
+        (g,) = sports_index.games(NOW, NOW + 3 * H)
+        cfg["sports"]["guide"] = [{"kind": "league", "key": g["league_key"]}]
+        with mock.patch("app.guide.xmltv.refresh_events"):
+            (stored,) = channels.plan(cfg, NOW).values()
+        desc = stored["info"]["desc"]
+        self.assertIn("Otter vs. Badger", desc)
+        self.assertIn("World Title Ladder Match (vacant)", desc)
+        self.assertIn("Arena, Minneapolis, MN", desc)
+        self.assertNotIn("???", desc)
+        self.assertEqual(server.sports_game(g)["desc"], desc)
+        self.assertEqual(server.sports_game(g)["image"], row["strThumb"])
+        channels_xml, programs = xmltv.game_entries(cfg, "main", now=NOW)
+        self.assertEqual(channels_xml[0].find("icon").get("src"), "https://img/card.jpg")
+        self.assertEqual(programs[-1].findtext("desc"), desc)
+        self.assertEqual(len(programs), 2)
+        for p in programs:
+            self.assertIn(desc, p.findtext("desc"))
+            self.assertEqual(p.find("icon").get("src"), "https://img/card.jpg")
+        self.assertEqual(programs[-1].findtext("episode-num"), "episode/thesportsdb:1234")
+        with mock.patch("app.guide.xmltv.refresh_events"):
+            (held,) = channels.plan(cfg, NOW + 2 * H, games=[]).values()
+        self.assertEqual(held["info"], stored["info"])
+        self.assertEqual(held["logo"], stored["logo"])
+
+    def test_schedule_fills_only_missing_gracenote_fields(self):
+        self.write(self.airings())
+        g = dict(game(), details={"desc": "Other summary.", "image": "https://img/other.jpg"})
+        self.assertEqual(plugins.enrich(DVR, [g])[g["key"]], {
+            "desc": "From Arrowhead Stadium.", "image": "http://gracenote/nfl.jpg", "program_id": "EP3"})
+        self.assertEqual(plugins.enrich({}, [g])[g["key"]], g["details"])
+
+    def test_a_league_badge_is_only_a_fallback_for_a_show_without_its_own_art(self):
+        from app.guide import xmltv
+        badge = "https://img/series.png"
+        row = {"idEvent": "117", "strSport": "Fighting", "strEvent": "Friday Fights", "strLeague": "Boxing",
+               "strLeagueBadge": badge, "strTimestamp": "2026-12-11T20:00:00"}
+        cfg = configmod.default_config()
+        cfg["thesportsdb_key"] = "k"
+        cfg["lineups"] = [{"id": "main", "name": "Main", "guide": "xmltv", "channels": []}]
+        cfg["sports"]["guide"] = [{"kind": "game", "key": "thesportsdb:117"}]
+        fns = {"sportsdb": lambda key, day: [sources._sportsdb_game(row)] if day == "20261211" else []}
+        for now, picture in ((NOW, ""), (NOW + H, "https://img/tonight.jpg")):
+            row["strThumb"] = picture
+            sports_index.refresh(cfg, now=now, sources=fns, sleep=lambda s: None)
+            self.assertEqual(sports_index.games(now, now + 3 * H)[0]["details"]["image"], picture)
+            channels.plan(cfg, now)
+            chans, programs = xmltv.game_entries(cfg, "main", now=now)
+            self.assertEqual({e.find("icon").get("src") for e in chans + programs}, {picture or badge})
 
 
 if __name__ == "__main__":

@@ -116,6 +116,7 @@ def _stored_parts(a):
     return [{"key": p["key"], "sport": a.get("sport"), "league_key": league.get("key"), "league": league,
              "start": p["start"], "stop": p.get("stop"), "final": bool(p.get("final")),
              "title": p.get("title") or a.get("name") or "",
+             "details": p.get("info") or (a.get("info", {}) if p["key"] == a.get("game_key") else {}),
              "teams": a.get("teams") or [], "sources": (a.get("streams") or []) if i == 0 else []}
             for i, p in enumerate(a.get("parts") or [])]
 
@@ -223,7 +224,7 @@ def _plan(config, now, health, games):
             units.setdefault(p.get("card") or g["key"], []).append((g, p))
     channels, notified = {}, {k: e for k, e in state["notified"].items() if e > now}
     from . import plugins
-    info = plugins.enrich(config, [_lead(key, m) for key, m in units.items()])   # local reads only, never a request
+    info = plugins.enrich(config, [g for members in units.values() for g, _ in members])   # local reads only, never a request
     for key, members in units.items():
         parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
         p = members[0][1]
@@ -240,6 +241,10 @@ def _plan(config, now, health, games):
         if p["from"] > now and not any(g["key"] in owner for g in parts):
             continue    # not due yet
         logo = next((t.get("logo") for t in reversed(lead.get("teams") or []) if t.get("logo")), "") or ""
+        league = lead.get("league") or {}
+        # A PPV has no home team. Use its artwork on the channel as well as on the program.
+        if not lead.get("teams"):
+            logo = info.get(lead["key"], {}).get("image") or league.get("logo") or ""
         held_entry = stored.get(str(number))
         if held_entry is not None and held_entry.get("game_key") != game_key and held_entry.get("end", 0) > now:
             channels[str(number)] = held_entry    # a retained postponed game still holds this number: keep its entry
@@ -249,12 +254,14 @@ def _plan(config, now, health, games):
             cid, next_id = next_id, next_id + 1
         channels[str(number)] = {
             "game_key": game_key, "channel_id": cid, "from": p["from"], "end": end, "by": p["by"], "name": _name(lead, parts),
-            "logo": logo, "league": {"key": lead.get("league_key"), "name": (lead.get("league") or {}).get("name")},
+            "logo": logo, "league": {"key": lead.get("league_key"), "name": league.get("name"),
+                                     **({"logo": league["logo"]} if league.get("logo") else {})},
             "sport": lead.get("sport"), "teams": [{f: t.get(f) for f in ("key", "name", "logo")}
                                                   for t in lead.get("teams") or []],
             "start": parts[0]["start"], "stop": lead.get("stop"),
             # "final" is stored so the early end holds once the index no longer lists the game
             "parts": [{"key": g["key"], "title": g.get("title") or "", "start": g["start"], "stop": g.get("stop"),
+                       **({"info": info[g["key"]]} if len(parts) > 1 and g["key"] in info else {}),
                        **({"final": True} if g.get("final") else {})} for g in parts],
             "streams": _streams(parts, config), **({"info": info[lead["key"]]} if lead["key"] in info else {})}
     state = {"channels": channels, "notified": notified, "next_id": next_id}

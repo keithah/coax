@@ -915,7 +915,7 @@ def game_entries(config, lineup_id, now=None):
         about = "%s, %s." % (teams, league) if teams else "%s." % (ch.get("name") or league)
         info = g.get("info") or {}      # an enricher's (app.sports.plugins): Gracenote's description and picture
         if info.get("desc"):
-            about = "%s %s" % (about, info["desc"])
+            about = "%s %s" % (about, info["desc"]) if teams else info["desc"]
         picture = info.get("image") or logo
         # Channels DVR shows a programme's title, so the titles carry the game: when it starts (the Upcoming
         # countdown and kickoff), then the matchup itself. The league names nothing on its own: it is the
@@ -933,7 +933,10 @@ def game_entries(config, lineup_id, now=None):
             if stop <= part["start"]:
                 continue
             name = (part.get("title") or ch.get("name") or "") if len(parts) > 1 else ch.get("name") or ""
-            elem = events._program(cid, when(part["start"]), when(stop), name, about, picture)
+            part_info = part.get("info") or {}
+            part_desc = part_info.get("desc") or (name if len(parts) > 1 else about)
+            elem = events._program(cid, when(part["start"]), when(stop), name, part_desc,
+                                   part_info.get("image") or picture)
             events._text(elem, "sub-title", league, lang="en")
             for cat in cats:
                 events._text(elem, "category", cat, lang="en")

@@ -221,6 +221,20 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(out["6000"]["game_key"], "prelims")
         self.assertEqual([p["key"] for p in out["6000"]["parts"]], ["early", "prelims", "main"])
 
+    def test_a_fight_cards_parts_keep_their_own_pictures_and_descriptions(self):
+        from app.guide import xmltv
+        c = cfg(("league", "l/ufc"))
+        c["lineups"] = [{"id": "main", "guide": "xmltv", "channels": []}]
+        prelims = game("first", NOW + H, league="l/ufc", teams=(), sport="Combat", title="UFC 334 Prelims")
+        main = dict(prelims, start=NOW + 3 * H, key="second", title="UFC 334 Main Card")
+        prelims["details"] = {"desc": "Early fights.", "image": "https://img/early.jpg"}
+        main["details"] = {"desc": "A championship bout.", "image": "https://img/main.jpg"}
+        for games in ([prelims, main], []):
+            channels.plan(c, NOW, games=games)
+            _, programs = xmltv.game_entries(c, "main", now=NOW)
+            self.assertEqual([(p.findtext("desc"), p.find("icon").get("src")) for p in programs[1:]],
+                             [("Early fights.", "https://img/early.jpg"), ("A championship bout.", "https://img/main.jpg")])
+
     def test_overflow_rings_the_bell_once_per_game(self):
         many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(51)]
         bell = Bell()

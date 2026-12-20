@@ -8,6 +8,7 @@ A game is a dict:
     league, league_id, kind ("league", "cup" or "international")
     start       unix seconds; stop: unix seconds or None
     title       the source's event name
+    desc, preview, place, image   optional program details from the same event
     teams       [away, home] as {"name", "id", "logo"}, or [] for an event without two sides (golf, racing)
     broadcasts  [{"country", "name", "kind": "tv" or "streaming"}]
     final       True once ESPN says the game is over (status completed, or state "post"); left out otherwise
@@ -49,13 +50,14 @@ import datetime
 import json
 import logging
 import os
+import re
 import urllib.parse
 import zoneinfo
 
-from app.guide import events, schedule
+from app.guide import Logins, events, schedule, xmltv
 from app.providers.catalog import atomic_write_json
 
-from . import taxonomy
+from . import common, taxonomy
 
 log = logging.getLogger("coax.sports.sources")
 
@@ -69,6 +71,7 @@ WORKERS = 8
 SPORTSDB_DAY_MOST = 1500    # eventsday.php rows with a premium key (documented; 1229 on Saturday Dec 12, 2026)
 SPORTSDB_FREE = schedule.SPORTSDB_FREE    # free keys: one TV listing a day, so none are asked
 ZONE = zoneinfo.ZoneInfo(schedule.SCHEDULE_ZONE)
+_PUBLIC = Logins({})   # no URLs in a description or login parameters in a picture
 
 
 why = {}    # source -> why its last request failed ("HTTP 429"), for the index's status
@@ -219,6 +222,33 @@ def _teams(competitors):
     return out
 
 
+def _preview(e, comp, sport, final):
+    """The named game or round and each team's overall record, without scores or postgame records."""
+    note = next((n["headline"] for n in comp.get("notes") or [] if isinstance(n, dict)
+                 and n.get("type") == "event" and isinstance(n.get("headline"), str)), "")
+    week = e["week"].get("number") if isinstance(e.get("week"), dict) else None
+    season = e["season"].get("slug") if isinstance(e.get("season"), dict) else None
+    if not note and sport == "football" and isinstance(week, int) and season == "regular-season":
+        note = "Week %d" % week
+    parts = [note.strip().rstrip(".") + "."] if note.strip() else []
+    if final:
+        return _PUBLIC.text(" ".join(parts))
+    sides = []
+    for side in sorted(comp["competitors"], key=lambda c: c.get("homeAway") != "home"):
+        team = side.get("team") or side
+        name = team.get("displayName") or team.get("name")
+        rank = side["curatedRank"].get("current") if isinstance(side.get("curatedRank"), dict) else None
+        record = next((r.get("summary") for r in side.get("records") or []
+                       if isinstance(r, dict) and r.get("type") in ("total", "ytd")), "")
+        if not name or not re.fullmatch(r"\d+(?:-\d+){1,2}", str(record)):
+            break
+        prefix = "No. %d " % rank if isinstance(rank, int) and 1 <= rank <= 25 else ""
+        sides.append("%s%s (%s)" % (prefix, name, record))
+    if len(sides) == 2:
+        parts.append(" vs. ".join(sides) + ".")
+    return _PUBLIC.text(" ".join(parts))
+
+
 def _espn_game(e, sport, lg):
     """A normalized game of a scoreboard or header event; lg is its league (from _league), or None."""
     comp = (e.get("competitions") or [e])[0]
@@ -233,14 +263,21 @@ def _espn_game(e, sport, lg):
         return {"gone": True, "id": str(e["id"])}
     name = lg["name"] if lg else comp.get("altGameNote") or ""
     kind = lg["kind"] if lg else taxonomy.league_kind(name)
+    place = _PUBLIC.text(events.espn_place(comp))[:200]
+    teams = _teams(comp.get("competitors"))
+    # over: the scoreboard's status type, or the header's text status ("post") for cricket
+    final = (status.get("completed") or "post" in (status.get("state"), e.get("status"))
+             or status.get("name") == "STATUS_FINAL")
+    preview = _preview(e, comp, sport, final) if teams else ""
+    card = _PUBLIC.text(events.espn_card(e)) if sport == "mma" else ""
     return {"source": "espn", "id": str(e["id"]), "sport": label,
             "country": "" if kind == "international" else (lg or {}).get("country", ""),
             "league": name, "league_id": "%s/%s" % (sport, lg["slug"]) if lg and lg["slug"] else "",
             "kind": kind, "start": start, "stop": _unix(e["endDate"]) if e.get("endDate") else None,
-            "title": e.get("name") or "", "teams": _teams(comp.get("competitors")), "broadcasts": _broadcasts(comp),
-            # over: the scoreboard's status type, or the header's text status ("post") for cricket
-            **({"final": True} if status.get("completed") or "post" in (status.get("state"), e.get("status"))
-               or status.get("name") == "STATUS_FINAL" else {})}
+            "title": e.get("name") or "", "teams": teams, "broadcasts": _broadcasts(comp),
+            **({"preview": preview} if preview else {}), **({"desc": card} if card else {}),
+            **({"place": place} if place else {}),
+            **({"final": True} if final else {})}
 
 
 # ESPN's racing competition types (F1), as the words a session is told by (app.sports.guide.session)
@@ -345,6 +382,19 @@ def _sportsdb_game(e):
     kind = taxonomy.league_kind(league)
     teams = [{"name": away, "id": str(e.get("idAwayTeam") or ""), "logo": e.get("strAwayTeamBadge") or ""},
              {"name": home, "id": str(e.get("idHomeTeam") or ""), "logo": e.get("strHomeTeamBadge") or ""}]
+
+    def text(field):
+        value = e.get(field)
+        return _PUBLIC.text(value.strip()) if isinstance(value, str) else ""
+
+    place = ", ".join(x for x in (text("strVenue"), text("strCity")) if x)
+    image = next((url for field in ("strThumb", "strPoster", "strFanart", "strBanner")
+                  if (url := _PUBLIC.link(xmltv._icon_url(e.get(field))))), "")
+    badge = _PUBLIC.link(xmltv._icon_url(e.get("strLeagueBadge")))
+    desc = text("strDescriptionEN")[:8000]
+    if desc and (common._key(desc) == common._key(e.get("strEvent")) or
+                 (label == "Combat" and not events.event_description(desc))):
+        desc = ""   # a repeated title or a draw with no named bouts still needs a description
     return {"source": "thesportsdb", "id": str(e["idEvent"]), "sport": label,
             # shortcut: strCountry is the event's country, which is the league's except for a game played abroad;
             # the league's own country is one lookupleague.php request per league, if the tree needs it exact.
@@ -352,14 +402,43 @@ def _sportsdb_game(e):
             "country": "" if kind == "international" else e.get("strCountry") or "",
             "league": league, "league_id": str(e.get("idLeague") or ""), "kind": kind, "start": start,
             "stop": None, "title": e.get("strEvent") or "", "teams": teams if away and home else [],
+            **({"league_logo": badge} if badge else {}),
+            "desc": desc, "place": place[:200], "image": image,
             "broadcasts": [], **({"timed": False} if untimed else {})}
+
+
+def sportsdb_event(key, eid, get_json=None):
+    """One card's details by its schedule id. An empty answer is a miss, not a failed schedule read."""
+    if not key or not re.fullmatch(r"[0-9]+", eid) or busy("thesportsdb"):
+        return None
+    try:
+        data = schedule._sportsdb_fetch(get_json)(schedule._sportsdb_url(key, "lookupevent.php?id=" + eid)) or {}
+        rows = [e for e in data.get("events") or [] if str(e.get("idEvent")) == eid]
+        return (_sportsdb_game(rows[0]) or {}) if len(rows) == 1 else {}
+    except Exception as exc:  # noqa: BLE001 - only the status or type, never the URL with its key
+        log.warning("TheSportsDB card not read (%s)", _failed("thesportsdb", exc))
+        return None
+
+
+def sportsdb_search(key, title, day, get_json=None):
+    """Public schedule names only. Search is by UTC date, but may return other dates or several starts."""
+    if not key or not title or busy("thesportsdb"):
+        return None
+    try:
+        rest = "searchevents.php?e=%s&d=%s" % (urllib.parse.quote(title.replace(" ", "_"), safe=""), _date(day))
+        data = schedule._sportsdb_fetch(get_json)(schedule._sportsdb_url(key, rest)) or {}
+        rows = data.get("event") or data.get("events") or []
+        return [g for g in map(_sportsdb_game, rows) if g]
+    except Exception as exc:  # noqa: BLE001 - no request URL in the log
+        log.warning("TheSportsDB event search failed (%s)", _failed("thesportsdb", exc))
+        return None
 
 
 def _date(day):
     return "%s-%s-%s" % (day[:4], day[4:6], day[6:])
 
 
-def sportsdb_day(key, day, get_json=None):
+def sportsdb_day(key, day, get_json=None, triller=None):
     """TheSportsDB's games of a day (`YYYYMMDD`; TheSportsDB's own date, UTC) in every sport. None without a key
     or when it does not answer (or answered HTTP 429 a moment ago)."""
     key = str(key or "").strip()
@@ -370,10 +449,22 @@ def sportsdb_day(key, day, get_json=None):
         rows = data.get("events") or []
         if len(rows) >= SPORTSDB_DAY_MOST:
             log.warning("TheSportsDB day %s: %d games, the most one answer holds; some may be missing", day, len(rows))
-        return [g for g in map(_sportsdb_game, rows) if g]
+        games = [g for g in map(_sportsdb_game, rows) if g]
     except Exception as exc:  # noqa: BLE001
         log.warning("TheSportsDB day %s not read (%s)", day, _failed("thesportsdb", exc))
         return None
+    # Some US cards give only the local event date. Use the same Eastern day as the other
+    # US schedules. A streaming page's venue can belong to a different show.
+    for g in games:
+        if triller and g.get("timed") is False and g["sport"] == "Combat" and g["country"] == "United States":
+            try:
+                date = datetime.datetime.fromtimestamp(g["start"], ZONE).date()
+                show = triller.broadcast(g["league"], g["title"], date, ZONE)
+                if show:
+                    g.update(start=show[0], timed=True, image=g["image"] or _PUBLIC.link(xmltv._icon_url(show[1])))
+            except Exception as exc:  # noqa: BLE001 - no event page must lose the day's other listings
+                log.warning("TrillerTV card not read (%s)", type(exc).__name__)
+    return games
 
 
 def sportsdb_tv(key, day, get_json=None):

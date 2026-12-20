@@ -297,6 +297,21 @@ class GameDvrSync(unittest.TestCase):
         self.assertIn(self.DOWNLOAD, calls)
         self.assertNotIn(self.FORCE, calls)
 
+    def test_late_details_download_the_guide_even_when_the_channel_has_not_changed(self):
+        first = assignment("espn:1", start=NOW + H)
+        second = assignment("espn:2", start=NOW + 2 * H)
+        for field, value in (("desc", "World title ladder match."), ("image", "https://img/card.jpg")):
+            first.setdefault("info", {})[field] = value
+            GameOutputs.store(self, n6000=first, n6001=second)
+            self.syncer.sync_all(tick=True)
+            self.assertEqual(len(self.events_calls), 1)
+            self.assertEqual(self.fake.calls().count(self.DOWNLOAD), 1)
+            self.assertNotIn(self.FORCE, self.fake.calls())
+            self.events_calls.clear()
+            self.fake.requests.clear()
+            self.syncer.sync_all(tick=True)
+            self.assertEqual(self.fake.calls(), [])
+
     def test_a_card_part_moving_downloads_the_guide(self):
         def card(main_start):
             return assignment("espn:1", start=NOW + H, teams=(), parts=[

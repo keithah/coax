@@ -10,10 +10,12 @@ find(config, games) returns {game_key: [source]} where a source is
      provider groups of that name, where the game is found by both team names in the stream name.
   2. event rows and slots: events.parse on every stream name; both teams and the start time must agree.
   3. guide: programs naming both teams in a provider's guide index, for games starting within 24 h.
+  A tagged slot's bare time uses the same first-seen day and group zone as the Guide.
   A game without two sides (a card, a race, a tournament) is found by its event's name instead (_event_words):
   an event row or guide program whose event text has every word of it and whose time is within the game, from
   CLOCK_NEAR before its start to its end (app.sports.guide.end; a fight card CARD_HOURS), never a show around a
-  card (NOT_CARD: weigh-ins, countdown). Its broadcasters count as for any game.
+  card (NOT_CARD: weigh-ins, countdown). A fight named solely for two fighters also matches a dated row
+  naming just their surnames. Its broadcasters count as for any game.
 
 Rank: Providers page order, then network channel, event row, guide. badge(sources) is the first source's kind.
 """
@@ -91,6 +93,14 @@ def _event_key(title):
     head = _event_words(HEAD.split(title or "", 1)[0])
     words = head if len(head) >= 2 else _event_words(title)
     return words if len(words) >= 2 else None
+
+
+def _fight_names(title):
+    """A fight named solely for two fighters, e.g. Devin Haney vs Liam Paro. A numbered card still needs its number."""
+    pair = re.fullmatch(r"[a-z]+ ([a-z]{3,}) vs? [a-z]+ ([a-z]{3,})", common._key(title))
+    if pair and pair[1] != pair[2]:
+        return frozenset(pair.groups())
+    return None
 
 
 def _canon(text):
@@ -239,12 +249,17 @@ class _Streams:
         off = _disabled(config)
         self.by_channel, self.by_group, self.rows, self.row_words, self.by_tvg = {}, {}, [], {}, {}
         self.tvgs = {}
+        seen = None
         calls = (stations or {}).get("calls") or {}
         self.dated, self.dated_words = [], {}       # dated event rows, with or without sides, by event word
         for rank, prov in enumerate(config.get("providers") or []):
             if not is_enabled(prov):
                 continue
             pid = prov.get("id")
+            slots = {group: events._slot_zone(tag) for group, tag in (prov.get("event_groups") or {}).items()
+                     if isinstance(tag, dict) and tag.get("kind") == "slots" and group in (prov.get("groups") or [])}
+            if slots and seen is None:
+                seen = events._read_names()
             data = catalogs.get(pid, catalogs.get(str(pid))) if catalogs is not None else _load(pid)
             kind = KINDS.get((prov.get("type") or "xtream").lower(), "iptv")
             for order, s in enumerate((data or {}).get("streams") or []):
@@ -285,6 +300,13 @@ class _Streams:
                     self.by_tvg.setdefault((pid, raw), []).append(rec)
                     self.tvgs.setdefault(pid, set()).add(raw)
                 parsed = events.parse(_women(name), zone, now) if common._SIDES.search(name) else None
+                # A tagged "8pm AEW Worlds End" has a clock and a day in the catalog's first-seen
+                # file. Never assign today's date to a leftover name or a renamed slot.
+                if rec["group"] in slots and (not parsed or parsed["kind"] == "undated"):
+                    clock, group_zone = slots[rec["group"]]
+                    day, at = events._note(seen, pid, sid, name, clock, record=False)
+                    if day:
+                        parsed = events.parse(_women(name), zone, now, group_zone=group_zone, day=day, seen=at)
                 if parsed and parsed.get("kind") == "event" and parsed.get("start") and parsed.get("event"):
                     self._dated(rec, parsed)
                 if parsed and parsed.get("kind") in ("event", "undated") and len(parsed.get("sides") or []) == 2:
@@ -332,11 +354,13 @@ def _other_match(rec, teams):
     return bool(rec.get("sides")) and (len(teams) != 2 or not _same(rec["sides"], teams))
 
 
-def find(config, games, guide=None, catalogs=None, now=None, stations=None):
+def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_program=None):
     """{game key: [source]} for every game, best first. catalogs ({provider id: catalog}) defaults to the provider
     cache; guide ({provider id: app.guide.index.Reader}) is optional; now (an aware datetime) defaults to now.
     stations ({"calls": {call sign: affiliate network}}) lets a tuner's call-sign channels match the network
     a game names; without it they match nothing by name.
+    on_program(game, program) receives the matching provider airings, also while a game is on.
+    A guide program found after kickoff can fill in details but never changes stream selection.
 
     A source's "evidence" is true for proof (an event row with both teams and a time that agrees, a guide program
     naming both teams within 30 min of the start) and false for a guess (broadcaster channel, package group).
@@ -377,8 +401,10 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None):
                 rec, sides, parsed = streams.rows[i]
                 if _same(sides, teams) and _when_agrees(parsed, start):
                     hits.append((rec, True, EVENT, "event %s" % parsed.get("event", rec["name"])))
-        if guide and len(teams) == 2 and 0 <= game["start"] - now.timestamp() <= GUIDE_AHEAD:
-            hits += _guide(guide, streams, game, teams)
+        ahead = game["start"] - now.timestamp()
+        read_guide = guide and (0 <= ahead <= GUIDE_AHEAD or
+                                (on_program and ahead < 0 and not game.get("final") and now.timestamp() < end(game)))
+        programs = _guide(guide, streams, game, teams) if read_guide and len(teams) == 2 else []
         key = _event_key(game.get("title")) if len(teams) != 2 and game.get("timed", True) else None
         if key:
             # to its expected end even once a source says it is over, a card to its main card
@@ -388,8 +414,22 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None):
             shows = None if NOT_CARD.search(game.get("title") or "") else NOT_CARD
             hits += [(rec, True, EVENT, "event %s" % parsed["event"]) for rec, parsed in streams.titled(key, lo, hi)
                      if not (shows and shows.search(parsed["event"]))]
-            if guide and 0 <= game["start"] - now.timestamp() <= GUIDE_AHEAD:
-                hits += _guide_event(guide, streams, key, lo, hi, shows)
+            # DAZN lists the main broadcast as "Haney vs. Paro". A partial match against a longer
+            # name could be another fighter, a prelims-only stream or a show about the fight.
+            surnames = _fight_names(game["title"]) if game.get("sport") == "Combat" else None
+            if surnames:
+                for rec, parsed in streams.titled(surnames, lo, hi):
+                    if (re.fullmatch(r"[a-z]+ vs? [a-z]+", common._key(parsed["event"]))
+                            and frozenset(map(common._key, parsed["sides"])) == surnames
+                            and not common._CARD_PART.search(rec["name"])):
+                        hits.append((rec, True, EVENT, "event %s" % parsed["event"]))
+            if read_guide:
+                programs = _guide_event(guide, streams, key, lo, hi, shows)
+        for rec, prog in programs:
+            if ahead >= 0:
+                hits.append((rec, True, GUIDE, "guide %s" % prog.title))
+            if on_program and game.get("timed", True):
+                on_program(game, prog)
         best = {}
         for hit in hits:
             rec = hit[0]
@@ -424,8 +464,7 @@ def _guide(guide, streams, game, teams):
             sides = _both_women(prog.title, _sides(prog.title))
             if abs(prog.start - game["start"]) > near or NOT_LIVE.search(prog.title) or not (sides and _same(sides, teams)):
                 continue
-            hits += [(rec, True, GUIDE, "guide %s" % prog.title)
-                     for rec in _guide_streams(streams, pid, prog.channel)]
+            hits += [(rec, prog) for rec in _guide_streams(streams, pid, prog.channel)]
     return hits
 
 
@@ -438,8 +477,7 @@ def _guide_event(guide, streams, key, lo, hi, shows=None):
             if not lo <= prog.start <= hi or NOT_LIVE.search(prog.title) or not key <= _event_words(prog.title) \
                     or shows and shows.search(prog.title):
                 continue
-            hits += [(rec, True, GUIDE, "guide %s" % prog.title)
-                     for rec in _guide_streams(streams, pid, prog.channel)]
+            hits += [(rec, prog) for rec in _guide_streams(streams, pid, prog.channel)]
     return hits
 
 

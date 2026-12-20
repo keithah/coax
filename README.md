@@ -2433,8 +2433,11 @@ A game carried only on a streaming service or pay-per-view (a WWE premium live e
 like any other game: on the row, with its networks named, and its sources ranked. A 4K/UHD feed is never picked
 automatically, so a game carried only in 4K reads *No source* here even though the feed exists. A game between two
 sides is found in your providers' Netflix or PPV groups when a stream there names both. An event without two sides is
-found only by a stream or guide listing named for it. *Watch* plays it live through a provider line, and *Add to
-guide* (or *Record*) puts it on its own game channel like the rest. A schedule coax reads (ESPN, JustWatch Sports or
+found only by a stream or guide listing named for it. A dated PPV feed can say *Haney vs. Paro* when the schedule
+says *Devin Haney vs Liam Paro*. A numbered card still needs its number. For a slot like *8pm AEW Worlds End*,
+coax uses the group's time zone and the day that name first appeared on the slot.
+*Watch* plays it live through a provider line, and *Add to guide* (or *Record*) puts it on its own game channel
+like the rest. A schedule coax reads (ESPN, JustWatch Sports or
 TheSportsDB) puts the game on the page; playing it needs a stream for it in a provider you have switched on, and
 without one the row reads *No source*.
 
@@ -2455,11 +2458,35 @@ There are two controls, and they do different things:
 with an *Upcoming* program before the start that says when the game begins ("Starts in 2h 15m · Sat Dec 13,
 3:00 PM"). With a Gracenote guide picked under Settings > Guide > *Gracenote details*
 (your Channels DVR's guide, or your Plex guide sources), a game that guide also lists (an airing that names both
-teams and starts within half an hour of the game) takes that listing's description and picture. Nothing extra is downloaded for it, and the
+teams and starts within half an hour of the game) takes that listing's description and picture. For an event
+without two teams, the competition and event name must agree, including the session. Nothing extra is downloaded for it, and the
 listing's own program id is never written into coax's guide, so a Channels DVR pass for the original airing does not
 also record the game channel.
 
-**Every game opens.** Tap a game to see its teams, its sources, best first, and the *Add to guide* switches of its
+ESPN and TheSportsDB fill in missing descriptions and pictures on the game and its *Upcoming* program.
+Along with the venue, a game can show the teams' records and rankings, the football week or the playoff round.
+MMA cards list bouts and weight classes. Wrestling cards list whole matchups and skip unannounced opponents.
+When a schedule update leaves out a picture, description or venue, coax keeps it for the same matchup and start.
+Matching listings in a provider's downloaded guide can also fill gaps. After kickoff, these updates leave the
+game's stream choices alone.
+
+ESPN team games can use a matchup picture tied to that game's ID. The channel keeps its team logo.
+A card with no teams uses its picture as the channel logo, falling back to the league badge when available.
+Prelims and main cards can each have their own
+description and picture on a shared channel. When new details arrive, coax
+asks Channels DVR to download the updated guide even if the channel and start time stayed the same.
+
+With a TheSportsDB key, coax checks events on now or starting in the next 24 hours for missing artwork,
+descriptions and venues. It uses the event ID when available. Otherwise it searches by the public schedule
+name and date. Only one result with the same sport, participants or named event, and a start within half an
+hour counts. Each sports refresh can check up to 12 games in your guide and four other events. Coax keeps
+the answers and waits six hours before checking the same listing again.
+
+For US fight cards that TheSportsDB lists without a time, coax checks [TrillerTV's schedule](https://www.trillertv.com/schedule/).
+It uses the broadcast time and any missing artwork only when one show matches the promotion, full title and
+Eastern date, and the show's page confirms the time and title.
+
+**Every game opens.** Tap a game to see its artwork and schedule details, its teams, its sources, best first, and the *Add to guide* switches of its
 league and teams. A game on now with a source has *Watch*, which plays it in the browser.
 
 **Record.** A game that has not started has *Record*, however far ahead it is. coax then does two things:
@@ -2525,6 +2552,13 @@ lengths, and starting an airing 15 minutes early. [Credits](#credits) lists ever
 When a channel has no guide data of its own (no Gracenote station, and no XMLTV id or one the provider's XMLTV
 has no programs for), coax reads the name its main stream has in the provider's channel list right now. If that
 name is an event, the lineup's XMLTV gets an airing for it.
+
+Guide search also uses the Sports schedule to fill in a dated event's description and artwork when a single game
+matches the stream and its name still agrees. A time labeled `London` follows the UK's daylight saving changes.
+
+For a matchup listed by name alone, Guide search checks the downloaded provider guides for a description and
+picture. The title must match, with only one start within half an hour. A Buy-In or prelims feed can open up
+to an hour early, and only a listing for that same part of the show counts. The feed keeps its advertised time.
 
 **Matched to your own Gracenote guide.** coax looks the game up in Channels DVR's guide: the upcoming NFL, MLB,
 NBA, NHL, WNBA, MLS and college football and basketball games on the sources you already have in Channels DVR,
@@ -2647,8 +2681,12 @@ not save the group without one.
   weigh-in or press conference a day or more before its numbered card lists that card's fighters too, once
   coax has read the card's day. With a
   TheSportsDB key in Settings, an event that only its name describes (a boxing card, a fight night) takes
-  TheSportsDB's description, picture and venue when it lists the event that day; a few new names are asked per
-  guide rebuild and the answers are kept, so its free key's limit is never reached. A fight card neither
+  TheSportsDB's description, picture and venue when it lists the event that day. Each full guide rebuild checks
+  up to six new names and rechecks up to two. From a day before a timed event until six hours after its start,
+  coax can check again after six hours, even if it found the event earlier. That lets late additions to a fight
+  card reach the guide. A timed slot for a numbered
+  BKB card checks [BKB's schedule](https://bkbbareknuckle.com/schedule/) first for the headliners and venue.
+  The card number, date and any fighters named in the slot must agree. A fight card neither
   knows (bare knuckle, PFL, RIZIN, the boxing promoters) is looked up in the [WhoFights](https://whofights.com)
   list, a volunteer's public feed of upcoming cards: it gives the card's full name, promotion and venue, needs no
   key, is read as one list a few times a day (no event name is sent), and is simply skipped when it does not

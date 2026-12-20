@@ -73,10 +73,12 @@ import time
 import urllib.parse
 
 from app import guide
+from app.guide import events
 
 from . import common, plugins, taxonomy
+from . import details as event_info
 from .guide import end, session
-from .match import SQUAD, _words
+from .match import CARD_HOURS, SQUAD, _words
 
 log = logging.getLogger("coax.sports.index")
 
@@ -102,7 +104,7 @@ CREATE TABLE league (key TEXT PRIMARY KEY, sport TEXT, country TEXT, name TEXT, 
 CREATE TABLE team (key TEXT PRIMARY KEY, sport TEXT, country TEXT, name TEXT, logo TEXT, sources TEXT);
 CREATE TABLE alias (source TEXT, source_id TEXT, kind TEXT, key TEXT, PRIMARY KEY (source, source_id, kind));
 CREATE TABLE game (key TEXT PRIMARY KEY, league_key TEXT, start INTEGER, stop INTEGER, title TEXT, sources TEXT,
-                   timed INTEGER, final INTEGER);
+                   timed INTEGER, final INTEGER, description TEXT, image TEXT);
 CREATE INDEX game_start ON game (start);
 CREATE INDEX game_league ON game (league_key);
 CREATE TABLE game_team (game_key TEXT, team_key TEXT, side INTEGER);
@@ -337,7 +339,11 @@ def _days(now, zone):
 def _default_sources():
     """The real source functions; a module not built yet is left out (its source is skipped)."""
     from . import sources
-    found = {"espn": sources.espn_day, "espn_leagues": sources.espn_leagues, "sportsdb": sources.sportsdb_day, "sportsdb_tv": sources.sportsdb_tv}
+    triller = events.Trillertv()   # one schedule and page allowance shared by all days in this refresh
+    found = {"espn": sources.espn_day, "espn_leagues": sources.espn_leagues,
+             "sportsdb": lambda key, day: sources.sportsdb_day(key, day, triller=triller),
+             "sportsdb_tv": sources.sportsdb_tv, "sportsdb_event": sources.sportsdb_event,
+             "sportsdb_search": sources.sportsdb_search}
     try:
         from . import justwatch
         found["justwatch"], found["justwatch_countries"] = justwatch.day, justwatch.countries
@@ -389,8 +395,27 @@ def _match_with_guide(match):
     the same for tuner call signs: an HDHomeRun names its channels KTVU-HD, a game says FOX, and the
     Gracenote lineup index already knows KTVU is FOX's affiliate."""
     def find(config, games):
-        from app.guide import index as gindex
+        from app.guide import index as gindex, xmltv
         readers = {}
+        clean = guide.Logins(config)
+
+        def fill(game, program):
+            # A card's prelims can be a stream for the card, but describe only part of it.
+            title = program.title + " " + program.subtitle
+            if (match.NOT_LIVE.search(title) or common._CARD_PART.search(title)
+                    or re.search(r"\bbuy[ -]?in\b", title, re.I)):
+                return
+            details = game["details"]
+            if not details.get("image"):
+                image = clean.link(xmltv._icon_url(program.image))
+                if image:
+                    details["image"] = image
+            place = game.get("place", "")
+            if not details.get("desc") or details["desc"] == events.event_description("", place):
+                desc = clean.text(program.desc).strip()
+                if desc and common._key(desc) not in (common._key(program.title), common._key(game.get("title"))):
+                    details["desc"] = events.event_description(desc, place)
+
         try:
             for p in (config or {}).get("providers") or []:
                 if not p.get("enabled", True):
@@ -402,7 +427,7 @@ def _match_with_guide(match):
                 except Exception:  # noqa: BLE001 - an unreadable index loses its evidence, but say so
                     log.warning("sports matching: guide index of provider %s not read", p["id"])
                     continue
-            return match.find(config, games, guide=readers or None, stations=_stations_of(match, config))
+            return match.find(config, games, guide=readers or None, stations=_stations_of(match, config), on_program=fill)
         finally:
             for reader in readers.values():
                 reader.close()
@@ -441,7 +466,8 @@ def _kept_rows(con):
 def refresh(config, now=None, sources=None, sleep=time.sleep, on_publish=None):
     """Read what is due from every source, then build the index again. sources: {"espn": day -> games,
     "justwatch": (country, day) -> games, "justwatch_countries": () -> [country], "sportsdb": (key, day) -> games,
-    "sportsdb_tv": (key, day) -> {event id: [broadcast]}, "match": (config, games) -> {game key: [source]},
+    "sportsdb_tv": (key, day) -> {event id: [broadcast]}, "sportsdb_event": (key, event id) -> game,
+    "sportsdb_search": (key, title, day) -> games, "match": (config, games) -> {game key: [source]},
     "badge": [source] -> str or None}; a missing function skips its part. Never raises. on_publish, when given,
     runs after the intermediate (cold-start) publish too, so game channels can be planned from the ESPN-only
     index instead of waiting for the whole build (Dec 2026 review)."""
@@ -477,6 +503,8 @@ def _refresh(config, now, fns, sleep, on_publish=None):
         if at is not None and now - at < (age or (NEAR_AGE if i < NEAR_DAYS else FAR_AGE)):
             return None
         name = _name(source)
+        if source == "thesportsdb-event" and (name in stopped or told.busy(name)):
+            return None  # no failed day for each optional lookup skipped during a pause
         if name in stopped:     # refused a moment ago: not asked, and still due at the next refresh
             failed[(source, scope, day)] = stopped[name]
             return None
@@ -518,7 +546,10 @@ def _refresh(config, now, fns, sleep, on_publish=None):
                     raw[k] = (raw[k][0], rest)
         for scope, part in (r.split(answer) if r.split else {r.scope: answer}).items():
             if part:      # an empty answer never replaces good data
-                raw[(r.raw, scope, r.day)] = (now, part)
+                key = (r.raw, scope, r.day)
+                if r.raw in ("espn", "thesportsdb") and key in raw:
+                    part = _keep_details(part, raw[key][1])
+                raw[key] = (now, part)
 
     first = min(eastern[0], utc[0])
     # and yesterday's answers: a game that started late yesterday can still be on (_build drops those that are over)
@@ -549,6 +580,11 @@ def _refresh(config, now, fns, sleep, on_publish=None):
                 log.exception("sports stream matching failed")
         keys = {g["key"] for g in built["games"]}
         matched = {k: v for k, v in matched.items() if k in keys}
+        if last:
+            try:
+                event_info.fill(config, built["games"], matched, now, meta, fns, read)
+            except Exception as exc:  # noqa: BLE001 - an optional lookup must never lose the schedule
+                log.warning("Sports event details skipped (%s)", type(exc).__name__)
         mine = {k: v for k, v in failed.items() if k[2] >= first}
         meta["failed"] = json.dumps([list(k) + [v] for k, v in sorted(mine.items())])
         for name in SOURCES:
@@ -636,6 +672,22 @@ def _merged_raw(raw):
     return list(games.values()), tv
 
 
+def _keep_details(games, previous):
+    """Fill a partial answer from the same fixture on the previous refresh. Never carry over
+    status, records, TV listings, or details from a rescheduled game or changed matchup."""
+    def identity(g):
+        return (g["id"], g.get("league_id"), g["start"], g.get("title"),
+                tuple((t.get("id"), t.get("name")) for t in g.get("teams") or ()))
+
+    known = {identity(g): g for g in previous}
+    out = []
+    for g in games:
+        old = known.get(identity(g))
+        missing = {k: old[k] for k in ("desc", "place", "image") if old and old.get(k) and not g.get(k)}
+        out.append(dict(g, **missing) if missing else g)
+    return out
+
+
 def _league_key(sport, country, name):
     return "%s/%s/%s" % (_slug(sport), _slug(country) or "intl", _slug(name) or "other")
 
@@ -657,10 +709,12 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
         return g.get("stop") or max(g["start"] + KEEP_BEFORE, end(dict(g, league={"name": g.get("league")})))
     # a league's country is counted over every game kept (since yesterday), the ones over too: a league with one or
     # two games left would otherwise take the venue of those
-    everything = [_espn_country(g) if g["source"] == "espn" else g for g in source_games if g.get("sport")]
-    source_games = [g for g in source_games if g.get("sport") and last(g) >= now]
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
-    source_games = [_espn_country(g) if g["source"] == "espn" else g for g in source_games]
+    everything = [_espn_country(g) if g["source"] == "espn" else g for g in source_games if g.get("sport")]
+    # A second schedule can still show a game during the overtime hour after ESPN says final.
+    # Keep the final result in the merge or the game comes back as a new live channel without its details.
+    source_games = [g for g in everything if last(g) >= now or
+                    (g.get("final") and len(g.get("teams") or []) == 2 and last(dict(g, final=False)) >= now)]
     # TheSportsDB names where a game is played: its league takes one country (_sportsdb_countries)
     filed, espn_filed = _sportsdb_countries(everything, filed)
     source_games = [dict(g, country=filed[g["league_id"]], kind=g.get("kind") if filed[g["league_id"]]
@@ -697,6 +751,7 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
         key = _league_key(sport, country, name)
         lg = leagues.setdefault(key, {"key": key, "sport": sport, "country": country, "name": name,
                                       "kind": g.get("kind") or "league", "logo": "", "sources": []})
+        lg["logo"] = lg["logo"] or g.get("league_logo") or ""
         ref = {"source": g["source"], "id": str(g.get("league_id") or "")}
         if ref not in lg["sources"]:
             lg["sources"].append(ref)
@@ -767,6 +822,7 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
             if group not in buckets.setdefault(k, []):
                 buckets[k].append(group)
         group["members"].append((g, lkey, tkeys))
+    groups = [group for group in groups if any(not g.get("final") or last(g) >= now for g, _, _ in group["members"])]
     _join_numbers(groups)
     _join_untimed(groups)
     _join_rounds(groups)
@@ -797,7 +853,9 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
 
     for other in same:
         gone = leagues.pop(other)
-        leagues[merged(other)]["sources"] += [r for r in gone["sources"] if r not in leagues[merged(other)]["sources"]]
+        top = leagues[merged(other)]
+        top["logo"] = top["logo"] or gone["logo"]
+        top["sources"] += [r for r in gone["sources"] if r not in top["sources"]]
     aliases.update({k: merged(v) for k, v in aliases.items() if k[2] == "league"})
     # every key that is no longer a league, with the league it is now (see the module note)
     aliases.update({("key", old, "league"): merged(new)
@@ -819,8 +877,12 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
         members = group["members"]
         g, lkey, tkeys = members[0][0], merged(members[0][1]), members[0][2]
         key = "%s:%s" % (g["source"], g["id"])
-        casts = []
+        casts, details = [], {}
         for m, _, _ in members:
+            # A game keyed by ESPN can still have TheSportsDB's write-up and artwork.
+            for field in ("desc", "preview", "place", "image"):
+                if m.get(field):
+                    details.setdefault(field, m[field])
             extra = tv.get(str(m["id"]), []) if m["source"] == "thesportsdb" else []
             for b in (m.get("broadcasts") or []) + extra:
                 row = {"country": b.get("country") or "", "name": b.get("name") or "", "kind": b.get("kind") or "tv",
@@ -830,7 +892,9 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
                     casts.append(row)
             aliases[(m["source"], str(m["id"]), "game")] = key
         stop = next((m["stop"] for m, _, _ in members if m.get("stop")), None)
-        games.append({"key": key, "sport": g["sport"], "league_key": lkey,
+        desc = events.event_description(details.get("desc") or details.get("preview", ""), details.get("place", ""))
+        games.append({"key": key, "sport": g["sport"], "league_key": lkey, "place": details.get("place", ""),
+                      "details": {"desc": desc, "image": details.get("image") or event_info.matchup_image(g)},
                       "league": {"key": lkey, "name": leagues[lkey]["name"]},
                       # the first source with a real time gives the start; an untimed game keeps its date's noon
                       "start": g["start"] if _clock(group) is None else _clock(group),
@@ -904,9 +968,10 @@ def _write(raw, fetched, meta, matched, built):
             for x in built["teams"].values()])
         con.executemany("INSERT INTO alias VALUES (?, ?, ?, ?)", [k + (v,) for k, v in built["aliases"].items()])
         for g in built["games"]:
-            con.execute("INSERT INTO game VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            details = g.get("details") or {}
+            con.execute("INSERT INTO game VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (g["key"], g["league_key"], g["start"], g["stop"], g["title"], json.dumps(g["sources_of"]),
-                         int(g["timed"]), int(g["final"])))
+                         int(g["timed"]), int(g["final"]), details.get("desc", ""), details.get("image", "")))
             con.executemany("INSERT INTO game_team VALUES (?, ?, ?)",
                             [(g["key"], t["key"], i) for i, t in enumerate(g["teams"])])
             con.executemany("INSERT INTO broadcast VALUES (?, ?, ?, ?, ?)",
@@ -932,9 +997,40 @@ def _open():
     return sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(path()), uri=True)
 
 
+def _has_details(con):
+    return {"description", "image"} <= {c[1] for c in con.execute("PRAGMA table_info(game)")}
+
+
+def event_details():
+    """Proven matches for the Guide's dated event rows, read once per rebuild. A reused slot must still
+    have the same name, including its time. Two games claiming the same row leave it alone."""
+    def read(con):
+        found = {}
+        if not _has_details(con):
+            return found
+        for start, sport, desc, image, data in con.execute(
+                "SELECT g.start, l.sport, g.description, g.image, s.data FROM game g "
+                "JOIN league l ON l.key = g.league_key JOIN sources s ON s.game_key = g.key "
+                "WHERE g.timed AND s.data != '[]'"):
+            try:
+                refs = json.loads(data)
+            except (ValueError, TypeError):
+                continue
+            for ref in refs if isinstance(refs, list) else []:
+                if not isinstance(ref, dict) or not ref.get("evidence"):
+                    continue
+                key = (str(ref.get("provider")), str(ref.get("stream_id")), str(ref.get("name")))
+                end = start + (CARD_HOURS * 3600 if sport == "Combat" else NEAR)
+                found[key] = None if key in found else (start - NEAR, end, desc, image)
+        return found
+    return _read(read, {})
+
+
 def _games(con, where="1", args=()):
-    rows = con.execute("SELECT g.key, g.league_key, l.name, l.sport, g.start, g.stop, g.title, g.timed, g.final "
-                       "FROM game g "
+    # Until the first background refresh, the previous index still serves the schedule.
+    details = "g.description, g.image" if _has_details(con) else "'', ''"
+    rows = con.execute("SELECT g.key, g.league_key, l.name, l.logo, l.sport, g.start, g.stop, g.title, "
+                       f"g.timed, g.final, {details} FROM game g "
                        "JOIN league l ON l.key = g.league_key WHERE %s ORDER BY g.start, g.key" % where, args).fetchall()
     sub = "SELECT g.key FROM game g WHERE %s" % where
     teams, casts, found = {}, {}, {}
@@ -948,11 +1044,12 @@ def _games(con, where="1", args=()):
         casts.setdefault(gk, []).append({"country": country, "name": name, "kind": kind, "source": source})
     for gk, data, badge in con.execute("SELECT * FROM sources WHERE game_key IN (%s)" % sub, args):
         found[gk] = (json.loads(data), badge)
-    return [{"key": k, "league_key": lk, "league": {"key": lk, "name": ln}, "sport": sport, "start": start,
+    return [{"key": k, "league_key": lk, "league": {"key": lk, "name": ln, **({"logo": logo} if logo else {})},
+             "sport": sport, "start": start,
              "stop": stop, "timed": bool(timed), "final": bool(final), "title": title, "teams": teams.get(k, []),
              "broadcasts": casts.get(k, []), "sources": found.get(k, ([], None))[0],
-             "badge": found.get(k, ([], None))[1]}
-            for k, lk, ln, sport, start, stop, title, timed, final in rows]
+             "badge": found.get(k, ([], None))[1], "details": {"desc": desc, "image": image}}
+            for k, lk, ln, logo, sport, start, stop, title, timed, final, desc, image in rows]
 
 
 def _read(fn, default=None):

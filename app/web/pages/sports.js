@@ -671,9 +671,17 @@ const longWhen = (ts) => `${new Date(ts * 1000).toLocaleDateString([], { weekday
 // Teams with crests, the competition, the local start, what can be done now, the sources best first, and the switches.
 export function panelHtml(g) {
   const teams = [...(g.teams || [])].reverse();   // home first
+  const artwork = /^https?:\/\//i.test(g.image || "")
+    ? `<span class="sp-art"><img src="${esc(g.image)}" alt="" decoding="async" referrerpolicy="no-referrer" data-fb=""></span>` : "";
+  const description = g.desc ? g.desc.split(/\r?\n/).filter(Boolean).map((line) => {
+    const split = line.indexOf(" · ");
+    return split > 0 && /\bmatch\b/i.test(line.slice(0, split))
+      ? `<p><b>${esc(line.slice(0, split))}</b><br>${esc(line.slice(split + 3))}</p>`
+      : `<p>${esc(line)}</p>`;
+  }).join("") : "";
   const head = teams.length
     ? `<div class="sp-match">${teams.map((t) => `<div class="sp-side">${logo(t.logo, t.name, "logo-lg")}<b>${esc(t.name)}</b></div>`).join('<span class="sp-vs faint">v</span>')}</div>`
-    : `<div class="sp-match"><b>${esc(g.title)}</b></div>`;
+    : description ? "" : `<div class="sp-match"><b>${esc(g.title)}</b></div>`;
   const meta = `<p class="sp-meta small">${esc(g.league?.name || "")}${g.on?.length ? ` · On ${esc(onText(g, true))}` : ""}</p>`;
   let now;
   if (isLive(g)) now = `<span class="sp-live">LIVE</span><span class="faint small">since ${esc(clock(g.start))}</span>${g.watch
@@ -687,6 +695,7 @@ export function panelHtml(g) {
   const follow = [`<div class="sp-row"><span class="sp-name">${esc(g.league?.name || "")} <span class="faint small">${esc(g.league?.kind === "cup" ? "cup" : "league")}</span></span>${guideSwitch("league", g.league?.key || "", !!g.league?.in_guide)}</div>${sessionsHtml(g.league?.key || "", g.league?.sessions)}`,
     ...teams.map((t) => `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<span class="sp-name">${esc(t.name)}</span>${guideSwitch("team", t.key, !!t.in_guide)}</div>`)].join("");
   return `<div class="sp-panel">${head}${meta}<div class="sp-now">${now}</div>
+    ${artwork}${description ? `<div class="sp-desc">${description}</div>` : ""}
     <div class="sp-plabel">Sources, best first</div>${srcs}<div class="sp-plabel">Every game of</div><div class="sp-follow">${follow}</div></div>`;
 }
 

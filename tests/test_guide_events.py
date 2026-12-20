@@ -75,6 +75,15 @@ class ParseTests(unittest.TestCase):
         p = parse("MLS 01: Inter Miami vs. LAFC @ Nov 1, 2026 5:00 PM PT")
         self.assertEqual(p["start"], datetime.datetime(2026, 11, 1, 20, 0, tzinfo=NY))
 
+    def test_london_time_and_split_package_labels(self):
+        for month, hour in ((12, 13), (7, 12)):
+            day = NOW.replace(month=month, day=19)
+            p = parse("DAZN UK 94: AEW Worlds End 2026 @ 19 %s 01:00 PM London" % day.strftime("%b"), day)
+            self.assertEqual(p["start"].astimezone(datetime.timezone.utc).hour, hour)
+        for label in ("SEC+ / ACC extra", "The MW +"):
+            p = parse(label + " 01: Otters at Badgers @ 30 Oct 01:55 PM ET")
+            self.assertEqual((p["kind"], p["event"]), ("event", "Otters at Badgers"))
+
     def test_a_time_without_a_zone_is_not_read(self):
         for name in ("NBA 02: Knicks vs Nets 30/10 19:30", "US (Peacock 002) | Breeders` Cup: Day 1 (2026-10-30 13:00:00)",
                      "USA | NFL 04: Bills @ Texans | 10/31 07:00PM"):
