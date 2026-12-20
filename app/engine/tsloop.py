@@ -1787,6 +1787,8 @@ while not gone():
             sl1 = mono()
         rs = getattr(e, "response", None)
         c = getattr(rs, "status_code", 0)
+        if str(e) != "stream ended":   # the provider closing a short connection is what `short` counts
+            short = 0
         if c == 410 or ng > FAILT or (ng > STALL and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
             if sl0 and mono() - sl0 > 300:
                 e = ValueError("feed has been slower than real time for 5 minutes")
@@ -1799,8 +1801,6 @@ while not gone():
                 e0 = None
                 continue
         err += 1
-        if str(e) != "stream ended":   # the provider closing a short connection is what `short` counts
-            short = 0
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
         dl_ = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else 0.2 if err == 1 else min(err - 1, 5)
         if stalled and Qs[0] <= RLOW and (mono() - lv > FAILT):

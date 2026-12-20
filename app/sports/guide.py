@@ -358,7 +358,7 @@ def plan(games, config, now, held=None):
             gap = [n for n in free if lower < n < upper] or free
             # Leave space above the target for later kickoffs in the same group.
             # Count from the league boundary, not from the shrinking set of free numbers.
-            group = [(n, other) for n, other in overlap if other[0] == label and n in reserved]
+            group = [(n, other) for n, other in overlap if other[0] == label]
             before = max((n for n, other in group if other < rank), default=None)
             after = min((n for n, other in group if other > rank), default=None)
             if before is not None or after is not None:

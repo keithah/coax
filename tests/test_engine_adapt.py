@@ -486,7 +486,7 @@ class GoneTest(unittest.TestCase):
                 failure = OSError("gone")
                 failure.response = SimpleNamespace(status_code=410, headers={})
                 handoff = Mock()
-                ns = dict(failure=failure, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
+                ns = dict(failure=failure, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
                           e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
                           FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
                           BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
@@ -499,6 +499,7 @@ class GoneTest(unittest.TestCase):
                     ns["time"].sleep.assert_called_once_with(1)
                     self.assertEqual(handoff.call_count, 2)
                 else:
+                    self.assertEqual(ns["short"], 0)
                     ns.update(stalled=True, ph=0)
                     exec(compile(test, name, "exec"), ns)
                     ns["time"].sleep.assert_called_once_with(0.2)
