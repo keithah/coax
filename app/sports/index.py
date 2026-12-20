@@ -77,7 +77,7 @@ from app.guide import events
 
 from . import common, plugins, taxonomy
 from . import details as event_info
-from .guide import card_parts, end, session
+from .guide import card_parts, end, estimated_card_end, session
 from .match import CARD_HOURS, SQUAD, _words, whole_card
 
 log = logging.getLogger("coax.sports.index")
@@ -1117,25 +1117,39 @@ def _has_details(con):
 def event_details():
     """Proven matches for the Guide's dated event rows, read once per rebuild. A reused slot must still
     have the same name, including its time. Two games claiming the same row leave it alone. The sport
-    lets the Guide recognize a fight even when the provider names only the fighters."""
+    lets the Guide recognize a fight even when the provider names only the fighters. A whole card's
+    (estimated end, main start known) is separate from the window in which a provider's start can match."""
     def read(con):
         found = {}
         if not _has_details(con):
             return found
-        for start, sport, desc, image, data in con.execute(
-                "SELECT g.start, l.sport, g.description, g.image, s.data FROM game g "
+        mains = _main_starts(con)
+        for game_key, start, sport, desc, image, data, title, stop, final, has_teams in con.execute(
+                "SELECT g.key, g.start, l.sport, g.description, g.image, s.data, g.title, g.stop, g.final, "
+                "CASE WHEN l.sport = 'Combat' THEN EXISTS (SELECT 1 FROM game_team t WHERE t.game_key = g.key) END "
+                "FROM game g "
                 "JOIN league l ON l.key = g.league_key JOIN sources s ON s.game_key = g.key "
                 "WHERE g.timed AND s.data != '[]'"):
             try:
                 refs = json.loads(data)
             except (ValueError, TypeError):
                 continue
+            card = None
+            if sport == "Combat" and not has_teams:
+                game = dict(sport=sport, title=title or "", start=start, stop=stop, final=final)
+                if whole_card(game):
+                    main = mains.get(game_key)
+                    if main and main[:2] == [start, title]:
+                        game["main_start"] = main[2]
+                    estimate = estimated_card_end(game)
+                    if estimate is not None:
+                        card = (estimate, "main_start" in game)
+            latest = start + (CARD_HOURS * 3600 if sport == "Combat" else NEAR)
             for ref in refs if isinstance(refs, list) else []:
                 if not isinstance(ref, dict) or not ref.get("evidence"):
                     continue
                 key = (str(ref.get("provider")), str(ref.get("stream_id")), str(ref.get("name")))
-                end = start + (CARD_HOURS * 3600 if sport == "Combat" else NEAR)
-                found[key] = None if key in found else (start - NEAR, end, desc, image, sport)
+                found[key] = None if key in found else (start - NEAR, latest, desc, image, sport, card)
         return found
     return _read(read, {})
 

@@ -65,6 +65,7 @@ import zoneinfo
 
 from app.sports.common import (CARD_PART, CLOCK_NEAR, FIGHT_PART, GENERIC_HOURS, OVERTIME, PPV_HOURS, ZONES,  # noqa: F401
                                _CARD_PART, _SIDES, _STOP, _key, _same_team, _zone)
+from app.sports.guide import card_parts
 
 log = logging.getLogger("coax.guide.events")
 
@@ -2919,7 +2920,7 @@ def game_airing(p, game, guide, zone, logo="", team_ids=True):
             "key": game_key(game.get("game_id") or "%s:%s" % (game["source"], game["id"]), p["notes"])}
 
 
-def _airing(p, game, guide, zone, default_hours=GENERIC_HOURS):
+def _airing(p, game, guide, zone, default_stop=None):
     """What the airing says: Gracenote's own listing when the guide has the game, else what the name gives."""
     notes = "".join(" (%s)" % n for n in p["notes"])
     if game is not None:
@@ -2946,11 +2947,12 @@ def _airing(p, game, guide, zone, default_hours=GENERIC_HOURS):
                 "kickoff": espn["start"], "start": espn["start"] - START_PAD, "stop": espn["start"] + datetime.timedelta(hours=GENERIC_HOURS),
                 "categories": [espn["genre"]] + list(CATEGORIES), "live": True, "new": True, "teams": [],
                 "key": p["key"]}
-    title, genre, hours = LEAGUES.get(p["league"], (p["event"], "", default_hours))
+    title, genre, hours = LEAGUES.get(p["league"], (p["event"], "", GENERIC_HOURS))
+    stop = default_stop if default_stop and not p["league"] else p["start"] + datetime.timedelta(hours=hours)
     # A game only the provider carries: its team ids let a team pass record it.
     return {"title": title, "name": p["event"], "desc": p["event"] + notes,
             "image": guide.espn.logo(p["league"], p), "kickoff": p["start"], "start": p["start"] - START_PAD,
-            "stop": p["start"] + datetime.timedelta(hours=hours),
+            "stop": stop,
             "categories": ([genre] if genre else []) + list(CATEGORIES), "live": True, "new": True,
             "teams": guide.team_ids(p), "key": p["key"]}
 
@@ -3021,8 +3023,17 @@ def stream_airing(config, provider, stream, now=None, memo=None):
             details = None
         if airing is None:
             sport = details[4] if details and len(details) > 4 else None
-            hours = PPV_HOURS if _main_ppv(name, sport) else GENERIC_HOURS
-            airing = _airing(p, guide.match(p), guide, zone, default_hours=hours)
+            stop = None
+            if _main_ppv(name, sport):
+                # Whole-card feeds share the confirmed end. With only a fallback, a later clock may be the main.
+                start = p["start"].timestamp()
+                end = start + PPV_HOURS * 3600
+                if details and len(details) > 5 and details[5] and not card_parts(name):
+                    card_end, main_known = details[5]
+                    if start < card_end and (main_known or end < card_end):
+                        end = card_end
+                stop = datetime.datetime.fromtimestamp(end, p["start"].tzinfo)
+            airing = _airing(p, guide.match(p), guide, zone, default_stop=stop)
     card = fight_card(p, guide, now) if airing is not None else ""
     if airing is not None and p is not None:
         notes = "".join(" (%s)" % n for n in p["notes"])

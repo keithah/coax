@@ -1357,6 +1357,70 @@ class EventIndexTest(unittest.TestCase):
             [p] = found[key]
             self.assertEqual(p.stop - p.start, 3 * 3600)
 
+    def test_whole_card_includes_the_main_broadcast_in_guide_search(self):
+        from app.sports import guide as sports_guide, index as sports, match
+        start = int(self.now.replace(hour=14).timestamp())
+        fight = dict(source="thesportsdb", id="901", sport="Combat", league="Boxing", league_id="boxing",
+                     title="Devin Haney vs Liam Paro", start=start, teams=[], desc="From the schedule.")
+        cfg = {"thesportsdb_key": "k", "providers": [{"id": "p1"}]}
+        fns = {"sportsdb": lambda k, day: [fight] if day == "20261206" else [],
+               "match": sports._match_with_guide(match)}
+        streams = [{"stream_id": "1", "name": "PPV 01: Haney vs. Paro @ 06 Dec 02:00 PM ET"},
+                   {"stream_id": "2", "name": "DAZN US 02: Haney vs. Paro (Main Card) @ 06 Dec 05:00 PM ET"}]
+        find = match.find
+        with mock.patch.object(match, "find", lambda *a, **kw: find(*a, now=self.now, **kw)), \
+                mock.patch.object(match, "_load", return_value={"streams": streams}):
+            sports.refresh(cfg, now=self.now.timestamp(), sources=fns, sleep=lambda s: None)
+        game, = sports.games(start, start + 1)
+        self.assertEqual(game["main_start"], start + 3 * 3600)
+        self.assertEqual(self.build(streams), 2)
+        found = self.programs()[1]
+        self.assertEqual(found["p1/1"][0].desc, "From the schedule.")
+        for i, at in enumerate((start, game["main_start"]), 1):
+            [p] = found[f"p1/{i}"]
+            self.assertEqual((p.start, p.stop), (at, sports_guide.end(game)))
+
+    def test_card_estimate_refreshes_when_only_the_main_start_changes(self):
+        from app.sports import index as sports
+        start = int(self.now.replace(hour=14).timestamp())
+        title = "Devin Haney vs Liam Paro"
+        rows = [("", 2), ("", 6), ("", 9), (" (Main Card)", 2), (" (Prelims)", 2), (" (Replay)", 2)]
+        streams = [{"name": f"DAZN US {i:02d}: Haney vs. Paro{part} @ 06 Dec {hour:02d}:00 PM ET"}
+                   for i, (part, hour) in enumerate(rows, 1)]
+        refs = [{"provider": "p1", "stream_id": str(i), "name": s["name"], "evidence": True}
+                for i, s in enumerate(streams, 1)]
+        db = sqlite3.connect(sports.path())
+        self.addCleanup(db.close)
+        db.executescript(sports._SCHEMA)
+        db.execute("INSERT INTO league (key, sport) VALUES ('boxing', 'Combat')")
+        db.execute("INSERT INTO game (key, league_key, start, title, timed) VALUES ('card', 'boxing', ?, ?, 1)",
+                   (start, title))
+        db.execute("INSERT INTO sources VALUES ('card', ?, '')", (json.dumps(refs),))
+        db.commit()
+        with mock.patch.object(sports, "event_details", wraps=sports.event_details) as read:
+            before = eventindex.schedules({})
+            self.build(streams)
+            self.assertEqual(read.call_count, 1)
+        found = self.programs()[1]
+        for i, hours in enumerate((7, 4, 4, 4, 3, 3), 1):
+            [p] = found[f"p1/{i}"]
+            self.assertEqual(p.stop - p.start, hours * 3600, p.title)
+
+        # Even when the end matches the seven-hour fallback, a confirmed main now fixes the later feed's end.
+        for delay in (3, 2):
+            mains = {"card": [start, title, start + delay * 3600, True]}
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('main_starts', ?)", (json.dumps(mains),))
+            db.commit()
+            after = eventindex.schedules({})
+            self.assertNotEqual(before, after)
+            before = after
+            self.build(streams)
+            found = self.programs()[1]
+            for key in ("p1/1", "p1/2"):
+                self.assertEqual(found[key][0].stop, start + (delay + 4) * 3600)
+            [late] = found["p1/3"]
+            self.assertEqual(late.stop - late.start, 4 * 3600)
+
     def test_explicit_ppv_main_broadcast_excludes_other_shows(self):
         titles = {"UFC 334 Main Card": 4, "Haney vs. Paro": 4, "Haney vs. Paro (Early Prelims)": 3,
                   "Haney vs. Paro (Buy-In)": 3, "UFC 334 Press Conference": 3, "UFC 334 Main Card (Replay)": 3}
@@ -1370,8 +1434,12 @@ class EventIndexTest(unittest.TestCase):
         end = self.now + datetime.timedelta(hours=3)
         game = dict(title="Boxing", event="Haney vs. Paro", genres=[], categories=[], summary="",
                     image="", start=self.now, stop=end, live=True, new=True)
-        with mock.patch.object(events.Guide, "match", return_value=game):
-            self.build([{"name": "PPV 03: Haney vs. Paro @ 06 Dec 09:00 AM ET"}])
+        name = "PPV 03: Haney vs. Paro @ 06 Dec 09:00 AM ET"
+        start = self.now.timestamp()
+        details = {("p1", "1", name): (start, start, "", "", "Combat", (start + 7 * 3600, True))}
+        with mock.patch.object(events.Guide, "match", return_value=game), \
+                mock.patch.object(eventindex, "_details", return_value=details):
+            self.build([{"name": name}])
         self.assertEqual(self.programs()[1]["p1/1"][0].stop, end.timestamp())
 
     def test_provider_guide_fills_the_named_segment_without_changing_its_time(self):
