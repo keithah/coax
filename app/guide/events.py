@@ -1372,8 +1372,8 @@ def espn_place(comp):
 def board_games(path, data):
     """The games on one ESPN scoreboard response (`path` is the scoreboard path, e.g. "soccer/eng.1"), as dicts:
     id, league (the board's own name), name, start (UTC), teams (name, "") in ESPN's order, sides ([away, home]
-    names), logo (home team's), place, genre. An MMA event also has card, its bouts (_card): its competitions
-    are the fights of one card, not one game. Shared by Espn and schedule.espn_games."""
+    names), logo (home team's), place, genre. An MMA event also has card, its bouts (_card), and main_named,
+    whether the last scheduled bout names both fighters. Shared by Espn and schedule.espn_games."""
     league = ((data.get("leagues") or [{}])[0].get("name")) or ""
     sport = path.split("/")[0]
     games = []
@@ -1394,7 +1394,7 @@ def board_games(path, data):
                       "logo": home.get("logo") or "", "place": place, "path": path,
                       "genre": SPORTS.get(sport, sport.replace("-", " ").capitalize())})
         if sport == "mma":
-            games[-1]["card"], _ = _card(event)
+            games[-1]["card"], games[-1]["main_named"] = _card(event)
     return games
 
 
@@ -2803,7 +2803,7 @@ def fight_card(p, guide, now):
     parts = CARD_PARTS.get(len(times), ())
     if part and part.lastgroup in parts:
         bouts = [b for b in card if b["start"] == times[parts.index(part.lastgroup)]]
-    text = _bout_text(bouts, bouts[-1] is card[-1])
+    text = _bout_text(bouts, hits[0].get("main_named", False) and bouts[-1] is card[-1])
     if hits[0].get("place"):
         text += " " + hits[0]["place"] + "."
     return text + "".join(" (%s)" % n for n in p["notes"])

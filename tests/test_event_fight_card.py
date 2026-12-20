@@ -146,6 +146,15 @@ class FightCardTests(unittest.TestCase):
                          "Bouts: Mia Moth vs. Wren Wasp (Women's Strawweight); Ada Ant vs. Bea Bee (Flyweight). "
                          "T-Mobile Arena, Las Vegas, NV. (Early Prelims)")
 
+    def test_incomplete_main_event_does_not_promote_an_undercard_bout_in_the_slot(self):
+        incomplete = dict(NUMBERED, competitions=NUMBERED["competitions"][:-1] + [{"competitors": []}])
+        name = "PPV 03: UFC 334 Main Card @ 12 Dec 10:00 PM ET"
+        expected = ("Bouts: Cal Cat vs. Dov Dog (Welterweight); Fay Fox vs. Hana Hen (Women's Flyweight). "
+                    "T-Mobile Arena, Las Vegas, NV.")
+        self.assertEqual(desc(name, espn(incomplete)), expected)
+        cfg = config()
+        self.assertEqual(events.stream_airing(cfg, cfg["providers"][0], STREAMS["10"], NOW)["desc"], expected)
+
     def test_whole_card_is_capped_and_the_same_everywhere(self):
         whole = ("Main event: Oz Otter vs. Bo Badger (Lightweight title). Also: Cal Cat vs. Dov Dog (Welterweight); "
                  "Fay Fox vs. Hana Hen (Women's Flyweight); Rex Rook vs. Jay Crow (Featherweight); "
