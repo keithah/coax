@@ -736,6 +736,16 @@ class CatalogTests(unittest.TestCase):
         self.provider["lines"][-1].update(playlist=True, server=self.fake.url + "/wvb/channels.m3u8")
         self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/fc/s/tv/playlist.m3u8")
 
+    def test_bridge_relative_stream_after_playlist_redirect(self):
+        self.with_bridge(None)
+        body = self.BRIDGE_M3U.replace("http://wvb.local:8765/", "")
+        self.fake.set("/guide/", (200, {}, body.encode()))
+        self.fake.set("/wvb/channels.m3u8", (302, {"Location": "/guide/"}, b""))
+        self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/wvb/fc/s/tv/playlist.m3u8")
+        self.fake.set("/guide", (302, {"Location": "/guide/"}, b""))
+        self.provider["lines"][-1].update(playlist=True, server=self.fake.url + "/guide")
+        self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/guide/fc/s/tv/playlist.m3u8")
+
     def test_a_relative_bridge_address_is_joined_to_the_bridge(self):
         self.with_bridge(self.BRIDGE_M3U.replace("http://wvb.local:8765/", "/"))
         self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/wvb/fc/s/tv/playlist.m3u8")

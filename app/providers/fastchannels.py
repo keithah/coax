@@ -316,14 +316,14 @@ def _serves(routes, line, fc_id):
 
 
 def _playlist_body(fetch, label):
-    """A playlist body, fetched and read under one retry (CodeRabbit review, PR #43): streaming the read
+    """The playlist body and final URL, fetched and read under one retry (CodeRabbit review, PR #43): streaming the read
     after get() returned means a connection dropping mid-body is not covered by net.get's retry loop, so the
     pair retries together once. A second dropped body is a provider error so a failed guide
     leaves streams playable and a failed bridge retains its last routes. A 404 from the request itself never retries (the feed fallback keys on it)."""
     for attempt in range(2):
         resp = fetch()
         try:
-            return read_body(resp, time.monotonic() + PLAYLIST_DEADLINE, label, m3u.DOWNLOAD_CAP)
+            return read_body(resp, time.monotonic() + PLAYLIST_DEADLINE, label, m3u.DOWNLOAD_CAP), resp.url
         except (requests.RequestException, urllib3.exceptions.HTTPError, OSError):
             # A dropped connection mid-body: retry the pair once. ProviderError (deadline, size cap) is
             # deterministic, so it propagates without a wasted second attempt.
@@ -338,12 +338,13 @@ def _playlist_body(fetch, label):
 def bridge_entries(provider, line):
     url = playlist_url(line)
     # Streamed and capped (Dec 2026 review): resp.content would read a hostile bridge's endless body whole.
-    body = _playlist_body(lambda: get(url, provider, label="DRM bridge playlist", stream=True, sensitive_url=True),
-                          "DRM bridge playlist")
+    body, final_url = _playlist_body(
+        lambda: get(url, provider, label="DRM bridge playlist", stream=True, sensitive_url=True),
+        "DRM bridge playlist")
     if not body.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
         # An error or proxy page, or a bridge still starting: not a list of no channels.
         raise ProviderError("the DRM bridge answered with something other than a playlist")
-    return m3u.parse_bytes(body)["entries"]
+    return m3u.parse_bytes(body)["entries"], final_url
 
 
 def _number_keys(channels):
@@ -369,7 +370,7 @@ def http_origin(parts):
     return parts.scheme, parts.hostname, port
 
 
-def _bridge_matches(line, entries, by_id, keys, fc_base):
+def _bridge_matches(line, entries, by_id, keys, fc_base, final_url=None):
     url = playlist_url(line)
     feed = urlsplit(url)
     fc = urlsplit(fc_base)
@@ -381,7 +382,7 @@ def _bridge_matches(line, entries, by_id, keys, fc_base):
         if not entry["url"]:
             continue
         try:
-            play = (urljoin(url, entry["url"]) if line.get("playlist")
+            play = (urljoin(final_url or url, entry["url"]) if line.get("playlist")
                     else _abs_url(url[:-len(BRIDGE_PLAYLIST)], entry["url"]))
             parts = urlsplit(play)
             if parts.scheme not in ("http", "https") or not parts.hostname or parts.port == 0:
@@ -425,7 +426,7 @@ def _routes(provider, channels, state, keys):
                 label = f"{label} ({parts.hostname})"
             except ValueError:
                 raise ProviderError("invalid playlist address") from None
-            entries = bridge_entries(provider, line)
+            entries, final_url = bridge_entries(provider, line)
             if not entries and any(state["bridge_lines"].get(i, BRIDGE_LINE) == lid for i in state["bridged"]):
                 raise ProviderError("the DRM bridge answered with an empty channel list")
         except ProviderError as exc:
@@ -434,7 +435,7 @@ def _routes(provider, channels, state, keys):
             log.warning("DRM bridge %s of FastChannels provider %s failed (%s); keeping its last channel list",
                         lid, provider.get("id"), exc)
             continue
-        for sid, (play, guide) in _bridge_matches(line, entries, by_id, keys, base(provider)):
+        for sid, (play, guide) in _bridge_matches(line, entries, by_id, keys, base(provider), final_url):
             if sid not in routes:
                 routes[sid], owners[sid], guides[sid] = play, lid, guide
     # Prefer a fresh match on any line to stale data from an unavailable bridge.
@@ -545,14 +546,14 @@ def feed_ids(provider, save=True, pending=None):
 
     fetch = lambda: _get(provider, GUIDE + "/m3u", "FastChannels feed", stream=True)
     try:
-        body = _playlist_body(fetch, "FastChannels feed")
+        body, _ = _playlist_body(fetch, "FastChannels feed")
         if not _is_playlist(body):
             raise ProviderError("FastChannels feed is not a playlist")   # a 200 error page is feed-down too
     except ProviderError as exc:
         if not str(exc).endswith("HTTP 404"):
             raise
         plain = True
-        body = _playlist_body(lambda: _get(provider, "/m3u", "FastChannels feed", stream=True), "FastChannels feed")
+        body, _ = _playlist_body(lambda: _get(provider, "/m3u", "FastChannels feed", stream=True), "FastChannels feed")
         if not _is_playlist(body):
             raise ProviderError("FastChannels feed is not a playlist")
     entries = m3u.parse_bytes(body)["entries"]
