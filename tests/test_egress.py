@@ -2070,7 +2070,7 @@ class BackupRouteTest(unittest.TestCase):
             def _lines(self, provider, stream_id=None):
                 return [l for l in provider["lines"] if l.get("enabled", True)]
 
-            def _free_locked(self, provider, line):
+            def _free_locked(self, provider, line, replacing=None):
                 return True
 
             def _stream_url(self, provider, line, stream_id):
