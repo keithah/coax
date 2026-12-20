@@ -57,9 +57,17 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(a["game_key"], "g1")
         self.assertEqual((a["from"], a["end"], a["by"]), (NOW - 22 * H, NOW + 5 * H, "league"))
         self.assertEqual(a["name"], "B v A")      # [away, home]: home first
-        # no 4K or UHD stream; provider order, each stream once
+        # no 4K or UHD stream; matched order, each stream once
         self.assertEqual(a["streams"], [{"provider": "p1", "stream_id": "12"}, {"provider": "p2", "stream_id": "21"}])
         self.assertEqual(channels.held(), {"g1": 6000})
+
+    def test_matched_stream_order_is_kept_across_providers(self):
+        # match.find ranks proven streams before broadcaster guesses; the planner must not put a lower-priority
+        # provider's guess first again.
+        g1 = game("g1", NOW + 2 * H, sources=[("p2", "21", "Arsenal v Bournemouth"), ("p1", "12", "FOX")])
+        out = channels.plan(cfg(("league", "l/epl")), NOW, games=[g1])
+        self.assertEqual(out["6000"]["streams"], [{"provider": "p2", "stream_id": "21"},
+                                                   {"provider": "p1", "stream_id": "12"}])
 
     def test_a_game_with_only_4k_streams_keeps_its_number_without_a_feed(self):
         channels.plan(cfg(("league", "l/epl")), NOW, games=[game("g1", NOW + 2 * H, sources=[("p1", "11", "US: FOX 4K")])])

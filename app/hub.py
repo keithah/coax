@@ -1667,10 +1667,18 @@ class Hub:
         if channel_cfg.get("game") is not None:
             # Stored game refs have no names and may predate a catalog change or a new quality rule.
             streams = ((s, p) for s, p in streams if not _is_uhd(p.get("id"), s))
-        cands = sorted(streams,
-                       key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
-                                       self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
-                                       _provider_rank(sp[1])))
+        # A game channel's stored order is already the match order (proof before guesses, provider order as
+        # the tie-breaker). Re-sorting by provider type here put the local HDHomeRun station first for
+        # every game, which aired the wrong regional game. Keep that order for game channels.
+        if channel_cfg.get("game") is not None:
+            cands = sorted(streams,
+                           key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
+                                           self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
+        else:
+            cands = sorted(streams,
+                           key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
+                                           self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
+                                           _provider_rank(sp[1])))
         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
         pids = {p.get("id") for _s, p in cands if p.get("enabled", True)}
         if session is None:
@@ -2090,6 +2098,7 @@ class Hub:
             if _is_uhd(provider.get("id"), stream):
                 uhd.add(key)
         plan = []
+        game = channel_cfg.get("game") is not None
         with self._lock:
             mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id)]
             if len(mine) != 1:
@@ -2099,9 +2108,12 @@ class Hub:
                 # then stays on its own stream.
                 return None, cfg, []
             own = mine[0]
-            cands = sorted(snap, key=lambda sp: (self._blocked(channel_id, sp),
-                                                 self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
-                                                 _provider_rank(sp[1])))
+            cands = sorted(snap, key=lambda sp: ((self._blocked(channel_id, sp),
+                                                  self._is_bad(sp[1].get("id"), sp[0].get("stream_id")))
+                                                 if game else
+                                                 (self._blocked(channel_id, sp),
+                                                  self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
+                                                  _provider_rank(sp[1]))))
             if any(not self._blocked(channel_id, sp) for sp in cands):
                 cands = [sp for sp in cands if not self._blocked(channel_id, sp)]
             playing = (str(own.cur_key[0]), str(own.cur_key[1]))
@@ -2124,9 +2136,14 @@ class Hub:
             # FastChannels > IPTV), then by score within the type. The playing stream stays first so
             # the engine knows where it is; the engine tries the rest in this order.
             if self.health is not None:
-                cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
-                                           self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
-                                           _provider_rank(sp[1]), self._rank(channel_id, sp)))
+                if game:
+                    cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
+                                               self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
+                                               self._rank(channel_id, sp)))
+                else:
+                    cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
+                                               self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
+                                               _provider_rank(sp[1]), self._rank(channel_id, sp)))
             own_ts = str(getattr(own, "fmt", "") or "").lower() == "ts"
             for stream, provider in cands:
                 if not provider.get("enabled", True):
@@ -2447,11 +2464,15 @@ class Hub:
 
     def _best_own(self, ch, providers, skip=()):
         """The channel's own stream a tune would pick, as (provider id, stream id), never one in skip; None if none.
-        Unblocked before blocked, then not recently failed, then provider type, then saved order."""
+        Unblocked before blocked, then not recently failed, then provider type (saved order for a game channel),
+        then saved order."""
         ranked = sorted(self._candidates(ch, providers),     # own streams only: Switch takes no other
-                        key=lambda sp: (self._blocked(ch.get("id"), sp),
-                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
-                                        _provider_rank(sp[1])))
+                        key=lambda sp: ((self._blocked(ch.get("id"), sp),
+                                         self._is_bad(sp[1].get("id"), sp[0].get("stream_id")))
+                                        if ch.get("game") is not None else
+                                        (self._blocked(ch.get("id"), sp),
+                                         self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
+                                         _provider_rank(sp[1]))))
         nxt = next(((st, p) for st, p in ranked if p.get("enabled", True)
                     and (str(p.get("id")), str(st.get("stream_id"))) not in skip), None)
         return (str(nxt[1].get("id")), str(nxt[0].get("stream_id"))) if nxt else None

@@ -487,10 +487,10 @@ class GoneTest(unittest.TestCase):
                 failure.response = SimpleNamespace(status_code=410, headers={})
                 handoff = Mock()
                 ns = dict(failure=failure, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
-                          e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
+                          url="http://s/live/a/b/1.ts", hc={}, e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
                           FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
                           BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
-                          RLOW=5, QUIET=5, cold_empty=lambda *args: False)
+                          RLOW=5, QUIET=5, cold_empty=lambda *args: False, stall_limit=lambda *args: 8)
                 exec(compile(test, name, "exec"), ns)
                 handoff.assert_called_once()
                 ns["time"].sleep.assert_not_called()
@@ -550,9 +550,35 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class CharonColdStartTest(unittest.TestCase):
+    """A Charon bridge cold start can hold the first video longer than the normal 8 s stall limit."""
+
+    def test_first_video_gets_a_longer_limit_then_normal_stall(self):
+        ns = extract("tsloop", {"charon", "cold_start", "stall_limit", "conn_rto", "COLD", "STALL", "RLOW"},
+                     dict(re=re, up=urllib.parse))
+        self.assertGreater(ns["COLD"], ns["STALL"])
+        for path, want in [("/play/charon/42.ts?src=test", True), ("/other/42.ts", False),
+                           ("/live/charon/42.ts", False), ("/play/charon/42.ts", True),
+                           ("/play/charon/42.m3u8", False)]:
+            u = "http://fc" + path
+            self.assertEqual(ns["charon"](u), want, path)
+            self.assertEqual(ns["cold_start"](u, False, False), want, path)
+            self.assertEqual(ns["stall_limit"](u, False, False), ns["COLD"] if want else ns["STALL"], path)
+        u = "http://fc/play/charon/42.ts"
+        self.assertFalse(ns["cold_start"](u, True, False))   # video already flowed
+        self.assertFalse(ns["cold_start"](u, False, True))   # stalled: normal limit
+        self.assertEqual(ns["conn_rto"](u, 0, False, False), ns["COLD"])
+        self.assertEqual(ns["conn_rto"](u, 0, True, False), ns["STALL"])
+        self.assertEqual(ns["conn_rto"](u, 20, False, False), ns["STALL"])
+        self.assertEqual(ns["conn_rto"]("http://fc/other.ts", 0, False, False), ns["STALL"])
+        src = engine_source("tsloop")
+        self.assertIn('rto = conn_rto(url, Qs[0], hc.get("s"), stalled)', src)
+        self.assertIn('if rto > STALL and hc.get("s"):', src)
+
+
 class FfmpegArgsTest(unittest.TestCase):
     def test_only_charon_passthrough_supplies_h264_timing(self):
-        ns = extract("tsloop", {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=0, re=re, up=urllib.parse))
+        ns = extract("tsloop", {"ffcmd", "charon"}, dict(FF="ffmpeg", TRANSCODE=False, off=0, re=re, up=urllib.parse))
         for path, charon in [("/play/charon/42.ts?src=test", True), ("/other/42.ts", False),
                              ("/live/charon/42.ts", False), ("/play/charon/42.ts", True)]:
             ns["wcur"] = "http://fc" + path
@@ -566,7 +592,7 @@ class FfmpegArgsTest(unittest.TestCase):
         writer = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "writer")
         switch = next(n for n in ast.walk(writer) if isinstance(n, ast.If) and "wcur" in ast.unparse(n.test))
         code = compile(ast.Module([switch], type_ignores=[]), "tsloop", "exec")
-        ns = extract("tsloop", {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=0, re=re, up=urllib.parse))
+        ns = extract("tsloop", {"ffcmd", "charon"}, dict(FF="ffmpeg", TRANSCODE=False, off=0, re=re, up=urllib.parse))
         charon = "http://fc/play/charon/42.ts"
         plain = "http://fc/42.ts"
         commands = []

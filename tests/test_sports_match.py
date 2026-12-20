@@ -223,6 +223,24 @@ class FindTest(unittest.TestCase):
         self.assertTrue(got[0]["why"].startswith("event "))
         self.assertEqual(got[1]["why"], "broadcaster Fox")
 
+    def test_proof_before_a_higher_priority_broadcaster_guess(self):
+        # HDHomeRun is first in provider order: a call sign guess (KTVU -> FOX) is not proof that
+        # this station airs this game; a proven event stream from a lower-priority provider is.
+        stations = {"calls": {"KTVU": "FOX"}}
+        cats = {2: {"streams": [stream("2.1", "KTVU-HD", "HDHomeRun")]},
+                3: {"streams": [stream(7, "NFL Game Pass 02: Atlanta Falcons vs Washington Commanders @ 13 Dec 10:00 AM ET")]}}
+        g = game(teams=("Atlanta Falcons", "Washington Commanders"), casts=[cast("Fox")])
+        got = find([g], cats, stations=stations)["g1"]
+        self.assertEqual([(s["stream_id"], s["evidence"]) for s in got], [(7, True), ("2.1", False)])
+
+    def test_studio_show_naming_the_matchup_is_not_guide_proof(self):
+        Program = namedtuple("Program", "channel start title")
+        reader = mock.Mock()
+        reader.search.return_value = [Program("sg", KICKOFF, "Dallas Cowboys vs. Los Angeles Rams NFL Football In-Game Live Gameday")]
+        cats = {3: {"streams": [stream(1, "SportsGrid", tvg="sg")]}}
+        g = game(teams=("Los Angeles Rams", "Dallas Cowboys"))
+        self.assertEqual(find([g], cats, guide={3: reader})["g1"], [])
+
     def test_event_row_naming_the_away_side_by_its_initials(self):
         cats = {3: {"streams": [stream(1, "L1 03: PSG vs Marseille @ 10:00 AM ET")]}}
         got = find([game(teams=("Paris Saint-Germain", "Marseille"))], cats)["g1"]

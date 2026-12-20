@@ -158,6 +158,7 @@ vlj = 0.0
 xo = 0.0
 dmx = 0.0
 STALL = 8.0
+COLD = 30.0   # Charon bridge cold start: Widevine setup can hold the first video longer than STALL
 FAILT = 60.0
 QUIET = 4.0
 SIL = 6.0
@@ -195,6 +196,21 @@ def log(m):
 
 def dif(a, b):
     return (a - b + WR / 2) % WR - WR / 2
+
+def charon(u):
+    return bool(re.search(r"/play/charon/[0-9]+[.]ts$", up.urlsplit(u or "").path))
+
+def cold_start(u, seen, down):
+    return charon(u) and not seen and not down
+
+def stall_limit(u, seen, down):
+    return COLD if cold_start(u, seen, down) else STALL
+
+def conn_rto(u, qs, seen, down):
+    if cold_start(u, seen, down) and qs <= 0:
+        return COLD
+    return STALL if down and qs <= RLOW or qs <= 0 else max(4.0, min(STALL, qs - RLOW))
+
 ff = None
 off = 0.0
 tout = 0.0
@@ -297,7 +313,7 @@ def ffcmd():
         # 90 kHz transport clock for fps and fail VAAPI encoding. Signal the capture ceiling
         # (two ticks per frame) without forcing a fixed cadence or changing packet timestamps.
         timing = []
-        if re.search(r"/play/charon/[0-9]+[.]ts$", up.urlsplit(wcur).path):
+        if charon(wcur):
             timing = ["-bsf:v", "h264_metadata=tick_rate=120/1"]
         return b + ["-i", "pipe:0", "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-copyts"] + timing + (["-output_ts_offset", "%.3f" % off] if off else []) + ["-f", "mpegts", "pipe:1"]
     # Decode Dolby at the provider's own levels: ffmpeg applies the stream's dynamic range compression by
@@ -1535,7 +1551,7 @@ def conn(r):
                     if dec:
                         break
             if dec is None:
-                if mono() - t0 > STALL + 2:
+                if mono() - t0 > stall_limit(cur, hc.get("s"), stalled) + 2:
                     raise ValueError("no decodable video timestamps")
                 continue
             dp, ts = dec
@@ -1588,7 +1604,7 @@ def conn(r):
                 ks = [i for i, p in enumerate(pre) if (p[1] & 31) << 8 | p[2] == prim and pests(p) and (iskey(p) or not pv)]
                 ki = ks[0] if ks else None
                 if ki is None:
-                    if not fin and len(pre) < 30000 and (mono() - t0 < STALL + 2):
+                    if not fin and len(pre) < 30000 and (mono() - t0 < stall_limit(cur, hc.get("s"), stalled) + 2):
                         continue
                     # No keyframe found (some codecs do not mark them): start at the first video PES, never at a
                     # packet without timestamps.
@@ -1625,6 +1641,12 @@ def conn(r):
             pk = pre
             pre = []
         emit(pk)
+        if rto > STALL and hc.get("s"):
+            rto = STALL
+            try:
+                r.raw._fp.fp.raw._sock.settimeout(rto)
+            except Exception:
+                pass
         if mode is not None and rto < 4.0:
             rto = max(4.0, min(STALL, Qs[0] - RLOW))
             try:
@@ -1678,7 +1700,8 @@ def conn(r):
                 gate = None
                 t0 = mono()
                 continue
-        if mono() - got > STALL + 2 and mono() - t0 > STALL + 2 and (not dr):
+        lm = stall_limit(cur, hc.get("s"), stalled)
+        if mono() - got > lm + 2 and mono() - t0 > lm + 2 and (not dr):
             raise ValueError("no new video for %ds" % (mono() - got))
         if media > 0 and mode is not None and (not pend):
             nm = mono()
@@ -1708,7 +1731,7 @@ while not gone():
     try:
         url = sticky if usest and sticky and mono() - ste < 3 else cur   # the ticket only works right away
         usest = False
-        rto = STALL if stalled and Qs[0] <= RLOW or Qs[0] <= 0 else max(4.0, min(STALL, Qs[0] - RLOW))
+        rto = conn_rto(url, Qs[0], hc.get("s"), stalled)
         if prr and prr[0] == url:
             r = prr[1]
             prr = None
@@ -1781,6 +1804,7 @@ while not gone():
             time.sleep(0.2)
             continue
         ng = mono() - got
+        lm = stall_limit(url, hc.get("s"), stalled)
         if "slower than real time" in str(e):
             if not sl0 or mono() - sl1 > 120:
                 sl0 = mono()
@@ -1789,7 +1813,7 @@ while not gone():
         c = getattr(rs, "status_code", 0)
         if str(e) != "stream ended":   # the provider closing a short connection is what `short` counts
             short = 0
-        if c == 410 or ng > FAILT or (ng > STALL and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
+        if c == 410 or ng > FAILT or (ng > lm and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
             if sl0 and mono() - sl0 > 300:
                 e = ValueError("feed has been slower than real time for 5 minutes")
                 gap = max(gap or 0.0, RES) if pend else gap

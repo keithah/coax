@@ -139,12 +139,12 @@ def with_stored(games, stored=None):
 
 
 def _streams(parts, config, fc_catalogs=None, candidates=None):
-    """The parts' sources once each as {provider, stream_id}, in provider priority. Skip even a lone UHD source.
+    """The parts' sources once each as {provider, stream_id}, in the matched order (proven sources first, then
+    provider priority). Skip even a lone UHD source.
     Such feeds are often refused to the device with an error picture that plays as good video (Fubo's
     "Unable to stream in 4K"), so no failover leaves it, and the tune's provider priority put one first. A stream
     disabled on a config channel is left out (Dec 2026 review): match excludes disabled refs when it runs, but its
     answer is snapshotted here, so a stream disabled mid-hour stayed playable until the next match."""
-    order = {str(p.get("id")): i for i, p in enumerate(config.get("providers") or [])}
     off = {(str(s.get("provider")), str(s.get("stream_id")))
            for ch in config.get("channels") or [] for s in ch.get("streams") or [] if s.get("disabled")}
     from app.providers import catalog
@@ -158,10 +158,8 @@ def _streams(parts, config, fc_catalogs=None, candidates=None):
                 continue
             seen.add(k)
             found.append(s)
-    # Stored refs carry no name and arrive in the plan's order already, so an all-stored list keeps it (CodeRabbit
-    # review).
-    if any(s.get("name") for s in found):
-        found.sort(key=lambda s: order.get(str(s.get("provider")), len(order)))
+    # Keep the order match.find ranked (proof before guesses, then provider priority). Stored refs carry no
+    # name and arrive in the plan's order already, so an all-stored list keeps it too (CodeRabbit review).
     refs = [{"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))} for s in found]
     # Keep matched refs for rechecking stored games even after they leave the index.
     if candidates is not None:

@@ -820,6 +820,20 @@ class RankedFailoverTest(unittest.TestCase):
             self.assertEqual(manual.stream_id, "a")
             self.assertEqual(hub.backup_urls(2), ["fake://p1/l1/a", "fake://p1/l1/c"])
 
+    def test_game_channel_keeps_matched_order_across_providers(self):
+        # The game planner already ranked proven feeds before local tuner guesses. Tuning must not put
+        # the HDHomeRun station first again (it aired the wrong regional game on every game channel).
+        fc = dict(provider("p5", 0), type="fastchannels")   # provider type ranks ahead of IPTV
+        iptv = provider("p1", 0)
+        cfg = config([fc, iptv], [dict(channel(1, [("p1", "proven"), ("p5", "local"), ("p1", "next")]),
+                                         game={"key": "match"})])
+        hub, _ = make(cfg)
+        session = hub.open("uuid-1", "ip", "ua")
+        self.addCleanup(session.close)
+        self.assertEqual((session.provider_id, session.stream_id), ("p1", "proven"))
+        self.assertEqual(hub.backup_urls(1),
+                         ["fake://p1/l1/proven", "fake://p5/l1/local", "fake://p1/l1/next"])
+
     def test_failover_list_in_score_order_playing_first(self):
         cfg = config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b"), ("p1", "c")])])
         hub, _ = make(cfg)

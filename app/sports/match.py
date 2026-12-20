@@ -17,7 +17,8 @@ find(config, games) returns {game_key: [source]} where a source is
   card (NOT_CARD: weigh-ins, countdown). A fight named solely for two fighters also matches a dated row
   naming just their surnames. Its broadcasters count as for any game.
 
-Rank: Providers page order, then network channel, event row, guide. badge(sources) is the first source's kind.
+Rank: proof (event row or guide program) before guesses (broadcaster channel, package group), then Providers page
+order, then network channel, event row, guide. badge(sources) is the first source's kind.
 """
 
 import datetime
@@ -55,6 +56,9 @@ QUALITY = re.compile(r"\b(?:4k|uhd|2160p?|fhd|hd|sd|hevc|h265|1080p?|720p?|60fps
 BRACKETS = re.compile(r"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}")
 # "classic" alone is a tournament name (World Baseball Classic, Winter Classic), not a replay: only replay wording counts.
 NOT_LIVE = re.compile(r"\b(?:replays?|highlights?|encore|classics?\s+(?:replay|game|match|highlights?|encore)|reruns?|re-?air|condensed|recap)\b", re.I)
+# A studio show that names the matchup ("Dallas Cowboys vs. Los Angeles Rams NFL Football In-Game Live
+# Gameday" on SportsGrid) is not a broadcast of the game.
+STUDIO = re.compile(r"\bin[- ]game live\b", re.I)
 # "(W)" only in brackets (a bare W is too often something else), and the names of women's sides
 WOMEN = re.compile(r"\(\s*w\s*\)|\b(?:lionesses|femenino|feminino|femenil|frauen)\b", re.I)
 # "NCAAW" is the women's NCAA: keep "NCAA" so "NCAAW" still matches "NCAA Women"
@@ -440,7 +444,8 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
 
     A source's "evidence" is true for proof (an event row with both teams and a time that agrees, a guide program
     naming both teams within 30 min of the start) and false for a guess (broadcaster channel, package group).
-    Within one provider, proof comes before guesses. UHD feeds are never candidates."""
+    Proof comes before guesses across all providers (a local station or generic network feed is not proof that
+    it airs this regional game), then providers page order. UHD feeds are never candidates."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     streams = _Streams(config, catalogs, common._zone(config), now, stations)
     if guide:
@@ -535,7 +540,7 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
             k = (str(rec["provider"]), str(rec["stream_id"]))
             if k not in best or (not hit[1], hit[2]) < (not best[k][1], best[k][2]):
                 best[k] = hit
-        ranked = sorted(best.values(), key=lambda h: (h[0]["rank"], not h[1], h[2], h[0]["order"]))
+        ranked = sorted(best.values(), key=lambda h: (not h[1], h[0]["rank"], h[2], h[0]["order"]))
         out[game["key"]] = [{f: rec[f] for f in ("provider", "provider_name", "provider_kind", "stream_id", "name", "group")}
                             | {"why": why, "evidence": evidence} for rec, evidence, _tier, why in ranked]
     return out
@@ -549,8 +554,8 @@ def _guide_streams(streams, pid, channel):
 
 
 def _live_program(label):
-    """A replay or UHD tag in either the title or subtitle rules out the program."""
-    return not (NOT_LIVE.search(label) or UHD.search(common._key(label)))
+    """A replay, studio show or UHD tag in either the title or subtitle rules out the program."""
+    return not (NOT_LIVE.search(label) or STUDIO.search(label) or UHD.search(common._key(label)))
 
 
 def _card_name(text):
