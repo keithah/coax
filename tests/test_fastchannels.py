@@ -480,10 +480,14 @@ class CatalogTests(unittest.TestCase):
 
     def test_auto_prefers_hls_on_numeric_and_live_paths(self):
         self.with_bridge(self.BRIDGE_M3U)
-        for path in ("play/pluto/2709", "live/u/p/2709.ts"):
+        for path in ("play/pluto/2709", "live/u/p/2709", "live/u/p/2709.ts", "live/u/p/2709.m3u8"):
             body = self.BRIDGE_M3U.replace("fc/s/tv/playlist.m3u8", path)
             self.fake.set("/wvb/channels.m3u8", (200, {}, body.encode()))
+            line = self.provider["lines"][-1]
+            line["bridge_format"] = "auto"
             self.assertEqual(self.streams()["&TV"]["format"], "hls")
+            line["bridge_format"] = "ts"
+            self.assertEqual(self.streams()["&TV"]["format"], "hls" if path.endswith(".m3u8") else "ts")
 
     def test_generic_playlist_numeric_path_format_and_invalid_port(self):
         body = self.BRIDGE_M3U.replace("http://wvb.local:8765/fc/s/tv/playlist.m3u8",

@@ -300,6 +300,7 @@ class BridgeRoutes(dict):
 
 
 def bridged(provider):
+    """Last committed play URLs by FC channel ID, or an empty map without enabled bridge lines."""
     active = {line["id"] for line in _active_bridges(provider)}
     if not active:
         return {}
@@ -696,10 +697,12 @@ def fetch_catalog(provider, save=True, pending=None):
         if sid in owners:
             hint = formats[owners[sid]]
             # A numeric FastChannels path is not evidence of an Xtream TS stream.
-            # Prefer HLS for known playlists and /live/ addresses with an HLS form.
+            # An Xtream-shaped path suggests an HLS alternative, but a TS-only
+            # bridge may not serve it. Only a literal playlist always requires HLS.
             path = urlsplit(play).path.lower().rstrip("/")
-            if not path.endswith(".m3u8") and not m3u.has_hls_form(play):
-                fmt = "ts" if hint == "ts" or (hint == "auto" and path.endswith(".ts")) else "hls"
+            auto_ts = hint == "auto" and path.endswith(".ts") and not m3u.has_hls_form(play)
+            if not path.endswith(".m3u8") and (hint == "ts" or auto_ts):
+                fmt = "ts"
         logo = channel.get("logo_display_url") or ""
         drm_block = _catalog_drm(root, resolved) if sid in bridge else {}
         streams.append({
