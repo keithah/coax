@@ -129,6 +129,13 @@ def squad(name):
     return {"reserve" if w in RESERVE else "women" if w in WOMEN else w for w in SQUAD.intersection(_words(name))}
 
 
+def team_name(name, league):
+    # a women's league names its clubs like the men's ("Chelsea"): the squad word keeps them apart
+    if WOMEN & set(_words(league or "")) and not squad(name):
+        return name + " Women"
+    return name
+
+
 def _base(name):
     """The name without its squad words, compared once the squads agree."""
     return " ".join(w for w in _words(name) if w not in SQUAD)
@@ -587,7 +594,7 @@ def _refresh(config, now, fns, sleep, on_publish=None):
         matched = {k: v for k, v in matched.items() if k in keys}
         if last:
             try:
-                event_info.fill(config, built["games"], matched, now, meta, fns, read)
+                event_info.fill(config, built["games"], matched, now, meta, fns, read, built["fixtures"])
             except Exception as exc:  # noqa: BLE001 - an optional lookup must never lose the schedule
                 log.warning("Sports event details skipped (%s)", type(exc).__name__)
         mine = {k: v for k, v in failed.items() if k[0] != "thesportsdb-event" and k[2] >= first}
@@ -602,6 +609,7 @@ def _refresh(config, now, fns, sleep, on_publish=None):
             if not source.enabled(config):
                 meta["source:" + source.NAME] = "off"
         meta["refreshed_at"] = str(int(now))
+        del built["fixtures"]
         _write(raw, fetched, meta, matched, built)
 
     class Context:
@@ -768,10 +776,7 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
 
     def team_of(g, t):
         sport, country = g["sport"], g.get("country") or ""
-        name = t["name"]
-        # a women's league names its clubs like the men's ("Chelsea"): the squad word keeps them apart
-        if WOMEN & set(_words(g.get("league") or "")) and not squad(name):
-            name += " Women"
+        name = team_name(t["name"], g.get("league"))
         # source team ids are per sport and, for US sports, per league: the id must also name the team
         sid = "%s|%s" % (sport, t["id"]) if t.get("id") else ""
         found = aliases.get((g["source"], sid, "team")) if sid else None
@@ -931,7 +936,10 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
             del aliases[k]
         else:
             aliases[k] = new
-    return {"leagues": leagues, "teams": teams, "aliases": aliases, "games": games, "filed": espn_filed}
+    # Keep the original fixture for ID lookups even when another schedule supplied the display time and names.
+    fixtures = {str(g["id"]): g for g in source_games if g["source"] == "thesportsdb"}
+    return {"leagues": leagues, "teams": teams, "aliases": aliases, "games": games, "filed": espn_filed,
+            "fixtures": fixtures}
 
 
 _SURROGATES = re.compile("[\ud800-\udfff]")

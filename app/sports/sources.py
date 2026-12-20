@@ -463,7 +463,8 @@ def sportsdb_day(key, day, get_json=None, triller=None):
                 date = datetime.datetime.fromtimestamp(g["start"], ZONE).date()
                 show = triller.broadcast(g["league"], g["title"], date, ZONE)
                 if show:
-                    g.update(start=show[0], timed=True, image=g["image"] or _PUBLIC.link(xmltv._icon_url(show[1])))
+                    g.update(date_only_start=g["start"], start=show[0], timed=True,
+                             image=g["image"] or _PUBLIC.link(xmltv._icon_url(show[1])))
             except Exception as exc:  # noqa: BLE001 - no event page must lose the day's other listings
                 log.warning("TrillerTV card not read (%s)", type(exc).__name__)
     return games

@@ -183,6 +183,50 @@ class SportsIndexTest(unittest.TestCase):
             self.assertEqual(game["details"], {"desc": "Week 2. At The Oval.", "image": "https://img/fixture.jpg"})
         search.assert_called_once_with("k", "Bournemouth vs Arsenal", "20261211")
 
+    def test_search_respects_league_squad(self):
+        women = dict(PREM, league="Women's Premier League")
+        self.assertFalse(details._same(dict(PREM, league={"name": "Premier League"}), women, ""))
+        self.assertFalse(details._same(PREM, women, PREM["id"]))
+        indexed = dict(PREM, league={"name": women["league"]},
+                       teams=[dict(t, name=t["name"] + " Women") for t in PREM["teams"]])
+        self.assertTrue(details._same(indexed, women, ""))
+
+    def test_merged_lookup_uses_schedule_member(self):
+        lookup = mock.Mock(return_value=dict(SDB, desc="First meeting."))
+        fns = dict(self.fakes.sources(), sportsdb_event=lookup)
+        cfg = {"thesportsdb_key": "k", "sports": {"guide": [{"kind": "game", "key": "espn:1"}]}}
+        for i in (1, 2):
+            index.refresh(cfg, now=NOW + i * H, sources=fns, sleep=lambda s: None)
+            g = index.games(NOW, NOW + D)[0]
+            self.assertEqual(g["start"], ONE["start"])
+            self.assertEqual(g["details"]["desc"], "First meeting." if i == 1 else "")
+            self.fakes.sdb["20261211"] = [dict(SDB, start=SDB["start"] + 60)]
+        self.assertEqual(lookup.call_count, 2)
+
+    def test_cached_search_survives_a_missing_stream(self):
+        search = mock.Mock(return_value=[dict(PREM, desc="A rematch.")])
+        fns = dict(self.fakes.sources(), sportsdb_search=search)
+        for i in (1, 2, 3):
+            fns["match"] = (lambda *args: {}) if i == 2 else self.fakes.match
+            index.refresh({"thesportsdb_key": "k"}, now=NOW + i * H, sources=fns, sleep=lambda s: None)
+            self.assertEqual(index.games(NOW, NOW + D)[1]["details"]["desc"], "A rematch.")
+        search.assert_called_once()
+
+    def test_confirmed_card_matches_only_its_original_date(self):
+        row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
+               "dateEvent": "2026-12-11", "strCountry": "United States"}
+        triller = mock.Mock()
+        triller.broadcast.return_value = (NOW + 7 * H, "")
+        card, = sources.sportsdb_day("k", "20261211", lambda url: {"events": [row]}, triller)
+        extra = dict(sources._sportsdb_game(row), desc="Otter vs. Badger.")
+        self.assertFalse(details._same(card, dict(extra, start=extra["start"] + D), "1234"))
+        self.assertFalse(details._same(card, dict(extra, title="Other show"), "1234"))
+        fns = {"sportsdb": lambda k, day: [card] if day == "20261211" else [],
+               "sportsdb_event": lambda k, eid: extra}
+        index.refresh({"thesportsdb_key": "k"}, now=NOW + H, sources=fns, sleep=lambda s: None)
+        g = next(g for g in index.games(NOW, NOW + D) if g["key"] == "thesportsdb:1234")
+        self.assertEqual((g["start"], g["details"]["desc"]), (NOW + 7 * H, "Otter vs. Badger."))
+
     def test_search_skips_different_squads_and_unconfirmed_results(self):
         game = dict(PREM, title="Arsenal vs Bournemouth", league={"name": "Premier League"})
         fixture = dict(PREM, source="thesportsdb", id="99", image="https://img/test.jpg")

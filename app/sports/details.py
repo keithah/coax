@@ -27,24 +27,33 @@ def matchup_image(game):
     return "https://s.secure.espncdn.com/stitcher/sports/%s/events/%s.png?templateId=espn.com.share.1" % (league, eid)
 
 
+def _league(game):
+    league = game.get("league")
+    return league.get("name") if isinstance(league, dict) else league
+
+
 def _teams(game):
-    return sorted(common._key(t["name"]) for t in game.get("teams") or [])
+    from .index import team_name
+    return sorted(common._key(team_name(t["name"], _league(game))) for t in game.get("teams") or [])
 
 
 def _same(game, row, eid):
     """A search can return yesterday's meeting, a different squad, or a different part of the show."""
-    if not row or row.get("sport") != game["sport"] or not row.get("timed", True):
+    if not row or row.get("sport") != game["sport"]:
         return False
-    if eid and (row.get("id") != eid or row["start"] != game["start"]):
-        return False
-    if abs(row["start"] - game["start"]) > common.CLOCK_NEAR.total_seconds():
+    if eid:
+        # A TrillerTV time replaces the original date-only noon marker on the schedule alone.
+        start = game["start"] if row.get("timed", True) else game.get("date_only_start")
+        if row.get("id") != eid or row["start"] != start:
+            return False
+    elif not row.get("timed", True) or abs(row["start"] - game["start"]) > common.CLOCK_NEAR.total_seconds():
         return False
     if game["teams"]:
         sides = _teams(game)
         return len(set(sides)) == 2 and all(sides) and sides == _teams(row)
     title = common._key(game["title"])
     return (not row.get("teams") and bool(title) and title == common._key(row.get("title"))
-            and common._key(game["league"]["name"]) == common._key(row.get("league")))
+            and common._key(_league(game)) == common._key(row.get("league")))
 
 
 def _lookup(game, key, eid, name, day, fns):
@@ -76,7 +85,7 @@ def _apply(game, extra):
     game["place"] = place or extra.get("place", "")
 
 
-def fill(config, games, matched, now, meta, fns, read):
+def fill(config, games, matched, now, meta, fns, read, fixtures):
     """Use the remaining gaps after the full day's data and local guide matches.
     Keep successful fields between reads. A moved game or a reused identifier needs a fresh match."""
     key = str(config.get("thesportsdb_key") or "").strip()
@@ -99,8 +108,7 @@ def fill(config, games, matched, now, meta, fns, read):
     for g in sorted(near, key=priority):
         chosen = g["key"] in selected
         streams = matched.get(g["key"])
-        if not chosen and g["sport"] != "Combat" and not (streams and streams[0]):
-            continue
+        eligible = chosen or g["sport"] == "Combat" or (streams and streams[0])
         info = g["details"]
         eid = next((r["id"] for r in g["sources_of"]
                     if r["source"] == "thesportsdb" and re.fullmatch(r"[0-9]+", r["id"])), "")
@@ -111,16 +119,21 @@ def fill(config, games, matched, now, meta, fns, read):
                         or re.search(r"[?=\x00-\x1f]", name) or len(common._key(name).split()) < 2):
             continue
         day = datetime.datetime.fromtimestamp(g["start"], datetime.timezone.utc).strftime("%Y%m%d")
-        identity = json.dumps([g["key"], eid, g["start"], g["league_key"], g["title"], _teams(g)])
+        fixture = fixtures[eid] if eid else g
+        parts = [g["key"], eid, g["start"], g["league_key"], g["title"], _teams(g)]
+        if eid:
+            parts.extend([fixture["start"], fixture.get("date_only_start"), fixture.get("league_id"),
+                          _league(fixture), fixture["title"], _teams(fixture)])
+        identity = json.dumps(parts)
         extra = old.get(identity) or {}
         listing = local.get(g["key"]) or {}
         have_image = info["image"] or listing.get("image")
         have_text = info["desc"] and info["desc"] != events.event_description("", g.get("place"))
         complete = have_image and (listing.get("desc") or (have_text and g.get("place")))
-        if left[chosen] and not complete:
+        if eligible and left[chosen] and not complete:
             def fetch():
                 left[chosen] -= 1
-                return _lookup(g, key, eid, name, day, fns)
+                return _lookup(fixture, key, eid, name, day, fns)
 
             found = read("thesportsdb-event", identity, day, 0, fetch, events.SPORTSDB_RECHECK)
             if found:
