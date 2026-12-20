@@ -205,6 +205,10 @@ class ChannelsTest(unittest.TestCase):
         with mock.patch("app.providers.catalog.load", return_value={"streams": [{"stream_id": "2"}]}):
             refs = channels.plan(c, NOW, games=[g])["6000"]["streams"]
         self.assertEqual([r["stream_id"] for r in refs], ["2", "3"])
+        for reason in ("Dead", "NotAuthorized", "inactive"):
+            rows = [{"stream_id": "1", "fc_state": reason}, {"stream_id": "2", "fc_state": ""}]
+            with mock.patch("app.providers.catalog.load", return_value={"streams": rows}):
+                self.assertEqual(channels.plan(c, NOW, games=[g])["6000"]["streams"], refs)
 
 
     def test_a_source_found_later_joins_and_no_source_keeps_the_channel(self):

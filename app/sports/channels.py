@@ -162,7 +162,7 @@ def _streams(parts, config, fc_catalogs=None):
                 if k[0] not in fc_catalogs:
                     rows = (catalog.load(k[0]) or {}).get("streams") or []
                     fc_catalogs[k[0]] = {str(r["stream_id"]) for r in rows
-                                         if r.get("fc_state") not in ("Dead", "NotAuthorized")} if rows else None
+                                         if not r.get("fc_state")} if rows else None
                 ids = fc_catalogs[k[0]]
                 if ids is not None and k[1] not in ids:
                     continue
