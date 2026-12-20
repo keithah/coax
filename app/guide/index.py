@@ -65,7 +65,8 @@ CREATE TABLE program (
     desc TEXT NOT NULL,
     image TEXT NOT NULL,
     program_id TEXT NOT NULL,
-    episode TEXT NOT NULL DEFAULT ''
+    episode TEXT NOT NULL DEFAULT '',
+    explicit_stop INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE ends (channel TEXT PRIMARY KEY, stop INTEGER NOT NULL);
 """
@@ -266,7 +267,7 @@ class Writer:
                            _no_surrogates(self.logins.text(subtitle)),
                            _no_surrogates(self.logins.text(desc)[:DESC_MAX]), _xmltv._icon_url(self.logins.link(image)),
                            _no_surrogates(one_program_id(program_id)),
-                           _no_surrogates(episode or "")[:16]))
+                           _no_surrogates(episode or "")[:16], stop is not None))
         self.programs += 1
         if len(self._rows) >= BATCH:
             self._flush()
@@ -275,8 +276,8 @@ class Writer:
         _check_room(os.path.dirname(self.tmp))
         if self._rows:
             self._db.executemany(
-                "INSERT INTO program (channel, start, stop, title, subtitle, desc, image, program_id, episode)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", self._rows)
+                "INSERT INTO program (channel, start, stop, title, subtitle, desc, image, program_id, episode, explicit_stop)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", self._rows)
             self._rows = []
 
     def commit(self, empty=False):
@@ -378,6 +379,7 @@ class Reader:
             self.origin = rows.get("origin", "")
             columns = {row[1] for row in self._db.execute("PRAGMA table_info(program)")}
             self._fields = _FIELDS if "episode" in columns else _OLD_FIELDS
+            self._tracks_stops = {"episode", "explicit_stop"} <= columns
         except BaseException:
             self._db.close()
             raise
@@ -429,6 +431,16 @@ class Reader:
                 " WHERE p.stop > ? AND p.start < ? ORDER BY p.channel, p.start, p.id", (start, stop)):
             out.setdefault(row[0], []).append(Program(*row))
         return out
+
+    @_guarded(bool)
+    def has_explicit_stop(self, program):
+        """Whether the source gave this program's end. Older indexes kept only the final time."""
+        if not self._tracks_stops:
+            return False
+        # Match all fields because two shows can occupy the same slot.
+        return self._db.execute(
+            f"SELECT 1 FROM program p WHERE ({_FIELDS}) = (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " AND p.explicit_stop = 1 LIMIT 1", program).fetchone() is not None
 
     @_guarded(list)
     def search(self, text, channels, start, stop, limit):
@@ -491,12 +503,12 @@ def open_reader(source, now=None):
 
 
 def stamp(source):
-    """(mtime_ns, size) of the file, for caches. None when missing."""
+    """(inode, mtime_ns, size) for caches. A replacement can keep both time and size. None when missing."""
     try:
         st = os.stat(path(source))
     except FileNotFoundError:
         return None
-    return (st.st_mtime_ns, st.st_size)
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
 
 
 def note(source, error, at=None):

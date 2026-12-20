@@ -196,6 +196,33 @@ Date.now = () => %d;
         self.assertNotIn("Watch", ended)
         self.assertNotIn("Record", ended)
 
+    def test_whole_card_stays_live_to_its_estimate_unless_stopped_or_final(self):
+        card = dict(GAME_LIVE, title="Devin Haney vs Liam Paro", league={"name": "Boxing"},
+                    start=NOW - 5 * 3600, stop=None, estimated_end=NOW + 2 * 3600)
+        row, panel, main, ended, final, stopped = self.run_js("""
+const card = %s, now = Date.now() / 1000;
+const main = {...card, title: "UFC 334: Main Card", start: now - 3.5 * 3600, estimated_end: now + 1800};
+return [gameHtml(card), panelHtml(card), panelHtml(main), panelHtml({...card, estimated_end: now}),
+        panelHtml({...card, final: true}), panelHtml({...card, stop: now})];""" % json.dumps(card))
+        for html in (row, panel, main):
+            self.assertIn("LIVE", html)
+            self.assertIn(WATCH, html)
+        for html in (ended, final, stopped):
+            self.assertIn("<span>Ended</span>", html)
+            self.assertNotIn(WATCH, html)
+
+    def test_event_panel_shows_the_schedule_description_as_text(self):
+        game = dict(WWE_RAW, desc="World Title Match <live> · Ant vs. Bee\nAt Otter Hall.",
+                    image="https://img/card.jpg?a=1&b=2")
+        html = self.run_js("return panelHtml(%s);" % json.dumps(game))
+        self.assertIn('src="https://img/card.jpg?a=1&amp;b=2"', html)
+        self.assertIn('referrerpolicy="no-referrer"', html)
+        unsafe = self.run_js("return panelHtml(%s);" % json.dumps(dict(game, image="javascript:bad")))
+        self.assertNotIn("sp-art", unsafe)
+        self.assertIn("<b>World Title Match &lt;live&gt;</b><br>Ant vs. Bee", html)
+        self.assertIn("<p>At Otter Hall.</p>", html)
+        self.assertNotIn("<live>", html)
+
     def test_an_untimed_game_can_be_recorded_all_its_date(self):
         untimed = {**GAME_NONE, "timed": False, "start": NOW - 8 * 3600, "stop": None}    # 12:00 UTC of its date
         html = self.run_js("return panelHtml(%s);" % json.dumps(untimed))

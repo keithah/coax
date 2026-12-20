@@ -63,12 +63,14 @@ import urllib.error
 import xml.etree.ElementTree as ET
 import zoneinfo
 
-from app.sports.common import (CARD_PART, CLOCK_NEAR, GENERIC_HOURS, OVERTIME, ZONES, _CARD_PART, _SIDES,  # noqa: F401
-                             _STOP, _key, _same_team, _zone)
+from app.sports.common import (CARD_PART, CLOCK_NEAR, FIGHT_PART, GENERIC_HOURS, OVERTIME, PPV_HOURS, ZONES,  # noqa: F401
+                               _CARD_PART, _SIDES, _STOP, _key, _same_team, _zone)
+from app.sports.guide import card_parts
 
 log = logging.getLogger("coax.guide.events")
 
 START_PAD = datetime.timedelta(minutes=15)   # a game read from a name or ESPN starts this early (pregame, early starts)
+MAX_AIRING_SECONDS = 7 * 86400   # discard implausible durations from guide listings
 FILLER_HOURS = 24            # a block with nothing on covers this much from the hour it was built in
 FAR_DAYS = 30                # a date further than this from today is a sentinel ("2098 12 31"), not an event
 ROLL_HOURS = 12              # a bare time already over when its name appeared is the next day's, if this near
@@ -142,12 +144,15 @@ _MON = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|au
         r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?")
 _WDAY = (r"(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?"
          r"|sun(?:day)?)\b\.?,?")
-_ZONE = r"(?:%s)" % "|".join(sorted(ZONES, key=len, reverse=True))
+# "7pm London Knights" starts the team name. Accept London at the end, before a closing parenthesis,
+# or before the stop field of a time window.
+_ZONE = r"(?:%s|London(?=\s*(?:\)|stop\s*:|$)))" % "|".join(sorted(ZONES.keys() - {"LONDON"}, key=len, reverse=True))
 
 # The slot label: an optional country ("USA | "), a label of up to four words ("NHL", "ESPN+", "DAZN US"), the
 # slot number, then ":" or "|" or " - ". "NFL  | 02 - 1pm Ravens at Bills" and "NHL 01: ..." both read.
 # "US (Peacock 002) | ..." puts the label in parentheses.
-_LABEL = r"(?P<label>[A-Za-z][\w+&'.]*(?:\s+[A-Za-z][\w+&'.]*){0,3}?)"
+# A package can have two names ("SEC+ / ACC extra") or a separate plus sign ("The MW +").
+_LABEL = r"(?P<label>[A-Za-z][\w+&'.]*(?:\s+(?:/\s+)?[A-Za-z][\w+&'.]*){0,3}?(?:\s+\+)?)"
 SLOT = re.compile(r"^(?:[A-Z]{2,4}\s*[|:]\s*|[A-Z]{2,4}\s+(?=\())?\(?" + _LABEL + r"\s*\|?\s*"
                   r"(?P<num>\d{1,3}|4k)\s*\)?\s*(?::|\||\s-(?=\s|$))\s*(?P<rest>.*)$", re.I)
 # The label last: "NEXT | TEMPLE VS. EAST CAROLINA | Fri 30 Oct 12:00 EDT (US) | 8K EXCLUSIVE | US: ESPN+ PPV 13".
@@ -540,8 +545,9 @@ def _hits(match):
 
 
 SPORTSDB_RETRY = 24 * 3600  # a name TheSportsDB did not know is asked again after this long
+SPORTSDB_RECHECK = 6 * 3600  # a card near its start can get new opponents, venue or artwork
 SPORTSDB_NAMES = 6          # new names asked per guide rebuild: the free key allows about 30 requests a minute
-SPORTSDB_AGAIN = 2          # and names asked again after a miss, counted apart so they never crowd out new ones
+SPORTSDB_AGAIN = 2          # repeat lookups per source, counted apart from new names or pages
 SPORTSDB_KEPT = 3 * 86400   # an answer is kept this long after it was last wanted
 _SPORTSDB_LOCK = threading.Lock()
 _NOT_A_NAME = {"v", "vs", "at", "the", "and", "hd", "live"}
@@ -560,6 +566,7 @@ class Sportsdb:
         self.clean = clean or (lambda text: "" if "://" in text else text)    # Logins.text: no address, no login
         self.key, self.offline, self.get_json = str(key or "").strip(), offline or not str(key or "").strip(), get_json
         self._asked, self._again, self._down, self._kept = 0, 0, False, None
+        self._rechecks = 0     # known listings leave at least one of SPORTSDB_AGAIN for a miss
 
     @staticmethod
     def _path():
@@ -612,7 +619,8 @@ class Sportsdb:
             if len(found) == 1:     # two listings that fit say nothing about which one it is
                 e = next(iter(found.values()))
                 place = ", ".join(x for x in (e.get("strVenue"), e.get("strCity")) if x)
-                return {"name": e.get("strEvent") or "", "desc": (e.get("strDescriptionEN") or "").strip(),
+                return {"id": str(e.get("idEvent") or ""), "name": e.get("strEvent") or "",
+                        "desc": (e.get("strDescriptionEN") or "").strip(),
                         "image": e.get("strThumb") or e.get("strPoster") or "", "place": place,
                         "league": e.get("strLeague") or ""}
         return None
@@ -624,6 +632,10 @@ class Sportsdb:
         name, when = p["event"], p["start"] if p["kind"] == "event" else now
         if self.clean(name) != name:
             return None     # a stream named by its address: nothing of it goes to TheSportsDB
+        # Two advertised starts give no single kickoff. Search by the matchup alone and keep the slot untimed.
+        if p["kind"] == "untimed":
+            name = re.sub(r"^\d{1,2}(?::\d\d)?[ap]m/\d{1,2}(?::\d\d)?[ap]m\s+(?=.+\s+vs?\.?\s+.)",
+                          "", name, flags=re.I)
         # A name with no time is kept under the name alone: its listing must not go with the UTC day.
         # A timed one under its start: a kept listing is not checked against the time again.
         key = _key(name) + ("|" + when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M")
@@ -631,12 +643,22 @@ class Sportsdb:
         with _SPORTSDB_LOCK:
             kept = self._load()
             row, stamp, changed = kept.get(key), clock().timestamp(), False
-            again = row is not None and row.get("event") is None and stamp - row.get("at", 0) > SPORTSDB_RETRY
+            old = (row or {}).get("event")
+            near = p["kind"] == "event" and -SPORTSDB_RECHECK <= when.timestamp() - stamp <= 86400
+            age = stamp - (row or {}).get("at", 0)
+            again = row is not None and ((near and age >= SPORTSDB_RECHECK)
+                                         or (not old and age >= SPORTSDB_RETRY))
             if (not self.offline and not self._down and len(self._words(name)) >= 2
+                    and (not old or self._rechecks < SPORTSDB_AGAIN - 1)
                     and ((row is None and self._asked < SPORTSDB_NAMES) or (again and self._again < SPORTSDB_AGAIN))):
                 self._asked, self._again = self._asked + (row is None), self._again + again
+                self._rechecks += bool(old)
                 try:
-                    row, changed = {"at": stamp, "event": self._ask(name, when)}, True
+                    fresh = self._ask(name, when)
+                    if old and fresh and old.get("id") and old["id"] == fresh["id"] and old["name"] == fresh["name"]:
+                        for field in ("desc", "image", "place"):
+                            fresh[field] = fresh[field] or old.get(field, "")
+                    row, changed = {"at": stamp, "event": fresh or old}, True
                 except Exception as exc:  # noqa: BLE001 - the name alone still gives a guide; never the URL (the key)
                     log.warning("TheSportsDB events not read (%s); event names only for this rebuild",
                                 type(exc).__name__)
@@ -845,6 +867,8 @@ class Sherdog:
         if p is None or p.get("kind") not in ("event", "untimed") or p.get("league"):
             return None
         name, when = p["event"], p["start"] if p["kind"] == "event" else now
+        # "Cage Fury FC 163" and "CFFC 163 - Cage Fury Fighting Championships 163".
+        name = re.sub(r"^Cage Fury FC(?=\s+\d+\b)", "Cage Fury Fighting Championships", name, flags=re.I)
         if len(Sportsdb._words(name)) < 2:
             return None
         fits = {e.get("url"): e for e in self._load()["events"] if isinstance(e, dict) and Sportsdb._fits(
@@ -1053,14 +1077,91 @@ class Trillertv(_Site):
         return [{"url": link.group(1), "name": html.unescape(link.group(2)), "start": at.group(1)}
                 for link, at in rows if link and at]
 
+    def broadcast(self, promotion, title, day, zone):
+        """An exact start for a date-only card. The schedule and event page must agree on the
+        promotion, full title (including any card number) and zoned time on that day."""
+        prefix, key = _key(promotion), _key(title)
+        if not prefix or not key:
+            return None
+        if key != prefix and not key.startswith(prefix + " "):
+            key = prefix + " " + key
+        if len(key.split()) < 2:
+            return None
+
+        def start(row):
+            if _key(row.get("name")) not in (key, "%s %d" % (key, day.year)):
+                return None
+            try:
+                at = datetime.datetime.fromisoformat(row.get("start") or "")
+            except (ValueError, TypeError):
+                return None
+            return at if at.tzinfo and at.astimezone(zone).date() == day else None
+
+        matches = [(row, at) for row in self._load()["events"] if (at := start(row))]
+        if len(matches) != 1:
+            return None
+        row, at = matches[0]
+        page = self._page(row.get("url") or "")
+        if start(page) == at:
+            return int(at.timestamp()), page.get("image")
+        return None
+
     def _text(self, page):
         # "Official Live Stream: ✓ Promotion ✓ ... ✓ the description, cut short…": the last part, whole sentences.
-        text = page.get("desc", "").rsplit("✓", 1)[-1].strip()
+        fields = [s.strip() for s in page.get("desc", "").split("✓")]
+        text = fields[-1]
+        # Some cards end with the billed wrestlers, venue and address instead of a synopsis.
+        if len(fields) >= 4 and ", ".join(fields[-2:]) == page.get("place"):
+            names = fields[-3]
+            if ", " in names and not names.upper().startswith("LIVE "):
+                return "Featuring %s." % names.rstrip(".")
+            return super()._text(page)
         if text.endswith(("…", "...")):
             # The last whole sentence; "vs." and the like end none.
             whole = re.match(r"(.*(?<!\bvs)(?<!\bSt)(?<!\bJr)(?<!\bSr)(?<!\bDr)(?<!\bMr)(?<!\bMs)[.!?])\s", text, re.S)
             text = whole.group(1) if whole else ""
         return text or super()._text(page)
+
+
+class Bkb(_Site):
+    """BKB's next card. The schedule updates the headliners when a challenger is replaced.
+    Only a numbered BKB slot asks, and any fighters it names must agree with the schedule."""
+
+    HOST, FILE, LABEL = "https://bkbbareknuckle.com", "bkb-events.json", "BKB"
+    _FIELD = re.compile(r"<span>(Event|Date|Venue|Headliners)</span>\s*<br\s*/?>(.*?)</span>", re.I | re.S)
+
+    def _list(self):
+        fields = self._FIELD.findall(self._get("/schedule/"))
+        row = {k.lower(): html.unescape(re.sub("<[^>]*>", "", v)).strip() for k, v in fields}
+        if len(fields) != 4 or len(row) != 4:
+            return []
+        card = re.match(r"BKB\s+(\d+)\b", row["event"], re.I)
+        date = datetime.datetime.strptime(row["date"].split(" - ")[-1], "%B %d, %Y")
+        if not card or not row["venue"] or len(_sides(row["headliners"])) != 2:
+            return []
+        return [{"url": "/schedule/bkb-" + card[1], "name": "BKB " + card[1], "start": date.date().isoformat(),
+                 "fighters": row["headliners"], "place": row["venue"]}]
+
+    def event(self, p, now):
+        if not p or p.get("kind") != "event" or p.get("league"):
+            return None
+        card = re.fullmatch(r"BKB\s+(\d+)(?:\s*[:-]?\s+(.+))?", p["event"], re.I)
+        if not card:
+            return None
+        for e in self._load()["events"]:
+            date = _iso_time(e.get("start"))
+            if e.get("name") != "BKB " + card[1] or not date or not 0 <= (p["start"] - date).total_seconds() < 36 * 3600:
+                continue
+            fighters = e.get("fighters") or ""
+            headliners = Sportsdb._words(fighters)
+            if card[2] and Sportsdb._words(card[2]) != headliners:
+                continue
+            if any(_sides(note) and Sportsdb._words(note) != headliners for note in p.get("notes", ())):
+                continue
+            names = re.sub(r"\bvs?\.?\s+", "vs. ", fighters.title(), flags=re.I)
+            return {"name": e["name"], "desc": "BKB Bare Knuckle Boxing. %s." % names,
+                    "place": e.get("place") or "", "image": ""}
+        return None
 
 
 class Floracing(_Site):
@@ -1083,18 +1184,44 @@ class Floracing(_Site):
         return list(found.values())
 
 
+def _match_list(text, limit):
+    """TheSportsDB lists a wrestling card as pairs of lines, often ending with the title match.
+    Keep complete, named bouts. Blank draws like '??? vs. ???' can otherwise fill the whole guide cell."""
+    blocks = [block.splitlines() for block in re.split(r"\n[ \t]*\n+", text.replace("\r\n", "\n"))]
+    if not all(len(lines) == 2 and re.search(r"\bmatch\b", lines[0], re.I)
+               and re.search(r"\bvs?\b", lines[1], re.I) for lines in blocks):
+        return None
+    bouts = []
+    for label, names in reversed(blocks):
+        if re.search(r"\?{2,}|\b(?:TBA|TBD)\b", names, re.I):
+            continue
+        bout = " ".join(("%s · %s" % (label, names)).split()).rstrip(".") + "."
+        if bout not in bouts and len(" ".join(bouts + [bout])) <= limit:
+            bouts.append(bout)
+    return "\n".join(bouts)
+
+
+def event_description(text, place="", whole=False):
+    """A slot or game channel's summary. Leave room for the venue in a card's description."""
+    text = text.strip()
+    venue = "At %s." % place.rstrip(".") if place else ""
+    if not whole and "\n" in text:
+        card = _match_list(text, 400 - len(venue) - 1)
+        if card is not None:
+            return "\n".join(x for x in (card, venue) if x)
+    if len(text) > 400 and not whole:     # a guide cell: whole sentences up to about 400 characters, else whole words
+        cut = re.split(r"(?<!\bvs)\. ", text[:400], flags=re.I)
+        text = ". ".join(cut[:-1]) + "." if len(cut) > 1 else text[:400].rsplit(" ", 1)[0] + "..."
+    return " ".join(x for x in (text, venue) if x)
+
+
 def event_blurb(p, guide, now):
-    """(description, picture) for an event only its name describes, from TheSportsDB, else Sherdog's card, else
-    TrillerTV's page, else the WhoFights list, else FloRacing's page, or ("", "")."""
-    e = (guide.sportsdb.event(p, now) or guide.sherdog.event(p, now) or guide.trillertv.event(p, now)
-         or guide.whofights.event(p, now) or guide.floracing.event(p, now))
+    """(description, picture) for an event only its name describes, or ("", "")."""
+    e = (guide.bkb.event(p, now) or guide.sportsdb.event(p, now) or guide.sherdog.event(p, now)
+         or guide.trillertv.event(p, now) or guide.whofights.event(p, now) or guide.floracing.event(p, now))
     if not e:
         return "", ""
-    text = e["desc"]
-    if len(text) > 400 and not e.get("whole"):     # a guide cell: whole sentences up to about 400 characters, else whole words
-        cut = text[:400].rsplit(". ", 1)
-        text = cut[0].rstrip(".") + "." if len(cut) == 2 else text[:400].rsplit(" ", 1)[0] + "..."
-    text = (text or e["name"]) + (" At %s." % e["place"] if e["place"] else "")
+    text = event_description(e["desc"] or e["name"], e["place"], e.get("whole")) or e["name"]
     return text + "".join(" (%s)" % n for n in p["notes"]), e["image"]
 
 
@@ -1113,6 +1240,7 @@ class Guide:
                                  clean=filters.Logins(config).text)
         self.whofights = Whofights(offline=self.espn.offline, get_json=self.espn.get_json)
         self.sherdog = Sherdog(offline=self.espn.offline)
+        self.bkb = Bkb(offline=self.espn.offline)
         self.trillertv = Trillertv(offline=self.espn.offline)
         self.floracing = Floracing(offline=self.espn.offline)
         self._games = None
@@ -1236,11 +1364,21 @@ class Guide:
         return known
 
 
+def espn_place(comp):
+    venue = comp.get("venue")
+    if not isinstance(venue, dict):
+        return ""
+    address = venue.get("address")
+    address = address if isinstance(address, dict) else {}
+    return ", ".join(x for x in (venue.get("fullName"), address.get("city"), address.get("state"))
+                     if isinstance(x, str) and x)
+
+
 def board_games(path, data):
     """The games on one ESPN scoreboard response (`path` is the scoreboard path, e.g. "soccer/eng.1"), as dicts:
     id, league (the board's own name), name, start (UTC), teams (name, "") in ESPN's order, sides ([away, home]
-    names), logo (home team's), place, genre. An MMA event also has card, its bouts (_card): its competitions
-    are the fights of one card, not one game. Shared by Espn and schedule.espn_games."""
+    names), logo (home team's), place, genre. An MMA event also has card, its bouts (_card), and main_named,
+    whether the last scheduled bout names both fighters. Shared by Espn and schedule.espn_games."""
     league = ((data.get("leagues") or [{}])[0].get("name")) or ""
     sport = path.split("/")[0]
     games = []
@@ -1254,16 +1392,14 @@ def board_games(path, data):
             start = datetime.datetime.fromisoformat(event["date"].replace("Z", "+00:00"))
         except (KeyError, TypeError, ValueError):
             continue
-        venue = comp.get("venue") or {}
-        place = ", ".join(x for x in [venue.get("fullName"), (venue.get("address") or {}).get("city"),
-                                      (venue.get("address") or {}).get("state")] if x)
+        place = espn_place(comp)
         games.append({"id": str(event.get("id")), "league": league, "name": event.get("name") or "",
                       "start": start, "teams": [(t.get("displayName") or "", "") for t in teams],
                       "sides": [away.get("displayName") or "", home.get("displayName") or ""],
                       "logo": home.get("logo") or "", "place": place, "path": path,
                       "genre": SPORTS.get(sport, sport.replace("-", " ").capitalize())})
         if sport == "mma":
-            games[-1]["card"] = _card(event)
+            games[-1]["card"], games[-1]["main_named"] = _card(event)
     return games
 
 
@@ -1273,20 +1409,23 @@ def _card(event):
     for a title, "start": the bout's listed time as ESPN writes it}]. Plain values only, so the kept days file
     holds it as it is. The scoreboard names no card segment: the bouts of one segment share a start time
     (fight_card). It marks no title fight either, only the belt a fighter holds: a five-round bout at the weight
-    of a belt one of the two holds is read as a title fight (a fight for a vacant title is not marked)."""
-    card = []
+    of a belt one of the two holds is read as a title fight (a fight for a vacant title is not marked).
+    Return the card and whether the last scheduled bout names both fighters. An incomplete main event
+    must not promote the last undercard fight to the headline."""
+    card, last_named = [], False
     for comp in event.get("competitions") or []:
         athletes = [c.get("athlete") or {}
                     for c in sorted(comp.get("competitors") or [], key=lambda c: c.get("order") or 0)]
         fighters = [a.get("displayName") or "" for a in athletes]
-        if len(fighters) != 2 or not all(fighters):
+        last_named = len(fighters) == 2 and all(fighters)
+        if not last_named:
             continue    # a bout with a fighter still to be named is left out
         weight = re.sub(r"^W ", "Women's ", (comp.get("type") or {}).get("abbreviation") or "")
         belts = {b.get("name") for a in athletes for b in a.get("accolades") or [] if b.get("type") == "Belt"}
         title = (((comp.get("format") or {}).get("regulation") or {}).get("periods") == 5
                  and bool(belts & {"UFC %s Title" % weight, "UFC Interim %s Title" % weight}))
         card.append({"fighters": fighters, "weight": weight, "title": title, "start": comp.get("date") or ""})
-    return card
+    return card, last_named
 
 
 class Espn:
@@ -1541,7 +1680,7 @@ def _game(series, a):
     start = datetime.datetime.fromtimestamp(_time, datetime.timezone.utc)
     tags = a.get("Tags") if isinstance(a.get("Tags"), list) else []
     _dur = a.get("Duration")
-    _dur = _dur if isinstance(_dur, (int, float)) and not isinstance(_dur, bool) and 0 < _dur <= 7 * 86400 else 0
+    _dur = _dur if isinstance(_dur, (int, float)) and not isinstance(_dur, bool) and 0 < _dur <= MAX_AIRING_SECONDS else 0
 
     def _s(v):
         return v if isinstance(v, str) else ""
@@ -1928,17 +2067,17 @@ def _read_names_locked(path):
     return dict(_names_memo["data"])
 
 
-def _note(names, provider_id, stream_id, name, zone):
+def _note(names, provider_id, stream_id, name, zone, record=True):
     """Record now for a name that is new on its stream (in names); return (the day it was first seen, the moment
     or None). An entry written before the moment was kept has no moment: its day still counts. A URL in the name is
     left out, as the "events" index reads the names without, also in a name saved before that (it is saved again
-    without)."""
+    without). With record=False, only an already known day counts."""
     from app import guide
     name = guide.no_url(name)
     key = "%s/%s" % (provider_id, stream_id)
     entry = names.get(key)
     if isinstance(entry, dict) and isinstance(entry.get("name"), str) and guide.no_url(entry["name"]) == name:
-        if entry["name"] != name:
+        if record and entry["name"] != name:
             entry = names[key] = {**entry, "name": name}
         try:
             day = datetime.date.fromisoformat(entry.get("day"))
@@ -1951,6 +2090,8 @@ def _note(names, provider_id, stream_id, name, zone):
             except (KeyError, TypeError, ValueError):
                 at = None
             return day, at
+    if not record:
+        return None, None
     at = clock()
     day = at.astimezone(zoneinfo.ZoneInfo(zone)).date()
     names[key] = {"name": name, "day": day.isoformat(), "at": at.isoformat()}
@@ -2667,18 +2808,45 @@ def fight_card(p, guide, now):
     parts = CARD_PARTS.get(len(times), ())
     if part and part.lastgroup in parts:
         bouts = [b for b in card if b["start"] == times[parts.index(part.lastgroup)]]
+    text = _bout_text(bouts, hits[0].get("main_named", False) and bouts[-1] is card[-1])
+    if hits[0].get("place"):
+        text += " " + hits[0]["place"] + "."
+    return text + "".join(" (%s)" % n for n in p["notes"])
+
+
+def espn_card(event):
+    """The Sports schedule has the whole event, including every competition on its scoreboard."""
+    bouts, main = _card(event)
+    return _bout_text(bouts, main) if bouts else ""
+
+
+_VERSUS = re.compile(r"\s+(?:vs?\.?|versus)\s+", re.I)
+
+
+def fight_subtitle(title, desc):
+    """Use the billed main event for a card with a generic title. Keep an individual part's own billing."""
+    if _VERSUS.search(title) or _CARD_PART.search(title):
+        return title
+    # _bout_text puts the weight class, other bouts and venue after the headliners.
+    match = re.match(r"Main event:\s*([^\n(]+?)(?= \(|\. (?:Also:|At )|\n|$)", desc, re.I)
+    if match:
+        names = match[1].rstrip(". ")
+        if len(_VERSUS.split(names)) == 2 and not re.search(r"\?|\b(?:TBA|TBD)\b", names, re.I):
+            return names
+    return title
+
+
+def _bout_text(bouts, main):
     lines = ["%s vs. %s" % tuple(b["fighters"])
              + (" (%s%s)" % (b["weight"], " title" if b["title"] else "") if b["weight"] else "")
              for b in reversed(bouts)]
     text, label = "", "Bouts"
-    if bouts[-1] is card[-1]:
+    if main:
         text, label, lines = "Main event: %s. " % lines[0], "Also", lines[1:]
     if lines:
         more = len(lines) - CARD_ALSO
         text += "%s: %s%s. " % (label, "; ".join(lines[:CARD_ALSO]), "; and %d more" % more if more > 0 else "")
-    if hits[0].get("place"):
-        text += hits[0]["place"] + "."
-    return text.strip() + "".join(" (%s)" % n for n in p["notes"])
+    return text.strip()
 
 
 def game_key(game_id, notes=()):
@@ -2753,7 +2921,7 @@ def game_airing(p, game, guide, zone, logo="", team_ids=True):
             "key": game_key(game.get("game_id") or "%s:%s" % (game["source"], game["id"]), p["notes"])}
 
 
-def _airing(p, game, guide, zone):
+def _airing(p, game, guide, zone, default_stop=None):
     """What the airing says: Gracenote's own listing when the guide has the game, else what the name gives."""
     notes = "".join(" (%s)" % n for n in p["notes"])
     if game is not None:
@@ -2781,16 +2949,28 @@ def _airing(p, game, guide, zone):
                 "categories": [espn["genre"]] + list(CATEGORIES), "live": True, "new": True, "teams": [],
                 "key": p["key"]}
     title, genre, hours = LEAGUES.get(p["league"], (p["event"], "", GENERIC_HOURS))
+    stop = default_stop if default_stop and not p["league"] else p["start"] + datetime.timedelta(hours=hours)
     # A game only the provider carries: its team ids let a team pass record it.
     return {"title": title, "name": p["event"], "desc": p["event"] + notes,
             "image": guide.espn.logo(p["league"], p), "kickoff": p["start"], "start": p["start"] - START_PAD,
-            "stop": p["start"] + datetime.timedelta(hours=hours),
+            "stop": stop,
             "categories": ([genre] if genre else []) + list(CATEGORIES), "live": True, "new": True,
             "teams": guide.team_ids(p), "key": p["key"]}
 
 
 # The hours before an event ("6:00 PM PST / 9:00 PM EST: ...", "Sat 6:00 ...") and a team channel's filler.
 _NOT_A_PROGRAM = re.compile(r"^(?:(?:[a-z]{3} )?\d{1,2}:\d\d [ap]m [a-z]{2,5} / |no (?:event|game) (?:scheduled|today))", re.I)
+
+
+def _main_ppv(name, sport):
+    """A main broadcast by label or proven fight match. Check the whole name, including notes and replay tags."""
+    if sport and sport != "Combat":
+        return False
+    text = _key(name)
+    if not sport and not re.search(r"\b(?:ppv|pay ?per ?view|main ?card)\b", text):
+        return False
+    parts = re.sub(r"\bmain ?card\b", "", text)
+    return not (_REPLAY.search(text) or card_parts(parts) or re.search(r"\bpress\b", parts))
 
 
 def stream_airing(config, provider, stream, now=None, memo=None):
@@ -2827,8 +3007,6 @@ def stream_airing(config, provider, stream, now=None, memo=None):
             p = state["parsed"]
             if p is not None and state.get("resolved") and p["kind"] in ("event", "untimed"):
                 airing = game_airing(p, state["resolved"], guide, zone)
-            elif p is not None and p["kind"] == "event":
-                airing = _airing(p, guide.match(p), guide, zone)
             elif p is None or p["kind"] == "untimed":
                 title = p["event"] if p is not None else name.strip()
                 if title and (p is not None or state["visible"]):
@@ -2837,13 +3015,41 @@ def stream_airing(config, provider, stream, now=None, memo=None):
                               "start": hour, "stop": hour + datetime.timedelta(hours=FILLER_HOURS)}
     elif any(c.isdigit() for c in name):    # a dated event needs a date and a time: most names have no digit
         p = parse(name, zone, now)
-        if p is not None and p["kind"] == "event":
-            airing = _airing(p, guide.match(p), guide, zone)
+    details = None
+    if p is not None and p["kind"] == "event":
+        key = (str(provider.get("id")), str(stream.get("stream_id")), name)
+        details = memo.get("event_details", {}).get(key)
+        if details and not details[0] <= p["start"].timestamp() <= details[1]:
+            details = None
+        if airing is None:
+            sport = details[4] if details and len(details) > 4 else None
+            stop = None
+            if _main_ppv(name, sport):
+                # The matched broadcast ends at the listed time even if this feed joins it late.
+                start = p["start"].timestamp()
+                listed = details[6] if details and len(details) > 6 else None
+                end = start + PPV_HOURS * 3600
+                if isinstance(listed, int) and start < listed <= start + MAX_AIRING_SECONDS:
+                    end = listed
+                elif details and len(details) > 5 and details[5] and not card_parts(name):
+                    # Only whole-card feeds can borrow an estimate. A later clock may be the main.
+                    card_end, main_known = details[5]
+                    if start < card_end and (main_known or end < card_end):
+                        end = card_end
+                stop = datetime.datetime.fromtimestamp(end, p["start"].tzinfo)
+            airing = _airing(p, guide.match(p), guide, zone, default_stop=stop)
     card = fight_card(p, guide, now) if airing is not None else ""
-    if not card and airing is not None and p is not None and (
-            not airing["desc"] or airing["desc"] == p["event"] + "".join(" (%s)" % n for n in p["notes"])):
-        card, picture = event_blurb(p, guide, now)    # as entries: the kept listing
-        airing["image"] = airing["image"] or picture
+    if airing is not None and p is not None:
+        notes = "".join(" (%s)" % n for n in p["notes"])
+        needs_text = not card and (not airing["desc"] or airing["desc"] == p["event"] + notes)
+        if details:
+            _, _, summary, picture = details[:4]
+            if needs_text and summary:
+                card = summary + notes
+            airing["image"] = airing["image"] or picture
+        if needs_text and not card:
+            card, picture = event_blurb(p, guide, now)    # as entries: the kept listing
+            airing["image"] = airing["image"] or picture
     if card:
         airing["desc"] = card     # as entries
     return _shown(airing, logo)
@@ -2915,7 +3121,7 @@ _ALWAYS_ON = re.compile(r"\b24\s?/\s?7\b")
 _REPLAY = re.compile(r"\b(?:replays?|encore|classics?|highlights)\b", re.I)
 # a zone counts only straight after a time ("08:15 PM ET", "19:30 CET"), never in a label ("DAZN UK 01") or a title
 _SAID_ZONE = re.compile(r"(?:\d{1,2}:\d{2}(?:\s*[aApP]\.?[mM]\.?)?|\b\d{1,2}\s*[aApP]\.?[mM]\.?)\s*\(?(%s)\b"
-                        % "|".join(sorted(ZONES, key=len, reverse=True)))
+                        % _ZONE, re.I)
 
 
 def suggest_group(provider_id, group, names, now=None, memo=None):
@@ -2960,7 +3166,7 @@ def suggest_group(provider_id, group, names, now=None, memo=None):
             said += 1
         z = _SAID_ZONE.search(name) if p["kind"] in ("event", "undated") else None
         if z:
-            zones[ZONES[z.group(1)]] += 1
+            zones[ZONES[z.group(1).upper()]] += 1
     n = len(names)
     if (slots / n >= SUGGEST_SHARE and linear / n < SUGGEST_LINEAR and replay / n < 0.5
             and said >= (1 if _SLOT_WORD.search(group or "") else 2)):

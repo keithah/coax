@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from app import providers
 from app.providers import catalog, fastchannels, net
@@ -66,6 +67,145 @@ class ProviderTypeTests(ApiTestCase):
         for body in ({"bridge": "wvb.local"}, {"bridge": "http://wvb.local", "bridge_tunes": 0}):
             status, data2, _ = self.request("PUT", "/api/providers/%s" % data["id"], body)
             self.assertEqual(status, 400, data2)
+
+    def test_bridge_playlists_round_trip_and_validation(self):
+        rows = [{"url": "http://wv/channels.m3u8", "max_streams": 8},
+                {"url": "http://fc/feeds/sports/m3u/charon/mixed", "max_streams": 2}]
+        status, data, _ = self.request("POST", "/api/providers", dict(FC, bridges=rows))
+        self.assertEqual(status, 200, data)
+        path = "/api/providers/" + data["id"]
+        status, data, _ = self.request("PUT", path, {"name": "Renamed"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual([(l["id"], fastchannels.playlist_url(l), l["max_streams"])
+                          for l in fastchannels.bridge_lines(data)],
+                         [("bridge", rows[0]["url"], 8), ("bridge-2", rows[1]["url"], 2)])
+        for invalid in (None, ["url"], rows * 2, [{"url": "http://[bad"}],
+                        [dict(rows[0], max_streams=True)], [dict(rows[1], max_streams=101)]):
+            self.assertEqual(self.request("PUT", path, {"bridges": invalid})[0], 400)
+
+    def test_bridge_edits_preserve_ids_routes_and_pending_refresh(self):
+        old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir
+        self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)
+        a = {"url": "http:/wv/channels.m3u8", "max_streams": 8}
+        b = {"url": "http://fc/feeds/p/m3u/charon/mixed", "max_streams": 2, "format": "ts"}
+        status, created, _ = self.request("POST", "/api/providers", dict(FC, bridges=[a, b]))
+        self.assertEqual(status, 200, created)
+        pid = created["id"]
+        self.addCleanup(fastchannels.forget_bridged, pid)
+        path = "/api/providers/" + pid
+        self.assertEqual(created["bridges"][0]["url"], "http://wv/channels.m3u8")
+        self.assertEqual(created["bridges"][1], b)
+        duplicate = {"url": "http://WV:80/channels.m3u8"}
+        self.assertEqual(self.request("PUT", path, {"bridges": [a, duplicate]})[0], 400)
+        fastchannels.publish_routes(pid, {"bridged": {"1": "http://wv/a", "2": "http://fc/b"},
+                                          "bridge_lines": {"1": "bridge", "2": "bridge-2"}})
+
+        def edit(rows):
+            status, data, _ = self.request("PUT", path, {"bridges": rows})
+            self.assertEqual(status, 200, data)
+            return data
+
+        hinted = edit([a, dict(b, format="hls")])
+        self.assertEqual(fastchannels.bridged(hinted)["2"], "http://fc/b")
+        self.assertEqual(providers.stream_format(hinted, {"stream_id": "2"}), "hls")
+        moved = edit([dict(b, max_streams=3), duplicate])
+        self.assertEqual(providers.stream_format(moved, {"stream_id": "2"}), "ts")
+        self.assertEqual([l["id"] for l in moved["lines"][1:]], ["bridge-2", "bridge"])
+        self.assertEqual(len(fastchannels.bridged(moved)), 2)
+        self.app.refreshing.add(pid)
+        kept = edit([b])
+        self.assertIn(pid, self.app.refresh_pending)
+        self.assertEqual(kept["lines"][1]["id"], "bridge-2")
+        fastchannels.forget_bridged(pid)
+        self.assertEqual(fastchannels.bridged(kept), {"2": "http://fc/b"})
+        added = edit([b, {"url": "http://third/playlist"}])
+        self.assertEqual(added["lines"][2]["id"], "bridge-3")
+        edit([b])
+        replacement = edit([b, {"url": "http://fourth/playlist"}])
+        self.assertEqual(replacement["lines"][2]["id"], "bridge-4")
+        self.assertEqual(fastchannels.bridged(added), {"2": "http://fc/b"})
+        self.assertEqual(self.request("PUT", path, {"bridges": [dict(b, format="bad")]})[0], 400)
+        self.assertEqual(self.request("PUT", path, {"bridges": [a, created["bridges"][0]]})[0], 400)
+        self.assertEqual(fastchannels.bridged(edit([a])), {})
+        signed = "https://third/playlist/?next=/channel/"
+        self.assertEqual(edit([{"url": signed}])["bridges"][0]["url"], signed)
+        stub = self.stubs["app.providers.catalog"]
+        with patch.object(self.app, "start_refresh") as retry, patch.object(
+                stub, "refresh", side_effect=stub.StaleRefresh("stale")):
+            self.assertEqual(self.app._refresh(created)["state"], "superseded")
+            retry.assert_called_once_with(pid)
+            self.assertNotIn(pid, self.app.refresh_pending)
+            self.assertNotIn(pid, self.app.refresh_results)
+            prior = {"state": "ok", "streams": 42}
+            self.app._refresh(created, prior)
+            self.assertEqual(self.app.refresh_results[pid], prior)
+
+    def test_legacy_client_preserves_full_playlist_and_tune_limit(self):
+        url = "http://fc/feeds/sports/m3u/charon/mixed"
+        status, data, _ = self.request("POST", "/api/providers", dict(FC, bridges=[{"url": url, "format": "ts"}]))
+        self.assertEqual(status, 200, data)
+        for body in ({"bridge_tunes": 3}, {"bridge": url}):
+            status, data, _ = self.request("PUT", "/api/providers/" + data["id"], body)
+            self.assertEqual(status, 200, data)
+            self.assertEqual(data["bridges"], [{"url": url, "format": "ts", "max_streams": 3}])
+            self.assertEqual(data["lines"][1]["id"], "bridge")
+
+    def test_disabled_bridge_keeps_its_identity_through_provider_edits(self):
+        rows = [{"url": "http://wv/channels.m3u8"}, {"url": "http://fc/feed/"}]
+        status, data, _ = self.request("POST", "/api/providers", dict(FC, bridges=rows))
+        self.assertEqual(status, 200, data)
+        self.store.update(lambda cfg: cfg["providers"][0]["lines"][1].update(enabled=False))
+        for edit in ({"name": "Renamed"}, {"bridge_tunes": 3}, {"bridges": rows[::-1]}):
+            status, data, _ = self.request("PUT", "/api/providers/" + data["id"], edit)
+            self.assertEqual(status, 200, data)
+            self.assertEqual({l["id"]: l.get("enabled", True) for l in fastchannels.bridge_lines(data)},
+                             {"bridge": False, "bridge-2": True})
+        self.assertEqual([row["url"] for row in data["bridges"]], [row["url"] for row in rows[::-1]])
+
+    def test_legacy_replace_then_remove_keeps_second_tuner(self):
+        old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir
+        self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)
+        rows = [{"url": "http://wv/channels.m3u8"}, {"url": "http://fc/feed/", "max_streams": 2}]
+        status, data, _ = self.request("POST", "/api/providers", dict(FC, bridges=rows))
+        self.assertEqual(status, 200, data)
+        pid = data["id"]
+        self.addCleanup(fastchannels.forget_bridged, pid)
+        for address in ("http://replacement", ""):
+            status, data, _ = self.request("PUT", "/api/providers/" + pid, {"bridge": address})
+            self.assertEqual(status, 200, data)
+            self.assertEqual(data["lines"][-1]["id"], "bridge-2")
+            self.assertEqual(data["bridges"][-1]["url"], "http://fc/feed/")
+            self.assertEqual(len(data["bridges"]), 2 if address else 1)
+            if address:
+                self.assertEqual(data["bridges"][0]["url"], address + "/channels.m3u8")
+
+    def test_legacy_editor_targets_bridge_id_after_reorder_and_removal(self):
+        old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir
+        self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)
+        a = {"url": "http://wv/channels.m3u8", "max_streams": 2, "format": "auto"}
+        b = {"url": "http://fc/feed/", "max_streams": 4, "format": "ts"}
+        status, data, _ = self.request("POST", "/api/providers", dict(FC, bridges=[a, b]))
+        self.assertEqual(status, 200, data)
+        self.addCleanup(fastchannels.forget_bridged, data["id"])
+        path = "/api/providers/" + data["id"]
+
+        def edit(**changes):
+            status, result, _ = self.request("PUT", path, changes)
+            self.assertEqual(status, 200, result)
+            return result
+
+        moved = edit(bridges=[b, a])
+        tuned = edit(lines=moved["lines"], bridge=a["url"], bridge_tunes=3)
+        self.assertEqual(tuned["bridges"], [b, dict(a, max_streams=3)])
+        self.assertEqual([l["id"] for l in tuned["lines"][1:]], ["bridge-2", "bridge"])
+        removed = edit(lines=tuned["lines"], bridge="", bridge_tunes=1)
+        self.assertEqual(removed["bridges"], [b])
+        renamed = edit(lines=removed["lines"], name="Renamed", bridge="", bridge_tunes=1)
+        self.assertEqual(renamed["bridges"], [b])
+        self.assertEqual(renamed["lines"][1]["id"], "bridge-2")
+        added = edit(lines=renamed["lines"], bridge="http://new", bridge_tunes=2)
+        self.assertEqual(added["bridges"], [b, dict(a, url="http://new/channels.m3u8")])
+        self.assertEqual([l["id"] for l in added["lines"][1:]], ["bridge-2", "bridge-3"])
 
     def test_new_fastchannels_provider_is_direct(self):
         status, data, _ = self.request("POST", "/api/providers", FC)
@@ -297,6 +437,219 @@ class CatalogTests(unittest.TestCase):
     BRIDGE_M3U = ('#EXTM3U\n#EXTINF:-1 channel-id="s:tv" channel-number="5099" tvg-chno="5099" tvg-id="s.andtv" '
                   'tvg-name="&TV",&TV\nhttp://wvb.local:8765/fc/s/tv/playlist.m3u8\n')
 
+    def test_bridge_with_provider_number_and_charon_transport(self):
+        self.with_bridge(self.BRIDGE_M3U.replace("5099", "305.1").replace(
+            "http://wvb.local:8765/fc/s/tv/playlist.m3u8", "http://fc/play/charon/42.ts?src=s"))
+        self.serve_pages()
+        channels = list(fastchannels.list_channels(self.provider))
+        tv = next(ch for ch in channels if ch["name"] == "&TV")
+        tv.update(provider_number="305.1", number_pinned=False)
+        with patch.object(fastchannels, "list_channels", return_value=channels):
+            self.assertEqual(self.streams()["&TV"]["format"], "ts")
+            tv["number_pinned"] = True
+            self.assertNotIn("&TV", self.streams())
+
+    def test_plain_channel_keeps_hls_for_numeric_and_ts_preview_paths(self):
+        for path in ("/play/source/2709", "/preview/2709.ts"):
+            fastchannels.save_state("p9", {"resolved": {"2709": {"play_url": path}}})
+            stream = self.streams()["A&E"]
+            self.assertTrue(stream["url"].endswith(path))
+            self.assertEqual(providers.stream_format(self.provider, stream), "hls")
+
+    def test_numeric_bridge_path_without_extension_defaults_to_hls(self):
+        body = self.BRIDGE_M3U.replace("http://wvb.local:8765/fc/s/tv/playlist.m3u8",
+                                      "http://remote/play/sports/42?src=s")
+        self.with_bridge(body)
+        line = self.provider["lines"][-1]
+        for hint, expected in (("auto", "hls"), ("ts", "ts")):
+            line["bridge_format"] = hint
+            stream = self.streams()["&TV"]
+            self.assertEqual(stream["format"], expected)
+            self.assertEqual(providers.stream_format(self.provider, stream), expected)
+
+    def test_signed_bridge_failure_omits_url_from_logs_and_errors(self):
+        self.with_bridge(None)
+        self.provider["lines"][-1].update(playlist=True, server="https://example.org/private-path?sig=private-key")
+        error = net.requests.ConnectionError("failed /private-path?sig=private-key")
+        with patch.object(net.requests, "get", side_effect=error), self.assertLogs("coax.providers") as logs:
+            _, _, _, message = fastchannels._routes(self.provider, [], fastchannels.load_state("p9"), {})
+        self.assertIn("ConnectionError", message)
+        self.assertNotIn("private-", message + "".join(logs.output))
+
+    def test_invalid_legacy_address_does_not_block_healthy_tuner(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        self.provider["lines"].insert(1, {"id": "bridge-2", "server": "http://[bad"})
+        with self.assertLogs("coax.providers", "WARNING"):
+            result = self.catalog()
+        self.assertIn("invalid playlist address", result["bridge_error"])
+        self.assertEqual(result["bridged"], 1)
+        self.assertIn("&TV", [s["name"] for s in result["streams"]])
+
+    def test_auto_prefers_hls_on_numeric_and_live_paths(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        for path in ("play/pluto/2709", "live/u/p/2709", "live/u/p/2709.ts", "live/u/p/2709.m3u8"):
+            body = self.BRIDGE_M3U.replace("fc/s/tv/playlist.m3u8", path)
+            self.fake.set("/wvb/channels.m3u8", (200, {}, body.encode()))
+            line = self.provider["lines"][-1]
+            line["bridge_format"] = "auto"
+            self.assertEqual(self.streams()["&TV"]["format"], "hls")
+            line["bridge_format"] = "ts"
+            self.assertEqual(self.streams()["&TV"]["format"], "hls" if path.endswith(".m3u8") else "ts")
+
+    def test_generic_playlist_numeric_path_format_and_invalid_port(self):
+        body = self.BRIDGE_M3U.replace("http://wvb.local:8765/fc/s/tv/playlist.m3u8",
+                                      "http://remote/play/sports/99999.ts")
+        self.with_bridge(body)
+        line = self.provider["lines"][-1]
+        line.update(playlist=True, server=self.fake.url + "/wvb/channels.m3u8")
+        self.assertEqual(self.streams()["&TV"]["format"], "ts")
+        self.fake.set("/wvb/channels.m3u8", (200, {}, body.replace("99999.ts", "live").encode()))
+        line["bridge_format"] = "ts"
+        self.assertEqual(self.streams()["&TV"]["format"], "ts")
+        self.fake.set("/wvb/channels.m3u8", (200, {}, self.BRIDGE_M3U.encode()))
+        self.assertEqual(self.streams()["&TV"]["format"], "hls")
+        self.fake.set("/wvb/channels.m3u8", (200, {}, body.encode()))
+        line["bridge_format"] = "hls"
+        self.assertEqual(self.streams()["&TV"]["format"], "hls")
+        self.fake.set("/wvb/channels.m3u8", (200, {}, body.replace("remote/", "remote:bad/").encode()))
+        self.assertNotIn("&TV", self.streams())
+
+    def test_dropped_guide_body_retries_and_preserves_playback(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        read = fastchannels.read_body
+
+        def interrupt(response, deadline, label, limit):
+            if label == "FastChannels feed":
+                raise fastchannels.requests.ConnectionError("dropped")
+            return read(response, deadline, label, limit)
+
+        self.fake.set(fastchannels.GUIDE + "/m3u", (200, {}, b"#EXTM3U\n"))
+        with patch.object(fastchannels, "read_body", side_effect=interrupt) as reads:
+            tv = self.streams()["&TV"]
+        self.assertEqual(sum(call.args[2] == "FastChannels feed" for call in reads.call_args_list), 2)
+        self.assertEqual(tv["fc_tvg"], "")
+        self.assertIn("playlist.m3u8", tv["url"])
+
+    def test_default_port_feed_uses_channel_id_only_on_matching_origin(self):
+        entry = dict(num="", name="Sports", tvg_name="Sports", tvg_id="", url="/play/charon/42.ts")
+        for scheme, port in (("http", 80), ("https", 443)):
+            line = dict(playlist=True, server=f"{scheme}://FC:{port}/feeds/p/m3u/charon/mixed")
+            args = (line, [entry], {"42": {"name": "Sports"}}, {})
+            self.assertEqual(len(list(fastchannels._bridge_matches(*args, f"{scheme}://fc"))), 1)
+            self.assertFalse(list(fastchannels._bridge_matches(*args, f"{scheme}://fc:8080")))
+
+    def test_catalog_and_routes_keep_previous_values_on_write_failure(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        self.serve_pages()
+        catalog.refresh(self.provider)
+        previous = catalog.load("p9")
+        routes = dict(fastchannels.bridged(self.provider))
+        self.fake.set("/wvb/channels.m3u8", (200, {}, self.BRIDGE_M3U.replace("playlist", "new").encode()))
+        write = catalog.atomic_write_json
+        for target in (catalog.cache_path("p9"), fastchannels.state_path("p9")):
+            def fail(path, data):
+                if path == target:
+                    self.assertEqual(fastchannels.bridged(self.provider), routes)
+                    raise OSError("disk unavailable")
+                write(path, data)
+            self.serve_pages()
+            fastchannels.forget_bridged("p9")
+            with patch.object(catalog, "atomic_write_json", side_effect=fail), self.assertRaises(OSError):
+                catalog.refresh(self.provider)
+            self.assertEqual(catalog.load("p9"), previous)
+            self.assertEqual(fastchannels.load_state("p9")["bridged"], routes)
+            self.assertEqual(fastchannels.bridged(self.provider), routes)
+
+    def test_late_refresh_cannot_publish_old_routes_or_catalog(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        plain, bridge = self.provider["lines"]
+        for lines in ([plain], [plain, dict(bridge, enabled=False)]):
+            self.serve_pages()
+            current = dict(self.provider, lines=lines)
+            with self.assertRaisesRegex(ProviderError, "settings changed"):
+                catalog.refresh(self.provider, get_config=lambda: {"providers": [current]})
+        self.assertIsNone(catalog.load("p9"))
+        self.assertEqual(fastchannels.load_state("p9")["bridged"], {})
+        self.serve_pages()
+        catalog.refresh(self.provider, get_config=lambda: {"providers": [self.provider]})
+        self.assertTrue(fastchannels.load_state("p9")["bridged"])
+
+    def test_enabled_bridge_wins_when_disabled_bridge_lists_the_same_channel(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        disabled = self.provider["lines"][1]
+        disabled["enabled"] = False
+        active = dict(id="bridge-2", server=self.fake.url + "/second", playlist=True)
+        self.provider["lines"].append(active)
+        self.fake.set("/second", (200, {}, self.BRIDGE_M3U.replace("playlist", "second").encode()))
+        with patch.object(fastchannels, "bridge_entries", wraps=fastchannels.bridge_entries) as read:
+            tv = self.streams()["&TV"]
+            read.assert_called_once_with(self.provider, active)
+        self.assertIn("second.m3u8", tv["url"])
+        self.assertTrue(fastchannels.line_serves(self.provider, active, tv["stream_id"]))
+        self.assertFalse(fastchannels.line_serves(self.provider, disabled, tv["stream_id"]))
+
+    def test_disabled_bridge_routes_are_hidden_and_never_used_during_an_outage(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        self.streams()
+        plain, bridge = self.provider["lines"]
+        other = dict(id="bridge-2", server=self.fake.url + "/down", playlist=True)
+        changed = dict(self.provider, lines=[plain, dict(bridge, enabled=False), other])
+        self.assertEqual(fastchannels.bridged(changed), {})
+        fastchannels.forget_bridged("p9")
+        self.assertEqual(fastchannels.bridged(changed), {})
+        self.fake.set("/wvb/channels.m3u8", (500, {}, b"down"))
+        self.fake.set("/down", (500, {}, b"down"))
+        self.serve_pages()
+        with self.assertLogs("coax.providers", "WARNING"):
+            result = fastchannels.fetch_catalog(changed, save=False)
+        self.assertNotIn("&TV", [s["name"] for s in result["streams"]])
+        fastchannels.retain_routes(self.provider, changed)
+        self.assertEqual(fastchannels.load_state("p9")["bridged"], {})
+
+    def test_feed_id_without_number_and_independent_refresh(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        path = "/feeds/sports/m3u/charon/mixed"
+        second = dict(id="bridge-2", server=self.fake.url + path, playlist=True, max_streams=2)
+        self.provider["lines"].append(second)
+        body = b'#EXTM3U\n#EXTINF:-1 tvg-name="Sports",Sports\n/play/charon/999.ts?src=abc\n'
+        self.fake.set(path, (200, {}, body))
+        self.serve_pages()
+        channels = fastchannels.list_channels(self.provider)
+        tv = next(c for c in channels if c["name"] == "&TV")
+        channels.append(dict(tv, id=999, name="Sports", source_name="abc", number=9000))
+        with patch.object(fastchannels, "list_channels", return_value=channels):
+            streams = self.streams()
+            self.assertEqual(streams["Sports"]["format"], "ts")
+            self.assertEqual(streams["Sports"]["url"], self.fake.url + "/play/charon/999.ts?src=abc")
+            fastchannels.forget_bridged("p9")
+            self.assertTrue(fastchannels.line_serves(self.provider, second, 999))
+            self.assertFalse(fastchannels.line_serves(self.provider, second, tv["id"]))
+            self.fake.set(path, (500, {}, b"down"))
+            self.fake.set("/wvb/channels.m3u8", (200, {}, self.BRIDGE_M3U.replace("playlist", "new").encode()))
+            with self.assertLogs("coax.providers", "WARNING"):
+                refreshed = self.streams()
+            self.assertIn("new.m3u8", refreshed["&TV"]["url"])
+            self.assertEqual(refreshed["Sports"]["url"], streams["Sports"]["url"])
+            fastchannels.forget_bridged("p9")
+            self.assertTrue(fastchannels.line_serves(self.provider, second, 999))
+            self.assertFalse(fastchannels.line_serves(self.provider, self.provider["lines"][1], 999))
+            self.fake.set(path, (200, {}, body.replace(b"src=abc", b"src=other")))
+            self.assertNotIn("Sports", self.streams())
+
+    def test_shared_alternate_number_cannot_steal_a_stream(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        self.serve_pages()
+        channels = fastchannels.list_channels(self.provider)
+        tv = next(c for c in channels if c["name"] == "&TV")
+        channels.append(dict(tv, id=999, number=3000, provider_number="5099"))
+        with patch.object(fastchannels, "list_channels", return_value=channels):
+            self.assertEqual(self.streams()["&TV"]["stream_id"], str(tv["id"]))
+            self.assertNotIn("999", fastchannels.bridged(self.provider))
+            tv.update(number=2222, provider_number="5099")
+            self.assertNotIn("&TV", self.streams())
+            tv.update(pinned_chno="5099")
+            self.assertEqual(self.streams()["&TV"]["stream_id"], str(tv["id"]))
+
     def test_a_bridged_channel_the_bridge_lists_plays_there(self):
         self.with_bridge(self.BRIDGE_M3U)
         tv = self.streams()["&TV"]
@@ -435,6 +788,21 @@ class CatalogTests(unittest.TestCase):
                          {"play_url": "/play/fubo/tv.m3u8", "xmltv_id": "fubo.tv"})
         self.assertNotIn("drm", self.streams()["&TV"])
 
+    def test_full_playlist_resolves_root_absolute_stream_from_origin(self):
+        self.with_bridge(self.BRIDGE_M3U.replace("http://wvb.local:8765/", "/"))
+        self.provider["lines"][-1].update(playlist=True, server=self.fake.url + "/wvb/channels.m3u8")
+        self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/fc/s/tv/playlist.m3u8")
+
+    def test_bridge_relative_stream_after_playlist_redirect(self):
+        self.with_bridge(None)
+        body = self.BRIDGE_M3U.replace("http://wvb.local:8765/", "")
+        self.fake.set("/guide/", (200, {}, body.encode()))
+        self.fake.set("/wvb/channels.m3u8", (302, {"Location": "/guide/"}, b""))
+        self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/wvb/fc/s/tv/playlist.m3u8")
+        self.fake.set("/guide", (302, {"Location": "/guide/"}, b""))
+        self.provider["lines"][-1].update(playlist=True, server=self.fake.url + "/guide")
+        self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/guide/fc/s/tv/playlist.m3u8")
+
     def test_a_relative_bridge_address_is_joined_to_the_bridge(self):
         self.with_bridge(self.BRIDGE_M3U.replace("http://wvb.local:8765/", "/"))
         self.assertEqual(self.streams()["&TV"]["url"], self.fake.url + "/wvb/fc/s/tv/playlist.m3u8")
@@ -459,7 +827,9 @@ class CatalogTests(unittest.TestCase):
     def test_a_bridge_page_that_is_no_playlist_or_lists_nothing_keeps_its_last_list(self):
         self.with_bridge(self.BRIDGE_M3U)
         url = self.streams()["&TV"]["url"]
-        for body in (b"<html>Bad gateway</html>", b"#EXTM3U\n"):      # a proxy page; a bridge still starting
+        for body in (b"<html>Bad gateway</html>", b"#EXTM3U\n",
+                     b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=123456\nloading.m3u8\n",
+                     b"#EXTM3U\n#EXTINF:5,\nsegment.ts\n"):
             self.fake.set("/wvb/channels.m3u8", (200, {}, body))
             with self.assertLogs("coax.providers", "WARNING"):
                 self.assertEqual(self.streams()["&TV"]["url"], url)
@@ -779,6 +1149,13 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "format": "hls", "url": ""}),
                          "hls")
         self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "url": ""}), "hls")
+        self.assertEqual(providers.stream_format(self.provider, {"url": "http://fc/preview/2709.ts"}), "hls")
+        # A bridge playlist can mix HLS and Charon's MPEG-TS entries.
+        self.assertEqual(providers.stream_format(self.provider, {"stream_id": "2709", "format": "ts", "url": ""}),
+                         "ts")
+        self.assertEqual(providers.stream_format(self.provider,
+                                                 {"url": "http://fc:5523/play/charon/2709.ts?src=a&scid=1"}),
+                         "ts")
 
 
 class OrderTests(ApiTestCase):

@@ -158,6 +158,7 @@ def _game(e, comp, country):
     kind = taxonomy.league_kind(league)
     sides = e.get("competitors") or {}
     teams = [_side(sides.get("awayTeam")), _side(sides.get("homeTeam"))]
+    badge = _icon((comp.get("content") or {}).get("iconUrl")) if not all(teams) else ""
     casts = []
     for o in e.get("offers") or []:
         name = ((o.get("package") or {}).get("clearName") or "").strip()
@@ -167,6 +168,7 @@ def _game(e, comp, country):
     return {"source": "justwatch", "id": e["id"], "sport": label,
             "country": taxonomy.US if US_COLLEGE.search(league) else "", "league": league,
             "league_id": comp.get("id") or "", "kind": kind, "start": start,
+            **({"league_logo": badge} if badge else {}),
             "stop": sources._unix(content["endAt"]) if content.get("endAt") else None,
             "title": _title(e, start), "teams": teams if all(teams) else [], "broadcasts": casts}
 

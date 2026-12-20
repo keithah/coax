@@ -183,8 +183,9 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual(soon.findtext("desc"), "Starts %s. The stream opens at the start; until then this channel "
                          "may show nothing. Home v Away, Premier League." % local)
         self.assertEqual(soon.get("stop"), match.get("start"))
-        # the game itself is titled with the matchup; the league is its subtitle (Channels DVR shows the title)
-        self.assertEqual((match.findtext("title"), match.findtext("sub-title")), ("Home v Away", "Premier League"))
+        # The game keeps its matchup title. Channels DVR also uses the subtitle in the sports grid.
+        self.assertEqual((match.findtext("title"), match.findtext("sub-title")), ("Home v Away", "Home v Away"))
+        self.assertEqual(match.findtext("desc"), "Home v Away, Premier League.")
         self.assertEqual([c.text for c in match.findall("category")], ["Sports event", "Soccer"])
         self.assertEqual(match.find("icon").get("src"), "http://logo/home.png")
         stamp = lambda t: time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(t))  # noqa: E731
@@ -200,6 +201,42 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual([c.get("id") for c in chans], ["coax-game-6000"])
         self.assertTrue(programs)
 
+    def test_xmltv_grid_names_each_game_across_sports(self):
+        from app.guide import xmltv
+        hockey = assignment("espn:1", teams=("Tampa Bay Lightning", "Toronto Maple Leafs"))
+        hockey.update(sport="Hockey", league={"name": "National Hockey League"})
+        football = assignment("espn:2", teams=("Buffalo Bills", "Philadelphia Eagles"))
+        football.update(sport="American Football", league={"name": "National Football League"})
+        # A schedule may name both sides in the event title even when one or both team records are missing.
+        basketball = assignment("espn:3", teams=("Brooklyn Nets", "Boston Celtics"))
+        basketball.update(sport="Basketball", league={"name": "National Basketball Association"},
+                          teams=basketball["teams"][:1], name="Brooklyn Nets at Boston Celtics")
+        race = assignment("justwatch:4", teams=())
+        race.update(sport="Motorsport", league={"name": "Formula 1"}, name="Miami Grand Prix Qualifying")
+        self.store(n6019=hockey, n6021=football, n6023=basketball, n6024=race)
+        _, programs = xmltv.game_entries(config(), "main")
+        self.assertEqual({p.get("channel"): p.findtext("sub-title") for p in programs if p.find("live") is not None},
+                         {"coax-game-6019": "Toronto Maple Leafs v Tampa Bay Lightning",
+                          "coax-game-6021": "Philadelphia Eagles v Buffalo Bills",
+                          "coax-game-6023": "Brooklyn Nets at Boston Celtics",
+                          "coax-game-6024": "Miami Grand Prix Qualifying"})
+
+    def test_dvr_snapshot_tracks_sport_and_participants_even_with_a_fixed_title(self):
+        from app import channels_dvr
+        card = assignment(teams=())
+        card["info"] = {"desc": "Ada vs Bea"}
+
+        def snapshot():
+            self.store(n6000=card)
+            return channels_dvr._snapshot(config(), "main", output.m3u)["games"]
+
+        original = snapshot()
+        card["sport"] = "Combat"
+        corrected = snapshot()
+        self.assertNotEqual(original, corrected)
+        card["teams"] = [{"name": "Cal"}, {"name": "Don"}]
+        self.assertNotEqual(corrected, snapshot())
+
     def test_full_refresh_writes_the_game_channels(self):
         from tests.test_guide_xmltv import XmltvTestBase, make_config
         from app.guide import xmltv
@@ -213,6 +250,33 @@ class GameOutputs(unittest.TestCase):
         self.assertIn('<channel id="coax-game-6000">', text)
         self.assertEqual(text.count('channel="coax-game-6000"'), 2)
 
+    def test_whole_card_keeps_its_channel_through_the_late_bouts(self):
+        from app.guide import xmltv
+        from app.sports import channels
+        start = 1797717600   # Dec 19, 2026 22:00 UTC. The main PPV starts at 01:00 UTC.
+        during = start + 5 * H + 6 * 60
+        cfg = config()
+        cfg["sports"]["guide"] = [{"kind": "league", "key": "l/box"}]
+        card = {"key": "fight", "sport": "Combat", "league_key": "l/box", "league": {"name": "Boxing"},
+                "start": start, "main_start": start + 3 * H, "stop": None, "title": "Devin Haney vs Liam Paro", "teams": [],
+                "sources": [{"provider": "p1", "stream_id": "11", "name": "Haney vs. Paro"}]}
+        with mock.patch("app.guide.xmltv.refresh_events"):
+            first = channels.plan(cfg, start, games=[card])["6000"]
+            # A refresh at 03:06 and then a missing schedule must keep the same tune.
+            for games in ([card], []):
+                plan = channels.plan(cfg, during, games=games)
+                self.assertIn("6000", plan)
+                self.assertEqual(plan["6000"]["channel_id"], first["channel_id"])
+                self.assertEqual(plan["6000"]["streams"], [{"provider": "p1", "stream_id": "11"}])
+            with mock.patch("time.time", return_value=during):
+                self.assertIn("/stream/game-6000.ts", output.m3u(cfg, "main"))
+                _, programs = xmltv.game_entries(cfg, "main")
+                self.assertEqual((programs[-1].get("start"), programs[-1].get("stop")),
+                                 ("20261219220000 +0000", "20261220050000 +0000"))
+            self.assertTrue(channels.find(uuid="game-6000", now=start + 7 * H - 1))
+            self.assertFalse(channels.find(uuid="game-6000", now=start + 7 * H))
+            self.assertEqual(channels.plan(cfg, start + 7 * H, games=[card]), {})
+
     def test_xmltv_fight_card_parts_are_programs(self):
         from app.guide import xmltv
         start = int(NOW // 60 * 60) + H
@@ -220,11 +284,21 @@ class GameOutputs(unittest.TestCase):
                  {"key": "c:2", "title": "UFC 300: Main Card", "start": start + 2 * H, "stop": None}]
         self.store(n6000=assignment("c:1", start=start, teams=(), parts=parts))
         _chans, programs = xmltv.game_entries(config(), "main")
-        # each part is titled with itself; the league is the subtitle
+        # Each part keeps its own title in the subtitle so the grid distinguishes the prelims from the main card.
         self.assertEqual([(p.findtext("title"), p.findtext("sub-title"), p.findtext("episode-num")) for p in programs[1:]],
-                         [("UFC 300: Prelims", "Premier League", "episode/c:1"),
-                          ("UFC 300: Main Card", "Premier League", "episode/c:2")])
+                         [("UFC 300: Prelims", "UFC 300: Prelims", "episode/c:1"),
+                          ("UFC 300: Main Card", "UFC 300: Main Card", "episode/c:2")])
         self.assertEqual(programs[1].get("stop"), programs[2].get("start"))
+
+    def test_card_parts_do_not_share_the_lead_fighters(self):
+        from app.guide import xmltv
+        parts = [{"key": "first", "title": "Prelims: Ada vs Bea", "start": NOW + H},
+                 {"key": "second", "title": "Main Card: Cal vs Don", "start": NOW + 2 * H}]
+        for order in (parts, parts[::-1]):
+            card = assignment("first", teams=("Ada", "Bea"), parts=order)
+            self.store(n6000=dict(card, sport="Combat", name="UFC 334"))
+            _, programs = xmltv.game_entries(config(), "main")
+            self.assertEqual([p.findtext("sub-title") for p in programs[1:]], [p["title"] for p in parts])
 
     def test_events_rewrite_replaces_the_game_channels(self):
         from app import guide
@@ -296,6 +370,21 @@ class GameDvrSync(unittest.TestCase):
         self.assertIn(self.REFRESH, calls)
         self.assertIn(self.DOWNLOAD, calls)
         self.assertNotIn(self.FORCE, calls)
+
+    def test_late_details_download_the_guide_even_when_the_channel_has_not_changed(self):
+        first = assignment("espn:1", start=NOW + H)
+        second = assignment("espn:2", start=NOW + 2 * H)
+        for field, value in (("desc", "World title ladder match."), ("image", "https://img/card.jpg")):
+            first.setdefault("info", {})[field] = value
+            GameOutputs.store(self, n6000=first, n6001=second)
+            self.syncer.sync_all(tick=True)
+            self.assertEqual(len(self.events_calls), 1)
+            self.assertEqual(self.fake.calls().count(self.DOWNLOAD), 1)
+            self.assertNotIn(self.FORCE, self.fake.calls())
+            self.events_calls.clear()
+            self.fake.requests.clear()
+            self.syncer.sync_all(tick=True)
+            self.assertEqual(self.fake.calls(), [])
 
     def test_a_card_part_moving_downloads_the_guide(self):
         def card(main_start):

@@ -144,7 +144,7 @@ def _timeout(deadline, label):
     return (min(TIMEOUT[0], left), min(TIMEOUT[1], left))
 
 
-def get(url, provider, params=None, stream=False, label="request", deadline=None):
+def get(url, provider, params=None, stream=False, label="request", deadline=None, sensitive_url=False):
     """GET with retries and exponential backoff. Returns a successful Response.
 
     deadline: optional time.monotonic() value; retries, backoff and timeouts never go past it.
@@ -160,7 +160,8 @@ def get(url, provider, params=None, stream=False, label="request", deadline=None
             resp = requests.get(url, params=params, headers=headers, timeout=timeout, stream=stream,
                                 proxies=proxies)
         except requests.RequestException as exc:
-            last_error = "%s: %s" % (type(exc).__name__, exc)
+            # A signed playlist can carry credentials anywhere in its path or query.
+            last_error = type(exc).__name__ if sensitive_url else "%s: %s" % (type(exc).__name__, exc)
         else:
             if resp.status_code < 400:
                 return resp

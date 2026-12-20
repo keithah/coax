@@ -34,7 +34,7 @@ from app import config as configmod
 from app.guide import events
 
 from . import common, guide
-from .match import UHD
+from .match import is_uhd
 
 log = logging.getLogger("coax.sports.channels")
 
@@ -113,11 +113,16 @@ def held():
 def _stored_parts(a):
     """A stored game channel's parts as index games, for when the index no longer lists them."""
     league = a.get("league") or {}
+    # The channel key stays fixed even when an earlier part takes over the channel description.
+    parts = a.get("parts") or []
     return [{"key": p["key"], "sport": a.get("sport"), "league_key": league.get("key"), "league": league,
              "start": p["start"], "stop": p.get("stop"), "final": bool(p.get("final")),
+             **({"main_start": p["main_start"]} if p.get("main_start") else {}),
+             **({"guide_stop": p["guide_stop"]} if p.get("guide_stop") else {}),
              "title": p.get("title") or a.get("name") or "",
+             "details": p.get("info") or (a.get("info", {}) if len(parts) == 1 else {}),
              "teams": a.get("teams") or [], "sources": (a.get("streams") or []) if i == 0 else []}
-            for i, p in enumerate(a.get("parts") or [])]
+            for i, p in enumerate(parts)]
 
 
 def with_stored(games, stored=None):
@@ -125,12 +130,17 @@ def with_stored(games, stored=None):
     plan from the same games. stored defaults to the stored game channels."""
     stored = _renamed(_load()["channels"]) if stored is None else stored
     known = {g["key"] for g in games}
-    return list(games) + [p for a in stored.values() for p in _stored_parts(a) if p["key"] not in known]
+    missing = [p for a in stored.values() for p in _stored_parts(a) if p["key"] not in known]
+    if missing:
+        from . import index
+        closed = index.closed()
+        missing = [p for p in missing if p["key"] not in closed]
+    return list(games) + missing
 
 
 def _streams(parts, config):
-    """The parts' sources once each as {provider, stream_id}, in provider priority. No 4K/UHD/2160 stream unless the
-    game has nothing else: they are often refused to the device with an error picture that plays as good video (Fubo's
+    """The parts' sources once each as {provider, stream_id}, in provider priority. Skip even a lone UHD source.
+    Such feeds are often refused to the device with an error picture that plays as good video (Fubo's
     "Unable to stream in 4K"), so no failover leaves it, and the tune's provider priority put one first. A stream
     disabled on a config channel is left out (Dec 2026 review): match excludes disabled refs when it runs, but its
     answer is snapshotted here, so a stream disabled mid-hour stayed playable until the next match."""
@@ -141,11 +151,10 @@ def _streams(parts, config):
     for g in parts:
         for s in g.get("sources") or []:
             k = (str(s.get("provider")), str(s.get("stream_id")))
-            if s.get("stream_id") in (None, "") or k in seen or k in off:
+            if s.get("stream_id") in (None, "") or k in seen or k in off or is_uhd(s):
                 continue
             seen.add(k)
             found.append(s)
-    found = [s for s in found if not UHD.search(s.get("name") or "")] or found
     # Stored refs carry no name and arrive in the plan's order already, so an all-stored list keeps it (CodeRabbit
     # review).
     if any(s.get("name") for s in found):
@@ -223,7 +232,7 @@ def _plan(config, now, health, games):
             units.setdefault(p.get("card") or g["key"], []).append((g, p))
     channels, notified = {}, {k: e for k, e in state["notified"].items() if e > now}
     from . import plugins
-    info = plugins.enrich(config, [_lead(key, m) for key, m in units.items()])   # local reads only, never a request
+    info = plugins.enrich(config, [g for members in units.values() for g, _ in members])   # local reads only, never a request
     for key, members in units.items():
         parts = sorted((g for g, _ in members), key=lambda g: (g["start"], g["key"]))
         p = members[0][1]
@@ -240,6 +249,10 @@ def _plan(config, now, health, games):
         if p["from"] > now and not any(g["key"] in owner for g in parts):
             continue    # not due yet
         logo = next((t.get("logo") for t in reversed(lead.get("teams") or []) if t.get("logo")), "") or ""
+        league = lead.get("league") or {}
+        # A PPV has no home team. Use its artwork on the channel as well as on the program.
+        if not lead.get("teams"):
+            logo = info.get(lead["key"], {}).get("image") or league.get("logo") or ""
         held_entry = stored.get(str(number))
         if held_entry is not None and held_entry.get("game_key") != game_key and held_entry.get("end", 0) > now:
             channels[str(number)] = held_entry    # a retained postponed game still holds this number: keep its entry
@@ -249,12 +262,16 @@ def _plan(config, now, health, games):
             cid, next_id = next_id, next_id + 1
         channels[str(number)] = {
             "game_key": game_key, "channel_id": cid, "from": p["from"], "end": end, "by": p["by"], "name": _name(lead, parts),
-            "logo": logo, "league": {"key": lead.get("league_key"), "name": (lead.get("league") or {}).get("name")},
+            "logo": logo, "league": {"key": lead.get("league_key"), "name": league.get("name"),
+                                     **({"logo": league["logo"]} if league.get("logo") else {})},
             "sport": lead.get("sport"), "teams": [{f: t.get(f) for f in ("key", "name", "logo")}
                                                   for t in lead.get("teams") or []],
             "start": parts[0]["start"], "stop": lead.get("stop"),
             # "final" is stored so the early end holds once the index no longer lists the game
             "parts": [{"key": g["key"], "title": g.get("title") or "", "start": g["start"], "stop": g.get("stop"),
+                       **({"main_start": g["main_start"]} if g.get("main_start") else {}),
+                       **({"guide_stop": g["guide_stop"]} if g.get("guide_stop") else {}),
+                       **({"info": info[g["key"]]} if len(parts) > 1 and g["key"] in info else {}),
                        **({"final": True} if g.get("final") else {})} for g in parts],
             "streams": _streams(parts, config), **({"info": info[lead["key"]]} if lead["key"] in info else {})}
     state = {"channels": channels, "notified": notified, "next_id": next_id}

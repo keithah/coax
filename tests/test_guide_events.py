@@ -75,6 +75,23 @@ class ParseTests(unittest.TestCase):
         p = parse("MLS 01: Inter Miami vs. LAFC @ Nov 1, 2026 5:00 PM PT")
         self.assertEqual(p["start"], datetime.datetime(2026, 11, 1, 20, 0, tzinfo=NY))
 
+    def test_london_team_keeps_the_group_clock(self):
+        day = NOW.replace(month=12, day=19, hour=15)
+        for clock in ("7pm", "19:00"):
+            name = "Events 01: %s London Knights vs. Sarnia Sting" % clock
+            p = events.parse(name, NY, day, group_zone=NY)
+            self.assertEqual(p["sides"], ["London Knights", "Sarnia Sting"])
+            self.assertEqual(p["start"], datetime.datetime(2026, 12, 19, 19, tzinfo=NY))
+
+    def test_london_time_and_split_package_labels(self):
+        for month, hour in ((12, 13), (7, 12)):
+            day = NOW.replace(month=month, day=19)
+            p = parse("DAZN UK 94: AEW Worlds End 2026 @ 19 %s 01:00 PM London" % day.strftime("%b"), day)
+            self.assertEqual(p["start"].astimezone(datetime.timezone.utc).hour, hour)
+        for label in ("SEC+ / ACC extra", "The MW +"):
+            p = parse(label + " 01: Otters at Badgers @ 30 Oct 01:55 PM ET")
+            self.assertEqual((p["kind"], p["event"]), ("event", "Otters at Badgers"))
+
     def test_a_time_without_a_zone_is_not_read(self):
         for name in ("NBA 02: Knicks vs Nets 30/10 19:30", "US (Peacock 002) | Breeders` Cup: Day 1 (2026-10-30 13:00:00)",
                      "USA | NFL 04: Bills @ Texans | 10/31 07:00PM"):
@@ -224,6 +241,10 @@ class GroupZoneParseTests(unittest.TestCase):
         self.assertEqual((p["kind"], p["event"], p["league"]), ("event", "Yankees vs Red Sox", "MLB"))
         self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 19, 25, tzinfo=NY))
         self.assertEqual(p["sides"], ["Yankees", "Red Sox"])
+
+    def test_london_before_window_stop(self):
+        p = self.gparse("Events 01: Otters vs Badgers start: 2026 12 03 19:00 London stop: 2026 12 03 23:00")
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 19, tzinfo=datetime.timezone.utc))
 
     def test_window_own_zone_wins(self):
         p = self.gparse("MLB 04: Dodgers vs Giants start: 2026 12 03 19:00 PT stop: 2026 12 03 22:30 PT")

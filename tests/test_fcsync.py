@@ -136,7 +136,8 @@ class ReconcileTests(FcCase):
         """A provider whose DRM bridge plays these FC ids (as a catalog read leaves fastchannels._bridged)."""
         provider = dict(self.provider, lines=list(self.provider.get("lines") or []) +
                         [{"id": "bridge", "server": "http://wvb.local:8765", "max_streams": 1}])
-        fastchannels._bridged["p9"] = {i: "http://wvb.local:8765/fc/s/%s/playlist.m3u8" % i for i in ids}
+        urls = {i: "http://wvb.local:8765/fc/s/%s/playlist.m3u8" % i for i in ids}
+        fastchannels._bridged["p9"] = fastchannels.BridgeRoutes(urls, {})
         self.addCleanup(fastchannels.forget_bridged, "p9")
         return provider
 
@@ -222,10 +223,7 @@ class ReconcileTests(FcCase):
                 if str(ch["id"]) == COOKING:
                     ch.update({"requires_drm_bridge": True, "is_enabled": False})
         self.fake.set("/api/channels", *[(200, JSON, json.dumps(p).encode()) for p in pages])
-        provider = dict(self.provider, lines=list(self.provider.get("lines") or []) +
-                        [{"id": "bridge", "server": "http://wvb.local:8765", "max_streams": 1}])
-        fastchannels._bridged["p9"] = {COOKING: "http://wvb.local:8765/fc/s/c/playlist.m3u8"}
-        self.addCleanup(fastchannels.forget_bridged, "p9")
+        provider = self.bridged_provider(COOKING)
         sync = fcsync.reconcile(provider, self.cfg(COOKING))
         self.assertEqual([(p["key"], p["body"]) for p in self.patches()],
                          [("/api/channels/" + COOKING, {"is_enabled": True})])

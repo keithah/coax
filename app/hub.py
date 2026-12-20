@@ -240,22 +240,17 @@ def _tc_preset(cfg, provider):
 
 
 def _is_uhd(provider_id, stream):
-    """True when this stream is a 4K/UHD feed, by the name it carries (the ref's own, else the catalog's).
+    """Check the ref's name and group for 4K/UHD, then the catalog if either field is missing.
     Fail-soft: a name that cannot be read is not 4K, so nothing is ever skipped for want of a lookup.
-    The one definition is app.sports.match.UHD, shared with the sports matcher."""
-    name = str((stream or {}).get("name") or "")
-    if not name:
-        try:
-            from app.providers import catalog
-            found = catalog.find_stream(provider_id, (stream or {}).get("stream_id"))
-            name = str((found or {}).get("name") or "")
-        except Exception:  # noqa: BLE001
-            return False
-    if not name:
-        return False
+    The one definition is app.sports.match.is_uhd, shared with the sports matcher."""
     try:
-        from app.sports.match import UHD
-        return bool(UHD.search(name))
+        from app.sports.match import is_uhd
+        if is_uhd(stream):
+            return True
+        if stream.get("name") and stream.get("group"):
+            return False
+        from app.providers import catalog
+        return is_uhd(catalog.find_stream(provider_id, stream.get("stream_id")) or {})
     except Exception:  # noqa: BLE001
         return False
 
@@ -1133,7 +1128,9 @@ class Hub:
 
     @staticmethod
     def _providers(cfg):
-        return {p.get("id"): p for p in cfg.get("providers") or [] if p.get("id") is not None}
+        from app.providers import fastchannels
+        return {p["id"]: fastchannels.TuneSnapshot(p) if p.get("type") == "fastchannels" else p
+                for p in cfg.get("providers") or [] if p.get("id") is not None}
 
     @staticmethod
     def _candidates(channel_cfg, providers):
@@ -1160,16 +1157,23 @@ class Hub:
         caps = [c for c in caps if c > 0]
         return min(caps) if caps else 0
 
-    def _free_locked(self, provider, line):
+    def _provider_full_locked(self, provider, replacing=None):
+        cap = self._provider_cap(provider)
+        if not cap:
+            return False
+        pid = provider.get("id")
+        used = sum(len(v) for (p, _), v in self._slots.items() if p == pid)
+        # A Switch replaces its own slot on this provider. Keep it held for everyone else until the engine dies.
+        if (replacing is not None and replacing.provider_id == pid
+                and replacing in self._slots.get((pid, replacing.line_id), ())):
+            used -= 1
+        return used >= cap
+
+    def _free_locked(self, provider, line, replacing=None):
         limit = _int(line.get("max_streams"))
         if limit > 0 and len(self._slots.get((provider.get("id"), line.get("id")), ())) >= limit:
             return False
-        cap = self._provider_cap(provider)  # provider-wide total; 0 = no cap
-        if cap > 0:
-            used = sum(len(v) for (pid, _), v in self._slots.items() if pid == provider.get("id"))
-            if used >= cap:
-                return False
-        return True
+        return not self._provider_full_locked(provider, replacing)
 
     def _port(self):
         port = _int(self.port) or _int((self._config().get("server") or {}).get("port"))
@@ -1345,44 +1349,60 @@ class Hub:
                 # The first usable stream in the channel's order: if the engine can play it, the engine still has it
                 # (a busy answer or a probe not reached yet is not a failure) and the order holds; wait for it.
                 old = (str(session.cur_key[0]), str(session.cur_key[1]))
+                retune_refused = False
                 for provider, _l, sid, _r, reach, bad, playing in plan:
-                    if bad or playing:
-                        continue
-                    if reach:
-                        return
-                    with self._lock:
-                        if not self._is_bad(*old):
-                            self._mark_bad_locked(old)   # it failed: try it last for a while, as an engine failover does
                     pid = str(provider.get("id"))
+                    if playing:
+                        if reach or provider.get("type") != "fastchannels":
+                            continue
+                        # A refreshed bridge can serve the same channel in the other format.
+                        if old != (pid, sid):
+                            return   # a hand Switch landed after the plan was made
+                        why = "Stream %s changed format; restarted its engine" % sid
+                    elif bad:
+                        continue
+                    elif reach:
+                        return
+                    else:
+                        reason = "changed format" if retune_refused else "failed"
+                        why = "Stream %s %s; switched to stream %s with a new engine" % (old[1], reason, sid)
                     try:
-                        said = self.switch(session.channel_id, session.instance, pid, sid,
-                                           "Stream %s failed; switched to stream %s with a new engine" % (old[1], sid),
-                                           session=session, expect_cur=old)
+                        moved = self.switch(session.channel_id, session.instance, pid, sid, why,
+                                            session=session, expect_cur=old)
                     except NoAddress:
                         # No address now: tried last for a while, so the next stream in the order (the engine's
                         # own, if it is of its format) is not hidden behind it.
                         log.warning("[%s] stream %s has no address right now; trying the next stream", session.name, sid)
                         with self._lock:
-                            self._mark_bad_locked((pid, str(sid)))
+                            self._mark_bad_locked((pid, sid))
                         continue
                     except ValueError as exc:
-                        if "just moved to another line" in str(exc):
+                        message = str(exc)
+                        if "just moved to another line" in message:
                             raise   # session-level: the outer handler logs and stops this pass
-                        # Candidate-specific refusals: this stream cannot serve right now — next.
-                        # Provider-wide ones (no free line, provider off) are capacity/config
-                        # races, not stream faults: no bad mark (it would hide a healthy stream).
-                        _msg = str(exc)
-                        _provider_wide = "no free line" in _msg or "not enabled" in _msg
                         log.warning("[%s] stream %s cannot serve this session right now (%s); trying the next stream",
                                     session.name, sid, exc)
-                        if not _provider_wide:
+                        if playing:
+                            # A busy replacement bridge or an incompatible direct HLS session can
+                            # require a backup without the playing stream itself having failed.
+                            retune_refused = True
+                        elif "no free line" not in message and "not enabled" not in message:
                             with self._lock:
-                                self._mark_bad_locked((pid, str(sid)))
+                                self._mark_bad_locked((pid, sid))
                         continue
-                    if not said:
+                    if not moved:
                         return   # a hand Switch landed meanwhile and owns the session now: charge nothing
-                    if charge:
-                        self._health("problem", session.channel_id, old, "dead")
+                    if playing:
+                        if bad:
+                            with self._lock:
+                                self._bad.pop(old, None)
+                        return   # a format change is not a takeover
+                    if not retune_refused:
+                        with self._lock:
+                            if not self._is_bad(*old):
+                                self._mark_bad_locked(old)
+                        if charge:
+                            self._health("problem", session.channel_id, old, "dead")
                     self._health("switched", session.channel_id, old, (pid, sid))   # only a switch that happened
                     return
             except (LookupError, ValueError) as exc:
@@ -1467,9 +1487,11 @@ class Hub:
             for key in list(session.extra_slots):
                 self._drop_locked(session, key)
             session.extra_slots = []
-            # Another provider's line, or a FastChannels provider's DRM bridge line (or back from it). Other lines of
+            # Another provider, or a move between FastChannels tuners (including the plain line). Other lines of
             # the session's own provider share one URL, so a remembered line there says nothing about the slot.
-            other = pid != session.provider_id or (lid != session.line_id and "bridge" in (lid, session.line_id))
+            from app.providers import fastchannels
+            other = pid != session.provider_id or (lid != session.line_id and
+                                                   any(map(fastchannels.is_bridge, (lid, session.line_id))))
             if other and session in self._sessions:
                 self._hold_locked(session, (pid, lid))
                 session.extra_slots.append((pid, lid))
@@ -1493,8 +1515,8 @@ class Hub:
 
     def _lines(self, provider, stream_id=None):
         """Enabled lines that can play stream_id (any stream when None), a line released in the last LINE_COOLDOWN
-        seconds last. A FastChannels channel played through the DRM bridge has the bridge line only, every other
-        stream every line but that one."""
+        seconds last. Each bridged FastChannels stream uses its assigned tuner only.
+        Plain streams use none of the bridge lines."""
         now = time.monotonic()
         lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)
                  and self._line_serves(provider, l, stream_id)]
@@ -1532,12 +1554,19 @@ class Hub:
                     else:
                         before = (session.provider_id, session.line_id, session.url)
                     old = (session.provider_id, session.line_id)
-                    # This session's own slot must not count against the provider-wide limit when it changes lines.
-                    self._drop_locked(session, old)
                     sid_ = session.cur_key[1] if session.cur_key and session.cur_key[0] == session.provider_id \
                         else session.stream_id
+                    fmt = session.fmt
+                    if provider.get("type") == "fastchannels":
+                        from app.providers import stream_format
+                        fmt = stream_format(provider, sid_)
+                        if fmt == "ts" and getattr(session, "hls_last_seen", None) is not None:
+                            return False
+                    # This session's own slot must not count against the provider-wide limit when it changes lines.
+                    self._drop_locked(session, old)
                     new = next((l for l in self._lines(provider, sid_)
-                                if l.get("id") != session.line_id and self._free_locked(provider, l)), None)
+                                if (l.get("id") != session.line_id or fmt != session.fmt)
+                                and self._free_locked(provider, l)), None)
                     if new is None:
                         self._hold_locked(session, old)
                     else:
@@ -1559,7 +1588,6 @@ class Hub:
             if evicted:
                 self._done_evicting(pids, owner)
         try:
-            sid_ = session.cur_key[1] if session.cur_key and session.cur_key[0] == session.provider_id else session.stream_id
             url = self._stream_url(provider, new, sid_)
         except Exception:  # noqa: BLE001
             url = None
@@ -1577,6 +1605,8 @@ class Hub:
                     or getattr(session, "fresh", False):
                 return False
             session.url = url
+            if fmt != session.fmt:
+                session.fmt, session.input_fmt, session.fresh = fmt, {}, True
         self._remember(url, session.provider_id, session.line_id, sid_)
         # The new engine starts on the stream that was playing, so a move to another line never rubber-bands.
         with self._lock:
@@ -1633,7 +1663,11 @@ class Hub:
         providers = self._providers(cfg)
         # Health before preference (CodeRabbit review, PR #48): a just-failed FastChannels feed must not
         # outrank a healthy IPTV one at tune time; the provider rank breaks ties among the healthy.
-        cands = sorted(self._candidates(channel_cfg, providers),
+        streams = self._candidates(channel_cfg, providers)
+        if channel_cfg.get("game") is not None:
+            # Stored game refs have no names and may predate a catalog change or a new quality rule.
+            streams = ((s, p) for s, p in streams if not _is_uhd(p.get("id"), s))
+        cands = sorted(streams,
                        key=lambda sp: (self._blocked(channel_cfg.get("id"), sp),
                                        self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
                                        _provider_rank(sp[1])))
@@ -1772,7 +1806,7 @@ class Hub:
             return watch
         return None
 
-    def _usable_lines(self, pairs):
+    def _usable_lines(self, pairs, replacing=None):
         """{(provider id, line id)} where a freed slot helps these (provider, stream id) pairs: the lines each stream
         can use, and every line of a provider whose total limit (max_streams) is what is full."""
         keys = set()
@@ -1780,8 +1814,7 @@ class Hub:
             for provider, stream_id in pairs:
                 pid = provider.get("id")
                 keys |= {(pid, l.get("id")) for l in self._lines(provider, stream_id)}
-                cap = self._provider_cap(provider)
-                if cap > 0 and sum(len(v) for (p, _l), v in self._slots.items() if p == pid) >= cap:
+                if self._provider_full_locked(provider, replacing):
                     keys |= {k for k in self._slots if k[0] == pid}
         return keys
 
@@ -1993,6 +2026,8 @@ class Hub:
             return []
         hand, cut = [], False
         for provider, line, stream_id, route, reach, bad, playing in plan:
+            if playing and not reach and provider.get("type") == "fastchannels":
+                continue   # same channel ID, but a refreshed bridge now requires another engine
             if playing or (reach and not cut):
                 hand.append((provider, line, stream_id, route))
             elif not reach and not bad:
@@ -2099,6 +2134,10 @@ class Hub:
                 pid = provider.get("id")
                 route = self._backup_route_locked(own, provider, cfg)
                 sid = stream.get("stream_id")
+                key = (str(pid), str(sid))
+                # tsloop reaches every stream by its own tuned route; a stream that must leave by another one
+                # (a VPN'd backup of a direct tuner, say) needs a new engine, as a stream of the other format does.
+                reach = ts.get(key, False) == own_ts and (not own_ts or route == (own.egress_socks or ""))
                 lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)
                          and self._line_serves(provider, l, sid)]
                 own_line = next((l for l in lines if l.get("id") == own.line_id), None) \
@@ -2108,13 +2147,11 @@ class Hub:
                 else:
                     # Another provider, or the other line of a FastChannels provider (its DRM bridge line or back).
                     held = [k[1] for k in own.extra_slots if k[0] == pid]
+                    # Only a retune of the playing stream on a new engine replaces its slot. A probe needs a free one.
+                    replacing = own if key == playing and not reach else None
                     line = next((l for l in lines if l.get("id") in held), None) or \
-                        next((l for l in self._lines(provider, sid) if self._free_locked(provider, l)), None)
+                        next((l for l in self._lines(provider, sid) if self._free_locked(provider, l, replacing)), None)
                 if line is not None:
-                    key = (str(pid), str(stream.get("stream_id")))
-                    # tsloop reaches every stream by its own tuned route; a stream that must leave by another one
-                    # (a VPN'd backup of a direct tuner, say) needs a new engine, as a stream of the other format does.
-                    reach = ts.get(key, False) == own_ts and (not own_ts or route == (own.egress_socks or ""))
                     plan.append((provider, line, key[1], route, reach, self._is_bad(pid, key[1]), key == playing))
         return own, cfg, plan
 
@@ -2227,29 +2264,30 @@ class Hub:
                                   if str(x.channel_id) == str(channel_id) and x.instance == int(instance or 0)), None)
                         if s is None or s.closed or (session is not None and s is not session):
                             raise LookupError("this channel is not playing")
-                    # Within the session's provider when its line can play the stream: a FastChannels channel played
-                    # through the DRM bridge needs the bridge line (and back), which this treats as another provider.
-                    own_line = next((l for l in provider.get("lines") or [] if l.get("id") == s.line_id), None)
-                    same = provider_id == str(s.provider_id) and \
-                        (own_line is None or self._line_serves(provider, own_line, stream_id))
+                    # A line can be disabled or removed while playing. Reserve a replacement just as
+                    # when a FastChannels stream needs a different bridge line on the same provider.
+                    own_line = next((l for l in provider.get("lines") or []
+                                     if l.get("id") == s.line_id and l.get("enabled", True)), None)
+                    same = (provider_id == str(s.provider_id) and own_line is not None
+                            and self._line_serves(provider, own_line, stream_id))
                     reuse = False
                     if same:
-                        line = next((l for l in provider.get("lines") or [] if l.get("id") == s.line_id), None)
+                        line = own_line
                     else:
                         # A line this session already holds for a backup on that provider is free for it to use.
                         line = next((l for l in self._lines(provider, stream_id)
                                      if (provider_id, l.get("id")) in s.extra_slots), None)
                         reuse = line is not None
                         if line is None:
-                            line = next((l for l in self._lines(provider, stream_id) if self._free_locked(provider, l)),
-                                        None)
+                            line = next((l for l in self._lines(provider, stream_id)
+                                         if self._free_locked(provider, l, replacing=s)), None)
                             if line is not None:
                                 self._hold_locked(s, (provider_id, line.get("id")))
                 if line is not None:
                     break
                 # A browser watch on that provider gives its line up, then the switch looks again.
-                usable = self._usable_lines([(provider, stream_id)])
-                if attempt or same or not self._evict_watch({provider_id}, s.name, owner, lines=usable):
+                usable = self._usable_lines([(provider, stream_id)], replacing=s)
+                if attempt or not self._evict_watch({provider_id}, s.name, owner, lines=usable):
                     raise ValueError("no free line on that stream's provider")
                 evicted = True
         finally:

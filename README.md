@@ -2102,7 +2102,11 @@ FastChannels is a separate app you run yourself. It collects free TVE and FAST c
 
 **What the catalog shows.** Only channels FastChannels marks as playable are listed: active, approved or still waiting for review in FastChannels, not a duplicate, HLS, and not DRM. A channel in review needs no visit to FastChannels: FastChannels keeps such a channel switched off, and adding it to coax switches it on there, which FastChannels counts as the review; removing it switches it off again. One that is already on in FastChannels plays as it is and stays in its review list. If a channel you already use stops qualifying (FastChannels marks it inactive, sends it back for review, and so on), coax keeps it on the channel and keeps tuning it. The stream shows FastChannels' reason as a warning, and normal failover and Smart Standby handle it if it really stops playing. A DRM channel is marked *DRM, no bridge* when FastChannels has no bridge for it, or *DRM via bridge* when FastChannels plays it through its bridge. coax plays FastChannels' plain route, which never goes through a bridge, so neither plays there, and coax never turns either on in FastChannels. The exception is a *DRM via bridge* channel your DRM bridge plays (below).
 
-**A DRM bridge.** FastChannels does not stream its bridged channels itself: an external tuner plays them. If you run a bridge that serves those channels as an HLS playlist at `<address>/channels.m3u8`, enter its address under *DRM bridge* in the FastChannels provider, with *Bridge tunes* set to how many channels it can play at once. At each catalog refresh coax reads that playlist. Every bridged channel it lists, under FastChannels' own number and name, then shows in the catalog like any other channel and plays from the bridge. One the bridge does not list stays out of the catalog, and a channel that already uses it shows *not on the DRM bridge*. Bridged channels take their own line, with a limit of *Bridge tunes*, at a tune and a *Switch*. A failover onto a bridged backup is offered only while the bridge has a free tune and holds that tune once it plays, but coax does not reserve it before then, so two channels failing over at the same moment can both ask the bridge for its last tune; the bridge's own limit then decides. Other FastChannels channels never take that line. coax turns bridged channels on in FastChannels as it does any other channel. If the bridge does not answer at a refresh, or answers with something other than a playlist or with an empty list, the channels it played keep playing from its last list, and *Test connection* says so. To drop every bridged channel on purpose, remove the bridge's address. The bridge's channels have the same guide ids as FastChannels' native guide, so their programs come from there.
+**DRM bridges.** In the FastChannels provider, choose *Add bridge* for each tuner. Enter the full playlist URL and the number of simultaneous tunes it supports. Existing bridge addresses appear with `/channels.m3u8` appended. For example, use `http://wv:8765/channels.m3u8` with eight tunes and `http://fc:5523/feeds/peacock/m3u/charon/mixed` with two. Configure the feeds upstream so they cover separate channels. coax uses the first matching playlist if both list the same channel.
+
+Use the same scheme, hostname, port and base path for FastChannels and its feed URLs. Default ports may be omitted. This keeps IDs from unrelated servers separate. coax matches FastChannels feed streams by channel ID and name, checking the source when present. Other playlists use number and name. Ambiguous matches are skipped. HLS and MPEG-TS can coexist. Leave *Stream format* on *Auto* for mixed playlists. For a TS-only bridge with extensionless URLs or Xtream-style `/live/` paths, select *MPEG-TS*. An explicit `.m3u8` playlist always uses HLS. The guide still comes from FastChannels. A bridged channel missing from every playlist stays out of the catalog. An existing channel shows *not on the DRM bridge*.
+
+Each bridge has its own tune limit. Plain FastChannels streams use no bridge slots. A backup is offered only while its bridge has a free tune. coax counts the slot once the engine reports the switch. Simultaneous failovers can compete for the last slot before that report. If a bridge fails or returns an empty playlist during refresh, coax keeps its previous matches where no healthy playlist matched. *Test connection* reports the failure. Remove a bridge from the provider to stop using it.
 
 **DRM FastChannels has not caught.** FastChannels only learns that a channel is DRM from its stream audit or, with a bridge on, a check of each new channel. Until then it lists the channel as playable (on Fubo, for example, most channels). When coax tunes one and finds it DRM-protected, it switches to a backup, blocks the stream like any Smart Standby block, and marks the channel *DRM, no bridge* itself: from the next catalog refresh it is left out of the catalog (a channel that uses it keeps it, with the warning) and coax does not turn it on in FastChannels. The mark lapses after a week, so a channel FastChannels stops encrypting comes back by itself; one that is still DRM is found again at its next tune. While the stream is still blocked, *Unblock* on the Status page clears the mark too. Running FastChannels' own stream audit on the source flags them all up front.
 
@@ -2433,8 +2437,11 @@ A game carried only on a streaming service or pay-per-view (a WWE premium live e
 like any other game: on the row, with its networks named, and its sources ranked. A 4K/UHD feed is never picked
 automatically, so a game carried only in 4K reads *No source* here even though the feed exists. A game between two
 sides is found in your providers' Netflix or PPV groups when a stream there names both. An event without two sides is
-found only by a stream or guide listing named for it. *Watch* plays it live through a provider line, and *Add to
-guide* (or *Record*) puts it on its own game channel like the rest. A schedule coax reads (ESPN, JustWatch Sports or
+found only by a stream or guide listing named for it. A dated PPV feed can say *Haney vs. Paro* when the schedule
+says *Devin Haney vs Liam Paro*. A numbered card still needs its number. For a slot like *8pm AEW Worlds End*,
+coax uses the group's time zone and the day that name first appeared on the slot.
+*Watch* plays it live through a provider line, and *Add to guide* (or *Record*) puts it on its own game channel
+like the rest. A schedule coax reads (ESPN, JustWatch Sports or
 TheSportsDB) puts the game on the page; playing it needs a stream for it in a provider you have switched on, and
 without one the row reads *No source*.
 
@@ -2451,15 +2458,53 @@ There are two controls, and they do different things:
   off removes those channels at the next refresh. Pins and switches are saved in coax, so every device sees the same
   page.
 
-**What a game channel shows in the guide.** Its program is titled with the matchup (the league is its subtitle),
-with an *Upcoming* program before the start that says when the game begins ("Starts in 2h 15m · Sat Dec 13,
-3:00 PM"). With a Gracenote guide picked under Settings > Guide > *Gracenote details*
+**What a game channel shows in the guide.** Both the title and subtitle name the teams so you can see the
+matchup in the Channels DVR grid. The game description includes the league. For boxing, MMA and other
+fight cards, the subtitle shows the fighters when the title or main event names them. Separate prelims
+and main cards keep their own titles. Other events show their names, including race sessions. Before the
+game, an *Upcoming* program says when the game begins ("Starts in 2h 15m · Sat Dec 13, 3:00 PM").
+With a Gracenote guide picked under Settings > Guide > *Gracenote details*
 (your Channels DVR's guide, or your Plex guide sources), a game that guide also lists (an airing that names both
-teams and starts within half an hour of the game) takes that listing's description and picture. Nothing extra is downloaded for it, and the
+teams and starts within half an hour of the game) takes that listing's description and picture. For an event
+without two teams, the competition and event name must agree, including the session. Nothing extra is downloaded for it, and the
 listing's own program id is never written into coax's guide, so a Channels DVR pass for the original airing does not
 also record the game channel.
 
-**Every game opens.** Tap a game to see its teams, its sources, best first, and the *Add to guide* switches of its
+**Pay-per-view fight times.** When a provider's XMLTV guide lists the live broadcast of the whole event
+or main card, coax uses the end time from that listing. It ignores estimates added to fill missing times.
+For a DAZN fight, coax also checks DAZN's public US schedule as needed during a Sports refresh. A matching
+listing may give only the main broadcast start, or both start and end times. The schedule can be unavailable.
+
+Without a scheduled end or final result, coax allows four hours from the start of the main broadcast.
+Earlier listed coverage stays in the guide. If the undercard starts at 2 PM and the main broadcast at
+5 PM, the guide shows coverage from 2 PM to 9 PM, regardless of when the fighters walk to the ring.
+If only the whole event's start is known, coax allows seven hours from then. A later Sports refresh
+replaces either estimate with a listed end time, even if it's earlier.
+
+ESPN and TheSportsDB fill in missing descriptions and pictures on the game and its *Upcoming* program.
+Along with the venue, a game can show the teams' records and rankings, the football week or the playoff round.
+MMA cards list bouts and weight classes. Wrestling cards list whole matchups and skip unannounced opponents.
+When a schedule update leaves out a picture, description or venue, coax keeps it for the same matchup and start.
+Matching listings in a provider's downloaded guide can also fill gaps. After kickoff, these updates leave the
+game's stream choices alone.
+
+ESPN team games can use a matchup picture tied to that game's ID. The channel keeps its team logo.
+A card with no teams uses its picture as the channel logo, falling back to the league badge when available.
+Prelims and main cards can each have their own
+description and picture on a shared channel. When new details arrive, coax
+asks Channels DVR to download the updated guide even if the channel and start time stayed the same.
+
+With a TheSportsDB key, coax checks events on now or starting in the next 24 hours for missing artwork,
+descriptions and venues. It uses the event ID when available. Otherwise it searches by the public schedule
+name and date. Only one result with the same sport, participants or named event, and a start within half an
+hour counts. Each sports refresh can check up to 12 games in your guide and four other events. Coax keeps
+the answers and waits six hours before checking the same listing again.
+
+For US fight cards that TheSportsDB lists without a time, coax checks [TrillerTV's schedule](https://www.trillertv.com/schedule/).
+It uses the broadcast time and any missing artwork only when one show matches the promotion, full title and
+Eastern date, and the show's page confirms the time and title.
+
+**Every game opens.** Tap a game to see its artwork and schedule details, its teams, its sources, best first, and the *Add to guide* switches of its
 league and teams. A game on now with a source has *Watch*, which plays it in the browser.
 
 **Record.** A game that has not started has *Record*, however far ahead it is. coax then does two things:
@@ -2525,6 +2570,13 @@ lengths, and starting an airing 15 minutes early. [Credits](#credits) lists ever
 When a channel has no guide data of its own (no Gracenote station, and no XMLTV id or one the provider's XMLTV
 has no programs for), coax reads the name its main stream has in the provider's channel list right now. If that
 name is an event, the lineup's XMLTV gets an airing for it.
+
+Guide search also uses the Sports schedule to fill in a dated event's description and artwork when a single game
+matches the stream and its name still agrees. A time labeled `London` follows the UK's daylight saving changes.
+
+For a matchup listed by name alone, Guide search checks the downloaded provider guides for a description and
+picture. The title must match, with only one start within half an hour. A Buy-In or prelims feed can open up
+to an hour early, and only a listing for that same part of the show counts. The feed keeps its advertised time.
 
 **Matched to your own Gracenote guide.** coax looks the game up in Channels DVR's guide: the upcoming NFL, MLB,
 NBA, NHL, WNBA, MLS and college football and basketball games on the sources you already have in Channels DVR,
@@ -2597,8 +2649,11 @@ time zone. In **Providers > Groups**, each selected group has an event type: **O
 they are in no playlist, guide file, HDHomeRun or Xtream Codes list and no channel collection, whatever is on
 them. Their games reach your players from the [Sports](#sports) page instead: add a league or a team to the guide
 there, and each game gets its own game channel, played from whichever of your sources carries it, these streams
-included. A game channel does not use a stream named 4K, UHD or 2160 unless it has no other: services often refuse 4K to the device and send
-an error picture instead, which plays like any video, so nothing would fail over. What tagging a group gives you is the [Guide](#guide) page: coax reads each slot's name on the group's
+included. Game channels skip streams labeled 4K, UHD or 2160. If those are the only feeds, the game shows
+*No source*. When a service blocks 4K playback on a device, it can send an error message as video.
+That video keeps playing, so it won't trigger failover.
+
+What tagging a group gives you is the [Guide](#guide) page: coax reads each slot's name on the group's
 clock, looks the game up, and the Guide page lists and searches what every slot has on. The Channels page lists them on its *Event sources* tab, tagged *Source only*. They keep their places in a lineup's numbering, so tagging or untagging a group
 moves no other channel.
 
@@ -2647,8 +2702,12 @@ not save the group without one.
   weigh-in or press conference a day or more before its numbered card lists that card's fighters too, once
   coax has read the card's day. With a
   TheSportsDB key in Settings, an event that only its name describes (a boxing card, a fight night) takes
-  TheSportsDB's description, picture and venue when it lists the event that day; a few new names are asked per
-  guide rebuild and the answers are kept, so its free key's limit is never reached. A fight card neither
+  TheSportsDB's description, picture and venue when it lists the event that day. Each full guide rebuild checks
+  up to six new names and rechecks up to two. At least one recheck is reserved for a name TheSportsDB missed.
+  From a day before a timed event until six hours after its start, coax can check again after six hours, even
+  if it found the event earlier. That lets late additions to a fight card reach the guide. A timed slot for a numbered
+  BKB card checks [BKB's schedule](https://bkbbareknuckle.com/schedule/) first for the headliners and venue.
+  The card number, date and any fighters named in the slot must agree. A fight card neither
   knows (bare knuckle, PFL, RIZIN, the boxing promoters) is looked up in the [WhoFights](https://whofights.com)
   list, a volunteer's public feed of upcoming cards: it gives the card's full name, promotion and venue, needs no
   key, is read as one list a few times a day (no event name is sent), and is simply skipped when it does not

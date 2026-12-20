@@ -229,6 +229,27 @@ class EspnLeaguesTest(Base):
                              {"eng.2", "uefa.champions", "nfl", "nll"})
 
 class EspnDayTest(Base):
+    def test_matchup_keeps_the_event_name_rankings_and_overall_records_only(self):
+        home = {"team": {"displayName": "Otters"}, "homeAway": "home", "curatedRank": {"current": 5},
+                "records": [{"type": "home", "summary": "2-0"}, {"type": "total", "summary": "10-2"}]}
+        away = {"team": {"displayName": "Badgers"}, "homeAway": "away", "curatedRank": {"current": 99},
+                "records": [{"type": "ytd", "summary": "9-3-1"}]}
+        comp = {"competitors": [away, home], "notes": [{"type": "event", "headline": "Playoff semifinal"}]}
+        e = {"id": "1", "date": "2026-12-19T20:00Z", "competitions": [comp], "week": {"number": 1}}
+        game = sources._espn_game(e, "football", None)
+        self.assertEqual(game["preview"], "Playoff semifinal. No. 5 Otters (10-2) vs. Badgers (9-3-1).")
+        comp["notes"] = []
+        e["season"] = {"slug": "regular-season"}
+        self.assertTrue(sources._espn_game(e, "football", None)["preview"].startswith("Week 1. "))
+        comp["status"] = {"type": {"state": "post"}}
+        self.assertNotIn("10-2", sources._espn_game(e, "football", None).get("preview", ""))
+
+    def test_game_venue_when_present(self):
+        nfl = load("football-nfl-20261213.json")["events"][0]
+        venue = {"fullName": "Otter Hall", "address": {"city": "Seattle", "state": "WA"}}
+        event = dict(nfl, competitions=[dict(nfl["competitions"][0], venue=venue)])
+        self.assertEqual(sources._espn_game(event, "football", None)["place"], "Otter Hall, Seattle, WA")
+
     def test_day(self):
         games = {g["title"]: g for g in sources.espn_day("20261212", Fake())}
         efl = games["Middlesbrough at Preston North End"]
@@ -272,6 +293,20 @@ class EspnDayTest(Base):
         self.assertNotIn("final", sources._espn_game(cricket, "cricket", None))     # stumps: state "in"
         self.assertIs(sources._espn_game(dict(cricket, status="post"), "cricket", None)["final"], True)
 
+    def test_fight_card_status_belongs_to_the_event(self):
+        done = {"type": {"state": "post", "completed": True}}
+        canceled = {"type": {"name": "STATUS_CANCELED"}}
+        main = {"status": {"type": {"state": "pre"}}}
+        for sport in ("mma", "boxing"):
+            event = {"id": "1", "date": "2026-12-19T20:00Z", "name": "Title Fight",
+                     "competitions": [{"status": done}, main]}
+            live = dict(event, status={"type": {"state": "in"}})
+            self.assertNotIn("final", sources._espn_game(live, sport, None))
+            event["competitions"][0]["status"] = canceled
+            self.assertNotIn("gone", sources._espn_game(event, sport, None))
+            self.assertTrue(sources._espn_game(dict(event, status=done), sport, None)["final"])
+            self.assertEqual(sources._espn_game(dict(event, status=canceled), sport, None), {"gone": True, "id": "1"})
+
     def test_header_status_as_text(self):
         # ESPN's header gives a cricket event "status": "post" (text) beside a fullStatus object
         event = load("cricket-header-20261212.json")["sports"][0]["leagues"][0]["events"][0]
@@ -310,6 +345,53 @@ class EspnDayTest(Base):
         self.assertFalse([u for u in busy.asked if "dates=20261213" in u])
 
 class SportsDbTest(unittest.TestCase):
+    def test_a_date_only_us_card_needs_one_matching_broadcast_and_its_page(self):
+        row = {"idEvent": "76", "strTimestamp": "2026-12-19T00:00:00", "strTime": "00:00:00",
+               "strSport": "Fighting", "strCountry": "United States", "strLeague": "GCW",
+               "strEvent": "Highest In The Room 5", "strCity": "Los Angeles"}
+        show = {"url": "/watch/5/", "name": "GCW: Highest in the Room 5", "start": "2026-12-20T04:00:00Z"}
+        page = dict(show, image="https://img/show.jpg", place="Wrong city")
+        site = events.Trillertv(offline=True)
+
+        def read(listings, facts=page, event=row):
+            site._kept = {"events": listings, "pages": {show["url"]: facts}}
+            return sources.sportsdb_day("123", "20261219", lambda url: {"events": [event]}, triller=site)[0]
+
+        short = dict(show, name="TNA Rebellion")
+        one_word = read([short], short, dict(row, strLeague="TNA", strEvent="Rebellion"))
+        self.assertEqual(one_word["start"], sources._unix(short["start"]))
+        self.assertFalse(read([short], short, dict(row, strLeague="TNA Rebellion", strEvent=""))["timed"])
+
+        game = read([show])
+        self.assertTrue(game.get("timed", True))
+        self.assertEqual((game["start"], game["image"], game["place"]),
+                         (sources._unix(show["start"]), page["image"], "Los Angeles"))
+        for missed in (read([]), read([show, dict(show, url="/watch/other/")]), read([show], {}),
+                       read([show], dict(page, start="2026-12-20T05:00:00Z")),
+                       read([show], event=dict(row, strEvent="Highest In The Room 6")),
+                       read([show], event=dict(row, strLeague="Other")),
+                       read([show], event=dict(row, strTimestamp="2026-12-20T00:00:00"))):
+            self.assertFalse(missed["timed"])
+            self.assertEqual(missed["image"], "")
+
+    def test_schedule_details_discard_addresses_and_invalid_artwork(self):
+        row = {"idEvent": "1", "strTimestamp": "2026-12-12T20:00:00", "strSport": "Fighting",
+               "strDescriptionEN": "A title fight. http://example.com/live/name/pass/1.ts", "strVenue": "Arena",
+               "strThumb": "javascript:alert(1)", "strPoster": "https://img/poster.jpg"}
+        g = sources._sportsdb_game(row)
+        self.assertEqual((g["desc"], g["place"], g["image"]), ("A title fight.", "Arena", "https://img/poster.jpg"))
+        self.assertEqual(sources._sportsdb_game(dict(row, strPoster="https://user:pass@img/1"))["image"], "")
+
+    def test_search_encodes_the_public_fixture_and_uses_alternate_art(self):
+        row = {"idEvent": "321", "strSport": "Tennis", "strEvent": "Doubles Finals",
+               "strTimestamp": "2026-12-12T11:00:00", "strBanner": "https://img/tennis.jpg"}
+        fetch = mock.Mock(return_value={"event": [row]})
+        result, = sources.sportsdb_search("k", "A & B vs C / D", "20261212", fetch)
+        self.assertEqual(result["image"], row["strBanner"])
+        self.assertTrue(fetch.call_args.args[0].endswith("searchevents.php?e=A_%26_B_vs_C_%2F_D&d=2026-12-12"))
+        self.assertIsNone(sources.sportsdb_search("", "Finals", "20261212", fetch))
+        fetch.assert_called_once()
+
     def test_day(self):
         asked = []
 
@@ -397,6 +479,7 @@ class SportsDbTest(unittest.TestCase):
         del asked[:]
         self.assertIsNone(sources.sportsdb_day("secretkey", "20261212", refuse(429)))     # not asked: backing off
         self.assertIsNone(sources.sportsdb_tv("secretkey", "20261212", refuse(429)))
+        self.assertIsNone(sources.sportsdb_event("secretkey", "1234", refuse(429)))
         self.assertEqual(asked, [])
         later = NOW + datetime.timedelta(seconds=schedule.FAIL_SECONDS)
         with mock.patch.object(events, "clock", lambda: later):

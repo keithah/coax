@@ -171,10 +171,11 @@ their last-seen time on the next start).
 2. A tune hits `/stream/<uuid>.ts` (`server.h_stream`). `Hub.tune()` picks the channel's streams in order
    (`Hub._candidates` skips disabled refs; blocked streams last), takes the first line with a free slot
    (per-line and provider-wide limits; a line released in the last 5 s is used last; a FastChannels channel the
-   provider's DRM bridge plays uses only the provider's `bridge` line, whose limit is the bridge's tune count, and no
-   other stream uses that line: `Hub._lines(provider, stream_id)` and `fastchannels.line_serves`, also at a
-   failover, a Switch and `_move_line`; a failover onto or off the bridge line holds its slot like another
-   provider's) and returns a `Session`
+   provider's DRM bridge plays uses only its assigned line). Each playlist has a stable line ID
+   (`bridge`, `bridge-2`, etc.) and a separate tune limit. Plain channels use the default line.
+   `Hub._lines(provider, stream_id)` and `fastchannels.line_serves` enforce this at tune, Switch and
+   `_move_line`. A failover onto or off a bridge, including between bridges, holds the destination slot once reported.
+   The hub starts playback and returns a `Session`
    (`Hub.open()` returns just that). With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
    "We've reached our stream limit", paced, then the stream ends); an unknown or disabled channel gets 503.
    Every coax source tells Channels DVR it has `channels_dvr.TUNERS` (6) tuners; older sources are rewritten once.
@@ -381,7 +382,9 @@ threads). `hlsloop.py` is the recommended path.
   an Xtream `/live/<u>/<p>/<id>` address (`.ts` or no extension) is HLS unless the provider is set to `ts`
   (hlsloop's `HSX` and `hub._HSX` rewrite it to `<id>.m3u8`); any other `.ts` address, and the short Xtream
   form `/<u>/<p>/<id>` without `/live/` or an extension, is TS (no HLS form); anything else follows the
-  provider's setting.
+  provider's setting. FastChannels direct streams stay on HLS. Bridge playlists use the catalog's
+  per-stream format. Numeric paths default to HLS, and Auto uses MPEG-TS for explicit .ts paths
+  without an HLS form. An extensionless TS bridge needs a format hint.
 - **Hand switch state:** on `COAX_NEWSTREAM` both engines also clear `rcur`, so the stream the hub chose plays,
   not the old engine's last failover stream. After a switch from the other engine, `newer()` reads that engine's
   state file (`XJ`, if it wrote last within `RSW`): only the output clock, audio format, player lead and the

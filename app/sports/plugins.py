@@ -106,7 +106,13 @@ class TheSportsDB:
 
     def reads(self, config, fns, days, ctx):
         key = self._key(config)
-        for i, day in enumerate(days["utc"]):
+        # After midnight UTC an evening card can still be on, or listed by its local date.
+        # A cold cache has no copy of yesterday's UTC schedule to draw from.
+        today = days["eastern"][0]
+        dates = list(enumerate(days["utc"]))
+        if today < days["utc"][0]:
+            dates.insert(0, (0, today))
+        for i, day in dates:
             if "sportsdb" in fns:
                 yield Read("thesportsdb", "", day, i, lambda day=day: fns["sportsdb"](key, day))
             if "sportsdb_tv" in fns:
@@ -140,7 +146,18 @@ class Gracenote:
         return airings.find(config, games)
 
 
-ENRICHERS = (Gracenote(),)
+class Schedule:
+    """Descriptions, venues and pictures already read with the game's schedule."""
+    NAME = "schedule"
+
+    def enabled(self, config):
+        return True
+
+    def enrich(self, config, games):
+        return {g["key"]: g["details"] for g in games if g.get("details")}
+
+
+ENRICHERS = (Gracenote(), Schedule())
 
 
 def enrich(config, games):

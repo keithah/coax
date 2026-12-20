@@ -201,11 +201,59 @@ class SchedulerTests(CatalogTestCase):
         old = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=25)
         catalog.atomic_write_json(catalog.cache_path("p1"), dict(catalog.load("p1"), fetched_at=old.isoformat()))
 
+    def test_superseded_fastchannels_read_does_not_back_off(self):
+        fc = {"id": "p9", "type": "fastchannels", "refresh_hours": 24}
+        def get_config():
+            return {"providers": [fc]}
+
+        state = {"guide_at": scheduler.clock()}
+        with mock.patch.object(catalog, "refresh", side_effect=catalog.StaleRefresh("changed")) as refresh, \
+                mock.patch.object(scheduler, "_record") as record:
+            scheduler.run_once(get_config, state)
+            refresh.assert_called_once_with(fc, get_config=get_config)
+            self.assertNotIn("p9", state["next_retry"])
+            record.assert_not_called()
+            scheduler.run_once(get_config, state)
+            self.assertEqual(refresh.call_count, 2)
+            self.assertEqual(self.guide_calls, [])
+
+    def test_replacement_fastchannels_server_does_not_inherit_a_failed_read(self):
+        old = {"id": "p1", "type": "fastchannels", "server": "http://old"}
+        new = dict(old, server="http://new")
+        state = {"guide_at": scheduler.clock()}
+        self.config["providers"] = [old]
+
+        def fail(provider, save, pending):
+            self.config["providers"] = [new]
+            raise ProviderError("server unavailable")
+
+        with mock.patch("app.providers.fastchannels.fetch_catalog", side_effect=fail) as fetch, \
+                mock.patch.object(scheduler, "_record") as record:
+            scheduler.run_once(lambda: self.config, state)
+            record.assert_not_called()
+            self.assertNotIn("p1", state["next_retry"])
+            # The next pass reaches the replacement. Its own failure still triggers backoff.
+            with self.assertLogs("coax.providers", "ERROR"):
+                scheduler.run_once(lambda: self.config, state)
+            self.assertEqual([call.args[0] for call in fetch.call_args_list], [old, new])
+            record.assert_called_once()
+            self.assertIn("p1", state["next_retry"])
+
+    def test_empty_fastchannels_read_after_bridge_edit_is_superseded(self):
+        self.set_streams(("1", "A", "1"))
+        previous = catalog.refresh(self.provider)
+        fc = {"id": "p1", "type": "fastchannels", "server": "http://fc"}
+        edited = dict(fc, lines=[{"id": "bridge", "server": "http://wv"}])
+        with mock.patch("app.providers.fastchannels.fetch_catalog", return_value={"groups": [], "streams": []}):
+            with self.assertRaises(catalog.StaleRefresh):
+                catalog.refresh(fc, get_config=lambda: {"providers": [edited]})
+        self.assertEqual(catalog.load("p1")["streams"], previous["streams"])
+
     def test_fastchannels_list_is_read_hourly_without_a_guide_refresh(self):
         fc = {"id": "p9", "type": "fastchannels", "refresh_hours": 24}
         calls = []
         ages = {"p9": 1.5}
-        with mock.patch.object(scheduler, "refresh_provider", side_effect=lambda p, h: calls.append(p["id"]) or {"ok": True}), \
+        with mock.patch.object(scheduler, "refresh_provider", side_effect=lambda p, h, get_config=None: calls.append(p["id"]) or {"ok": True}), \
                 mock.patch.object(scheduler.catalog, "load", side_effect=lambda pid: {"pid": pid}), \
                 mock.patch.object(scheduler.catalog, "age_hours", side_effect=lambda c: ages[c["pid"]]):
             state = {"guide_at": scheduler.clock()}

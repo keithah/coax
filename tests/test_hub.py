@@ -4,6 +4,7 @@ import os
 import threading
 import time
 import unittest
+from unittest import mock
 
 from app import hub as hubmod
 from tests.fixtures.hub.support import EngineCommand, Reader, channel, config, fake_stream_url, provider
@@ -469,6 +470,8 @@ class HubTests(unittest.TestCase):
         other = h.open("uuid-2", "ip", "ua")                      # p2/l1; p2/l2 is free but p2 is at its cap
         s = h.open("uuid-1", "ip", "ua")
         self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"])
+        with self.assertRaisesRegex(ValueError, "no free line"):
+            h.switch(1, 0, "p2", "b")
         for line in h.line_status():
             if line["provider_id"] == "p2":
                 self.assertLessEqual(line["used"], 1)
@@ -788,6 +791,35 @@ class CrossEngineFailoverTest(unittest.TestCase):
 
 
 class RankedFailoverTest(unittest.TestCase):
+    def test_partial_refs_exclude_uhd_groups_from_automatic_failover(self):
+        feeds = [("p1", sid) for sid in ("a", "b", "c", "d")]
+        cfg = config([provider("p1", 0)], [channel(1, feeds)])
+        refs = cfg["channels"][0]["streams"]
+        refs[1]["name"] = "Sports"          # only the catalog group says UHD
+        refs[2]["group"] = "Sports 4K"      # the ref alone says 4K
+        refs[3]["name"] = "News"            # no catalog entry, still eligible
+        catalog = {"b": {"name": "Sports", "group": "Sports UHD"}, "c": {"name": "Sports"}}
+        hub, _ = make(cfg)
+        with mock.patch("app.providers.catalog.find_stream", side_effect=lambda pid, sid: catalog.get(sid)):
+            session = hub.open("uuid-1", "ip", "ua")
+            self.addCleanup(session.close)
+            self.assertEqual(hub.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/d"])
+
+    def test_saved_game_refs_recheck_quality_but_manual_channels_still_tune(self):
+        feeds = [("p1", "a"), ("p1", "b"), ("p1", "c")]
+        cfg = config([provider("p1", 0)], [dict(channel(1, feeds), game={"key": "match"}), channel(2, feeds)])
+        hub, _ = make(cfg)
+        labels = {"a": "Sky Ultra HD 1", "b": "ESPN Uᴴᴰ", "c": "ESPN FHD"}
+        with mock.patch("app.providers.catalog.find_stream", side_effect=lambda pid, sid: {"name": labels[sid]}):
+            session = hub.open("uuid-1", "ip", "ua")
+            self.addCleanup(session.close)
+            self.assertEqual(session.stream_id, "c")
+            self.assertEqual(hub.backup_urls(1), ["fake://p1/l1/c"])
+            manual = hub.open("uuid-2", "ip", "ua")
+            self.addCleanup(manual.close)
+            self.assertEqual(manual.stream_id, "a")
+            self.assertEqual(hub.backup_urls(2), ["fake://p1/l1/a", "fake://p1/l1/c"])
+
     def test_failover_list_in_score_order_playing_first(self):
         cfg = config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b"), ("p1", "c")])])
         hub, _ = make(cfg)
@@ -1117,6 +1149,47 @@ class HandSwitchTest(unittest.TestCase):
     def setUp(self):
         hubmod.RESTART_DELAY = 0.05
 
+    def test_switch_replaces_a_disabled_or_removed_line_on_the_same_provider(self):
+        for removed in (False, True):
+            with self.subTest(removed=removed):
+                p = dict(provider("p1", 1, 1), max_streams=1)
+                cfg = config([p], [channel(1, [("p1", "a"), ("p1", "b")])])
+                h, _ = make(cfg)
+                s = h.open("uuid-1", "ip", "ua")
+                self.addCleanup(s.close)
+                lines = cfg["providers"][0]["lines"]
+                if removed:
+                    lines.pop(0)
+                else:
+                    lines[0]["enabled"] = False
+                held = []
+                with mock.patch.object(s, "proc", object()), \
+                        mock.patch.object(s, "_kill", side_effect=lambda *a, **kw: held.append(h.busy_lines("p1"))):
+                    h.switch(1, 0, "p1", "b")
+                self.assertEqual(held, [{"l1", "l2"}])
+                self.assertEqual((s.line_id, s.url), ("l2", "fake://p1/l2/b"))
+                self.assertEqual(h.busy_lines("p1"), {"l2"})
+                s.close()
+                self.assertEqual(h.busy_lines("p1"), set())
+
+    def test_replacing_a_disabled_line_at_the_provider_cap_keeps_the_watch(self):
+        p = dict(provider("p1", 1, 1, 1), max_streams=2)
+        cfg = config([p], [channel(1, [("p1", "a"), ("p1", "b")])])
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        watch = h.open_watch("p1", "c", "News", "ip", "ua")
+        self.addCleanup(watch.close)
+        cfg["providers"][0]["lines"][0]["enabled"] = False
+        with mock.patch.object(h, "_stream_url", return_value=None), self.assertRaises(hubmod.NoAddress):
+            h.switch(1, 0, "p1", "b")
+        self.assertEqual(h.busy_lines("p1"), {"l1", "l2"})
+        self.assertFalse(watch.closed)
+        h.switch(1, 0, "p1", "b")
+        self.assertEqual((s.line_id, watch.line_id), ("l3", "l2"))
+        self.assertEqual(h.busy_lines("p1"), {"l2", "l3"})
+        self.assertFalse(watch.closed)
+
     def test_old_line_held_until_old_engine_is_dead(self):
         cfg = config([provider("a", 1), provider("b", 1)],
                      [channel(1, [("a", "s1"), ("b", "s2")]), channel(2, [("a", "s3")])])
@@ -1230,10 +1303,194 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
                             "username": "", "password": "", "max_streams": 1})
         self.cfg = config([fc], [channel(1, [("p9", "x")]), channel(2, [("p9", "y")]), channel(3, [("p9", "a")]),
                                  channel(4, [("p9", "a"), ("p9", "x")])])
-        fastchannels._bridged["p9"] = {"x": "http://bridge.local:8765/fc/s/x/playlist.m3u8",
-                                       "y": "http://bridge.local:8765/fc/s/y/playlist.m3u8"}
+        urls = {"x": "http://bridge.local:8765/fc/s/x/playlist.m3u8",
+                "y": "http://bridge.local:8765/fc/s/y/playlist.m3u8"}
+        fastchannels._bridged["p9"] = fastchannels.BridgeRoutes(urls, {})
         self.addCleanup(fastchannels._bridged.pop, "p9", None)
         self.h, _ = make(self.cfg)
+
+    def test_tune_by_id_uses_bridge_format_without_catalog(self):
+        from unittest.mock import patch
+        from app.providers import catalog
+        self.fastchannels._bridged["p9"]["x"] = "http://fc/play/charon/123.ts"
+        with patch.object(catalog, "find_stream", return_value=None):
+            session = self.h.open("uuid-1", "ip", "ua")
+            self.addCleanup(session.close)
+            self.assertEqual((session.line_id, session.fmt), ("bridge", "ts"))
+
+    def test_refresh_between_url_and_format_keeps_the_tuned_bridge_snapshot(self):
+        from app.providers import stream_url
+        fc = self.cfg["providers"][0]
+        fc["lines"].append(dict(fc["lines"][-1], id="bridge-2", server="http://second"))
+        original = self.fastchannels._bridged["p9"]["x"]
+        updated = "http://second/stream.ts"
+
+        def publish_after_url(provider, line, sid):
+            url = stream_url(provider, line, sid)
+            self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes({"x": updated}, {"x": "bridge-2"})
+            return url
+
+        h = hubmod.Hub(lambda: self.cfg, stream_url=publish_after_url)
+        session = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(session.close)
+        self.assertEqual((session.line_id, session.url, session.fmt), ("bridge", original, "hls"))
+        watch = h.open_watch("p9", "x", "News", "ip", "ua")
+        self.addCleanup(watch.close)
+        self.assertEqual((watch.line_id, watch.url, watch.fmt), ("bridge-2", updated, "ts"))
+
+    def changed_transport(self, same_line=False, backup=False):
+        lines = self.cfg["providers"][0]["lines"]
+        lines.append(dict(lines[-1], id="bridge-2", server="http://second"))
+        engine = EngineCommand()
+        h = hubmod.Hub(lambda: self.cfg, engine_command=engine)
+        session = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(session.close)
+        self.assertEqual((session.line_id, session.fmt), ("bridge", "hls"))
+        owner = "bridge" if same_line else "bridge-2"
+        self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(
+            {"x": "http://second/stream.ts"}, {"x": owner})
+        if backup:
+            self.cfg["channels"][0]["streams"].append({"provider": "p9", "stream_id": "y"})
+            self.fastchannels._bridged["p9"]["y"] = "http://bridge.local:8765/backup.ts"
+        return h, session, engine
+
+    def test_changed_transport_is_never_offered_to_the_playing_engine(self):
+        h, session, _ = self.changed_transport()
+        self.assertNotIn("http://second/stream.ts", h.backup_urls(1))
+        self.assertEqual(h.busy_lines("p9"), {"bridge"})
+        self.assertEqual(session.fmt, "hls")
+
+    def test_stuck_engine_retunes_the_same_stream_on_its_new_transport(self):
+        self.cfg["providers"][0]["max_streams"] = 1
+        h, session, engine = self.changed_transport()
+        _, _, plan = h._failover_plan(1)
+        self.assertEqual([(line["id"], sid, reach, playing) for _, line, sid, _, reach, _, playing in plan],
+                         [("bridge-2", "x", False, True)])
+        self.assertEqual(h.backup_urls(1), [])
+        self.assertEqual(h.busy_lines("p9"), {"bridge"})
+        reader = Reader(session)
+        reader.start()
+        self.addCleanup(reader.stop)
+        self.assertTrue(wait_for(lambda: session.proc is not None))
+        h._engine_stuck(session, charge=True)
+        self.assertTrue(wait_for(lambda: not session.auto_switching))
+        self.assertEqual((session.cur_key, session.line_id, session.fmt), (("p9", "x"), "bridge-2", "ts"))
+        self.assertTrue(wait_for(lambda: engine.count() == 2))
+        self.assertEqual(engine.calls[-1][:2], ("ts", "http://second/stream.ts"))
+        self.assertEqual(h.busy_lines("p9"), {"bridge-2"})
+        self.assertFalse(h._is_bad("p9", "x"))
+
+    def test_changed_transport_cannot_replace_another_sessions_slot(self):
+        self.cfg["providers"][0]["max_streams"] = 2
+        h, session, _ = self.changed_transport()
+        self.cfg["channels"].append(channel(5, [("p9", "x")]))
+        other = h.open("uuid-5", "ip", "ua")
+        self.addCleanup(other.close)
+        self.assertEqual((session.line_id, other.line_id), ("bridge", "bridge-2"))
+        self.assertEqual(h._failover_plan(1)[2], [])
+
+    def test_playing_engine_cannot_probe_another_bridge_at_the_provider_cap(self):
+        self.cfg["providers"][0]["max_streams"] = 1
+        h, _, _ = self.changed_transport()
+        self.cfg["channels"][0]["streams"].append({"provider": "p9", "stream_id": "y"})
+        urls = {"x": "http://second/x.m3u8", "y": "http://second/y.m3u8"}
+        self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(urls, dict.fromkeys(urls, "bridge-2"))
+        self.assertEqual(h.backup_urls(1), [])
+
+    def test_changed_transport_stops_if_a_retune_moved_the_line(self):
+        h, session, _ = self.changed_transport(same_line=True, backup=True)
+
+        def move_during_url(provider, line, sid):
+            if sid == "x" and line["id"] == "bridge":
+                routes = self.fastchannels._bridged["p9"]
+                self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(routes, {"x": "bridge-2"})
+                h._move_line(session)
+            return fake_stream_url(provider, line, sid)
+
+        h._stream_url = move_during_url
+        with mock.patch.object(h, "_health") as health:
+            h._engine_stuck(session, charge=True)
+            self.assertTrue(wait_for(lambda: not session.auto_switching))
+        self.assertEqual((session.cur_key, session.line_id), (("p9", "x"), "bridge-2"))
+        self.assertFalse(h._is_bad("p9", "x"))
+        health.assert_not_called()
+
+    def test_changed_transport_with_no_address_is_logged_and_tried_last(self):
+        h, session, _ = self.changed_transport()
+        h._stream_url = lambda p, l, sid: ""
+        with self.assertLogs(hubmod.log, level="WARNING") as logs:
+            h._engine_stuck(session, charge=True)
+            self.assertTrue(wait_for(lambda: not session.auto_switching))
+        self.assertIn("stream x has no address", "\n".join(logs.output))
+        self.assertTrue(h._is_bad("p9", "x"))
+        self.assertEqual(h.busy_lines("p9"), {"bridge"})
+
+    def test_busy_replacement_bridge_allows_a_backup_without_blame(self):
+        h, session, _ = self.changed_transport(backup=True)
+        plan = h._failover_plan(1)
+        other = h.open("uuid-1", "ip", "ua")   # takes the replacement line after the plan was made
+        self.addCleanup(other.close)
+        self.assertEqual(other.line_id, "bridge-2")
+        with mock.patch.object(h, "_failover_plan", return_value=plan), mock.patch.object(h, "_health") as health:
+            h._engine_stuck(session, charge=True)
+            self.assertTrue(wait_for(lambda: not session.auto_switching))
+        self.assertEqual(session.cur_key, ("p9", "y"))
+        self.assertFalse(h._is_bad("p9", "x"))
+        health.assert_called_once_with("switched", 1, ("p9", "x"), ("p9", "y"))
+
+    def test_no_video_move_updates_the_bridge_engine_format(self):
+        h, session, _ = self.changed_transport()
+        self.assertTrue(h._move_line(session))
+        self.assertEqual((session.line_id, session.url, session.fmt), ("bridge-2", "http://second/stream.ts", "ts"))
+        self.assertEqual(h.busy_lines("p9"), {"bridge-2"})
+        self.assertTrue(session.fresh)
+
+    def test_no_video_move_can_change_transport_on_the_same_tuner(self):
+        h, session, _ = self.changed_transport(same_line=True)
+        self.assertTrue(h._move_line(session))
+        self.assertEqual((session.line_id, session.fmt), ("bridge", "ts"))
+        self.assertEqual(h._slots[("p9", "bridge")], [session])
+
+    def test_direct_hls_session_rejects_a_changed_transport_and_keeps_its_slot(self):
+        h, session, _ = self.changed_transport()
+        session.hls_last_seen = time.time()
+        h._engine_stuck(session)
+        self.assertTrue(wait_for(lambda: not session.auto_switching))
+        self.assertFalse(h._move_line(session))
+        self.assertEqual((session.line_id, session.fmt), ("bridge", "hls"))
+        self.assertEqual(h.busy_lines("p9"), {"bridge"})
+
+    def test_failover_between_bridges_holds_destination_until_close(self):
+        fc = self.cfg["providers"][0]
+        fc["lines"].append(dict(fc["lines"][-1], id="bridge-2", server="http://second"))
+        routes = self.fastchannels._bridged["p9"]
+        self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(routes, {"y": "bridge-2"})
+        self.cfg["channels"].append(channel(5, [("p9", "x"), ("p9", "y")]))
+        first = self.h.open("uuid-5", "ip", "ua")
+        try:
+            self.h.backup_streams(5)
+            self.h._follow(first, next(r for r in self.h._refs if self.h._refs[r][1] == "bridge-2"))
+            self.assertIn(("p9", "bridge-2"), first.extra_slots)
+            self.assertIsNone(self.h.open("uuid-2", "ip", "ua"))
+        finally:
+            first.close()
+        second = self.h.open("uuid-2", "ip", "ua")
+        self.addCleanup(second.close)
+        self.assertEqual(second.line_id, "bridge-2")
+
+    def test_two_independent_bridge_lines(self):
+        fc = self.cfg["providers"][0]
+        fc["lines"].append(dict(fc["lines"][-1], id="bridge-2", server="http://second"))
+        routes = self.fastchannels._bridged["p9"]
+        self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(routes, {"y": "bridge-2"})
+        first = self.h.open("uuid-1", "ip", "ua")
+        self.addCleanup(first.close)
+        second = self.h.open("uuid-2", "ip", "ua")
+        self.addCleanup(second.close)
+        self.assertEqual((first.line_id, second.line_id), ("bridge", "bridge-2"))
+        plain = self.h.open("uuid-4", "ip", "ua")
+        self.addCleanup(plain.close)
+        self.assertEqual([url for url, _ in self.h.backup_streams(4)], ["fake://p9/l1/a"])
 
     def test_bridged_channels_take_the_bridge_line_up_to_its_tune_count(self):
         s = self.h.open("uuid-1", "ip", "ua")
@@ -1274,6 +1531,28 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.assertIsNone(self.h.open("uuid-1", "ip", "ua"))
         s.close()
 
+    def test_switch_reserves_replacement_bridge_when_the_original_line_is_gone(self):
+        self.cfg["channels"].append(channel(5, [("p9", "x"), ("p9", "y")]))
+        h = hubmod.Hub(lambda: self.cfg)
+        session = h.open("uuid-5", "ip", "ua")
+        self.addCleanup(session.close)
+        lines = self.cfg["providers"][0]["lines"]
+        lines[-1] = dict(lines[-1], id="bridge-2", server="http://second")
+        routes = {"x": "http://second/x.m3u8", "y": "http://second/y.m3u8"}
+        self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(routes, dict.fromkeys(routes, "bridge-2"))
+        session.proc = object()
+        held = []
+        with mock.patch.object(session, "_kill", side_effect=lambda *a, **kw: held.append(h.busy_lines("p9"))):
+            try:
+                h.switch(5, 0, "p9", "y")
+            finally:
+                session.proc = None
+        self.assertEqual(held, [{"bridge", "bridge-2"}])
+        self.assertEqual((session.line_id, session.url), ("bridge-2", routes["y"]))
+        self.assertEqual(h.busy_lines("p9"), {"bridge-2"})
+        session.close()
+        self.assertEqual(h.busy_lines("p9"), set())
+
     def test_a_full_bridge_frees_only_the_bridge_line_never_a_plain_watch(self):
         from unittest import mock
         s = self.h.open("uuid-1", "ip", "ua")                   # the bridge's one tune
@@ -1283,6 +1562,8 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
             self.assertIsNone(self.h.open("uuid-2", "ip", "ua"))
             self.assertEqual(watch.call_args.kwargs["lines"], {("p9", "bridge")})
             self.assertEqual(vod.call_args.kwargs["lines"], {("p9", "bridge")})
+            watch.reset_mock()
+            self.cfg["providers"][0]["max_streams"] = 2  # the switch would give up the plain slot
             with self.assertRaises(ValueError):
                 self.h.switch(4, 0, "p9", "x")
             self.assertEqual(watch.call_args.kwargs["lines"], {("p9", "bridge")})

@@ -153,6 +153,49 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(guide.end(t20), 5 * H)
         self.assertEqual(guide.end(game("g", 0, sport="Cricket")), 9 * H)
 
+    def test_whole_card_ends_four_hours_after_the_main_broadcast(self):
+        card = dict(game("fight", NOW, league="l/box", teams=(), sport="Combat"), title="Devin Haney vs Liam Paro")
+        self.assertEqual(guide.end(card), NOW + 7 * H)    # no main broadcast found
+        timed = dict(card, main_start=NOW + 2 * H + 1800)
+        self.assertEqual(guide.end(timed), NOW + 6 * H + 1800)
+        self.assertEqual(guide.end(dict(card, main_start=NOW + 4 * H)), NOW + 8 * H)
+        self.assertEqual(guide.end(dict(timed, title="UFC 334 Main Card")), NOW + 4 * H)
+        self.assertEqual(guide.end(dict(timed, final=True)), NOW + 3 * H)
+        self.assertEqual(guide.end(dict(timed, stop=NOW + 2 * H)), NOW + 3 * H)
+        self.assertEqual(guide.end(dict(timed, timed=False)), NOW + 4 * H)
+        self.assertEqual(guide.end(dict(card, teams=game("g", NOW)["teams"])), NOW + 4 * H)
+        for part in ("Early Prelims", "Preliminaries", "Undercard", "Main Card", "Multiview", "Weigh-ins"):
+            self.assertEqual(guide.end(dict(card, title="UFC 334: " + part)), NOW + 4 * H, part)
+
+    def test_a_whole_card_estimate_does_not_pull_in_later_unrelated_parts(self):
+        card = game("fight", NOW, league="l/box", teams=(), sport="Combat")
+        parts = [dict(card, key="pre", title="North Hall Prelims"),
+                 dict(card, start=NOW + H, title="North Hall"),
+                 dict(card, key="other", start=NOW + 6 * H, title="South Hall Main Card")]
+        self.assertEqual(guide.cards(parts), {"pre": "pre", "fight": "pre"})
+
+    def test_only_an_open_card_uses_a_valid_broadcast_stop_without_overtime(self):
+        card = dict(game("fight", NOW, teams=(), sport="Combat"), title="UFC 334", main_start=NOW + 2 * H,
+                    guide_stop=NOW + 3 * H + 23)
+        for title in ("UFC 334", "UFC 334: Main Card"):
+            for stop in (NOW + 3 * H + 23, NOW + 13 * H):
+                g = dict(card, title=title, guide_stop=stop)
+                self.assertEqual(guide.estimated_card_end(g), stop)
+                self.assertEqual(guide.end(g), stop)
+        for stop in (NOW - H, NOW, NOW + 2 * H, "later", True, float("inf")):
+            self.assertEqual(guide.end(dict(card, guide_stop=stop)), NOW + 6 * H)
+        for changes in (dict(title="UFC 334: Prelims"), dict(stop=NOW + H), dict(final=True),
+                        dict(timed=False), dict(teams=game("g", NOW)["teams"]), dict(sport="Tennis")):
+            g = dict(card, **changes)
+            self.assertEqual(guide.end(g), guide.base_end(g))
+
+    def test_a_standalone_pre_show_releases_its_channel_at_the_ordinary_end(self):
+        card = game("show", NOW, league="l/aew", teams=(), sport="Combat")
+        for part in ("Buy-In", "Pre-Show", "Preview", "Analysis", "Post Show"):
+            show = dict(card, title="AEW Worlds End: " + part)
+            self.assertEqual(guide.end(show), guide.base_end(show), part)
+            self.assertEqual(guide.plan([show], cfg(("league", "l/aew")), NOW + 6 * H), {}, part)
+
     def test_a_final_game_ends_without_the_overtime_and_never_sooner(self):
         g = dict(game("g", NOW - H), final=True)                    # football: expected end NOW + 1 h, + 1 h overtime
         self.assertEqual((guide.end(g), guide.end(game("g", NOW - H))), (NOW + H, NOW + 2 * H))

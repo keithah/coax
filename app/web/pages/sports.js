@@ -7,7 +7,7 @@ import { api } from "../api.js";
 import { $, esc, icon, shortProvider, fmtAgo, fmtInt, emptyState, logo, openModal, switchHtml, toastError } from "../ui.js";
 
 const SOURCE = { espn: "ESPN", justwatch: "JustWatch", thesportsdb: "TheSportsDB" };
-// shortcut: a game without a stop time reads LIVE for 3 h after its start; drop it when every source sends a stop.
+// A game without a stop or a server estimate reads LIVE for 3 h after its start.
 const LIVE_FOR = 3 * 3600;
 const SESSIONS = [["practice", "Practice"], ["sprint", "Sprint"], ["qualifying", "Qualifying"], ["race", "Race"]];
 
@@ -568,10 +568,9 @@ export function scheduleHtml(d) {
   return `<div class="sp-days">${strip}</div>${st.picking ? '<p class="faint small sp-pad">Loading...</p>' : body}`;
 }
 
-// an untimed game (a date with no clock; start is 12:00 UTC of that date) is never LIVE; a game ESPN marks final is over
-const isLive = (g, now = Date.now() / 1000) => g.timed !== false && !g.final && g.start <= now && now < (g.stop || g.start + LIVE_FOR);
 // an untimed game's start is 12:00 UTC of its date: it is not over until that date is over everywhere (as Record allows)
-const isOver = (g, now = Date.now() / 1000) => !!g.final || now >= (g.stop || g.start + (g.timed === false ? 86400 : LIVE_FOR));
+const isOver = (g, now = Date.now() / 1000) => !!g.final || now >= (g.stop || g.estimated_end || g.start + (g.timed === false ? 86400 : LIVE_FOR));
+const isLive = (g, now = Date.now() / 1000) => g.timed !== false && g.start <= now && !isOver(g, now);
 const dateOnly = (ts, opts) => new Date(ts * 1000).toLocaleDateString([], { ...opts, timeZone: "UTC" });
 
 // The watch page in its own tab, on the game's best stream (the server picks HD before 4K).
@@ -671,9 +670,17 @@ const longWhen = (ts) => `${new Date(ts * 1000).toLocaleDateString([], { weekday
 // Teams with crests, the competition, the local start, what can be done now, the sources best first, and the switches.
 export function panelHtml(g) {
   const teams = [...(g.teams || [])].reverse();   // home first
+  const artwork = /^https?:\/\//i.test(g.image || "")
+    ? `<span class="sp-art"><img src="${esc(g.image)}" alt="" decoding="async" referrerpolicy="no-referrer" data-fb=""></span>` : "";
+  const description = g.desc ? g.desc.split(/\r?\n/).filter(Boolean).map((line) => {
+    const split = line.indexOf(" · ");
+    return split > 0 && /\bmatch\b/i.test(line.slice(0, split))
+      ? `<p><b>${esc(line.slice(0, split))}</b><br>${esc(line.slice(split + 3))}</p>`
+      : `<p>${esc(line)}</p>`;
+  }).join("") : "";
   const head = teams.length
     ? `<div class="sp-match">${teams.map((t) => `<div class="sp-side">${logo(t.logo, t.name, "logo-lg")}<b>${esc(t.name)}</b></div>`).join('<span class="sp-vs faint">v</span>')}</div>`
-    : `<div class="sp-match"><b>${esc(g.title)}</b></div>`;
+    : description ? "" : `<div class="sp-match"><b>${esc(g.title)}</b></div>`;
   const meta = `<p class="sp-meta small">${esc(g.league?.name || "")}${g.on?.length ? ` · On ${esc(onText(g, true))}` : ""}</p>`;
   let now;
   if (isLive(g)) now = `<span class="sp-live">LIVE</span><span class="faint small">since ${esc(clock(g.start))}</span>${g.watch
@@ -687,6 +694,7 @@ export function panelHtml(g) {
   const follow = [`<div class="sp-row"><span class="sp-name">${esc(g.league?.name || "")} <span class="faint small">${esc(g.league?.kind === "cup" ? "cup" : "league")}</span></span>${guideSwitch("league", g.league?.key || "", !!g.league?.in_guide)}</div>${sessionsHtml(g.league?.key || "", g.league?.sessions)}`,
     ...teams.map((t) => `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<span class="sp-name">${esc(t.name)}</span>${guideSwitch("team", t.key, !!t.in_guide)}</div>`)].join("");
   return `<div class="sp-panel">${head}${meta}<div class="sp-now">${now}</div>
+    ${artwork}${description ? `<div class="sp-desc">${description}</div>` : ""}
     <div class="sp-plabel">Sources, best first</div>${srcs}<div class="sp-plabel">Every game of</div><div class="sp-follow">${follow}</div></div>`;
 }
 

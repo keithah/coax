@@ -61,9 +61,9 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(a["streams"], [{"provider": "p1", "stream_id": "12"}, {"provider": "p2", "stream_id": "21"}])
         self.assertEqual(channels.held(), {"g1": 6000})
 
-    def test_a_game_with_only_4k_streams_keeps_them(self):
+    def test_a_game_with_only_4k_streams_keeps_its_number_without_a_feed(self):
         channels.plan(cfg(("league", "l/epl")), NOW, games=[game("g1", NOW + 2 * H, sources=[("p1", "11", "US: FOX 4K")])])
-        self.assertEqual(self.stored()["channels"]["6000"]["streams"], [{"provider": "p1", "stream_id": "11"}])
+        self.assertEqual(self.stored()["channels"]["6000"]["streams"], [])
 
     def test_channel_dict_has_every_key_the_readers_use(self):
         channels.plan(cfg(("league", "l/epl")), NOW, games=[game("g1", NOW + 2 * H, sources=[("p1", "12", "FOX")])])
@@ -220,6 +220,52 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(list(out), ["6000"])
         self.assertEqual(out["6000"]["game_key"], "prelims")
         self.assertEqual([p["key"] for p in out["6000"]["parts"]], ["early", "prelims", "main"])
+
+    def test_main_start_survives_a_missing_schedule_without_moving_the_full_card(self):
+        c = cfg(("league", "l/boxing"))
+        card = game("fight", NOW, league="l/boxing", teams=(), sport="Combat", title="Devin Haney vs Liam Paro")
+        card["main_start"] = NOW + 3 * H
+        channels.plan(c, NOW, games=[card])
+        channels.plan(c, NOW + H, games=[])
+        part, = self.stored()["channels"]["6000"]["parts"]
+        self.assertEqual((part["start"], part["main_start"]), (NOW, NOW + 3 * H))
+        self.assertEqual(channels.with_stored([])[0]["main_start"], NOW + 3 * H)
+
+    def test_saved_card_preserves_the_broadcast_end_and_takes_a_correction(self):
+        c = cfg(("league", "l/boxing"))
+        card = game("fight", NOW, league="l/boxing", teams=(), sport="Combat", title="Devin Haney vs Liam Paro")
+        card.update(main_start=NOW + 3 * H, guide_stop=NOW + 9 * H)
+        saved = channels.plan(c, NOW, games=[card])["6000"]
+        self.assertEqual((saved["start"], saved["end"]), (NOW, NOW + 9 * H))
+        self.assertEqual(channels.with_stored([])[0]["guide_stop"], NOW + 9 * H)
+        stop = NOW + 5 * H + 17
+        channels.plan(c, NOW + H, games=[dict(card, guide_stop=stop)])
+        saved = channels.plan(c, stop - 1, games=[])["6000"]
+        self.assertEqual((saved["end"], saved["parts"][0]["guide_stop"]), (stop, stop))
+        self.assertEqual(channels.plan(c, stop, games=[]), {})
+
+    def test_a_fight_cards_parts_keep_their_own_pictures_and_descriptions(self):
+        from app.guide import xmltv
+        c = cfg(("league", "l/ufc"))
+        c["lineups"] = [{"id": "main", "guide": "xmltv", "channels": []}]
+        prelims = game("first", NOW + H, league="l/ufc", teams=(), sport="Combat", title="UFC 334 Prelims")
+        main = dict(prelims, start=NOW + 3 * H, key="second", title="UFC 334 Main Card")
+        prelims["details"] = {"desc": "Early fights.", "image": "https://img/early.jpg"}
+        main["details"] = {"desc": "A championship bout.", "image": "https://img/main.jpg"}
+        for games in ([prelims, main], []):
+            channels.plan(c, NOW, games=games)
+            _, programs = xmltv.game_entries(c, "main", now=NOW)
+            self.assertEqual([(p.findtext("desc"), p.find("icon").get("src")) for p in programs[1:]],
+                             [("Early fights.", "https://img/early.jpg"), ("A championship bout.", "https://img/main.jpg")])
+
+    def test_retained_main_card_never_inherits_late_prelim_details(self):
+        c = cfg(("league", "l/ufc"))
+        main = game("main", NOW + 3 * H, league="l/ufc", teams=(), sport="Combat", title="UFC 334 Main Card")
+        prelims = dict(main, start=NOW + H, key="first", title="UFC 334 Prelims", details={"desc": "Early fights."})
+        for games in ([main], [prelims, main], [prelims]):
+            card = channels.plan(c, NOW, games=games)["6000"]
+        self.assertEqual(card["game_key"], "main")
+        self.assertEqual([p.get("info", {}).get("desc") for p in card["parts"]], ["Early fights.", None])
 
     def test_overflow_rings_the_bell_once_per_game(self):
         many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(51)]

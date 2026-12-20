@@ -117,7 +117,28 @@ def fetch(provider):
     raise ProviderError("unknown provider type %r" % kind)
 
 
-def refresh(provider):
+# Serializes the final configuration check and local writes with provider edits.
+# Network reads use only the existing per-provider refresh lock.
+publication_lock = threading.RLock()
+
+
+class StaleRefresh(ProviderError):
+    """The configuration changed during a read. Discard the obsolete result."""
+
+
+def _check_fastchannels_settings(provider, get_config):
+    """Called under publication_lock before accepting either a catalog or a failure."""
+    if not get_config:
+        return
+    from . import fastchannels
+    current = next((p for p in get_config()["providers"] if p["id"] == provider["id"]), None)
+    if (not current or current.get("type") != "fastchannels"
+            or fastchannels.base(current) != fastchannels.base(provider)
+            or fastchannels.bridge_settings(current) != fastchannels.bridge_settings(provider)):
+        raise StaleRefresh("FastChannels settings changed during refresh") from None
+
+
+def refresh(provider, get_config=None):
     """Download, cache atomically, and return the catalog plus a change report.
 
     Returned dict is the cached catalog plus:
@@ -130,15 +151,28 @@ def refresh(provider):
     if not provider_id:
         raise ProviderError("provider has no id")
     with _lock_for(provider_id):
-        fresh = fetch(provider)
-        previous = load(provider_id)
-        if not fresh.get("streams") and (previous or {}).get("streams"):
-            # A panel hiccup can answer an empty list; never trade a good catalog for it.
-            raise ProviderError("provider returned no streams; keeping the previous list")
-        if fresh.get("categories_missing") and any(g != xtream.UNCATEGORIZED for g in (previous or {}).get("groups") or []):
-            # Every stream would land in Uncategorized: selected groups would empty and new streams in them would
-            # never be auto-added. A panel that never had categories still refreshes.
-            raise ProviderError("provider returned no categories; keeping the previous list")
+        pending = {}
+        is_fc = provider.get("type") == "fastchannels"
+        try:
+            if is_fc:
+                from . import fastchannels
+                fresh = fastchannels.fetch_catalog(provider, save=False, pending=pending)
+            else:
+                fresh = fetch(provider)
+            previous = load(provider_id)
+            if not fresh.get("streams") and (previous or {}).get("streams"):
+                # A panel hiccup can answer an empty list; never trade a good catalog for it.
+                raise ProviderError("provider returned no streams; keeping the previous list")
+            if fresh.get("categories_missing") and any(g != xtream.UNCATEGORIZED for g in (previous or {}).get("groups") or []):
+                # Every stream would land in Uncategorized: selected groups would empty and new streams in them would
+                # never be auto-added. A panel that never had categories still refreshes.
+                raise ProviderError("provider returned no categories; keeping the previous list")
+        except Exception:
+            # An old server's error must not put its replacement into scheduler backoff.
+            if is_fc:
+                with publication_lock:
+                    _check_fastchannels_settings(provider, get_config)
+            raise
         catalog = {"fetched_at": now_iso(), "groups": fresh["groups"], "streams": fresh["streams"]}
         # HDHomeRun: the cap the hub tunes by (hub._provider_cap); a discover that failed (0) keeps the last one
         # ... but never another device's: the count is kept only while the address is the same
@@ -151,7 +185,13 @@ def refresh(provider):
             expires = xtream.expiry((previous or {}).get("expires"))   # the read failed this time: keep the last one
         if expires:
             catalog["expires"] = expires   # Xtream plan expiry (Unix time)
-        atomic_write_json(cache_path(provider_id), catalog)
+        if pending:
+            with publication_lock:
+                _check_fastchannels_settings(provider, get_config)
+                fastchannels.publish_routes(provider_id, pending,
+                                            lambda: atomic_write_json(cache_path(provider_id), catalog))
+        else:
+            atomic_write_json(cache_path(provider_id), catalog)
         if fresh.get("vod") is not None:
             from . import vod
             try:
