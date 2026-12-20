@@ -153,16 +153,16 @@ def _streams(parts, config, fc_catalogs=None, candidates=None):
     seen, found, proven = set(), [], set()
     proof_at, guess_at = {}, {}
     named = False
-    for g in parts:
+    for pi, g in enumerate(parts):
         for i, s in enumerate(g.get("sources") or []):
             k = (str(s.get("provider")), str(s.get("stream_id")))
             if s.get("stream_id") in (None, "") or k in off or is_uhd(s):
                 continue
             if s.get("evidence") is True:
                 proven.add(k)
-                proof_at.setdefault(k, i)
+                proof_at.setdefault(k, (pi, i))
             elif "evidence" in s:
-                guess_at.setdefault(k, i)
+                guess_at.setdefault(k, (pi, i))
             named = named or "evidence" in s
             if k in seen:
                 continue
@@ -180,10 +180,10 @@ def _streams(parts, config, fc_catalogs=None, candidates=None):
         def merge_key(s):
             k = (str(s.get("provider")), str(s.get("stream_id")))
             if k in proven:
-                return 0, order.get(k[0], len(order)), proof_at.get(k, 0)
+                return 0, order.get(k[0], len(order)), proof_at.get(k, (len(parts), 0))
             if "evidence" not in s:
                 return 1, pos[id(s)]
-            return 2, order.get(k[0], len(order)), guess_at.get(k, 0)
+            return 2, order.get(k[0], len(order)), guess_at.get(k, (len(parts), 0))
 
         found.sort(key=merge_key)
     refs = [{"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))} for s in found]

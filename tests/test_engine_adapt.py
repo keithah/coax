@@ -679,10 +679,14 @@ class GoneTest(unittest.TestCase):
         with self.assertRaises(Gone) as caught:
             ns["playlist_fetch"](sock, "http://s/variant.m3u8")
         self.assertTrue(getattr(caught.exception, "_coax_playlist", False))
-        sock = SimpleNamespace(get=Mock(return_value=SimpleNamespace()))
+        sock = SimpleNamespace(get=Mock(return_value=SimpleNamespace(url="http://s/final.m3u8")))
         with self.assertRaises(Gone) as caught:
             ns["playlist_fetch"](sock, "http://s/variant.m3u8")
         self.assertTrue(getattr(caught.exception, "_coax_playlist", False))
+        ns = extract("hlsloop", {"playlist_fetch"}, {"grab": lambda *a, **k: b"#EXTM3U\n"})
+        resp = SimpleNamespace(url="http://s/final.m3u8")
+        sock = SimpleNamespace(get=Mock(return_value=resp))
+        self.assertEqual(ns["playlist_fetch"](sock, "http://s/variant.m3u8"), ("http://s/final.m3u8", b"#EXTM3U\n"))
         # The real init-segment fetch is not wrapped by playlist_fetch: its exception has no refresh tag.
         tree = ast.parse(engine_source("hlsloop"))
         init = next(n for n in ast.walk(tree) if isinstance(n, ast.Assign)
@@ -693,6 +697,55 @@ class GoneTest(unittest.TestCase):
         with self.assertRaises(Gone):
             exec(compile(ast.Module([init], type_ignores=[]), "hlsloop", "exec"), init_ns)
         self.assertFalse(hasattr(err, "_coax_playlist"))
+
+    def test_main_loop_resolves_relative_playlist_and_segment_urls_from_playlist_url(self):
+        import urllib.parse
+        from unittest.mock import Mock
+
+        tree = ast.parse(engine_source("hlsloop"))
+        main_loop = next(n for n in reversed(tree.body) if isinstance(n, ast.While))
+        try_node = next(n for n in main_loop.body if isinstance(n, ast.Try))
+        start = next(i for i, st in enumerate(try_node.body)
+                     if isinstance(st, ast.Assign)
+                     and any(isinstance(t, ast.Name) and t.id == "playlist_url" for t in ast.walk(st)))
+        seg_loop = next(st for st in try_node.body[start:] if isinstance(st, ast.For)
+                        and isinstance(st.target, ast.Name) and st.target.id == "x")
+        end = try_node.body.index(seg_loop, start) + 1
+        body = try_node.body[start:end]
+        wrapper = ast.parse("for _ in [0]:\n    pass").body[0]
+        wrapper.body = body
+        code = compile(ast.Module([wrapper], type_ignores=[]), "hlsloop", "exec")
+
+        def run(url, data):
+            seen = {}
+
+            def fake_fetch(sock, address):
+                seen["address"] = address
+                return url, data.encode()
+
+            class Resp:
+                pass
+
+            ns = {"playlist_fetch": fake_fetch, "s": Resp(), "media": None, "cur": "http://s/configured.m3u8",
+                  "up": urllib.parse, "bw": re.compile(r"BANDWIDTH=(\d+)"), "MH": [0], "mono": lambda: 1.0,
+                  "ph": 0, "PHG": [None, False], "Qs": [60], "wlead": 0, "stalled": False,
+                  "log": lambda *a: None, "handoff": lambda *a: None, "PXE": [-1e9], "time": Mock(),
+                  "keypick": lambda old, new, prev: new, "attrs": lambda x: {}, "sticky": None,
+                  "segs": [], "seq": 0, "hasseq": False, "tgt": 10, "key": None, "mp": None,
+                  "br": None, "pe": {}, "dur": 0.0, "px": "", "drms": lambda: [],
+                  "logins": None}
+            exec(code, ns)
+            return ns, seen
+
+        ns, seen = run("http://s/redirect/master.m3u8",
+                       "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\n/hls/variant.m3u8\n")
+        self.assertEqual(ns["media"], "http://s/hls/variant.m3u8")
+        self.assertEqual(seen["address"], "http://s/configured.m3u8")
+        ns, seen = run("http://s/redirect/variant.m3u8",
+                       "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:6,\nseg1.ts\n")
+        self.assertEqual(ns["media"], "http://s/redirect/variant.m3u8")
+        self.assertEqual(ns["segs"][0]["u"], "http://s/redirect/seg1.ts")
+        self.assertEqual(seen["address"], "http://s/configured.m3u8")
 
     def test_segment_gone_escapes_first_fetch_but_can_be_skipped_after_failed_handoff(self):
         from types import SimpleNamespace
@@ -801,6 +854,11 @@ class CharonColdStartTest(unittest.TestCase):
                       cold_empty=lambda *args: False, rwait=lambda ra, sent: 1, **helpers)
         exec(compile(test, "tsloop", "exec"), run_ns)
         handoff.assert_not_called()
+        # At 9 s the reconnect wait still keeps the 1 s left of the 10 s cold-start grace (not the 0.2 s floor).
+        run_ns.update(err=2, e0=0, handoff=Mock(), time=Mock(), log=Mock())
+        exec(compile(test, "tsloop", "exec"), run_ns)
+        run_ns["handoff"].assert_not_called()
+        self.assertEqual(run_ns["time"].sleep.call_args[0][0], 1.0)
         run_ns.update(vs=1, handoff=Mock(), time=Mock(), log=Mock(), err=0, e0=None)
         exec(compile(test, "tsloop", "exec"), run_ns)
         run_ns["handoff"].assert_called_once()

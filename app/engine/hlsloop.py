@@ -834,7 +834,7 @@ def playlist_fetch(sock, address):
     """Fetch a playlist (with its cap and deadline), marking only its HTTP failures for the derived-playlist refresh."""
     try:
         r = sock.get(address, timeout=(5, 10), stream=True)
-        return grab(r, 30, 2000000)
+        return r.url, grab(r, 30, 2000000)
     except Exception as e:
         e._coax_playlist = True
         raise
@@ -1240,7 +1240,7 @@ def probe(u, socks=None):
                 v = [l.strip() for l in t.splitlines() if l.strip() and (not l.startswith("#"))]
                 if not v:
                     return False
-                r = s.get(up.urljoin(r.url, v[0]), timeout=(2, 3), stream=True, **px)
+                r = s.get(up.urljoin(playlist_url, v[0]), timeout=(2, 3), stream=True, **px)
                 t = grab(r, 6, 2000000).decode("utf-8", "replace")
             if "#EXTINF" in t:
                 return "#EXT-X-ENDLIST" not in t
@@ -1875,7 +1875,7 @@ if rstk:
 while not gone():
     rb = mono()
     try:
-        playlist = playlist_fetch(s, media or cur)
+        playlist_url, playlist = playlist_fetch(s, media or cur)
         L = [x.strip() for x in playlist.decode("utf-8", "replace").splitlines() if x.strip()]
         if not L or not L[0].startswith("#EXTM3U"):
             raise ValueError("response is not an m3u8 playlist")
@@ -1886,7 +1886,7 @@ while not gone():
                 MH[0] = 0
                 media = None
                 raise ValueError("master playlist does not lead to a media playlist")
-            media = up.urljoin(r.url, max(v)[1])
+            media = up.urljoin(playlist_url, max(v)[1])
             continue
         MH[0] = 0
         if "#EXT-X-ENDLIST" in L:
@@ -1918,7 +1918,7 @@ while not gone():
             continue
         PHG[0] = None
         PHG[1] = False
-        media = r.url
+        media = playlist_url
         seq = 0
         hasseq = False
         tgt = 10
@@ -1938,10 +1938,10 @@ while not gone():
                 tgt = max(float(x[22:]), 1)
             elif x.startswith("#EXT-X-KEY:"):
                 a = attrs(x)
-                k = None if a.get("METHOD", "NONE") == "NONE" else (a.get("METHOD"), up.urljoin(r.url, a.get("URI", "")), a.get("IV"), a.get("KEYFORMAT") or "")
+                k = None if a.get("METHOD", "NONE") == "NONE" else (a.get("METHOD"), up.urljoin(playlist_url, a.get("URI", "")), a.get("IV"), a.get("KEYFORMAT") or "")
                 key = keypick(key, k, pkey)
             elif x.startswith("#EXT-X-MAP:"):
-                mp = up.urljoin(r.url, attrs(x)["URI"])
+                mp = up.urljoin(playlist_url, attrs(x)["URI"])
             elif x.startswith("#EXT-X-BYTERANGE:"):
                 br = x[17:]
             elif x.startswith("#EXTINF:"):
@@ -1950,7 +1950,7 @@ while not gone():
                 except ValueError:
                     dur = 0.0
             elif not x.startswith("#"):
-                u = up.urljoin(r.url, x)
+                u = up.urljoin(playlist_url, x)
                 pth = up.urlsplit(u).path
                 b = None
                 if br:

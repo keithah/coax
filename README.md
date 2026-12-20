@@ -106,7 +106,7 @@ Channel names, providers and logos below are made up for the demo.
 - **FastChannels as a provider**: its TVE and FAST channels play with no stream limit, with your IPTV provider as the backup. See [FastChannels](#fastchannels).
 - **HDHomeRun as a provider**: your antenna channels first, with FastChannels and IPTV as backups. See [HDHomeRun](#hdhomerun).
 - **Provider priority**: the order of the Providers page decides which provider's stream plays first and which
-  ones back it up (for example HDHomeRun, then FastChannels, then IPTV).
+  ones back it up (for example HDHomeRun, then FastChannels, then IPTV); game channels keep their matched order.
 - **Group selection** like Dispatcharr: pick which provider groups to bring in from a searchable checklist.
 - **Connection pools**: several lines (logins) per provider, each with its own max streams. A tune takes the
   first stream of the channel that has a free line, across providers.

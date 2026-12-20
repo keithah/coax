@@ -283,6 +283,11 @@ class ChannelsTest(unittest.TestCase):
                                       {"provider": "p1", "stream_id": "y", "name": "Y", "evidence": True}]}]
         streams = channels._streams(same_provider, cfg(("league", "l/ufc")))
         self.assertEqual([r["stream_id"] for r in streams], ["x", "y", "z", "w"])
+        # Same-provider proofs in different parts use part order, then within-part position.
+        across_parts = [{"sources": [{"provider": "p1", "stream_id": "b", "name": "B", "evidence": True}]},
+                        {"sources": [{"provider": "p1", "stream_id": "a", "name": "A", "evidence": True}]}]
+        streams = channels._streams(across_parts, cfg(("league", "l/ufc")))
+        self.assertEqual([r["stream_id"] for r in streams], ["b", "a"])
 
     def test_main_start_survives_a_missing_schedule_without_moving_the_full_card(self):
         c = cfg(("league", "l/boxing"))
