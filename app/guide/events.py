@@ -545,7 +545,7 @@ def _hits(match):
 SPORTSDB_RETRY = 24 * 3600  # a name TheSportsDB did not know is asked again after this long
 SPORTSDB_RECHECK = 6 * 3600  # a card near its start can get new opponents, venue or artwork
 SPORTSDB_NAMES = 6          # new names asked per guide rebuild: the free key allows about 30 requests a minute
-SPORTSDB_AGAIN = 2          # and names asked again after a miss, counted apart so they never crowd out new ones
+SPORTSDB_AGAIN = 2          # repeat lookups per source, counted apart from new names or pages
 SPORTSDB_KEPT = 3 * 86400   # an answer is kept this long after it was last wanted
 _SPORTSDB_LOCK = threading.Lock()
 _NOT_A_NAME = {"v", "vs", "at", "the", "and", "hd", "live"}
@@ -564,6 +564,7 @@ class Sportsdb:
         self.clean = clean or (lambda text: "" if "://" in text else text)    # Logins.text: no address, no login
         self.key, self.offline, self.get_json = str(key or "").strip(), offline or not str(key or "").strip(), get_json
         self._asked, self._again, self._down, self._kept = 0, 0, False, None
+        self._rechecks = 0     # known listings leave at least one of SPORTSDB_AGAIN for a miss
 
     @staticmethod
     def _path():
@@ -646,8 +647,10 @@ class Sportsdb:
             again = row is not None and ((near and age >= SPORTSDB_RECHECK)
                                          or (not old and age >= SPORTSDB_RETRY))
             if (not self.offline and not self._down and len(self._words(name)) >= 2
+                    and (not old or self._rechecks < SPORTSDB_AGAIN - 1)
                     and ((row is None and self._asked < SPORTSDB_NAMES) or (again and self._again < SPORTSDB_AGAIN))):
                 self._asked, self._again = self._asked + (row is None), self._again + again
+                self._rechecks += bool(old)
                 try:
                     fresh = self._ask(name, when)
                     if old and fresh and old.get("id") and old["id"] == fresh["id"] and old["name"] == fresh["name"]:

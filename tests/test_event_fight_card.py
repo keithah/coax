@@ -274,6 +274,24 @@ class FightCardTests(unittest.TestCase):
                 second.event(p, later)
         self.assertEqual((second._again, second._asked), (events.SPORTSDB_AGAIN, 1))
 
+    def test_rechecking_known_cards_leaves_a_retry_for_a_miss_in_either_order(self):
+        start = NOW + datetime.timedelta(hours=7)
+        yesterday = NOW - datetime.timedelta(days=1)
+        for cup, order in (("Otter", [0, 1, 2]), ("Vole", [2, 0, 1])):
+            slots = [{"kind": "event", "event": "%s Cup %d" % (cup, i), "start": start} for i in range(10)]
+            cards = [{"strEvent": p["event"], "strTimestamp": start.isoformat()} for p in slots]
+            with mock.patch.object(events, "clock", return_value=yesterday):
+                first = events.Sportsdb("k", get_json=lambda url: {"event": cards[:2]})
+                self.assertEqual([bool(first.event(p, yesterday)) for p in slots[:3]], [True, True, False])
+
+            fetch = mock.Mock(return_value={"event": [dict(c, strVenue="New Hall") for c in cards]})
+            second = events.Sportsdb("k", get_json=fetch)
+            found = {i: second.event(slots[i], NOW) for i in order}
+            self.assertIsNotNone(found[2])     # yesterday's miss gets another chance
+            self.assertEqual((found[0]["place"], found[1]["place"]), ("New Hall", ""))
+            self.assertEqual([bool(second.event(p, NOW)) for p in slots[3:]], [True] * 6 + [False])
+            self.assertEqual(fetch.call_count, 8)
+
     def test_an_existing_card_can_still_pick_up_the_schedules_picture(self):
         stream = {"stream_id": "10", "group": "Events", "name": "PPV 03: UFC 334 Main Card @ 12 Dec 10:00 PM ET"}
         cfg = config()

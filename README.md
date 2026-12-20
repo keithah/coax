@@ -2694,9 +2694,9 @@ not save the group without one.
   coax has read the card's day. With a
   TheSportsDB key in Settings, an event that only its name describes (a boxing card, a fight night) takes
   TheSportsDB's description, picture and venue when it lists the event that day. Each full guide rebuild checks
-  up to six new names and rechecks up to two. From a day before a timed event until six hours after its start,
-  coax can check again after six hours, even if it found the event earlier. That lets late additions to a fight
-  card reach the guide. A timed slot for a numbered
+  up to six new names and rechecks up to two. At least one recheck is reserved for a name TheSportsDB missed.
+  From a day before a timed event until six hours after its start, coax can check again after six hours, even
+  if it found the event earlier. That lets late additions to a fight card reach the guide. A timed slot for a numbered
   BKB card checks [BKB's schedule](https://bkbbareknuckle.com/schedule/) first for the headliners and venue.
   The card number, date and any fighters named in the slot must agree. A fight card neither
   knows (bare knuckle, PFL, RIZIN, the boxing promoters) is looked up in the [WhoFights](https://whofights.com)
