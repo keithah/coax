@@ -335,11 +335,47 @@ console.log(JSON.stringify(body));""")
         self.assertIn("data-fc", fc)
         self.assertIn("[data-lines]", src)
 
-    def test_superseded_refresh_has_no_stream_count(self):
+    def test_bridge_editor_add_remove_and_collect(self):
+        src = source("providers.js")
+        click = src[src.index('    if (e.target.closest("[data-add-bridge]"))'):src.index('    const t = e.target.closest("[data-type]")')]
+        collect = src[src.index('$$("[data-bridge]", el).map'):src.index(' } : {}),', src.index('$$("[data-bridge]", el).map'))]
+        row = re.search(r"^function bridgeRow\(.*?^}\n", src, re.S | re.M).group(0)
+        result = run(self.PROVIDER_STUBS + row + """
+let focus = "", rows = [];
+const el = {}, add = {focus: () => focus = "add"};
+const list = {
+  get childElementCount() { return rows.length; },
+  get lastElementChild() { return rows.at(-1); },
+  insertAdjacentHTML(_, html) {
+    const index = rows.length;
+    const input = {value: "http://host/" + index, focus: () => focus = input.value};
+    const button = {setAttribute: (_, label) => button.label = label};
+    rows.push({button, querySelector: () => input, "[data-url]":input, "[data-format]":{value:"ts"},
+      "[data-tunes]":{value:"2"}, remove() { rows.splice(rows.indexOf(this), 1); },
+      get nextElementSibling() {return rows[rows.indexOf(this)+1];}});
+  }
+};
+const $ = (sel, node) => sel === "#fBridges" ? list : sel === "[data-add-bridge]" ? add : node[sel];
+const $$ = (sel) => sel === "[data-bridge]" ? rows : rows.map(r => r.button);
+function press(action) {
+  const e = {target:{closest: sel => sel === "[data-bridge]" ? rows[0] : sel === "[data-"+action+"-bridge]"}};
+""" + click + """
+}
+press("add"); press("add"); press("remove");
+const data = """ + collect + """;
+const kept = [focus, rows[0].button.label, data];
+press("remove");
+console.log(JSON.stringify([...kept,focus]));
+""")
+        self.assertEqual(result, ["http://host/1", "Remove bridge 1",
+                                  [{"url": "http://host/1", "max_streams": 2, "format": "ts"}], "add"])
+
+
+    def test_running_refresh_has_no_stream_count(self):
         fn = re.search(r"^function drawRefresh\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
         html = run(self.PROVIDER_STUBS + "const el = {}, root = {}, $ = () => el;" + fn +
-                   'drawRefresh({p1:{provider:"p1",state:"superseded"}});console.log(JSON.stringify(el.innerHTML));')
-        self.assertIn("Settings changed", html)
+                   'drawRefresh({p1:{provider:"p1",state:"running"}});console.log(JSON.stringify(el.innerHTML));')
+        self.assertIn("Reading catalog", html)
         self.assertNotIn("undefined streams", html)
 
     def test_provider_address_hides_credentials_and_query(self):

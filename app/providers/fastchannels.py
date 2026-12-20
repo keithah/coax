@@ -56,6 +56,7 @@ def _abs_url(root, play):
     return root.rstrip("/") + "/" + play.lstrip("/")
 
 import requests
+import urllib3
 
 from . import catalog, m3u
 from .net import RETRY_STATUSES, ProviderError, get, get_json, read_body
@@ -267,6 +268,9 @@ def publish_routes(pid, changes, commit_catalog=None):
         state = load_state(pid)
         changed = any(state[key] != value for key, value in changes.items())
         if changed:
+            # A tune must keep reading the committed routes while the two files are replaced.
+            # Seed a cold cache before writing so a failed catalog commit cannot expose staged URLs.
+            _bridged.setdefault(str(pid), BridgeRoutes(state["bridged"], state["bridge_lines"]))
             save_state(pid, dict(state, **changes))
         if commit_catalog:
             try:
@@ -320,7 +324,7 @@ def _playlist_body(fetch, label):
         resp = fetch()
         try:
             return read_body(resp, time.monotonic() + PLAYLIST_DEADLINE, label, m3u.DOWNLOAD_CAP)
-        except requests.RequestException:
+        except (requests.RequestException, urllib3.exceptions.HTTPError, OSError):
             # A dropped connection mid-body: retry the pair once. ProviderError (deadline, size cap) is
             # deterministic, so it propagates without a wasted second attempt.
             if attempt:
@@ -334,7 +338,7 @@ def _playlist_body(fetch, label):
 def bridge_entries(provider, line):
     url = playlist_url(line)
     # Streamed and capped (Dec 2026 review): resp.content would read a hostile bridge's endless body whole.
-    body = _playlist_body(lambda: get(url, provider, label="DRM bridge playlist", stream=True),
+    body = _playlist_body(lambda: get(url, provider, label="DRM bridge playlist", stream=True, sensitive_url=True),
                           "DRM bridge playlist")
     if not body.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
         # An error or proxy page, or a bridge still starting: not a list of no channels.

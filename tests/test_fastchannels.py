@@ -406,6 +406,15 @@ class CatalogTests(unittest.TestCase):
             self.assertTrue(stream["url"].endswith(path))
             self.assertEqual(providers.stream_format(self.provider, stream), "hls")
 
+    def test_signed_bridge_failure_omits_url_from_logs_and_errors(self):
+        self.with_bridge(None)
+        self.provider["lines"][-1].update(playlist=True, server="https://example.org/private-path?sig=private-key")
+        error = net.requests.ConnectionError("failed /private-path?sig=private-key")
+        with patch.object(net.requests, "get", side_effect=error), self.assertLogs("coax.providers") as logs:
+            _, _, _, message = fastchannels._routes(self.provider, [], fastchannels.load_state("p9"), {})
+        self.assertIn("ConnectionError", message)
+        self.assertNotIn("private-", message + "".join(logs.output))
+
     def test_generic_playlist_numeric_path_format_and_invalid_port(self):
         body = self.BRIDGE_M3U.replace("http://wvb.local:8765/fc/s/tv/playlist.m3u8",
                                       "http://remote/play/sports/99999.ts")
@@ -459,9 +468,11 @@ class CatalogTests(unittest.TestCase):
         for target in (catalog.cache_path("p9"), fastchannels.state_path("p9")):
             def fail(path, data):
                 if path == target:
+                    self.assertEqual(fastchannels.bridged(self.provider), routes)
                     raise OSError("disk unavailable")
                 write(path, data)
             self.serve_pages()
+            fastchannels.forget_bridged("p9")
             with patch.object(catalog, "atomic_write_json", side_effect=fail), self.assertRaises(OSError):
                 catalog.refresh(self.provider)
             self.assertEqual(catalog.load("p9"), previous)

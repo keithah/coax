@@ -82,6 +82,7 @@ def refresh_provider(provider, on_refresh=None, get_config=None):
         result = catalog.refresh(provider, get_config=get_config) if get_config else catalog.refresh(provider)
     except catalog.StaleRefresh:
         # An edit superseded this snapshot. Keep the previous result and retry on the next due pass.
+        log.info("provider %s refresh superseded by a configuration change", pid)
         return dict(summary, stale=True)
     except Exception as exc:  # noqa: BLE001 - a refresh must never take the server down
         from .net import redact, secrets_of
