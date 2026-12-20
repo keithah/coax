@@ -84,7 +84,7 @@ DVR_FAIL = 60.0               # after a failed read the next one waits this long
 # "Watching ch7.1 from Den (Remux Running: 5s): ..." and, for an M3U source, "Watching ch4001 ESPN 2 from Den: buf=0%"
 WATCHING = re.compile(r"^Watching ch\S+.*? from .")
 _dvr = {"at": 0.0, "busy": False, "watchers": {}, "maps": {}, "_list_maps": {}, "_game_rows": {},
-        "maps_at": 0.0, "failed_at": 0.0, "down": False}
+        "maps_at": 0.0, "failed_at": 0.0, "down": False, "game_error": False}
 
 
 def dvr_watchers(cfg, lineup_ids, start=None):
@@ -155,20 +155,36 @@ def dvr_read(cfg, devices, call=None):
                 from app.sports import channels as games
                 game_ids = {str(ch.get("number")): int(ch["id"]) for ch in games.channels()
                             if str(ch.get("id") or "").isdigit()}
+                _dvr["game_error"] = False
             except Exception as exc:  # noqa: BLE001 - keep matching ordinary channels
-                log.info("viewers: could not read game channel ids (%s)", type(exc).__name__)
+                if not _dvr.get("game_error"):
+                    log.info("viewers: could not read game channel ids (%s); trying again later",
+                             type(exc).__name__)
+                    _dvr["game_error"] = True
                 game_ids = {}
             for d, rows in (_dvr["_game_rows"] or {}).items():
                 for number, number_id in rows.items():
                     if number_id in game_ids:
                         maps.setdefault(d, {})[number] = game_ids[number_id]
-            # A new game can use a number the cached channel list did not have yet; match live stream numbers
-            # against the current game store too, so its viewer appears at once instead of after the cache TTL.
-            for stream in streams:
-                tuner = stream.get("tuner") or {}
-                d, number = str(tuner.get("device_id") or ""), str(tuner.get("channel") or "")
-                if d in maps and number not in maps[d] and number in game_ids:
-                    maps[d][number] = game_ids[number]
+            # A new game can use a number the cached channel list did not have yet, and a game takes a pool
+            # number from an ordinary channel that list still shows. Match live streams only on DVR sources
+            # that list game channels, so an ordinary channel on another source is never credited to a game.
+            if game_ids:
+                try:
+                    from app.channels_dvr import device_id
+                    from app.guide import output
+                    game_devices = {device_id(lineup.get("id"), "ts") for lineup in cfg.get("lineups") or []
+                                    if output.carries_games(lineup)
+                                    and not output.lineup_direct_hls(cfg, lineup.get("id"))}
+                except Exception as exc:  # noqa: BLE001 - the cached game rows still match
+                    log.info("viewers: could not read lineups for game channels (%s)", type(exc).__name__)
+                    game_devices = set()
+                game_devices |= set(_dvr["_game_rows"] or {})
+                for stream in streams:
+                    tuner = stream.get("tuner") or {}
+                    d, number = str(tuner.get("device_id") or ""), str(tuner.get("channel") or "")
+                    if d in game_devices and d in maps and number in game_ids:
+                        maps[d][number] = game_ids[number]
             _dvr["maps"] = maps
             found = watchers_from(streams, call("/dvr/clients/info") or [], maps)
     except Exception as exc:  # noqa: BLE001 - Status shows the DVR's own connection when this fails

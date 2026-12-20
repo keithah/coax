@@ -32,7 +32,8 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(started, ["192.168.1.20"])
 
     def test_dvr_watchers_are_matched_by_the_dvrs_own_numbers_and_never_waited_for(self):
-        cfg = {"channels_dvr": {"url": "http://dvr"}}
+        cfg = {"channels_dvr": {"url": "http://dvr"},
+               "lineups": [{"id": "main", "guide": "xmltv"}, {"id": "other", "guide": "gracenote"}]}
         viewers._dvr.update(at=0.0, busy=False, watchers={}, maps={}, maps_at=0.0)
         started = []
         self.assertEqual(viewers.dvr_watchers(cfg, ["main"], start=lambda *a: started.append(a)), {})
@@ -73,6 +74,7 @@ class ViewerTests(unittest.TestCase):
                                               call=lambda path: new_stream if path == "/dvr/activity"
                                               else answers[path]), {900000102: want[900000100]})
             # An ordinary channel already mapped on another device keeps its id even if its number is a live game.
+            games.return_value = [{"id": "900000100", "number": "6000"}]
             with_other = dict(answers)
             with_other["/dvr/activity"] = dict(answers["/dvr/activity"], streams=[
                 stream("M3U-coaxother", "6000", "Den")])
@@ -80,8 +82,18 @@ class ViewerTests(unittest.TestCase):
             viewers._dvr["maps_at"] = 0.0
             self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain", "M3U-coaxother"], call=with_other.__getitem__),
                              {3: [{"name": "Den", "ip": "192.168.1.20", "device": "AppleTV14,1", "platform": "tvOS 27"}]})
+            # A live game takes its pool number from a stale ordinary row on the game-carrying source.
+            stale = dict(answers)
+            stale["/dvr/activity"] = dict(answers["/dvr/activity"], streams=[
+                stream("M3U-coaxmain", "6000", "Em House")])
+            stale["/devices/M3U-coaxmain/channels"] = [
+                {"ID": "coax-2", "GuideNumber": "4001"}, {"ID": "coax-3", "GuideNumber": "6000"}]
+            viewers._dvr["maps_at"] = 0.0
+            self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=stale.__getitem__),
+                             {900000100: want[900000100]})
             # Missing game row and a failing game store leave ordinary channels mapped.
             games.return_value = []
+            viewers._dvr["maps_at"] = 0.0
             self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=answers.__getitem__), {2: want[2]})
             self.assertIsNone(viewers.channel_of("M3U-coaxmain", "6000"))
             games.side_effect = RuntimeError("store down")
