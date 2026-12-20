@@ -1391,6 +1391,7 @@ if rcur:
 bw = re.compile("(?<![A-Z-])BANDWIDTH=(\\d+)")
 media = None
 err = 0
+gone_streak = 0
 e0 = None
 gap = xgap
 fresh = mono()
@@ -2047,7 +2048,9 @@ while not gone():
                 except Exception as e:
                     d = None
                     if getattr(getattr(e, "response", None), "status_code", 0) == 410:
-                        raise  # let the input handler try a backup before retrying the same URL
+                        if not stalled:
+                            raise  # first 410 goes straight to handoff
+                        break  # no usable backup: keep the normal missing-segment skip path
                     log("segment %d: %s" % (n, e))
                     if getattr(getattr(e, "response", None), "status_code", 0) in BUSY:
                         rb = mono() + 2
@@ -2124,6 +2127,7 @@ while not gone():
             ns += 1
             last = n
             bad.discard(n)
+            gone_streak = 0
             seen.append(q["p"])
             gap = None
             got = mono()
@@ -2188,6 +2192,12 @@ while not gone():
             e0 = mono()
         rs = getattr(e, "response", None)
         c = getattr(rs, "status_code", 0)
+        if c == 410:
+            # Two live playlists can both point at expired segments. Only delivered media
+            # clears this backoff, since a successful playlist probe proves no video.
+            if gone_streak:
+                time.sleep(min(gone_streak, 5))
+            gone_streak += 1
         if c == 410 or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
             handoff("HTTP 410 Gone" if c == 410 else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
