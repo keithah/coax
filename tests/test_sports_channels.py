@@ -231,6 +231,19 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual((part["start"], part["main_start"]), (NOW, NOW + 3 * H))
         self.assertEqual(channels.with_stored([])[0]["main_start"], NOW + 3 * H)
 
+    def test_saved_card_preserves_the_broadcast_end_and_takes_a_correction(self):
+        c = cfg(("league", "l/boxing"))
+        card = game("fight", NOW, league="l/boxing", teams=(), sport="Combat", title="Devin Haney vs Liam Paro")
+        card.update(main_start=NOW + 3 * H, guide_stop=NOW + 9 * H)
+        saved = channels.plan(c, NOW, games=[card])["6000"]
+        self.assertEqual((saved["start"], saved["end"]), (NOW, NOW + 9 * H))
+        self.assertEqual(channels.with_stored([])[0]["guide_stop"], NOW + 9 * H)
+        stop = NOW + 5 * H + 17
+        channels.plan(c, NOW + H, games=[dict(card, guide_stop=stop)])
+        saved = channels.plan(c, stop - 1, games=[])["6000"]
+        self.assertEqual((saved["end"], saved["parts"][0]["guide_stop"]), (stop, stop))
+        self.assertEqual(channels.plan(c, stop, games=[]), {})
+
     def test_a_fight_cards_parts_keep_their_own_pictures_and_descriptions(self):
         from app.guide import xmltv
         c = cfg(("league", "l/ufc"))

@@ -118,6 +118,7 @@ def _stored_parts(a):
     return [{"key": p["key"], "sport": a.get("sport"), "league_key": league.get("key"), "league": league,
              "start": p["start"], "stop": p.get("stop"), "final": bool(p.get("final")),
              **({"main_start": p["main_start"]} if p.get("main_start") else {}),
+             **({"guide_stop": p["guide_stop"]} if p.get("guide_stop") else {}),
              "title": p.get("title") or a.get("name") or "",
              "details": p.get("info") or (a.get("info", {}) if len(parts) == 1 else {}),
              "teams": a.get("teams") or [], "sources": (a.get("streams") or []) if i == 0 else []}
@@ -269,6 +270,7 @@ def _plan(config, now, health, games):
             # "final" is stored so the early end holds once the index no longer lists the game
             "parts": [{"key": g["key"], "title": g.get("title") or "", "start": g["start"], "stop": g.get("stop"),
                        **({"main_start": g["main_start"]} if g.get("main_start") else {}),
+                       **({"guide_stop": g["guide_stop"]} if g.get("guide_stop") else {}),
                        **({"info": info[g["key"]]} if len(parts) > 1 and g["key"] in info else {}),
                        **({"final": True} if g.get("final") else {})} for g in parts],
             "streams": _streams(parts, config), **({"info": info[lead["key"]]} if lead["key"] in info else {})}

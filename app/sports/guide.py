@@ -4,8 +4,8 @@
 A game is chosen when its league is in config["sports"]["guide"] or one of its teams is (a team covers every
 competition it plays in; "by" says which, the team winning). A chosen game holds a channel from 24 hours before its
 start (its "from") to its expected end: its own stop, else the start plus its sport's length, plus common.OVERTIME.
-A fight card with no stop or final runs four hours from the main broadcast, or CARD_HOURS in all when its
-main start is unknown. Both limits already include time for delays.
+A fight card with no stop or final ends at its matched broadcast's stop. Without one, allow four hours from
+the main broadcast, or CARD_HOURS in all when its main start is unknown. Neither needs extra overtime.
 A game ESPN marks final (the index's "final") ends without the overtime: its channel goes at the first plan after
 ESPN said so, never before the expected end minus the overtime (a viewer can still be watching the post-game).
 
@@ -75,20 +75,36 @@ def card_parts(title):
             for m in pattern.finditer(title)}
 
 
+def broadcast_stop(game):
+    """Only a real end after the broadcast began. A main start on its own is never a stop."""
+    stop = game.get("guide_stop")
+    if type(stop) is not int or stop <= game["start"]:
+        return None
+    main = game.get("main_start")
+    if type(main) is int and game["start"] <= main <= game["start"] + CARD_HOURS * 3600 and stop <= main:
+        return None
+    try:
+        datetime.datetime.fromtimestamp(stop, datetime.timezone.utc)
+    except (OSError, OverflowError, ValueError):
+        return None
+    return stop
+
+
 def estimated_card_end(game):
-    """Four hours from the main broadcast, including delays. A whole card may start at the undercard."""
+    """An exact broadcast end takes priority over both estimates. A whole card may start at the undercard."""
     if game.get("sport") != "Combat" or not game.get("timed", True) or game.get("stop") or game.get("final"):
         return None
     title = game.get("title") or ""
-    if card_parts(MAIN_CARD.sub(" ", title)):
+    if not title.strip() or game.get("teams") or card_parts(MAIN_CARD.sub(" ", title)):
         return None
+    stop = broadcast_stop(game)
+    if stop is not None:
+        return stop
     start = int(game["start"])
     main = start if MAIN_CARD.search(title) else game.get("main_start")
     if isinstance(main, (int, float)) and start <= main <= start + CARD_HOURS * 3600:
         return int(main) + common.PPV_HOURS * 3600
-    if title.strip() and not game.get("teams"):
-        return start + CARD_HOURS * 3600
-    return None
+    return start + CARD_HOURS * 3600
 
 
 def base_end(game):

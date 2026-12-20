@@ -174,6 +174,21 @@ class GuideTest(unittest.TestCase):
                  dict(card, key="other", start=NOW + 6 * H, title="South Hall Main Card")]
         self.assertEqual(guide.cards(parts), {"pre": "pre", "fight": "pre"})
 
+    def test_only_an_open_card_uses_a_valid_broadcast_stop_without_overtime(self):
+        card = dict(game("fight", NOW, teams=(), sport="Combat"), title="UFC 334", main_start=NOW + 2 * H,
+                    guide_stop=NOW + 3 * H + 23)
+        for title in ("UFC 334", "UFC 334: Main Card"):
+            for stop in (NOW + 3 * H + 23, NOW + 13 * H):
+                g = dict(card, title=title, guide_stop=stop)
+                self.assertEqual(guide.estimated_card_end(g), stop)
+                self.assertEqual(guide.end(g), stop)
+        for stop in (NOW - H, NOW, NOW + 2 * H, "later", True, float("inf")):
+            self.assertEqual(guide.end(dict(card, guide_stop=stop)), NOW + 6 * H)
+        for changes in (dict(title="UFC 334: Prelims"), dict(stop=NOW + H), dict(final=True),
+                        dict(timed=False), dict(teams=game("g", NOW)["teams"]), dict(sport="Tennis")):
+            g = dict(card, **changes)
+            self.assertEqual(guide.end(g), guide.base_end(g))
+
     def test_a_standalone_pre_show_releases_its_channel_at_the_ordinary_end(self):
         card = game("show", NOW, league="l/aew", teams=(), sport="Combat")
         for part in ("Buy-In", "Pre-Show", "Preview", "Analysis", "Post Show"):

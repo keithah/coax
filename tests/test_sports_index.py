@@ -702,6 +702,31 @@ class SportsIndexTest(unittest.TestCase):
             self.assertEqual(index.games(NOW, NOW + H), [])
             self.assertEqual(channels.plan(cfg, now), {})
 
+    def test_an_earlier_schedule_stop_supersedes_a_stored_guide_stop_and_an_open_copy(self):
+        from app import config
+        from app.sports import channels
+
+        fight = dict(ONE, id="44", sport="Combat", teams=[], title="UFC 334", league="UFC", league_id="mma/ufc",
+                     start=NOW)
+        self.fakes.espn["20261211"] = [fight]
+        self.fakes.sdb["20261211"] = [dict(fight, source="thesportsdb", id="900", league_id="123")]
+        cfg = {"sports": {"guide": [{"kind": "game", "key": "espn:44"}]}}
+
+        def matched(config, games):
+            for g in games:
+                if g["sport"] == "Combat" and not g["stop"]:
+                    g["guide_stop"] = NOW + 12 * H
+            return {}
+
+        self.fakes.match = matched
+        with mock.patch.object(config, "DATA_DIR", self.dir), mock.patch("app.guide.xmltv.refresh_events"):
+            self.refresh(NOW + H)
+            self.assertEqual(channels.plan(cfg, NOW + H)["6000"]["end"], NOW + 12 * H)
+            fight["stop"] = NOW + 2 * H
+            for now in (NOW + 8 * H, NOW + 9 * H):
+                self.refresh(now)
+                self.assertEqual(channels.plan(cfg, now), {})
+
     def test_final_is_carried_and_a_long_game_stays_until_its_expected_end(self):
         nfl = dict(game("espn", "7", "NFL", "football/nfl", NOW + H, ("Bears", "11"), ("Packers", "12"),
                         country="United States"), sport="American Football")
@@ -861,6 +886,89 @@ class SportsIndexTest(unittest.TestCase):
         self.assertEqual(live["main_start"], start + 4 * H)
         del fns["match"]
         self.assertEqual(refresh(start + 8 * H + 1), [])
+
+    def test_provider_stops_survive_refresh_and_supersede_estimates_for_main_and_whole_cards(self):
+        from app import config
+        from app.guide import index as listings
+        from app.sports import channels
+
+        start = NOW + 2 * H
+        fight = dict(SDB, league="UFC", league_id="ufc", sport="Combat", title="UFC 334",
+                     start=start, teams=[], broadcasts=[{"name": "DAZN", "country": "US"}])
+        main = dict(fight, id="901", title="UFC 335: Main Card")
+        cfg = {"thesportsdb_key": "k", "providers": [{"id": "P"}],
+               "sports": {"guide": [{"kind": "game", "key": "thesportsdb:900"}]}}
+        schedule = mock.Mock(return_value=(start + H, start + 5 * H))
+        fns = {"sportsdb": lambda k, day: [fight, main] if day == "20261211" else [],
+               "match": index._match_with_guide(match), "dazn": schedule}
+        real = match.find
+
+        def refresh(at):
+            now = datetime.datetime.fromtimestamp(at, datetime.timezone.utc)
+            with mock.patch.object(match, "find", lambda *a, **kw: real(*a, now=now, **kw)), \
+                    mock.patch.object(match, "_load", return_value={"streams": [
+                        {"stream_id": 7, "name": "Sports", "tvg_id": "ch"},
+                        {"stream_id": 8, "name": "Sports 2", "tvg_id": "main"}]}):
+                index.refresh(cfg, now=at, sources=fns, sleep=lambda s: None)
+            return index.followed([], [], ["thesportsdb:900", "thesportsdb:901"])
+
+        def guide_stops(stop):
+            with listings.Writer("xmltv-P", now=start) as writer:
+                writer.program("ch", start + 2 * H, stop, "UFC 334", "Main Card")
+                writer.program("main", start, start + 13 * H, "UFC 335: Main Card")
+                writer.commit()
+
+        guide_stops(start + 14 * H)
+        whole, dedicated = refresh(start - H)
+        self.assertEqual((whole["start"], whole["guide_stop"]), (start, start + 14 * H))
+        self.assertEqual(dedicated["guide_stop"], start + 13 * H)
+        info = index.event_details()
+        self.assertEqual(info[("P", "7", "Sports")][5:], ((start + 6 * H, True), start + 14 * H))
+        self.assertEqual(info[("P", "8", "Sports 2")][5:], (None, start + 13 * H))
+        schedule.assert_not_called()
+        with mock.patch.object(config, "DATA_DIR", self.dir), mock.patch("app.guide.xmltv.refresh_events"):
+            self.assertEqual(channels.plan(cfg, start)["6000"]["end"], start + 14 * H)
+            fns["match"] = mock.Mock(side_effect=RuntimeError("unavailable"))
+            with self.assertLogs("coax.sports.index", level="ERROR"):
+                self.assertEqual([g["guide_stop"] for g in refresh(start + 12 * H)], [start + 14 * H, start + 13 * H])
+            self.assertEqual(index.event_details()[("P", "7", "Sports")][6], start + 14 * H)
+            fns["match"] = index._match_with_guide(match)
+            guide_stops(start + 12 * H + 30)
+            self.assertEqual(refresh(start + 12 * H + 60)[0]["key"], dedicated["key"])
+            self.assertEqual(channels.plan(cfg, start + 12 * H + 60), {})
+
+    def test_shorter_stop_does_not_reopen_after_a_missing_guide_or_follow_a_reused_id(self):
+        start = NOW + H
+        fight = dict(SDB, league="UFC", league_id="ufc", sport="Combat", title="UFC 334", start=start, teams=[])
+        self.fakes.sdb = {"20261211": [fight]}
+        row = {"provider": "P", "stream_id": "7", "name": "UFC 334 @ 11 Dec 02:00 PM ET", "evidence": True}
+        key = ("P", "7", row["name"])
+
+        def matched(config, games):
+            for g in games:
+                if g["sport"] == "Combat":
+                    g["guide_stop"] = start + H
+            return {"thesportsdb:900": [row, dict(row, stream_id="8", evidence=False)]}
+
+        self.fakes.match = matched
+        self.refresh(start)
+        self.fakes.match = lambda *args: {}
+        for at in (start + H + 1, start + 2 * H):
+            self.refresh(at)
+            self.assertEqual(index.followed([], [], ["thesportsdb:900"]), [])
+            details = index.event_details()
+            self.assertEqual(list(details), [key])
+            self.assertEqual(details[key][6], start + H)
+            self.assertNotIn(("P", "7", "UFC 335 @ 11 Dec 05:00 PM ET"), details)
+        self.fakes.match = lambda *args: {"espn:2": [row]}
+        self.refresh(start + 2 * H + 60)
+        self.assertIsNone(index.event_details()[key])  # a second claimant, never a stale stop
+        fight["title"] = "UFC 335"
+        self.fakes.match = lambda *args: {}
+        self.refresh(start + 3 * H)
+        replacement, = index.followed([], [], ["thesportsdb:900"])
+        self.assertNotIn("guide_stop", replacement)
+        self.assertNotIn(key, index.event_details())
 
     def test_new_schedule_with_same_id_discards_main_time(self):
         fight = dict(SDB, league="Boxing", league_id="boxing", sport="Combat", title="Devin Haney vs Liam Paro",

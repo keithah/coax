@@ -77,8 +77,8 @@ from app.guide import events
 
 from . import common, plugins, taxonomy
 from . import details as event_info
-from .guide import card_parts, end, estimated_card_end, session
-from .match import CARD_HOURS, SQUAD, _words, whole_card
+from .guide import broadcast_stop, card_parts, end, estimated_card_end, session
+from .match import CARD_HOURS, SQUAD, _open_card, _words, whole_card
 
 log = logging.getLogger("coax.sports.index")
 
@@ -410,6 +410,11 @@ def _match_with_guide(match):
             if explicit or not game.get("_main_explicit"):
                 game.update(main_start=when, _main_explicit=explicit)
 
+        def broadcast(game, when, stop):
+            # The guide may cover just the main event. Keep the schedule's earlier start.
+            if game["start"] <= when < stop:
+                game["guide_stop"] = stop
+
         def fill(game, program):
             # A card can share streams across its parts. Each part needs its own program details.
             title = program.title + " " + program.subtitle
@@ -444,7 +449,7 @@ def _match_with_guide(match):
                     log.warning("sports matching: guide index of provider %s not read", p["id"])
                     continue
             return match.find(config, games, guide=readers or None, stations=_stations_of(match, config),
-                              on_program=fill, on_main=main)
+                              on_program=fill, on_main=main, on_broadcast=broadcast)
         finally:
             for reader in readers.values():
                 reader.close()
@@ -480,18 +485,43 @@ def _load(con):
     return raw, fetched, meta, previous
 
 
-def _main_starts(con):
-    """The last proven main broadcast per fixture, absent from older indexes."""
-    row = con.execute("SELECT v FROM meta WHERE k = 'main_starts'").fetchone()
+def _card_times(con):
+    """The last proven broadcast times, including main starts from older indexes."""
+    row = con.execute("SELECT v FROM meta WHERE k = 'card_times'").fetchone()
     try:
-        saved = json.loads(row[0]) if row else {}
+        if row:
+            saved = json.loads(row[0])
+            return saved if isinstance(saved, dict) else {}
+        row = con.execute("SELECT v FROM meta WHERE k = 'main_starts'").fetchone()
+        old = json.loads(row[0]) if row else {}
     except (ValueError, TypeError):
         return {}
-    if not isinstance(saved, dict):
+    if not isinstance(old, dict):
         return {}
-    return {k: v for k, v in saved.items() if isinstance(v, list) and len(v) == 4 and isinstance(v[1], str)
-            and isinstance(v[0], int) and isinstance(v[2], int) and v[0] <= v[2] <= v[0] + CARD_HOURS * 3600
-            and isinstance(v[3], bool)}
+    return {k: dict(start=v[0], title=v[1], main_start=v[2], _main_explicit=v[3]) for k, v in old.items()
+            if isinstance(v, list) and len(v) == 4 and isinstance(v[3], bool)}
+
+
+def _restore_card(game, times):
+    """A reused event ID, reschedule, result or explicit stop invalidates earlier broadcast evidence."""
+    saved = times.get(game["key"])
+    if (not isinstance(saved, dict) or not _open_card(game) or saved.get("start") != game["start"]
+            or saved.get("title") != game["title"] or saved.get("league_key", game["league_key"]) != game["league_key"]):
+        return {}
+    main = saved.get("main_start")
+    if type(main) is int and game["start"] <= main <= game["start"] + CARD_HOURS * 3600 and whole_card(game):
+        game["main_start"] = main
+    stop = broadcast_stop(dict(game, guide_stop=saved.get("guide_stop")))
+    if stop is not None and "league_key" in saved:
+        game["guide_stop"] = stop
+    return saved
+
+
+def _event_feeds(refs):
+    """The Guide identifies an event by its exact dated name as well as its stream."""
+    for ref in refs if isinstance(refs, list) else []:
+        if isinstance(ref, dict) and ref.get("evidence"):
+            yield (str(ref.get("provider")), str(ref.get("stream_id")), str(ref.get("name")))
 
 
 def _kept_keys(con):
@@ -535,12 +565,12 @@ def refresh(config, now=None, sources=None, sleep=time.sleep, on_publish=None):
 
 def _refresh(config, now, fns, sleep, on_publish=None):
     raw, fetched, meta, previous, kept, rows = {}, {}, {}, {}, {}, {}
-    mains = {}
+    times = {}
     if os.path.exists(path()):
         try:
             with sqlite3.connect(path()) as con:
                 raw, fetched, meta, previous = _load(con)
-                mains = _main_starts(con)
+                times = _card_times(con)
                 kept, rows = _kept_keys(con), _kept_rows(con)
         except (sqlite3.Error, ValueError) as exc:   # a kept row that is no JSON too: it stopped every refresh
             log.warning("sports index not readable, built again (%s)", exc)
@@ -640,7 +670,6 @@ def _refresh(config, now, fns, sleep, on_publish=None):
             filed = {}
         built = _build(raw, now, kept, known or (), filed, rows)
         meta["filed"] = json.dumps(built["filed"], sort_keys=True)
-        meta["closed"] = json.dumps(closed)
         # Only the same fixture can inherit evidence when the matcher fails or a provider rotates a slot.
         matched = {}
         for g in built["games"]:
@@ -648,9 +677,11 @@ def _refresh(config, now, fns, sleep, on_publish=None):
             if saved and _current_fixture(saved[0], built["aliases"]) == _match_fixture(g):
                 matched[g["key"]] = saved[1:]
                 g["_previous_sources"] = saved[1]
-            old = mains.get(g["key"])
-            if old and old[:2] == [g["start"], g["title"]] and whole_card(g):
-                g["main_start"], g["_main_explicit"] = old[2:]
+            old = _restore_card(g, times)
+            if "main_start" in g:
+                g["_main_explicit"] = old.get("_main_explicit") is True
+            if "guide_stop" in g:
+                g["_previous_feeds"] = old.get("feeds")
         if last and "match" in fns:
             try:
                 found = fns["match"](config, built["games"]) or {}
@@ -658,12 +689,33 @@ def _refresh(config, now, fns, sleep, on_publish=None):
                 matched = {k: (v, badge(v)) for k, v in found.items()}
             except Exception:  # noqa: BLE001 - the games stay listed with their previous sources
                 log.exception("sports stream matching failed")
-        # Only now can we expire a whole card. Its main broadcast may start hours after the first bout.
-        built["games"] = [g for g in built["games"] if not whole_card(g) or now <= (
-            g["main_start"] + common.PPV_HOURS * 3600 if "main_start" in g else g["start"] + CARD_HOURS * 3600)]
-        meta["main_starts"] = json.dumps({
-            g["key"]: [g["start"], g["title"], g["main_start"], g.get("_main_explicit", False)]
-            for g in built["games"] if "main_start" in g})
+        # Keep even an expired stop while its fixture is in raw. Losing it on the next refresh
+        # would bring back a short card until its estimated end, or restore an older saved channel.
+        clocks, active = {}, []
+        for g in built["games"]:
+            open_card = _open_card(g)
+            if open_card:
+                if broadcast_stop(g) is None:
+                    g.pop("guide_stop", None)
+                if "main_start" in g or "guide_stop" in g:
+                    clocks[g["key"]] = {k: g[k] for k in ("league_key", "start", "title", "main_start",
+                                                          "_main_explicit", "guide_stop") if k in g}
+                if "guide_stop" in g and now < max(g["guide_stop"], estimated_card_end(dict(g, guide_stop=None))):
+                    # A provider can keep the dated name in its slot after a short airing ended.
+                    # Preserve only its identity so the Guide cannot fall back to the longer estimate.
+                    refs = matched.get(g["key"], ([],))[0] or g.get("_previous_sources")
+                    feeds = [key for key in _event_feeds(refs) if all("://" not in field for field in key)]
+                    clocks[g["key"]]["feeds"] = feeds or g.get("_previous_feeds") or []
+            if open_card or (g["sport"] == "Combat" and g.get("stop") and not g.get("final")):
+                if now >= end(g):
+                    closed[g["key"]] = first
+                    continue
+                closed.pop(g["key"], None)
+            active.append(g)
+        built["games"] = active
+        meta["closed"] = json.dumps(closed)
+        meta.pop("main_starts", None)
+        meta["card_times"] = json.dumps(clocks)
         keys = {g["key"] for g in built["games"]}
         matched = {k: v for k, v in matched.items() if k in keys}
         if last:
@@ -811,17 +863,17 @@ def _build(raw, now, kept=None, known=(), filed=None, before=None):
     def last(g):
         if g.get("timed") is False:
             return g["start"] + UNTIMED_KEEP
-        if whole_card(g):   # give matching the full window to locate the main broadcast before pruning
-            return g["start"] + (CARD_HOURS + common.PPV_HOURS) * 3600
         return g.get("stop") or max(g["start"] + KEEP_BEFORE, end(dict(g, league={"name": g.get("league")})))
     # a league's country is counted over every game kept (since yesterday), the ones over too: a league with one or
     # two games left would otherwise take the venue of those
     # an ESPN league's country comes from its slug here too, so answers kept from before the table are filed right
     everything = [_espn_country(g) if g["source"] == "espn" else g for g in source_games if g.get("sport")]
     # Another schedule may start up to NEAR later and include overtime or a full card.
-    # Keep ESPN's final through grouping so the game never comes back as a live channel.
-    source_games = [g for g in everything if last(g) >= now or (g.get("final") and (
-        g["sport"] == "Combat" or len(g.get("teams") or []) == 2 and last(dict(g, final=False)) + NEAR >= now))]
+    # An open card needs guide matching before pruning. Keep stops and results through grouping
+    # so another schedule's open copy can never bring a finished card back.
+    source_games = [g for g in everything if _open_card(g) or last(g) >= now
+                    or (g["sport"] == "Combat" and (g.get("final") or g.get("stop")))
+                    or (g.get("final") and len(g.get("teams") or []) == 2 and last(dict(g, final=False)) + NEAR >= now)]
     # TheSportsDB names where a game is played: its league takes one country (_sportsdb_countries)
     filed, espn_filed = _sportsdb_countries(everything, filed)
     source_games = [dict(g, country=filed[g["league_id"]], kind=g.get("kind") if filed[g["league_id"]]
@@ -1118,14 +1170,20 @@ def event_details():
     """Proven matches for the Guide's dated event rows, read once per rebuild. A reused slot must still
     have the same name, including its time. Two games claiming the same row leave it alone. The sport
     lets the Guide recognize a fight even when the provider names only the fighters. A whole card's
-    (estimated end, main start known) is separate from the window in which a provider's start can match."""
+    (estimated end, main start known) is separate from both the match window and a proven broadcast stop."""
     def read(con):
         found = {}
         if not _has_details(con):
             return found
-        mains = _main_starts(con)
-        for game_key, start, sport, desc, image, data, title, stop, final, has_teams in con.execute(
-                "SELECT g.key, g.start, l.sport, g.description, g.image, s.data, g.title, g.stop, g.final, "
+        times = _card_times(con)
+        live = set()
+
+        def add(key, start, sport, desc, image, card, guide_stop):
+            latest = start + (CARD_HOURS * 3600 if sport == "Combat" else NEAR)
+            found[key] = None if key in found else (start - NEAR, latest, desc, image, sport, card, guide_stop)
+
+        for game_key, league, start, sport, desc, image, data, title, stop, final, has_teams in con.execute(
+                "SELECT g.key, g.league_key, g.start, l.sport, g.description, g.image, s.data, g.title, g.stop, g.final, "
                 "CASE WHEN l.sport = 'Combat' THEN EXISTS (SELECT 1 FROM game_team t WHERE t.game_key = g.key) END "
                 "FROM game g "
                 "JOIN league l ON l.key = g.league_key JOIN sources s ON s.game_key = g.key "
@@ -1134,22 +1192,34 @@ def event_details():
                 refs = json.loads(data)
             except (ValueError, TypeError):
                 continue
-            card = None
+            card = guide_stop = None
             if sport == "Combat" and not has_teams:
-                game = dict(sport=sport, title=title or "", start=start, stop=stop, final=final)
+                game = dict(key=game_key, league_key=league, sport=sport, title=title or "", start=start,
+                            stop=stop, final=final)
+                _restore_card(game, times)
+                guide_stop = game.pop("guide_stop", None)
                 if whole_card(game):
-                    main = mains.get(game_key)
-                    if main and main[:2] == [start, title]:
-                        game["main_start"] = main[2]
                     estimate = estimated_card_end(game)
                     if estimate is not None:
                         card = (estimate, "main_start" in game)
-            latest = start + (CARD_HOURS * 3600 if sport == "Combat" else NEAR)
-            for ref in refs if isinstance(refs, list) else []:
-                if not isinstance(ref, dict) or not ref.get("evidence"):
-                    continue
-                key = (str(ref.get("provider")), str(ref.get("stream_id")), str(ref.get("name")))
-                found[key] = None if key in found else (start - NEAR, latest, desc, image, sport, card)
+            for key in _event_feeds(refs):
+                live.add(game_key)
+                add(key, start, sport, desc, image, card, guide_stop)
+        for game_key, saved in times.items():
+            if game_key in live or not isinstance(saved, dict) or not isinstance(saved.get("feeds"), list):
+                continue
+            start = saved.get("start")
+            if type(start) is not int or not isinstance(saved.get("title"), str):
+                continue
+            game = dict(key=game_key, league_key=saved.get("league_key"), start=start, sport="Combat", title=saved["title"])
+            _restore_card(game, times)
+            guide_stop = game.pop("guide_stop", None)
+            if guide_stop is None:
+                continue
+            card = (estimated_card_end(game), "main_start" in game) if whole_card(game) else None
+            for feed in saved["feeds"]:
+                if isinstance(feed, list) and len(feed) == 3 and all(isinstance(v, str) for v in feed):
+                    add(tuple(feed), start, "Combat", "", "", card, guide_stop)
         return found
     return _read(read, {})
 
@@ -1172,14 +1242,16 @@ def _games(con, where="1", args=()):
         casts.setdefault(gk, []).append({"country": country, "name": name, "kind": kind, "source": source})
     for gk, data, badge in con.execute("SELECT * FROM sources WHERE game_key IN (%s)" % sub, args):
         found[gk] = (json.loads(data), badge)
-    mains = _main_starts(con)
-    return [{"key": k, "league_key": lk, "league": {"key": lk, "name": ln, **({"logo": logo} if logo else {})},
-             "sport": sport, "start": start,
-             **({"main_start": mains[k][2]} if k in mains else {}),
-             "stop": stop, "timed": bool(timed), "final": bool(final), "title": title, "teams": teams.get(k, []),
-             "broadcasts": casts.get(k, []), "sources": found.get(k, ([], None))[0],
-             "badge": found.get(k, ([], None))[1], "details": {"desc": desc, "image": image}}
-            for k, lk, ln, logo, sport, start, stop, title, timed, final, desc, image in rows]
+    times = _card_times(con)
+    games = [{"key": k, "league_key": lk, "league": {"key": lk, "name": ln, **({"logo": logo} if logo else {})},
+              "sport": sport, "start": start,
+              "stop": stop, "timed": bool(timed), "final": bool(final), "title": title, "teams": teams.get(k, []),
+              "broadcasts": casts.get(k, []), "sources": found.get(k, ([], None))[0],
+              "badge": found.get(k, ([], None))[1], "details": {"desc": desc, "image": image}}
+             for k, lk, ln, logo, sport, start, stop, title, timed, final, desc, image in rows]
+    for game in games:
+        _restore_card(game, times)
+    return games
 
 
 def _read(fn, default=None):
