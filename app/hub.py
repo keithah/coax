@@ -2132,13 +2132,13 @@ class Hub:
             # the type. Game channels keep their stored match order after the playing stream and
             # recently failed streams; score does not reorder them.
             if self.health is not None:
-                if game:
-                    cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
-                                               self._is_bad(sp[1].get("id"), sp[0].get("stream_id"))))
-                else:
-                    cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
-                                               self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
-                                               _provider_rank(sp[1]), self._rank(channel_id, sp)))
+                def failover_key(sp):
+                    key = (str(sp[1].get("id")), str(sp[0].get("stream_id")))
+                    if key == playing:
+                        return (0,)
+                    return (1,) + self._stream_order(channel_cfg, sp) + (
+                        () if game else (self._rank(channel_id, sp),))
+                cands.sort(key=failover_key)
             own_ts = str(getattr(own, "fmt", "") or "").lower() == "ts"
             for stream, provider in cands:
                 if not provider.get("enabled", True):

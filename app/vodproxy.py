@@ -911,7 +911,6 @@ class Plays:
 
     def _open(self, play, my, url, range_header):
         """One provider request; busy answers are retried for a few seconds. Raises UpstreamError."""
-        from app.providers import net as netmod
 
         # Through the provider's own endpoint, like every other provider request: a title read direct while the
         # guide and the streams go through an exit would show that panel two addresses for one account, which is
@@ -970,7 +969,6 @@ class Plays:
         if not steps or steps[0] != hold.line_id:
             play.steps = None
             return None
-        from app.providers import net as netmod
         addresses = list(steps[1])
         while addresses and not play.stopped:
             resp = None

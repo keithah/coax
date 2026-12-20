@@ -483,10 +483,9 @@ class HttpStatusTest(unittest.TestCase):
                 for c in (0, 200, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 425, 429,
                           500, 502, 503, 504, 520, 530):
                     self.assertFalse(ns["fatal_status"](c), c)
-                self.assertEqual(ns["status_text"](404), "HTTP 404 Not Found")
                 self.assertEqual(ns["status_text"](410), "HTTP 410 Gone")
-                self.assertEqual(ns["status_text"](403), "HTTP 403 Forbidden")
                 self.assertEqual(ns["status_text"](451), "HTTP 451 Unavailable For Legal Reasons")
+                self.assertEqual(ns["status_text"](404), "HTTP 404 Error")
                 self.assertEqual(ns["status_text"](599, SimpleNamespace(reason="Custom")), "HTTP 599 Custom")
         defs = {}
         for name in ENGINES:

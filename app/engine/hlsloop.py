@@ -165,9 +165,7 @@ def fatal_status(c):
     return c in (410, 451)
 
 def status_text(c, rs=None):
-    names = {400: "Bad Request", 401: "Unauthorized", 402: "Payment Required", 403: "Forbidden",
-             404: "Not Found", 405: "Method Not Allowed", 406: "Not Acceptable", 410: "Gone",
-             451: "Unavailable For Legal Reasons"}
+    names = {410: "Gone", 451: "Unavailable For Legal Reasons"}
     return "HTTP %s %s" % (c, names.get(c) or getattr(rs, "reason", "") or "Error")
 
 AV = {1, 2, 3, 4, 6, 15, 17, 27, 36, 129, 135}
