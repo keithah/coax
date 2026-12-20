@@ -474,10 +474,31 @@ class SportsIndexTest(unittest.TestCase):
             calls.append(day)
             return [show] if day == "20261211" else []
 
-        index.refresh({"thesportsdb_key": "k"}, now=now, sources={"sportsdb": fetch}, sleep=lambda s: None)
+        index.refresh({"thesportsdb_key": "k"}, now=now, sources={
+            "sportsdb": fetch,
+            "sportsdb_tv": lambda k, day: {"1": [{"name": "Fight TV"}]} if day == "20261211" else {},
+        }, sleep=lambda s: None)
+        self.assertEqual(index.games(now - H, now)[0]["broadcasts"][0]["name"], "Fight TV")
         self.assertEqual(calls.count("20261211"), 1)
         self.assertIn("20261225", calls)
         self.assertEqual(index.games(now - H, now)[0]["details"]["desc"], "Title fight.")
+
+    def test_optional_failures_do_not_change_schedule_coverage(self):
+        search = mock.Mock(return_value=None)
+        fns = dict(self.fakes.sources(), sportsdb_search=search)
+        index.refresh({"thesportsdb_key": "k"}, now=NOW + H, sources=fns, sleep=lambda s: None)
+        search.assert_called_once()
+        self.assertEqual(index.status()["sources"]["thesportsdb"], "ok")
+
+    def test_ongoing_event_search_waits_six_hours_across_midnight(self):
+        row = dict(PREM, sport="Golf", teams=[], title="Open Championship", start=NOW + 5 * H, stop=NOW + D)
+        search = mock.Mock(return_value=[])
+        fns = dict(self.fakes.sources(), sportsdb_search=search,
+                   espn=lambda day: [row] if day == "20261211" else [],
+                   match=lambda config, games: {"espn:2": [{"name": "Golf"}]})
+        for hours in (8, 11, 12, 14):
+            index.refresh({"thesportsdb_key": "k"}, now=NOW + hours * H, sources=fns, sleep=lambda s: None)
+            self.assertEqual(search.call_count, 2 if hours == 14 else 1)
 
     def test_fourteen_days_near_hourly_far_every_6_hours(self):
         asked = []

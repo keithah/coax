@@ -503,7 +503,8 @@ def _refresh(config, now, fns, sleep, on_publish=None):
         if at is not None and now - at < (age or (NEAR_AGE if i < NEAR_DAYS else FAR_AGE)):
             return None
         name = _name(source)
-        if source == "thesportsdb-event" and (name in stopped or told.busy(name)):
+        optional = source == "thesportsdb-event"
+        if optional and (name in stopped or told.busy(name)):
             return None  # no failed day for each optional lookup skipped during a pause
         if name in stopped:     # refused a moment ago: not asked, and still due at the next refresh
             failed[(source, scope, day)] = stopped[name]
@@ -513,7 +514,8 @@ def _refresh(config, now, fns, sleep, on_publish=None):
             failed[(source, scope, day)] = stopped[name]
             return None
         told.why.pop(name, None)
-        answered.setdefault(name, 0)
+        if not optional:
+            answered.setdefault(name, 0)
         try:
             answer = call()
         except Exception as exc:  # noqa: BLE001 - one source never stops the others
@@ -522,7 +524,9 @@ def _refresh(config, now, fns, sleep, on_publish=None):
             error = None if answer is not None else told.why.get(name) or ""
         sleep(PAUSE)
         if error is None:
-            streak[name], answered[name] = 0, answered[name] + 1
+            streak[name] = 0
+            if not optional:
+                answered[name] += 1
             failed.pop((source, scope, day), None)
             fetched[(source, scope, day)] = now
             if told.busy(name):     # answered in part, and said 429 too
@@ -555,7 +559,8 @@ def _refresh(config, now, fns, sleep, on_publish=None):
     # and yesterday's answers: a game that started late yesterday can still be on (_build drops those that are over)
     since = min(_days(now - 86400, ZONE)[0], _days(now - 86400, datetime.timezone.utc)[0])
     raw = {k: v for k, v in raw.items() if k[2] >= since}
-    fetched = {k: v for k, v in fetched.items() if k[2] >= first}
+    fetched = {k: v for k, v in fetched.items() if
+               (now - v < events.SPORTSDB_RECHECK if k[0] == "thesportsdb-event" else k[2] >= first)}
     cold = "refreshed_at" not in meta
 
     def publish(last):
@@ -585,7 +590,7 @@ def _refresh(config, now, fns, sleep, on_publish=None):
                 event_info.fill(config, built["games"], matched, now, meta, fns, read)
             except Exception as exc:  # noqa: BLE001 - an optional lookup must never lose the schedule
                 log.warning("Sports event details skipped (%s)", type(exc).__name__)
-        mine = {k: v for k, v in failed.items() if k[2] >= first}
+        mine = {k: v for k, v in failed.items() if k[0] != "thesportsdb-event" and k[2] >= first}
         meta["failed"] = json.dumps([list(k) + [v] for k, v in sorted(mine.items())])
         for name in SOURCES:
             if name in answered or last or "source:" + name not in meta:
