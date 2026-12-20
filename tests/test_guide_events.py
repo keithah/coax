@@ -242,6 +242,10 @@ class GroupZoneParseTests(unittest.TestCase):
         self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 19, 25, tzinfo=NY))
         self.assertEqual(p["sides"], ["Yankees", "Red Sox"])
 
+    def test_london_before_window_stop(self):
+        p = self.gparse("Events 01: Otters vs Badgers start: 2026 12 03 19:00 London stop: 2026 12 03 23:00")
+        self.assertEqual(p["start"], datetime.datetime(2026, 12, 3, 19, tzinfo=datetime.timezone.utc))
+
     def test_window_own_zone_wins(self):
         p = self.gparse("MLB 04: Dodgers vs Giants start: 2026 12 03 19:00 PT stop: 2026 12 03 22:30 PT")
         self.assertEqual((p["kind"], p["event"]), ("event", "Dodgers vs Giants"))

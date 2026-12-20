@@ -343,6 +343,11 @@ class SportsDbTest(unittest.TestCase):
             site._kept = {"events": listings, "pages": {show["url"]: facts}}
             return sources.sportsdb_day("123", "20261219", lambda url: {"events": [event]}, triller=site)[0]
 
+        short = dict(show, name="TNA Rebellion")
+        one_word = read([short], short, dict(row, strLeague="TNA", strEvent="Rebellion"))
+        self.assertEqual(one_word["start"], sources._unix(short["start"]))
+        self.assertFalse(read([short], short, dict(row, strLeague="TNA Rebellion", strEvent=""))["timed"])
+
         game = read([show])
         self.assertTrue(game.get("timed", True))
         self.assertEqual((game["start"], game["image"], game["place"]),
