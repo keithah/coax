@@ -1155,16 +1155,23 @@ class Hub:
         caps = [c for c in caps if c > 0]
         return min(caps) if caps else 0
 
-    def _free_locked(self, provider, line):
+    def _provider_full_locked(self, provider, replacing=None):
+        cap = self._provider_cap(provider)
+        if not cap:
+            return False
+        pid = provider.get("id")
+        used = sum(len(v) for (p, _), v in self._slots.items() if p == pid)
+        # A Switch replaces its own slot on this provider. Keep it held for everyone else until the engine dies.
+        if (replacing is not None and replacing.provider_id == pid
+                and replacing in self._slots.get((pid, replacing.line_id), ())):
+            used -= 1
+        return used >= cap
+
+    def _free_locked(self, provider, line, replacing=None):
         limit = _int(line.get("max_streams"))
         if limit > 0 and len(self._slots.get((provider.get("id"), line.get("id")), ())) >= limit:
             return False
-        cap = self._provider_cap(provider)  # provider-wide total; 0 = no cap
-        if cap > 0:
-            used = sum(len(v) for (pid, _), v in self._slots.items() if pid == provider.get("id"))
-            if used >= cap:
-                return False
-        return True
+        return not self._provider_full_locked(provider, replacing)
 
     def _port(self):
         port = _int(self.port) or _int((self._config().get("server") or {}).get("port"))
@@ -1797,7 +1804,7 @@ class Hub:
             return watch
         return None
 
-    def _usable_lines(self, pairs):
+    def _usable_lines(self, pairs, replacing=None):
         """{(provider id, line id)} where a freed slot helps these (provider, stream id) pairs: the lines each stream
         can use, and every line of a provider whose total limit (max_streams) is what is full."""
         keys = set()
@@ -1805,8 +1812,7 @@ class Hub:
             for provider, stream_id in pairs:
                 pid = provider.get("id")
                 keys |= {(pid, l.get("id")) for l in self._lines(provider, stream_id)}
-                cap = self._provider_cap(provider)
-                if cap > 0 and sum(len(v) for (p, _l), v in self._slots.items() if p == pid) >= cap:
+                if self._provider_full_locked(provider, replacing):
                     keys |= {k for k in self._slots if k[0] == pid}
         return keys
 
@@ -2269,14 +2275,14 @@ class Hub:
                                      if (provider_id, l.get("id")) in s.extra_slots), None)
                         reuse = line is not None
                         if line is None:
-                            line = next((l for l in self._lines(provider, stream_id) if self._free_locked(provider, l)),
-                                        None)
+                            line = next((l for l in self._lines(provider, stream_id)
+                                         if self._free_locked(provider, l, replacing=s)), None)
                             if line is not None:
                                 self._hold_locked(s, (provider_id, line.get("id")))
                 if line is not None:
                     break
                 # A browser watch on that provider gives its line up, then the switch looks again.
-                usable = self._usable_lines([(provider, stream_id)])
+                usable = self._usable_lines([(provider, stream_id)], replacing=s)
                 if attempt or not self._evict_watch({provider_id}, s.name, owner, lines=usable):
                     raise ValueError("no free line on that stream's provider")
                 evicted = True

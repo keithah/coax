@@ -470,6 +470,8 @@ class HubTests(unittest.TestCase):
         other = h.open("uuid-2", "ip", "ua")                      # p2/l1; p2/l2 is free but p2 is at its cap
         s = h.open("uuid-1", "ip", "ua")
         self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a"])
+        with self.assertRaisesRegex(ValueError, "no free line"):
+            h.switch(1, 0, "p2", "b")
         for line in h.line_status():
             if line["provider_id"] == "p2":
                 self.assertLessEqual(line["used"], 1)
@@ -1136,7 +1138,8 @@ class HandSwitchTest(unittest.TestCase):
     def test_switch_replaces_a_disabled_or_removed_line_on_the_same_provider(self):
         for removed in (False, True):
             with self.subTest(removed=removed):
-                cfg = config([provider("p1", 1, 1)], [channel(1, [("p1", "a"), ("p1", "b")])])
+                p = dict(provider("p1", 1, 1), max_streams=1)
+                cfg = config([p], [channel(1, [("p1", "a"), ("p1", "b")])])
                 h, _ = make(cfg)
                 s = h.open("uuid-1", "ip", "ua")
                 self.addCleanup(s.close)
@@ -1154,6 +1157,24 @@ class HandSwitchTest(unittest.TestCase):
                 self.assertEqual(h.busy_lines("p1"), {"l2"})
                 s.close()
                 self.assertEqual(h.busy_lines("p1"), set())
+
+    def test_replacing_a_disabled_line_at_the_provider_cap_keeps_the_watch(self):
+        p = dict(provider("p1", 1, 1, 1), max_streams=2)
+        cfg = config([p], [channel(1, [("p1", "a"), ("p1", "b")])])
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        watch = h.open_watch("p1", "c", "News", "ip", "ua")
+        self.addCleanup(watch.close)
+        cfg["providers"][0]["lines"][0]["enabled"] = False
+        with mock.patch.object(h, "_stream_url", return_value=None), self.assertRaises(hubmod.NoAddress):
+            h.switch(1, 0, "p1", "b")
+        self.assertEqual(h.busy_lines("p1"), {"l1", "l2"})
+        self.assertFalse(watch.closed)
+        h.switch(1, 0, "p1", "b")
+        self.assertEqual((s.line_id, watch.line_id), ("l3", "l2"))
+        self.assertEqual(h.busy_lines("p1"), {"l2", "l3"})
+        self.assertFalse(watch.closed)
 
     def test_old_line_held_until_old_engine_is_dead(self):
         cfg = config([provider("a", 1), provider("b", 1)],
@@ -1504,6 +1525,8 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
             self.assertIsNone(self.h.open("uuid-2", "ip", "ua"))
             self.assertEqual(watch.call_args.kwargs["lines"], {("p9", "bridge")})
             self.assertEqual(vod.call_args.kwargs["lines"], {("p9", "bridge")})
+            watch.reset_mock()
+            self.cfg["providers"][0]["max_streams"] = 2  # the switch would give up the plain slot
             with self.assertRaises(ValueError):
                 self.h.switch(4, 0, "p9", "x")
             self.assertEqual(watch.call_args.kwargs["lines"], {("p9", "bridge")})
