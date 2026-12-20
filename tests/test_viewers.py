@@ -14,7 +14,8 @@ class ViewerTests(unittest.TestCase):
         viewers._known.clear()
         viewers._busy.clear()
         viewers._dvr.update(at=0.0, busy=False, watchers={}, maps={}, _list_maps={}, _game_rows={},
-                            maps_at=0.0, failed_at=0.0, down=False)
+                            _game_devices=set(), maps_at=0.0, failed_at=0.0, down=False, game_error=False,
+                            lineup_error=False)
 
     def test_describe_never_waits_and_answers_once_resolved(self):
         started = []

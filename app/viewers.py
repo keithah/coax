@@ -84,7 +84,8 @@ DVR_FAIL = 60.0               # after a failed read the next one waits this long
 # "Watching ch7.1 from Den (Remux Running: 5s): ..." and, for an M3U source, "Watching ch4001 ESPN 2 from Den: buf=0%"
 WATCHING = re.compile(r"^Watching ch\S+.*? from .")
 _dvr = {"at": 0.0, "busy": False, "watchers": {}, "maps": {}, "_list_maps": {}, "_game_rows": {},
-        "maps_at": 0.0, "failed_at": 0.0, "down": False, "game_error": False}
+        "_game_devices": set(), "maps_at": 0.0, "failed_at": 0.0, "down": False, "game_error": False,
+        "lineup_error": False}
 
 
 def dvr_watchers(cfg, lineup_ids, start=None):
@@ -149,6 +150,20 @@ def dvr_read(cfg, devices, call=None):
                 # fall back to the Docker gateway (172.21.0.1) or the old game's channel id.
                 _dvr["_list_maps"] = maps
                 _dvr["_game_rows"] = game_rows
+                try:
+                    from app.channels_dvr import device_id
+                    from app.guide import output
+                    _dvr["_game_devices"] = {device_id(lineup.get("id"), "ts")
+                                             for lineup in cfg.get("lineups") or []
+                                             if output.carries_games(lineup)
+                                             and not output.lineup_direct_hls(cfg, lineup.get("id"))}
+                    _dvr["lineup_error"] = False
+                except Exception as exc:  # noqa: BLE001 - the cached game rows still match
+                    if not _dvr.get("lineup_error"):
+                        log.info("viewers: could not read lineups for game channels (%s); trying again later",
+                                 type(exc).__name__)
+                        _dvr["lineup_error"] = True
+                    _dvr["_game_devices"] = set()
                 _dvr["maps_at"] = time.time()
             maps = {d: dict(v) for d, v in _dvr["_list_maps"].items()}
             try:
@@ -170,16 +185,7 @@ def dvr_read(cfg, devices, call=None):
             # number from an ordinary channel that list still shows. Match live streams only on DVR sources
             # that list game channels, so an ordinary channel on another source is never credited to a game.
             if game_ids:
-                try:
-                    from app.channels_dvr import device_id
-                    from app.guide import output
-                    game_devices = {device_id(lineup.get("id"), "ts") for lineup in cfg.get("lineups") or []
-                                    if output.carries_games(lineup)
-                                    and not output.lineup_direct_hls(cfg, lineup.get("id"))}
-                except Exception as exc:  # noqa: BLE001 - the cached game rows still match
-                    log.info("viewers: could not read lineups for game channels (%s)", type(exc).__name__)
-                    game_devices = set()
-                game_devices |= set(_dvr["_game_rows"] or {})
+                game_devices = set(_dvr["_game_rows"] or {}) | set(_dvr["_game_devices"] or set())
                 for stream in streams:
                     tuner = stream.get("tuner") or {}
                     d, number = str(tuner.get("device_id") or ""), str(tuner.get("channel") or "")
