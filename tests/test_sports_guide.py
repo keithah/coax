@@ -174,6 +174,13 @@ class GuideTest(unittest.TestCase):
                  dict(card, key="other", start=NOW + 6 * H, title="South Hall Main Card")]
         self.assertEqual(guide.cards(parts), {"pre": "pre", "fight": "pre"})
 
+    def test_a_standalone_pre_show_releases_its_channel_at_the_ordinary_end(self):
+        card = game("show", NOW, league="l/aew", teams=(), sport="Combat")
+        for part in ("Buy-In", "Pre-Show", "Preview", "Analysis", "Post Show"):
+            show = dict(card, title="AEW Worlds End: " + part)
+            self.assertEqual(guide.end(show), guide.base_end(show), part)
+            self.assertEqual(guide.plan([show], cfg(("league", "l/aew")), NOW + 6 * H), {}, part)
+
     def test_a_final_game_ends_without_the_overtime_and_never_sooner(self):
         g = dict(game("g", NOW - H), final=True)                    # football: expected end NOW + 1 h, + 1 h overtime
         self.assertEqual((guide.end(g), guide.end(game("g", NOW - H))), (NOW + H, NOW + 2 * H))

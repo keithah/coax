@@ -53,6 +53,7 @@ WINDOW = 24 * 3600               # the cap's window
 OVERTIME = int(common.OVERTIME.total_seconds())
 CARD_HOURS = 7      # match window and fallback from the first prelims when the main start is unknown
 MAIN_CARD = re.compile(r"\bmain[\s-]*card\b", re.I)
+NOT_MAIN = re.compile(r"\b(?:buy[\s-]?in|(?:pre|post)[\s-]?show|multi[\s-]?view|preview|analysis)\b", re.I)
 HOURS = {"Unamerican Football": 2, "American Football": 3.5, "Tennis": 12, "Golf": 12}   # tennis, golf: day blocks
 CRICKET_SHORT = re.compile(r"\b(?:t20i?|t10|twenty20|hundred)\b")
 MESSAGE = ("%s to %s would have %d game channels. coax allows %d at any one time: Channels DVR lists only the first "
@@ -68,12 +69,18 @@ def hours(game):
     return HOURS.get(game.get("sport"), common.GENERIC_HOURS)
 
 
+def card_parts(title):
+    """Segments named by a listing. A listing with any of these describes less than the whole card."""
+    return {common._key(m[0]).replace(" ", "") for pattern in (common._CARD_PART, common.FIGHT_PART, NOT_MAIN, MAIN_CARD)
+            for m in pattern.finditer(title)}
+
+
 def estimated_card_end(game):
     """Four hours from the main broadcast, including delays. A whole card may start at the undercard."""
     if game.get("sport") != "Combat" or not game.get("timed", True) or game.get("stop") or game.get("final"):
         return None
     title = game.get("title") or ""
-    if common.FIGHT_PART.search(title) or common._CARD_PART.search(MAIN_CARD.sub(" ", title)):
+    if card_parts(MAIN_CARD.sub(" ", title)):
         return None
     start = int(game["start"])
     main = start if MAIN_CARD.search(title) else game.get("main_start")

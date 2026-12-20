@@ -31,7 +31,7 @@ from app.providers import is_enabled
 
 from . import common
 from .common import FIGHT_PART
-from .guide import CARD_HOURS, MAIN_CARD, base_end
+from .guide import CARD_HOURS, MAIN_CARD, NOT_MAIN, base_end, card_parts
 
 KINDS = {"xtream": "iptv", "m3u": "iptv", "fastchannels": "fastchannels", "hdhomerun": "hdhomerun",
          "dvrhdhr": "hdhomerun"}   # DVR-proxied tuner plays and matches like the direct tuner
@@ -86,7 +86,6 @@ HEAD = re.compile(r":| - | \| ")
 # unless its own title says so. Two-team matching never reads these.
 NOT_CARD = re.compile(r"\b(?:weigh[\s-]?ins?|press\s+conference|countdown|embedded)\b", re.I)
 FIGHT_FEED = re.compile(r"(?:hd|sd|fhd|uhd|4k|1080p?|720p?|english|(?:en |in )?(?:%s))" % events.LANGUAGE, re.I)
-NOT_MAIN = re.compile(r"\b(?:buy[\s-]?in|(?:pre|post)[\s-]?show|multi[\s-]?view|preview|analysis)\b", re.I)
 
 
 def is_uhd(stream):
@@ -118,8 +117,7 @@ def whole_card(game):
     """Only a timed, open-ended combat event can need a later main broadcast."""
     title = game.get("title") or ""
     return (game.get("sport") == "Combat" and bool(title) and game.get("timed", True) and not game.get("teams")
-            and not game.get("stop") and not game.get("final") and not common._CARD_PART.search(title)
-            and not FIGHT_PART.search(title) and not NOT_MAIN.search(title) and not MAIN_CARD.search(title))
+            and not game.get("stop") and not game.get("final") and not card_parts(title))
 
 
 def _main_time(game, key, surnames, rows, programs):
