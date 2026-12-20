@@ -834,6 +834,30 @@ class RankedFailoverTest(unittest.TestCase):
         self.assertEqual(hub.backup_urls(1),
                          ["fake://p1/l1/proven", "fake://p5/l1/local", "fake://p1/l1/next"])
 
+    def test_game_channel_failover_and_switch_keep_matched_order_over_health_score(self):
+        fc = dict(provider("p5", 0), type="fastchannels")
+        cfg = config([fc, provider("p1", 0)],
+                     [dict(channel(1, [("p1", "proven"), ("p5", "local"), ("p1", "next")]),
+                           game={"key": "match"})])
+        hub, _ = make(cfg)
+
+        class Health:
+            def is_blocked(self, ch, key):
+                return False
+
+            def rank(self, ch, key):
+                return {"proven": (0, 20.0), "local": (0, 9.0), "next": (0, 0.0)}[key[1]]
+        hub.health = Health()
+        session = hub.open("uuid-1", "ip", "ua")
+        self.addCleanup(session.close)
+        self.assertEqual(hub.backup_urls(1),
+                         ["fake://p1/l1/proven", "fake://p5/l1/local", "fake://p1/l1/next"])
+        own, cfg_now, plan = hub._failover_plan(1)
+        self.assertEqual([item[2] for item in plan], ["proven", "local", "next"])
+        ch = next(c for c in cfg_now["channels"] if int(c["id"]) == 1)
+        self.assertEqual(hub._best_own(ch, hub._providers(cfg_now), (("p1", "proven"),)),
+                         ("p5", "local"))
+
     def test_failover_list_in_score_order_playing_first(self):
         cfg = config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b"), ("p1", "c")])])
         hub, _ = make(cfg)

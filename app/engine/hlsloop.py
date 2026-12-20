@@ -158,9 +158,11 @@ mono = time.monotonic
 BUSY = (429, 503, 509)
 
 def fatal_status(c):
-    # A 4xx answer about this stream's own address or segment: retrying it will not help. 407 is the
-    # line-wide proxy asking for credentials; 408, 425 and 429 are temporary.
-    return 400 <= c < 500 and c not in (407, 408, 425, 429)
+    # A 4xx answer that will not clear by retrying: gone, legal block, or a missing playlist address.
+    # 401/402/403/406 can be line-wide or passing provider errors (CLAUDE.md section 6: 403 and 406);
+    # 407 is the proxy asking for credentials; 408, 425 and 429 are temporary. A 404 on a segment is
+    # handled as a normal missing segment, not a fatal stream error.
+    return c in (404, 410, 451)
 
 def status_text(c, rs=None):
     names = {400: "Bad Request", 401: "Unauthorized", 402: "Payment Required", 403: "Forbidden",
@@ -1260,7 +1262,7 @@ def cold_empty(empty, sent, first_err, now, window=15.0):
     return bool(empty and not sent and first_err is not None and now - first_err < window)
 
 def handoff(why, depth=None, fl=None, failback=False, take=None):
-    global stalled, got, cur, media, last, lag, pend, rseen, bad, gap, fst, lsw, lpr, ost, plost
+    global stalled, got, cur, media, media_refresh, last, lag, pend, rseen, bad, gap, fst, lsw, lpr, ost, plost
     fl = not_drm(fl or feeds(), cur, drms())   # every path: a probe cannot tell a DRM playlist from a live one
     if len(fl) < 2:
         if not stalled:
@@ -1346,6 +1348,7 @@ def handoff(why, depth=None, fl=None, failback=False, take=None):
     cur = nxt
     gap = mono() - ost if was else gap + mono() - got if gap is not None else mono() - got if last is not None else None
     media = None
+    media_refresh = False
     last = None
     lag = None
     rseen = None
@@ -1402,6 +1405,7 @@ if rcur:
     cur = hsu(rcur)
 bw = re.compile("(?<![A-Z-])BANDWIDTH=(\\d+)")
 media = None
+media_refresh = False
 err = 0
 gone_streak = 0
 e0 = None
@@ -2060,8 +2064,8 @@ while not gone():
                 except Exception as e:
                     d = None
                     sc = getattr(getattr(e, "response", None), "status_code", 0)
-                    if fatal_status(sc):
-                        if not stalled and (sc not in (404, 410) or not gone_streak):
+                    if fatal_status(sc) and sc != 404:
+                        if not stalled and not gone_streak:
                             raise  # first fatal HTTP error goes straight to handoff
                         log("segment %d: %s" % (n, status_text(sc)))
                         break  # no media since handoff: keep the normal missing-segment skip path
@@ -2142,6 +2146,7 @@ while not gone():
             last = n
             bad.discard(n)
             gone_streak = 0
+            media_refresh = False
             seen.append(q["p"])
             gap = None
             got = mono()
@@ -2206,15 +2211,23 @@ while not gone():
             e0 = mono()
         rs = getattr(e, "response", None)
         c = getattr(rs, "status_code", 0)
-        if fatal_status(c):
-            # A stream can disappear or refuse its address (401, 403, 404, 410, 451...).
-            # Only delivered media clears this backoff, since a successful playlist probe proves no video.
+        fatal = fatal_status(c)
+        if fatal and media is not None and media != cur and not media_refresh:
+            # A derived variant or media address can expire while the configured address still works.
+            # Refresh it through cur once before holding the stream failed; the next failure hands off.
+            media_refresh = True
+            media = None
+            fatal = False
+            log("playlist error (%s); refreshing the playlist from the configured address" % e)
+        elif fatal:
+            # A stream can disappear or be refused (404, 410, 451). Only delivered media clears this
+            # backoff, since a successful playlist probe proves no video.
             gone_streak += 1
-        if fatal_status(c) or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
-            handoff(status_text(c, rs) if fatal_status(c) else "feed unreachable for %ds" % (mono() - e0))
+        if fatal or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
+            handoff(status_text(c, rs) if fatal else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
                 # Failed handoffs already wait below. Pace only repeated successful switches.
-                if fatal_status(c) and gone_streak > 1:
+                if fatal and gone_streak > 1:
                     time.sleep(min(gone_streak - 1, 5))
                 err = 0
                 e0 = None

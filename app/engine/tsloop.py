@@ -150,9 +150,10 @@ mono = time.monotonic
 BUSY = (429, 503, 509)
 
 def fatal_status(c):
-    # A 4xx answer about this stream's own address: retrying it will not help. 407 is the line-wide
-    # proxy asking for credentials; 408, 425 and 429 are temporary.
-    return 400 <= c < 500 and c not in (407, 408, 425, 429)
+    # A 4xx answer that will not clear by retrying: gone, legal block, or a missing address.
+    # 401/402/403/406 can be line-wide or passing provider errors (CLAUDE.md section 6: 403 and 406);
+    # 407 is the proxy asking for credentials; 408, 425 and 429 are temporary.
+    return c in (404, 410, 451)
 
 def status_text(c, rs=None):
     names = {400: "Bad Request", 401: "Unauthorized", 402: "Payment Required", 403: "Forbidden",
@@ -195,6 +196,7 @@ RXL = 1.5
 RXR = 0.15
 nrx = [0]
 hc = {"r": 0, "x": 0, "f": 0, "k": 0.0}
+vs = 0   # video received on the current stream (reset on handoff)
 
 def log(m):
     for a, b in (("stream error", "r"), ("restarting remuxer", "x"), ("switching to stream", "f")):
@@ -855,7 +857,7 @@ def probe(u):
     return None
 
 def handoff(why, charge=True):
-    global stalled, got, cur, pend, sticky, gap, dlv, lpr, prr, fst, ost
+    global stalled, got, cur, pend, sticky, gap, dlv, lpr, prr, fst, ost, vs
     fl = feeds()
     if len(fl) < 2:
         if not stalled:
@@ -912,6 +914,7 @@ def handoff(why, charge=True):
     prr = [nxt, pr]
     pend = True
     stalled = False
+    vs = 0
     got = mono()
     sticky = None
     dlv = False
@@ -1370,7 +1373,7 @@ def conn(r):
     lmin = None
 
     def emit(pk):
-        global last, qend, got, prim, stalled, ph, gap, dlv, lv
+        global last, qend, got, prim, stalled, ph, gap, dlv, lv, vs
         nonlocal media, gate, kt, jump, beh, pv, rest
         out = bytearray()
         adv = 0.0
@@ -1480,6 +1483,8 @@ def conn(r):
                         if not commit(hold.pop(k)):
                             hold[k] = None   # dropped: the rest of it too
                 out += fix(p)
+        if adv > 0:
+            vs = 1
         if adv > 0 and (not hc.get("s")):
             hc["s"] = 1
             log("input: first video received from %s, building the reserve" % up.urlsplit(cur).netloc)
@@ -1563,7 +1568,7 @@ def conn(r):
                     if dec:
                         break
             if dec is None:
-                if mono() - t0 > stall_limit(cur, hc.get("s"), stalled) + 2:
+                if mono() - t0 > stall_limit(cur, vs, stalled) + 2:
                     raise ValueError("no decodable video timestamps")
                 continue
             dp, ts = dec
@@ -1616,7 +1621,7 @@ def conn(r):
                 ks = [i for i, p in enumerate(pre) if (p[1] & 31) << 8 | p[2] == prim and pests(p) and (iskey(p) or not pv)]
                 ki = ks[0] if ks else None
                 if ki is None:
-                    if not fin and len(pre) < 30000 and (mono() - t0 < stall_limit(cur, hc.get("s"), stalled) + 2):
+                    if not fin and len(pre) < 30000 and (mono() - t0 < stall_limit(cur, vs, stalled) + 2):
                         continue
                     # No keyframe found (some codecs do not mark them): start at the first video PES, never at a
                     # packet without timestamps.
@@ -1653,7 +1658,7 @@ def conn(r):
             pk = pre
             pre = []
         emit(pk)
-        if rto > STALL and hc.get("s"):
+        if rto > STALL and vs:
             rto = STALL
             try:
                 r.raw._fp.fp.raw._sock.settimeout(rto)
@@ -1712,7 +1717,7 @@ def conn(r):
                 gate = None
                 t0 = mono()
                 continue
-        lm = stall_limit(cur, hc.get("s"), stalled)
+        lm = stall_limit(cur, vs, stalled)
         if mono() - got > lm + 2 and mono() - t0 > lm + 2 and (not dr):
             raise ValueError("no new video for %ds" % (mono() - got))
         if media > 0 and mode is not None and (not pend):
@@ -1743,7 +1748,7 @@ while not gone():
     try:
         url = sticky if usest and sticky and mono() - ste < 3 else cur   # the ticket only works right away
         usest = False
-        rto = conn_rto(url, Qs[0], hc.get("s"), stalled)
+        rto = conn_rto(url, Qs[0], vs, stalled)
         if prr and prr[0] == url:
             r = prr[1]
             prr = None
@@ -1816,7 +1821,7 @@ while not gone():
             time.sleep(0.2)
             continue
         ng = mono() - got
-        lm = stall_limit(url, hc.get("s"), stalled)
+        lm = stall_limit(url, vs, stalled)
         if "slower than real time" in str(e):
             if not sl0 or mono() - sl1 > 120:
                 sl0 = mono()
@@ -1825,13 +1830,14 @@ while not gone():
         c = getattr(rs, "status_code", 0)
         if str(e) != "stream ended":   # the provider closing a short connection is what `short` counts
             short = 0
-        if fatal_status(c) or ng > FAILT or (ng > lm and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
+        fatal = fatal_status(c) and url == cur
+        if fatal or ng > FAILT or (ng > lm and Qs[0] + max(wlead, 0.0) < RLOW + 3.0) or (sl0 and mono() - sl0 > 300 and (mono() - sl1 < 120)):
             if sl0 and mono() - sl0 > 300:
                 e = ValueError("feed has been slower than real time for 5 minutes")
                 gap = max(gap or 0.0, RES) if pend else gap
             sl0 = 0.0
             ph += 1
-            handoff(status_text(c, rs) if fatal_status(c) else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]))
+            handoff(status_text(c, rs) if fatal else "no new video for %ds (%s)" % (mono() - got, str(e)[:80]))
             if not stalled:
                 err = 0
                 e0 = None

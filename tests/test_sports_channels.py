@@ -248,6 +248,18 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual(out["6000"]["game_key"], "prelims")
         self.assertEqual([p["key"] for p in out["6000"]["parts"]], ["early", "prelims", "main"])
 
+    def test_card_merges_proofs_then_provider_priority_across_parts(self):
+        def part(key, h, name):
+            return game(key, NOW + h * H, league="l/ufc", teams=(), sport="Combat", title="UFC 335: " + name)
+        prelims = part("prelims", 4, "Prelims")
+        main = part("main", 6, "Main Card")
+        prelims["sources"] = [{"provider": "p2", "stream_id": "21", "name": "Fight A", "evidence": True},
+                              {"provider": "p2", "stream_id": "22", "name": "FOX", "evidence": False}]
+        main["sources"] = [{"provider": "p1", "stream_id": "11", "name": "Fight B", "evidence": True},
+                           {"provider": "p1", "stream_id": "12", "name": "ESPN", "evidence": False}]
+        out = channels.plan(cfg(("league", "l/ufc")), NOW, games=[prelims, main])
+        self.assertEqual([s["stream_id"] for s in out["6000"]["streams"]], ["11", "21", "12", "22"])
+
     def test_main_start_survives_a_missing_schedule_without_moving_the_full_card(self):
         c = cfg(("league", "l/boxing"))
         card = game("fight", NOW, league="l/boxing", teams=(), sport="Combat", title="Devin Haney vs Liam Paro")
