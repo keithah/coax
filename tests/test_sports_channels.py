@@ -235,6 +235,15 @@ class ChannelsTest(unittest.TestCase):
             self.assertEqual([(p.findtext("desc"), p.find("icon").get("src")) for p in programs[1:]],
                              [("Early fights.", "https://img/early.jpg"), ("A championship bout.", "https://img/main.jpg")])
 
+    def test_retained_main_card_never_inherits_late_prelim_details(self):
+        c = cfg(("league", "l/ufc"))
+        main = game("main", NOW + 3 * H, league="l/ufc", teams=(), sport="Combat", title="UFC 334 Main Card")
+        prelims = dict(main, start=NOW + H, key="first", title="UFC 334 Prelims", details={"desc": "Early fights."})
+        for games in ([main], [prelims, main], [prelims]):
+            card = channels.plan(c, NOW, games=games)["6000"]
+        self.assertEqual(card["game_key"], "main")
+        self.assertEqual([p.get("info", {}).get("desc") for p in card["parts"]], ["Early fights.", None])
+
     def test_overflow_rings_the_bell_once_per_game(self):
         many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(51)]
         bell = Bell()

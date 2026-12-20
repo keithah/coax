@@ -113,12 +113,14 @@ def held():
 def _stored_parts(a):
     """A stored game channel's parts as index games, for when the index no longer lists them."""
     league = a.get("league") or {}
+    # The channel key stays fixed even when an earlier part takes over the channel description.
+    parts = a.get("parts") or []
     return [{"key": p["key"], "sport": a.get("sport"), "league_key": league.get("key"), "league": league,
              "start": p["start"], "stop": p.get("stop"), "final": bool(p.get("final")),
              "title": p.get("title") or a.get("name") or "",
-             "details": p.get("info") or (a.get("info", {}) if p["key"] == a.get("game_key") else {}),
+             "details": p.get("info") or (a.get("info", {}) if len(parts) == 1 else {}),
              "teams": a.get("teams") or [], "sources": (a.get("streams") or []) if i == 0 else []}
-            for i, p in enumerate(a.get("parts") or [])]
+            for i, p in enumerate(parts)]
 
 
 def with_stored(games, stored=None):
