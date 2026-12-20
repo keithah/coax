@@ -63,6 +63,7 @@ VAGUE = {"united", "city"}
 # Short names on Peacock event feeds. Compare whole sides only, after checking the squad.
 CLUB_NAMES = {"man city": "manchester city", "man united": "manchester united",
               "nott m forest": "nottingham forest", "spurs": "tottenham hotspur"}
+CLUB_NAMES.update({full: short for short, full in CLUB_NAMES.items()})
 PREFIX = re.compile(r"^\s*\[?([A-Za-z]{2,3})\]?\s*[:|│｜\]]")
 COUNTRIES = {"us": "US", "usa": "US", "united states": "US", "uk": "GB", "gb": "GB", "united kingdom": "GB",
              "england": "GB", "scotland": "GB", "wales": "GB", "au": "AU", "aus": "AU", "australia": "AU",
@@ -224,7 +225,7 @@ def _same_team(side, team):
     if SQUAD.intersection(a) != SQUAD.intersection(b) or not set(a) - VAGUE - SQUAD or not set(b) - VAGUE - SQUAD:
         return False
     left, right = " ".join(a), " ".join(b)
-    return common._same_team(left, right) or CLUB_NAMES.get(left) == right or CLUB_NAMES.get(right) == left
+    return common._same_team(left, right) or CLUB_NAMES.get(left) == right
 
 
 def _same(sides, teams):
@@ -331,7 +332,11 @@ class _Streams:
         i = len(self.rows)
         self.rows.append((rec, sides, parsed))
         for side in sides:
-            for w in _words(side):
+            words = _words(side)
+            alias = CLUB_NAMES.get(" ".join(words))
+            if alias:
+                words += _words(alias)
+            for w in words:
                 if w not in VAGUE:
                     self.row_words.setdefault(w, set()).add(i)
 
@@ -467,15 +472,26 @@ def _live_program(label):
 
 def _guide(guide, streams, game, teams):
     """Programs naming both teams that start within 30 min of the game, mapped to the provider's streams by tvg-id.
-    The search asks for each team's longest word. The title or subtitle must then give both teams."""
-    words = [max(set(_words(t)) - SQUAD, key=len, default="") for t in teams]
-    if not all(words):
-        return []
+    Ask for each team's longest word or its known alias, at most four pairs. The title or subtitle must
+    then give both teams."""
+    terms = []
+    for team in teams:
+        words = _words(team)
+        word = max(set(words) - SQUAD, key=len, default="")
+        if not word:
+            return []
+        alias = CLUB_NAMES.get(" ".join(words))
+        if alias and word in VAGUE:
+            word = " ".join(words)    # ask for "Man City", not just "City"
+        terms.append((word, alias) if alias else (word,))
+    queries = [a + " " + b for a in terms[0] for b in terms[1]]
     near = int(common.CLOCK_NEAR.total_seconds())
     hits = []
     for pid, reader in guide.items():
-        for prog in reader.search(" ".join(words), streams.tvgs.get(pid, []), game["start"] - near,
-                                  game["start"] + near, 20):
+        # The index matches prefixes, so "Man City" can return "Manchester City" a second time.
+        programs = dict.fromkeys(p for query in queries for p in reader.search(
+            query, streams.tvgs.get(pid, []), game["start"] - near, game["start"] + near, 20))
+        for prog in programs:
             subtitle = getattr(prog, "subtitle", "") or ""
             label = prog.title + " " + subtitle
             if abs(prog.start - game["start"]) > near or not _live_program(label):

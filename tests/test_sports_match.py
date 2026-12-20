@@ -1,8 +1,11 @@
 import datetime
+import tempfile
 import unittest
 from collections import namedtuple
 from unittest import mock
 
+from app import guide
+from app.guide import index
 from app.sports import match
 
 NOW = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.timezone.utc)
@@ -33,6 +36,35 @@ def find(games, catalogs, config=CONFIG, **kw):
 
 
 class FindTest(unittest.TestCase):
+    def test_two_short_club_names_prove_a_dated_feed_before_the_network_guess(self):
+        cats = {1: {"streams": [stream(1, "NBCSN"),
+                                stream(2, "Peacock 01: Man City v Spurs @ 13 Dec 10am ET", "Peacock"),
+                                stream(3, "Peacock 02: Man City v Spurs @ 13 Dec 1pm ET", "Peacock"),
+                                stream(4, "Peacock 03: Man United v Spurs @ 13 Dec 10am ET", "Peacock")]}}
+        g = game(teams=("Manchester City", "Tottenham Hotspur"))
+        self.assertEqual([s["stream_id"] for s in find([g], cats)["g1"]], [2])
+        g["broadcasts"] = [cast("NBCSN"), cast("Peacock", "streaming")]
+        hits = find([g], cats)["g1"]
+        self.assertEqual([(s["stream_id"], s["evidence"]) for s in hits], [(2, True), (1, False)])
+
+    def test_guide_search_finds_full_and_short_club_names_once(self):
+        rows = [("full", "Manchester City v Tottenham Hotspur"), ("short", "Man City v Spurs"),
+                ("mixed", "Manchester City v Spurs"), ("other", "Man United v Spurs"),
+                ("women", "Man City Women v Spurs Women")]
+        cats = {1: {"streams": [stream(cid, "Sports", tvg=cid) for cid, _ in rows]}}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            with index.Writer("sports", now=KICKOFF) as writer:
+                for cid, subtitle in rows:
+                    writer.program(cid, KICKOFF, KICKOFF + 7200, "Premier League Soccer", subtitle)
+                writer.commit()
+            with index.Reader("sports") as reader:
+                for teams in (("Manchester City", "Tottenham Hotspur"), ("Spurs", "Man City")):
+                    seen = []
+                    hits = find([game(teams=teams)], cats, guide={1: reader},
+                                on_program=lambda g, p: seen.append(p.channel))["g1"]
+                    self.assertEqual([s["stream_id"] for s in hits], ["full", "short", "mixed"])
+                    self.assertCountEqual(seen, ["full", "short", "mixed"])
+
     def test_peacock_short_club_names_match_both_sides_before_iptv(self):
         for home, away, listing, package in (
                 ("Manchester City", "Hull City", "Man City v. Hull City", "Peacock"),
