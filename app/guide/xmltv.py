@@ -871,6 +871,25 @@ def _add_events(config, lineup_id, writer, event_guide=None):
 
 
 SPORT_CATEGORY = {"Unamerican Football": "Soccer"}   # the sports index's label, as guides name the genre
+_LEAGUE_LABELS = {
+    "english premier league": "EPL", "national football league": "NFL",
+    "national hockey league": "NHL", "national basketball association": "NBA",
+    "major league baseball": "MLB", "major league soccer": "MLS",
+    "women's national basketball association": "WNBA", "game changer wrestling": "GCW",
+    "all elite wrestling": "AEW", "ultimate fighting championship": "UFC",
+}
+
+
+def _upcoming_name(game, name):
+    league = game.get("league") or {}
+    label = (league.get("name") or "").strip()
+    key = league.get("key") or ""
+    if label.casefold() == "premier league" and ("/england/" in key or key.endswith("/epl")):
+        label = "EPL"
+    label = _LEAGUE_LABELS.get(label.casefold(), label)
+    if not label or not name or re.match(re.escape(label) + r"(?=\W|$)", name, re.I):
+        return name
+    return "%s - %s" % (label, name)
 
 
 def _countdown(seconds):
@@ -929,7 +948,7 @@ def game_entries(config, lineup_id, now=None):
         soon_title = "Starts in %s · %s" % (_countdown(start - (now or time.time())), kickoff)
         upcoming = matchup or ch.get("name") or league
         if upcoming:
-            soon_title = "%s · %s" % (upcoming, soon_title)
+            soon_title = "%s · %s" % (_upcoming_name(g, upcoming), soon_title)
         soon = events._program(cid, when(start - sports.AHEAD), when(start), soon_title,
                                "Starts %s. The stream opens at the start; until then this channel may show "
                                "nothing. %s" % (kickoff, about), picture)

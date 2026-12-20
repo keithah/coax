@@ -135,7 +135,7 @@ class GracenoteAiringsTest(unittest.TestCase):
         self.assertCountEqual([p.findtext("sub-title") for p in upcoming],
                               ["Leo Lynx vs. Sam Shrew", "Oz Otter vs. Bo Badger", "Hal Heron vs. Stu Stoat"])
         for p in upcoming:
-            self.assertTrue(p.findtext("title").startswith(p.findtext("sub-title") + " · Starts in "))
+            self.assertIn(p.findtext("sub-title") + " · Starts in ", p.findtext("title"))
 
     def test_ppv_from_the_day_schedule_reaches_both_programs_and_the_sports_panel(self):
         from app import server
