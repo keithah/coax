@@ -941,7 +941,8 @@ def game_entries(config, lineup_id, now=None):
             part_desc = part_info.get("desc") or (name if len(parts) > 1 else about)
             elem = events._program(cid, when(part["start"]), when(stop), name, part_desc,
                                    part_info.get("image") or picture)
-            events._text(elem, "sub-title", matchup or name or league, lang="en")
+            subtitle = part.get("title") if len(parts) > 1 else ""
+            events._text(elem, "sub-title", subtitle or matchup or name or league, lang="en")
             for cat in cats:
                 events._text(elem, "category", cat, lang="en")
             events._text(elem, "episode-num", "episode/" + str(part.get("key") or g.get("key")), system="coax")

@@ -247,6 +247,16 @@ class GameOutputs(unittest.TestCase):
                           ("UFC 300: Main Card", "UFC 300: Main Card", "episode/c:2")])
         self.assertEqual(programs[1].get("stop"), programs[2].get("start"))
 
+    def test_card_parts_do_not_share_the_lead_fighters(self):
+        from app.guide import xmltv
+        parts = [{"key": "first", "title": "Prelims: Ada vs Bea", "start": NOW + H},
+                 {"key": "second", "title": "Main Card: Cal vs Don", "start": NOW + 2 * H}]
+        for order in (parts, parts[::-1]):
+            card = assignment("first", teams=("Ada", "Bea"), parts=order)
+            self.store(n6000=dict(card, sport="Combat", name="UFC 334"))
+            _, programs = xmltv.game_entries(config(), "main")
+            self.assertEqual([p.findtext("sub-title") for p in programs[1:]], [p["title"] for p in parts])
+
     def test_events_rewrite_replaces_the_game_channels(self):
         from app import guide
         from app.guide import xmltv
