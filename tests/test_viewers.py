@@ -13,7 +13,8 @@ class ViewerTests(unittest.TestCase):
     def setUp(self):
         viewers._known.clear()
         viewers._busy.clear()
-        viewers._dvr.update(at=0.0, busy=False, watchers={}, maps={}, maps_at=0.0, failed_at=0.0, down=False)
+        viewers._dvr.update(at=0.0, busy=False, watchers={}, maps={}, _list_maps={}, _game_rows={},
+                            maps_at=0.0, failed_at=0.0, down=False)
 
     def test_describe_never_waits_and_answers_once_resolved(self):
         started = []
@@ -64,6 +65,13 @@ class ViewerTests(unittest.TestCase):
             want_new = {2: want[2], 900000101: want[900000100]}
             self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=answers.__getitem__), want_new)
             self.assertEqual(viewers.channel_of("M3U-coaxmain", "6000"), 900000101)
+            # A new game on a number the cached channel list did not have still maps from the live stream number.
+            games.return_value = [{"id": "900000102", "number": "6001"}]
+            new_stream = dict(answers["/dvr/activity"], streams=[
+                stream("M3U-coaxmain", "6001", "Em House")])
+            self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"],
+                                              call=lambda path: new_stream if path == "/dvr/activity"
+                                              else answers[path]), {900000102: want[900000100]})
             # Missing game row and a failing game store leave ordinary channels mapped.
             games.return_value = []
             self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=answers.__getitem__), {2: want[2]})

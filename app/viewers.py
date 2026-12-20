@@ -83,7 +83,8 @@ DVR_MAP_TTL = 300.0           # the DVR's channel numbers for coax's sources
 DVR_FAIL = 60.0               # after a failed read the next one waits this long (a hung DVR is not polled every TTL)
 # "Watching ch7.1 from Den (Remux Running: 5s): ..." and, for an M3U source, "Watching ch4001 ESPN 2 from Den: buf=0%"
 WATCHING = re.compile(r"^Watching ch\S+.*? from .")
-_dvr = {"at": 0.0, "busy": False, "watchers": {}, "maps": {}, "maps_at": 0.0, "failed_at": 0.0, "down": False}
+_dvr = {"at": 0.0, "busy": False, "watchers": {}, "maps": {}, "_list_maps": {}, "_game_rows": {},
+        "maps_at": 0.0, "failed_at": 0.0, "down": False}
 
 
 def dvr_watchers(cfg, lineup_ids, start=None):
@@ -149,20 +150,25 @@ def dvr_read(cfg, devices, call=None):
                 _dvr["_list_maps"] = maps
                 _dvr["_game_rows"] = game_rows
                 _dvr["maps_at"] = time.time()
-            maps = {d: dict(v) for d, v in _dvr.get("_list_maps", _dvr["maps"]).items()}
-            game_rows = _dvr.get("_game_rows") or {}
-            if game_rows:
-                try:
-                    from app.sports import channels as games
-                    game_ids = {str(ch.get("number")): int(ch["id"]) for ch in games.channels()
-                                if str(ch.get("id") or "").isdigit()}
-                except Exception as exc:  # noqa: BLE001 - keep matching ordinary channels
-                    log.info("viewers: could not read game channel ids (%s)", type(exc).__name__)
-                    game_ids = {}
-                for d, rows in game_rows.items():
-                    for number, number_id in rows.items():
-                        if number_id in game_ids:
-                            maps.setdefault(d, {})[number] = game_ids[number_id]
+            maps = {d: dict(v) for d, v in _dvr["_list_maps"].items()}
+            try:
+                from app.sports import channels as games
+                game_ids = {str(ch.get("number")): int(ch["id"]) for ch in games.channels()
+                            if str(ch.get("id") or "").isdigit()}
+            except Exception as exc:  # noqa: BLE001 - keep matching ordinary channels
+                log.info("viewers: could not read game channel ids (%s)", type(exc).__name__)
+                game_ids = {}
+            for d, rows in (_dvr["_game_rows"] or {}).items():
+                for number, number_id in rows.items():
+                    if number_id in game_ids:
+                        maps.setdefault(d, {})[number] = game_ids[number_id]
+            # A new game can use a number the cached channel list did not have yet; match live stream numbers
+            # against the current game store too, so its viewer appears at once instead of after the cache TTL.
+            for stream in streams:
+                tuner = stream.get("tuner") or {}
+                d, number = str(tuner.get("device_id") or ""), str(tuner.get("channel") or "")
+                if d in maps and number in game_ids:
+                    maps[d][number] = game_ids[number]
             _dvr["maps"] = maps
             found = watchers_from(streams, call("/dvr/clients/info") or [], maps)
     except Exception as exc:  # noqa: BLE001 - Status shows the DVR's own connection when this fails
