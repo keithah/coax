@@ -315,8 +315,8 @@ class _Streams:
                 # A tagged "8pm AEW Worlds End" has a clock and a day in the catalog's first-seen
                 # file. Never assign today's date to a leftover name or a renamed slot.
                 if rec["group"] in slots and (not parsed or parsed["kind"] == "undated"):
-                    clock, group_zone = slots[rec["group"]]
-                    day, at = events._note(seen, pid, sid, name, clock, record=False)
+                    zone_name, group_zone = slots[rec["group"]]
+                    day, at = events._note(seen, pid, sid, name, zone_name, record=False)
                     if day:
                         parsed = events.parse(_women(name), zone, now, group_zone=group_zone, day=day, seen=at)
                 if parsed and parsed.get("kind") == "event" and parsed.get("start") and parsed.get("event"):
