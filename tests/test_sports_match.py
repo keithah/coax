@@ -458,7 +458,8 @@ class TeamlessTest(unittest.TestCase):
         fight = event("x", "Devin Haney vs Liam Paro", UFC)
         for label, note, matches in (("PPV", " (HD)", True), ("Prelims", "", False),
                                      ("Undercard", " (HD)", False), ("Preliminaries", "", False),
-                                     ("Post-Fight Show", "", False), ("Countdown", "", False)):
+                                     ("Post-Fight Show", "", False), ("Countdown", "", False),
+                                     ("Buy In", "", False), ("Pre-Show", "", False), ("Analysis", "", False)):
             with self.subTest(label=label):
                 name = "%s 01: Haney vs Paro @ 12 Dec 09:00 PM ET%s" % (label, note)
                 self.assertEqual(bool(find([fight], {3: {"streams": [stream(1, name)]}})["x"]), matches)

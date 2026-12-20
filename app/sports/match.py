@@ -477,6 +477,7 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
                     pair = re.fullmatch(r"([a-z]+) vs? ([a-z]+)", common._key(MAIN_CARD.sub(" ", parsed["event"])))
                     if (pair and frozenset(pair.groups()) == surnames
                             and not NOT_CARD.search(parsed["label"]) and not FIGHT_PART.search(parsed["label"])
+                            and not NOT_MAIN.search(parsed["label"])
                             and all(FIGHT_FEED.fullmatch(n) or MAIN_CARD.fullmatch(n) for n in parsed["notes"])):
                         rows.append((rec, parsed))
             hits += [(rec, True, EVENT, "event %s" % parsed["event"]) for rec, parsed in rows]
