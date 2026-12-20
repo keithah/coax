@@ -116,6 +116,9 @@ class ProviderTypeTests(ApiTestCase):
         self.assertEqual(fastchannels.bridged(kept), {"2": "http://fc/b"})
         added = edit([b, {"url": "http://third/playlist"}])
         self.assertEqual(added["lines"][2]["id"], "bridge-3")
+        edit([b])
+        replacement = edit([b, {"url": "http://fourth/playlist"}])
+        self.assertEqual(replacement["lines"][2]["id"], "bridge-4")
         self.assertEqual(fastchannels.bridged(added), {"2": "http://fc/b"})
         self.assertEqual(self.request("PUT", path, {"bridges": [dict(b, format="bad")]})[0], 400)
         self.assertEqual(self.request("PUT", path, {"bridges": [a, created["bridges"][0]]})[0], 400)
@@ -414,6 +417,22 @@ class CatalogTests(unittest.TestCase):
             _, _, _, message = fastchannels._routes(self.provider, [], fastchannels.load_state("p9"), {})
         self.assertIn("ConnectionError", message)
         self.assertNotIn("private-", message + "".join(logs.output))
+
+    def test_invalid_legacy_address_does_not_block_healthy_tuner(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        self.provider["lines"].insert(1, {"id": "bridge-2", "server": "http://[bad"})
+        with self.assertLogs("coax.providers", "WARNING"):
+            result = self.catalog()
+        self.assertIn("invalid playlist address", result["bridge_error"])
+        self.assertEqual(result["bridged"], 1)
+        self.assertIn("&TV", [s["name"] for s in result["streams"]])
+
+    def test_auto_prefers_hls_on_numeric_and_live_paths(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        for path in ("play/pluto/2709", "live/u/p/2709.ts"):
+            body = self.BRIDGE_M3U.replace("fc/s/tv/playlist.m3u8", path)
+            self.fake.set("/wvb/channels.m3u8", (200, {}, body.encode()))
+            self.assertEqual(self.streams()["&TV"]["format"], "hls")
 
     def test_generic_playlist_numeric_path_format_and_invalid_port(self):
         body = self.BRIDGE_M3U.replace("http://wvb.local:8765/fc/s/tv/playlist.m3u8",
