@@ -130,6 +130,36 @@ class SportsIndexTest(unittest.TestCase):
                                               "image": "https://img/card.jpg"})
         self.assertEqual([url.split("/")[-1] for url in urls], ["lookupevent.php?id=1234"])
 
+    def test_a_withdrawn_opponent_stays_out_of_both_description_caches(self):
+        row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
+               "strTimestamp": "2026-12-11T23:00:00"}
+        bout = sources._sportsdb_game(dict(row, strDescriptionEN="World Title Match\nOtter vs. Badger"))
+        tbd = sources._sportsdb_game(dict(row, strDescriptionEN="World Title Match\nOtter vs. TBD"))
+        sparse = sources._sportsdb_game(row)
+        lookup = mock.Mock(return_value=dict(bout, image="https://img/card.jpg"))
+        fns = dict(self.fakes.sources(), sportsdb_event=lookup)
+        for i, fixture in enumerate((bout, sparse, tbd, sparse), 1):
+            self.fakes.sdb["20261211"] = [fixture]
+            index.refresh({"thesportsdb_key": "k"}, now=NOW + i * H, sources=fns, sleep=lambda s: None)
+            g = next(g for g in index.games(NOW, NOW + D) if g["key"] == "thesportsdb:1234")
+            self.assertEqual("Badger" in g["details"]["desc"], i < 3)
+            self.assertEqual(g["details"]["image"], "https://img/card.jpg")
+        lookup.assert_called_once()
+
+    def test_a_fresh_event_lookup_can_withdraw_a_cached_opponent(self):
+        row = {"idEvent": "1234", "strSport": "Fighting", "strLeague": "AEW", "strEvent": "Worlds End",
+               "strTimestamp": "2026-12-12T04:00:00"}
+        self.fakes.sdb["20261212"] = [sources._sportsdb_game(row)]
+        draw = "World Title Match\nOtter vs. "
+        lookup = mock.Mock(side_effect=[sources._sportsdb_game(dict(row, strDescriptionEN=draw + name))
+                                        for name in ("Badger", "TBD")])
+        fns = dict(self.fakes.sources(), sportsdb_event=lookup)
+        for i in (1, 7, 8):
+            index.refresh({"thesportsdb_key": "k"}, now=NOW + i * H, sources=fns, sleep=lambda s: None)
+            g = next(g for g in index.games(NOW, NOW + D) if g["key"] == "thesportsdb:1234")
+            self.assertEqual("Badger" in g["details"]["desc"], i == 1)
+        self.assertEqual(lookup.call_count, 2)
+
     def test_card_lookups_are_bounded_and_never_take_another_show(self):
         rows = [dict(SDB, id=str(i), sport="Combat", teams=[], title="Card %d" % i,
                      start=NOW + 2 * H + i) for i in range(16)]

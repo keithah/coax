@@ -705,6 +705,8 @@ def _keep_details(games, previous):
                 g = dict(g, date_only_start=g["start"], start=card["start"], timed=True)
         old = known.get(identity(g))
         missing = {k: old[k] for k in ("desc", "place", "image") if old and old.get(k) and not g.get(k)}
+        if g.get("desc_withdrawn"):
+            missing.pop("desc", None)
         out.append(dict(g, **missing) if missing else g)
     return out
 

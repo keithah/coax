@@ -71,7 +71,10 @@ def _lookup(game, key, eid, name, day, fns):
     found = [r for r in rows if _same(game, r, eid)]
     if len(found) != 1:
         return {}
-    return {k: found[0][k] for k in ("desc", "image", "place") if found[0].get(k)}
+    extra = {k: found[0][k] for k in ("desc", "image", "place") if found[0].get(k)}
+    if found[0].get("desc_withdrawn"):
+        extra["desc"] = ""  # clear the cached description even when the lookup has nothing else
+    return extra
 
 
 def _apply(game, extra):
@@ -141,6 +144,8 @@ def fill(config, games, matched, now, meta, fns, read, fixtures, cached=()):
             found = read("thesportsdb-event", identity, day, 0, fetch, events.SPORTSDB_RECHECK)
             if found:
                 extra.update(found)
+        if fixture.get("desc_withdrawn"):
+            extra.pop("desc", None)
         if extra:
             _apply(g, extra)
             kept[identity] = extra

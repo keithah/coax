@@ -394,9 +394,10 @@ def _sportsdb_game(e):
                   if (url := _PUBLIC.link(xmltv._icon_url(e.get(field))))), "")
     badge = _PUBLIC.link(xmltv._icon_url(e.get("strLeagueBadge")))
     desc = text("strDescriptionEN")[:8000]
-    if desc and (common._key(desc) == common._key(e.get("strEvent")) or
-                 (label == "Combat" and not events.event_description(desc))):
-        desc = ""   # a repeated title or a draw with no named bouts still needs a description
+    if desc and common._key(desc) == common._key(e.get("strEvent")):
+        desc = ""   # a repeated title still needs a description
+    # A draw with no named opponents can withdraw a bout given in an earlier answer.
+    withdrawn = bool(desc) and label == "Combat" and not events.event_description(desc)
     return {"source": "thesportsdb", "id": str(e["idEvent"]), "sport": label,
             # shortcut: strCountry is the event's country, which is the league's except for a game played abroad;
             # the league's own country is one lookupleague.php request per league, if the tree needs it exact.
@@ -405,7 +406,8 @@ def _sportsdb_game(e):
             "league": league, "league_id": str(e.get("idLeague") or ""), "kind": kind, "start": start,
             "stop": None, "title": e.get("strEvent") or "", "teams": teams if away and home else [],
             **({"league_logo": badge} if badge else {}),
-            "desc": desc, "place": place[:200], "image": image,
+            "desc": "" if withdrawn else desc, **({"desc_withdrawn": True} if withdrawn else {}),
+            "place": place[:200], "image": image,
             "broadcasts": [], **({"timed": False} if untimed else {})}
 
 
