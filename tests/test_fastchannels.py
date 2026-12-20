@@ -95,6 +95,8 @@ class ProviderTypeTests(ApiTestCase):
         path = "/api/providers/" + pid
         self.assertEqual(created["bridges"][0]["url"], "http://wv/channels.m3u8")
         self.assertEqual(created["bridges"][1], b)
+        duplicate = {"url": "http://WV:80/channels.m3u8"}
+        self.assertEqual(self.request("PUT", path, {"bridges": [a, duplicate]})[0], 400)
         fastchannels.publish_routes(pid, {"bridged": {"1": "http://wv/a", "2": "http://fc/b"},
                                           "bridge_lines": {"1": "bridge", "2": "bridge-2"}})
 
@@ -103,7 +105,7 @@ class ProviderTypeTests(ApiTestCase):
             self.assertEqual(status, 200, data)
             return data
 
-        moved = edit([dict(b, max_streams=3), a])
+        moved = edit([dict(b, max_streams=3), duplicate])
         self.assertEqual([l["id"] for l in moved["lines"][1:]], ["bridge-2", "bridge"])
         self.assertEqual(len(fastchannels.bridged(moved)), 2)
         self.app.refreshing.add(pid)
@@ -382,6 +384,22 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(self.streams()["&TV"]["format"], "hls")
         self.fake.set("/wvb/channels.m3u8", (200, {}, body.replace("remote/", "remote:bad/").encode()))
         self.assertNotIn("&TV", self.streams())
+
+    def test_dropped_guide_body_retries_and_preserves_playback(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        read = fastchannels.read_body
+
+        def interrupt(response, deadline, label, limit):
+            if label == "FastChannels feed":
+                raise fastchannels.requests.ConnectionError("dropped")
+            return read(response, deadline, label, limit)
+
+        self.fake.set(fastchannels.GUIDE + "/m3u", (200, {}, b"#EXTM3U\n"))
+        with patch.object(fastchannels, "read_body", side_effect=interrupt) as reads:
+            tv = self.streams()["&TV"]
+        self.assertEqual(sum(call.args[2] == "FastChannels feed" for call in reads.call_args_list), 2)
+        self.assertEqual(tv["fc_tvg"], "")
+        self.assertIn("playlist.m3u8", tv["url"])
 
     def test_late_refresh_cannot_publish_old_routes_or_catalog(self):
         self.with_bridge(self.BRIDGE_M3U)

@@ -316,6 +316,8 @@ console.log(JSON.stringify(body));""")
                                              {"url": "http://fc/mixed", "max_streams": 2, "format": "ts"}])
         form = run(script % json.dumps(provider))
         self.assertEqual(form.count("data-remove-bridge"), 2)
+        self.assertIn('aria-label="Remove bridge 1"', form)
+        self.assertIn('aria-label="Remove bridge 2"', form)
         self.assertIn('value="ts" selected', form)
         for html in (form, self.provider_card(provider)):
             self.assertIn("http://wv/channels.m3u8", html)
@@ -328,12 +330,13 @@ console.log(JSON.stringify(body));""")
     def test_refresh_after_bridge_edits(self):
         src = source("providers.js")
         fn = re.search(r"^function bridgeRefreshNeeded\(.*?^}\n", src, re.S | re.M).group(0)
-        self.assertIn("if (bridgeRefreshNeeded(p, b))", src)
+        self.assertIn("if (bridgeRefreshNeeded(p, saved))", src)
         self.assertEqual(run(fn + """
 const p = {server:"http://fc", bridges:[{url:"http://wv", max_streams:8, format:"auto"}]};
 console.log(JSON.stringify([p, {...p, bridges:[]}, {...p, server:"http://moved"},
   {...p, bridges:[{...p.bridges[0],format:"ts"}]}, {...p, bridges:[...p.bridges, {url:"http://extra"}]},
-  {server:p.server}].map(b => bridgeRefreshNeeded(p,b))));"""), [False, True, True, True, True, False])
+  {...p, bridges:[{...p.bridges[0],max_streams:2}]}, {server:p.server}].map(b => bridgeRefreshNeeded(p,b))));
+"""), [False, True, True, True, True, False, False])
 
     def test_fc_stream_pill_text_and_escaping(self):
         fn = re.search(r"^const fcPill = .*?;\n", source("channels.js"), re.S | re.M).group(0)

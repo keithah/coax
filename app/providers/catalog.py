@@ -122,6 +122,10 @@ def fetch(provider):
 publication_lock = threading.RLock()
 
 
+class StaleRefresh(ProviderError):
+    """The configuration changed during a successful read. Discard the obsolete result."""
+
+
 def refresh(provider, get_config=None):
     """Download, cache atomically, and return the catalog plus a change report.
 
@@ -168,7 +172,7 @@ def refresh(provider, get_config=None):
                     if (not current or current.get("type") != "fastchannels"
                             or fastchannels.base(current) != fastchannels.base(provider)
                             or fastchannels.bridge_settings(current) != fastchannels.bridge_settings(provider)):
-                        raise ProviderError("FastChannels settings changed during refresh")
+                        raise StaleRefresh("FastChannels settings changed during refresh")
                 atomic_write_json(cache_path(provider_id), catalog)
                 fastchannels.publish_routes(provider_id, pending)
         else:

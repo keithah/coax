@@ -4,11 +4,9 @@ FC is a local aggregator with no sign-in. Its channels come from /api/channels (
 from /api/sources. Only usable channels are offered: active, approved or still in review, not a duplicate, HLS, no DRM bridge. A channel
 coax already uses stays in the catalog with a short reason in "fc_state" so the user sees why it stopped working.
 
-A DRM channel FC serves only through a bridge plays in coax when the provider has a DRM bridge line (BRIDGE_LINE: the
-bridge's address and its tune count) and the bridge's playlist (<address>/channels.m3u8) lists it: coax then tunes it
-at the bridge, on that line only, so the bridge never gets more tunes than it has.
-Additional lines (bridge-2, bridge-3, ...) have independent limits. A line with playlist=True
-stores the full playlist URL in server, including extensionless FastChannels feed paths.
+DRM channels use the first matching bridge playlist. Each tuner has a stable line ID
+(bridge, bridge-2, ...) and its own tune limit. Legacy addresses expand to <address>/channels.m3u8.
+A line with playlist=True stores the full URL, including extensionless FastChannels feed paths.
 
 State file {data_dir}/cache/fastchannels-<provider_id>.json:
   {"resolved": {fc_id: {"play_url", "xmltv_id", and when a preview carries them, raw for the Kodi handoff:
@@ -309,7 +307,8 @@ def _serves(routes, line, fc_id):
 def _playlist_body(fetch, label):
     """A playlist body, fetched and read under one retry (CodeRabbit review, PR #43): streaming the read
     after get() returned means a connection dropping mid-body is not covered by net.get's retry loop, so the
-    pair retries together once. A 404 from the request itself never retries (the feed fallback keys on it)."""
+    pair retries together once. A second dropped body is a provider error so a failed guide
+    leaves streams playable and a failed bridge retains its last routes. A 404 from the request itself never retries (the feed fallback keys on it)."""
     for attempt in range(2):
         resp = fetch()
         try:
@@ -596,7 +595,7 @@ def _catalog_drm(root, resolved):
 
 
 def fetch_catalog(provider, save=True, pending=None):
-    """{"groups", "streams"}, and with a DRM bridge line "bridged" (how many channels it plays) and "bridge_error".
+    """{"groups", "streams"}, and with bridge playlists "bridged" (total routed) and "bridge_error" (per-tuner errors).
     save=False (a Test) leaves the state as it is."""
     channels = list_channels(provider)
     try:
@@ -864,7 +863,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
 
 def stream_url(provider, stream_id, line=None):
     """The playable address of one channel on one line; resolves it first when coax has not yet (briefly, see
-    TUNE_DEADLINE). A bridged channel plays at the bridge, on the bridge line only (line_serves)."""
+    TUNE_DEADLINE). A bridged channel plays only on its assigned tuner (line_serves)."""
     routes = bridged(provider)
     if line is not None and not _serves(routes, line, str(stream_id)):
         raise ProviderError("FastChannels channel %s does not play on line %s" % (stream_id, line.get("id")))

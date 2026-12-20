@@ -156,10 +156,11 @@ their last-seen time on the next start).
 2. A tune hits `/stream/<uuid>.ts` (`server.h_stream`). `Hub.tune()` picks the channel's streams in order
    (`Hub._candidates` skips disabled refs; blocked streams last), takes the first line with a free slot
    (per-line and provider-wide limits; a line released in the last 5 s is used last; a FastChannels channel the
-   provider's DRM bridge plays uses only the provider's `bridge` line, whose limit is the bridge's tune count, and no
-   other stream uses that line: `Hub._lines(provider, stream_id)` and `fastchannels.line_serves`, also at a
-   failover, a Switch and `_move_line`; a failover onto or off the bridge line holds its slot like another
-   provider's) and returns a `Session`
+   provider's DRM bridge plays uses only its assigned line). Each playlist has a stable line ID
+   (`bridge`, `bridge-2`, etc.) and a separate tune limit. Plain channels use the default line.
+   `Hub._lines(provider, stream_id)` and `fastchannels.line_serves` enforce this at tune, Switch and
+   `_move_line`. A failover between bridge lines holds the destination slot once reported.
+   The hub starts playback and returns a `Session`
    (`Hub.open()` returns just that). With none, the same attempt says whether every line was taken: then the DVR gets `app/assets/stream-limit.ts` (10 s,
    "We've reached our stream limit", paced, then the stream ends); an unknown or disabled channel gets 503.
    Every coax source tells Channels DVR it has `channels_dvr.TUNERS` (6) tuners; older sources are rewritten once.

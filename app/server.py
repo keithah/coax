@@ -740,12 +740,24 @@ def fix_url(value):
     return text.rstrip("/")
 
 
+def _playlist_key(url):
+    parts = urllib.parse.urlsplit(url)
+    # Preserve path, credentials and query case. Host names and default ports are equivalent.
+    return (parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == "https" else 80),
+            parts.username, parts.password, parts.path or "/", parts.query)
+
+
 def normalize_bridges(provider, existing, rows):
     """Remember a tuner's ID by URL. Never recycle a retired slot while a viewer may still hold it."""
     from app.providers import fastchannels
-    ids = {fastchannels.playlist_url(line): line["id"] for line in existing}
+    previous = {}
+    for line in existing:
+        try:
+            previous[_playlist_key(fastchannels.playlist_url(line))] = line
+        except ValueError:
+            continue  # A malformed legacy address must still be removable in the editor.
     last = max([provider.get("last_bridge_id", 0)] +
-               [1 if lid == "bridge" else int(lid.split("-")[1]) for lid in ids.values()])
+               [1 if line["id"] == "bridge" else int(line["id"].split("-")[1]) for line in existing])
     seen = set()
     bridges = []
     for index, row in enumerate(rows, 1):
@@ -760,17 +772,20 @@ def normalize_bridges(provider, existing, rows):
                 raise ValueError
         except ValueError:
             raise bad_request("each bridge needs a valid HTTP or HTTPS playlist URL")
-        if url in seen:
+        key = _playlist_key(url)
+        if key in seen:
             raise bad_request("each bridge needs a different playlist URL")
-        seen.add(url)
+        seen.add(key)
         tunes = row.get("max_streams", 1)
         if type(tunes) is not int or not 1 <= tunes <= 100:
             raise bad_request("the DRM bridge tune count must be a whole number from 1 to 100")
         fmt = row.get("format", "auto")
         if fmt not in ("auto", "ts", "hls"):
             raise bad_request("bridge format must be auto, ts or hls")
-        lid = ids.get(url)
-        if not lid:
+        if key in previous:
+            lid = previous[key]["id"]
+            url = fastchannels.playlist_url(previous[key])
+        else:
             last += 1
             lid = "bridge" if last == 1 else f"bridge-{last}"
         bridges.append(dict(configmod.default_line(), id=lid, name=f"DRM bridge {index}",

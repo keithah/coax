@@ -80,6 +80,9 @@ def refresh_provider(provider, on_refresh=None, get_config=None):
     summary = {"provider": pid, "at": catalog.now_iso()}
     try:
         result = catalog.refresh(provider, get_config=get_config) if get_config else catalog.refresh(provider)
+    except catalog.StaleRefresh:
+        # An edit superseded this snapshot. Keep the previous result and retry on the next due pass.
+        return dict(summary, stale=True)
     except Exception as exc:  # noqa: BLE001 - a refresh must never take the server down
         from .net import redact, secrets_of
         message = redact(exc, secrets_of(provider))
@@ -185,6 +188,9 @@ def run_once(get_config, state, on_refresh=None):
             log.exception("scheduler error for provider %s", provider.get("id"))
             continue
         pid = str(provider["id"])
+        if summary.get("stale"):
+            next_retry.pop(pid, None)
+            continue
         if summary.get("ok"):
             next_retry.pop(pid, None)
             refreshed = refreshed or due

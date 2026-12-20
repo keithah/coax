@@ -201,6 +201,22 @@ class SchedulerTests(CatalogTestCase):
         old = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=25)
         catalog.atomic_write_json(catalog.cache_path("p1"), dict(catalog.load("p1"), fetched_at=old.isoformat()))
 
+    def test_superseded_fastchannels_read_does_not_back_off(self):
+        fc = {"id": "p9", "type": "fastchannels", "refresh_hours": 24}
+        def get_config():
+            return {"providers": [fc]}
+
+        state = {"guide_at": scheduler.clock()}
+        with mock.patch.object(catalog, "refresh", side_effect=catalog.StaleRefresh("changed")) as refresh, \
+                mock.patch.object(scheduler, "_record") as record:
+            scheduler.run_once(get_config, state)
+            refresh.assert_called_once_with(fc, get_config=get_config)
+            self.assertNotIn("p9", state["next_retry"])
+            record.assert_not_called()
+            scheduler.run_once(get_config, state)
+            self.assertEqual(refresh.call_count, 2)
+            self.assertEqual(self.guide_calls, [])
+
     def test_fastchannels_list_is_read_hourly_without_a_guide_refresh(self):
         fc = {"id": "p9", "type": "fastchannels", "refresh_hours": 24}
         calls = []

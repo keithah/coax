@@ -236,11 +236,13 @@ const serverHint = (type) => (type === "fastchannels" ? "http://host:5523" : typ
 function blankLine(i, type) { return { name: `Line ${i}`, username: "", password: "", max_streams: type === "m3u" ? 0 : 1, search: "", replace: "" }; }
 
 function bridgeRefreshNeeded(previous, next) {
-  return Boolean(previous && next.bridges && (previous.server !== next.server ||
-    JSON.stringify(previous.bridges || []) !== JSON.stringify(next.bridges)));
+  if (!previous || !next?.bridges) return false;
+  const old = previous.bridges || [];
+  return previous.server !== next.server || old.length !== next.bridges.length ||
+    old.some((row, i) => row.url !== next.bridges[i].url || row.format !== next.bridges[i].format);
 }
 
-function bridgeRow(bridge = {}) {
+function bridgeRow(bridge = {}, index = 0) {
   return `<div class="row row-wrap" data-bridge>
     <label class="field" style="flex:1 1 16rem">Playlist URL
       <input class="input mono" data-url autocomplete="off" spellcheck="false" value="${esc(bridge.url || "")}" placeholder="http://host:8765/channels.m3u8"></label>
@@ -252,7 +254,7 @@ function bridgeRow(bridge = {}) {
       </select></label>
     <label class="field" style="width:6rem">Tunes
       <input class="input mono" data-tunes type="number" min="1" max="100" value="${esc(bridge.max_streams || 1)}"></label>
-    <button type="button" class="btn btn-ghost btn-icon btn-danger" data-remove-bridge aria-label="Remove bridge">${icon("trash")}</button>
+    <button type="button" class="btn btn-ghost btn-icon btn-danger" data-remove-bridge aria-label="Remove bridge ${index + 1}">${icon("trash")}</button>
   </div>`;
 }
 
@@ -327,11 +329,15 @@ function editModal(p) {
   el.addEventListener("click", (e) => {
     if (e.target.closest("[data-add-bridge]")) {
       const rows = $("#fBridges", el);
-      rows.insertAdjacentHTML("beforeend", bridgeRow());
+      rows.insertAdjacentHTML("beforeend", bridgeRow({}, rows.childElementCount));
       rows.lastElementChild.querySelector("input").focus();
       return;
     }
-    if (e.target.closest("[data-remove-bridge]")) { e.target.closest("[data-bridge]").remove(); return; }
+    if (e.target.closest("[data-remove-bridge]")) {
+      e.target.closest("[data-bridge]").remove();
+      $$("[data-remove-bridge]", el).forEach((button, i) => button.setAttribute("aria-label", `Remove bridge ${i + 1}`));
+      return;
+    }
     const t = e.target.closest("[data-type]");
     if (t) { readLines(); d.type = t.dataset.type; syncType(); return; }
     if (e.target.closest("[data-addline]")) { readLines(); d.lines.push(blankLine(d.lines.length + 1, d.type)); drawLines(); $$(".line-row", el).pop().querySelector("input").focus(); return; }
@@ -379,7 +385,7 @@ function editModal(p) {
       invalidate("providers");
       toast(p ? "Provider saved" : "Provider added", b.name, "ok");
       await load();
-      if (bridgeRefreshNeeded(p, b)) {
+      if (bridgeRefreshNeeded(p, saved)) {
         try {
           const result = await api.refreshProvider(p.id);
           if (gen === pageGen && result?.ok === false) toast("Bridge refresh failed", result.error, "bad");
