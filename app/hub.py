@@ -2132,6 +2132,10 @@ class Hub:
                 pid = provider.get("id")
                 route = self._backup_route_locked(own, provider, cfg)
                 sid = stream.get("stream_id")
+                key = (str(pid), str(sid))
+                # tsloop reaches every stream by its own tuned route; a stream that must leave by another one
+                # (a VPN'd backup of a direct tuner, say) needs a new engine, as a stream of the other format does.
+                reach = ts.get(key, False) == own_ts and (not own_ts or route == (own.egress_socks or ""))
                 lines = [l for l in provider.get("lines") or [] if l.get("enabled", True)
                          and self._line_serves(provider, l, sid)]
                 own_line = next((l for l in lines if l.get("id") == own.line_id), None) \
@@ -2141,13 +2145,11 @@ class Hub:
                 else:
                     # Another provider, or the other line of a FastChannels provider (its DRM bridge line or back).
                     held = [k[1] for k in own.extra_slots if k[0] == pid]
+                    # Only a retune of the playing stream on a new engine replaces its slot. A probe needs a free one.
+                    replacing = own if key == playing and not reach else None
                     line = next((l for l in lines if l.get("id") in held), None) or \
-                        next((l for l in self._lines(provider, sid) if self._free_locked(provider, l)), None)
+                        next((l for l in self._lines(provider, sid) if self._free_locked(provider, l, replacing)), None)
                 if line is not None:
-                    key = (str(pid), str(stream.get("stream_id")))
-                    # tsloop reaches every stream by its own tuned route; a stream that must leave by another one
-                    # (a VPN'd backup of a direct tuner, say) needs a new engine, as a stream of the other format does.
-                    reach = ts.get(key, False) == own_ts and (not own_ts or route == (own.egress_socks or ""))
                     plan.append((provider, line, key[1], route, reach, self._is_bad(pid, key[1]), key == playing))
         return own, cfg, plan
 

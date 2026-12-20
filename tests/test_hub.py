@@ -1347,7 +1347,13 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.assertEqual(session.fmt, "hls")
 
     def test_stuck_engine_retunes_the_same_stream_on_its_new_transport(self):
+        self.cfg["providers"][0]["max_streams"] = 1
         h, session, engine = self.changed_transport()
+        _, _, plan = h._failover_plan(1)
+        self.assertEqual([(line["id"], sid, reach, playing) for _, line, sid, _, reach, _, playing in plan],
+                         [("bridge-2", "x", False, True)])
+        self.assertEqual(h.backup_urls(1), [])
+        self.assertEqual(h.busy_lines("p9"), {"bridge"})
         reader = Reader(session)
         reader.start()
         self.addCleanup(reader.stop)
@@ -1359,6 +1365,23 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.assertEqual(engine.calls[-1][:2], ("ts", "http://second/stream.ts"))
         self.assertEqual(h.busy_lines("p9"), {"bridge-2"})
         self.assertFalse(h._is_bad("p9", "x"))
+
+    def test_changed_transport_cannot_replace_another_sessions_slot(self):
+        self.cfg["providers"][0]["max_streams"] = 2
+        h, session, _ = self.changed_transport()
+        self.cfg["channels"].append(channel(5, [("p9", "x")]))
+        other = h.open("uuid-5", "ip", "ua")
+        self.addCleanup(other.close)
+        self.assertEqual((session.line_id, other.line_id), ("bridge", "bridge-2"))
+        self.assertEqual(h._failover_plan(1)[2], [])
+
+    def test_playing_engine_cannot_probe_another_bridge_at_the_provider_cap(self):
+        self.cfg["providers"][0]["max_streams"] = 1
+        h, _, _ = self.changed_transport()
+        self.cfg["channels"][0]["streams"].append({"provider": "p9", "stream_id": "y"})
+        urls = {"x": "http://second/x.m3u8", "y": "http://second/y.m3u8"}
+        self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(urls, dict.fromkeys(urls, "bridge-2"))
+        self.assertEqual(h.backup_urls(1), [])
 
     def test_changed_transport_stops_if_a_retune_moved_the_line(self):
         h, session, _ = self.changed_transport(same_line=True, backup=True)
