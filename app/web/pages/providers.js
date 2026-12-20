@@ -93,8 +93,16 @@ function cardHtml(p) {
   const bridges = p.bridges || [];
   // Show only a known feed slug. Arbitrary playlist paths and queries can contain credentials.
   const bridgeLabel = (url) => {
-    const slug = String(url).split(/[?#]/, 1)[0].match(/\/feeds\/([a-z0-9_-]+)\/m3u\//i)?.[1];
-    return slug ? `${redact(url)} · ${slug}` : redact(url);
+    try {
+      const feed = new URL(url), server = new URL(p.server);
+      if (!["http:", "https:"].includes(feed.protocol)) return "";
+      const prefix = server.pathname.replace(/\/+$/, "") + "/feeds/";
+      if (feed.origin !== server.origin || !feed.pathname.startsWith(prefix)) return feed.origin;
+      const slug = feed.pathname.slice(prefix.length).match(/^([a-zA-Z0-9_-]+)\/m3u\//)?.[1];
+      return slug ? `${feed.origin} · ${slug}` : feed.origin;
+    } catch {
+      return "";
+    }
   };
   const slots = lines.reduce((a, l) => (a === Infinity || !Number(l.max_streams) ? Infinity : a + Number(l.max_streams)), 0);
   const cat = p.catalog || {};
