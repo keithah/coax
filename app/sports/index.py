@@ -411,12 +411,13 @@ def _match_with_guide(match):
                 game.update(main_start=when, _main_explicit=explicit)
 
         def fill(game, program):
-            # A card's prelims can be a stream for the card, but describe only part of it.
+            # A card can share streams across its parts. Each part needs its own program details.
             title = program.title + " " + program.subtitle
             if match.NOT_LIVE.search(title):
                 return
             if game.get("sport") == "Combat":
-                if card_parts(title):
+                parts = card_parts(game.get("title") or "")
+                if card_parts(title) != parts or (parts and abs(program.start - game["start"]) > NEAR):
                     return
             elif common._CARD_PART.search(title) or re.search(r"\bbuy[ -]?in\b", title, re.I):
                 return

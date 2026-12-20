@@ -385,6 +385,27 @@ class SportsIndexTest(unittest.TestCase):
         self.assertTrue(found["card"])
         self.assertEqual(card["details"], {})
 
+    def test_a_card_segment_takes_details_only_from_the_same_segment_near_its_start(self):
+        from app.guide import index as listings
+        when = int(time.time()) + 1800
+        prelims = dict(PREM, key="pre", start=when, title="UFC 335: Prelims", teams=[], sport="Combat", details={})
+        main = dict(prelims, key="main", start=when + 2 * H, title="UFC 335: Main Card", details={})
+        late = dict(prelims, key="later", start=when + H, title="UFC 335: Multiview", details={})
+        with listings.Writer("xmltv-P", now=when) as writer:
+            writer.program("ch", when, when + H, "UFC 335: Early Prelims", desc="Early bouts.")
+            writer.program("ch", when + 60, when + H, "UFC 335: Prelims", desc="Preliminary bouts.",
+                           image="https://img/pre.jpg")
+            writer.program("ch", when + 2 * H, when + 3 * H, "UFC 335: Oliveira vs Lopes", desc="Title fight.")
+            writer.program("ch", when + 2 * H, when + 3 * H, "UFC 335", "Main Card", desc="Main bouts.",
+                           image="https://img/main.jpg")
+            writer.program("ch", when + 2 * H, when + 3 * H, "UFC 335: Multiview", desc="Later views.")
+            writer.commit()
+        with mock.patch.object(match, "_load", return_value={"streams": [{"stream_id": 7, "tvg_id": "ch"}]}):
+            index._match_with_guide(match)({"providers": [{"id": "P"}]}, [prelims, main, late])
+        self.assertEqual(prelims["details"], {"desc": "Preliminary bouts.", "image": "https://img/pre.jpg"})
+        self.assertEqual(main["details"], {"desc": "Main bouts.", "image": "https://img/main.jpg"})
+        self.assertEqual(late["details"], {})
+
     def test_failed_or_partial_source_keeps_rows(self):
         self.fakes.espn = {"20261211": [PREM]}      # League One's scoreboard did not answer
         self.fakes.sdb = None
