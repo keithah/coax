@@ -119,11 +119,54 @@ class ScheduleTest(unittest.TestCase):
                 self.assertIsNone(schedule.broadcast(GAME))
             self.assertEqual(self.reads.count(url), 1)
 
+    def test_failed_pages_do_not_hide_matches_or_leak_details(self):
+        self.pages[SCHEDULE] = tile(path=MAIN + "a") + tile() + tile(path=MAIN + "b")
+        self.pages[URL + "b"] = "<html>private</html>"
+        schedule = dazn.Schedule(self.read)  # first URL raises KeyError, last has no event
+        with self.assertLogs(dazn.log, level="INFO") as notes:
+            for _ in range(2):
+                self.assertEqual(schedule.broadcast(GAME), (timestamp(START), None))
+        self.assertEqual(self.reads, [SCHEDULE, URL + "a", URL, URL + "b"])
+        self.assertEqual(len(notes.output), 1)
+        self.assertNotIn("private", notes.output[0])
+        self.assertNotIn(URL, notes.output[0])
+
+    @patch.object(dazn, "time")
+    def test_deadline_starts_at_first_read_and_allows_cached_matches(self, clock):
+        self.pages[SCHEDULE] += tile("Woods vs Smith", MAIN + "b")
+        self.pages[URL + "b"] = event(name="Woods vs Smith")
+        clock.monotonic.return_value = 0
+        schedule = dazn.Schedule(self.read)
+        clock.monotonic.return_value = 180
+        self.assertEqual(schedule.broadcast(GAME), (timestamp(START), None))
+        clock.monotonic.return_value = 190
+        self.assertIsNone(schedule.broadcast(dict(GAME, title="Woods vs Smith")))
+        self.assertEqual(schedule.broadcast(GAME), (timestamp(START), None))
+        self.assertEqual(self.reads, [SCHEDULE, URL])
+
     def test_pages_are_bounded_even_when_empty(self):
         self.pages[SCHEDULE] = "".join(tile(path=f"/en-US/home/card/{i}") for i in range(12))
         self.pages.update({f"https://www.dazn.com/en-US/home/card/{i}": "" for i in range(12)})
-        self.assertIsNone(dazn.Schedule(self.read).broadcast(GAME))
+        with self.assertLogs(dazn.log, level="INFO") as notes:
+            self.assertIsNone(dazn.Schedule(self.read).broadcast(GAME))
+        self.assertEqual(len(notes.output), 1)
         self.assertLessEqual(len(self.reads), 5)
+
+    @patch.object(dazn, "time")
+    @patch("http.client.HTTPSConnection")
+    def test_slow_schedule_leaves_only_remaining_time_for_event(self, connection, clock):
+        clock.monotonic.return_value = 0
+        chunks = iter([tile().encode(), b"", event().encode(), b""])
+
+        def read(size):
+            clock.monotonic.return_value = dazn.BUDGET - 1
+            return next(chunks)
+
+        response = connection.return_value.getresponse.return_value.__enter__.return_value
+        response.status, response.read1.side_effect = 200, read
+        self.assertEqual(dazn.Schedule().broadcast(GAME), (timestamp(START), None))
+        self.assertEqual([call.kwargs["timeout"] for call in connection.call_args_list], [3, 1])
+        self.assertEqual(connection.return_value.close.call_count, 2)
 
     @patch("http.client.HTTPSConnection")
     def test_no_redirects(self, connection):
