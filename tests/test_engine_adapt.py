@@ -514,6 +514,16 @@ if __name__ == "__main__":
 
 
 class FfmpegArgsTest(unittest.TestCase):
+    def test_only_charon_passthrough_supplies_h264_timing(self):
+        ns = extract("tsloop", {"ffcmd"}, dict(FF="ffmpeg", TRANSCODE=False, off=0, re=re, up=urllib.parse))
+        for path, charon in [("/play/charon/42.ts?src=test", True), ("/other/42.ts", False),
+                             ("/live/charon/42.ts", False), ("/play/charon/42.ts", True)]:
+            ns["wcur"] = "http://fc" + path
+            cmd = ns["ffcmd"]()
+            self.assertEqual("h264_metadata=tick_rate=120/1" in cmd, charon)
+            self.assertIn("-copyts", cmd)
+            self.assertIn("copy", cmd)
+
     def test_both_paths_probe_long_and_add_no_mux_delay(self):
         import os
         for name in ("hlsloop", "tsloop"):
