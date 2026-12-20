@@ -471,6 +471,31 @@ class RetryAfterTest(unittest.TestCase):
             self.assertIn("rwait(ra, SV[0]) if ra.isdigit()", engine_source(name))
 
 
+class GoneTest(unittest.TestCase):
+    def test_first_gone_hands_off_even_with_a_full_reserve(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        for name in ENGINES:
+            with self.subTest(engine=name):
+                loop = next(n for n in reversed(ast.parse(engine_source(name)).body) if isinstance(n, ast.While))
+                handler = next(n for n in loop.body if isinstance(n, ast.Try)).handlers[-1]
+                # Run the real input error handler once, before the normal outage deadline.
+                test = ast.parse("for _ in [0]:\n    try: raise failure\n    except Exception: pass")
+                test.body[0].body[0].handlers = [handler]
+                failure = OSError("gone")
+                failure.response = SimpleNamespace(status_code=410, headers={})
+                handoff = Mock()
+                ns = dict(failure=failure, handoff=handoff, gone=lambda: False, mono=lambda: 1,
+                          e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
+                          FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
+                          BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
+                          RLOW=5, QUIET=5, cold_empty=lambda *args: False)
+                exec(compile(test, name, "exec"), ns)
+                handoff.assert_called_once()
+                ns["time"].sleep.assert_not_called()
+
+
 class ColdEmptyTest(unittest.TestCase):
     """A live-but-empty playlist (DRM bridge cold start) polls fast before the first video, briefly."""
 

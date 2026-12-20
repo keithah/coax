@@ -2046,6 +2046,8 @@ while not gone():
                     break
                 except Exception as e:
                     d = None
+                    if getattr(getattr(e, "response", None), "status_code", 0) == 410:
+                        raise  # let the input handler try a backup before retrying the same URL
                     log("segment %d: %s" % (n, e))
                     if getattr(getattr(e, "response", None), "status_code", 0) in BUSY:
                         rb = mono() + 2
@@ -2184,16 +2186,16 @@ while not gone():
     except Exception as e:
         if e0 is None:
             e0 = mono()
-        if mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
-            handoff("feed unreachable for %ds" % (mono() - e0))
+        rs = getattr(e, "response", None)
+        c = getattr(rs, "status_code", 0)
+        if c == 410 or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
+            handoff("HTTP 410 Gone" if c == 410 else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
                 err = 0
                 e0 = None
                 continue
         err += 1
         media = None
-        rs = getattr(e, "response", None)
-        c = getattr(rs, "status_code", 0)
         ra = rs.headers.get("Retry-After", "") if rs is not None else ""
         dl = rwait(ra, SV[0]) if ra.isdigit() else min(2 * err, 10) if c in BUSY else min(err, 5)
         if cold_empty(isinstance(e, ValueError) and "empty playlist" in str(e).lower(), SV[0], e0, mono()):
