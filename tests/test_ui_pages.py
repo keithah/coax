@@ -87,7 +87,7 @@ class UiPageTests(unittest.TestCase):
                   "console.log(JSON.stringify(%s));" % expr)
         self.assertEqual(got, 2)
 
-    def test_viewers_show_their_host_name_and_place(self):
+    def test_viewers_show_their_provider_only(self):
         js = source("status.js")
         about = re.search(r"^function viewerAbout\(.*?^}\n", js, re.S | re.M).group(0)
         vod = re.search(r"^function vodCardInner\(.*?^}\n", js, re.S | re.M).group(0)
@@ -110,8 +110,12 @@ class UiPageTests(unittest.TestCase):
         got = run(stubs + about + vod + card + "console.log(JSON.stringify([vodCardInner(%s, 'k'), cardInner(%s, 'k'),"
                   " vodCardInner(%s, 'k')]))" % (json.dumps(play), json.dumps(live),
                                                  json.dumps({k: v for k, v in play.items() if k.startswith("client_ip") or not k.startswith("client")})))
-        self.assertIn('<span class="va-isp">Google LLC</span><span class="va-host">dns.google</span><span class="va-place">[US] Mountain View, California, US</span>', got[0])
-        self.assertIn("appletv.lan", got[1])
+        self.assertIn('<span class="va-isp">Google LLC</span>', got[0])
+        self.assertNotIn("dns.google", got[0])
+        self.assertNotIn("Mountain View", got[0])
+        self.assertNotIn("va-host", got[1])
+        self.assertNotIn("va-place", got[1])
+        self.assertNotIn("appletv.lan", got[1])
         self.assertIn("10.9.9.9", got[1])
         self.assertNotIn("undefined", got[1])
         self.assertNotIn("viewer-about", got[2])            # nothing known yet: the bare address

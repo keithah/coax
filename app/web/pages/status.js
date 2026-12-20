@@ -252,14 +252,11 @@ function vodCardInner(x, key) {
 function stopVodButton(x) {
   return `<button type="button" class="btn btn-sm btn-danger" data-stop="vod" data-ip="${esc(x.client_ip)}" data-p="${esc(x.provider_id)}" data-k="${esc(x.kind)}" data-i="${esc(x.item_id)}" data-n="${esc(x.name)}">Stop stream</button>`;
 }
-// The host name a viewer's address resolves to and, for a public address, where it is ("🇺🇸 Mountain View,
-// California, US"), one line each, written out in full. Empty until the server's background lookup has answered.
+// A public viewer's network provider, written out in full. Empty until the server's background lookup has
+// answered. The address is already on the line above; no host name or place is shown.
 function viewerAbout(host, loc) {
-  const place = loc ? [placeName(loc), loc.country].filter(Boolean).join(", ") : "";
   const isp = (loc?.org || "").replace(/^AS\d+\s*/, "");   // "AS7922 Comcast ..." is the name after the number
-  const lines = [isp ? `<span class="va-isp">${esc(isp)}</span>` : "", host ? `<span class="va-host">${esc(host)}</span>` : "",
-    place ? `<span class="va-place">${loc.country ? `${flag(loc.country)} ` : ""}${esc(place)}</span>` : ""].filter(Boolean);
-  return lines.length ? `<span class="faint viewer-about">${lines.join("")}</span>` : "";
+  return isp ? `<span class="faint viewer-about"><span class="va-isp">${esc(isp)}</span></span>` : "";
 }
 function stopChannelButton(x) {
   return `<button type="button" class="btn btn-sm btn-danger" data-stop="channel"${x.kind === "watch" ? ` data-watch="1"` : ""} data-ch="${esc(x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-n="${esc(x.channel || `Channel ${x.channel_id}`)}">${(x.watchers?.length || 0) > 1 ? "Stop stream for all" : "Stop stream"}</button>`;
