@@ -496,6 +496,33 @@ class LoginsTest(unittest.TestCase):
 
 
 class ProviderIndexTest(XmltvTestBase):
+    def test_only_provider_stops_are_explicit(self):
+        t = int(time.time())
+        self.mapping["http://p1.test/xmltv"] = feed(
+            f'<programme channel="ring" start="{stamp(t)}"><title>Prelims</title></programme>'
+            f'<programme channel="ring" start="{stamp(t)}" stop="{stamp(t + 1800)}"><title>Preview</title></programme>'
+            f'<programme channel="ring" start="{stamp(t + 1800)}" stop="{stamp(t + 1800)}"><title>Fight</title></programme>'
+            f'<programme channel="ring" start="{stamp(t + 5400)}" stop="unknown"><title>Recap</title></programme>')
+        self.refresh()
+        with index.Reader("xmltv-p1") as r:
+            got = r.programs(["ring"], t, t + 10000)["ring"]
+            self.assertEqual([(p.title, p.stop - t, r.has_explicit_stop(p)) for p in got], [
+                ("Prelims", 1800, False), ("Preview", 1800, True), ("Fight", 5400, False), ("Recap", 9000, False)])
+
+    def test_older_index_does_not_vouch_for_a_stop(self):
+        with index.Writer("xmltv-p1", now=1000) as w:
+            w.program("ring", 1000, 2000, "Prelims")
+            w.commit()
+        db = sqlite3.connect(index.path("xmltv-p1"))
+        self.addCleanup(db.close)
+        db.execute("ALTER TABLE program DROP COLUMN explicit_stop")
+        db.commit()
+        with index.Reader("xmltv-p1") as r:
+            [program] = r.near(1000, 60, {"ring"})
+            self.assertEqual(program.stop, 2000)
+            self.assertFalse(r.has_explicit_stop(program))
+            self.assertFalse(r.damaged)
+
     def test_generic_program_id_of_a_provider_is_dropped(self):
         sink = index.provider_sink("p1", "http://p1.test/xmltv")
         start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime())
