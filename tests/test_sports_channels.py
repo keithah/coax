@@ -270,6 +270,11 @@ class ChannelsTest(unittest.TestCase):
                          {"sources": [{"provider": "p1", "stream_id": "11", "name": "Fight", "evidence": True}]}]
         streams = channels._streams(stored_proven, cfg(("league", "l/ufc")))
         self.assertEqual([r["stream_id"] for r in streams], ["11", "99"])
+        # A proof on a duplicate stored ref still counts for that stream.
+        stored_dup = [{"sources": [{"provider": "p2", "stream_id": "99"}, {"provider": "p2", "stream_id": "98"}]},
+                      {"sources": [{"provider": "p2", "stream_id": "98", "name": "Fight", "evidence": True}]}]
+        streams = channels._streams(stored_dup, cfg(("league", "l/ufc")))
+        self.assertEqual([r["stream_id"] for r in streams], ["98", "99"])
 
     def test_main_start_survives_a_missing_schedule_without_moving_the_full_card(self):
         c = cfg(("league", "l/boxing"))

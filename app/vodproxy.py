@@ -131,7 +131,7 @@ QUIET_MOVE = 1.0             # the connection has sent nothing this long, no pla
                              # read elsewhere waits with nothing: it moves now, not when the silence ends
 TAKING = 3.0                 # a player that took bytes of a read this lately is reading it (a slow one: a chunk a second)
 # Retry the same temporary statuses as provider downloads (net.RETRY_STATUSES).
-BUSY = netmod.RETRY_STATUSES
+BUSY = frozenset(netmod.RETRY_STATUSES)
 CONTENT_TYPES = {"mkv": "video/x-matroska", "mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/quicktime",
                  "avi": "video/x-msvideo", "ts": "video/mp2t", "mpg": "video/mpeg", "mpeg": "video/mpeg",
                  "webm": "video/webm", "wmv": "video/x-ms-wmv", "flv": "video/x-flv"}
