@@ -1246,8 +1246,9 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
                             "username": "", "password": "", "max_streams": 1})
         self.cfg = config([fc], [channel(1, [("p9", "x")]), channel(2, [("p9", "y")]), channel(3, [("p9", "a")]),
                                  channel(4, [("p9", "a"), ("p9", "x")])])
-        fastchannels._bridged["p9"] = {"x": "http://bridge.local:8765/fc/s/x/playlist.m3u8",
-                                       "y": "http://bridge.local:8765/fc/s/y/playlist.m3u8"}
+        urls = {"x": "http://bridge.local:8765/fc/s/x/playlist.m3u8",
+                "y": "http://bridge.local:8765/fc/s/y/playlist.m3u8"}
+        fastchannels._bridged["p9"] = fastchannels.BridgeRoutes(urls, {})
         self.addCleanup(fastchannels._bridged.pop, "p9", None)
         self.h, _ = make(self.cfg)
 

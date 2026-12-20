@@ -226,8 +226,13 @@ def is_bridge(line_id):
 
 
 def bridge_lines(provider):
+    """All configured tuners, including disabled ones for the provider editor."""
     return [l for l in (provider or {}).get("lines") or []
             if isinstance(l, dict) and is_bridge(l.get("id")) and (l.get("server") or "").strip()]
+
+
+def _active_bridges(provider):
+    return [line for line in bridge_lines(provider) if line.get("enabled", True)]
 
 
 def playlist_url(line):
@@ -237,7 +242,7 @@ def playlist_url(line):
 
 def bridge_settings(provider):
     return tuple((line["id"], playlist_url(line), line.get("bridge_format", "auto"))
-                 for line in bridge_lines(provider))
+                 for line in _active_bridges(provider))
 
 
 def bridge_rows(provider):
@@ -249,17 +254,15 @@ def bridge_rows(provider):
 def retain_routes(before, provider):
     """Keep the last good routes for unchanged tuners, including during an outage."""
     pid = provider["id"]
-    previous = {line["id"]: playlist_url(line) for line in bridge_lines(before)}
-    keep = {line["id"] for line in bridge_lines(provider)
+    previous = {line["id"]: playlist_url(line) for line in _active_bridges(before)}
+    keep = {line["id"] for line in _active_bridges(provider)
             if previous.get(line["id"]) == playlist_url(line)}
     with state_lock(pid):
         state = load_state(pid)
-        owners = state["bridge_lines"]
-        routes = {sid: url for sid, url in state["bridged"].items() if owners.get(sid, BRIDGE_LINE) in keep}
-        state["bridged"] = routes
-        state["bridge_lines"] = {sid: owners.get(sid, BRIDGE_LINE) for sid in routes}
+        routes = BridgeRoutes(state["bridged"], state["bridge_lines"]).for_lines(keep)
+        state.update(bridged=dict(routes), bridge_lines=routes.owners)
         save_state(pid, state)
-        _bridged[str(pid)] = BridgeRoutes(routes, state["bridge_lines"])
+        _bridged[str(pid)] = routes
 
 
 def publish_routes(pid, changes, commit_catalog=None):
@@ -286,17 +289,25 @@ class BridgeRoutes(dict):
     """Publish URLs and tuner ownership together, keeping the legacy id-to-URL mapping."""
     def __init__(self, urls, owners):
         super().__init__(urls)
-        self.owners = owners
+        self.owners = {sid: owners.get(sid, BRIDGE_LINE) for sid in urls}
+        self.line_ids = set(self.owners.values())
+
+    def for_lines(self, active):
+        # An edit or restart can leave a previous tuner's routes visible until the next refresh.
+        if self.line_ids <= active:
+            return self
+        return BridgeRoutes({sid: url for sid, url in self.items() if self.owners[sid] in active}, self.owners)
 
 
 def bridged(provider):
-    if not bridge_lines(provider):
+    active = {line["id"] for line in _active_bridges(provider)}
+    if not active:
         return {}
     pid = str(provider.get("id"))
     if pid not in _bridged:
         state = load_state(pid)
         _bridged.setdefault(pid, BridgeRoutes(state["bridged"], state["bridge_lines"]))
-    return _bridged[pid]
+    return _bridged[pid].for_lines(active)
 
 
 def forget_bridged(provider_id):
@@ -413,7 +424,7 @@ def _bridge_matches(line, entries, by_id, keys, fc_base, final_url=None):
 def _routes(provider, channels, state, keys):
     by_id = {str(c["id"]): c for c in channels if c.get("id") is not None and drm(c) == "bridge"}
     routes, owners, guides, failed, errors = {}, {}, {}, set(), []
-    for line in bridge_lines(provider):
+    for line in _active_bridges(provider):
         lid = line["id"]
         label = line.get("name") or "DRM bridge"
         try:
@@ -645,7 +656,7 @@ def fetch_catalog(provider, save=True, pending=None):
     state = load_state(provider.get("id"))
     keys = _number_keys(channels)
     bridge, owners, guides, bridge_error = _routes(provider, channels, state, keys)
-    formats = {line["id"]: line.get("bridge_format", "auto") for line in bridge_lines(provider)}
+    formats = {line["id"]: line.get("bridge_format", "auto") for line in _active_bridges(provider)}
     native_ids = {}
     for key, sid in keys.items():
         if sid and key in feed:
@@ -660,7 +671,7 @@ def fetch_catalog(provider, save=True, pending=None):
         bridge_tvg = guides.get(sid, "")
         if sid in bridge:
             reason = ""
-        elif drm(channel) == "bridge" and bridge_lines(provider):
+        elif drm(channel) == "bridge" and formats:
             reason = "not on the DRM bridge"
         if reason and sid not in in_use:
             continue
@@ -726,7 +737,7 @@ def fetch_catalog(provider, save=True, pending=None):
     elif save:
         publish_routes(pid, {"bridged": bridge, "bridge_lines": owners})
     result = {"groups": groups, "streams": streams}
-    if bridge_lines(provider):
+    if formats:
         result.update(bridged=len(bridge), bridge_error=bridge_error)
     return result
 

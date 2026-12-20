@@ -143,6 +143,18 @@ class ProviderTypeTests(ApiTestCase):
             self.assertEqual(data["bridges"], [{"url": url, "format": "ts", "max_streams": 3}])
             self.assertEqual(data["lines"][1]["id"], "bridge")
 
+    def test_disabled_bridge_keeps_its_identity_through_provider_edits(self):
+        rows = [{"url": "http://wv/channels.m3u8"}, {"url": "http://fc/feed/"}]
+        status, data, _ = self.request("POST", "/api/providers", dict(FC, bridges=rows))
+        self.assertEqual(status, 200, data)
+        self.store.update(lambda cfg: cfg["providers"][0]["lines"][1].update(enabled=False))
+        for edit in ({"name": "Renamed"}, {"bridge_tunes": 3}, {"bridges": rows[::-1]}):
+            status, data, _ = self.request("PUT", "/api/providers/" + data["id"], edit)
+            self.assertEqual(status, 200, data)
+            self.assertEqual({l["id"]: l.get("enabled", True) for l in fastchannels.bridge_lines(data)},
+                             {"bridge": False, "bridge-2": True})
+        self.assertEqual([row["url"] for row in data["bridges"]], [row["url"] for row in rows[::-1]])
+
     def test_legacy_replace_then_remove_keeps_second_tuner(self):
         old_dir, catalog.DATA_DIR = catalog.DATA_DIR, self.dir
         self.addCleanup(setattr, catalog, "DATA_DIR", old_dir)
@@ -539,15 +551,49 @@ class CatalogTests(unittest.TestCase):
 
     def test_late_refresh_cannot_publish_old_routes_or_catalog(self):
         self.with_bridge(self.BRIDGE_M3U)
-        self.serve_pages()
-        current = dict(self.provider, lines=self.provider["lines"][:1])
-        with self.assertRaisesRegex(ProviderError, "settings changed"):
-            catalog.refresh(self.provider, get_config=lambda: {"providers": [current]})
+        plain, bridge = self.provider["lines"]
+        for lines in ([plain], [plain, dict(bridge, enabled=False)]):
+            self.serve_pages()
+            current = dict(self.provider, lines=lines)
+            with self.assertRaisesRegex(ProviderError, "settings changed"):
+                catalog.refresh(self.provider, get_config=lambda: {"providers": [current]})
         self.assertIsNone(catalog.load("p9"))
         self.assertEqual(fastchannels.load_state("p9")["bridged"], {})
         self.serve_pages()
         catalog.refresh(self.provider, get_config=lambda: {"providers": [self.provider]})
         self.assertTrue(fastchannels.load_state("p9")["bridged"])
+
+    def test_enabled_bridge_wins_when_disabled_bridge_lists_the_same_channel(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        disabled = self.provider["lines"][1]
+        disabled["enabled"] = False
+        active = dict(id="bridge-2", server=self.fake.url + "/second", playlist=True)
+        self.provider["lines"].append(active)
+        self.fake.set("/second", (200, {}, self.BRIDGE_M3U.replace("playlist", "second").encode()))
+        with patch.object(fastchannels, "bridge_entries", wraps=fastchannels.bridge_entries) as read:
+            tv = self.streams()["&TV"]
+            read.assert_called_once_with(self.provider, active)
+        self.assertIn("second.m3u8", tv["url"])
+        self.assertTrue(fastchannels.line_serves(self.provider, active, tv["stream_id"]))
+        self.assertFalse(fastchannels.line_serves(self.provider, disabled, tv["stream_id"]))
+
+    def test_disabled_bridge_routes_are_hidden_and_never_used_during_an_outage(self):
+        self.with_bridge(self.BRIDGE_M3U)
+        self.streams()
+        plain, bridge = self.provider["lines"]
+        other = dict(id="bridge-2", server=self.fake.url + "/down", playlist=True)
+        changed = dict(self.provider, lines=[plain, dict(bridge, enabled=False), other])
+        self.assertEqual(fastchannels.bridged(changed), {})
+        fastchannels.forget_bridged("p9")
+        self.assertEqual(fastchannels.bridged(changed), {})
+        self.fake.set("/wvb/channels.m3u8", (500, {}, b"down"))
+        self.fake.set("/down", (500, {}, b"down"))
+        self.serve_pages()
+        with self.assertLogs("coax.providers", "WARNING"):
+            result = fastchannels.fetch_catalog(changed, save=False)
+        self.assertNotIn("&TV", [s["name"] for s in result["streams"]])
+        fastchannels.retain_routes(self.provider, changed)
+        self.assertEqual(fastchannels.load_state("p9")["bridged"], {})
 
     def test_feed_id_without_number_and_independent_refresh(self):
         self.with_bridge(self.BRIDGE_M3U)

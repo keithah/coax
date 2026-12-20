@@ -829,15 +829,18 @@ def normalize_bridges(provider, existing, rows):
         fmt = row.get("format", "auto")
         if fmt not in ("auto", "ts", "hls"):
             raise bad_request("bridge format must be auto, ts or hls")
+        line = configmod.default_line()
         legacy = False
         if key in previous:
             lid = previous[key]["id"]
             legacy = not previous[key].get("playlist")
             url = previous[key]["server"]
+            if "enabled" in previous[key]:
+                line["enabled"] = previous[key]["enabled"]
         else:
             last += 1
             lid = "bridge" if last == 1 else f"bridge-{last}"
-        bridges.append(dict(configmod.default_line(), id=lid, name=f"DRM bridge {index}",
+        bridges.append(dict(line, id=lid, name=f"DRM bridge {index}",
                             server=url, playlist=not legacy, max_streams=tunes, bridge_format=fmt))
     provider["last_bridge_id"] = last
     return bridges
