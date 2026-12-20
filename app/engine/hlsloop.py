@@ -830,6 +830,16 @@ def grab(r, lim, cap=0):
     finally:
         r.close()
 
+def playlist_fetch(sock, address):
+    """Fetch a playlist (with its cap and deadline), marking only its HTTP failures for the derived-playlist refresh."""
+    try:
+        r = sock.get(address, timeout=(5, 10), stream=True)
+        return grab(r, 30, 2000000)
+    except Exception as e:
+        e._coax_playlist = True
+        raise
+
+
 def fetch(q):
     h = {"Range": "bytes=%d-%d" % (q["b"][1], q["b"][1] + q["b"][0] - 1)} if q["b"] else {}
     d = grab(s.get(q["u"], headers=h, timeout=(3, 5), stream=True), max(3 * tgt, 30))
@@ -1865,12 +1875,7 @@ if rstk:
 while not gone():
     rb = mono()
     try:
-        try:
-            r = s.get(media or cur, timeout=(5, 10), stream=True)
-            playlist = grab(r, 30, 2000000)
-        except Exception as e:
-            e._coax_playlist = True
-            raise
+        playlist = playlist_fetch(s, media or cur)
         L = [x.strip() for x in playlist.decode("utf-8", "replace").splitlines() if x.strip()]
         if not L or not L[0].startswith("#EXTM3U"):
             raise ValueError("response is not an m3u8 playlist")
@@ -2068,7 +2073,6 @@ while not gone():
                     sc = getattr(getattr(e, "response", None), "status_code", 0)
                     if fatal_status(sc):
                         if not stalled and not gone_streak:
-                            e._coax_segment = True
                             raise  # first fatal HTTP error goes straight to handoff
                         log("segment %d: %s" % (n, status_text(sc)))
                         break  # no media since handoff: keep the normal missing-segment skip path
@@ -2230,7 +2234,7 @@ while not gone():
             # A stream can be gone or legally blocked (410, 451). Only delivered media clears this
             # backoff, since a successful playlist probe proves no video.
             gone_streak += 1
-        if fatal or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
+        if fatal or untimely:
             handoff(status_text(c) if fatal else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
                 # Failed handoffs already wait below. Pace only repeated successful switches.

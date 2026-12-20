@@ -639,7 +639,6 @@ class GoneTest(unittest.TestCase):
         test.body[0].body[0].handlers = [handler]
         failure = OSError("segment gone")
         failure.response = SimpleNamespace(status_code=410, headers={})
-        failure._coax_segment = True
         handoff = Mock()
         ns = dict(failure=failure, short=2, gone_streak=0, handoff=handoff, gone=lambda: False, mono=lambda: 1,
                   url="http://s/variant.m3u8", cur="http://s/master.m3u8", media="http://s/variant.m3u8",
@@ -665,6 +664,36 @@ class GoneTest(unittest.TestCase):
         ns["inc"].assert_not_called()
         ns["time"].sleep.assert_not_called()
 
+    def test_playlist_fetch_tags_only_playlist_errors_and_init_fetch_does_not(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        class Gone(Exception):
+            pass
+
+        def fail(*args, **kwargs):
+            raise Gone("gone")
+
+        ns = extract("hlsloop", {"playlist_fetch"}, {"grab": fail})
+        sock = SimpleNamespace(get=Mock(side_effect=Gone("gone")))
+        with self.assertRaises(Gone) as caught:
+            ns["playlist_fetch"](sock, "http://s/variant.m3u8")
+        self.assertTrue(getattr(caught.exception, "_coax_playlist", False))
+        sock = SimpleNamespace(get=Mock(return_value=SimpleNamespace()))
+        with self.assertRaises(Gone) as caught:
+            ns["playlist_fetch"](sock, "http://s/variant.m3u8")
+        self.assertTrue(getattr(caught.exception, "_coax_playlist", False))
+        # The real init-segment fetch is not wrapped by playlist_fetch: its exception has no refresh tag.
+        tree = ast.parse(engine_source("hlsloop"))
+        init = next(n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "i_content" for t in n.targets))
+        err = Gone("init gone")
+        init_ns = {"s": SimpleNamespace(get=Mock(side_effect=err)), "grab": lambda *a, **k: None,
+                   "q": {"m": "init.mp4"}}
+        with self.assertRaises(Gone):
+            exec(compile(ast.Module([init], type_ignores=[]), "hlsloop", "exec"), init_ns)
+        self.assertFalse(hasattr(err, "_coax_playlist"))
+
     def test_segment_gone_escapes_first_fetch_but_can_be_skipped_after_failed_handoff(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -682,7 +711,7 @@ class GoneTest(unittest.TestCase):
                           BUSY=(429, 503, 509), mono=lambda: 1, time=Mock(), rb=0, **helpers)
                 with self.assertRaises(OSError):
                     exec(code, ns)
-                self.assertTrue(getattr(failure, "_coax_segment", False))
+                self.assertFalse(getattr(failure, "_coax_playlist", False))
                 ns["fetch"].assert_called_once()
                 # The backup playlist also starts with a gone segment, then delivers video.
                 ns.update(gone_streak=1, fetch=Mock(side_effect=[failure, b"video"]))
@@ -1125,6 +1154,16 @@ class RetryStatusTest(unittest.TestCase):
                     patch.object(vodproxy, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda _s: None)):
                 self.assertIs(vodproxy.Plays._open(plays, play, 0, "http://provider/file", None), ok)
             self.assertEqual(plays.http.get.call_count, 2)
+        for code in (404, 525):
+            bad = SimpleNamespace(status_code=code, raw=SimpleNamespace(), close=Mock())
+            play = SimpleNamespace(provider_id="p1", name="Title", gen=0, stopped=False)
+            plays = SimpleNamespace(http=SimpleNamespace(get=Mock(return_value=bad)))
+            with patch.object(vodproxy.netmod, "proxies_for", return_value=None), \
+                    patch.object(vodproxy, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda _s: None)):
+                with self.assertRaises(vodproxy.UpstreamError) as caught:
+                    vodproxy.Plays._open(plays, play, 0, "http://provider/file", None)
+            self.assertEqual(caught.exception.status, code)
+            self.assertEqual(plays.http.get.call_count, 1)
 
 
 if __name__ == "__main__":

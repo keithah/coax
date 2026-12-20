@@ -1439,7 +1439,7 @@ class Hub:
         stream, provider = stream_provider
         key = (self._blocked(ch.get("id"), stream_provider),
                self._is_bad(provider.get("id"), stream.get("stream_id")))
-        return key if ch.get("game") is not None else key + (_provider_rank(provider),)
+        return key if ch.get("game") else key + (_provider_rank(provider),)
 
     def _blocked(self, channel_id, stream_provider):
         """Feed health blocked this stream (it still plays if every stream of the channel is blocked)."""
@@ -1672,7 +1672,7 @@ class Hub:
         # Health before preference (CodeRabbit review, PR #48): a just-failed FastChannels feed must not
         # outrank a healthy IPTV one at tune time; the provider rank breaks ties among the healthy.
         streams = self._candidates(channel_cfg, providers)
-        if channel_cfg.get("game") is not None:
+        if channel_cfg.get("game"):
             # Stored game refs have no names and may predate a catalog change or a new quality rule.
             streams = ((s, p) for s, p in streams if not _is_uhd(p.get("id"), s))
         # A game channel's stored order is already the match order (proof before guesses, provider order as
@@ -2098,7 +2098,7 @@ class Hub:
             if _is_uhd(provider.get("id"), stream):
                 uhd.add(key)
         plan = []
-        game = channel_cfg.get("game") is not None
+        game = bool(channel_cfg.get("game"))
         with self._lock:
             mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id)]
             if len(mine) != 1:
