@@ -79,7 +79,7 @@ class Schedule:
         if not surnames and not (len(pair) == 2 and all(re.fullmatch("[a-z]{3,}", side) for side in pair)):
             return None
         names = (pair, surnames)
-        fits = set()
+        starts, ends = set(), set()
         try:
             if self._tiles is None:
                 self._tiles = _tiles(self._get("/en-US/schedule"))
@@ -88,16 +88,21 @@ class Schedule:
                     continue
                 if path not in self._pages:
                     if len(self._pages) >= PAGES:
-                        return None
+                        continue
                     self._pages[path] = events._ld_event(self._get(path))
                 event = self._pages[path]
                 at = _stamp(event.get("startDate"))
                 if at is None or not start <= at <= start + CARD or _pair(event.get("name")) not in names:
                     continue
+                starts.add(at)
                 end = _stamp(event.get("endDate"))
-                fits.add((at, end if end and at < end <= at + CARD else None))
+                if end is not None and at < end <= at + CARD:
+                    ends.add(end)
         except Exception as exc:  # noqa: BLE001 - an unavailable site must not interrupt the sports refresh
             log.warning("DAZN schedule not read (%s)", type(exc).__name__)
             self._down = True
             return None
-        return fits.pop() if len(fits) == 1 else None
+        # Duplicate tiles can agree on the main start but omit or disagree on the end.
+        if len(starts) == 1:
+            return starts.pop(), ends.pop() if len(ends) == 1 else None
+        return None

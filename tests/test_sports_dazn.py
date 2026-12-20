@@ -66,6 +66,24 @@ class ScheduleTest(unittest.TestCase):
         self.pages["https://www.dazn.com/en-US/home/box1/card2"] = event(startDate="2026-05-04T02:00:00Z")
         self.assertIsNone(dazn.Schedule(self.read).broadcast(GAME))
 
+    def test_duplicate_start_keeps_only_an_unambiguous_end(self):
+        end = "2026-05-04T04:00:00Z"
+        self.pages[SCHEDULE] += tile(path=MAIN + "b")
+        for first, second, expected in ((None, end, timestamp(end)), (end, None, timestamp(end)),
+                                        (end, end, timestamp(end)), (end, "2026-05-04T03:00:00Z", None)):
+            with self.subTest(first=first, second=second):
+                self.pages[URL] = event(endDate=first)
+                self.pages[URL + "b"] = event(endDate=second)
+                self.assertEqual(dazn.Schedule(self.read).broadcast(GAME), (timestamp(START), expected))
+
+    @patch.object(dazn, "PAGES", 1)
+    def test_page_limit_keeps_confirmed_and_cached_matches(self):
+        self.pages[SCHEDULE] += tile(path=MAIN + "b")
+        schedule = dazn.Schedule(self.read)
+        for _ in range(2):
+            self.assertEqual(schedule.broadcast(GAME), (timestamp(START), None))
+        self.assertEqual(self.reads, [SCHEDULE, URL])
+
     def test_untimed_or_unrelated_games_do_not_read(self):
         for fields in ({"timed": False}, {"start": None}, {"title": "Fight Night"}, {"sport": "Soccer"}):
             self.assertIsNone(dazn.Schedule(self.read).broadcast(dict(GAME, **fields)))
