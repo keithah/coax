@@ -221,6 +221,22 @@ class GameOutputs(unittest.TestCase):
                           "coax-game-6023": "Brooklyn Nets at Boston Celtics",
                           "coax-game-6024": "Miami Grand Prix Qualifying"})
 
+    def test_dvr_snapshot_tracks_sport_and_participants_even_with_a_fixed_title(self):
+        from app import channels_dvr
+        card = assignment(teams=())
+        card["info"] = {"desc": "Ada vs Bea"}
+
+        def snapshot():
+            self.store(n6000=card)
+            return channels_dvr._snapshot(config(), "main", output.m3u)["games"]
+
+        original = snapshot()
+        card["sport"] = "Combat"
+        corrected = snapshot()
+        self.assertNotEqual(original, corrected)
+        card["teams"] = [{"name": "Cal"}, {"name": "Don"}]
+        self.assertNotEqual(corrected, snapshot())
+
     def test_full_refresh_writes_the_game_channels(self):
         from tests.test_guide_xmltv import XmltvTestBase, make_config
         from app.guide import xmltv

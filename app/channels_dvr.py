@@ -703,6 +703,8 @@ def _snapshot(cfg, lineup_id, m3u_func):
     # A card part's start or title is a program of its own in the XMLTV: a part that moves is a change too.
     # A late fight announcement or picture changes the XMLTV even when every channel and time stays put.
     games = tuple((ch["game_number"], ch["id"], ch["game"].get("start"), ch["game"].get("end"), name,
+                   ch["game"].get("sport"), tuple(t.get("name") for t in ch["game"].get("teams") or []),
+                   (ch["game"].get("league") or {}).get("name"),
                    tuple((p.get("key"), p.get("start"), p.get("title"), p.get("info", {}).get("desc"),
                           p.get("info", {}).get("image")) for p in ch["game"].get("parts") or []),
                    ch["game"]["info"].get("desc") or "", ch["game"]["info"].get("image") or ch.get("logo") or "")
