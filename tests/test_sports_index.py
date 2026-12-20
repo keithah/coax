@@ -348,6 +348,38 @@ class SportsIndexTest(unittest.TestCase):
         for i in (1, 2, 3):
             self.assertNotEqual(programs["P/%d" % i][0].desc, p.desc)
 
+    def test_live_refresh_keeps_only_still_proven_guide_streams_for_the_same_fixture(self):
+        from app.guide import index as listings
+        start = PREM["start"]
+        fixture = game("espn", "2", PREM["league"], PREM["league_id"], start,
+                       ("Manchester City", "41"), ("Tottenham Hotspur", "42"))
+        self.fakes.espn["20261211"] = [ONE, fixture]
+        self.fakes.match = index._match_with_guide(match)
+        with listings.Writer("xmltv-P", now=start) as writer:
+            writer.program("ch", start, start + 2 * H, "Premier League Soccer", "Man City v Spurs", desc="Live.")
+            writer.program("short", start, start + 90, "Premier League Soccer", "Man City v Spurs", desc="Live.")
+            writer.commit()
+        streams = [{"stream_id": n, "tvg_id": "ch", "name": "Sports %s" % n} for n in (7, 8)]
+        streams.append({"stream_id": 10, "tvg_id": "short", "name": "Sports 10"})
+        real = match.find
+
+        def refresh(at):
+            now = datetime.datetime.fromtimestamp(at, datetime.timezone.utc)
+            with mock.patch.object(match, "find", lambda *a, **kw: real(*a, now=now, **kw)), \
+                    mock.patch.object(match, "_load", return_value={"streams": streams}):
+                index.refresh({"providers": [{"id": "P"}]}, now=at, sources=self.fakes.sources(), sleep=lambda s: None)
+            live, = index.followed([], [], ["espn:2"])
+            self.assertEqual(live["details"]["desc"], "Live.")
+            return [s["stream_id"] for s in live["sources"] if s["evidence"]]
+
+        self.assertEqual(refresh(start - 60), [7, 8, 10])
+        streams[1]["tvg_id"] = "other"
+        streams.append({"stream_id": 9, "tvg_id": "ch", "name": "Sports 9"})
+        self.assertEqual(refresh(start + 60), [7, 10])
+        self.assertEqual(refresh(start + 120), [7])
+        fixture["start"] += 600  # still near the listing, but the old proof belongs to the original kickoff
+        self.assertEqual(refresh(start + H), [])
+
     def test_a_failed_match_reuses_sources_only_for_the_same_fixture(self):
         label = "MAX UK 01: Arsenal vs Bournemouth @ 11 Dec 09:00 PM London"
         row = {"provider": "P", "stream_id": "7", "name": label, "evidence": True}

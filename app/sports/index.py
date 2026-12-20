@@ -621,6 +621,7 @@ def _refresh(config, now, fns, sleep, on_publish=None):
             saved = previous.get(g["key"])
             if saved and saved[0] == _match_fixture(g):
                 matched[g["key"]] = saved[1:]
+                g["_previous_sources"] = saved[1]
             old = mains.get(g["key"])
             if old and old[:2] == [g["start"], g["title"]] and whole_card(g):
                 g["main_start"], g["_main_explicit"] = old[2:]

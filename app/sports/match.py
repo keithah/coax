@@ -412,6 +412,10 @@ def _other_match(rec, teams):
     return bool(rec.get("sides")) and (len(teams) != 2 or not _same(rec["sides"], teams))
 
 
+def _feed(rec):
+    return str(rec.get("provider")), str(rec.get("stream_id")), rec.get("name")
+
+
 def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_program=None, on_main=None):
     """{game key: [source]} for every game, best first. catalogs ({provider id: catalog}) defaults to the provider
     cache; guide ({provider id: app.guide.index.Reader}) is optional; now (an aware datetime) defaults to now.
@@ -419,7 +423,8 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
     a game names; without it they match nothing by name.
     on_program(game, program) receives the matching provider airings, also while a game is on.
     on_main(game, utc_seconds, explicit) receives a card's proven main broadcast time, when known.
-    A guide program found after kickoff can fill in details but never changes stream selection.
+    After kickoff a guide listing can confirm an existing guide source for this fixture or fill in
+    details. It cannot add a new source.
 
     A source's "evidence" is true for proof (an event row with both teams and a time that agrees, a guide program
     naming both teams within 30 min of the start) and false for a guess (broadcaster channel, package group).
@@ -460,8 +465,13 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
                 if _same(sides, teams) and _when_agrees(parsed, start):
                     hits.append((rec, True, EVENT, "event %s" % parsed.get("event", rec["name"])))
         ahead = game["start"] - now.timestamp()
+        # The index passes previous sources only for an unchanged fixture. Recheck the current
+        # catalog and guide as usual, including disabled streams, changed slots and expired programs.
+        previous = game.get("_previous_sources", ()) if ahead < 0 else ()
+        proven = {_feed(s) for s in previous if s.get("evidence") and (s.get("why") or "").startswith("guide ")}
         read_guide = guide and (0 <= ahead <= GUIDE_AHEAD or
-                                (on_program and ahead < 0 and not game.get("final") and now.timestamp() < base_end(game)))
+                                ((on_program or proven) and ahead < 0 and not game.get("final")
+                                 and now.timestamp() < base_end(game)))
         programs = _guide(guide, streams, game, teams) if read_guide and len(teams) == 2 else []
         key = _event_key(game.get("title")) if len(teams) != 2 and game.get("timed", True) else None
         if key:
@@ -493,7 +503,7 @@ def find(config, games, guide=None, catalogs=None, now=None, stations=None, on_p
                 if main:
                     on_main(game, *main)
         for rec, prog in programs:
-            if ahead >= 0:
+            if ahead >= 0 or (_feed(rec) in proven and prog.stop > now.timestamp()):
                 hits.append((rec, True, GUIDE, "guide %s" % prog.title))
             if on_program and game.get("timed", True):
                 on_program(game, prog)
