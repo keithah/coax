@@ -72,6 +72,14 @@ class ViewerTests(unittest.TestCase):
             self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"],
                                               call=lambda path: new_stream if path == "/dvr/activity"
                                               else answers[path]), {900000102: want[900000100]})
+            # An ordinary channel already mapped on another device keeps its id even if its number is a live game.
+            with_other = dict(answers)
+            with_other["/dvr/activity"] = dict(answers["/dvr/activity"], streams=[
+                stream("M3U-coaxother", "6000", "Den")])
+            with_other["/devices/M3U-coaxother/channels"] = [{"ID": "coax-3", "GuideNumber": "6000"}]
+            viewers._dvr["maps_at"] = 0.0
+            self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain", "M3U-coaxother"], call=with_other.__getitem__),
+                             {3: [{"name": "Den", "ip": "192.168.1.20", "device": "AppleTV14,1", "platform": "tvOS 27"}]})
             # Missing game row and a failing game store leave ordinary channels mapped.
             games.return_value = []
             self.assertEqual(viewers.dvr_read(cfg, ["M3U-coaxmain"], call=answers.__getitem__), {2: want[2]})

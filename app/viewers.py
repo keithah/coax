@@ -167,7 +167,7 @@ def dvr_read(cfg, devices, call=None):
             for stream in streams:
                 tuner = stream.get("tuner") or {}
                 d, number = str(tuner.get("device_id") or ""), str(tuner.get("channel") or "")
-                if d in maps and number in game_ids:
+                if d in maps and number not in maps[d] and number in game_ids:
                     maps[d][number] = game_ids[number]
             _dvr["maps"] = maps
             found = watchers_from(streams, call("/dvr/clients/info") or [], maps)
