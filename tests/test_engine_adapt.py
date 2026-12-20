@@ -488,6 +488,12 @@ class HttpStatusTest(unittest.TestCase):
                 self.assertEqual(ns["status_text"](403), "HTTP 403 Forbidden")
                 self.assertEqual(ns["status_text"](451), "HTTP 451 Unavailable For Legal Reasons")
                 self.assertEqual(ns["status_text"](599, SimpleNamespace(reason="Custom")), "HTTP 599 Custom")
+        defs = {}
+        for name in ENGINES:
+            tree = ast.parse(engine_source(name))
+            defs[name] = [ast.unparse(n) for n in tree.body
+                          if isinstance(n, ast.FunctionDef) and n.name in ("fatal_status", "status_text")]
+        self.assertEqual(defs["hlsloop"], defs["tsloop"])
 
 
 class GoneTest(unittest.TestCase):
@@ -718,6 +724,27 @@ class CharonColdStartTest(unittest.TestCase):
         self.assertIn('stall_limit(url, vs, stalled)', src)
         self.assertIn('cold = cold_start(cur, vs, stalled)', src)
         self.assertIn('nr = rto if cold else min(rto, 2.5)', src)
+        # Drive the real main-loop error handler: no video for 9 s hands off after video flowed (STALL 8),
+        # but not on a cold Charon stream (COLD 10).
+        from unittest.mock import Mock
+        helpers = extract("tsloop", {"fatal_status", "status_text", "stall_limit", "cold_start", "charon"},
+                          dict(re=re, up=urllib.parse, COLD=ns["COLD"], STALL=ns["STALL"], RLOW=ns["RLOW"]))
+        loop = next(n for n in reversed(ast.parse(src).body) if isinstance(n, ast.While))
+        handler = next(n for n in loop.body if isinstance(n, ast.Try)).handlers[-1]
+        test = ast.parse("for _ in [0]:\n    try: raise failure\n    except Exception: pass")
+        test.body[0].body[0].handlers = [handler]
+        failure = OSError("feed ended")
+        handoff = Mock()
+        run_ns = dict(failure=failure, short=0, handoff=handoff, gone=lambda: False, mono=lambda: 12, got=3,
+                      url=u, cur=u, vs=0, hc={}, e0=None, err=0, sticky=None, sl0=0, ph=0, stalled=False,
+                      FAILT=60, DEADT=30, cushlim=lambda: 30, Qs=[0], wlead=0, QUIET=5,
+                      BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False], RLOW_SHORT=2,
+                      cold_empty=lambda *args: False, rwait=lambda ra, sent: 1, **helpers)
+        exec(compile(test, "tsloop", "exec"), run_ns)
+        handoff.assert_not_called()
+        run_ns.update(vs=1, handoff=Mock(), time=Mock(), log=Mock(), err=0, e0=None)
+        exec(compile(test, "tsloop", "exec"), run_ns)
+        run_ns["handoff"].assert_called_once()
         # Per-stream flag, reset on handoff so a backup Charon stream gets its cold-start grace too.
         handoff = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "handoff")
         self.assertIn("vs", ast.unparse(handoff))

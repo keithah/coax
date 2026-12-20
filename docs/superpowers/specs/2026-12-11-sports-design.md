@@ -151,13 +151,15 @@ FastChannels networks have no guide data (Fubo's CBS row: 0 programs).
    AS Roma") and IPTV event slots, matched with the existing slot-name parsing (`events.parse`) and `_same_game`.
 3. **Guide programs.** Any stream whose guide shows the two teams within the window, through the guide index.
 
-**Order:** provider priority (the Providers page order; the maintainer's is FastChannels, HDHomeRun, IPTV),
-then a channel of the game's network before an event slot, then the user's audio language (Spanish and English
-feeds of the same match).
+**Order:** proof before guesses across all providers (an event row or guide program naming both teams, then a
+broadcaster channel or package group), then provider priority (the Providers page order; the maintainer's is
+FastChannels, HDHomeRun, IPTV), then a channel of the game's network before an event slot, then the user's audio
+language (Spanish and English feeds of the same match).
 
-**At tune time:** the hub plays the first candidate whose provider has a free line and fails over down the list
-like any channel, with Smart Standby blocks respected. A game channel and a lineup channel playing the same
-stream use two lines (the ah4c model, no fan-out).
+**At tune time:** the hub keeps the game channel's stored matched order, plays the first candidate whose provider
+has a free line, and fails over in that same order with blocked and recently failed streams last and Smart
+Standby blocks respected; Smart Standby score does not reorder game channels. A game channel and a lineup
+channel playing the same stream use two lines (the ah4c model, no fan-out).
 
 **No source:** a followed game with no candidate at its start minus 24 hours is shown highlighted on the Sports
 page and gets no channel. It is checked again on every refresh, and gets its channel as soon as a source shows up

@@ -2221,7 +2221,7 @@ while not gone():
             fatal = False
             log("playlist error (%s); refreshing the playlist from the configured address" % e)
         elif fatal:
-            # A stream can disappear or be refused (404, 410, 451). Only delivered media clears this
+            # A stream can be gone or legally blocked (410, 451). Only delivered media clears this
             # backoff, since a successful playlist probe proves no video.
             gone_streak += 1
         if fatal or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):

@@ -1434,7 +1434,7 @@ class Hub:
         return True
 
     def _stream_order(self, ch, stream_provider):
-        """Order key for tune and fallback: blocked first, then recently failed, then provider type.
+        """Order key for tune and fallback: blocked last, then recently failed, then provider type.
         Game channels keep their stored match order after blocked and recently failed (no provider type)."""
         stream, provider = stream_provider
         key = (self._blocked(ch.get("id"), stream_provider),

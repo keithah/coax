@@ -265,6 +265,11 @@ class ChannelsTest(unittest.TestCase):
                              {"sources": [{"provider": "p1", "stream_id": "12", "name": "ESPN", "evidence": False}]}]
         streams = channels._streams(stored_then_guess, cfg(("league", "l/ufc")))
         self.assertEqual([r["stream_id"] for r in streams], ["99", "12"])
+        # A stored ref proven by another part ranks with proofs by provider priority, not stored position.
+        stored_proven = [{"sources": [{"provider": "p2", "stream_id": "99"}]},
+                         {"sources": [{"provider": "p1", "stream_id": "11", "name": "Fight", "evidence": True}]}]
+        streams = channels._streams(stored_proven, cfg(("league", "l/ufc")))
+        self.assertEqual([r["stream_id"] for r in streams], ["11", "99"])
 
     def test_main_start_survives_a_missing_schedule_without_moving_the_full_card(self):
         c = cfg(("league", "l/boxing"))

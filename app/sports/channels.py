@@ -151,7 +151,7 @@ def _streams(parts, config, fc_catalogs=None, candidates=None):
     fc_catalogs = {} if fc_catalogs is None else fc_catalogs
     fc = {str(p["id"]) for p in config.get("providers") or [] if p.get("type") == "fastchannels"}
     seen, found, proven = set(), [], set()
-    named = len(parts) > 1
+    named = False
     for g in parts:
         for s in g.get("sources") or []:
             k = (str(s.get("provider")), str(s.get("stream_id")))
@@ -167,15 +167,16 @@ def _streams(parts, config, fc_catalogs=None, candidates=None):
     # Keep the order match.find ranked (proof before guesses, then provider priority). Stored refs carry no
     # name and arrive in the plan's order already, so an all-stored list keeps it too. A grouped card has
     # several parts, each ranked separately: merge their named sources across parts by evidence (a proof in
-    # any part counts for that stream) and provider priority, keeping stored refs in their stored order
-    # ahead of fresh guesses (CodeRabbit reviews).
+    # any part counts for that stream) and provider priority, keeping unproven stored refs in their stored
+    # order ahead of fresh guesses (CodeRabbit reviews).
     if named and len(parts) > 1:
         order = {str(p.get("id")): i for i, p in enumerate(config.get("providers") or [])}
         pos = {id(s): i for i, s in enumerate(found)}
         found.sort(key=lambda s: (
             0 if (str(s.get("provider")), str(s.get("stream_id"))) in proven
             else 1 if "evidence" not in s else 2,
-            order.get(str(s.get("provider")), len(order)) if "evidence" in s else pos[id(s)],
+            order.get(str(s.get("provider")), len(order))
+            if (str(s.get("provider")), str(s.get("stream_id"))) in proven or "evidence" in s else pos[id(s)],
         ))
     refs = [{"provider": s.get("provider"), "stream_id": str(s.get("stream_id"))} for s in found]
     # Keep matched refs for rechecking stored games even after they leave the index.
