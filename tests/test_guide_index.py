@@ -1348,6 +1348,11 @@ class EventIndexTest(unittest.TestCase):
         self.assertEqual(programs["p1/3"][0].desc, "The panel previews tonight's title matches.")
         self.assertEqual(programs["p1/4"][0].desc, "Otter vs. Badger")
 
+    def test_early_prelims_match_in_either_order_and_stay_distinct_from_prelims(self):
+        key = eventindex._matchup("Early Prelims Haney v Paro")
+        self.assertEqual(key, eventindex._matchup("Haney vs Paro: Early Prelims"))
+        self.assertNotEqual(key, eventindex._matchup("Haney vs Paro: Prelims"))
+
     def test_a_picture_without_a_description_can_still_fill_a_matchup(self):
         start = int(self.now.timestamp())
         with index.Writer("xmltv-p1", now=start) as writer:

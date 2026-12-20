@@ -38,7 +38,7 @@ def _matchup(title):
     """Keep the entire matchup or named pre-show, including its segment, year and language.
     Providers move 'Prelims' or 'Buy-In' before and after the title."""
     text = events._key(title)
-    part = re.search(r"\b(?:prelims|buy in)\b", text)
+    part = re.search(r"\b(?:early prelims|prelims|buy in)\b", text)
     if part:
         text = (text[:part.start()].strip() + " " + text[part.end():].strip()).strip()
     text = re.sub(r"\bv\b", "vs", text)
