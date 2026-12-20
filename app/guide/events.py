@@ -1074,9 +1074,11 @@ class Trillertv(_Site):
     def broadcast(self, promotion, title, day, zone):
         """An exact start for a date-only card. The schedule and event page must agree on the
         promotion, full title (including any card number) and zoned time on that day."""
-        key = _key(promotion + " " + title)
-        if not promotion or len(_key(title).split()) < 2:
+        prefix, key = _key(promotion), _key(title)
+        if not prefix or len(key.split()) < 2:
             return None
+        if key != prefix and not key.startswith(prefix + " "):
+            key = prefix + " " + key
 
         def start(row):
             if _key(row.get("name")) not in (key, "%s %d" % (key, day.year)):
@@ -1143,7 +1145,10 @@ class Bkb(_Site):
             if e.get("name") != "BKB " + card[1] or not date or not 0 <= (p["start"] - date).total_seconds() < 36 * 3600:
                 continue
             fighters = e.get("fighters") or ""
-            if card[2] and Sportsdb._words(card[2]) != Sportsdb._words(fighters):
+            headliners = Sportsdb._words(fighters)
+            if card[2] and Sportsdb._words(card[2]) != headliners:
+                continue
+            if any(_sides(note) and Sportsdb._words(note) != headliners for note in p.get("notes", ())):
                 continue
             names = re.sub(r"\bvs?\.?\s+", "vs. ", fighters.title(), flags=re.I)
             return {"name": e["name"], "desc": "BKB Bare Knuckle Boxing. %s." % names,

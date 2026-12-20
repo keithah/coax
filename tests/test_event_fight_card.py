@@ -305,6 +305,10 @@ class FightCardTests(unittest.TestCase):
         self.assertEqual(card["place"], "Otter Hall, Riverton")
         self.assertIn("Ant vs. Bee", card["desc"])
         self.assertEqual(events.Bkb(offline=True).event(slot, NOW), card)
+        for opponent, expected in (("Vole", None), ("Bee", card)):
+            name = "LIVE EVENT 09 - 8pm BKB 63 (Ant v %s) (English)" % opponent
+            parsed = events.parse(name, cfg_zone(), NOW, group_zone=cfg_zone())
+            self.assertEqual(source.event(parsed, NOW), expected)
         for bad in (dict(slot, event="BKB 63 Ant v Vole"), dict(slot, event="BKB 64"),
                     dict(slot, start=slot["start"] + datetime.timedelta(days=1))):
             self.assertIsNone(source.event(bad, NOW))
@@ -437,6 +441,15 @@ class FightCardTests(unittest.TestCase):
         slot = events.parse("LIVE EVENT 10 - 9pm Cage Fury FC 163", cfg_zone(), NOW, group_zone=cfg_zone())
         self.assertIn("CFFC 163", source.event(slot, NOW)["desc"])
         self.assertIsNone(source.event(dict(slot, event="Cage Fury FC 162"), NOW))
+
+    def test_trillertv_does_not_repeat_the_promotion(self):
+        source = events.Trillertv(offline=True)
+        row = {"name": "BKFC 88", "start": NOW.isoformat(), "url": "/watch/88/"}
+        with mock.patch.object(source, "_load", return_value={"events": [row]}), \
+                mock.patch.object(source, "_page", return_value=row):
+            day = NOW.astimezone(cfg_zone()).date()
+            self.assertEqual(source.broadcast("BKFC", "Bkfc 88", day, cfg_zone()), (int(NOW.timestamp()), None))
+            self.assertIsNone(source.broadcast("Other", "BKFC 88", day, cfg_zone()))
 
     def test_trillertv_billing_instead_of_repeating_the_address(self):
         page = {"desc": "Live Stream ✓ GCW ✓ LIVE 8PM ✓ Ant, Bee, Moth ✓ Otter Hall ✓ 42 River St",
