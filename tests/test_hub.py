@@ -1281,7 +1281,7 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.addCleanup(watch.close)
         self.assertEqual((watch.line_id, watch.url, watch.fmt), ("bridge-2", updated, "ts"))
 
-    def changed_transport(self, same_line=False):
+    def changed_transport(self, same_line=False, backup=False):
         lines = self.cfg["providers"][0]["lines"]
         lines.append(dict(lines[-1], id="bridge-2", server="http://second"))
         engine = EngineCommand()
@@ -1292,6 +1292,9 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         owner = "bridge" if same_line else "bridge-2"
         self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(
             {"x": "http://second/stream.ts"}, {"x": owner})
+        if backup:
+            self.cfg["channels"][0]["streams"].append({"provider": "p9", "stream_id": "y"})
+            self.fastchannels._bridged["p9"]["y"] = "http://bridge.local:8765/backup.ts"
         return h, session, engine
 
     def test_changed_transport_is_never_offered_to_the_playing_engine(self):
@@ -1313,6 +1316,47 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         self.assertEqual(engine.calls[-1][:2], ("ts", "http://second/stream.ts"))
         self.assertEqual(h.busy_lines("p9"), {"bridge-2"})
         self.assertFalse(h._is_bad("p9", "x"))
+
+    def test_changed_transport_stops_if_a_retune_moved_the_line(self):
+        h, session, _ = self.changed_transport(same_line=True, backup=True)
+
+        def move_during_url(provider, line, sid):
+            if sid == "x" and line["id"] == "bridge":
+                routes = self.fastchannels._bridged["p9"]
+                self.fastchannels._bridged["p9"] = self.fastchannels.BridgeRoutes(routes, {"x": "bridge-2"})
+                h._move_line(session)
+            return fake_stream_url(provider, line, sid)
+
+        h._stream_url = move_during_url
+        with mock.patch.object(h, "_health") as health:
+            h._engine_stuck(session, charge=True)
+            self.assertTrue(wait_for(lambda: not session.auto_switching))
+        self.assertEqual((session.cur_key, session.line_id), (("p9", "x"), "bridge-2"))
+        self.assertFalse(h._is_bad("p9", "x"))
+        health.assert_not_called()
+
+    def test_changed_transport_with_no_address_is_logged_and_tried_last(self):
+        h, session, _ = self.changed_transport()
+        h._stream_url = lambda p, l, sid: ""
+        with self.assertLogs(hubmod.log, level="WARNING") as logs:
+            h._engine_stuck(session, charge=True)
+            self.assertTrue(wait_for(lambda: not session.auto_switching))
+        self.assertIn("stream x has no address", "\n".join(logs.output))
+        self.assertTrue(h._is_bad("p9", "x"))
+        self.assertEqual(h.busy_lines("p9"), {"bridge"})
+
+    def test_busy_replacement_bridge_allows_a_backup_without_blame(self):
+        h, session, _ = self.changed_transport(backup=True)
+        plan = h._failover_plan(1)
+        other = h.open("uuid-1", "ip", "ua")   # takes the replacement line after the plan was made
+        self.addCleanup(other.close)
+        self.assertEqual(other.line_id, "bridge-2")
+        with mock.patch.object(h, "_failover_plan", return_value=plan), mock.patch.object(h, "_health") as health:
+            h._engine_stuck(session, charge=True)
+            self.assertTrue(wait_for(lambda: not session.auto_switching))
+        self.assertEqual(session.cur_key, ("p9", "y"))
+        self.assertFalse(h._is_bad("p9", "x"))
+        health.assert_called_once_with("switched", 1, ("p9", "x"), ("p9", "y"))
 
     def test_no_video_move_updates_the_bridge_engine_format(self):
         h, session, _ = self.changed_transport()

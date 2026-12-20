@@ -1340,59 +1340,60 @@ class Hub:
                 # The first usable stream in the channel's order: if the engine can play it, the engine still has it
                 # (a busy answer or a probe not reached yet is not a failure) and the order holds; wait for it.
                 old = (str(session.cur_key[0]), str(session.cur_key[1]))
+                retune_refused = False
                 for provider, _l, sid, _r, reach, bad, playing in plan:
-                    if playing and not reach and provider.get("type") == "fastchannels":
-                        # A refreshed bridge can serve the same channel in the other format.
-                        # Retune it without charging a failure or takeover to the same stream ID.
-                        if old != (str(provider.get("id")), sid):
-                            return   # a hand Switch landed after the plan was made
-                        try:
-                            moved = self.switch(session.channel_id, session.instance, old[0], sid,
-                                                "Stream %s changed format; restarted its engine" % sid,
-                                                session=session, expect_cur=old)
-                        except ValueError:
-                            continue   # unavailable now or a direct HLS session: consider other backups
-                        if moved and bad:
-                            with self._lock:
-                                self._bad.pop(old, None)
-                        return
-                    if bad or playing:
-                        continue
-                    if reach:
-                        return
-                    with self._lock:
-                        if not self._is_bad(*old):
-                            self._mark_bad_locked(old)   # it failed: try it last for a while, as an engine failover does
                     pid = str(provider.get("id"))
+                    if playing:
+                        if reach or provider.get("type") != "fastchannels":
+                            continue
+                        # A refreshed bridge can serve the same channel in the other format.
+                        if old != (pid, sid):
+                            return   # a hand Switch landed after the plan was made
+                        why = "Stream %s changed format; restarted its engine" % sid
+                    elif bad:
+                        continue
+                    elif reach:
+                        return
+                    else:
+                        reason = "changed format" if retune_refused else "failed"
+                        why = "Stream %s %s; switched to stream %s with a new engine" % (old[1], reason, sid)
                     try:
-                        said = self.switch(session.channel_id, session.instance, pid, sid,
-                                           "Stream %s failed; switched to stream %s with a new engine" % (old[1], sid),
-                                           session=session, expect_cur=old)
+                        moved = self.switch(session.channel_id, session.instance, pid, sid, why,
+                                            session=session, expect_cur=old)
                     except NoAddress:
                         # No address now: tried last for a while, so the next stream in the order (the engine's
                         # own, if it is of its format) is not hidden behind it.
                         log.warning("[%s] stream %s has no address right now; trying the next stream", session.name, sid)
                         with self._lock:
-                            self._mark_bad_locked((pid, str(sid)))
+                            self._mark_bad_locked((pid, sid))
                         continue
                     except ValueError as exc:
-                        if "just moved to another line" in str(exc):
+                        message = str(exc)
+                        if "just moved to another line" in message:
                             raise   # session-level: the outer handler logs and stops this pass
-                        # Candidate-specific refusals: this stream cannot serve right now — next.
-                        # Provider-wide ones (no free line, provider off) are capacity/config
-                        # races, not stream faults: no bad mark (it would hide a healthy stream).
-                        _msg = str(exc)
-                        _provider_wide = "no free line" in _msg or "not enabled" in _msg
                         log.warning("[%s] stream %s cannot serve this session right now (%s); trying the next stream",
                                     session.name, sid, exc)
-                        if not _provider_wide:
+                        if playing:
+                            # A busy replacement bridge or an incompatible direct HLS session can
+                            # require a backup without the playing stream itself having failed.
+                            retune_refused = True
+                        elif "no free line" not in message and "not enabled" not in message:
                             with self._lock:
-                                self._mark_bad_locked((pid, str(sid)))
+                                self._mark_bad_locked((pid, sid))
                         continue
-                    if not said:
+                    if not moved:
                         return   # a hand Switch landed meanwhile and owns the session now: charge nothing
-                    if charge:
-                        self._health("problem", session.channel_id, old, "dead")
+                    if playing:
+                        if bad:
+                            with self._lock:
+                                self._bad.pop(old, None)
+                        return   # a format change is not a takeover
+                    if not retune_refused:
+                        with self._lock:
+                            if not self._is_bad(*old):
+                                self._mark_bad_locked(old)
+                        if charge:
+                            self._health("problem", session.channel_id, old, "dead")
                     self._health("switched", session.channel_id, old, (pid, sid))   # only a switch that happened
                     return
             except (LookupError, ValueError) as exc:
