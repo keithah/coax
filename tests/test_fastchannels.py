@@ -827,7 +827,9 @@ class CatalogTests(unittest.TestCase):
     def test_a_bridge_page_that_is_no_playlist_or_lists_nothing_keeps_its_last_list(self):
         self.with_bridge(self.BRIDGE_M3U)
         url = self.streams()["&TV"]["url"]
-        for body in (b"<html>Bad gateway</html>", b"#EXTM3U\n"):      # a proxy page; a bridge still starting
+        for body in (b"<html>Bad gateway</html>", b"#EXTM3U\n",
+                     b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=123456\nloading.m3u8\n",
+                     b"#EXTM3U\n#EXTINF:5,\nsegment.ts\n"):
             self.fake.set("/wvb/channels.m3u8", (200, {}, body))
             with self.assertLogs("coax.providers", "WARNING"):
                 self.assertEqual(self.streams()["&TV"]["url"], url)

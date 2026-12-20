@@ -323,7 +323,7 @@ console.log(JSON.stringify(body));""")
         self.assertIn("http://wv/channels.m3u8", form)
         self.assertIn("http://fc/mixed", form)
         self.assertNotIn("mixed/channels.m3u8", form)
-        html = self.provider_card(self.fc_provider(bridges=[
+        html = self.provider_card(self.fc_provider(server="http://fc", bridges=[
             {"url": "http://fc/feeds/peacock/m3u/charon/mixed?token=secret"},
             {"url": "http://fc/feeds/sports/m3u/charon/mixed"},
             {"url": "http://fc/private-key/channels.m3u8"}]))
@@ -334,6 +334,19 @@ console.log(JSON.stringify(body));""")
         # the dialog hides Xtream and M3U-only fields and the lines editor for this type
         self.assertIn("data-fc", fc)
         self.assertIn("[data-lines]", src)
+
+    def test_bridge_card_only_names_feeds_under_the_configured_server(self):
+        html = self.provider_card(self.fc_provider(server="https://fc/base/", bridges=[
+            {"url": "https://fc:443/base/feeds/sports/m3u/charon/mixed?key=TEST_TOKEN"},
+            {"url": "https://other.example/base/feeds/TEST_TOKEN/m3u/stream"},
+            {"url": "https://feeds/TEST_TOKEN/m3u/stream"},
+            {"url": "https://fc:5523/base/feeds/TEST_TOKEN/m3u/stream"},
+            {"url": "http://fc/base/feeds/TEST_TOKEN/m3u/stream"},
+            {"url": "https://fc/elsewhere/feeds/TEST_TOKEN/m3u/stream"},
+            {"url": "https://[bad/feeds/TEST_TOKEN/m3u/stream"}]))
+        self.assertIn(" · sports", html)
+        self.assertIn("https://other.example", html)
+        self.assertNotIn("TEST_TOKEN", html)
 
     def test_bridge_editor_add_remove_and_collect(self):
         src = source("providers.js")
