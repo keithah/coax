@@ -385,7 +385,11 @@ class TeamlessTest(unittest.TestCase):
                                 for i, title in enumerate(("Haney vs. Paro", "Paro v Haney (en Espanol)",
                                                            "Other Haney vs Liam Paro", "Haney vs. Jones",
                                                            "Haney vs. Paro: Prelims", "Haney vs. Paro Replay",
-                                                           "Haney vs. Paro Countdown", "Haney and Paro"))]}}
+                                                           "Haney vs. Paro Countdown", "Haney and Paro",
+                                                           "Haney vs. Paro (Undercard)",
+                                                           "Haney vs. Paro (Preliminaries)",
+                                                           "Haney vs. Paro (Post-Fight Show)",
+                                                           "Haney vs. Paro (Spanish Countdown)"))]}}
         fight = event("x", "Devin Haney vs Liam Paro", UFC)
         self.assertEqual([s["stream_id"] for s in find([fight], cats)["x"]], [0, 1])
         for other in (dict(fight, sport="Tennis"), dict(fight, timed=False), dict(fight, start=UFC - 86400),
@@ -400,6 +404,9 @@ class TeamlessTest(unittest.TestCase):
         names = {"3/0": {"name": name, "day": "2026-12-12"},
                  "3/1": {"name": name, "day": "2026-12-11"},
                  "3/2": {"name": "An old name", "day": "2026-12-12"}}
+        countdown = name + " (Countdown)"
+        cats[3]["streams"].insert(0, stream(4, countdown, "PPV"))
+        names["3/4"] = {"name": countdown, "day": "2026-12-12"}
         card = event("x", "Worlds End", UFC + 3 * 3600)
         with mock.patch.object(match.events, "_read_names", return_value=names):
             self.assertEqual(find([card], cats)["x"], [])
