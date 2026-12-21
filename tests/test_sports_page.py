@@ -588,6 +588,34 @@ await second; release(); await first;
 return st.browse.sport;""")
         self.assertEqual(got, "Cricket")
 
+    def test_a_failed_reload_after_saving_the_limit_keeps_the_new_limit(self):
+        # The save answers the new counter; the day request that follows it fails. What was saved is the server's,
+        # so the page must not put the old day's 100 back beside it.
+        got = self.run_js("""await pickDay(undefined);
+const real = globalThis.fetch;
+let failDays = false;
+globalThis.fetch = async (url, opts = {}) => {
+  if (String(url) === "/api/sports/limit") {
+    const limit = JSON.parse(opts.body).limit;
+    return { ok: true, status: 200, statusText: "", text: async () => JSON.stringify({ limit, counter: { used: 12, limit } }) };
+  }
+  if (failDays && String(url).startsWith("/api/sports/day")) throw new Error("offline");
+  return real(url, opts);
+};
+const input = { value: "3" };
+failDays = true;
+await saveLimit(input);
+return { counter: st.counter, html: bodyHtml(), input: input.value };""")
+        self.assertEqual(got["counter"], {"used": 12, "limit": 3})
+        self.assertIn("game channels today", got["html"])
+        self.assertIn('<span class="num">3</span> game channels today', got["html"])
+        self.assertEqual(str(got["input"]), "3")     # the box keeps the number the server took
+
+    def test_the_limit_box_shows_the_servers_limit(self):
+        got = self.run_js("""await pickDay(undefined);
+return bodyHtml();""")
+        self.assertIn('data-limit value="100" aria-label="Game channels a day"', got)
+
     def test_the_counter_warns_when_no_lineup_lists_game_channels(self):
         got = self.run_js("""return { plain: counterHtml({ used: 2, limit: 50 }), warn: counterHtml({ used: 2, limit: 50, unlisted: true }) };""")
         self.assertNotIn("No lineup", got["plain"])
