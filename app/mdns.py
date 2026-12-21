@@ -78,7 +78,10 @@ def parse_query(packet):
         qtype, _qclass = struct.unpack(">HH", packet[end:end + 4])
         pos = end + 4
         out.append((name.lower(), qtype))
-    return qid, out, packet[12:pos]
+    # The question is written again rather than copied: a query name may use a compression pointer, and those bytes
+    # would point at nothing in the answer.
+    question = b"".join(_name(name) + struct.pack(">HH", qtype, CLASS_IN) for name, qtype in out)
+    return qid, out, question
 
 
 def query_names(packet):
