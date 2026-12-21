@@ -362,14 +362,14 @@ def row_numbers(rows, keep=bool):
 
 
 def _claim_pool(rows, reserved=(), whole=False):
-    """Game channels hold their pool numbers (6000-6299) outright: an ordinary channel numbered on one a live
+    """Game channels hold their pool numbers (6000-6499) outright: an ordinary channel numbered on one a live
     game channel holds moves to the first free number above the pool, on every numbering path (its own number,
     a start number block walking into the pool, a tuner's or TV lineup's carried number). Two channels on one
     number files the game's program on the wrong channel in Channels DVR; "" (no number) is left alone. The
     bump target (first free above the pool) is the same whenever the collision happens, unlike row_numbers'
     above-the-highest rule (which HDHR/XC need, as every channel there must bear a number).
     whole: the lineup lists game channels and something is followed, so the whole pool is held whether a game is
-    live or not. Held only while live, a channel on 6001 read 6001, 6300 or 6301 as games came and went, and each
+    live or not. Held only while live, a channel on 6001 read 6001, 6500 or 6501 as games came and went, and each
     move is a renumber in Channels DVR."""
     held = {_num(str(ch["game_number"])) for ch, _n, _name in rows if is_game(ch)}
     try:

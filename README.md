@@ -483,6 +483,10 @@ and `DISCOVERY_BROADCAST` to the LAN's broadcast address (`ip -4 addr show eth0`
 `COMPOSE_FILE` too. With a VPN, use `docker-compose.vpn-discovery.yml` instead (see
 [Run it with a VPN](#run-it-with-a-vpn-gluetun)).
 
+The same discovery interface carries mDNS (DNS-SD) on UDP port 5353, which the Kodi add-on uses to find coax as
+`_coax._tcp.local`. On Docker's bridge or a VPN network, multicast does not reach coax, so automatic discovery in
+Kodi needs one of those discovery compose files. Without it, set coax's address by hand in Kodi.
+
 A tool that names the compose file itself ignores `COMPOSE_FILE`, so the file goes in by hand there, with
 `DISCOVERY_PARENT` and `DISCOVERY_BROADCAST` set in the tool's environment variables:
 

@@ -691,8 +691,8 @@ class OutputTests(unittest.TestCase):
             self.assertIn('tvg-id="coax-game-6000"', game_line)
             self.assertIn('channel-number="6000" tvg-chno="6000"', game_line)
             self.assertIn('/stream/uuid-game.ts', text)
-            # Channel 1 (coax-1) should be bumped above the 6000-6299 pool to 6300
-            self.assertIn('channel-number="6300" tvg-chno="6300"', lines[1])
+            # Channel 1 (coax-1) should be bumped above the 6000-6499 pool to 6500
+            self.assertIn('channel-number="6500" tvg-chno="6500"', lines[1])
 
     def test_m3u_no_station_id_when_empty_or_none_mode(self):
         config = make_config()

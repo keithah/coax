@@ -173,7 +173,8 @@ class SportsConfigTest(unittest.TestCase):
         self.assertEqual(configmod.fill_defaults({})["sports"], {"pinned": [], "guide": [], "favorites": [], "filter": configmod.sports_filter(None), "game_limit": 100})
 
     def test_game_limit_default_and_custom(self):
-        for value, want in ((None, 100), (7, 7), (300, 300), (0, 100), (301, 100), ("x", 100), (True, 100)):
+        for value, want in ((None, 100), (7, 7), (300, 300), (0, 100), (301, 100), ("x", 100), (True, 100),
+                            ("100", 100), (7.5, 100), (100.0, 100)):
             raw = {} if value is None else {"game_limit": value}
             cfg = configmod.fill_defaults({"sports": raw})
             configmod.validate(cfg)

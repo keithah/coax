@@ -9,8 +9,8 @@ the main broadcast, or CARD_HOURS in all when its main start is unknown. Neither
 A game ESPN marks final (the index's "final") ends without the overtime: its channel goes at the first plan after
 ESPN said so, never before the expected end minus the overtime (a viewer can still be watching the post-game).
 
-The cap: at most LIMIT (100) game channels a day, counted by the local calendar day of the game's start in coax's
-time zone (a card once), with or without a source (a game without one still holds its channel, showing it as
+The cap: at most sports.game_limit (default 100) game channels a day, counted by the local calendar day of the
+game's start in coax's time zone (a card once), with or without a source (a game without one still holds its channel, showing it as
 upcoming). Each day's count starts over at midnight. When a schedule change puts a day over its limit, the games
 placed last on that day lose (over_limit, no channel): a game already in its 24-hour window keeps its place, then a
 team follow beats a league follow, then the earlier start, then provider priority. The counter shows today's count
@@ -46,10 +46,9 @@ import re
 from . import common, taxonomy
 
 LIMIT = 100          # the default; a config's sports.game_limit overrides it
+FIRST, LAST = 6000, 6499         # the reserved pool (D5, 500 numbers)
 AHEAD = 24 * 3600                # a game's channel appears this long before its start
-FIRST, LAST = 6000, 6299         # the reserved pool (D5)
-AHEAD = 24 * 3600                # a game's channel appears this long before its start
-WINDOW = 24 * 3600               # the cap's window
+WINDOW = 24 * 3600               # a fight card's parts start within half this
 OVERTIME = int(common.OVERTIME.total_seconds())
 CARD_HOURS = 7      # match window and fallback from the first prelims when the main start is unknown
 MAIN_CARD = re.compile(r"\bmain[\s-]*card\b", re.I)
@@ -288,8 +287,8 @@ def day_window(day, config=None):
 
 def _place(units, held, config, now):
     """(placed, refused) units of plan()'s placement loop: priority order (held numbers first), a unit refused
-    when its local day already has LIMIT game channels (held ones included), held units never refused. held:
-    {game key: number}. Shared by plan() and check() so the gate and the planner run the same placement
+    when its local day already has the cap (guide.limit(config), held ones included), held units never refused.
+    held: {game key: number}. Shared by plan() and check() so the gate and the planner run the same placement
     (Dec 2026 review)."""
     held = held or {}
     order = {str(p.get("id")): i for i, p in enumerate((config or {}).get("providers") or [])}
@@ -401,7 +400,7 @@ def counter(games, planned, now, config=None):
 
 def check(games, old_config, new_config, now):
     """The fullest local day the new follows add, as (day start, day end, count of chosen game channels that day)
-    when it has more than LIMIT game channels, else None. games must hold every game of both configs' follows.
+    when it has more than the cap (guide.limit(config)) game channels, else None. games must hold every game of both configs' follows.
     Every chosen game counts, with or without a source; a change that adds no game is never refused.
 
     The decision runs plan()'s own placement (_place) on both configs with the stored held numbers, so the

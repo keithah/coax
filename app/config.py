@@ -220,11 +220,10 @@ def normalize_sports(value):
                 and e["key"].strip() and {"kind": e["kind"], "key": e["key"].strip()} not in favorites:
             favorites.append({"kind": e["kind"], "key": e["key"].strip()})
     raw_limit = value.get("game_limit")
-    try:
-        game_limit = int(raw_limit)
-    except (TypeError, ValueError):
-        game_limit = SPORTS_GAME_LIMIT_DEFAULT
-    if isinstance(raw_limit, bool) or not (SPORTS_GAME_LIMIT_MIN <= game_limit <= SPORTS_GAME_LIMIT_MAX):
+    if (isinstance(raw_limit, int) and not isinstance(raw_limit, bool)
+            and SPORTS_GAME_LIMIT_MIN <= raw_limit <= SPORTS_GAME_LIMIT_MAX):
+        game_limit = raw_limit
+    else:
         game_limit = SPORTS_GAME_LIMIT_DEFAULT
     return {"pinned": list(dict.fromkeys(pinned)), "guide": guide, "favorites": favorites,
             "filter": sports_filter(value.get("filter")), "game_limit": game_limit}

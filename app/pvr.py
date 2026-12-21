@@ -16,7 +16,7 @@ from app.guide import xmltv
 
 log = logging.getLogger("coax.pvr")
 
-# Game channels keep their pool number (6000-6299); their PVR uid is 1_000_000_000 + that
+# Game channels keep their pool number (6000-6499); their PVR uid is 1_000_000_000 + that
 # number: a synthetic reserved range, disjoint from config channel ids (validated
 # <= 10**9) and from the sports per-game channel_id counter (900000000 up, int32-safe).
 GAME_UID_BASE = 1_000_000_000

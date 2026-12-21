@@ -255,7 +255,7 @@ class SportsGuideApiTest(SportsBase):
         team = self.get("/api/sports/team", key=self.ARSENAL)
         self.assertTrue(team["in_guide"])
         self.assertEqual([(g["guide"]["state"], g["guide"]["channel"], g["guide"]["by"]) for g in team["games"]],
-                         [("in_guide", 6100, "team"), ("no_source", 6000, "team")])
+                         [("in_guide", 6200, "team"), ("no_source", 6000, "team")])
         self.assertEqual([{t["name"]: t["in_guide"] for t in g["teams"]} for g in team["games"]],
                          [{"Arsenal": True, "Bournemouth": False}, {"Chelsea": False, "Arsenal": True}])
         self.assertFalse(team["games"][0]["league"]["in_guide"])
@@ -299,15 +299,15 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual(self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})[0], 200)
         self.assertEqual([(c["uuid"], c["name"], c["streams"]) for c in channels.channels()],
                          [("game-6000", "Arsenal v Chelsea", []),
-                          ("game-6100", "Bournemouth v Arsenal", [{"provider": "p1", "stream_id": "777"}])])
+                          ("game-6200", "Bournemouth v Arsenal", [{"provider": "p1", "stream_id": "777"}])])
         with open(channels.path(), encoding="utf-8") as f:
             self.assertNotIn(SECRET_URL, f.read())
         # the page reads the stored numbers: the same as the playlist
         day = self.get("/api/sports/day", date=self.date)
         self.assertEqual({g["title"]: g["guide"]["channel"] for lg in day["leagues"] for g in lg["games"]},
-                         {"Arsenal at Bournemouth": 6100, "Chelsea at Arsenal": 6000})
+                         {"Arsenal at Bournemouth": 6200, "Chelsea at Arsenal": 6000})
         self.assertEqual(self.post("/api/sports/guide", {"kind": "team", "key": chelsea, "on": False})[0], 200)
-        self.assertEqual([c["uuid"] for c in channels.channels()], ["game-6100"])
+        self.assertEqual([c["uuid"] for c in channels.channels()], ["game-6200"])
 
     def test_counter_counts_a_game_channel_the_index_no_longer_lists(self):
         self.assertEqual(self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})[0], 200)
