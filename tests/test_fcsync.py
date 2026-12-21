@@ -216,6 +216,28 @@ class ReconcileTests(FcCase):
         self.assertEqual(self.patches(), [])
         self.assertEqual((sync["error"], sync["enabled"]), ("", 0))
 
+    def test_a_bridged_channel_fc_has_off_is_turned_on_for_the_bridge_to_list(self):
+        # The bridge lists only channels FC has on: coax must not wait for the bridge to list it first.
+        self.bridged_off(COOKING)
+        sync = fcsync.reconcile(self.bridged_provider(), self.cfg(COOKING))
+        self.assertEqual([(p["key"], p["body"]) for p in self.patches()],
+                         [("/api/channels/" + COOKING, {"is_enabled": True})])
+        self.assertEqual((sync["error"], sync["enabled"]), ("", 1))
+
+    def test_a_bridged_channel_fc_turned_off_for_a_reason_stays_off(self):
+        self.bridged_off(COOKING, disable_reason="NotAuthorized")
+        sync = fcsync.reconcile(self.bridged_provider(), self.cfg(COOKING))
+        self.assertEqual(self.patches(), [])
+        self.assertEqual((sync["error"], sync["enabled"]), ("", 0))
+
+    def bridged_off(self, fc_id, **more):
+        pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
+        for page in pages:
+            for ch in page["channels"]:
+                if str(ch["id"]) == fc_id:
+                    ch.update({"requires_drm_bridge": True, "is_enabled": False, "is_active": True}, **more)
+        self.fake.set("/api/channels", *[(200, JSON, json.dumps(p).encode()) for p in pages])
+
     def test_drm_the_providers_bridge_plays_is_turned_on_and_resolved(self):
         pages = [json.loads(fixture_bytes(p)) for p in ("fc_channels_p1.json", "fc_channels_p2.json")]
         for page in pages:
