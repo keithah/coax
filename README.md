@@ -2517,8 +2517,8 @@ league and teams. A game on now with a source has *Watch*, which plays it in the
 **Record.** A game that has not started has *Record*, however far ahead it is. coax then does two things:
 
 - It puts that one game in the guide on its own, even when a league or team switch already brings it, so switching
-  that off later keeps the recording's channel. It gets a game channel like any other and counts toward the 50
-  below.
+  that off later keeps the recording's channel. It gets a game channel like any other and counts toward the daily
+  limit below.
 - It holds the request until the game's channel is in Channels DVR's guide (from 24 hours before the start). Then it
   schedules that one game in Channels DVR, the same way Channels DVR's own web page records a program, with your
   default padding. If Channels DVR already has a recording of that program (from a pass, for example), coax leaves
@@ -2534,15 +2534,16 @@ channels.
 **Motorsport sessions.** A race weekend is several sessions, and each one is a game of its own: Formula 1 with
 every practice is about six channels a weekend. Under a motorsport league that is in the guide, four boxes pick
 which sessions get a channel: *Practice*, *Sprint* (with its own qualifying), *Qualifying* and *Race*. All four are
-on to start with. Only the sessions you pick count toward the 50 below.
+on to start with. Only the sessions you pick count toward the daily limit below.
 
-**Why at most 50 game channels at a time.** coax keeps the game channels to 50 at any one time: the games under
-way plus those starting in the next 24 hours. The counter at the top right shows how many there are now. Channels
-DVR lists only the first 750 channels of a source and takes time to sync each change, so a playlist of hundreds of
-channels that each live for a few hours would make the guide slow and unusable. A switch that would take the known
-schedule past 50 at any moment is refused, and the page says why next to the switch, naming the fullest 24 hours
-and their count (for example "Saturday 12:00 to Sunday 12:00 would have 63 game channels"). A game that would go
-past the limit reads *Over the 50 limit*.
+**Why 100 game channels a day (the limit can be changed).** coax keeps the game channels to 100 for each day,
+counted by the local date of each game's start in your Settings time zone; the count starts over at midnight. The
+*Game channels a day* box at the top of the Sports page sets the number (1 to 300). The counter beside it shows how
+many game channels there are for today. Channels DVR lists only the first 750 channels of a source and takes time to
+sync each change, so hundreds of channels would make the guide slow and unusable. A switch that would take a day in
+the known schedule past the limit is refused, and the page says why next to the switch, naming the local day and
+its count (for example "Saturday 00:00 to Sunday 00:00 would have 63 game channels"). A game that would go past the
+limit reads *Over the 100 a day limit* (with your limit's number).
 
 The schedules come from ESPN's public scoreboards and JustWatch Sports, which also says which channels and services
 carry a game. With a TheSportsDB key in **Settings > Sports schedules**, TheSportsDB adds the leagues the other two do

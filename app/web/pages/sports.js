@@ -1,6 +1,6 @@
 // Sports: a day's games of one sport (Schedule), every league and team of a sport (Browse), a team's games, and search.
 // Pin keeps a sport at the top of the page and adds nothing to the guide. Add to guide (a league or a team, never a
-// sport) gives each of its games a channel in Channels DVR; the server refuses one that passes the 24-hour limit (409).
+// sport) gives each of its games a channel in Channels DVR; the server refuses one that passes the daily limit (409).
 // A motorsport league in the guide also has its sessions (practice, sprint, qualifying, race): only those picked get channels.
 // Record (a game not started) asks coax to schedule that one game in Channels DVR once its channel is in the guide.
 import { api } from "../api.js";
@@ -328,6 +328,22 @@ export async function pickSearch(dim, text) {
   if (box && st.filter) box.innerHTML = picksHtml(st.filter, dim);
 }
 
+// Save the game-channel limit, then reload what is on screen (over-limit notes change with it).
+async function saveLimit(input) {
+  const visit = visitSeq, old = st.counter?.limit ?? 100;
+  try {
+    const r = await api.sportsLimitSave(Number(input.value));
+    if (staleVisit(visit)) return;
+    if (r?.counter) st.counter = r.counter;
+    if (r?.limit) input.value = r.limit;
+    await reload();
+  } catch (e) {
+    if (visit !== visitSeq) return;
+    input.value = old;
+    toastError("Could not save the game channel limit", e);
+  }
+}
+
 // One change, applied by the server to its current filter, so quick clicks or another device lose nothing.
 async function saveFilter(change) {
   const visit = visitSeq;
@@ -381,6 +397,7 @@ export async function setGuide(kind, key, on, input, sessions) {
 export function onChange(e) {
   const fd = e.target.dataset || {};
   if (fd.offseason !== undefined) return setOffseason(e.target.checked);
+  if (fd.limit !== undefined) return saveLimit(e.target);
   if (fd.mode && fd.dim) return saveDim(fd.dim, fd.mode);
   if (fd.pick) return pick(fd.pick, fd.item, e.target.checked);
   const i = e.target.closest("input[data-guide], input[data-session]");
@@ -457,7 +474,8 @@ export function bodyHtml() {
   const tab = st.view === "focus" ? "browse" : st.view;
   const tabs = ["schedule", "browse"].map((v) => `<button role="tab" data-tab="${v}" aria-selected="${v === tab}">${v === "schedule" ? "Schedule" : "Browse"}</button>`).join("");
   const view = st.view === "focus" ? focusHtml(st.focus) : searchedHtml();
-  return `<div class="sp-bar"><div class="tabs" role="tablist">${tabs}</div><span class="sp-counter small">${counterHtml(st.counter)}${statusHtml(st.status)}</span></div>
+  const cap = st.counter?.limit ?? 100;
+  return `<div class="sp-bar"><div class="tabs" role="tablist">${tabs}</div><label class="sp-limit small">Game channels a day <input class="input" type="number" min="1" max="300" step="1" data-limit value="${esc(cap)}" aria-label="Game channels a day"></label><span class="sp-counter small">${counterHtml(st.counter)}${statusHtml(st.status)}</span></div>
   <div class="sp-help small"><p>${icon("pin")}<b>Pin</b> keeps a sport, a league or a club at the top of this page. It adds nothing to your guide.</p><p><b>Add to guide</b> gives each game its own channel in Channels DVR, from 24 h before kickoff until it ends.</p></div>
   <div class="sp-layout"><nav class="sp-sports" aria-label="Sports">${sportsListHtml(st.day?.sports || [], st.sport)}</nav>
   <div class="sp-view">${st.error ? `<p class="sp-err small">${esc(st.error)}</p>` : ""}${view}</div></div>`;
@@ -513,7 +531,7 @@ export function counterHtml(c) {
   if (!c) return "";
   // unlisted: every lineup switched on sends Gracenote stations only or is a direct HLS lineup, so none lists the game channels
   const unlisted = c.unlisted ? ' <span class="sp-note bad small">No lineup lists game channels: they need a lineup that sends its own guide (not Gracenote stations only) with direct HLS off</span>' : "";
-  return `<b class="num">${fmtInt(c.used)}</b> of <span class="num">${fmtInt(c.limit)}</span> game channels in the next 24 h${unlisted}`;
+  return `<b class="num">${fmtInt(c.used)}</b> of <span class="num">${fmtInt(c.limit)}</span> game channels today${unlisted}`;
 }
 
 // Quiet text under the counter: the last refresh, and every source that failed ("off" is a source not switched on).
@@ -638,7 +656,7 @@ export function openGame(key) {
   });
 }
 
-// Record or cancel one game. A refusal (the 50 limit, Channels DVR out of reach) pops up beside the button. True when saved.
+// Record or cancel one game. A refusal (the game channel limit, Channels DVR out of reach) pops up beside the button. True when saved.
 export async function setRecord(key, on, btn) {
   if (btn) btn.disabled = true;
   try {
@@ -703,7 +721,7 @@ export function noteHtml(x) {
   if (!x) return "";
   if (x.state === "no_source") return '<span class="sp-note bad small">In guide when a source is found</span>';
   if (x.state === "no_time") return '<span class="sp-note small">In guide once a start time is announced</span>';
-  if (x.state === "over_limit") return `<span class="sp-note bad small">Over the ${fmtInt(st.counter?.limit || 50)} limit</span>`;
+  if (x.state === "over_limit") return `<span class="sp-note bad small">Over the ${fmtInt(st.counter?.limit || 100)} a day limit</span>`;
   const from = x.from > Date.now() / 1000 ? ` from ${when(x.from)}` : "";
   return `<span class="sp-note ok small">${icon("channels")}${x.channel ? `Channel ${esc(x.channel)}` : "In guide"}${esc(from)}</span>`;
 }

@@ -22,7 +22,8 @@ def game(key, start, league="l/epl", teams=("t/a", "t/b"), sport=SOCCER, sources
 
 
 def cfg(*entries):
-    return {"sports": {"guide": [{"kind": k, "key": v} for k, v in entries]},
+    return {"timezone": "UTC",
+            "sports": {"guide": [{"kind": k, "key": v} for k, v in entries]},
             "providers": [{"id": "p1"}, {"id": "p2"}]}
 
 
@@ -287,17 +288,17 @@ class ChannelsTest(unittest.TestCase):
         self.assertEqual([p.get("info", {}).get("desc") for p in card["parts"]], ["Early fights.", None])
 
     def test_overflow_rings_the_bell_once_per_game(self):
-        many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(51)]
+        many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(101)]
         bell = Bell()
         channels.plan(cfg(("league", "l/epl")), NOW, bell, games=many)
         self.assertEqual(len(bell.notes), 1)
         kind, name, text = bell.notes[0]
-        self.assertEqual((kind, name), ("overflow", "Y50 v X50"))
-        self.assertIn("Y50 v X50 (", text)
-        self.assertIn("there would be more than 50 game channels in 24 hours", text)
+        self.assertEqual((kind, name), ("overflow", "Y100 v X100"))
+        self.assertIn("Y100 v X100 (", text)
+        self.assertIn("there would be more than 100 game channels on one day", text)
         channels.plan(cfg(("league", "l/epl")), NOW + 60, bell, games=many)
         self.assertEqual(len(bell.notes), 1)                       # never again for the same game
-        self.assertIn("l50", self.stored()["notified"])
+        self.assertIn("l100", self.stored()["notified"])
         # without a bell nothing is marked as told
         os.unlink(channels.path())
         channels.plan(cfg(("league", "l/epl")), NOW, games=many)
@@ -306,10 +307,10 @@ class ChannelsTest(unittest.TestCase):
     def test_overflow_note_reaches_the_real_bell(self):
         from app.feedhealth import FeedHealth
         bell = FeedHealth(None, configmod.DATA_DIR)
-        many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(51)]
+        many = [game("l%02d" % i, NOW + 30 * H + i * 60, teams=("t/x%d" % i, "t/y%d" % i)) for i in range(101)]
         channels.plan(cfg(("league", "l/epl")), NOW, bell, games=many)
         [note] = bell.list()["items"]
-        self.assertEqual((note["kind"], note["channel"], note["undo"], note["read"]), ("overflow", "Y50 v X50", None,
+        self.assertEqual((note["kind"], note["channel"], note["undo"], note["read"]), ("overflow", "Y100 v X100", None,
                                                                                       False))
         self.assertEqual(FeedHealth(None, configmod.DATA_DIR).list()["unread"], 1)     # saved
 

@@ -346,6 +346,10 @@ def main(argv=None):
         importlib.import_module("app.hdhr").start(store)
     except Exception:  # noqa: BLE001 - live TV works without discovery
         log.exception("HDHomeRun discovery failed to start")
+    try:   # Kodi and other LAN apps find coax as _coax._tcp.local (mDNS)
+        importlib.import_module("app.mdns").start(store)
+    except Exception:  # noqa: BLE001 - live TV works without discovery
+        log.exception("mDNS discovery failed to start")
     try:   # the Cloudflare Tunnel port: every request there must sign in. The main port serves without it
         tunnel = servermod.make_server(app, "127.0.0.1", servermod.TUNNEL_PORT, tunnel=True)  # cloudflared runs beside coax
         threading.Thread(target=tunnel.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True,

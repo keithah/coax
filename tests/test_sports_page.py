@@ -33,7 +33,7 @@ SPORTS = [{"sport": "American Football", "pinned": False, "games": 2}, {"sport":
 def day(date, guide=False):
     return {"date": date, "sport": "Unamerican Football", "days": DAYS,
             "leagues": [{"key": "l:efl", "name": "EFL Championship", "country": "England", "kind": "league", "logo": "", "in_guide": guide, "games": [GAME_NONE, GAME_LIVE]}],
-            "sports": SPORTS, "counter": {"used": 13 if guide else 12, "limit": 50}}
+            "sports": SPORTS, "counter": {"used": 13 if guide else 12, "limit": 100}}
 
 
 BROWSE = {"sport": "Unamerican Football", "countries": [
@@ -50,7 +50,7 @@ LEAGUE = {"league": {"key": "l:efl", "name": "EFL Championship", "sport": "Uname
 WWE_RAW = {**GAME_FC, "key": "g9", "title": "WWE Raw", "league": {"key": "l:wwe", "name": "WWE"}, "teams": []}
 WWE = {"league": {"key": "l:wwe", "name": "WWE", "sport": "Combat", "country": "United States", "kind": "league", "logo": ""},
        "teams": [], "in_guide": False, "games": [WWE_RAW]}
-REFUSED = ("Saturday 12:00 to Sunday 12:00 would have 63 game channels. coax allows 50 at any one time: Channels DVR lists only the "
+REFUSED = ("Saturday 00:00 to Sunday 00:00 would have 63 game channels. coax allows 100 a day: Channels DVR lists only the "
            "first 750 channels of a source and syncs each change slowly, so hundreds of short-lived channels make the guide slow and unusable.")
 ROUTES = {"GET /api/sports/day": day("2026-12-06"), "GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football": day("2026-12-06"),
           "GET /api/sports/day?date=2026-12-09&sport=Unamerican%20Football": day("2026-12-09"),
@@ -88,7 +88,7 @@ globalThis.fetch = async (url, opts = {}) => {
     const d = ROUTES["GET /api/sports/day?date=2026-12-06&sport=Unamerican%%20Football"];
     d.leagues[0].in_guide = body.on;
     d.counter.used = body.on ? 13 : 12;
-    return answer(200, { guide: [], counter: { used: 13, limit: 50 } });
+    return answer(200, { guide: [], counter: { used: 13, limit: 100 } });
   }
   if (url === "/api/sports/pin") { body.pinned ? pins.add(body.sport) : pins.delete(body.sport); return answer(200, { pinned: [...pins] }); }
   const hit = ROUTES[`${m} ${url}`];
@@ -110,7 +110,7 @@ Date.now = () => %d;
         self.assertEqual(got["asked"], ["GET /api/sports/day"])     # the server picks today and the first pinned sport
         html = got["html"]
         self.assertIn('aria-selected="true">Schedule<', html)
-        self.assertIn("<b class=\"num\">12</b> of <span class=\"num\">50</span> game channels in the next 24 h", html)
+        self.assertIn("<b class=\"num\">12</b> of <span class=\"num\">100</span> game channels today", html)
         self.assertRegex(html, r'data-date="2026-12-06" aria-pressed="true" title="0 games"><b>Today</b><span class="small">Dec 6</span>')
         self.assertIn('<b>Wed</b><span class="small">Dec 9</span>', html)   # weekday and date, in the local day
         self.assertLess(html.index("Pinned sports"), html.index("All sports"))
@@ -127,7 +127,7 @@ Date.now = () => %d;
         self.assertIn('data-team="t:sun">Sunderland</button> v <button type="button" class="sp-link" data-team="t:lee">Leeds', html)   # home v away
         self.assertNotIn("sp-comp", html)                           # the league header names the competition
         self.assertIn('<span class="sp-note bad small">In guide when a source is found</span>', html)
-        self.assertIn('<span class="sp-note bad small">Over the 50 limit</span>', html)
+        self.assertIn('<span class="sp-note bad small">Over the 100 a day limit</span>', html)
         self.assertRegex(html, r'class="badge badge-bad">No source<')
         quiet = self.run_js("return gameHtml(%s);" % json.dumps({**GAME_NONE, "guide": None}))
         self.assertRegex(quiet, r'class="badge">No source<')   # red only for a game in the guide
@@ -236,7 +236,7 @@ return [gameHtml(card), panelHtml(card), panelHtml(main), panelHtml({...card, es
         got = self.run_js("""await pickDay(undefined);
 const real = globalThis.fetch;
 globalThis.fetch = async (url, opts = {}) => url === "/api/sports/record"
-  ? answer(200, { record: JSON.parse(opts.body).on ? { state: "held", error: "" } : null, counter: { used: 13, limit: 50 } })
+  ? answer(200, { record: JSON.parse(opts.body).on ? { state: "held", error: "" } : null, counter: { used: 13, limit: 100 } })
   : url.startsWith("/api/sports/day") ? answer(500, { error: "busy" }) : real(url, opts);
 await setRecord("g2", true); const on = findGame("g2").record;
 await setRecord("g2", false); return [on, findGame("g2").record];""")
@@ -292,7 +292,7 @@ return { onLoad, shown, html, checked, afterClick, afterEsc, afterDraw, noAnchor
         self.assertEqual(got["onLoad"], 0)                          # never on load
         self.assertEqual(len(got["shown"]), 1)
         shown = got["shown"][0]
-        self.assertIn("Saturday 12:00 to Sunday 12:00 would have 63 game channels", shown["html"])
+        self.assertIn("Saturday 00:00 to Sunday 00:00 would have 63 game channels", shown["html"])
         self.assertEqual(shown["role"], "alert")
         self.assertIn("popover", shown["cls"])
         self.assertEqual(shown["top"], "134px")                     # under the switch
@@ -327,7 +327,7 @@ globalThis.fetch = async (url, opts = {}) => {
     const b = JSON.parse(opts.body);
     for (const d of [ROUTES["GET /api/sports/day"], ROUTES["GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football"]])
       for (const g of d.leagues.flatMap((l) => l.games)) if (g.key === b.key) g.record = b.on ? { state: "held", error: "" } : null;
-    return answer(200, { record: b.on ? { state: "held", error: "" } : null, counter: { used: 13, limit: 50 } });
+    return answer(200, { record: b.on ? { state: "held", error: "" } : null, counter: { used: 13, limit: 100 } });
   }
   if (url === "/api/sports/record") return answer(409, { error: REFUSED, window: { start: 0, stop: 0 }, count: 63 });
   if (url === "/api/sports/guide" && r.ok) {
@@ -781,7 +781,7 @@ return { first, teams, found, picked, countries, asked, regions: st.filter.filte
         got = self.run_js("""ROUTES["GET /api/sports/day"].status = %s;
 await pickDay(undefined); return { html: bodyHtml(), asked };""" % json.dumps(status))
         self.assertEqual(got["asked"], ["GET /api/sports/day"])
-        self.assertIn('game channels in the next 24 h<span class="sp-status">Updated 10 min ago · TheSportsDB: HTTP 503</span></span>', got["html"])
+        self.assertIn('game channels today<span class="sp-status">Updated 10 min ago · TheSportsDB: HTTP 503</span></span>', got["html"])
         self.assertNotIn("badge-bad", got["html"].split("sp-status")[1].split("</span>")[0])
         self.assertNotIn("sp-status", self.run_js("await pickDay(undefined); return bodyHtml();"))   # none sent: nothing shown
         self.assertIn("Building the sports index...", self.run_js('return statusHtml({ state: "building", sources: {} });'))

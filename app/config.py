@@ -123,7 +123,7 @@ def default_config():
         # "favorites": leagues and teams pinned on the Sports page (page only), each {"kind": "league" or "team", "key"}.
         # "filter": what the page lists, per dimension (SPORTS_FILTER): {"mode": "all", "only" or "never", "items": [sport
         # labels, region names, country names, league keys or team keys]}. Page only: never the guide.
-        "sports": {"pinned": [], "guide": [], "favorites": [], "filter": {}},
+        "sports": {"pinned": [], "guide": [], "favorites": [], "filter": {}, "game_limit": SPORTS_GAME_LIMIT_DEFAULT},
         # Channel collections coax keeps in Channels DVR, by group name: {"mode": "mine" (coax made it) or
         # "shared" (the user's, coax adds to it), "slug": the DVR collection, "separate": named "<group> (coax)"}.
         # Which groups a lineup puts there is lineup["collections"].
@@ -179,6 +179,9 @@ def default_provider():
 
 SPORTS_GUIDE_KINDS = ("league", "team", "game")
 SPORTS_FILTER = ("sports", "regions", "countries", "leagues", "teams")
+SPORTS_GAME_LIMIT_DEFAULT = 100
+SPORTS_GAME_LIMIT_MIN = 1
+SPORTS_GAME_LIMIT_MAX = 300
 SPORTS_FILTER_MODES = ("all", "only", "never")
 
 
@@ -216,8 +219,15 @@ def normalize_sports(value):
         if isinstance(e, dict) and e.get("kind") in ("league", "team") and isinstance(e.get("key"), str) \
                 and e["key"].strip() and {"kind": e["kind"], "key": e["key"].strip()} not in favorites:
             favorites.append({"kind": e["kind"], "key": e["key"].strip()})
+    raw_limit = value.get("game_limit")
+    try:
+        game_limit = int(raw_limit)
+    except (TypeError, ValueError):
+        game_limit = SPORTS_GAME_LIMIT_DEFAULT
+    if isinstance(raw_limit, bool) or not (SPORTS_GAME_LIMIT_MIN <= game_limit <= SPORTS_GAME_LIMIT_MAX):
+        game_limit = SPORTS_GAME_LIMIT_DEFAULT
     return {"pinned": list(dict.fromkeys(pinned)), "guide": guide, "favorites": favorites,
-            "filter": sports_filter(value.get("filter"))}
+            "filter": sports_filter(value.get("filter")), "game_limit": game_limit}
 
 
 def sports_sessions(value):
@@ -624,6 +634,7 @@ def validate(cfg):
     _url(jellyfin.get("url", ""), "jellyfin.url",
          required=jellyfin["enabled"] or jellyfin.get("live_enabled", False) is True)
     _str(cfg.get("thesportsdb_key", ""), "thesportsdb_key")
+    _int_in((cfg.get("sports") or {}).get("game_limit"), SPORTS_GAME_LIMIT_MIN, SPORTS_GAME_LIMIT_MAX, "sports.game_limit")
     tunnel = cfg.get("tunnel")
     _require(isinstance(tunnel, dict), "tunnel must be an object")
     _require(tunnel.get("mode") in TUNNEL_MODES, "tunnel.mode must be off, free or account")
