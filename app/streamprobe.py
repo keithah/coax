@@ -34,18 +34,25 @@ def _short(exc):
 
 
 def _get(session, url, proxies, deadline, limit):
-    """(first bytes, final URL) of one address, up to limit bytes or the deadline."""
+    """(first bytes, final URL) of one address, up to limit bytes or the deadline.
+
+    read1 hands back what has arrived instead of waiting for a whole chunk, so a source that trickles a few bytes
+    a second cannot hold the probe past its deadline (a read timeout only bounds one silent read). An older urllib3
+    without read1 falls back to a plain read, which blocks at most one read timeout at a time."""
     left = max(deadline - time.monotonic(), 0.5)
     timeout = (min(SAMPLE_TIMEOUT[0], left), min(SAMPLE_TIMEOUT[1], left))
     resp = session.get(url, timeout=timeout, stream=True, headers={"User-Agent": USER_AGENT}, proxies=proxies)
     try:
         if resp.status_code != 200:
             raise ProbeError("HTTP %d" % resp.status_code)
+        raw = getattr(resp, "raw", None)
+        read1 = getattr(raw, "read1", None)
         data = b""
-        for chunk in resp.iter_content(64 * 1024):
-            data += chunk or b""
-            if len(data) >= limit or time.monotonic() >= deadline:
+        while len(data) < limit and time.monotonic() < deadline:
+            chunk = read1(64 * 1024, decode_content=True) if read1 else raw.read(64 * 1024, decode_content=True)
+            if not chunk:
                 break
+            data += chunk
         return data, resp.url
     finally:
         resp.close()

@@ -1,5 +1,6 @@
 """Tests for app.streamprobe: which format differences would freeze a passthrough switch, and HLS parsing."""
 
+import time
 import unittest
 from unittest import mock
 
@@ -94,6 +95,41 @@ class PlaylistTest(unittest.TestCase):
     def test_a_playlist_without_segments_is_a_probe_error(self):
         with self.assertRaisesRegex(streamprobe.ProbeError, "no segments"):
             self._describe("hls", [(b"#EXTM3U\n#EXTINF:6.0,\n", "http://panel/live/u/p/s1.m3u8")])
+
+
+class SlowSourceTest(unittest.TestCase):
+    def test_a_trickling_source_cannot_hold_the_probe_past_its_deadline(self):
+        # One byte at a time, slower than the deadline allows: read1 hands back what has arrived, so the bound is
+        # the clock and not a 64 KiB chunk (the Switch button is waiting on this, holding the line it took).
+        class Raw:
+            def __init__(self):
+                self.eof = False
+
+            def read1(self, size, decode_content=False):
+                time.sleep(0.02)
+                return b"x"
+
+        class Resp:
+            status_code = 200
+            url = "http://panel/live/u/p/1.ts"
+            raw = Raw()
+
+            def close(self):
+                self.closed = True
+
+        class Session:
+            def __init__(self):
+                self.resp = Resp()
+
+            def get(self, *a, **kw):
+                return self.resp
+
+        started = time.monotonic()
+        data, final = streamprobe._get(Session(), "http://panel/live/u/p/1.ts", None,
+                                       started + 0.15, 64 * 1024 * 1024)
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertLess(len(data), 64 * 1024, "it stopped at the deadline, not after a whole chunk")
+        self.assertEqual(final, Resp.url)
 
 
 if __name__ == "__main__":
