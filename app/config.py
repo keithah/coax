@@ -79,6 +79,8 @@ def default_config():
         "version": CURRENT_VERSION,
         "server": {"port": 7780, "base_url": "", "new_client_behind_seconds": 30, "channel_shutdown_delay": 10},
         "channels_dvr": {"url": "", "enabled": True},   # enabled: Channels DVR is an output (Settings, Outputs)
+        # Kodi: the PVR API (/pvr/v1) for the pvr.coax addon. On by default so existing addons keep working.
+        "kodi": {"enabled": True},
         # Plex's guide fills the channels that got no programs from their own guide and have a Plex
         # station (the channel's guide.plex_key, app.guide.plexmatch). Opt in.
         "plex_guide": {"enabled": False},
@@ -121,7 +123,7 @@ def default_config():
         # "favorites": leagues and teams pinned on the Sports page (page only), each {"kind": "league" or "team", "key"}.
         # "filter": what the page lists, per dimension (SPORTS_FILTER): {"mode": "all", "only" or "never", "items": [sport
         # labels, region names, country names, league keys or team keys]}. Page only: never the guide.
-        "sports": {"pinned": [], "guide": [], "favorites": [], "filter": {}},
+        "sports": {"pinned": [], "guide": [], "favorites": [], "filter": {}, "game_limit": SPORTS_GAME_LIMIT_DEFAULT},
         # Channel collections coax keeps in Channels DVR, by group name: {"mode": "mine" (coax made it) or
         # "shared" (the user's, coax adds to it), "slug": the DVR collection, "separate": named "<group> (coax)"}.
         # Which groups a lineup puts there is lineup["collections"].
@@ -177,6 +179,9 @@ def default_provider():
 
 SPORTS_GUIDE_KINDS = ("league", "team", "game")
 SPORTS_FILTER = ("sports", "regions", "countries", "leagues", "teams")
+SPORTS_GAME_LIMIT_DEFAULT = 100
+SPORTS_GAME_LIMIT_MIN = 1
+SPORTS_GAME_LIMIT_MAX = 300
 SPORTS_FILTER_MODES = ("all", "only", "never")
 
 
@@ -214,8 +219,14 @@ def normalize_sports(value):
         if isinstance(e, dict) and e.get("kind") in ("league", "team") and isinstance(e.get("key"), str) \
                 and e["key"].strip() and {"kind": e["kind"], "key": e["key"].strip()} not in favorites:
             favorites.append({"kind": e["kind"], "key": e["key"].strip()})
+    raw_limit = value.get("game_limit")
+    if (isinstance(raw_limit, int) and not isinstance(raw_limit, bool)
+            and SPORTS_GAME_LIMIT_MIN <= raw_limit <= SPORTS_GAME_LIMIT_MAX):
+        game_limit = raw_limit
+    else:
+        game_limit = SPORTS_GAME_LIMIT_DEFAULT
     return {"pinned": list(dict.fromkeys(pinned)), "guide": guide, "favorites": favorites,
-            "filter": sports_filter(value.get("filter"))}
+            "filter": sports_filter(value.get("filter")), "game_limit": game_limit}
 
 
 def sports_sessions(value):
@@ -398,6 +409,9 @@ def fill_defaults(cfg):
     if not isinstance(cfg["recorder"].get("pad"), dict):
         cfg["recorder"]["pad"] = {}
     _fill(cfg["recorder"]["pad"], default_recorder()["pad"])
+    if not isinstance(cfg.get("kodi"), dict):
+        cfg["kodi"] = {}
+    _fill(cfg["kodi"], default_config()["kodi"])
     if not isinstance(cfg.get("plex"), dict):
         cfg["plex"] = {}
     _fill(cfg["plex"], default_config()["plex"])
@@ -575,6 +589,9 @@ def validate(cfg):
     _require(isinstance(cfg.get("channels_dvr"), dict), "channels_dvr must be an object")
     _url(cfg["channels_dvr"].get("url", ""), "channels_dvr.url")
     _require(isinstance(cfg["channels_dvr"].get("enabled", True), bool), "channels_dvr.enabled must be true or false")
+    kodi = cfg.get("kodi")
+    _require(isinstance(kodi, dict), "kodi must be an object")
+    _require(isinstance(kodi.get("enabled", True), bool), "kodi.enabled must be true or false")
     _require(cfg.get("transcode") in TRANSCODE_VALUES,
              "transcode must be one of: %s" % ", ".join(TRANSCODE_VALUES))
     _require(isinstance(cfg.get("transcode_dolby", False), bool), "transcode_dolby must be true or false")
@@ -616,6 +633,7 @@ def validate(cfg):
     _url(jellyfin.get("url", ""), "jellyfin.url",
          required=jellyfin["enabled"] or jellyfin.get("live_enabled", False) is True)
     _str(cfg.get("thesportsdb_key", ""), "thesportsdb_key")
+    _int_in((cfg.get("sports") or {}).get("game_limit"), SPORTS_GAME_LIMIT_MIN, SPORTS_GAME_LIMIT_MAX, "sports.game_limit")
     tunnel = cfg.get("tunnel")
     _require(isinstance(tunnel, dict), "tunnel must be an object")
     _require(tunnel.get("mode") in TUNNEL_MODES, "tunnel.mode must be off, free or account")

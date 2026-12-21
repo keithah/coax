@@ -228,7 +228,7 @@ class SportsGuideApiTest(SportsBase):
         data = self.get("/api/sports/day", date=self.date)
         self.assertEqual((data["date"], data["sport"]), (self.date, SOCCER))
         self.assertEqual(len(data["days"]), 14)
-        self.assertEqual(data["counter"], {"used": 0, "limit": 50})
+        self.assertEqual(data["counter"], {"used": 0, "limit": 100})
         self.assertEqual(data["status"], {"state": "ready", "refreshed_at": self.now, "sources": {
             "espn": "ok", "justwatch": "ok", "thesportsdb": "off"}})
         self.assertEqual(data["sports"], [{"sport": SOCCER, "pinned": False, "games": sum(
@@ -238,7 +238,7 @@ class SportsGuideApiTest(SportsBase):
 
         status, out = self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})
         self.assertEqual(status, 200, out)
-        self.assertEqual(out, {"guide": [{"kind": "league", "key": self.EPL}], "counter": {"used": 1, "limit": 50}})
+        self.assertEqual(out, {"guide": [{"kind": "league", "key": self.EPL}], "counter": {"used": 1, "limit": 100}})
         data = self.get("/api/sports/day", date=self.date)
         first = data["leagues"][0]
         self.assertEqual((first["key"], first["in_guide"]), (self.EPL, True))
@@ -255,7 +255,7 @@ class SportsGuideApiTest(SportsBase):
         team = self.get("/api/sports/team", key=self.ARSENAL)
         self.assertTrue(team["in_guide"])
         self.assertEqual([(g["guide"]["state"], g["guide"]["channel"], g["guide"]["by"]) for g in team["games"]],
-                         [("in_guide", 6125, "team"), ("no_source", 6000, "team")])
+                         [("in_guide", 6250, "team"), ("no_source", 6000, "team")])
         self.assertEqual([{t["name"]: t["in_guide"] for t in g["teams"]} for g in team["games"]],
                          [{"Arsenal": True, "Bournemouth": False}, {"Chelsea": False, "Arsenal": True}])
         self.assertFalse(team["games"][0]["league"]["in_guide"])
@@ -299,20 +299,20 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual(self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})[0], 200)
         self.assertEqual([(c["uuid"], c["name"], c["streams"]) for c in channels.channels()],
                          [("game-6000", "Arsenal v Chelsea", []),
-                          ("game-6125", "Bournemouth v Arsenal", [{"provider": "p1", "stream_id": "777"}])])
+                          ("game-6250", "Bournemouth v Arsenal", [{"provider": "p1", "stream_id": "777"}])])
         with open(channels.path(), encoding="utf-8") as f:
             self.assertNotIn(SECRET_URL, f.read())
         # the page reads the stored numbers: the same as the playlist
         day = self.get("/api/sports/day", date=self.date)
         self.assertEqual({g["title"]: g["guide"]["channel"] for lg in day["leagues"] for g in lg["games"]},
-                         {"Arsenal at Bournemouth": 6125, "Chelsea at Arsenal": 6000})
+                         {"Arsenal at Bournemouth": 6250, "Chelsea at Arsenal": 6000})
         self.assertEqual(self.post("/api/sports/guide", {"kind": "team", "key": chelsea, "on": False})[0], 200)
-        self.assertEqual([c["uuid"] for c in channels.channels()], ["game-6125"])
+        self.assertEqual([c["uuid"] for c in channels.channels()], ["game-6250"])
 
     def test_counter_counts_a_game_channel_the_index_no_longer_lists(self):
         self.assertEqual(self.post("/api/sports/guide", {"kind": "league", "key": self.EPL, "on": True})[0], 200)
         with mock.patch.object(index, "followed", return_value=[]):     # dropped three hours after its start
-            self.assertEqual(self.get("/api/sports/day", date=self.date)["counter"], {"used": 1, "limit": 50})
+            self.assertEqual(self.get("/api/sports/day", date=self.date)["counter"], {"used": 1, "limit": 100})
 
     def test_off_season_leagues_only_with_the_toggle(self):
         wnba = {"sport": "basketball", "slug": "wnba", "id": "59", "name": "WNBA", "country": "United States",
@@ -447,20 +447,30 @@ class SportsGuideApiTest(SportsBase):
         self.assertEqual(self.post("/api/sports/pin", {"sport": "Hockey", "pinned": False})[1], {"pinned": []})
         self.assertEqual(self.post("/api/sports/pin", {"sport": "Soccer", "pinned": True})[0], 400)
 
+    def test_game_limit_saved_from_page(self):
+        status, out = self.post("/api/sports/limit", {"limit": 3})
+        self.assertEqual(status, 200, out)
+        self.assertEqual((out["limit"], out["counter"]["limit"]), (3, 3))
+        self.assertEqual(self.store.get()["sports"]["game_limit"], 3)
+        self.assertEqual(self.get("/api/sports/day", date=self.date)["counter"]["limit"], 3)
+        for bad in (0, 301, "5", True, None):
+            self.assertEqual(self.post("/api/sports/limit", {"limit": bad})[0], 400, bad)
+
     def test_over_the_cap_is_409(self):
         start = self.now + 30 * H
         many = [game(str(100 + i), "English Championship", "soccer/eng.2", start + i * 60, "Home%d" % i, "Away%d" % i)
-                for i in range(51)]
+                for i in range(101)]
         today = index._days(self.now, ZONE)
         index.refresh({}, now=self.now + 2 * H, sleep=lambda s: None, sources={
             "espn": lambda day: many if day in today[1:3] else []})
         key = "unamerican-football/england/english-championship"
         status, out = self.post("/api/sports/guide", {"kind": "league", "key": key, "on": True})
         self.assertEqual(status, 409, out)
-        self.assertEqual(out["count"], 51)
-        first = start + 50 * 60 - 24 * H       # the 51st channel appears 24 h before the last game starts
-        self.assertEqual(out["window"], {"start": first, "stop": first + 24 * H})
-        self.assertIn("would have 51 game channels. coax allows 50 at any one time: Channels DVR lists only",
+        self.assertEqual(out["count"], 101)
+        day = datetime.datetime.fromtimestamp(start, datetime.timezone.utc).date()
+        first = int(datetime.datetime.combine(day, datetime.time.min, tzinfo=datetime.timezone.utc).timestamp())
+        self.assertEqual(out["window"], {"start": first, "stop": first + 24 * H})     # the local day
+        self.assertIn("would have 101 game channels. coax allows 100 a day: Channels DVR lists only",
                       out["error"])
         self.assertEqual(self.store.get()["sports"]["guide"], [])
 
@@ -478,7 +488,7 @@ class SportsMergedLeagueApiTest(SportsBase):
         fns = {"justwatch": lambda c, day: [jw] if day == today else [], "justwatch_countries": lambda: ["US"]}
         index.refresh({}, now=self.now, sleep=lambda s: None, sources=fns)
         status, out = self.post("/api/sports/guide", {"kind": "league", "key": self.OLD, "on": True})
-        self.assertEqual((status, out["counter"]), (200, {"used": 1, "limit": 50}))
+        self.assertEqual((status, out["counter"]), (200, {"used": 1, "limit": 100}))
         # ESPN lists the same game: one league row now, under ESPN's key
         index.refresh({}, now=self.now, sleep=lambda s: None,
                       sources=dict(fns, espn=lambda day: [espn] if day == today else []))
@@ -490,7 +500,7 @@ class SportsMergedLeagueApiTest(SportsBase):
         self.assertEqual((row["key"], row["in_guide"]), (self.EPL, True))
         self.assertEqual((row["games"][0]["guide"]["state"], row["games"][0]["guide"]["by"]), ("no_source", "league"))
         self.assertTrue(row["games"][0]["league"]["in_guide"])
-        self.assertEqual(day["counter"], {"used": 1, "limit": 50})
+        self.assertEqual(day["counter"], {"used": 1, "limit": 100})
         self.assertTrue(self.get("/api/sports/league", key=self.EPL)["in_guide"])
         self.assertTrue(self.get("/api/sports/search", q="premier")["leagues"][0]["in_guide"])
         browse = self.get("/api/sports/browse", sport=SOCCER)
@@ -543,13 +553,13 @@ class SportsSessionsApiTest(SportsBase):
         self.assertIsNone(self.browse()["sessions"])
 
         self.assertEqual(self.follow()[1], {"guide": [{"kind": "league", "key": self.F1}],
-                                            "counter": {"used": 3, "limit": 50}})
+                                            "counter": {"used": 3, "limit": 100}})
         self.assertEqual((self.league()["sessions"], self.browse()["sessions"]), (self.ALL, self.ALL))
 
         status, out = self.follow(sessions=["race", "qualifying", "parade"])
         self.assertEqual((status, out), (200, {"guide": [{"kind": "league", "key": self.F1,
                                                           "sessions": ["qualifying", "race"]}],
-                                               "counter": {"used": 2, "limit": 50}}))
+                                               "counter": {"used": 2, "limit": 100}}))
         row = self.league()
         self.assertEqual((row["sessions"], self.browse()["sessions"]), (["qualifying", "race"], ["qualifying", "race"]))
         # the league alone answers them too: the page reads its session boxes from there
@@ -576,11 +586,11 @@ class SportsSessionsApiTest(SportsBase):
         self.assertNotIn("sessions", self.get("/api/sports/browse", sport=SOCCER)["countries"][0]["leagues"][0])
 
     def test_the_cap_is_checked_on_the_sessions_picked(self):
-        self.seed_f1(["Practice %d" % i for i in range(30)] + ["Race %d" % i for i in range(30)])
+        self.seed_f1(["Practice %d" % i for i in range(60)] + ["Race %d" % i for i in range(60)])
         self.assertEqual(self.follow()[0], 409)
         self.assertEqual(self.follow(sessions=["race"])[0], 200)
         status, out = self.follow(sessions=["practice", "race"])
-        self.assertEqual((status, out["count"]), (409, 60))
+        self.assertEqual((status, out["count"]), (409, 120))
         self.assertEqual(self.store.get()["sports"]["guide"], [{"kind": "league", "key": self.F1, "sessions": ["race"]}])
 
 
@@ -623,7 +633,7 @@ class SportsRecordApiTest(SportsGuideApiTest):
         self.assertIsNone(self.games()["Arsenal at Bournemouth"]["record"])
         status, out = self.post("/api/sports/record", {"key": key, "on": True})
         self.assertEqual((status, out), (200, {"record": {"state": "held", "error": ""},
-                                               "counter": {"used": 1, "limit": 50}}))
+                                               "counter": {"used": 1, "limit": 100}}))
         self.assertEqual(self.store.get()["sports"]["guide"], [{"kind": "game", "key": key}])
         self.assertEqual([c["name"] for c in channels.channels()], ["Bournemouth v Arsenal"])
         row = self.games()["Arsenal at Bournemouth"]

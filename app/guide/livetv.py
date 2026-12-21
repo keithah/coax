@@ -61,7 +61,9 @@ def _dest_gate_on(cfg, dest):
         # VOD (enabled) must not gate live (spec Global gates, C1).
         return block.get("live_enabled", False) is True
     if dest == "kodi":
-        return True     # no server credential in v1: the addon is pointed at coax per instance
+        # No server credential in v1: the addon is pointed at coax per instance. The Kodi output switch
+        # still pauses Kodi lineups when switched off in Settings.
+        return (cfg.get("kodi") or {}).get("enabled", True) is not False
     return False
 
 
