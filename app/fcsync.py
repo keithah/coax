@@ -125,7 +125,13 @@ def reconcile(provider, cfg, gen=None):
             capture_cursor = loaded.get("capture_cursor") or 0   # where this pass's capture budget starts
         # A bridged channel coax plays at the provider's DRM bridge is not DRM to coax: FC must keep it on.
         at_bridge = fastchannels.bridged(provider)
-        drm = {i for i, c in by_id.items() if fastchannels.drm(c) and i not in at_bridge}
+        # A bridge lists only the channels FC has on, so one FC plays through a bridge and merely has off (active,
+        # no reason given) is turned on when the provider has a bridge: waiting for the bridge to list it first
+        # would wait forever.
+        has_bridge = bool(fastchannels.bridge_settings(provider))
+        drm = {i for i, c in by_id.items() if fastchannels.drm(c) and i not in at_bridge
+               and not (has_bridge and fastchannels.drm(c) == "bridge" and c.get("is_active")
+                        and not c.get("disable_reason"))}
         steps = plan(wanted, fc_enabled, owned, drm)
         new_owned = set(steps["owned"])
         drm_used = sorted(wanted & drm)
