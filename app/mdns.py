@@ -128,11 +128,11 @@ def reply(config, packet, ip):
         if not names:
             return None
         port = _port(config)
-        instance = "%s.%s" % (_instance(), SERVICE)
-        service_key = "%s.%s" % (_instance(), SERVICE)
-        host = "coax-%08x.local" % (zlib.crc32(service_key.encode("utf-8")) & 0xFFFFFFFF)
+        label = _instance()
+        instance = "%s.%s" % (label, SERVICE)
+        host = "coax-%08x.local" % (zlib.crc32(instance.encode("utf-8")) & 0xFFFFFFFF)
         txt = _txt({"url": "http://%s:%d" % ("[%s]" % addr.compressed if addr.version == 6 else addr.compressed, port),
-                    "path": "/pvr/v1", "name": _instance(), "version": "1"})
+                    "path": "/pvr/v1", "name": label, "version": "1"})
         srv = struct.pack(">HHH", 0, 0, port) + _name(host)
         address_rr = _rr(host, TYPE_AAAA if addr.version == 6 else TYPE_A, CACHE_FLUSH, TTL, addr.packed)
         records, seen = [], set()

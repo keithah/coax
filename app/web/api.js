@@ -86,6 +86,7 @@ export const routes = {
   sportsPin: () => "/api/sports/pin",
   sportsGuide: () => "/api/sports/guide",
   sportsRecord: () => "/api/sports/record",
+  sportsLimit: () => "/api/sports/limit",
   guideWatch: (row) => `/api/guide/watch${qs({ row })}`,
   // The browser player (pages/watch.js): {row, provider and stream_id or device and number, wid, format} for the stream; a watch's state and its stop by wid.
   watch: (p) => `/api/watch${qs(p)}`,
@@ -345,7 +346,7 @@ export const api = {
   sportsFilter: () => get(routes.sportsFilter()),
   // one change on the server's current filter: {dimension, mode} or {dimension, item, on}; 200 {filter}
   sportsFilterSave: (change) => post(routes.sportsFilter(), change),
-  sportsLimitSave: (limit) => post("/api/sports/limit", { limit }),
+  sportsLimitSave: (limit) => post(routes.sportsLimit(), { limit }),
   // {date, sport, days: [{date, games}] x14, leagues: [{key, name, country, kind, logo, in_guide, games}], sports: [{sport, pinned, games}], counter: {used, limit}}
   sportsDay: (date, sport, offseason) => get(routes.sportsDay(date, sport, offseason)),
   // {sport, countries: [{country, leagues: [{key, name, kind, in_guide, games, teams: [{key, name, logo, in_guide, games}]}]}]}

@@ -65,6 +65,10 @@ app/
                      it has coax by M3U, so a tuner source would list every channel twice. A taken port leaves
                      coax running without that listener. Found on its own only with docker-compose.discovery.yml
                      or docker-compose.vpn-discovery.yml (listen-only macvlan card at the LAN broadcast address)
+  mdns.py            `_coax._tcp.local` by mDNS/DNS-SD: one responder on UDP 5353 (IPv4, and IPv6 where the host has
+                     it) answering the service, instance, host and service-enumeration queries with a TXT
+                     `url=http://<the querier's local address>:<port>` and `path=/pvr/v1`, so LAN apps (the Kodi
+                     add-on) find coax. Like the tuner listeners, it needs one of the discovery compose files
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
@@ -124,10 +128,12 @@ mode gracenote|xmltv|none, station_id, xmltv_id, ...; one source only: `config.o
 drops the XMLTV id beside it, on every load and save; new channels start as gracenote with the provider tvg-id
 as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `lineups`
 (id, name, guide source, channel ids, sort, start_number, enabled, DVR options), `xmltv_sources`, `gracenote.regions`,
-`backups`, `timezone`, `plex` (`enabled` false, `port` 32499, `identity_dir` `/plex-identity`, `identity_url` ""
+`backups`, `timezone`, `kodi` (`enabled` true: the Kodi PVR output, `/pvr/v1`; off answers no lineups, channels or
+EPG and `capabilities.drm` false, `PUT /api/config` merges it like `server`), `plex` (`enabled` false, `port` 32499, `identity_dir` `/plex-identity`, `identity_url` ""
 and required when enabled; `PUT /api/config` merges it like `server`), `autosave_minutes` (unused since the held
 suggestions replaced autosave),
-`thesportsdb_key` (masked like the Jellyfin key), per provider `event_groups` (group name -> `{kind: slots, zone}` or
+`thesportsdb_key` (masked like the Jellyfin key), `sports.game_limit` (100: the game channels one local day of
+coax's time zone may hold, `guide.limit`; the Sports page's box calls `POST /api/sports/limit`), per provider `event_groups` (group name -> `{kind: slots, zone}` or
 `{kind: teams, league}`, cleaned by `config.normalize_event_groups` on every load and save; only `slots` has a UI so far,
 zones in `config.SLOT_ZONES`, default Eastern; a tag is keyed by the catalog group's name, so a provider that renames
 a group makes its channels ordinary again), `cache/event-names.json` (`<provider>/<stream_id>` -> `{name, day, at}`: the
@@ -577,7 +583,7 @@ pass record every one of them).
 ### Event groups, slots (app/guide/events.py, server.h_provider_groups_save)
 
 **Never listed (Dec 11).** A channel in an event group, slot or team, is a source only: its games reach the outputs
-as game channels (app/sports, 6000 to 6299). `output.source_only(config, ch)` (`events.event_group`, a failed lookup
+as game channels (app/sports, 6000 to 6499). `output.source_only(config, ch)` (`events.event_group`, a failed lookup
 means an ordinary channel) is the one check: `output._entries` leaves the channel out (M3U, `numbered`, `grouped`,
 `listed_channels`, so HDHomeRun, Xtream Codes, channel collections and the Settings Guide counts), `xmltv._add_events`
 drops its `<channel>` and programs, and `channels_dvr._snapshot` leaves it out of its members and drops its
@@ -841,7 +847,9 @@ all|only|never and items; leagues and teams by key, resolved through `index.cano
 `app.sports.pagefilter.Filter` to `day` (games, counts, sport list), `browse` and `search` (not with `all=1`, the
 menu's pickers), never to the guide or to a league's or team's own route. `GET /api/sports/filter` answers it with
 the sports, regions and countries (`index.countries`, `regions.region`) and the picked keys' names;
-`POST /api/sports/filter` {dimension, mode, items} saves one dimension. Every game
+`POST /api/sports/filter` {dimension, mode, items} saves one dimension. `POST /api/sports/limit` `{limit}` saves
+`sports.game_limit` (1 to 300, the game channels one local day may hold; `guide.limit`), re-plans and answers
+`{limit, counter}`. Every game
 goes through `server.sports_game`: listed fields only, each stream source cut to provider, provider_kind, name and why.
 Stream ids, URLs and credentials never reach the browser.
 
