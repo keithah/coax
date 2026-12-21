@@ -841,10 +841,11 @@ class VodHold:
 
 
 class Hub:
-    def __init__(self, get_config, stream_url=None, engine_command=None):
+    def __init__(self, get_config, stream_url=None, engine_command=None, stream_probe=None):
         self._get_config = get_config
         self._stream_url = stream_url or _default_stream_url
         self._engine_command = engine_command or default_engine_command
+        self._probe_stream = stream_probe   # None: app.streamprobe.describe (a stream's format before a Switch)
         self._lock = threading.Lock()   # guards _slots and _sessions (ah4c tunerLock)
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
@@ -2315,6 +2316,39 @@ class Hub:
                 with self._lock:
                     self._drop_locked(s, new_key)
             raise ValueError("this lineup is sent to Channels DVR as HLS, and that stream only plays as MPEG-TS")
+        # With transcoding off a player sets its decoders up for the first stream it receives: another stream with
+        # another codec, resolution, frame rate or audio format freezes Channels on the switch until the channel is
+        # retuned. Probe the other stream first and stay on the stream playing when it does not match.
+        cur = (str(s.cur_key[0]), str(s.cur_key[1])) if s.cur_key else None
+        moved = expect_cur is not None and cur != (str(expect_cur[0]), str(expect_cur[1]))
+        if (not s.closed and not moved and cur != (provider_id, stream_id) and s.had_video and s.input_fmt
+                and not s.tc_preset and not _tc_preset(cfg, provider)):
+            from app import streamprobe
+            probe = self._probe_stream or streamprobe.describe
+            with self._lock:
+                route = self._backup_route_locked(s, provider, cfg)
+            target, problem = None, None
+            try:
+                target = probe(fmt, url, route)
+            except Exception as exc:  # noqa: BLE001 - a probe that failed says nothing about the format
+                err = _redact(str(exc) or type(exc).__name__)
+                problem = "its format could not be read (%s)" % (err if len(err) <= 160 else err[:157] + "...")
+            if problem is None and (not isinstance(target, dict)
+                                    or not (target.get("video") or target.get("audio"))):
+                problem = "its format could not be read (it described no video or audio)"
+            if problem is None and not streamprobe.same(s.input_fmt, target):
+                # Only a format another stream really sends stops the Switch: a probe that could not read it
+                # (a busy answer while the line plays, a sample ffprobe could not open) still switches, as before.
+                msg = ("Stream %s was not switched to: it sends %s, compared with %s on stream %s; with "
+                       "transcoding off the picture would freeze" %
+                       (stream_id, streamprobe.text(target), streamprobe.text(s.input_fmt), s.stream_id))
+                log.info("[%s] stayed on stream %s: %s", s.name, s.stream_id, msg)
+                if not same and not reuse:
+                    with self._lock:
+                        self._drop_locked(s, new_key)
+                raise ValueError(msg)
+            if problem is not None:
+                log.warning("[%s] switching to stream %s without a format check: %s", s.name, stream_id, problem)
         msg = why or "Switched to stream %s by hand" % stream_id
         # The session lock keeps the copy loop from starting an engine on the old address meanwhile: an engine
         # it already started is in s.proc and gets stopped below, a later one starts on the new address.

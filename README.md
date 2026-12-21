@@ -1801,12 +1801,15 @@ group and stream id (hover a cut-off name to see it in full). The stream playing
 *Blocked* means Smart Standby is resting it: the pill shows the time left, hovering it shows why, and clicking
 it unblocks the stream at once. *Disabled* means you turned it off.
 
-- **Switch** moves playback to that stream right away. With transcoding off, coax first warns that the
-  picture may freeze and need a retune if the other stream has a different audio format or frame rate (see
+- **Switch** moves playback to that stream right away. With transcoding off, coax probes the other stream's
+  format first (one segment, or a few seconds of MPEG-TS) and keeps playing if its codec, resolution, frame rate
+  or audio format does not match the stream playing now, since the picture would freeze until a retune; a
+  stream whose format cannot be probed still switches, as before (see
   [Offline placeholders and failover](#offline-placeholders-and-failover)).
 - **Disable** turns a stream off without removing it: it stays listed (dimmed), but coax never tunes it, never
   uses it as a backup and never moves it up. Disabling the stream that is playing moves the channel to the
-  next enabled stream at once (with transcoding off, that switch can freeze the picture the same way). Untick it to use the stream again. One stream of each channel always stays
+  next enabled stream at once (with transcoding off, coax probes that stream first and stays on the disabled
+  stream until the next tune when the switch would freeze the picture). Untick it to use the stream again. One stream of each channel always stays
   enabled. The same checkbox is in the channel's stream editor on the *Channels* page.
 - **Drag** a stream by its grip (or focus the grip and press Alt with the up or down arrow) to change the
   channel's order. It is saved when you let go; the stream playing now keeps playing. The first enabled
@@ -1952,8 +1955,10 @@ up when a stream starts, so that change freezes the picture until you retune. Wi
 therefore switches to a backup on its own only while a channel has not shown any picture yet (a stream that
 is dead when you tune): no player has set anything up at that point. After the first picture it never does: wherever the table below says coax switches to the next
 stream, with transcoding off it keeps retrying the stream you tuned instead. A new tune still starts on the
-best stream, so a blocked or recently failed stream is skipped then. **Switch** on the Status page still works,
-after a warning that the picture may freeze and need a retune.
+best stream, so a blocked or recently failed stream is skipped then. **Switch** on the Status page still works:
+coax probes the other stream's format first and switches only when it matches the stream playing now (same
+codec, resolution, frame rate and audio format), so the picture does not freeze. Otherwise the Status page says
+why and playback stays where it is.
 
 | Situation | What coax does |
 | --- | --- |
@@ -2135,7 +2140,7 @@ coax can read an HDHomeRun antenna tuner on your network directly, so your local
 **Transcoding decides the route.**
 
 - **Transcoding on (recommended):** coax plays the tuner like any other provider. If the tuner is busy or loses the signal, the channel fails over to its FastChannels or IPTV backup, and the player keeps going because every feed leaves coax in the same format. The tuner sends MPEG-TS while most backups are HLS, which coax plays with its other engine, so this failover starts a new one: the picture stops for a few seconds, then the channel continues from the backup. The output clock carries over, and the HLS backup joins only as far behind live as the viewer was, so nothing already shown is replayed. The same happens the other way, from an HLS stream to an HDHomeRun backup, but there the HLS reserve is not carried over, so the viewer skips forward to the tuner's live picture.
-- **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. In passthrough coax never fails over between streams on its own once a channel is playing, because a switch from the tuner's MPEG-2 to a backup's H.264 mid-stream can freeze the player. The tuner can still play through coax: when its stream is not a channel's main stream (a tune falls back to it when the streams ahead of it are blocked or failing), or when you press *Switch* on the Status page.
+- **Transcoding off:** the playlist coax gives Channels DVR points straight at the tuner (`http://<tuner>:5004/auto/v<channel>`), so the video never passes through coax. The price is no failover: when the tuner is busy or loses the signal, the channel fails. Settings > Transcode warns about this when an HDHomeRun is set up. In passthrough coax never fails over between streams on its own once a channel is playing, because a switch from the tuner's MPEG-2 to a backup's H.264 mid-stream can freeze the player. The tuner can still play through coax: when its stream is not a channel's main stream (a tune falls back to it when the streams ahead of it are blocked or failing), or when you press *Switch* on the Status page (when the formats match).
 - **Transcode on input (per provider):** every provider can instead carry *Transcode on input* on its card. That provider's streams then play through coax's transcoder (1080p60) even with the global setting off, so an HDHomeRun's MPEG-2 is converted on input: its channels keep failover to their backups and one fixed output format, while every other stream still passes through untouched. The playlist never points at the tuner for such a provider, and the Settings warning stands down for it. No effect while the global setting is on.
 
 **Its tuners.** An HDHomeRun has two to four tuners. coax reads the count on every refresh (`/discover.json`) and never holds more tunes on the provider than the device has tuners, so a fifth tune falls back to the next stream instead of being refused by the tuner mid-play. If Channels DVR also has the HDHomeRun as its own source, the two share the tuners without seeing each other: remove it from Channels DVR once your channels come from coax, or channels will appear twice and recordings can lose a tuner to a coax tune (and the other way round).
@@ -3671,7 +3676,8 @@ Common lines:
   when the provider comes back coax recovers on its own, but video from the outage is lost.
 - **Feeds with a different resolution, frame rate or audio format** freeze or upset the player at a switch
   when transcoding is off, which is why coax then switches on its own only before the first picture, and
-  after that only when you press **Switch**. Transcoding hides
+  **Switch** probes the other stream first and refuses one whose format differs; a stream that cannot be
+  probed still switches. Transcoding hides
   this.
 - **A drained reserve** only comes back on a retune unless transcoding is on (MPEG-TS can also top it up with
   a fresh connection).
