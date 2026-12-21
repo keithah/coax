@@ -1,4 +1,4 @@
-// Settings, in six sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources, other players), Transcode, Outputs (Channels DVR, Plex and its guide data, Jellyfin, Emby: where channels and on demand titles go), VPN, Access (accounts, Cloudflare Tunnel).
+// Settings, in six sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources), Transcode, Outputs (Channels DVR, Kodi, Plex and its guide data, Jellyfin, Emby, plus addresses for other players), VPN, Access (accounts, Cloudflare Tunnel).
 import { api, routes } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo, openModal } from "../ui.js";
 import { invalidate } from "../state.js";
@@ -19,9 +19,9 @@ const PRESETS = [
 // Settings tabs. Every card stays in the page (one form, one save bar); a tab only shows its own cards.
 const TABS = [
   ["general", "General", "Addresses, region, sports schedules, backups"],
-  ["guide", "Guide", "Where the guide comes from, XMLTV sources, other players"],
+  ["guide", "Guide", "Where the guide comes from, XMLTV sources"],
   ["transcode", "Transcode", "Format, Dolby, audio language"],
-  ["outputs", "Outputs", () => (cfg?.plex_available === false ? "Channels DVR, Jellyfin, Emby" : "Channels DVR, Plex, Jellyfin, Emby")],
+  ["outputs", "Outputs", () => (cfg?.plex_available === false ? "Channels DVR, Kodi, Jellyfin, Emby" : "Channels DVR, Kodi, Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
   ["access", "Access", "Accounts and the Cloudflare Tunnel for reaching coax from outside"],
 ];
@@ -81,6 +81,7 @@ export async function mount(el) {
     port: cfg.server?.port ?? 7780,
     dvr: cfg.channels_dvr?.url || "",
     dvr_on: cfg.channels_dvr?.enabled !== false,
+    kodi_on: cfg.kodi?.enabled !== false,
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
     plex_guide: cfg.plex_guide?.enabled === true,
@@ -583,11 +584,13 @@ function drawGuide() {
     const msg = guideFailed ? "Could not read the guide status" : "Reading the guide status";
     set("#gSummary", `<div class="card-head"><h2>Where your guide comes from</h2></div><div class="card-body"><p class="faint small">${msg}</p></div>`);
     set("#gSources", ""); set("#gPlayers", "");
+    set("#kodiLineups", `<p class="faint small">${msg}</p>`);
     return;
   }
   set("#gSummary", guideSummaryHtml(guideStatus));
   set("#gSources", guideSourcesHtml(guideStatus));
   set("#gPlayers", otherPlayersHtml(guideStatus, base, !!saved));
+  set("#kodiLineups", kodiEndpointsHtml(guideStatus, base, !!saved));
 }
 // "1 channel", "2 channels".
 function plural(n, word) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
@@ -638,13 +641,62 @@ function otherPlayersHtml(s, base, baseSet = true) {
   const needsBase = baseSet || !rows ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist, HDHomeRun and Xtream Codes addresses.`;
   return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR. Plex (Live TV &amp; DVR) finds each lineup as an HDHomeRun tuner by itself; if it does not, type the HDHR address. IPTV apps such as TiviMate log in as an Xtream Codes server.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}${xc}</div>`;
 }
+// Kodi's PVR API address and the lineup IDs each addon instance needs; guideStatus carries the enabled lineups.
+function kodiEndpointsHtml(s, base, baseSet = true) {
+  const pvr = base.replace(/\/+$/, "") + "/pvr/v1";
+  const field = `<div class="copy-field"><span class="tag">PVR API</span><code title="${esc(pvr)}">${esc(pvr)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(pvr)}" aria-label="Copy PVR API URL">${icon("copy")}</button></div>`;
+  const rows = (s.lineups || []).map((l) => `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div class="small" style="min-width:0;overflow-wrap:anywhere"><strong>${esc(l.name)}</strong> <span class="faint mono">${esc(l.id)}</span></div><button class="btn btn-ghost btn-sm" data-copy="${esc(l.id)}" aria-label="Copy lineup ID ${esc(l.id)}">${icon("copy")}Copy ID</button></div>`).join("");
+  const needsBase = baseSet ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> so Kodi can reach coax.`;
+  return `${field}<p class="faint small">In each pvr.coax addon instance, set <strong>Server URL</strong> to <code>${esc(base)}</code> and <strong>Lineup ID</strong> to one of these.${needsBase}</p><div class="stack" style="gap:6px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}</div>`;
+}
 // A Save check that fails names a field that may be in another section: show that section with the warning.
 function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }
+
+// The top Outputs board: one switch per platform. Plex/Jellyfin/Emby are on when either of their two
+// features (on demand or Live TV) is on. Plex is left out when the built-in Plex server is not available.
+function outputSummaries(d) {
+  const side = (enabled, live) => enabled && live ? "On demand + Live TV" : enabled ? "On demand" : live ? "Live TV" : "Off";
+  const out = [
+    { id: "dvr", name: "Channels DVR", on: !!d.dvr_on, text: d.dvr_on ? (String(d.dvr || "").trim() ? "On" : "On · no DVR URL") : "Off" },
+    { id: "kodi", name: "Kodi", on: !!d.kodi_on, text: d.kodi_on ? "On · PVR API" : "Off" },
+  ];
+  if (cfg?.plex_available !== false)
+    out.push({ id: "plex", name: "Plex", on: !!(d.plex.enabled || d.plex.live_enabled), text: side(!!d.plex.enabled, !!d.plex.live_enabled) });
+  out.push({ id: "jellyfin", name: "Jellyfin", on: !!(d.jellyfin.enabled || d.jellyfin.live_enabled), text: side(!!d.jellyfin.enabled, !!d.jellyfin.live_enabled) });
+  out.push({ id: "emby", name: "Emby", on: !!(d.emby.enabled || d.emby.live_enabled), text: side(!!d.emby.enabled, !!d.emby.live_enabled) });
+  return out;
+}
+function outputsBoardHtml(d) {
+  const tiles = outputSummaries(d).map((s) => `<div class="out-tile${s.on ? "" : " is-off"}" data-out-tile="${s.id}"><div class="out-tile-head"><span class="out-tile-name">${esc(s.name)}</span><label class="switch" title="Turn ${esc(s.name)} ${s.on ? "off" : "on"}"><input type="checkbox" data-out="${s.id}" ${s.on ? "checked" : ""} aria-label="Turn ${esc(s.name)} on or off"><span class="track"></span></label></div><span class="out-tile-state" data-out-state="${s.id}">${esc(s.text)}</span></div>`).join("");
+  return `<section class="card outputs-board" data-tab="outputs"><div class="card-head"><div><h2>Outputs</h2><p class="faint small">Switch each platform on or off here. Its settings are below.</p></div></div><div class="card-body"><div class="out-grid">${tiles}</div></div></section>`;
+}
+function drawOutputControls() {
+  const d = draft; if (!d) return;
+  const byId = Object.fromEntries(outputSummaries(d).map((s) => [s.id, s]));
+  $$("[data-out-tile]", root).forEach((tile) => {
+    const s = byId[tile.dataset.outTile]; if (!s) return;
+    tile.classList.toggle("is-off", !s.on);
+    const top = $("[data-out]", tile); if (top) top.checked = s.on;
+    const state = $("[data-out-state]", tile); if (state) state.textContent = s.text;
+  });
+  const sync = (sel, val) => { const el = $(sel, root); if (el && el.checked !== val) el.checked = val; };
+  sync('[data-plx="enabled"]', !!d.plex.enabled); sync('[data-plx="live_enabled"]', !!d.plex.live_enabled);
+  sync('[data-jf="enabled"]', !!d.jellyfin.enabled); sync('[data-jf="live_enabled"]', !!d.jellyfin.live_enabled);
+  sync('[data-em="enabled"]', !!d.emby.enabled); sync('[data-em="live_enabled"]', !!d.emby.live_enabled);
+}
+function setOutputOn(id, on) {
+  const d = draft; if (!d) return;
+  if (id === "dvr") d.dvr_on = on;
+  else if (id === "kodi") d.kodi_on = on;
+  else if (id === "plex") { d.plex.enabled = on; if (!on) d.plex.live_enabled = false; }
+  else if (id === "jellyfin") { d.jellyfin.enabled = on; if (!on) d.jellyfin.live_enabled = false; }
+  else if (id === "emby") { d.emby.enabled = on; if (!on) d.emby.live_enabled = false; }
+}
 
 // Each menu entry's badge: what that section is set to now, from the draft (so unsaved edits show too).
 function railBadges() {
   const d = draft;
-  const outs = [d.dvr_on && "Channels DVR", cfg?.plex_available === false ? "" : d.plex.enabled && "Plex", d.jellyfin.enabled && "Jellyfin", d.emby.enabled && "Emby"].filter(Boolean);
+  const outs = [d.dvr_on && "Channels DVR", d.kodi_on && "Kodi", cfg?.plex_available === false ? "" : d.plex.enabled && "Plex", d.jellyfin.enabled && "Jellyfin", d.emby.enabled && "Emby"].filter(Boolean);
   const n = (d.egress.endpoints || []).filter((e) => e.enabled !== false).length;   // switched-off ones carry no traffic
   return {
     transcode: d.transcode === "off" ? ["", "Off"] : ["badge-accent", d.transcode],
@@ -692,8 +744,8 @@ function render() {
       </div></div></section>
 
 
-    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Channels DVR</h2><p class="faint small">coax's main platform: channels go to it as a custom source with Gracenote guide data.</p></div></div><div class="card-body form-grid">
-      <label class="switch"><input type="checkbox" data-dvron ${d.dvr_on ? "checked" : ""}><span class="track"></span><span>Send channels and on demand titles to Channels DVR</span></label>
+    ${outputsBoardHtml(d)}
+    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Channels DVR</h2><p class="faint small">coax's main platform: channels go to it as a custom source with Gracenote guide data. Switch it on or off in the Outputs row above.</p></div></div><div class="card-body form-grid">
       <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
     </div></section>
 
@@ -701,6 +753,12 @@ function render() {
     <section class="card" data-tab="outputs" id="dvrAdminMaintenance" data-dvradmin>${dvrAdminMaintenanceHtml(dvrAdminFrames, dvrAdminFramesError, dvrAdminMissing, dvrAdminMissingError)}</section>
     <section class="card" data-tab="outputs" id="dvrAdminClients" data-dvradmin>${dvrAdminClientsHtml(dvrAdminClients, dvrAdminClientsError, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c))}</section>
     <section class="card" data-tab="outputs" id="dvrAdminTrash" data-dvradmin>${dvrAdminTrashHtml(dvrAdminTrash, dvrAdminTrashError)}</section>
+
+    <section class="card" data-tab="outputs" id="oKodi"><div class="card-head"><div><h2>Kodi</h2><p class="faint small">The <b>pvr.coax</b> addon reads coax's lineups, channel groups and guide from the PVR API. Use one addon instance per lineup. Channels with complete Widevine data are handed directly to Kodi's inputstream.adaptive; install a Widevine CDM on any device where Kodi needs one. Switch Kodi on or off in the Outputs row above: off returns no lineups or channels.</p></div></div>
+      <div class="card-body stack" style="gap:12px"><div class="stack" id="kodiLineups" style="gap:10px"><p class="faint small">Reading lineups…</p></div></div>
+    </section>
+
+    <section class="card" data-tab="outputs" id="gPlayers"></section>
 
     <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Plex</h2><p class="faint small">One Plex sign-in for everything coax does with Plex: guide data from Plex (the card below, any Plex account, no Plex server needed) and serving your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
       <div class="card-body stack" style="gap:14px">
@@ -762,7 +820,6 @@ function render() {
 
     <section class="card" data-tab="guide" id="gSummary"></section>
     <section class="card" data-tab="guide" id="gSources"></section>
-    <section class="card" data-tab="guide" id="gPlayers"></section>
     <section class="card" data-tab="guide" id="gGracenote">${gracenoteHtml(d)}</section>
 
     <section class="card" data-tab="guide"><div class="card-head"><div><h2>Standalone XMLTV sources</h2><p class="faint small">Extra guide feeds for the per-channel XMLTV picker, besides each provider's own feed.</p></div><button class="btn btn-sm" data-addsrc>${icon("plus")}Add source</button></div>
@@ -1512,8 +1569,9 @@ function wire() {
       draft.gracenote_guide = t.value;
       const card = $("#gGracenote", root);   // the note under the choice follows it; the choice keeps the focus
       if (card) { card.innerHTML = gracenoteHtml(draft); $("[data-gnguide]", card)?.focus(); }
-    } else if (t.matches("[data-dvron]")) {
-      draft.dvr_on = t.checked;
+    } else if (t.matches("[data-out]")) {
+      setOutputOn(t.dataset.out, t.checked);
+      drawOutputControls();
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
     } else if (t.matches("[data-alang]")) {
@@ -1522,8 +1580,10 @@ function wire() {
       const k = t.dataset.plx;
       draft.plex[k] = k === "enabled" || k === "convert" || k === "convert_heavy" || k === "convert_old_formats" ? t.checked : k === "port" ? Number(t.value) : t.value;
       if (k === "convert") for (const name of ["convert_heavy", "convert_old_formats"]) t.closest(".card").querySelector(`[data-plx="${name}"]`).closest(".switch").hidden = !t.checked;
+      if (k === "enabled" || k === "live_enabled") drawOutputControls();
     } else if (t.dataset.jf) {
       draft.jellyfin[t.dataset.jf] = t.type === "checkbox" ? t.checked : t.value;
+      if (t.dataset.jf === "enabled" || t.dataset.jf === "live_enabled") drawOutputControls();
     } else if (t.dataset.egf) {
       const i = Number(t.closest("[data-egi]").dataset.egi);
       const key = t.dataset.egf;
@@ -1543,6 +1603,7 @@ function wire() {
       draft.egress[key] = t.type === "checkbox" ? t.checked : t.type === "number" ? Number(t.value) : t.value;
     } else if (t.dataset.em) {
       draft.emby[t.dataset.em] = t.type === "checkbox" ? t.checked : t.value;
+      if (t.dataset.em === "enabled" || t.dataset.em === "live_enabled") drawOutputControls();
     } else if (t.name === "tc") {
       draft.transcode = t.value;
       $(".card-head .badge-accent", root).textContent = t.value;
@@ -1699,6 +1760,7 @@ async function save() {
     cfg = await api.putConfig({
       server: { base_url: d.base_url.replace(/\/+$/, ""), port: d.port },
       channels_dvr: { url: d.dvr.replace(/\/+$/, ""), enabled: !!d.dvr_on },
+      kodi: { enabled: !!d.kodi_on },
       transcode: d.transcode,
       transcode_dolby: !!d.transcode_dolby,
       plex_guide: { enabled: !!d.plex_guide },

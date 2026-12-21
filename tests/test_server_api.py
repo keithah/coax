@@ -489,7 +489,14 @@ class ConfigRoutes(ApiTestCase):
         status, err, _ = self.request("PUT", "/api/config", {"server": {"port": "x"}})
         self.assertEqual(status, 400)
 
-    def test_the_old_events_prefer_setting_is_ignored(self):
+    def test_kodi_output_setting_saves(self):
+        status, cfg, _ = self.request("PUT", "/api/config", {"kodi": {"enabled": False}})
+        self.assertEqual(status, 200, cfg)
+        self.assertEqual(cfg["kodi"], {"enabled": False})
+        self.assertEqual(self.store.get()["kodi"], {"enabled": False})
+        status, cfg, _ = self.request("PUT", "/api/config", {"kodi": {"enabled": True}})
+        self.assertEqual(status, 200, cfg)
+        self.assertEqual(cfg["kodi"], {"enabled": True})
         # A page open since before the setting went still sends it, with any value: never an error, never saved.
         for value in ({"prefer": "both"}, {"prefer": "slots"}, "x"):
             status, cfg, _ = self.request("PUT", "/api/config", {"events": value})

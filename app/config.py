@@ -79,6 +79,8 @@ def default_config():
         "version": CURRENT_VERSION,
         "server": {"port": 7780, "base_url": "", "new_client_behind_seconds": 30, "channel_shutdown_delay": 10},
         "channels_dvr": {"url": "", "enabled": True},   # enabled: Channels DVR is an output (Settings, Outputs)
+        # Kodi: the PVR API (/pvr/v1) for the pvr.coax addon. On by default so existing addons keep working.
+        "kodi": {"enabled": True},
         # Plex's guide fills the channels that got no programs from their own guide and have a Plex
         # station (the channel's guide.plex_key, app.guide.plexmatch). Opt in.
         "plex_guide": {"enabled": False},
@@ -398,6 +400,9 @@ def fill_defaults(cfg):
     if not isinstance(cfg["recorder"].get("pad"), dict):
         cfg["recorder"]["pad"] = {}
     _fill(cfg["recorder"]["pad"], default_recorder()["pad"])
+    if not isinstance(cfg.get("kodi"), dict):
+        cfg["kodi"] = {}
+    _fill(cfg["kodi"], default_config()["kodi"])
     if not isinstance(cfg.get("plex"), dict):
         cfg["plex"] = {}
     _fill(cfg["plex"], default_config()["plex"])
@@ -575,6 +580,9 @@ def validate(cfg):
     _require(isinstance(cfg.get("channels_dvr"), dict), "channels_dvr must be an object")
     _url(cfg["channels_dvr"].get("url", ""), "channels_dvr.url")
     _require(isinstance(cfg["channels_dvr"].get("enabled", True), bool), "channels_dvr.enabled must be true or false")
+    kodi = cfg.get("kodi")
+    _require(isinstance(kodi, dict), "kodi must be an object")
+    _require(isinstance(kodi.get("enabled", True), bool), "kodi.enabled must be true or false")
     _require(cfg.get("transcode") in TRANSCODE_VALUES,
              "transcode must be one of: %s" % ", ".join(TRANSCODE_VALUES))
     _require(isinstance(cfg.get("transcode_dolby", False), bool), "transcode_dolby must be true or false")

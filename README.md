@@ -1841,16 +1841,19 @@ history in `dvr-history.jsonl` in the data folder.
 ## Settings reference
 
 The *Settings* page, in six sections picked from the menu beside it (above it on narrower screens): **General**,
-**Guide**, **Transcode**, **Outputs**, **VPN** and **Access**. Outputs is where channels and on demand titles go: Channels DVR, Plex,
-Jellyfin and Emby, any number of them at once. The menu shows what three of them are set to: the transcode format, which outputs
-are on, and whether the VPN is on with how many of its endpoints are switched on. One *Save* covers every
-section. Everything is saved in `data/config.json`.
+**Guide**, **Transcode**, **Outputs**, **VPN** and **Access**. Outputs is where channels and on demand titles go: Channels DVR,
+Kodi, Plex, Jellyfin and Emby, any number of them at once. A board at the top has an on/off switch for each platform, with
+each platform's settings below it. The Plex, Jellyfin and Emby switches cover both their on demand and Live TV features;
+switching one off clears both. The menu shows what three sections are set to: the transcode format, which outputs are on,
+and whether the VPN is on with how many of its endpoints are switched on. One *Save* covers every section. Everything is
+saved in `data/config.json`.
 
 | Section | Setting | What it does |
 | --- | --- | --- |
 | General | Base URL | Required. The address written into the M3U stream links and the video on demand files. Must be reachable from the DVR. |
-| Outputs | Channels DVR | *Send channels and on demand titles to Channels DVR* (on by default). Off is a pause: coax stops syncing lineups (and refuses *Add to Channels DVR*), stops extending recordings, and adds no on demand titles to Channels DVR; the lineup playlists are still served, and what is already in Channels DVR stays. Switched back on, it pushes what changed meanwhile. |
+| Outputs | Channels DVR | The Channels DVR switch in the Outputs board (on by default). Off is a pause: coax stops syncing lineups (and refuses *Add to Channels DVR*), stops extending recordings, and adds no on demand titles to Channels DVR; the lineup playlists are still served, and what is already in Channels DVR stays. Switched back on, it pushes what changed meanwhile. |
 | Outputs | DVR server URL | In the Channels DVR card. Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, Channels DVR's channels on the Guide page, video on demand and Add to Channels DVR. |
+| Outputs | Kodi | The Kodi switch in the Outputs board (on by default). The Kodi card shows the PVR API address and each lineup's ID for the `pvr.coax` addon, and explains Widevine CDM support. Off pauses the Kodi output: `/pvr/v1` returns no lineups, channels or EPG and `capabilities.drm` is false. |
 | General | Time zone | For the backup schedule, log times and the Guide page. Empty means the `TZ` variable, else UTC. |
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
@@ -1881,7 +1884,7 @@ no real programs left for (a placeholder or only the channel's own name every ho
 any error it reported. After a source's address changes, its figures are the old feed's until the next guide refresh,
 and its row says so. *Standalone XMLTV sources* is on the same section.
 
-**Kodi, Jellyfin and Emby.** *For other players* on the Guide section shows each lineup's M3U, XMLTV and HDHomeRun
+**Kodi, Jellyfin and Emby.** *For other players* in the Outputs section shows each lineup's M3U, XMLTV and HDHomeRun
 addresses, and the Xtream Codes server address, each with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the
 same lineup you use for Channels DVR. A channel shows programs in those players when its guide is an XMLTV id, or when
 FastChannels has programs for its station.
@@ -3242,8 +3245,9 @@ one addon instance is one coax lineup):
 
 - `GET /pvr/v1/lineups` — every lineup, with `enabled` (disabled lineups included).
 - `GET /pvr/v1/lineups/<id>/channels` — the lineup's channels with the same numbers and groups as its M3U, and a
-  typed `stream` (`kind` `ts` or `hls`, the coax `/stream/<uuid>.ts` or `.m3u8` URL from the Base URL, which must be
-  set for this endpoint) plus a flat `stream_url` mirror. Unknown lineup: 404; disabled lineup: `[]`.
+  typed `stream` (`kind` `ts`, `hls` or `dash`; clear streams use the coax `/stream/<uuid>.ts` or `.m3u8` URL from the
+  Base URL, which must be set for this endpoint, and complete DRM streams carry the provider's manifest and license)
+  plus a flat `stream_url` mirror. Unknown lineup: 404; disabled lineup: `[]`. The Kodi output switch off returns `[]`.
 - `GET /pvr/v1/lineups/<id>/epg?channel=<uid>&start=<epoch>&end=<epoch>` — windowed guide programmes from coax's
   indexes. Omitted bounds default to `[now−3h, now+3d)`; the window can be at most 14 days.
 - `GET /pvr/v1/capabilities` — `{"recorder":"none","recordings":false,"timers":false,"drm":<bool>}`: no recordings
@@ -3252,10 +3256,13 @@ one addon instance is one coax lineup):
   handed a DRM block — a complete stream no offered channel references does not set it.
 
 The auth model is the same as `/stream`: from your home network (or Tailscale) no sign-in is needed; from outside,
-requests need a signed-in session and unsigned ones get `401`. A channel with complete DRM data is handed to Kodi
-with the provider's own manifest and license, so Kodi plays it directly — those plays bypass coax's tuner
-accounting, failover and Status page (an accepted tradeoff, per channel); every other channel plays through coax
-as usual, and no channel is handed a DRM block without complete data.
+requests need a signed-in session and unsigned ones get `401`. A channel with complete DRM data (manifest, license,
+and a verified key system — Widevine for HLS or DASH) is handed to Kodi with the provider's own manifest and license,
+so Kodi plays it directly — those plays bypass coax's tuner accounting, failover and Status page (an accepted
+tradeoff, per channel); every other channel plays through coax as usual, and no channel is handed a DRM block
+without complete data. Kodi's addon translates the descriptor for both Omega and Piers; Widevine playback needs a
+Widevine CDM installed in Kodi on the device (Kodi ships or supports one on Android, and desktop builds need the
+platform CDM). The Kodi switch off in Settings, Outputs pauses all of this.
 
 ## GPU transcoding
 

@@ -1342,8 +1342,13 @@ class DestRegistryTest(unittest.TestCase):
         self.assertTrue(livetv.lineup_dest_on(cfg, main, "channels-dvr"))
         cfg["channels_dvr"] = {"url": "http://dvr:8089", "enabled": False}
         self.assertFalse(livetv.lineup_dest_on(cfg, main, "channels-dvr"))
-        # kodi: block alone -> True (no server credential gate in v1)
+        # kodi: block alone -> True (no server credential gate in v1); the Kodi output switch can pause it
         self.assertTrue(livetv.lineup_dest_on(cfg, main, "kodi"))
+        cfg["kodi"] = {"enabled": False}
+        self.assertFalse(livetv.lineup_dest_on(cfg, main, "kodi"))
+        cfg["kodi"] = {"enabled": True}
+        self.assertTrue(livetv.lineup_dest_on(cfg, main, "kodi"))
+        del cfg["kodi"]
         # no block -> False for every dest
         for dest in ("channels-dvr", "plex", "jellyfin", "emby", "kodi"):
             self.assertFalse(livetv.lineup_dest_on(cfg, plain, dest), dest)

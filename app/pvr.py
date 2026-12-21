@@ -36,6 +36,11 @@ def _base_url(cfg):
     return (((cfg or {}).get("server") or {}).get("base_url") or "").strip().rstrip("/")
 
 
+def enabled(cfg):
+    """The Kodi output switch in Settings, Outputs. Missing means on (older configs keep working)."""
+    return ((cfg or {}).get("kodi") or {}).get("enabled", True) is not False
+
+
 def is_game(ch, output=None):
     try:
         return bool(_output(output).is_game(ch))
@@ -51,7 +56,10 @@ def channel_uid(ch, output=None):
 
 
 def lineups(cfg):
-    """Every lineup, disabled included with enabled:false (the addon picks its instance)."""
+    """Every lineup, disabled included with enabled:false (the addon picks its instance).
+    An off Kodi output offers no lineups."""
+    if not enabled(cfg):
+        return []
     return [{"id": str(lineup.get("id")), "name": lineup.get("name") or str(lineup.get("id")),
              "enabled": lineup.get("enabled", True) is not False}
             for lineup in (cfg or {}).get("lineups") or []]
@@ -92,7 +100,7 @@ def _direct_hls(cfg, lineup_id, output):
 # _complete_drm reads off a stream -- drm_manifest_url, manifest_url, license_url, license_type,
 # drm_type, license_headers (M2 added drm_type; the rest were already merged).
 _REF_DRM_KEYS = ("drm_manifest_url", "manifest_url", "license_url", "license_type", "drm_type",
-                 "license_headers")
+                 "license_headers", "manifest_kind")
 
 
 def _merged_stream(cfg, ch, catalog_lookup=None):
@@ -131,7 +139,7 @@ def stream_desc(cfg, lineup_id, ch, base_url, catalog_lookup=None, direct_hls=No
         complete = _complete_drm(stream)
         if complete is not None:
             manifest, wire = complete
-            desc = {"kind": "hls", "url": manifest, "is_realtime": True, "drm": wire}
+            desc = {"kind": _drm_kind(stream, manifest), "url": manifest, "is_realtime": True, "drm": wire}
             headers = stream.get("headers")
             if isinstance(headers, dict) and headers:
                 desc["headers"] = {str(k): str(v) for k, v in headers.items()}
@@ -153,6 +161,8 @@ def channels(cfg, lineup_id, catalog_lookup=None, output=None):
     """
     output = _output(output)
     base = _base_url(cfg)
+    if not enabled(cfg):
+        return []
     rows = output.numbered(cfg, lineup_id)
     try:
         grouped_rows = output.grouped(cfg, lineup_id)
@@ -344,6 +354,8 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
     """
     output = _output(output)
     out = []
+    if not enabled(cfg):
+        return out
     game_uids = []
     for ch, _number, _name in output.numbered(cfg, lineup_id):
         uid = channel_uid(ch, output)
@@ -380,6 +392,17 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
 # bridge-clear TS instead of emitting an hls+drm descriptor the addon cannot play.
 KEY_SYSTEMS = {"widevine": "com.widevine.alpha", "playready": "com.microsoft.playready",
                "clearkey": "org.w3.clearkey"}
+
+
+def _drm_kind(stream, manifest):
+    """The stream kind for a direct DRM manifest: dash for a .mpd or a captured manifest_kind,
+    else hls."""
+    drm = stream.get("drm") if isinstance(stream.get("drm"), dict) else {}
+    kind = str(drm.get("manifest_kind") or stream.get("manifest_kind") or "").lower()
+    if kind == "dash":
+        return "dash"
+    path = str(manifest or "").split("?", 1)[0].split("#", 1)[0].lower()
+    return "dash" if path.endswith(".mpd") else "hls"
 
 
 def _complete_drm(stream):
@@ -454,7 +477,7 @@ def capabilities(cfg, catalogs=None):
     Deferred: Option 2 coax-proxied short manifest/license URLs, if ever needed.
     """
     drm = False
-    if D_A1_APPROVED and catalogs is not None:
+    if enabled(cfg) and D_A1_APPROVED and catalogs is not None:
         lookup = _capabilities_catalog_lookup(catalogs)
         # Merged (catalog + main ref) completeness over the channels enabled lineups
         # serve: the same predicate stream_desc emits with, so a ref-only completion

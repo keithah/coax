@@ -311,6 +311,16 @@ class PvrLineupsTests(PvrChannelsCase):
                    for line in m3u.decode("utf-8").splitlines() if 'channel-id="coax-' in line]
         self.assertEqual([str(u) for u in pvr_order], m3u_ids)
 
+    def test_kodi_output_off_serves_no_lineups_or_channels_or_epg(self):
+        self.mutate(lambda cfg: cfg["kodi"].update(enabled=False))
+        status, data, _res = self.request("GET", "/pvr/v1/lineups")
+        self.assertEqual((status, data), (200, []))
+        status, data = self.channels()
+        self.assertEqual((status, data), (200, []))
+        now = int(__import__("time").time())
+        status, data, _res = self.request("GET", "/pvr/v1/lineups/main/epg?start=%d&end=%d" % (now, now + 3600))
+        self.assertEqual((status, data), (200, []))
+
     def test_uid_stable_across_renumber(self):
         _s, before = self.channels()
         uid_before = {c["name"]: c["uid"] for c in before}
@@ -693,6 +703,13 @@ class PvrCapabilitiesTests(PvrChannelsCase):
         self.mutate(seed5)
         self.assertIs(self.capabilities()["drm"], True)
 
+    def test_kodi_output_off_reports_no_drm_capability(self):
+        self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
+        self.add_fc_channel_ref()
+        self.assertIs(self.capabilities()["drm"], True)
+        self.mutate(lambda cfg: cfg["kodi"].update(enabled=False))
+        self.assertIs(self.capabilities()["drm"], False)
+
     def test_catalog_only_stream_does_not_set_drm(self):
         # P3: a complete-DRM stream in a provider catalog that NO channel references
         # must not flip the capability (the old catalog-wide scan did). Referencing
@@ -893,6 +910,14 @@ class PvrStreamDescTests(unittest.TestCase):
                                     "license_headers": {"X-Key": "v"}, "use_http_get": True,
                                     "priority": 2, "force_single_session": False})
         self.assertEqual(d["headers"], {"X-H": "1"})
+
+    def test_dash_manifest_emits_kind_dash(self):
+        for drm in ({**COMPLETE_DRM, "manifest_kind": "dash"},
+                    {**COMPLETE_DRM, "manifest_url": "https://prov.example/x.mpd"}):
+            catalog = {("fc1", "9"): {"stream_id": "9", "drm": drm}}
+            d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]), catalog=catalog)
+            self.assertEqual(d["kind"], "dash")
+            self.assertEqual(d["drm"]["type"], "widevine")
 
     def test_fairplay_drm_falls_back_to_bridge_clear_ts(self):
         # FairPlay alignment: the Kodi addon translator treats fairplay as unknown and would

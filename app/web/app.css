@@ -488,6 +488,15 @@ tr.drop-after td { box-shadow: inset 0 -2px 0 var(--accent); }
 .tabs button[aria-selected="true"]::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
 /* Settings: a menu of sections beside the cards; each entry says what its section is set to. */
 .set-layout { display: flex; gap: 28px; align-items: flex-start; scroll-margin-top: 16px; }
+/* Settings Outputs: the top board of platform switches, then each platform's card below. */
+.out-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 12px; }
+.out-tile { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 11px 10px; border: 1px solid var(--border); border-radius: var(--radius-s); background: var(--surface-2); transition: border-color var(--t-fast), opacity var(--t-fast); }
+.out-tile.is-off { background: var(--surface-1); }
+.out-tile.is-off .out-tile-name { color: var(--text-3); }
+.out-tile-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.out-tile-name { font-size: 13px; font-weight: 620; color: var(--text); overflow-wrap: anywhere; }
+.out-tile-state { font-size: 12px; color: var(--text-3); overflow-wrap: anywhere; }
+@media (max-width: 600px) { .out-grid { grid-template-columns: minmax(0, 1fr); } }
 .set-layout > .stack { flex: 1; min-width: 0; }
 .set-rail { position: sticky; top: 20px; width: 236px; flex: none; display: flex; flex-direction: column; gap: 4px; }
 .set-rail button { display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; padding: 10px 12px 10px 14px; border-radius: var(--radius-s); border: 1px solid transparent; background: none; color: var(--text-2); font: inherit; cursor: pointer; transition: background var(--t-fast), border-color var(--t-fast); }

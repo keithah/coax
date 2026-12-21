@@ -2489,7 +2489,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
             for key, value in body.items():
-                if key in ("server", "channels_dvr", "plex", "jellyfin", "emby", "gracenote") and isinstance(value, dict):
+                if key in ("server", "channels_dvr", "kodi", "plex", "jellyfin", "emby", "gracenote") and isinstance(value, dict):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}
                     merged[key].update(value)
