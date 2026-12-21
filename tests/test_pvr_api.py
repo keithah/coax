@@ -182,13 +182,13 @@ class PvrChannelsCase(PvrCase):
             json.dump({"streams": streams}, f)
         self.app.catalogs.invalidate("fc1")
 
-    def store_game(self, number=6000):
+    def store_game(self, number=6000, streams=None):
         now = int(__import__("time").time())
         assignment = {"game_key": "espn:1", "from": now - 3600, "end": now + 3 * 3600, "by": "league",
                       "name": "Home v Away", "logo": "", "league": {"key": "l/epl", "name": "Premier League"},
                       "sport": "Soccer", "teams": [], "start": now + 3600, "stop": None,
                       "parts": [{"key": "espn:1", "title": "", "start": now + 3600, "stop": None}],
-                      "streams": [{"provider": "p1", "stream_id": "11"}], "channel_id": 900000000}
+                      "streams": streams or [{"provider": "p1", "stream_id": "11"}], "channel_id": 900000000}
         with open(os.path.join(self.store.data_dir, "sports-channels.json"), "w", encoding="utf-8") as f:
             json.dump({"channels": {str(number): assignment}, "notified": {}}, f)
 
@@ -702,6 +702,20 @@ class PvrCapabilitiesTests(PvrChannelsCase):
             cfg["lineups"][0]["channels"].append(5)
         self.mutate(seed5)
         self.assertIs(self.capabilities()["drm"], True)
+
+    def test_game_channel_drm_sets_the_capability(self):
+        # A game channel is offered by channels() but lives in sports-channels.json, never in cfg["channels"]:
+        # a complete DRM descriptor it hands to Kodi still has to show in the capability.
+        self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
+        self.store_game(6000, streams=[{"provider": "fc1", "stream_id": "9"}])
+        self.assertIs(self.capabilities()["drm"], True)
+
+    def test_a_game_channel_no_enabled_lineup_carries_does_not(self):
+        # A Gracenote-only lineup lists no game channel, so nothing is offered and the capability stays false.
+        self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
+        self.store_game(6000, streams=[{"provider": "fc1", "stream_id": "9"}])
+        self.mutate(lambda cfg: cfg["lineups"][0].update(guide="gracenote"))
+        self.assertIs(self.capabilities()["drm"], False)
 
     def test_kodi_output_off_reports_no_drm_capability(self):
         self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])

@@ -24,7 +24,7 @@ class MdnsTest(unittest.TestCase):
         packet = mdns.reply(self.cfg, _query("_coax._tcp.local"), "192.168.1.5")
         self.assertIsNotNone(packet)
         _, flags, qd, an, _, _ = struct.unpack(">HHHHHH", packet[:12])
-        self.assertEqual((flags, qd, an), (0x8400, 0, 4))
+        self.assertEqual((flags, qd, an), (0x8400, 1, 4))     # the question comes back with the answers
         self.assertIn(b"\x05_coax\x04_tcp\x05local", packet)
         self.assertIn(b"url=http://192.168.1.5:7780", packet)
         self.assertIn(b"path=/pvr/v1", packet)
@@ -41,7 +41,7 @@ class MdnsTest(unittest.TestCase):
         packet = mdns.reply(self.cfg, _query("_services._dns-sd._udp.local"), "192.168.1.5")
         self.assertIsNotNone(packet)
         _, _, qd, an, _, _ = struct.unpack(">HHHHHH", packet[:12])
-        self.assertEqual((qd, an), (0, 1))
+        self.assertEqual((qd, an), (1, 1))
         self.assertIn(b"_coax\x04_tcp", packet)
 
         # The instance answers SRV queries (and its host answers A queries).
@@ -57,12 +57,23 @@ class MdnsTest(unittest.TestCase):
         _, _, _, an, _, _ = struct.unpack(">HHHHHH", packet[:12])
         self.assertEqual(an, 1)
 
-    def test_ipv6_address_gets_aaaa_and_bracketed_url(self):
-        packet = mdns.reply(self.cfg, _query("_coax._tcp.local"), "fd00::5")
+    def test_base_url_is_what_is_advertised(self):
+        # coax always has a Base URL, and it is the address that reaches it: a Docker bridge card's own address
+        # (172.17.0.2) is not. The A record and the TXT url both name the Base URL's host.
+        packet = mdns.reply(self.cfg, _query("_coax._tcp.local"), "172.17.0.2")
         self.assertIsNotNone(packet)
-        self.assertIn(b"url=http://[fd00::5]:7780", packet)
-        self.assertIn(struct.pack(">H", mdns.TYPE_AAAA), packet)
-        self.assertIsNone(mdns.reply(self.cfg, _query("_coax._tcp.local"), "not-an-ip"))
+        self.assertIn(b"url=http://192.168.1.5:7780", packet)
+        self.assertIn(b"\xc0\xa8\x01\x05", packet)          # A record 192.168.1.5
+        self.assertIn(struct.pack(">H", mdns.TYPE_A), packet)
+        self.assertNotIn(struct.pack(">H", 28), packet)        # never AAAA: coax serves HTTP on IPv4
+        # A Base URL that is a name still goes in the url; the address record falls back to the querying card.
+        named = {"server": {"base_url": "https://coax.example.com", "port": 7780}}
+        packet = mdns.reply(named, _query("_coax._tcp.local"), "10.0.0.9")
+        self.assertIn(b"url=https://coax.example.com", packet)
+        self.assertIn(b"\x0a\x00\x00\x09", packet)
+        # An address coax cannot put in a record at all leaves no answer rather than a broken one.
+        self.assertIsNone(mdns.reply(self.cfg, _query("_coax._tcp.local"), ""))
+        self.assertIsNone(mdns.reply({"server": {}}, _query("_coax._tcp.local"), "not-an-ip"))
 
     def test_compression_pointer_loop_is_rejected(self):
         # A question name made of a compression pointer to itself must not recurse or hang.
@@ -76,6 +87,20 @@ class MdnsTest(unittest.TestCase):
     def test_port_from_server_or_base_url(self):
         cfg = {"server": {"base_url": "", "port": 9000}}
         self.assertIn(b"url=http://10.0.0.2:9000", mdns.reply(cfg, _query("_coax._tcp.local"), "10.0.0.2"))
+
+    def test_a_legacy_query_gets_its_id_and_question_back_plain(self):
+        # RFC 6762 6.7: a query from another port is answered to that port with its own id, its question, and no
+        # cache-flush bits. A query from the mDNS port keeps id 0 and may replace a cached copy.
+        legacy = struct.pack(">HHHHHH", 0x1234, 0, 1, 0, 0, 0) + _name("_coax._tcp.local") + struct.pack(">HH", mdns.TYPE_PTR, 1)
+        packet = mdns.reply(self.cfg, legacy, "192.168.1.5", cache_flush=False)
+        qid, _flags, qd, an, _, _ = struct.unpack(">HHHHHH", packet[:12])
+        self.assertEqual((qid, qd, an), (0x1234, 1, 4))
+        self.assertIn(packet[12:12 + len(_name("_coax._tcp.local")) + 4], packet)
+        self.assertNotIn(struct.pack(">H", mdns.CACHE_FLUSH), packet)
+        # A query from the mDNS port keeps id 0 (mDNS never sets one): the records may replace a cached copy.
+        packet = mdns.reply(self.cfg, _query("_coax._tcp.local"), "192.168.1.5")
+        self.assertEqual(struct.unpack(">H", packet[:2])[0], 0)
+        self.assertIn(struct.pack(">H", mdns.CACHE_FLUSH), packet)
 
 
 if __name__ == "__main__":

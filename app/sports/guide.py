@@ -46,7 +46,7 @@ import re
 from . import common, taxonomy
 
 LIMIT = 100          # the default; a config's sports.game_limit overrides it
-FIRST, LAST = 6000, 6499         # the reserved pool (D5, 500 numbers)
+FIRST, LAST = 6000, 6599         # the reserved pool (D5): two days of the largest cap (300) at 600 numbers
 AHEAD = 24 * 3600                # a game's channel appears this long before its start
 WINDOW = 24 * 3600               # a fight card's parts start within half this
 OVERTIME = int(common.OVERTIME.total_seconds())

@@ -1149,6 +1149,7 @@ async function disconnectJellyfin() {
     }
   }
   drawRail();   // the switch changed after the click's own redraw (the request was still out), so the DVR badge follows here
+  drawOutputControls();   // ...and so does the Outputs board's Jellyfin tile
   invalidate("config");
   jfc = null;
   drawJfConnect();

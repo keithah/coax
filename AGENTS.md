@@ -65,10 +65,12 @@ app/
                      it has coax by M3U, so a tuner source would list every channel twice. A taken port leaves
                      coax running without that listener. Found on its own only with docker-compose.discovery.yml
                      or docker-compose.vpn-discovery.yml (listen-only macvlan card at the LAN broadcast address)
-  mdns.py            `_coax._tcp.local` by mDNS/DNS-SD: one responder on UDP 5353 (IPv4, and IPv6 where the host has
-                     it) answering the service, instance, host and service-enumeration queries with a TXT
-                     `url=http://<the querier's local address>:<port>` and `path=/pvr/v1`, so LAN apps (the Kodi
-                     add-on) find coax. Like the tuner listeners, it needs one of the discovery compose files
+  mdns.py            `_coax._tcp.local` by mDNS/DNS-SD: one responder on UDP 5353 (IPv4, and IPv6 answered with
+                     the same records) answering the service, instance, host and service-enumeration queries with
+                     the Base URL in TXT `url` (the address Settings says reaches coax: a card's own address is
+                     unreachable on Docker's bridge) and `path=/pvr/v1`, so LAN apps (the Kodi add-on) find coax.
+                     Answers go unicast to the querier, as the SSDP listener's do. Like the tuner listeners, it
+                     needs one of the discovery compose files
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input

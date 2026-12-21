@@ -16,7 +16,7 @@ from app.guide import xmltv
 
 log = logging.getLogger("coax.pvr")
 
-# Game channels keep their pool number (6000-6499); their PVR uid is 1_000_000_000 + that
+# Game channels keep their pool number (6000-6599); their PVR uid is 1_000_000_000 + that
 # number: a synthetic reserved range, disjoint from config channel ids (validated
 # <= 10**9) and from the sports per-game channel_id counter (900000000 up, int32-safe).
 GAME_UID_BASE = 1_000_000_000
@@ -472,8 +472,9 @@ def capabilities(cfg, catalogs=None):
     referenced by NO channel deliberately does not count: the capability must describe what
     Kodi will actually be offered, and scanning every enabled provider's whole catalog on
     each capabilities call was unbounded work for a stream nobody can tune. FairPlay never
-    counts: it is not in the emittable KEY_SYSTEMS map. Dormant in production: no catalog
-    or ref carries a complete block today.
+    counts: it is not in the emittable KEY_SYSTEMS map. Game channels count too: they are
+    offered by channels() from app.sports.channels (never in cfg["channels"]), so a lineup
+    that carries games can hand Kodi one.
     Deferred: Option 2 coax-proxied short manifest/license URLs, if ever needed.
     """
     drm = False
@@ -513,4 +514,32 @@ def capabilities(cfg, catalogs=None):
             if _complete_drm(merged) is not None:
                 drm = True
                 break
+        if not drm:
+            drm = _game_drm(cfg, lookup)
     return {"recorder": "none", "recordings": False, "timers": False, "drm": drm}
+
+
+def _game_drm(cfg, lookup):
+    """Whether a live game channel an enabled lineup carries is handed to Kodi with complete DRM data: the same
+    merge and predicate the config channels above are judged by. A game channel comes from
+    app.sports.channels and never from cfg["channels"], so the loop above cannot see it."""
+    output = _output(None)
+    if not any(output.carries_games(lu) and not output.lineup_direct_hls(cfg, lu.get("id"))
+               for lu in (cfg or {}).get("lineups") or []
+               if isinstance(lu, dict) and lu.get("enabled") is not False):
+        return False
+    try:
+        from app.sports import channels as game_channels
+        games = game_channels.channels(cfg)
+    except Exception:  # noqa: BLE001 - a bug in the sports code never flips the capability
+        log.warning("pvr: game channel lookup failed for capabilities", exc_info=True)
+        return False
+    for ch in games:
+        try:
+            merged, _ref = _merged_stream(cfg, ch, lookup)
+        except Exception:  # noqa: BLE001 - a channel whose lookup fails never flips the capability
+            log.warning("pvr: merged stream lookup failed for a game channel", exc_info=True)
+            continue
+        if _complete_drm(merged) is not None:
+            return True
+    return False

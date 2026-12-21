@@ -1,9 +1,12 @@
 """mDNS (DNS-SD) advertisement for coax on the LAN: _coax._tcp.local.
 
-Kodi and other apps browse this name, then read the TXT url (http://<ip>:<port>) or the SRV/A/AAAA records.
-One responder answers every query on UDP 5353 over IPv4 and IPv6 (where the host has IPv6 multicast). It runs on
-all network cards (like the HDHomeRun/SSDP listeners) and stops without noise when the port is taken or no card
-can join the multicast group.
+Kodi and other apps browse this name, then read the TXT url (coax's Base URL) or the SRV/A records. One responder
+answers every query on UDP 5353 over IPv4 (and IPv6, answered with the same IPv4 address: coax's HTTP server
+listens on IPv4). It runs on all network cards (like the HDHomeRun/SSDP listeners) and stops without noise when the
+port is taken or no card can join the multicast group.
+
+Answers go unicast to whoever asked, as the SSDP listener answers: the discovery compose files give coax a
+listen-only card whose only address is the LAN's broadcast address, so it hears the query and has no route back.
 """
 
 import ipaddress
@@ -20,7 +23,7 @@ log = logging.getLogger("coax.mdns")
 SERVICE = "_coax._tcp.local"
 SERVICES = "_services._dns-sd._udp.local"
 GROUP, GROUP6, PORT = "224.0.0.251", "ff02::fb", 5353
-TYPE_A, TYPE_PTR, TYPE_TXT, TYPE_AAAA, TYPE_SRV, TYPE_ANY = 1, 12, 16, 28, 33, 255
+TYPE_A, TYPE_PTR, TYPE_TXT, TYPE_SRV, TYPE_ANY = 1, 12, 16, 33, 255
 CLASS_IN = 1
 CACHE_FLUSH = 0x8001
 TTL = 120
@@ -58,22 +61,29 @@ def _read_name(data, pos):
     return None, pos
 
 
-def query_names(packet):
-    """[(name, qtype)] of a DNS query, lower cased; [] when the packet is not a query."""
+def parse_query(packet):
+    """(id, [(name, qtype)], the question section's bytes) of a DNS query, names lower cased; None when the packet
+    is not a query or cannot be read."""
     if len(packet) < 12:
-        return []
-    _, flags, qd, _, _, _ = struct.unpack(">HHHHHH", packet[:12])
+        return None
+    qid, flags, qd, _, _, _ = struct.unpack(">HHHHHH", packet[:12])
     if flags & 0x8000 or qd == 0 or qd > 64:
-        return []
+        return None
     out, pos = [], 12
     for _ in range(qd):
-        name, pos = _read_name(packet, pos)
-        if name is None or pos + 4 > len(packet):
-            return []
-        qtype, _qclass = struct.unpack(">HH", packet[pos:pos + 4])
-        pos += 4
+        name, end = _read_name(packet, pos)
+        if name is None or end + 4 > len(packet):
+            return None
+        qtype, _qclass = struct.unpack(">HH", packet[end:end + 4])
+        pos = end + 4
         out.append((name.lower(), qtype))
-    return out
+    return qid, out, packet[12:pos]
+
+
+def query_names(packet):
+    """[(name, qtype)] of a DNS query, lower cased; [] when the packet is not a query."""
+    parsed = parse_query(packet)
+    return parsed[1] if parsed else []
 
 
 def _rr(name, rtype, rclass, ttl, rdata):
@@ -115,118 +125,127 @@ def _port(config):
         return 7780
 
 
-def reply(config, packet, ip):
-    """The mDNS answer packet for one query from ip (IPv4 or IPv6), or None when no answer is needed."""
+def _advert(config, probe):
+    """(url, the IPv4 address to name, or None) coax advertises: its Base URL, the address Settings says reaches
+    it (required for coax's own playlists, and the only reachable one when coax sits on Docker's bridge network),
+    else http://<the card that reaches this querier>:<port>."""
+    base = str(((config or {}).get("server") or {}).get("base_url") or "").strip().rstrip("/")
+    try:
+        probe_addr = ipaddress.IPv4Address(probe or "")
+    except ipaddress.AddressValueError:
+        probe_addr = None
+    if base:
+        try:
+            found = ipaddress.IPv4Address(urlsplit(base).hostname or "")
+        except (ValueError, ipaddress.AddressValueError):
+            found = None     # a name: the url carries it, and the A record falls back to the querying card
+        return base, found or probe_addr
+    if probe_addr is None:
+        return "", None      # no Base URL and no IPv4 card: nothing a client could reach
+    return "http://%s:%d" % (probe, _port(config)), probe_addr
+
+
+def reply(config, packet, ip, cache_flush=True):
+    """The mDNS answer packet for one query asked of ip (the card that reaches the querier), or None when no
+    answer is needed.
+
+    cache_flush: the records may replace a cached copy (a query sent from the mDNS port, which is a multicast
+    answer). A legacy query, from another port, gets its own id and question back and plain IN records, as
+    RFC 6762 asks."""
     try:
         if not ip:
             return None
-        try:
-            addr = ipaddress.ip_address(ip)
-        except ValueError:
+        parsed = parse_query(packet)
+        if parsed is None:
             return None
-        names = query_names(packet)
-        if not names:
-            return None
+        qid, names, question = parsed
         port = _port(config)
+        url, told = _advert(config, ip)
+        if not url:
+            return None
         label = _instance()
         instance = "%s.%s" % (label, SERVICE)
         host = "coax-%08x.local" % (zlib.crc32(instance.encode("utf-8")) & 0xFFFFFFFF)
-        txt = _txt({"url": "http://%s:%d" % ("[%s]" % addr.compressed if addr.version == 6 else addr.compressed, port),
-                    "path": "/pvr/v1", "name": label, "version": "1"})
+        txt = _txt({"url": url, "path": "/pvr/v1", "name": label, "version": "1"})
         srv = struct.pack(">HHH", 0, 0, port) + _name(host)
-        address_rr = _rr(host, TYPE_AAAA if addr.version == 6 else TYPE_A, CACHE_FLUSH, TTL, addr.packed)
+        rclass = CACHE_FLUSH if cache_flush else CLASS_IN
+        # An A record and never AAAA: coax's HTTP server listens on IPv4, so an IPv6 address would be a URL no
+        # client could play.
+        address_rr = _rr(host, TYPE_A, rclass, TTL, told.packed) if told is not None else None
         records, seen = [], set()
 
         def add(record, key):
-            if key not in seen:
+            if record is not None and key not in seen:
                 seen.add(key)
                 records.append(record)
 
         for name, qtype in names:
             if name == SERVICE and qtype in (TYPE_PTR, TYPE_ANY):
                 add(_rr(SERVICE, TYPE_PTR, CLASS_IN, TTL, _name(instance)), ("ptr", SERVICE))
-                add(_rr(instance, TYPE_SRV, CACHE_FLUSH, TTL, srv), ("srv", instance))
-                add(_rr(instance, TYPE_TXT, CACHE_FLUSH, TTL, txt), ("txt", instance))
+                add(_rr(instance, TYPE_SRV, rclass, TTL, srv), ("srv", instance))
+                add(_rr(instance, TYPE_TXT, rclass, TTL, txt), ("txt", instance))
                 add(address_rr, ("addr", host))
             elif name == SERVICES and qtype in (TYPE_PTR, TYPE_ANY):
                 add(_rr(SERVICES, TYPE_PTR, CLASS_IN, TTL, _name(SERVICE)), ("services", SERVICES))
             elif name == instance.lower() and qtype in (TYPE_SRV, TYPE_TXT, TYPE_ANY):
-                add(_rr(instance, TYPE_SRV, CACHE_FLUSH, TTL, srv), ("srv", instance))
-                add(_rr(instance, TYPE_TXT, CACHE_FLUSH, TTL, txt), ("txt", instance))
-            elif name == host.lower() and qtype in (TYPE_A, TYPE_AAAA, TYPE_ANY):
+                add(_rr(instance, TYPE_SRV, rclass, TTL, srv), ("srv", instance))
+                add(_rr(instance, TYPE_TXT, rclass, TTL, txt), ("txt", instance))
+            elif name == host.lower() and qtype in (TYPE_A, TYPE_ANY):
                 add(address_rr, ("addr", host))
         if not records:
             return None
-        return struct.pack(">HHHHHH", 0, 0x8400, 0, len(records), 0, 0) + b"".join(records)
+        return struct.pack(">HHHHHH", qid, 0x8400, len(names), len(records), 0, 0) + question + b"".join(records)
     except Exception:  # noqa: BLE001 - one bad packet never ends discovery
         log.exception("mDNS reply failed")
         return None
 
 
 def _local_ip(address):
+    """The IPv4 address of the card that reaches this querier, else the one with the default route; "" when
+    neither (a host with no IPv4 at all)."""
+    probe = None
     try:
         probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        probe.connect(address)      # the card that reaches this client is the card we advertise
+        probe.connect((address[0], 9))      # a route lookup, no packet: the card that reaches this client
         ip = probe.getsockname()[0]
-        probe.close()
     except OSError:
-        ip = None
+        ip = ""
+    finally:
+        if probe is not None:
+            probe.close()
     if not ip or ip.startswith("127.") or ip.startswith("169.254."):
-        ip = _fallback_ip(address)
+        ip = _default_ip()
     return ip
 
 
-def _local_ip6(address, scope):
-    try:
-        probe = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
-        probe.connect((address, PORT, 0, scope))
-        ip = probe.getsockname()[0]
-        probe.close()
-    except OSError:
-        return None
-    if not ip or ip.startswith("::1") or ip == "::" or ip.lower().startswith("fe80:"):
-        return None   # a link-local URL needs a zone the TXT record cannot carry safely
-    return ip
-
-
-def serve(sock, get_config, family=socket.AF_INET):
-    while True:
-        try:
-            data, address = sock.recvfrom(9000)
-            cfg = get_config() or {}
-            if family == socket.AF_INET6:
-                ip = _local_ip6(address[0], address[3] if len(address) > 3 else 0)
-            else:
-                ip = _local_ip(address)
-            answer = reply(cfg, data, ip)
-            if answer:
-                if address[1] == PORT:
-                    # Standard mDNS: multicast replies for queries sent from 5353.
-                    try:
-                        if family == socket.AF_INET6:
-                            sock.sendto(answer, (GROUP6, PORT, 0, address[3] if len(address) > 3 else 0))
-                        else:
-                            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
-                            sock.sendto(answer, (GROUP, PORT))
-                    except OSError:
-                        sock.sendto(answer, address)
-                else:
-                    sock.sendto(answer, address)
-        except OSError:
-            continue
-        except Exception:  # noqa: BLE001 - one bad request never ends the responder
-            log.exception("mDNS listener failed")
-
-
-def _fallback_ip(address):
+def _default_ip():
+    """The IPv4 address of the card with the default route; "" when there is none."""
+    probe = None
     try:
         probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         probe.connect((GROUP, PORT))
         ip = probe.getsockname()[0]
-        probe.close()
-        return ip
     except OSError:
-        return address[0]
+        return ""
+    finally:
+        if probe is not None:
+            probe.close()
+    return "" if ip.startswith("127.") else ip
+
+
+def serve(sock, get_config):
+    while True:
+        try:
+            data, address = sock.recvfrom(9000)
+            cfg = get_config() or {}
+            answer = reply(cfg, data, _local_ip(address), cache_flush=address[1] == PORT)
+            if answer:
+                # Unicast to the querier, as the SSDP listener answers: see the module docstring.
+                sock.sendto(answer, address)
+        except OSError:
+            continue
+        except Exception:  # noqa: BLE001 - one bad request never ends the responder
+            log.exception("mDNS listener failed")
 
 
 def _start_ipv6(store):
@@ -256,8 +275,7 @@ def _start_ipv6(store):
         if not joined:
             sock.close()
             return None
-        threading.Thread(target=serve, args=(sock, store.get, socket.AF_INET6),
-                         name="mDNS discovery IPv6", daemon=True).start()
+        threading.Thread(target=serve, args=(sock, store.get), name="mDNS discovery IPv6", daemon=True).start()
         return sock
     except (OSError, AttributeError) as exc:
         if sock is not None:

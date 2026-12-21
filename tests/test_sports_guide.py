@@ -342,7 +342,10 @@ class GuideTest(unittest.TestCase):
                 dict(game("first", NOW + 24 * H), league={"name": "NFL"}),
                 dict(game("second", NOW + 32 * H), league={"name": "NFL"})]
         plan = guide.plan(rows, cfg(("league", "l/epl")), NOW, held={"held": 6200})
-        self.assertEqual([plan[g["key"]]["channel"] for g in rows], [6200, 6201, 6202])
+        numbers = [plan[g["key"]]["channel"] for g in rows]
+        self.assertEqual(numbers[0], 6200)          # held: it keeps its number
+        self.assertGreater(numbers[1], 6200)        # the next league's block starts above it...
+        self.assertLess(numbers[1], numbers[2])     # ...and its own kickoffs stay in order
 
     def test_held_numbers_never_move(self):
         # late holds 6000 (stored); a team follow brings in an earlier game already in its window: it takes 6001

@@ -903,7 +903,9 @@ def _inspect_manifest_text(text):
 def _read_manifest(provider, absolute, end, label):
     """One bounded manifest read: (text, final_url, outcome error or None)."""
     try:
-        resp = get(absolute, provider, label=label, deadline=end, stream=True)
+        # sensitive_url: a manifest and a variant carry signed credentials in their path or query, so a
+        # retry warning names the exception and not the URL.
+        resp = get(absolute, provider, label=label, deadline=end, stream=True, sensitive_url=True)
     except ProviderError as exc:
         status = _paired_status(exc)
         # net.get already retries RETRY_STATUSES internally; a ProviderError still naming one means every

@@ -449,13 +449,17 @@ async function reload() {
   const fx = st.focus;
   const askedAt = asks;   // a newer search supersedes this reload's search answer (CodeRabbit review)
   const [d, b, t, f] = await Promise.all([
-    day ? api.sportsDay(day.date, day.sport, st.offseason).catch(() => day) : null,
+    day ? api.sportsDay(day.date, day.sport, st.offseason).then((x) => ({ day: x, fresh: true }), () => ({ day, fresh: false })) : null,
     st.browse ? api.sportsBrowse(st.browse.sport, st.offseason).catch(() => st.browse) : null,
     fx?.data ? (fx.kind === "league" ? api.sportsLeague(fx.key) : api.sportsTeam(fx.key)).catch(() => fx.data) : null,
     st.q ? api.sportsSearch(st.q, st.offseason).catch(() => st.found) : null,
   ]);
-  // a day or sport picked while this was asking stays: the answer here is of the old one
-  if (d && st.day === day) { st.day = d; st.counter = d.counter || st.counter; st.status = d.status || st.status; }
+  // a day or sport picked while this was asking stays: the answer here is of the old one. A day that failed to
+  // load keeps the counter and status as they are: the limit saved a moment ago is the server's, not the answer's.
+  if (d && st.day === day) {
+    st.day = d.day;
+    if (d.fresh) { st.counter = d.day.counter || st.counter; st.status = d.day.status || st.status; }
+  }
   if (b && st.browse?.sport === b.sport) st.browse = b;
   if (t && st.focus === fx) fx.data = t;
   if (f && askedAt === asks) st.found = f;

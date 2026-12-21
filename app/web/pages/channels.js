@@ -1681,7 +1681,7 @@ function positionalLineups() {
   return positional;
 }
 // The channels whose stored numbers a renumber must not duplicate: the targets and every other
-// channel sharing a lineup with one, plus the live game rows of those lineups (6000-6499, not
+// channel sharing a lineup with one, plus the live game rows of those lineups (6000-6599, not
 // config channels, but in a stored-number lineup one can hold the number being assigned). Game
 // rows ride as holders in the shape numberClashes reads; positional lineups filter them out there.
 function autoNumberNear(ids) {
