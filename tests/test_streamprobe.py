@@ -34,6 +34,17 @@ class FormatTest(unittest.TestCase):
     def test_missing_audio_on_the_other_stream_differs(self):
         self.assertFalse(streamprobe.same(H264, {"video": H264["video"]}))
 
+    def test_a_field_the_sample_could_not_read_is_not_a_difference(self):
+        # A short sample often lists the audio codec and no rate or layout: fmtprobe leaves out what it could not
+        # read, and an unknown field must not refuse a switch the player would have survived.
+        self.assertTrue(streamprobe.same(H264, dict(H264, audio="AAC-LC")))
+        self.assertTrue(streamprobe.same(dict(H264, audio="AAC-LC"), H264))
+        self.assertTrue(streamprobe.same(H264, dict(H264, video="H.264 · 1920x1080")))
+        # A field both describe still decides, and a stream with no audio at all is still a loss of sound.
+        self.assertFalse(streamprobe.same(H264, dict(H264, audio="HE-AAC")))
+        self.assertFalse(streamprobe.same(H264, dict(H264, audio="AAC-LC · 44.1 kHz stereo")))
+        self.assertFalse(streamprobe.same(H264, {"video": H264["video"]}))
+
 
 class PlaylistTest(unittest.TestCase):
     MASTER = ("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720\nlow.m3u8\n"
