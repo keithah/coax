@@ -595,6 +595,16 @@ class PassthroughSwitchProbeTest(unittest.TestCase):
         s.input_fmt = dict(self.CUR)
         return h, eng, s
 
+    def _spy(self):
+        """A probe that records its calls and answers a matching format. A spy, not a probe that raises: Hub.switch
+        treats a raise as a failed probe and switches anyway, so a raising probe cannot prove one was never called."""
+        calls = []
+
+        def probe(fmt, url, route):
+            calls.append((fmt, url, route))
+            return dict(self.SAME)
+        return probe, calls
+
     def test_a_matching_stream_switches(self):
         calls = []
 
@@ -660,49 +670,42 @@ class PassthroughSwitchProbeTest(unittest.TestCase):
 
     def test_transcoding_on_never_probes(self):
         cfg = config([provider("p1", 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
-
-        def probe(*a):
-            raise AssertionError("probed while transcoding is on")
-
+        probe, calls = self._spy()
         h, _, s = self._open(cfg, probe)
         h.switch(1, 0, "p2", "b")
         self.assertEqual(s.cur_key, ("p2", "b"))
+        self.assertEqual(calls, [], "probed while transcoding is on")
 
     def test_a_provider_that_transcodes_on_input_never_probes(self):
         p2 = dict(provider("p2", 1), transcode_input=True)
-
-        def probe(*a):
-            raise AssertionError("probed while the new engine transcodes")
-
+        probe, calls = self._spy()
         h, _, s = self._open(self._cfg(provider("p1", 1), p2), probe)
         h.switch(1, 0, "p2", "b")
         self.assertEqual(s.cur_key, ("p2", "b"))
+        self.assertEqual(calls, [], "probed while the new engine transcodes")
 
     def test_before_any_video_never_probes(self):
-        def probe(*a):
-            raise AssertionError("probed before the player set its decoders up")
-
+        probe, calls = self._spy()
         h, _, s = self._open(self._cfg(), probe, reading=False)
         s.had_video = False
         h.switch(1, 0, "p2", "b")
         self.assertEqual(s.cur_key, ("p2", "b"))
+        self.assertEqual(calls, [], "probed before the player set its decoders up")
 
     def test_with_no_probed_format_now_never_probes(self):
-        def probe(*a):
-            raise AssertionError("probed with nothing to compare against")
-
+        probe, calls = self._spy()
         h, _, s = self._open(self._cfg(), probe, reading=False)
         s.input_fmt = {}
         h.switch(1, 0, "p2", "b")
         self.assertEqual(s.cur_key, ("p2", "b"))
+        self.assertEqual(calls, [], "probed with nothing to compare against")
 
     def test_switching_to_the_stream_playing_never_probes(self):
-        def probe(*a):
-            raise AssertionError("probed its own stream")
-
+        probe, calls = self._spy()
         h, _, s = self._open(self._cfg(), probe, reading=False)
         h.switch(1, 0, "p1", "a")
         self.assertEqual(s.cur_key, ("p1", "a"))
+        self.assertEqual(calls, [], "probed its own stream")
 
     def test_disabling_the_playing_stream_stays_when_the_next_would_freeze(self):
         # Two lines: the format is read on the spare one, never on the line playing.
