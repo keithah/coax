@@ -5,8 +5,9 @@ answers every query on UDP 5353 over IPv4 (and IPv6, answered with the same IPv4
 listens on IPv4). It runs on all network cards (like the HDHomeRun/SSDP listeners) and stops without noise when the
 port is taken or no card can join the multicast group.
 
-Answers go unicast to whoever asked, as the SSDP listener answers: the discovery compose files give coax a
-listen-only card whose only address is the LAN's broadcast address, so it hears the query and has no route back.
+Answers go to whoever asked, as the SSDP listener answers: the discovery compose files give coax a listen-only card
+whose only address is the LAN's broadcast address, so it hears the query and has no route back. A query from the
+mDNS port is answered by multicast as well, so other listeners may cache it.
 """
 
 import ipaddress
@@ -233,15 +234,23 @@ def _default_ip():
     return "" if ip.startswith("127.") else ip
 
 
-def serve(sock, get_config):
+def serve(sock, get_config, multicast=(GROUP, PORT)):
     while True:
         try:
             data, address = sock.recvfrom(9000)
             cfg = get_config() or {}
             answer = reply(cfg, data, _local_ip(address), cache_flush=address[1] == PORT)
-            if answer:
-                # Unicast to the querier, as the SSDP listener answers: see the module docstring.
-                sock.sendto(answer, address)
+            if not answer:
+                continue
+            if address[1] == PORT:
+                # A query from the mDNS port expects a multicast answer (RFC 6762), so every listener may cache it.
+                # The unicast copy below is what actually reaches the querier on the discovery card, which has no
+                # route back to the LAN; a duplicate answer costs nothing.
+                try:
+                    sock.sendto(answer, multicast)
+                except OSError:
+                    pass
+            sock.sendto(answer, address)
         except OSError:
             continue
         except Exception:  # noqa: BLE001 - one bad request never ends the responder
@@ -275,7 +284,8 @@ def _start_ipv6(store):
         if not joined:
             sock.close()
             return None
-        threading.Thread(target=serve, args=(sock, store.get), name="mDNS discovery IPv6", daemon=True).start()
+        threading.Thread(target=serve, args=(sock, store.get, (GROUP6, PORT, 0, 0)),
+                         name="mDNS discovery IPv6", daemon=True).start()
         return sock
     except (OSError, AttributeError) as exc:
         if sock is not None:
