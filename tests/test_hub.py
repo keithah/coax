@@ -705,12 +705,47 @@ class PassthroughSwitchProbeTest(unittest.TestCase):
         self.assertEqual(s.cur_key, ("p1", "a"))
 
     def test_disabling_the_playing_stream_stays_when_the_next_would_freeze(self):
-        cfg = config([provider("p1", 1)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
+        # Two lines: the format is read on the spare one, never on the line playing.
+        cfg = config([provider("p1", 1, 1)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
         h, _, s = self._open(cfg, lambda *a: dict(self.DIFF))
         cfg["channels"][0]["streams"][0]["disabled"] = True
         self.assertIsNone(h.feed_disabled(1, "p1", "a"))
         self.assertEqual(s.cur_key, ("p1", "a"))
         self.assertFalse(s.closed)
+
+    def test_a_single_line_switch_is_never_probed(self):
+        # One line, playing: a sample would be a second connection on it, which a provider answers 509 to or, worse,
+        # drops the playing stream for. The switch goes ahead unchecked, as it did before the probe existed.
+        def probe(*a):
+            raise AssertionError("probed on the line that is playing")
+
+        cfg = config([provider("p1", 1)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
+        h, _, s = self._open(cfg, probe)
+        with self.assertLogs("coax.hub", level="INFO") as caught:
+            h.switch(1, 0, "p1", "b")
+        self.assertEqual(s.cur_key, ("p1", "b"))
+        self.assertIn("without a format check", "\n".join(caught.output))
+        used = {(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()}
+        self.assertEqual(used, {("p1", "l1"): 1})   # the session's own line, nothing else taken
+
+    def test_the_spare_line_is_read_and_given_back(self):
+        # Switching within one provider keeps the line playing, so the format is read on the provider's spare line,
+        # held for the length of the read so a tune cannot take it meanwhile, and given back afterwards.
+        calls = []
+
+        def probe(fmt, url, route):
+            calls.append((fmt, url, route))
+            self.assertEqual({(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()},
+                             {("p1", "l1"): 1, ("p1", "l2"): 1}, "the spare line is held while it is read")
+            return dict(self.SAME)
+
+        cfg = config([provider("p1", 1, 1)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
+        h, _, s = self._open(cfg, probe)
+        h.switch(1, 0, "p1", "b")
+        self.assertEqual(calls, [("hls", "fake://p1/l2/b", "")])
+        self.assertEqual((s.provider_id, s.line_id, s.cur_key), ("p1", "l1", ("p1", "b")))
+        self.assertEqual({(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()},
+                         {("p1", "l1"): 1, ("p1", "l2"): 0})
 
 
 if __name__ == "__main__":

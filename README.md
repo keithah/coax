@@ -1803,13 +1803,15 @@ it unblocks the stream at once. *Disabled* means you turned it off.
 
 - **Switch** moves playback to that stream right away. With transcoding off, coax probes the other stream's
   format first (one segment, or a few seconds of MPEG-TS) and keeps playing if its codec, resolution, frame rate
-  or audio format does not match the stream playing now, since the picture would freeze until a retune; a
-  stream whose format cannot be probed still switches, as before (see
+  or audio format does not match the stream playing now, since the picture would freeze until a retune. The
+  sample is read on a line of its own, never on the one playing: where the provider has no spare line, or the
+  Switch had to stop a browser *Watch* for its line, the switch goes ahead unchecked, as before, and a stream
+  whose format cannot be probed still switches (see
   [Offline placeholders and failover](#offline-placeholders-and-failover)).
 - **Disable** turns a stream off without removing it: it stays listed (dimmed), but coax never tunes it, never
   uses it as a backup and never moves it up. Disabling the stream that is playing moves the channel to the
-  next enabled stream at once (with transcoding off, coax probes that stream first and stays on the disabled
-  stream until the next tune when the switch would freeze the picture). Untick it to use the stream again. One stream of each channel always stays
+  next enabled stream at once (with transcoding off, when a spare line can be read, coax probes that stream
+  first and stays on the disabled stream until the next tune when the switch would freeze the picture). Untick it to use the stream again. One stream of each channel always stays
   enabled. The same checkbox is in the channel's stream editor on the *Channels* page.
 - **Drag** a stream by its grip (or focus the grip and press Alt with the up or down arrow) to change the
   channel's order. It is saved when you let go; the stream playing now keeps playing. The first enabled
@@ -1958,7 +1960,8 @@ stream, with transcoding off it keeps retrying the stream you tuned instead. A n
 best stream, so a blocked or recently failed stream is skipped then. **Switch** on the Status page still works:
 coax probes the other stream's format first and switches only when it matches the stream playing now (same
 codec, resolution, frame rate and audio format), so the picture does not freeze. Otherwise the Status page says
-why and playback stays where it is.
+why and playback stays where it is. The sample goes out on a line of its own: with one line per provider, or
+when the line had to be taken from a browser *Watch*, there is none to read it on and the switch is not checked.
 
 | Situation | What coax does |
 | --- | --- |
@@ -3677,7 +3680,7 @@ Common lines:
 - **Feeds with a different resolution, frame rate or audio format** freeze or upset the player at a switch
   when transcoding is off, which is why coax then switches on its own only before the first picture, and
   **Switch** probes the other stream first and refuses one whose format differs; a stream that cannot be
-  probed still switches. Transcoding hides
+  probed still switches, and one line per provider has nothing spare to read the sample on. Transcoding hides
   this.
 - **A drained reserve** only comes back on a retune unless transcoding is on (MPEG-TS can also top it up with
   a fresh connection).
