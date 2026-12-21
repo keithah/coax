@@ -2105,13 +2105,13 @@ class BackupRouteTest(unittest.TestCase):
                   "p2": {"warp": {"score": 0.50, "history": [0.50]}, "sf": {"score": 0.05, "history": [0.05]}}}
         hub = self._hub("p2", None, scores, self._endpoints())
         from app import egress as e
-        with mock.patch.object(e, "endpoint_for", lambda settings, pid=None: ("direct", None)):
+        with mock.patch.object(e, "endpoint_for", lambda settings, pid=None, kind=None: ("direct", None)):
             routes = dict(hub.backup_streams(1))
         self.assertEqual(routes.get("http://one.example/live/u1/11.ts"), "",
                          "\"\" is a real route (direct) and must not read as \"coax did not say\"")
 
 
-class LocationTest(unittest.TestCase):
+class ExitLocationTest(unittest.TestCase):
     """Where each panel is, and where each path leaves from."""
 
     def setUp(self):
