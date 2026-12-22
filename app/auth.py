@@ -410,13 +410,17 @@ class Devices:
     def rename(self, device_id, name):
         return self._set(device_id, "name", self._name(name))
 
+    def _keep(self, kept):
+        """Drop every other device: saved first, so one that could not be dropped on disk can be dropped again."""
+        _save(self.path, kept)
+        self.items = kept
+
     def revoke(self, device_id):
         """True when there was such a device."""
         with self.lock:
             found = self._find(device_id)
             if found:
-                del self.items[found]
-                _save(self.path, self.items)
+                self._keep({k: v for k, v in self.items.items() if k != found})
             return bool(found)
 
     def end_user(self, name):
@@ -426,8 +430,7 @@ class Devices:
             kept = {k: v for k, v in self.items.items()
                     if key not in (v["user"].casefold(), str(v.get("linked_by") or "").casefold())}
             if len(kept) != len(self.items):
-                self.items = kept
-                _save(self.path, self.items)
+                self._keep(kept)
 
 
 class Links:

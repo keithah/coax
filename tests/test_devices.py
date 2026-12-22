@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from app import audit
 from app import auth
@@ -65,6 +66,17 @@ class DeviceStoreTests(unittest.TestCase):
         self.devices.end_user("KEITH")
         for devices in (self.devices, auth.Devices(self.dir)):
             self.assertEqual([devices.lookup(t) for t in (t1, t2, t3)], [None] * 3)
+
+    def test_a_removal_that_could_not_be_saved_can_be_tried_again(self):
+        for remove in (lambda: self.devices.revoke(device_id), lambda: self.devices.end_user("Sam")):
+            device_id, token = self.devices.create("Sam", "Den TV", "tv", "viewer")
+            with mock.patch.object(auth, "_save", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    remove()
+            self.assertIsNotNone(self.devices.lookup(token))   # still listed, so it can be ended again
+            remove()
+            self.assertIsNone(self.devices.lookup(token))
+            self.assertIsNone(auth.Devices(self.dir).lookup(token))
 
     def test_the_account_that_linked_a_device_takes_it_along(self):
         _, moved = self.devices.create("Sam", "One", "tv", "admin")
