@@ -122,9 +122,10 @@ MATRIX = {
         "GET /api/config", "PUT /api/config", "GET /api/providers", "PUT /api/providers/p1", "POST /api/channels",
         "PUT /api/channels/1", "POST /api/lineups", "PUT /api/lineups/main", "POST /api/guide/add", "GET /api/sports",
         "POST /api/sports/guide", "POST /api/sports/record", "PUT /api/suggestions", "POST /api/automatch/start",
-        "POST /api/notifications/clear", "POST /api/egress/test", "POST /api/lineups/main/dvr",
+        "POST /api/notifications/clear", "GET /api/egress", "POST /api/lineups/main/dvr",
         "POST /api/lineups/main/jellyfin", "GET /api/backups", "POST /api/backups"],
     "admin": [
+        "POST /api/egress/test", "POST /api/egress/endpoint/test", "POST /api/egress/apply",   # provider logins go there
         "DELETE /api/channels/1", "POST /api/channels/bulk-delete", "DELETE /api/lineups/main",
         "DELETE /api/providers/p1", "DELETE /api/xmltv/sources/x1", "DELETE /api/backups/config-1.json",
         "POST /api/backups/config-1.json/restore",
@@ -349,6 +350,8 @@ class ManagerTests(ApiTestCase):
         for provider in body["providers"]:
             provider["lines"][0].update(username="evil", password="evil", search="x", replace="evil")
         body.update(access={"require_signin_at_home": False}, tunnel={"mode": "off"}, autosave_minutes=7)
+        body["egress"].update(enabled=True, mode="fixed", default_endpoint="x", endpoints=[   # provider logins would go there
+            {"id": "x", "kind": "direct", "socks": "evil.example:1080"}])
         body["jellyfin"].update(url="http://evil.example", token="evil", user="evil", api_key="evil")
         body["emby"].update(url="http://evil.example", api_key="evil")
         body["plex"].update(identity_url="http://evil.example")
@@ -359,14 +362,14 @@ class ManagerTests(ApiTestCase):
         self.assertNotIn(PASSWORD, json.dumps(answer))
         after = self.store.snapshot()
         self.assertEqual(after["autosave_minutes"], 7)
-        for key in ("access", "tunnel", "jellyfin", "emby", "plex", "providers", "channels", "lineups"):
+        for key in ("access", "tunnel", "egress", "jellyfin", "emby", "plex", "providers", "channels", "lineups"):
             self.assertEqual(after[key], before[key], key)
         self.assertEqual(after["xmltv_sources"][:2], before["xmltv_sources"])
         self.assertEqual(len(after["xmltv_sources"]), 3)
         self.assertNotIn("logins_hidden", after)
-        self.assertEqual(self.ask("PUT", "/api/config", {"jellyfin": None, "tunnel": None, "access": None})[0], 200)
+        self.assertEqual(self.ask("PUT", "/api/config", {"jellyfin": None, "tunnel": None, "access": None, "egress": None})[0], 200)
         after = self.store.snapshot()
-        for key in ("access", "tunnel", "jellyfin"):
+        for key in ("access", "tunnel", "egress", "jellyfin"):
             self.assertEqual(after[key], before[key], key)
 
     def test_a_managers_whole_config_save_deletes_nothing(self):

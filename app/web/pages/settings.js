@@ -25,7 +25,7 @@ const TABS = [
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
   ["access", "Access", "Accounts, linked devices and the Cloudflare Tunnel for reaching coax from outside"],
 ];
-if (!can("admin")) TABS.splice(TABS.findIndex(([id]) => id === "access"), 1);
+if (!can("admin")) for (const t of ["vpn", "access"]) TABS.splice(TABS.findIndex(([id]) => id === t), 1);
 let tab = (() => { try { let t = sessionStorage.getItem("coax.settings.tab"); if (t === "vod" || t === "dvr") t = "outputs"; return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
 
 let langs = { top: 0, languages: [] };

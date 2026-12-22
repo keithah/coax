@@ -1716,7 +1716,7 @@ class RoleUiTests(unittest.TestCase):
             + "console.log(JSON.stringify(TABS.map(([id]) => id)))"
         tabs = self.as_role("admin", script)
         self.assertIn("access", tabs)
-        self.assertEqual(self.as_role("manager", script), [t for t in tabs if t != "access"])
+        self.assertEqual(self.as_role("manager", script), [t for t in tabs if t not in ("vpn", "access")])
 
     def test_admin_controls_are_marked(self):
         marks = {

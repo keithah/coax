@@ -1395,9 +1395,9 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/dvr/backups/delete", "h_dvradm_backup_delete", "admin"),
         ("POST", r"/api/dvr/backups/restore", "h_dvradm_backup_restore", "admin"),
         ("POST", r"/api/dvr/backups/restore/upload", "h_dvradm_backup_upload", "admin"),
-        ("POST", r"/api/egress/test", "h_egress_test", "manager"),
-        ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test", "manager"),
-        ("POST", r"/api/egress/apply", "h_egress_apply", "manager"),
+        ("POST", r"/api/egress/test", "h_egress_test", "admin"),
+        ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test", "admin"),
+        ("POST", r"/api/egress/apply", "h_egress_apply", "admin"),
         ("GET", r"/api/egress", "h_egress_get", "manager"),
         ("GET", r"/api/guide", "h_guide", "viewer"),
         ("GET", r"/api/guide/sources", "h_guide_sources", "viewer"),
@@ -2903,6 +2903,7 @@ class Handler(BaseHTTPRequestHandler):
         """A settings save by an account below admin (body, changed in place): refuse a delete, a new provider and a
         moved one, and leave out what only an admin changes."""
         body.pop("access", None)
+        body.pop("egress", None)   # provider requests, logins included, go through its endpoints
         for key, fields in ADMIN_SETTINGS.items():
             if isinstance(body.get(key), dict):
                 for field in fields:

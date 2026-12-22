@@ -1094,7 +1094,8 @@ Stream ids, URLs and credentials never reach the browser.
   has no access. The first account must be an admin, and the last admin cannot be deleted or demoted.
 - Below admin, `hide_logins` / `shown_source` take the logins out of every provider and guide source (addresses keep
   their host only) and `keep_logins` / `_keep_for_admin` put the stored ones back on a save, refusing a new address, line or
-  provider (coax would send the stored login there) and any delete.
+  provider (coax would send the stored login there) and any delete. `egress` is the admin's too, its three POST routes
+  included: a provider request, login and all, goes through its endpoints.
 - On 7781, `Handler.parse_request` replaces `client_address` with `CF-Connecting-IP` when it is a valid address,
   so Status viewers, Watch, on demand plays and the audit all see the visitor. `/internal/` is refused on 7781.
 - Sessions survive a restart (`sessions.json`), last 30 days from last use, and end on logout, password change, role
