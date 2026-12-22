@@ -225,7 +225,7 @@ async function adoptZone() {
   } catch {}
 }
 
-// ---------- Signed-in user (only from outside the home network; local users never sign in) ----------
+// ---------- Signed-in user (nobody at home, unless Settings > Access asks for a sign-in there) ----------
 function showWho(me) {
   if (me.local || !me.user) return;
   const who = document.createElement("div");

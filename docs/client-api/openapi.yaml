@@ -105,6 +105,79 @@ paths:
                           kind: {$ref: "#/components/schemas/Kind"}
                   home: {type: boolean, description: "The request came from the home network or Tailscale."}
         "401": {$ref: "#/components/responses/Error"}
+  /client/v1/profiles:
+    get:
+      summary: The accounts a "Who's watching" screen lists.
+      description: |
+        Asked with a device's token, or without one at home while `signin_at_home` is false.
+      security: [{device: []}, {}]
+      responses:
+        "200":
+          description: Every account.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [name, role, pin]
+                  properties:
+                    name: {type: string}
+                    role: {$ref: "#/components/schemas/Role"}
+                    pin: {type: boolean, description: "True: switching to it needs its PIN."}
+        "401": {$ref: "#/components/responses/Error"}
+  /client/v1/profiles/select:
+    post:
+      summary: Switch this device to another profile, or at home get its first token.
+      description: |
+        With a token the device keeps it and becomes that profile. It never gets more than the role it was signed in
+        with: a profile above that needs a PIN, and `role` in the answer is what the device can do as it. Without a
+        token, at home while `signin_at_home` is false, it makes a device and returns its token.
+      security: [{device: []}, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string}
+                pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Required when the profile has one."}
+                device_name: {type: string, minLength: 1, maxLength: 64, description: "For a new device only."}
+                kind:
+                  description: For a new device only. Default home.
+                  $ref: "#/components/schemas/Kind"
+      responses:
+        "200":
+          description: The device is this profile now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device_id, user, role]
+                properties:
+                  token: {type: string, description: "For a new device only, returned this once."}
+                  device_id: {type: string}
+                  user: {type: string}
+                  role: {$ref: "#/components/schemas/Role"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403":
+          description: The PIN is missing or wrong, or the profile is above what this device can be. The token stays valid.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: No such profile.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429":
+          description: Ten wrong PINs from this address or this device in 15 minutes.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
 components:
   securitySchemes:
     device: {type: http, scheme: bearer}

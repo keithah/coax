@@ -1,4 +1,4 @@
-// The sign-in page for requests from outside the home network. Plain fetch, not api.js: a 401 there comes back here.
+// The sign-in page: for requests from outside the home network, and at home when Settings > Access says so. Plain fetch, not api.js: a 401 there comes back here.
 
 const form = document.getElementById("loginForm");
 const error = document.getElementById("loginError");

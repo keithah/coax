@@ -58,7 +58,7 @@ class IdentityTests(unittest.TestCase):
             self.assertTrue(clientapi.identity(self.dir)["id"])
 
 
-class ClientApiTests(ApiTestCase):
+class ClientApiCase(ApiTestCase):
     def setUp(self):
         super().setUp()
         self.app.users.add("Keith", PASSWORD)
@@ -80,9 +80,13 @@ class ClientApiTests(ApiTestCase):
             want = json.load(handle)
 
         def shape(value):
+            if isinstance(value, list):
+                return [shape(v) for v in value[:1]]
             return {k: shape(v) for k, v in value.items()} if isinstance(value, dict) else type(value)
         self.assertEqual(shape(answer), shape(want))
 
+
+class ClientApiTests(ClientApiCase):
     def test_server_is_open(self):
         with remote():
             status, answer = self.ask("GET", "/server")
@@ -195,6 +199,244 @@ class ClientApiTests(ApiTestCase):
         routes = {(m, re.sub(r"\([^)]*\)", "{}", p).replace("\\", "")) for m, p, *_ in servermod.Handler.ROUTES
                   if p.startswith("/client/")}
         self.assertEqual({(m, re.sub(r"\{[^}]*\}", "{}", p)) for m, p in found}, routes)
+
+
+class ProfileTests(ClientApiCase):
+    """Who's watching: the profiles, their PINs and what a switch may do."""
+    def setUp(self):
+        super().setUp()
+        self.app.users.add("Mia", PASSWORD, "manager")
+
+    def pick(self, token=None, name="Sam", **more):
+        return self.ask("POST", "/profiles/select", token, dict(more, name=name))
+
+    def role_of(self, token):
+        return self.ask("GET", "/me", token)[1]["role"]
+
+    def test_the_list(self):
+        self.app.users.set_pin("Keith", "2468")
+        want = [{"name": "Keith", "role": "admin", "pin": True}, {"name": "Sam", "role": "viewer", "pin": False},
+                {"name": "Mia", "role": "manager", "pin": False}]
+        status, answer = self.ask("GET", "/profiles")   # at home, nobody signed in
+        self.assertEqual((status, answer), (200, want))
+        self.assertAnswer(answer, "profiles")
+        token = self.login()[1]["token"]
+        cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create("Keith"))
+        with remote():
+            self.assertEqual(self.ask("GET", "/profiles", token), (200, want))
+            for headers in ({}, {"Cookie": cookie}):   # a browser's session is not a device
+                self.assertEqual(self.ask("GET", "/profiles", **headers)[0], 401)
+                self.assertEqual(self.ask("POST", "/profiles/select", body={"name": "Sam"}, **headers)[0], 401)
+
+    def test_a_pick_at_home_makes_a_home_device(self):
+        status, answer = self.pick(name="mia", device_name="Den TV")
+        self.assertEqual(status, 200, answer)
+        self.assertAnswer(answer, "profiles-select-home")
+        self.assertEqual((answer["user"], answer["role"]), ("Mia", "manager"))
+        device, = self.app.devices.list()
+        self.assertEqual((device["id"], device["user"], device["name"], device["kind"], device["cap"]),
+                         (answer["device_id"], "Mia", "Den TV", "home", "admin"))
+        self.assertEqual(self.role_of(answer["token"]), "manager")
+        row = next(r for r in self.events() if r["event"] == "device_added")
+        self.assertEqual((row["user"], row["name"], row["kind"], row["profile"]), ("local", "Den TV", "home", "Mia"))
+        self.assertNotIn(answer["token"], json.dumps(self.events()))
+        self.assertEqual(self.pick(kind="tv")[0], 200)   # no name: a made-up one
+        self.assertEqual(self.app.devices.list("Sam")[0]["kind"], "tv")
+
+    def test_a_pick_that_is_refused_makes_no_device(self):
+        self.app.users.set_pin("Keith", "2468")
+        for want, args in ((404, {"name": "nobody"}), (404, {"name": None}), (400, {"kind": "fridge"}),
+                           (400, {"device_name": "x" * 65}), (403, {"name": "Keith"}), (403, {"name": "Keith", "pin": "1111"}),
+                           (403, {"name": "Keith", "pin": 2468})):
+            status, answer = self.pick(**args)
+            self.assertEqual(status, want, args)
+            self.assertAnswer(answer, "error")
+        with mock.patch.object(self.app.users, "role", return_value="owner"):   # a stored role coax does not know
+            self.assertEqual(self.pick()[0], 403)
+        self.assertEqual(self.app.devices.list(), [])
+        self.assertEqual(self.pick(name="Keith", pin="2468")[0], 200)
+
+    def test_a_device_switches_profile(self):
+        token = self.pick(name="Keith")[1]["token"]
+        with remote():
+            status, answer = self.pick(token, "sam", device_name="ignored")
+            self.assertEqual(status, 200, answer)
+            self.assertAnswer(answer, "profiles-select-device")
+            self.assertEqual((answer["user"], answer["role"]), ("Sam", "viewer"))
+            self.assertEqual(self.role_of(token), "viewer")
+            self.assertEqual(self.pick(token, "Keith")[0], 200)   # its cap is still admin
+            self.assertEqual(self.role_of(token), "admin")
+        self.assertEqual(len(self.app.devices.list()), 1)
+
+    def test_a_switch_never_goes_above_the_devices_cap(self):
+        self.app.users.add("Pat", PASSWORD, "recorder")
+        token = self.login("Mia")[1]["token"]   # capped at manager
+        with remote():
+            self.assertEqual(self.pick(token, "Keith")[0], 403)
+            self.assertEqual(self.ask("GET", "/me", token)[1]["user"], "Mia")
+            self.app.users.set_pin("Keith", "2468")
+            self.assertEqual(self.pick(token, "Keith")[0], 403)
+            self.assertEqual(self.pick(token, "Keith", pin="1357")[0], 403)
+            self.assertEqual(self.ask("GET", "/me", token)[1]["user"], "Mia")
+            status, answer = self.pick(token, "Keith", pin="2468")
+            self.assertEqual((status, answer["user"], answer["role"]), (200, "Keith", "manager"))   # the cap still holds
+            self.assertEqual(self.role_of(token), "manager")
+            self.app.users.clear_pin("Keith")   # the PIN raised nothing for the next pick either
+            self.assertEqual(self.pick(token, "Pat")[0], 200)
+            self.assertEqual(self.pick(token, "Keith")[0], 403)
+
+    def test_an_account_deleted_during_the_pick_gets_no_device(self):
+        create = self.app.devices.create
+
+        def slow(*args):
+            made = create(*args)
+            self.app.users.delete("Sam")
+            return made
+        with mock.patch.object(self.app.devices, "create", slow):
+            self.assertEqual(self.pick()[0], 403)
+        self.assertEqual(self.app.devices.list(), [])
+
+    def test_wrong_pins_are_limited(self):
+        self.app.users.set_pin("Keith", "2468")
+        self.app.users.set_pin("Sam", "1111")
+        for i in range(auth.FAIL_LIMIT):   # no reset by a right PIN, a sign-in, a new device or a pick without one
+            token = self.pick(name="Mia")[1]["token"]
+            self.assertEqual(self.pick(name="Sam", pin="1111")[0], 200)
+            self.assertEqual(self.login("Keith")[0], 200)
+            self.assertEqual(self.pick(i % 2 and token or None, "Keith", pin="%04d" % i)[0], 403)
+            self.assertEqual(self.pick(token, "Keith")[0], 403)   # asking without a PIN is no guess
+        self.assertEqual(self.pick(name="Keith", pin="2468")[0], 429)
+        self.assertEqual(self.pick(token, "Keith", pin="2468")[0], 429)
+        self.assertEqual(self.pick(name="Mia")[0], 200)
+        self.assertEqual(self.login("Keith")[0], 200)   # the password sign-in has its own limit
+        failed = [r for r in self.events() if r["event"] == "login_failed"]
+        self.assertEqual({(r["name"], r["pin"]) for r in failed}, {("Keith", True)})
+        self.assertEqual(len(failed), auth.FAIL_LIMIT)
+        self.assertNotIn("2468", json.dumps(self.events()))
+
+    def test_wrong_pins_follow_the_device_to_another_address(self):
+        self.app.users.set_pin("Keith", "2468")
+        token = self.pick(name="Mia")[1]["token"]
+        for _ in range(auth.FAIL_LIMIT):
+            self.assertEqual(self.pick(token, "Keith", pin="1357")[0], 403)
+        self.app.pin_fails.clear("127.0.0.1")
+        for _ in range(auth.FAIL_LIMIT + 1):
+            self.assertEqual(self.pick(token, "Keith", pin="2468")[0], 429)
+        self.assertEqual(self.pick(name="Keith", pin="2468")[0], 200)   # what it was refused never locks its address
+
+    def test_pins(self):
+        users = self.app.users
+        for pin in ("123", "123456789", "12a4", "", None, 1234, "\u0661\u0662\u0663\u0664", "1234\n"):
+            with self.assertRaises(ValueError):
+                users.set_pin("Sam", pin)
+        self.assertFalse(users.check_pin("Sam", ""))   # no PIN is not an empty PIN
+        self.assertEqual(users.set_pin("sam", "0123"), "Sam")
+        self.assertEqual([users.check_pin(n, p) for n, p in (("SAM", "0123"), ("Sam", "123"), ("Sam", 123), ("nobody", "0123"))],
+                         [True, False, False, False])
+        with open(users.path) as handle:
+            stored = next(u for u in json.load(handle) if u["name"] == "Sam")["pin"]
+        self.assertTrue(stored.startswith("scrypt$"))
+        users.clear_pin("Sam")
+        self.assertFalse(users.check_pin("Sam", "0123"))
+
+    def test_an_account_sets_its_own_pin_and_an_admin_any(self):
+        def ask(method, name, user, body=None):
+            cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))
+            with remote():
+                return self.request(method, "/api/users/%s/pin" % name, body, headers={"Cookie": cookie})[:2]
+        self.assertEqual(ask("PUT", "sam", "Sam", {"pin": "1234"}), (200, {"pin": True}))
+        for method in ("PUT", "DELETE"):
+            for name in ("Sam", "Keith", "nobody"):
+                self.assertEqual(ask(method, name, "Mia", {"pin": "9999"})[0], 403)
+        self.assertTrue(self.app.users.check_pin("Sam", "1234"))
+        self.assertEqual(ask("DELETE", "Sam", "Sam"), (200, {"pin": False}))
+        self.assertEqual(ask("PUT", "Sam", "Keith", {"pin": "4321"})[0], 200)
+        self.assertEqual(ask("PUT", "Sam", "Keith", {"pin": "43"})[0], 400)
+        self.assertEqual(ask("PUT", "nobody", "Keith", {"pin": "4321"})[0], 404)
+        self.assertTrue(self.app.users.check_pin("Sam", "4321"))
+
+
+class HomeSignInTests(ClientApiCase):
+    """access.require_signin_at_home."""
+    MACHINE = ("/stream/nope.ts", "/output/m3u/main.m3u", "/output/m3u/nope.m3u", "/output/xmltv/main.xml", "/livetv/main.m3u",
+               "/livetv/nope.xml", "/hdhr/main/discover.json", "/discover.json", "/vod/p1/m/7.mkv", "/pvr/v1/lineups",
+               "/pvr/v1/capabilities", "/pvr/v1/nope", "/player_api.php?username=x&password=y", "/get.php?username=x&password=y",
+               "/live/x/y/999.ts", "/internal/channels/999", "/healthz")
+
+    def switch(self, on=True):
+        self.store.update(lambda cfg: cfg["access"].update(require_signin_at_home=on))
+
+    def test_off_nothing_changes(self):
+        self.assertIs(self.store.get()["access"]["require_signin_at_home"], False)
+        self.assertEqual(self.request("GET", "/api/config")[0], 200)
+        self.assertEqual(self.request("GET", "/")[0], 200)
+        self.assertEqual(self.ask("GET", "/me")[1]["user"], "local")
+
+    def test_on_home_signs_in(self):
+        self.switch()
+        for path in ("/api/config", "/api/users", "/client/v1/me", "/client/v1/profiles", "/client/v1/nope"):
+            self.assertEqual(self.request("GET", path)[0], 401, path)
+        self.assertEqual(self.ask("POST", "/profiles/select", body={"name": "Keith"})[0], 401)
+        self.assertEqual(self.request("PUT", "/api/config", {"access": {"require_signin_at_home": False}})[0], 401)
+        for path in ("/", "/app.js", "/stream/../index.html", "/stream/%2e%2e/index.html"):
+            self.assertIn(self.request("GET", path)[0], (302, 401), path)
+        self.assertEqual(self.request("GET", "/login.html")[0], 200)
+        self.assertEqual(self.app.devices.list(), [])
+        self.assertEqual(self.request("GET", "/api/auth/me")[1], {"user": None, "role": None, "local": False, "accounts": True})
+        self.assertEqual(self.ask("GET", "/server")[1]["signin_at_home"], True)
+
+    def test_on_an_account_works_at_home(self):
+        self.switch()
+        status, answer = self.login()   # a device
+        self.assertEqual(status, 200)
+        self.assertEqual(self.ask("GET", "/me", answer["token"])[1]["home"], True)
+        self.assertEqual(self.ask("GET", "/profiles", answer["token"])[0], 200)
+        res = self.request("POST", "/api/auth/login", {"name": "Keith", "password": PASSWORD})
+        cookie = {"Cookie": res[2].getheader("Set-Cookie").split(";")[0]}   # a browser
+        status, me, headers = self.request("GET", "/api/auth/me", headers=cookie)[:3]
+        self.assertEqual(me, {"user": "Keith", "role": "admin", "local": False, "accounts": True})
+        self.assertIn("Max-Age", headers.getheader("Set-Cookie"))   # kept 30 days from the last visit, as away from home
+        self.assertEqual(self.request("GET", "/api/config", headers=cookie)[0], 200)
+        sam = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create("Sam"))}
+        self.assertEqual(self.request("GET", "/api/config", headers=sam)[0], 403)
+        self.assertEqual(self.request("PUT", "/api/config", {"access": {"require_signin_at_home": False}}, headers=cookie)[0], 200)
+        self.assertEqual(self.request("GET", "/api/config")[0], 200)
+
+    def test_on_channels_dvr_and_the_other_machines_need_no_account(self):
+        off = [self.request("GET", path)[:2] for path in self.MACHINE]
+        self.assertIn(200, [status for status, _ in off])
+        self.switch()
+        for path, want in zip(self.MACHINE, off):
+            self.assertEqual(self.request("GET", path)[:2], want, path)
+            self.assertNotIn(want[0], (302, 401), path)
+
+    def test_no_accounts_no_sign_in(self):
+        self.switch()
+        self.app.users = auth.Users(tempfile.mkdtemp(dir=self.dir))   # users.json gone: nobody could get in
+        self.assertEqual(self.request("GET", "/api/config")[0], 200)
+        self.assertEqual(self.ask("GET", "/me")[1]["user"], "local")
+
+    def test_turning_it_on_needs_an_account(self):
+        on = {"access": {"require_signin_at_home": True}}
+        users, self.app.users = self.app.users, auth.Users(tempfile.mkdtemp(dir=self.dir))
+        status, answer = self.request("PUT", "/api/config", on)[:2]
+        self.assertEqual(status, 400)
+        self.assertIn("account", answer["error"])
+        self.assertIs(self.store.get()["access"]["require_signin_at_home"], False)
+        self.app.users = users
+        self.assertEqual(self.request("PUT", "/api/config", {"access": {"require_signin_at_home": "yes"}})[0], 400)
+        self.assertEqual(self.request("PUT", "/api/config", on)[0], 200)
+        self.assertIs(self.store.get()["access"]["require_signin_at_home"], True)
+
+    def test_a_restore_leaves_it_alone(self):
+        old = self.store.snapshot()
+        del old["access"]   # a backup from before the switch
+        self.switch()
+        self.store.replace(old)
+        self.assertIs(self.store.get()["access"]["require_signin_at_home"], True)
+        self.switch(False)
+        self.store.replace(dict(old, access={"require_signin_at_home": True}))
+        self.assertIs(self.store.get()["access"]["require_signin_at_home"], False)
 
 
 if __name__ == "__main__":

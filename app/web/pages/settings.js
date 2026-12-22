@@ -82,6 +82,7 @@ export async function mount(el) {
     port: cfg.server?.port ?? 7780,
     dvr: cfg.channels_dvr?.url || "",
     dvr_on: cfg.channels_dvr?.enabled !== false,
+    signin_home: cfg.access?.require_signin_at_home === true,
     kodi_on: cfg.kodi?.enabled !== false,
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
@@ -716,7 +717,7 @@ function drawRail() {
 
 function render() {
   const d = draft;
-  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. From outside your home network and Tailscale, coax asks for a sign-in (Access).</p></div></div>
+  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. Who has to sign in is set in Access.</p></div></div>
   <div class="set-layout">
   <nav class="set-rail" role="tablist" aria-label="Settings sections">${TABS.map(([id, name, desc]) => `<button role="tab" id="sTab-${id}" aria-controls="sForm" data-stab="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}"><span class="set-ri-name">${name}<span data-sbadge="${id}"></span></span><span class="set-ri-desc">${typeof desc === "function" ? desc() : desc}</span></button>`).join("")}</nav>
   <div class="stack" id="sForm" role="tabpanel" aria-labelledby="sTab-${tab}">
@@ -845,8 +846,11 @@ function render() {
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
 
-    <section class="card" data-tab="access"><div class="card-head"><div><h2>Accounts</h2><p class="faint small">Your home network and Tailscale never sign in. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with one of these accounts. What an account can do is its role. <b>Viewer</b> and <b>Recorder</b>: the Guide and Watch. <b>Manager</b>: everything except deleting, provider logins, restoring a backup, connecting other servers and this section. <b>Admin</b>: everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div><button type="button" class="btn btn-sm" data-acadd>${icon("plus")}Add account</button></div>
-      <div class="card-body stack" id="acList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Accounts</h2><p class="faint small">Your home network and Tailscale do not sign in unless you say so below. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with one of these accounts. What an account can do is its role. <b>Viewer</b> and <b>Recorder</b>: the Guide and Watch. <b>Manager</b>: everything except deleting, provider logins, restoring a backup, connecting other servers and this section. <b>Admin</b>: everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div><button type="button" class="btn btn-sm" data-acadd>${icon("plus")}Add account</button></div>
+      <div class="card-body stack" style="gap:14px">
+        <div class="stack" id="acList" style="gap:8px"><span class="skel" style="height:40px"></span></div>
+        <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" data-signinhome ${d.signin_home ? "checked" : ""}><span class="track"></span><span>Require sign-in at home</span></label>
+          <p class="faint small">Browsers and coax's own apps then sign in on your home network and Tailscale too, this browser included, so be sure you know an admin's password. Channels DVR, Kodi, Plex, IPTV apps at home and every playlist, guide and stream address keep working without an account. While this is off, anyone on your home network can do everything here and use any profile without a PIN.</p></div></div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account above.</p></div></div>
       <div class="card-body stack" id="tnBody" style="gap:14px"><span class="skel" style="height:40px"></span></div></section>
 
@@ -1574,6 +1578,8 @@ function wire() {
     } else if (t.matches("[data-out]")) {
       setOutputOn(t.dataset.out, t.checked);
       drawOutputControls();
+    } else if (t.matches("[data-signinhome]")) {
+      draft.signin_home = t.checked;
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
     } else if (t.matches("[data-alang]")) {
@@ -1763,6 +1769,8 @@ async function save() {
       server: { base_url: d.base_url.replace(/\/+$/, ""), port: d.port },
       channels_dvr: { url: d.dvr.replace(/\/+$/, ""), enabled: !!d.dvr_on },
       kodi: { enabled: !!d.kodi_on },
+      // Only when it was changed here: a page left open from before must not switch it back.
+      ...(d.signin_home !== (cfg.access?.require_signin_at_home === true) ? { access: { require_signin_at_home: d.signin_home } } : {}),
       transcode: d.transcode,
       transcode_dolby: !!d.transcode_dolby,
       plex_guide: { enabled: !!d.plex_guide },
@@ -2099,7 +2107,7 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.acapp != null) return appPasswordDialog(t.dataset.acapp, t.dataset.has === "1");
   if (t.dataset.acdel != null) {
     const name = t.dataset.acdel;
-    const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in from outside your home network.`, confirm: "Delete", danger: true });
+    const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in.`, confirm: "Delete", danger: true });
     if (!ok) return;
     try { await api.deleteUser(name); loadAccounts(); tunnelAccounts(); } catch (err) { toastError("Delete failed", err); }
     return;

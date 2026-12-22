@@ -68,6 +68,8 @@ TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here mus
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
               "/client/v1/server", "/client/v1/login")
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/")
+# What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
+MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/vod/", "/hdhr/", "/pvr/")
 # Xtream Codes routes carry their own login (an IPTV app sends no cookie); their handlers check it.
 XC_PATHS = ("/player_api.php", "/get.php", "/xmltv.php")
 HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   # the first lineup, typed without a path
@@ -274,6 +276,7 @@ class App:
         self.identity = clientapi.identity(store.data_dir)   # {"id", "key"}: only the id is ever sent
         self.fails = authmod.FailLimit()
         self.xc_fails = authmod.FailLimit()   # app password retries never lock the web sign-in
+        self.pin_fails = authmod.FailLimit()  # profile PINs, by address and by device; a sign-in never clears it
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
         self.refresh_lock = threading.Lock()
         self.refresh_results = {}   # provider id -> last result dict
@@ -1263,7 +1266,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # Routes: (method, regex, handler name, role). Groups become string arguments. role is the least an account needs
     # (auth.ROLES), "open" (no sign-in: the path is in OPEN_PATHS too) or "machine" (any account, or the login in an
-    # Xtream Codes address). At home every request is an admin.
+    # Xtream Codes address). At home every request is an admin, unless access.require_signin_at_home is on.
     ROUTES = [
         ("GET", r"/healthz", "h_healthz", "open"),
         ("POST", r"/api/auth/login", "h_auth_login", "open"),
@@ -1274,6 +1277,8 @@ class Handler(BaseHTTPRequestHandler):
         ("PUT", r"/api/users/([^/]{1,600})", "h_users_password", "admin"),   # 64 characters, up to 9 bytes each encoded
         ("DELETE", r"/api/users/([^/]{1,600})", "h_users_delete", "admin"),
         ("PUT", r"/api/users/([^/]{1,600})/role", "h_users_role", "admin"),
+        ("PUT", r"/api/users/([^/]{1,600})/pin", "h_users_pin", "viewer"),   # its own; an admin any
+        ("DELETE", r"/api/users/([^/]{1,600})/pin", "h_users_pin_clear", "viewer"),
         ("POST", r"/api/users/([^/]{1,600})/app-password", "h_users_app_new", "admin"),
         ("DELETE", r"/api/users/([^/]{1,600})/app-password", "h_users_app_revoke", "admin"),
         ("GET", r"/api/devices", "h_devices_list", "viewer"),
@@ -1283,6 +1288,8 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/client/v1/login", "h_client_login", "open"),
         ("POST", r"/client/v1/logout", "h_client_logout", "viewer"),
         ("GET", r"/client/v1/me", "h_client_me", "viewer"),
+        ("GET", r"/client/v1/profiles", "h_client_profiles", "viewer"),
+        ("POST", r"/client/v1/profiles/select", "h_client_profiles_select", "viewer"),
         ("GET", r"/api/audit", "h_audit", "admin"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
@@ -1498,7 +1505,7 @@ class Handler(BaseHTTPRequestHandler):
     def _identify(self):
         """Who is asking: a device by its token, local (LAN, Tailscale, loopback on the main port; no header is
         read) or a signed-in account. Sets self.user (None when not signed in), self.role (auth.ROLES), self.device
-        (None without a token) and self.via."""
+        (None without a token), self.via and self.trusted (at home, let in without a sign-in)."""
         if self.server.tunnel:
             self.via = "tunnel"
         elif authmod.is_local_ip(self.client_address[0]) \
@@ -1518,13 +1525,24 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(401, "this device is not signed in")
             self.user, self.role, self.device = device["user"], authmod.lower_role(role, device["cap"]), device
             return
-        if self.via == "local":
-            self.user, self.role = "local", "admin"
+        if self.via == "local" and not self._home_signs_in():
+            self.user, self.role, self.trusted = "local", "admin", True
             return
         user = self.app.sessions.user_for(self._cookie(authmod.COOKIE))
         # A session whose account is gone (deleted while it signed in) is no session.
         self.user = user if user and user in self.app.users.list() else None
         self.role = self.app.users.role(self.user) if self.user else None
+
+    def _home_signs_in(self):
+        """True when this request needs a sign-in on the home network too (Settings > Access)."""
+        # No accounts (users.json lost or not made yet): nobody could sign in to add one, so home stays open.
+        if not (self.app.store.get().get("access") or {}).get("require_signin_at_home") or self.app.users.empty():
+            return False
+        path = urllib.parse.urlsplit(self.path).path
+        # Also as the file server will read it: "/stream/../index.html" is the web UI.
+        machine = path.startswith(MACHINE_PREFIXES) and posixpath.normpath(
+            urllib.parse.unquote(path)).startswith(MACHINE_PREFIXES)
+        return not (machine or path in XC_PATHS or re.fullmatch(XC_LIVE, path) or re.fullmatch(HDHR_ROOT, path))
 
     def _check_role(self, name, need):
         """Refuse a request below the matched route's role, before its handler runs."""
@@ -1580,6 +1598,7 @@ class Handler(BaseHTTPRequestHandler):
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
         is_api = path.startswith(("/api/", "/pvr/v1/", "/client/")) or path == "/pvr/v1"
         self.user, self.role, self.device, self.via, self.status_sent, routed = None, None, None, "local", None, False
+        self.trusted = False
         try:
             self.connection.settimeout(REQUEST_TIMEOUT)   # streaming handlers raise it via _stream_socket()
         except OSError:
@@ -1591,8 +1610,7 @@ class Handler(BaseHTTPRequestHandler):
                 urllib.parse.unquote(path)).startswith(OPEN_PREFIXES))
             is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
-                if method in ("GET", "HEAD") and not is_api and not path.startswith(("/internal/", "/stream/",
-                                                                                    "/output/", "/livetv/", "/vod/", "/hdhr/", "/pvr/")) \
+                if method in ("GET", "HEAD") and not is_api and not path.startswith(MACHINE_PREFIXES) \
                         and re.fullmatch(HDHR_ROOT, path) is None:
                     self.send_response(302)
                     self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
@@ -1836,9 +1854,9 @@ class Handler(BaseHTTPRequestHandler):
             "Cache-Control": "no-store", "Set-Cookie": "%s=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" % authmod.COOKIE})
 
     def h_auth_me(self):
-        body = {"user": self.user, "role": self.role, "local": self.via == "local",
-                "accounts": not self.app.users.empty()}
-        token = self._cookie(authmod.COOKIE) if self.user and self.via != "local" else None
+        local = self.trusted or (self.device is not None and self.via == "local")   # no browser sign-in to end or renew
+        body = {"user": self.user, "role": self.role, "local": local, "accounts": not self.app.users.empty()}
+        token = self._cookie(authmod.COOKIE) if self.user and not local else None
         if not token:
             return body
         # Every page load asks this, so the browser keeps the cookie 30 days from the last visit, like the server.
@@ -1882,6 +1900,21 @@ class Handler(BaseHTTPRequestHandler):
         name = urllib.parse.unquote(name)
         self._sign_out(self._users_call(self.app.users.set_role, name, self._body_object().get("role")))
         return self.h_users_list()
+
+    def _own_account(self, name):
+        name = urllib.parse.unquote(name)
+        if not self.is_admin and name.strip().casefold() != self.user.casefold():
+            self.close_connection = True   # the body is left unread
+            raise ApiError(403, "your account cannot do this")
+        return name
+
+    def h_users_pin(self, name):
+        self._users_call(self.app.users.set_pin, self._own_account(name), self._body_object().get("pin"))
+        return {"pin": True}
+
+    def h_users_pin_clear(self, name):
+        self._users_call(self.app.users.clear_pin, self._own_account(name))
+        return {"pin": False}
 
     def h_users_delete(self, name):
         name = urllib.parse.unquote(name)
@@ -1950,6 +1983,70 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_me(self):
         device = self.device and {k: self.device[k] for k in ("id", "name", "kind")}
         return {"user": self.user, "role": self.role, "device": device, "home": self.via == "local"}
+
+    def _need_device_or_home(self):
+        """The profiles are for a device, and at home for a device about to get its token. Not for a browser."""
+        if not self.device and not self.trusted:
+            self.close_connection = True   # the body is left unread
+            raise ApiError(401, "sign in first")
+
+    def h_client_profiles(self):
+        self._need_device_or_home()
+        return [{k: u[k] for k in ("name", "role", "pin")} for u in self.app.users.detail()
+                if authmod.role_at_least(u["role"], "viewer")]
+
+    def _check_pin(self, name, pin):
+        """403 unless pin is the profile's. A wrong one counts for the address and for the device, each on its own: a
+        new device or another address gives no new tries, and neither does a right PIN in between."""
+        fails, held = self.app.pin_fails, []
+        for key in [self.client_address[0]] + (["device " + self.device["id"]] if self.device else []):
+            if not fails.reserve(key):
+                for other in held:
+                    fails.refund(other)
+                raise ApiError(429, "Too many wrong PINs. Try again in 15 minutes.")
+            held.append(key)
+        if not self.app.users.check_pin(name, pin):
+            self._audit("login_failed", name=name, pin=True, via_client=True)
+            raise ApiError(403, "Wrong PIN.")
+        for key in held:
+            fails.refund(key)
+
+    def h_client_profiles_select(self):
+        """Switch this device to another profile, or at home give a device without a token its first one. Refusals
+        are 403: a 401 would tell the app that its token is gone."""
+        self._need_device_or_home()
+        body = self._body_object(limit=64 * 1024)
+        users, devices, device = self.app.users, self.app.devices, self.device
+        name = users.find_name(body.get("name"))
+        profile = next((u for u in users.detail() if u["name"] == name), None)
+        if not profile:
+            raise not_found("no such profile")
+        role = profile["role"]
+        if not authmod.role_at_least(role, "viewer"):
+            raise ApiError(403, "your account cannot do this")
+        if not device:
+            kind = body.get("kind", "home")
+            try:
+                device_name = devices.check(body.get("device_name") or "Home device", kind)
+            except ValueError as exc:
+                raise bad_request(str(exc))
+        if profile["pin"]:
+            if body.get("pin") is None:
+                raise ApiError(403, "This profile needs its PIN.")
+            self._check_pin(name, body["pin"])
+        elif device and not authmod.role_at_least(device["cap"], role):
+            raise ApiError(403, "This device cannot switch to that profile.")
+        out = {}
+        if device:
+            devices.set_user(device["id"], name)
+            device_id, role = device["id"], authmod.lower_role(role, device["cap"])
+        else:
+            device_id, out["token"] = devices.create(name, device_name, kind, "admin")
+            self._audit("device_added", name=device_name, kind=kind, profile=name)
+        if users.role(name) != profile["role"]:   # deleted or another role meanwhile, which ended its devices before this
+            devices.revoke(device_id)
+            raise ApiError(403, "This profile was just changed. Sign in again.")
+        return dict(out, device_id=device_id, user=name, role=role)
 
     def h_audit(self):
         try:
@@ -2694,6 +2791,10 @@ class Handler(BaseHTTPRequestHandler):
             if not server["base_url"]:
                 raise bad_request("Base URL is required: how Channels DVR reaches coax, e.g. http://192.168.1.50:7780")
             check_base_url(server["base_url"])
+        access = body.get("access") if self.is_admin and isinstance(body.get("access"), dict) else {}
+        if access.get("require_signin_at_home") and self.app.users.empty() \
+                and not (self.app.store.get().get("access") or {}).get("require_signin_at_home"):
+            raise bad_request("Add an account first: with none, nobody could sign in at home.")
         if "timezone" in body:
             tzname = str(body.get("timezone") or "").strip()
             if tzname and not lazy("app.tz").valid(tzname):
@@ -2721,7 +2822,8 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
             for key, value in body.items():
-                if key in ("server", "channels_dvr", "kodi", "plex", "jellyfin", "emby", "gracenote") and isinstance(value, dict):
+                if key in ("server", "channels_dvr", "kodi", "plex", "jellyfin", "emby", "gracenote", "access") \
+                        and isinstance(value, dict):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}
                     merged[key].update(value)

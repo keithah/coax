@@ -140,6 +140,8 @@ def default_config():
         # trycloudflare.com address) or account (hostname on the user's own domain). api_token is what the user
         # pasted; the rest is what Connect stored. api_token and tunnel_token are masked like passwords.
         "tunnel": default_tunnel(),
+        # Settings > Access: True makes the web UI and coax's own apps sign in on the home network too.
+        "access": {"require_signin_at_home": False},
     }
 
 
@@ -634,6 +636,8 @@ def validate(cfg):
          required=jellyfin["enabled"] or jellyfin.get("live_enabled", False) is True)
     _str(cfg.get("thesportsdb_key", ""), "thesportsdb_key")
     _int_in((cfg.get("sports") or {}).get("game_limit"), SPORTS_GAME_LIMIT_MIN, SPORTS_GAME_LIMIT_MAX, "sports.game_limit")
+    _require(isinstance(cfg.get("access"), dict) and isinstance(cfg["access"].get("require_signin_at_home"), bool),
+             "access.require_signin_at_home must be true or false")
     tunnel = cfg.get("tunnel")
     _require(isinstance(tunnel, dict), "tunnel must be an object")
     _require(tunnel.get("mode") in TUNNEL_MODES, "tunnel.mode must be off, free or account")
@@ -1138,6 +1142,8 @@ class ConfigStore:
             # A restore never changes the tunnel: an old backup would switch it off, a newer one bring back old
             # tokens, and the tunnel may be how the person restoring is connected.
             new_cfg["tunnel"] = copy.deepcopy(self.get().get("tunnel") or default_tunnel())
+            # Nor who signs in at home: the accounts it needs are in no backup, and an old one would switch it off.
+            new_cfg["access"] = copy.deepcopy(self.get().get("access"))
             new_cfg["version"] = CURRENT_VERSION
             new_cfg["next_channel_id"] = max(int(new_cfg.get("next_channel_id") or 0),
                                              self.get().get("next_channel_id", 1))

@@ -11,6 +11,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -188,6 +189,30 @@ class Users:
             users.remove(user)
             _save(self.path, users)
         return user["name"]
+
+    def _store_pin(self, name, pin):
+        with self.lock:
+            users = self._all()
+            user = self._find(users, name)
+            if not user:
+                raise ValueError("There is no account named %s." % name)
+            user["pin"] = pin
+            _save(self.path, users)
+        return user["name"]
+
+    def set_pin(self, name, pin):
+        """The profile's PIN, asked for when a device switches to it. It never signs in to coax."""
+        if not isinstance(pin, str) or not re.fullmatch("[0-9]{4,8}", pin):
+            raise ValueError("A PIN is 4 to 8 digits.")
+        return self._store_pin(name, hash_password(pin))
+
+    def clear_pin(self, name):
+        return self._store_pin(name, None)
+
+    def check_pin(self, name, pin):
+        """True when the account has a PIN and this is it."""
+        user = self._find(self._all(), name)
+        return bool(user and isinstance(pin, str)) and verify_password(pin, user.get("pin"))
 
     def apps(self):
         """Names of the accounts that have an app password."""

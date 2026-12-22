@@ -1399,6 +1399,14 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
                   "console.log(JSON.stringify(out)); })();")
         self.assertEqual(got, [[["draw", "http://new:7780"]], [["draw", "http://new:7780"], ["load"]]])
 
+    def test_sign_in_at_home_is_sent_only_when_changed_here(self):
+        # A page left open from before the switch would else turn it off again with its next save.
+        line = re.search(r"^ +(\.\.\.\(d\.signin_home .*?),$", source("settings.js"), re.M).group(1)
+        got = run("const ask = (d, cfg) => ({ %s }); console.log(JSON.stringify([ask({ signin_home: false }, {}), "
+                  "ask({ signin_home: true }, {}), ask({ signin_home: true }, { access: { require_signin_at_home: true } }), "
+                  "ask({ signin_home: false }, { access: { require_signin_at_home: true } })]));" % line)
+        self.assertEqual(got, [{}, {"access": {"require_signin_at_home": True}}, {}, {"access": {"require_signin_at_home": False}}])
+
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")
         self.assertRegex(js, r'warnAt\("guide", "Check XMLTV sources"')

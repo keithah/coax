@@ -110,7 +110,8 @@ MATRIX = {
         "GET /api/watch/abcdefgh", "POST /api/watch/abcdefgh/stop", "GET /api/version", "GET /api/languages",
         "GET /stream/abc.ts", "GET /output/m3u/main.m3u", "GET /pvr/v1/lineups", "GET /hdhr/main/lineup.json",
         "GET /livetv/main.m3u", "GET /vod/p1/m/7.mkv", "GET /api/devices", "PUT /api/devices/abc",
-        "GET /client/v1/me", "POST /client/v1/logout",
+        "GET /client/v1/me", "POST /client/v1/logout", "GET /client/v1/profiles", "POST /client/v1/profiles/select",
+        "PUT /api/users/Sam/pin", "DELETE /api/users/Sam/pin",   # its own; an admin any (tests/test_client_api.py)
         "DELETE /api/devices/abc"],         # its own devices only (tests/test_devices.py)
     "manager": [
         "GET /api/status", "GET /api/log", "POST /api/status/stop", "POST /api/channels/1/switch",
@@ -168,7 +169,7 @@ class RouteRoleTests(ApiTestCase):
                     or pattern.replace("\\", "") in servermod.XC_PATHS
                 self.assertEqual(role == "machine", machine)
                 self.assertEqual(role == "open", pattern in servermod.OPEN_PATHS)
-                if method == "DELETE" and name != "h_devices_revoke":   # its own device
+                if method == "DELETE" and name not in ("h_devices_revoke", "h_users_pin_clear"):   # its own
                     self.assertEqual(role, "admin")
 
     def test_each_role_can_do_what_the_table_says(self):
@@ -315,6 +316,7 @@ class ManagerTests(ApiTestCase):
                          ["http://panel.example", "http://open.example/a/guide.xml"])
 
     def test_an_admin_still_sees_them(self):
+        self.store.update(lambda cfg: cfg["access"].update(require_signin_at_home=False))   # one asks from home, not signed in
         for status, provider in (self.ask("GET", "/api/providers/p1", user="Keith"), self.request("GET", "/api/providers/p1")[:2]):
             self.assertEqual((status, provider["lines"][0]["username"], provider["lines"][0]["password"]),
                              (200, LOGIN, "********"))
