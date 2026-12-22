@@ -1552,6 +1552,7 @@ function wire() {
   form.addEventListener("input", (e) => {
     const t = e.target;
     if (t.closest("#tnBody")) return;   // the Tunnel card saves itself (PUT /api/tunnel)
+    if (t.matches("[data-acrole]")) return;   // so does an account's role
     if (t.closest("[data-dvradmin]")) {   // the DVR admin reads: a search, never a setting, and never dirty
       if (t.matches("[data-dvrclientq]")) { dvrAdminClientQ = t.value; drawDvrAdminClientList(); }
       return;

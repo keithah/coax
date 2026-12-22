@@ -1904,6 +1904,17 @@ const api = { devices: () => new Promise((ok, no) => waiting.push({ ok, no })), 
 })();""")
         self.assertEqual(got, ["ab", "ab", "b", "b", "bc"])
 
+    def test_a_role_picked_leaves_the_settings_unchanged(self):
+        handler = re.search(r'^  form\.addEventListener\("input", (\(e\) => \{.*?^  })\);\n', source("settings.js"), re.S | re.M).group(1)
+        got = run("""
+let dirty = 0; const draft = {}, markDirty = () => dirty++;
+const input = %s;
+const field = (name) => ({ dataset: {}, closest: () => null, matches: (sel) => sel === `[${name}]`, checked: true });
+input({ target: field("data-acrole") }); const role = dirty;   // saved on its own, by the change handler
+input({ target: field("data-signinhome") });
+console.log(JSON.stringify([role, dirty, draft]));""" % handler)
+        self.assertEqual(got, [0, 1, {"signin_home": True}])
+
     def test_the_audit_names_devices_and_who_used_them_at_home(self):
         fn = re.search(r"^const EVENT = .*?^export function auditRow.*?^}\n", source("logs.js"), re.S | re.M).group(0).replace("export ", "")
         base = {"at": "2026-12-22T10:00:00+00:00", "ip": "192.168.1.5", "via": "local", "user": "Sam"}
