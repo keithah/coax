@@ -317,7 +317,7 @@ class ManagerTests(ApiTestCase):
                 self.assertFalse({"username", "password", "search", "replace"} & set(line))
         self.assertEqual(self.ask("GET", "/api/providers/p1")[1]["server"], "http://panel.example:8080")
         self.assertEqual([x["url"] for x in cfg["xmltv_sources"]],
-                         ["http://panel.example", "http://open.example/a/guide.xml"])
+                         ["http://panel.example", "http://open.example"])
 
     def test_a_manager_never_sees_a_login_in_a_stream_or_channel(self):
         url = "http://list.example/live/%s/%s/77.ts" % (LOGIN, PASSWORD)   # an M3U entry without a name is named by it
@@ -448,6 +448,24 @@ class ManagerTests(ApiTestCase):
                          ("Renamed", SOURCE_URL))
         self.assertEqual(self.ask("PUT", "/api/xmltv/sources/x1", {"url": "http://new.example/g.xml"})[0], 200)
         self.assertEqual(self.store.get()["xmltv_sources"][0]["url"], "http://new.example/g.xml")
+
+    def test_a_guide_source_address_is_its_host_only(self):
+        """A key can be in any part of it: coax knows no login to look for."""
+        urls = ["http://Guide.example/%s/guide.xml/" % PASSWORD, "http://a.example:81/g.xml?auth=%s" % PASSWORD,
+                "http://b.example/g.xml.gz?token=%s" % PASSWORD, "http://%s@c.example/g.xml" % PASSWORD]
+        hosts = ["http://Guide.example", "http://a.example:81", "http://b.example", "http://c.example"]
+        self.store.update(lambda cfg: cfg.update(xmltv_sources=[
+            {"id": "x%d" % i, "name": "Guide", "url": url, "refresh_hours": 24} for i, url in enumerate(urls)]))
+        config, listed = self.ask("GET", "/api/config")[1], self.ask("GET", "/api/xmltv/sources")[1]["sources"]
+        for sources in (config["xmltv_sources"], listed):
+            self.assertEqual([x["url"] for x in sources], hosts)
+        for i, source in enumerate(listed):
+            status, answer = self.ask("PUT", "/api/xmltv/sources/x%d" % i, dict(source, name="Renamed"))
+            self.assertEqual((status, answer["url"]), (200, hosts[i]))
+        status, answer = self.ask("PUT", "/api/config", {"xmltv_sources": config["xmltv_sources"]})
+        self.assertEqual((status, [x["url"] for x in answer["xmltv_sources"]]), (200, hosts))
+        self.assertEqual([x["url"] for x in self.store.get()["xmltv_sources"]], urls)
+        self.assertEqual([x["url"] for x in self.ask("GET", "/api/config", user="Keith")[1]["xmltv_sources"]], urls)
 
 
 class BridgeTests(unittest.TestCase):

@@ -800,10 +800,9 @@ def keep_logins(body, stored):
         line.update({key: old.get(key, "") for key in LINE_LOGIN})
 
 
-def shown_source(cfg, source):
-    """An XMLTV source for an account below admin: of an address with a login in it, only the host."""
-    url = source.get("url") or ""
-    return dict(source, url=url if lazy("app.guide").Logins(cfg).link(url) else address_only(url))
+def shown_source(source):
+    """An XMLTV source for an account below admin: of its address only the host, since a key can be in any part of it."""
+    return dict(source, url=address_only(source.get("url")))
 
 
 def hide_text_logins(logins, row, label):
@@ -818,9 +817,9 @@ def hide_text_logins(logins, row, label):
     return row
 
 
-def keep_source_url(cfg, body, stored):
+def keep_source_url(body, stored):
     """The other way around, for a save: the shown address stands for the stored one."""
-    if body.get("url") == shown_source(cfg, stored)["url"]:
+    if body.get("url") == shown_source(stored)["url"]:
         body["url"] = stored.get("url") or ""
 
 
@@ -2916,7 +2915,7 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.app.store.masked()
         cfg["plex_available"] = configmod.plex_available()
         if not self.is_admin:
-            cfg["xmltv_sources"] = [shown_source(self.app.store.get(), s) for s in cfg["xmltv_sources"]]
+            cfg["xmltv_sources"] = [shown_source(s) for s in cfg["xmltv_sources"]]
             for provider in cfg["providers"]:
                 hide_logins(provider)
             cfg["logins_hidden"] = True
@@ -2946,7 +2945,7 @@ class Handler(BaseHTTPRequestHandler):
             for row in rows:
                 before = old.get(str(row.get("id")))
                 if key == "xmltv_sources" and before:
-                    keep_source_url(stored, row, before)
+                    keep_source_url(row, before)
                 elif key == "providers":
                     if before is None:
                         raise ApiError(403, "only an admin can add a provider")
@@ -6295,10 +6294,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_xmltv_sources_list(self):
         cfg = self.app.store.get()
-        return {"sources": [self._source_view(cfg, s) for s in cfg["xmltv_sources"]]}
+        return {"sources": [self._source_view(s) for s in cfg["xmltv_sources"]]}
 
-    def _source_view(self, cfg, source):
-        return copy.deepcopy(source) if self.is_admin else shown_source(cfg, source)
+    def _source_view(self, source):
+        return copy.deepcopy(source) if self.is_admin else shown_source(source)
 
     def h_xmltv_sources_create(self):
         body = self._body_object()
@@ -6312,7 +6311,7 @@ class Handler(BaseHTTPRequestHandler):
         source = self.app.store.update(mutate)
         log.info("XMLTV source %s added", source["name"])
         wake_scheduler(guide=True)
-        return self._source_view(self.app.store.get(), source)
+        return self._source_view(source)
 
     def h_xmltv_source_update(self, source_id):
         body = self._body_object()
@@ -6321,12 +6320,12 @@ class Handler(BaseHTTPRequestHandler):
             for source in cfg["xmltv_sources"]:
                 if source["id"] == source_id:
                     if not self.is_admin:
-                        keep_source_url(cfg, body, source)
+                        keep_source_url(body, source)
                     return self._source_fields(body, source)
             raise not_found("unknown XMLTV source %s" % source_id)
         source = self.app.store.update(mutate)
         wake_scheduler(guide=True)
-        return self._source_view(self.app.store.get(), source)
+        return self._source_view(source)
 
     def h_xmltv_source_delete(self, source_id):
         def mutate(cfg):
