@@ -3544,7 +3544,7 @@ Everything else signs in with a user name and password. No header a client sends
 [client apps](#client-apps). The first account is an admin, and an admin stays as long as there are other accounts.
 Until there is an account, nobody can get in from outside. The last account of all can be deleted with the tunnel off, and
 coax then works as before the first one. Changing an account's password or role, or deleting it, signs that person out
-everywhere, their devices included. Accounts are kept in `users.json`, apart
+everywhere, their devices included. A new account never takes over what an earlier one of its name had signed in. Accounts are kept in `users.json`, apart
 from your settings, so they are never in a backup and a restore never brings an old account or password back.
 A sign-in lasts 30 days from the last visit. After 10 wrong passwords from one address, that address waits 15
 minutes. For IPv6 the whole /64 network counts as one address, so devices sharing it wait together.

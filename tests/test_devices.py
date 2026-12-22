@@ -213,6 +213,20 @@ class DeviceRequestTests(ApiTestCase):
                 self.assertEqual(self.ask("GET", "/api/version", keith)[0], 200)
             self.assertEqual(self.app.devices.list("Sam"), [])   # an account of that name later gets none back
 
+    def test_a_new_account_gets_nothing_of_an_earlier_one_of_its_name(self):
+        _, token = self.device("Pat")   # users.json was removed to start over
+        cookie, add = self.cookie("Pat"), {"name": " pat ", "password": "brand-new-pass"}
+        with mock.patch.object(auth, "_save", side_effect=OSError("full")):
+            self.assertEqual(self.ask("POST", "/api/users", None, add)[0], 500)
+        self.assertIsNone(self.app.users.find_name("Pat"))
+        self.assertEqual(self.ask("POST", "/api/users", None, add)[0], 200)
+        _, sams = self.device("Sam")
+        self.assertEqual(self.ask("POST", "/api/users", None, dict(add, name="Sam"))[0], 400)
+        with remote():
+            self.assertEqual(self.ask("GET", "/api/version", token)[0], 401)
+            self.assertEqual(self.ask("GET", "/api/version", Cookie=cookie)[0], 401)
+            self.assertEqual(self.ask("GET", "/api/version", sams)[0], 200)   # refused: nobody is signed out
+
     def test_a_device_whose_account_is_gone_is_refused(self):
         _, token = self.device("Nobody")
         self.assertEqual(self.ask("GET", "/api/version", token)[0], 401)
