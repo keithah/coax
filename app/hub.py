@@ -2321,7 +2321,8 @@ class Hub:
         # retuned. Probe the other stream first and stay on the stream playing when it does not match.
         cur = (str(s.cur_key[0]), str(s.cur_key[1])) if s.cur_key else None
         moved = expect_cur is not None and cur != (str(expect_cur[0]), str(expect_cur[1]))
-        if (not s.closed and not moved and cur != (provider_id, stream_id) and s.had_video and s.input_fmt
+        playing = dict(s.input_fmt or {})   # as it is now: a retune or failover during the probe clears it
+        if (not s.closed and not moved and cur != (provider_id, stream_id) and s.had_video and playing
                 and not s.tc_preset and not _tc_preset(cfg, provider)):
             from app import streamprobe
             probe = self._probe_stream or streamprobe.describe
@@ -2370,12 +2371,12 @@ class Hub:
                 if problem is None and (not isinstance(target, dict)
                                         or not (target.get("video") or target.get("audio"))):
                     problem = "its format could not be read (it described no video or audio)"
-                if problem is None and not streamprobe.same(s.input_fmt, target):
+                if problem is None and not streamprobe.same(playing, target):
                     # Only a format another stream really sends stops the Switch: a probe that could not read it
                     # (a busy answer while the line plays, a sample ffprobe could not open) still switches, as before.
                     msg = ("Stream %s was not switched to: it sends %s, compared with %s on stream %s; with "
                            "transcoding off the picture would freeze" %
-                           (stream_id, streamprobe.text(target), streamprobe.text(s.input_fmt), s.stream_id))
+                           (stream_id, streamprobe.text(target), streamprobe.text(playing), s.stream_id))
                     log.info("[%s] stayed on stream %s: %s", s.name, s.stream_id, msg)
                     if not same and not reuse:
                         with self._lock:
@@ -2509,8 +2510,11 @@ class Hub:
                 said.append(self.switch(s.channel_id, s.instance, target[0], target[1],
                                         "Stream %s was disabled; switched to stream %s" % (key[1], target[1]),
                                         session=s, expect_disabled=key))
-            except (LookupError, ValueError) as exc:
+            except LookupError as exc:
                 log.warning("[%s] could not leave disabled stream %s: %s", s.name, key[1], exc)
+            except ValueError as exc:   # still playing it: the Status card says why
+                log.warning("[%s] could not leave disabled stream %s: %s", s.name, key[1], exc)
+                said.append("It is still playing: %s" % exc)
         return " ".join(said) or None
 
     def _best_own(self, ch, providers, skip=()):

@@ -712,7 +712,7 @@ class PassthroughSwitchProbeTest(unittest.TestCase):
         cfg = config([provider("p1", 1, 1)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
         h, _, s = self._open(cfg, lambda *a: dict(self.DIFF))
         cfg["channels"][0]["streams"][0]["disabled"] = True
-        self.assertIsNone(h.feed_disabled(1, "p1", "a"))
+        self.assertIn("still playing: Stream b was not switched to", h.feed_disabled(1, "p1", "a"))
         self.assertEqual(s.cur_key, ("p1", "a"))
         self.assertFalse(s.closed)
 
