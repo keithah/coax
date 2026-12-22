@@ -65,6 +65,19 @@ class DeviceStoreTests(unittest.TestCase):
         for devices in (self.devices, auth.Devices(self.dir)):
             self.assertEqual([devices.lookup(t) for t in (t1, t2, t3)], [None] * 3)
 
+    def test_the_account_that_linked_a_device_takes_it_along(self):
+        _, moved = self.devices.create("Sam", "One", "tv", "admin")
+        _, old = self.devices.create("Sam", "Two", "tv", "admin")   # stored before coax kept who linked a device
+        for item in self.devices.items.values():
+            item["user"] = "Keith"
+            if item["name"] == "Two":
+                item.pop("linked_by", None)
+        self.devices.end_user("none")
+        self.assertTrue(self.devices.lookup(moved))
+        self.devices.end_user("SAM")
+        for devices in (self.devices, auth.Devices(self.dir)):
+            self.assertEqual([bool(devices.lookup(t)) for t in (moved, old)], [False, True])
+
     def test_used_is_touched_once_a_minute_and_old_devices_dropped_at_load(self):
         _, token = self.devices.create("Sam", "Den TV", "tv", "viewer")
 

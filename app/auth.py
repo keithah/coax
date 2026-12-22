@@ -357,8 +357,9 @@ class Devices:
         Users._check_role(cap)
         token, device_id, now = secrets.token_urlsafe(32), secrets.token_hex(8), time.time()
         with self.lock:
-            self.items[Sessions._key(token)] = {"id": device_id, "user": user, "name": name, "kind": kind, "cap": cap,
-                                                "created": now, "used": now}
+            # linked_by: the account it was signed in with. "user" is the profile it is on now.
+            self.items[Sessions._key(token)] = {"id": device_id, "user": user, "linked_by": user, "name": name,
+                                                "kind": kind, "cap": cap, "created": now, "used": now}
             _save(self.path, self.items)
         return device_id, token
 
@@ -377,7 +378,7 @@ class Devices:
     def list(self, user=None):
         """Every device, or one account's. Never a token or its hash."""
         with self.lock:
-            return [dict(v) for v in self.items.values()
+            return [{k: v[k] for k in v if k != "linked_by"} for v in self.items.values()
                     if user is None or v["user"].casefold() == user.casefold()]
 
     def _set(self, device_id, key, value):
@@ -405,9 +406,11 @@ class Devices:
             return bool(found)
 
     def end_user(self, name):
+        """End the devices on this account, and those signed in with it that are on another profile now."""
         key = str(name or "").casefold()
         with self.lock:
-            kept = {k: v for k, v in self.items.items() if v["user"].casefold() != key}
+            kept = {k: v for k, v in self.items.items()
+                    if key not in (v["user"].casefold(), str(v.get("linked_by") or "").casefold())}
             if len(kept) != len(self.items):
                 self.items = kept
                 _save(self.path, self.items)

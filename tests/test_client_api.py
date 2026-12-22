@@ -151,6 +151,17 @@ class ClientApiTests(ClientApiCase):
             self.assertEqual(self.login()[0], 429)
             self.assertEqual(self.request("POST", "/api/auth/login", {"name": "Sam", "password": PASSWORD})[0], 429)
 
+    def test_a_device_on_another_profile_ends_with_the_account_that_signed_it_in(self):
+        for method, path, body in (("PUT", "/api/users/Pat", {"password": "another-pass"}),
+                                   ("PUT", "/api/users/Pat/role", {"role": "viewer"}), ("DELETE", "/api/users/Pat", None)):
+            if not self.app.users.find_name("Pat"):
+                self.app.users.add("Pat", PASSWORD)
+            self.app.users.set_role("Pat", "admin")
+            token = self.app.devices.create("Pat", "Phone", "app", "admin")[1]
+            self.assertEqual(self.ask("POST", "/profiles/select", token, {"name": "Sam"})[0], 200)
+            self.assertEqual(self.request(method, path, body)[0], 200)
+            self.assertEqual(self.ask("GET", "/me", token)[0], 401, path)
+
     def test_a_bad_device_is_refused_before_the_password_is_checked(self):
         for args in ({"device_name": ""}, {"device_name": "x" * 65}, {"kind": "fridge"}, {"kind": None}, {"kind": ["app"]}):
             right, wrong = self.login(**args), self.login(password="wrong-pass", **args)

@@ -1138,7 +1138,8 @@ Stream ids, URLs and credentials never reach the browser.
   the DRM routes answer a redirect or raw bytes.
 - A device token comes from `login` (cap: the account's role), a link (cap: the role picked at the approval, up to the
   approver's own) or, at home without a sign-in, `profiles/select` (cap: admin). Its rights are the lower of the
-  account's role and the cap, on every request. It ends with a logout, a revoke or `_sign_out`; one unused for 180
+  account's role and the cap, on every request. It ends with a logout, a revoke or `_sign_out` of its account or of the
+  one that signed it in (`linked_by`; none on devices stored before it was kept); one unused for 180
   days is dropped at the next start only (`Devices.__init__`).
 - `profiles/select` moves a device to another account. A profile with a PIN always needs it; one above the device's cap
   can be picked only with a PIN, and the cap still holds after it. Refusals are 403, since 401 means the token is gone.
