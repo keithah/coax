@@ -1,5 +1,6 @@
 """Linking a TV with a code (/client/v1/link): start on the TV, approve by somebody signed in, poll for the token."""
 import json
+import os
 import threading
 import unittest
 from unittest import mock
@@ -239,8 +240,25 @@ class LinkApiTests(ClientApiCase):
             self.assertEqual([self.start()[0] for _ in range(auth.LINK_EACH + 1)], [200] * auth.LINK_EACH + [429])
 
     def test_no_accounts(self):
-        with mock.patch.object(self.app.users, "empty", return_value=True), remote():
+        os.remove(self.app.users.path)
+        with remote():
             self.assertEqual(self.start()[0], 403)
+            self.assertIs(self.ask("GET", "/server")[1]["accounts"], False)
+
+    def test_a_damaged_accounts_file(self):
+        """Not "no accounts": everything says the same, and adding one never replaces the file."""
+        with open(self.app.users.path, "w") as handle:
+            handle.write('[{"name": "Keith", "ha')
+        with remote():
+            self.assertEqual((self.start()[0], self.login()[0]), (503, 503))
+            self.assertIs(self.ask("GET", "/server")[1]["accounts"], True)
+        phone = self.app.devices.create("Keith", "Phone", "app", "admin")[0]
+        self.assertEqual(self.request("POST", "/api/users", {"name": "Keith", "password": PASSWORD})[0], 503)
+        self.assertEqual([d["id"] for d in self.app.devices.list("Keith")], [phone])   # the file may come back
+        with self.assertRaises(ValueError):
+            self.app.users.add("Keith", PASSWORD)
+        with open(self.app.users.path) as handle:
+            self.assertEqual(handle.read(), '[{"name": "Keith", "ha')
 
     def test_an_account_changed_before_the_tv_asks(self):
         for change in (lambda: self.request("PUT", "/api/users/Mia", {"password": "another-pass"}),

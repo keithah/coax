@@ -82,6 +82,11 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
+        "503":
+          description: The server cannot read its accounts file. Nobody can sign in until its owner restores it.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
   /client/v1/logout:
     post:
       summary: End this device's token.
@@ -233,6 +238,11 @@ paths:
               schema: {$ref: "#/components/schemas/Error"}
         "429":
           description: Ten codes from this address in 15 minutes, 3 of its devices waiting, or 200 devices in all.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503":
+          description: The server cannot read its accounts file. Nobody can sign in until its owner restores it.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -589,7 +599,7 @@ components:
         name: {type: string}
         version: {type: string, description: "The coax version."}
         api: {type: integer, const: 1}
-        accounts: {type: boolean, description: "False: no account exists, so nobody can sign in."}
+        accounts: {type: boolean, description: "False: no account exists, so nobody can sign in. True also when the server cannot read its accounts: a sign-in then answers 503."}
         signin_at_home: {type: boolean, description: "True: a device at home signs in like one away from home."}
         link: {type: boolean, description: "A TV can be linked with a code."}
         remote_url: {type: string, description: "The address from outside while the tunnel is connected, else empty."}

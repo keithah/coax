@@ -32,6 +32,7 @@ FAIL_WINDOW = 900.0
 MIN_PASSWORD = 8
 APP_ALPHABET, APP_LENGTH = "abcdefghjkmnpqrstuvwxyz23456789", 16   # about 79 bits; no 0/o, 1/l/i to misread on a TV
 COOKIE = "coax_session"
+UNREADABLE = "coax cannot read its accounts file (users.json). Restore it, or remove it to start over."
 ROLES = ("viewer", "recorder", "manager", "admin")   # ascending
 _N, _R, _P = 2 ** 14, 8, 1
 
@@ -161,6 +162,8 @@ class Users:
         self._check_role(role)
         with self.lock:
             users = self._all()
+            if not users and not self.none_made():
+                raise ValueError(UNREADABLE)   # saving would replace every account in it
             if self._find(users, name):
                 raise ValueError("There is already an account named %s." % name)
             if not users and role != "admin":

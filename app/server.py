@@ -1924,11 +1924,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self.app.fails.attempt(self.client_address[0]):   # checked and counted at once, before the slow check
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
         body = self._body_object(limit=64 * 1024)
-        if self.app.users.empty():
-            if not self.app.users.none_made():
-                raise ApiError(503, "coax cannot read its accounts file (users.json). Restore it, or remove it to start over.")
-            raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
+        self._need_accounts()
         return body
+
+    def _need_accounts(self):
+        self._need_accounts_file()
+        if self.app.users.empty():
+            raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
+
+    def _need_accounts_file(self):
+        if self.app.users.empty() and not self.app.users.none_made():
+            raise ApiError(503, authmod.UNREADABLE)
 
     def _login(self, body, create, **fields):
         """(name, create(name)) when the password is right, else a 401. fields go into the audit log."""
@@ -1987,6 +1993,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_users_add(self):
         body = self._body_object()
+        self._need_accounts_file()
         name = str(body.get("name") or "").strip()
         if not self.app.users.find_name(name):   # what is left of an earlier account of this name (users.json removed)
             self._sign_out(name)
@@ -2072,7 +2079,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- the client API (app/clientapi.py)
     def h_client_server(self):
-        return clientapi.server_info(self.app.identity["id"], self.app.store.get(), not self.app.users.empty(),
+        return clientapi.server_info(self.app.identity["id"], self.app.store.get(), not self.app.users.none_made(),
                                      self.app.tunnel)
 
     def h_client_login(self):
@@ -2187,8 +2194,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.app.link_starts.attempt(self.client_address[0]):   # before the body, like _login_body
             raise ApiError(429, "Too many codes. Try again in 15 minutes.")
         body = self._body_object(limit=4096)
-        if self.app.users.empty():
-            raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
+        self._need_accounts()
         kind = body.get("kind")
         try:
             name = self.app.devices.check(body.get("device_name"), kind)
