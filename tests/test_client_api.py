@@ -536,6 +536,25 @@ class HomeSignInTests(ClientApiCase):
         self.assertEqual(self.request("GET", "/api/config")[0], 200)
         self.assertEqual(self.ask("GET", "/me")[1]["user"], "local")
 
+    def test_an_accounts_file_it_cannot_read_opens_nothing(self):
+        self.switch()
+        path = self.app.users.path
+        for text in ("", "{", "{}", "null", '[{"name": "Keith"}]', "\udcff"):
+            with open(path, "w", errors="surrogateescape") as handle:
+                handle.write(text)
+            self.assertEqual(self.request("GET", "/api/users")[0], 401, text)
+            status, answer = self.request("POST", "/api/auth/login", {"name": "Keith", "password": PASSWORD})[:2]
+            self.assertEqual(status, 503, text)
+            self.assertIn("users.json", answer["error"])
+        os.remove(path)
+        os.mkdir(path)   # there, and not readable, whoever runs the test
+        self.assertEqual(self.request("GET", "/api/users")[0], 401)
+        os.rmdir(path)
+        self.assertEqual(self.request("GET", "/api/users")[0], 200)
+        with open(path, "w") as handle:
+            handle.write("[]")
+        self.assertEqual(self.request("GET", "/api/users")[0], 200)
+
     def test_turning_it_on_needs_an_account(self):
         on = {"access": {"require_signin_at_home": True}}
         users, self.app.users = self.app.users, auth.Users(tempfile.mkdtemp(dir=self.dir))

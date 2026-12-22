@@ -1085,7 +1085,8 @@ Stream ids, URLs and credentials never reach the browser.
   brand, `/healthz`, `/api/auth/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
 - `access.require_signin_at_home` (`_home_signs_in`) drops the local step for the web UI, `/api` and `/client`, never for
   `MACHINE_PREFIXES` (`/internal`, `/stream`, `/output`, `/livetv`, `/vod`, `/hdhr`, `/pvr`), Xtream Codes or the
-  HDHomeRun root. It does nothing while there is no account, and cannot be turned on then. *Open in VLC* plays
+  HDHomeRun root. It does nothing while there is no account, and cannot be turned on then; a
+  `users.json` that cannot be read refuses instead (`Users.none_made`). *Open in VLC* plays
   `/api/watch`, so it stops working with it.
 - Roles (`auth.ROLES`): viewer, recorder (the same rights as viewer today), manager, admin. The fourth column of
   `ROUTES` is the least role, `open`, or `machine` (any account; an Xtream Codes login is checked by its handler).

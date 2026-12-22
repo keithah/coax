@@ -1584,8 +1584,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _home_signs_in(self):
         """True when this request needs a sign-in on the home network too (Settings > Access)."""
-        # No accounts (users.json lost or not made yet): nobody could sign in to add one, so home stays open.
-        if not (self.app.store.get().get("access") or {}).get("require_signin_at_home") or self.app.users.empty():
+        # No accounts (users.json lost or not made yet): nobody could sign in to add one, so home stays open. A file
+        # that cannot be read is not that: open, it would make everybody at home an admin.
+        if not (self.app.store.get().get("access") or {}).get("require_signin_at_home") or self.app.users.none_made():
             return False
         path = urllib.parse.urlsplit(self.path).path
         # Also as the file server will read it: "/stream/../index.html" is the web UI.
@@ -1877,6 +1878,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
         body = self._body_object(limit=64 * 1024)
         if self.app.users.empty():
+            if not self.app.users.none_made():
+                raise ApiError(503, "coax cannot read its accounts file (users.json). Restore it, or remove it to start over.")
             raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
         return body
 
@@ -1909,7 +1912,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_auth_me(self):
         local = self.trusted or (self.device is not None and self.via == "local")   # no browser sign-in to end or renew
-        body = {"user": self.user, "role": self.role, "local": local, "accounts": not self.app.users.empty()}
+        body = {"user": self.user, "role": self.role, "local": local, "accounts": not self.app.users.none_made()}
         token = self._cookie(authmod.COOKIE) if self.user and not local else None
         if not token:
             return body

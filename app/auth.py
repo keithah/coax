@@ -136,6 +136,17 @@ class Users:
     def empty(self):
         return not self._all()
 
+    def none_made(self):
+        """True when no account was ever made or the file is gone. False for one that cannot be read, which empty() calls
+        empty too."""
+        try:
+            with open(self.path) as handle:
+                return json.load(handle) == []
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            return False
+
     @staticmethod
     def _check_password(password):
         if not isinstance(password, str) or len(password) < MIN_PASSWORD:
