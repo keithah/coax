@@ -1944,7 +1944,14 @@ class Handler(BaseHTTPRequestHandler):
         self._sign_out(self._users_call(self.app.users.set_role, name, self._body_object().get("role")))
         return self.h_users_list()
 
+    def _need_full_account(self):
+        """A device below its account's role (a TV linked as a viewer) changes nothing of the account."""
+        if self.device and self.role != self.app.users.role(self.user):
+            self.close_connection = True   # the body is left unread
+            raise ApiError(403, "this device cannot do this")
+
     def _own_account(self, name):
+        self._need_full_account()
         name = urllib.parse.unquote(name)
         if not self.is_admin and name.strip().casefold() != self.user.casefold():
             self.close_connection = True   # the body is left unread
@@ -1974,6 +1981,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _own_device(self, device_id):
         """The device when the caller may change it: its own, or any for an admin."""
+        self._need_full_account()
         device = next((d for d in self.h_devices_list()["devices"] if d["id"] == device_id), None)
         if not device:
             raise not_found("no such device")

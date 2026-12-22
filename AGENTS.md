@@ -1143,7 +1143,8 @@ Stream ids, URLs and credentials never reach the browser.
   one that signed it in (`linked_by`; none on devices stored before it was kept); one unused for 180
   days is dropped at the next start only (`Devices.__init__`).
 - `profiles/select` moves a device to another account. A profile with a PIN always needs it; one above the device's cap
-  can be picked only with a PIN, and the cap still holds after it. Refusals are 403, since 401 means the token is gone.
+  can be picked only with a PIN, and the cap still holds after it. A device below its account's role cannot change the
+  account's PIN or devices (`_need_full_account`). Refusals are 403, since 401 means the token is gone.
 - Links (`auth.Links`) are in memory, 10 minutes, single use, 20 at most; the user code is typed at `/link.html`, the
   device code collects the token. A wrong user code counts with the failed sign-ins (`app.fails`), PINs
   (`app.pin_fails`, by address and by device) and link starts (`app.link_starts`) have limits of their own.

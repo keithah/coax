@@ -214,6 +214,16 @@ class DeviceRequestTests(ApiTestCase):
         self.assertEqual(self.ask("DELETE", "/api/devices/" + mine, admin)[0], 200)
         self.assertEqual(self.ask("GET", "/api/devices", token)[0], 401)
 
+    def test_a_device_below_its_account_changes_nothing_of_the_account(self):
+        phone, _ = self.device("Keith", name="Phone")
+        for cap, want in (("viewer", 403), ("manager", 403), ("admin", 200)):
+            _, token = self.device("Keith", cap=cap, name="TV")
+            for method, path, body in (("PUT", "/api/users/Keith/pin", {"pin": "2468"}), ("DELETE", "/api/users/Keith/pin", None),
+                                       ("PUT", "/api/devices/" + phone, {"name": "x"}), ("DELETE", "/api/devices/" + phone, None)):
+                self.assertEqual(self.ask(method, path, token, body)[0], want, (cap, path))
+        _, token = self.device("Sam", cap="admin")   # switched from an admin's profile: all of Sam's rights
+        self.assertEqual(self.ask("PUT", "/api/users/Sam/pin", token, {"pin": "2468"})[0], 200)
+
     def test_the_audit_log_names_the_device_never_the_token(self):
         device_id, token = self.device()
         with remote():
