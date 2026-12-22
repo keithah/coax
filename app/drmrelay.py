@@ -120,12 +120,16 @@ class Relay:
     def license(self, provider, found, key_request):
         return _ask("license", "POST", provider, found["license"], key_request, found["headers"])
 
+    def _drop_ended(self, now):
+        self._plays = {k: p for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now}
+
     def note(self, user, device, ip, uid, channel, system):
         """A device got a manifest or a key. It plays one channel at a time, so another channel takes its row."""
         key, now = (user, device["id"] if device else ip), time.monotonic()
         with self._lock:
+            self._drop_ended(now)
             play = self._plays.get(key)
-            if play is None or play["uid"] != uid or play["seen"] + PLAY_FOR <= now:
+            if play is None or play["uid"] != uid:
                 play = self._plays[key] = {"uid": uid, "started": now}
             play.update(user=user, device=device["name"] if device else "", client_ip=ip, channel=channel,
                         system=system, seen=now)
@@ -134,6 +138,6 @@ class Relay:
         """The rows of the Status page."""
         now = time.monotonic()
         with self._lock:
-            self._plays = {k: p for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now}
+            self._drop_ended(now)
             return [{"key": "~".join(k), "seconds": round(now - p["started"], 1),
                      **{f: v for f, v in p.items() if f not in ("started", "seen")}} for k, p in self._plays.items()]

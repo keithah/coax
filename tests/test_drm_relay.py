@@ -304,6 +304,13 @@ class StatusTests(RelayCase):
         self.drm("/3/fairplay/license", KEY_REQUEST)
         self.assertLess(self.rows()[0]["seconds"], 100)   # a new play
 
+    def test_old_plays_go_without_the_status_page(self):
+        drm = self.app.drm
+        drm.note("Sam", None, "10.0.0.5", 3, "One", "fairplay")
+        next(iter(drm._plays.values()))["seen"] -= drmrelay.PLAY_FOR
+        drm.note("Sam", None, "10.0.0.6", 3, "One", "fairplay")
+        self.assertEqual(list(drm._plays), [("Sam", "10.0.0.6")])
+
     def test_one_row_per_device(self):
         note = self.app.drm.note
         note("Sam", {"id": "d1", "name": "Den TV"}, "10.0.0.5", 3, "One", "fairplay")
