@@ -188,7 +188,7 @@ class LinkApiTests(ClientApiCase):
 
     def test_a_role_above_the_approver_is_refused_and_costs_no_try(self):
         phone = self.login("Keith")[1]["token"]
-        self.app.devices._set(self.app.devices.list("Keith")[0]["id"], "cap", "recorder")   # an admin's capped phone
+        self.app.devices._set(self.app.devices.list("Keith")[0]["id"], cap="recorder")   # an admin's capped phone
         with remote():
             link = self.start()[1]
             for want, args in ((403, {"user": "Sam", "role": "recorder"}), (403, {"user": "Mia", "role": "admin"}),

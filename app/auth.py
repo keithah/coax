@@ -226,6 +226,12 @@ class Users:
         user = self._find(self._all(), name)
         return bool(user and isinstance(pin, str)) and verify_password(pin, user.get("pin"))
 
+    def pin_mark(self, name):
+        """What a device keeps of the PIN it was opened with: another one once the PIN changes, None without a PIN."""
+        user = self._find(self._all(), name)
+        pin = user.get("pin") if user else None
+        return hashlib.sha256(pin.encode("utf-8")).hexdigest() if pin else None
+
     def apps(self):
         """Names of the accounts that have an app password."""
         return [u["name"] for u in self._all() if u.get("app")]
@@ -377,7 +383,7 @@ class Devices:
         return device_id, token
 
     def lookup(self, token):
-        """The token's device ({"id", "user", "name", "kind", "cap", "linked_by"}), or None."""
+        """The token's device ({"id", "user", "name", "kind", "cap", "linked_by", "pin"}), or None."""
         now = time.time()
         with self.lock:
             item = self.items.get(Sessions._key(token))
@@ -387,28 +393,29 @@ class Devices:
                 item["used"] = now
                 _save(self.path, self.items)
             return dict({k: item[k] for k in ("id", "user", "name", "kind", "cap")},
-                        linked_by=item.get("linked_by") or item["user"])
+                        linked_by=item.get("linked_by") or item["user"], pin=item.get("pin"))
 
     def list(self, user=None):
         """Every device, or one account's. Never a token or its hash."""
         with self.lock:
-            return [{k: v[k] for k in v if k != "linked_by"} for v in self.items.values()
+            return [{k: v[k] for k in v if k not in ("linked_by", "pin")} for v in self.items.values()
                     if user is None or v["user"].casefold() == user.casefold()]
 
-    def _set(self, device_id, key, value):
+    def _set(self, device_id, **fields):
         """True when there is such a device."""
         with self.lock:
             found = self._find(device_id)
             if found:
-                self.items[found][key] = value
+                self.items[found].update(fields)
                 _save(self.path, self.items)
             return bool(found)
 
-    def set_user(self, device_id, user):
-        return self._set(device_id, "user", user)
+    def set_user(self, device_id, user, pin=None):
+        """pin: Users.pin_mark() of the PIN the profile was opened with. While it is the profile's, the cap does not hold."""
+        return self._set(device_id, user=user, pin=pin)
 
     def rename(self, device_id, name):
-        return self._set(device_id, "name", self._name(name))
+        return self._set(device_id, name=self._name(name))
 
     def _keep(self, kept):
         """Drop every other device: saved first, so one that could not be dropped on disk can be dropped again."""

@@ -387,7 +387,7 @@ class ProfileTests(ClientApiCase):
             self.assertEqual(self.role_of(token), "admin")
         self.assertEqual(len(self.app.devices.list()), 1)
 
-    def test_a_switch_never_goes_above_the_devices_cap(self):
+    def test_only_a_pin_takes_a_device_above_its_cap(self):
         self.app.users.add("Pat", PASSWORD, "recorder")
         token = self.login("Mia")[1]["token"]   # capped at manager
         with remote():
@@ -398,11 +398,30 @@ class ProfileTests(ClientApiCase):
             self.assertEqual(self.pick(token, "Keith", pin="1357")[0], 403)
             self.assertEqual(self.ask("GET", "/me", token)[1]["user"], "Mia")
             status, answer = self.pick(token, "Keith", pin="2468")
-            self.assertEqual((status, answer["user"], answer["role"]), (200, "Keith", "manager"))   # the cap still holds
+            self.assertEqual((status, answer["user"], answer["role"]), (200, "Keith", "admin"))
+            self.assertEqual(self.role_of(token), "admin")
+            self.assertEqual(auth.Devices(self.dir).lookup(token), self.app.devices.lookup(token))   # over a restart too
+            self.assertNotIn("pin", json.dumps(self.app.devices.list()))
+            self.app.users.set_pin("Keith", "9999")   # a new PIN has to be typed again
             self.assertEqual(self.role_of(token), "manager")
-            self.app.users.clear_pin("Keith")   # the PIN raised nothing for the next pick either
-            self.assertEqual(self.pick(token, "Pat")[0], 200)
+            self.assertEqual(self.pick(token, "Keith", pin="9999")[1]["role"], "admin")
+            self.app.users.clear_pin("Keith")   # a profile without a PIN never takes a device above its cap
+            self.assertEqual(self.role_of(token), "manager")
+            self.assertEqual(self.pick(token, "Pat")[1]["role"], "recorder")   # nor does the last PIN on the next profile
+            self.app.users.add("Ann", PASSWORD)
+            self.assertEqual(self.pick(token, "Ann")[0], 403)
             self.assertEqual(self.pick(token, "Keith")[0], 403)
+
+    def test_a_tv_linked_by_a_device_a_pin_lifted_ends_with_that_profile(self):
+        self.app.users.set_pin("Keith", "2468")
+        token = self.login("Sam")[1]["token"]   # capped at viewer
+        self.assertEqual(self.pick(token, "Keith", pin="2468")[1]["role"], "admin")
+        link = self.ask("POST", "/link/start", body={"device_name": "Den TV", "kind": "tv"})[1]
+        self.assertEqual(self.ask("POST", "/link/approve", token, {"user_code": link["user_code"]})[1]["role"], "admin")
+        tv = self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})[1]["token"]
+        self.assertEqual(self.pick(tv, "Mia")[0], 200)
+        self.assertEqual(self.request("PUT", "/api/users/Keith", {"password": "another-pass"})[0], 200)
+        self.assertEqual(self.ask("GET", "/me", tv)[0], 401)
 
     def test_an_account_deleted_during_the_pick_gets_no_device(self):
         create = self.app.devices.create

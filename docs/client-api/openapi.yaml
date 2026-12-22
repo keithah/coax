@@ -144,8 +144,9 @@ paths:
     post:
       summary: Switch this device to another profile, or at home get its first token.
       description: |
-        With a token the device keeps it and becomes that profile. It never gets more than the role it was signed in
-        with: a profile above that needs a PIN, and `role` in the answer is what the device can do as it. Without a
+        With a token the device keeps it and becomes that profile. Opened with its PIN, it has the profile's role. A
+        profile without a PIN never gives more than the role the device was signed in with, and one above that is
+        refused. `role` in the answer is what the device can do as it; a changed PIN has to be sent again. Without a
         token, at home while `signin_at_home` is false, it makes a device and returns its token.
       security: [{device: []}, {}]
       requestBody:
@@ -178,7 +179,7 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403":
-          description: The PIN is missing or wrong, or the profile is above what this device can be. The token stays valid.
+          description: The PIN is missing or wrong, or the profile has none and is above what this device can be. The token stays valid.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}

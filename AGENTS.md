@@ -1145,11 +1145,13 @@ Stream ids, URLs and credentials never reach the browser.
   the DRM routes answer a redirect or raw bytes.
 - A device token comes from `login` (cap: the account's role), a link (cap: the role picked at the approval, up to the
   approver's own) or, at home without a sign-in, `profiles/select` (cap: admin). Its rights are the lower of the
-  account's role and the cap, on every request. It ends with a logout, a revoke or `_sign_out` of its account or of the
-  one that signed it in (`linked_by`, which a TV takes from the device that approved it; none on devices stored before
+  account's role and the cap, on every request, or the account's role while the PIN its profile was opened with is still
+  that profile's (`Devices.set_user`'s `pin`, `Handler._device_role`). It ends with a logout, a revoke or `_sign_out` of its account or of the
+  one that signed it in (`linked_by`, which a TV takes from the device that approved it, or from that device's profile when a
+  PIN gave it its rights; none on devices stored before
   it was kept); one unused for 180 days is refused (`Devices.lookup`) and dropped at the next start.
 - `profiles/select` moves a device to another account. A profile with a PIN always needs it; one above the device's cap
-  can be picked only with a PIN, and the cap still holds after it. A device below its account's role cannot change the
+  can be picked only with a PIN, which lifts the cap until the next switch or PIN change. A device below its account's role cannot change the
   account's PIN or devices (`_need_full_account`). Refusals are 403, since 401 means the token is gone.
 - Links (`auth.Links`) are in memory, 10 minutes, single use, 20 at most; the user code is typed at `/link.html`, the
   device code collects the token. A wrong user code counts with the failed sign-ins (`app.fails`), PINs

@@ -1587,7 +1587,7 @@ class Handler(BaseHTTPRequestHandler):
             if role is None:   # unknown, revoked or its account is gone: never a fall back to local or the cookie
                 self.close_connection = True   # the body is left unread
                 raise ApiError(401, "this device is not signed in")
-            self.user, self.role, self.device = device["user"], authmod.lower_role(role, device["cap"]), device
+            self.user, self.role, self.device = device["user"], self._device_role(role, device), device
             return
         if media:
             self.user, self.role, self.device = media["user"], "viewer", media
@@ -1599,6 +1599,14 @@ class Handler(BaseHTTPRequestHandler):
         # A session whose account is gone (deleted while it signed in) is no session.
         self.user = user if user and user in self.app.users.list() else None
         self.role = self.app.users.role(self.user) if self.user else None
+
+    def _pin_lifted(self, device):
+        """True while the device's profile was opened with the PIN it has now."""
+        return bool(device["pin"]) and device["pin"] == self.app.users.pin_mark(device["user"])
+
+    def _device_role(self, role, device):
+        """What the device may do on its account, which has this role."""
+        return role if self._pin_lifted(device) else authmod.lower_role(role, device["cap"])
 
     def _media_device(self):
         """The device whose t= this stream address carries, or None. One that is not valid counts as none, so at home
@@ -2070,7 +2078,7 @@ class Handler(BaseHTTPRequestHandler):
             role = self.app.users.role(name)
             if not authmod.role_at_least(role, "viewer"):
                 raise ApiError(403, "your account cannot do this")
-            # Its cap is its account's role now, so switching profiles never raises it above who signed it in.
+            # Its cap is its account's role now, so only a PIN takes it above who signed it in.
             return (role,) + self.app.devices.create(name, device_name, kind, role)
         name, (role, device_id, token) = self._login(body, create, via_client=True)
         self._audit("device_added", name=device_name, kind=kind)
@@ -2140,14 +2148,15 @@ class Handler(BaseHTTPRequestHandler):
                 device_name = devices.check(body.get("device_name") or "Home device", kind)
             except ValueError as exc:
                 raise bad_request(str(exc))
-        if profile["pin"]:
+        pin = users.pin_mark(name)   # before the check: a PIN changed meanwhile lifts nothing
+        if pin:
             self._check_pin(name, body.get("pin"))
         elif device and not authmod.role_at_least(device["cap"], role):
             raise ApiError(403, "This device cannot switch to that profile.")
         out = {}
         if device:
-            devices.set_user(device["id"], name)
-            device_id, role = device["id"], authmod.lower_role(role, device["cap"])
+            devices.set_user(device["id"], name, pin)
+            device_id, role = device["id"], self._device_role(role, dict(device, user=name, pin=pin))
         else:
             device_id, out["token"] = devices.create(name, device_name, kind, "admin")
             self._audit("device_added", name=device_name, kind=kind, profile=name)
@@ -2318,9 +2327,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.device:
                 return any(d["id"] == self.device["id"] for d in self.app.devices.list())
             return self.trusted or self.app.sessions.user_for(self._cookie(authmod.COOKIE)) == user
-        device = self.app.links.approve(body.get("user_code"), user, role,
-                                        self.device and self.device["linked_by"],   # a TV ends with whoever linked the approver
-                                        still)
+        # A TV ends with whoever linked the approver, or with the profile whose PIN gave the approver its rights.
+        linked_by = self.device and (user if self._pin_lifted(self.device) else self.device["linked_by"])
+        device = self.app.links.approve(body.get("user_code"), user, role, linked_by, still)
         if not device:
             self._audit("link_failed")
             raise ApiError(403, "That code is wrong or has expired.")

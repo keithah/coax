@@ -26,7 +26,7 @@ class DeviceStoreTests(unittest.TestCase):
     def test_create_and_lookup_across_a_restart(self):
         device_id, token = self.devices.create("Sam", " Den TV ", "tv", "viewer")
         want = {"id": device_id, "user": "Sam", "name": "Den TV", "kind": "tv", "cap": "viewer",
-                "linked_by": "Sam"}
+                "linked_by": "Sam", "pin": None}
         for devices in (self.devices, auth.Devices(self.dir)):
             self.assertEqual(devices.lookup(token), want)
             for wrong in ("", "x", device_id, token[:-1], auth.Sessions._key(token)):
