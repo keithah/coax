@@ -1148,9 +1148,9 @@ Stream ids, URLs and credentials never reach the browser.
   approver's own) or, at home without a sign-in, `profiles/select` (cap: admin, or
   viewer with `access.home_device_admin` off). Its rights are the lower of the
   account's role and the cap, on every request, or the account's role while the PIN its profile was opened with is still
-  that profile's (`Devices.set_user`'s `pin`, `Handler._device_role`). It ends with a logout, a revoke or `_sign_out` of its account or of the
-  one that signed it in (`linked_by`, which a TV takes from the device that approved it, or from that device's profile when a
-  PIN gave it its rights; none on devices stored before
+  that profile's (`Devices.set_user`'s `pin`, `Handler._device_role`). A TV linked by a device a PIN lifted gets that device's
+  cap and PIN mark, and the picked role as its `top` while the PIN holds. It ends with a logout, a revoke or `_sign_out` of its account or of the
+  one that signed it in (`linked_by`, which a TV takes from the device that approved it; none on devices stored before
   it was kept); one unused for 180 days is refused (`Devices.lookup`) and dropped at the next start.
 - `profiles/select` moves a device to another account. A profile with a PIN always needs it; one above the device's cap
   can be picked only with a PIN, which lifts the cap until the next switch or PIN change. A device below its account's role, or one

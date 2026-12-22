@@ -3308,7 +3308,7 @@ starts a few seconds later. A code works once and for 10 minutes.
 without a password, but then never gets more rights than it was linked or signed in with. Give an account a *PIN* (4 to
 8 digits, in Settings > Access) and a device needs it to switch to that profile. Opened with its PIN, a profile has all
 the rights of its role, also on a device that was linked or signed in with fewer. That lasts until the device switches
-to another profile or the PIN is changed or removed. A device cannot switch to a profile above its own rights that has
+to another profile or the PIN is changed or removed, for a TV it linked too. A device cannot switch to a profile above its own rights that has
 no PIN, and one that switched to a profile without a PIN cannot set that profile's PIN or revoke its devices. A PIN never signs in to coax by itself. After 10 wrong PINs an address or a device waits 15 minutes.
 
 At home, while *Require sign-in at home* is off, an app needs no password at all: it picks a profile, with its PIN if

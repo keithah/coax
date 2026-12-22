@@ -454,16 +454,27 @@ class ProfileTests(ClientApiCase):
             self.assertEqual(self.pick(sam, "Sam")[0], 200)
             self.assertEqual(ask("PUT", "/api/users/Sam/pin", {"pin": "1111"}), 200)   # its own account
 
-    def test_a_tv_linked_by_a_device_a_pin_lifted_ends_with_that_profile(self):
+    def test_a_tv_linked_by_a_device_a_pin_lifted_ends_as_that_device_does(self):
         self.app.users.set_pin("Keith", "2468")
         token = self.login("Sam")[1]["token"]   # capped at viewer
         self.assertEqual(self.pick(token, "Keith", pin="2468")[1]["role"], "admin")
-        link = self.ask("POST", "/link/start", body={"device_name": "Den TV", "kind": "tv"})[1]
-        self.assertEqual(self.ask("POST", "/link/approve", token, {"user_code": link["user_code"]})[1]["role"], "admin")
-        tv = self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})[1]["token"]
-        self.assertEqual(self.pick(tv, "Mia")[0], 200)
-        self.assertEqual(self.request("PUT", "/api/users/Keith", {"password": "another-pass"})[0], 200)
-        self.assertEqual(self.ask("GET", "/me", tv)[0], 401)
+
+        def tv(token, **body):
+            link = self.ask("POST", "/link/start", body={"device_name": "Den TV", "kind": "tv"})[1]
+            role = self.ask("POST", "/link/approve", token, dict(body, user_code=link["user_code"]))[1]["role"]
+            got = self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})[1]
+            self.assertEqual((got["role"], self.role_of(got["token"])), (role, role))
+            return got["token"]
+        tvs = [tv(token)]
+        tvs += [tv(tvs[0]), tv(token, role="recorder"), tv(token, role="viewer")]
+        self.assertEqual([self.role_of(t) for t in tvs], ["admin", "admin", "recorder", "viewer"])   # what was picked
+        self.assertNotIn('"top"', json.dumps(self.app.devices.list()))
+        self.assertEqual(self.pick(tvs[1], "Mia")[0], 403)   # its own cap is the phone's
+        self.app.users.set_pin("Keith", "9999")
+        self.assertEqual([self.role_of(t) for t in tvs + [token]], ["viewer"] * 5)
+        self.assertEqual(self.pick(tvs[2], "Keith", pin="9999")[1]["role"], "admin")   # typed on the TV itself
+        self.assertEqual(self.request("DELETE", "/api/users/Sam")[0], 200)
+        self.assertEqual([self.ask("GET", "/me", t)[0] for t in tvs + [token]], [401] * 5)
 
     def test_an_account_deleted_during_the_pick_gets_no_device(self):
         create = self.app.devices.create

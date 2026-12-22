@@ -1606,7 +1606,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _device_role(self, role, device):
         """What the device may do on its account, which has this role."""
-        return role if self._pin_lifted(device) else authmod.lower_role(role, device["cap"])
+        return authmod.lower_role(role, (device.get("top") or "admin") if self._pin_lifted(device) else device["cap"])
 
     def _media_device(self):
         """The device whose t= this stream address carries, or None. One that is not valid counts as none, so at home
@@ -2190,14 +2190,15 @@ class Handler(BaseHTTPRequestHandler):
         return link
 
     def h_client_link_poll(self):
-        def create(user, name, kind, cap, linked_by):
+        def create(user, name, kind, cap, linked_by, pin, top):
             role = self.app.users.role(user)
             if not authmod.role_at_least(role, "viewer"):
                 return "expired"
-            device_id, token = self.app.devices.create(user, name, kind, cap, linked_by)
+            device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top)
             self.user = user
             self._audit("device_added", name=name, kind=kind)
-            return {"token": token, "device_id": device_id, "user": user, "role": authmod.lower_role(role, cap)}
+            return {"token": token, "device_id": device_id, "user": user,
+                    "role": self._device_role(role, {"user": user, "cap": cap, "pin": pin, "top": top})}
         answer = self.app.links.poll(self._body_object(limit=4096).get("device_code"), create)
         return {"status": answer} if isinstance(answer, str) else answer
 
@@ -2334,9 +2335,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.device:
                 return any(d["id"] == self.device["id"] for d in self.app.devices.list())
             return self.trusted or self.app.sessions.user_for(self._cookie(authmod.COOKIE)) == user
-        # A TV ends with whoever linked the approver, or with the profile whose PIN gave the approver its rights.
-        linked_by = self.device and (user if self._pin_lifted(self.device) else self.device["linked_by"])
-        device = self.app.links.approve(body.get("user_code"), user, role, linked_by, still)
+        # A TV ends as its approver does: with whoever linked that, and above that one's cap only while its PIN holds.
+        linked_by, cap, pin = None, role, None
+        if self.device:
+            linked_by, cap = self.device["linked_by"], authmod.lower_role(role, self.device["cap"])
+            pin = self.device["pin"] if cap != role else None
+        device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role)
         if not device:
             self._audit("link_failed")
             raise ApiError(403, "That code is wrong or has expired.")

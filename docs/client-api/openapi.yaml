@@ -277,7 +277,8 @@ paths:
       summary: "Link the TV that shows this code to the caller's account."
       description: |
         Asked with a device's token, by the web page `/link.html`, or without a token at home while `signin_at_home` is
-        false. A code works once.
+        false. A code works once. A device above the role it signed in with, by a PIN, links one that loses that role
+        with it when the PIN changes: read `role` at `/client/v1/me`.
       security: [{device: []}, {}]
       requestBody:
         required: true

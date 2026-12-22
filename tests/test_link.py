@@ -40,7 +40,7 @@ class LinksTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.links.poll(got["device_code"], mock.Mock(side_effect=OSError))
             self.assertEqual(self.links.poll(got["device_code"], lambda *args: args),
-                             ("Sam", "Den TV", "tv", "viewer", "Sam"))
+                             ("Sam", "Den TV", "tv", "viewer", "Sam", None, None))
 
 
 class LinkApiTests(ClientApiCase):
