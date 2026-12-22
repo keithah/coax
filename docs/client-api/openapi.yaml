@@ -278,7 +278,8 @@ paths:
       description: |
         Asked with a device's token, by the web page `/link.html`, or without a token at home while `signin_at_home` is
         false. A code works once. A device above the role it signed in with, by a PIN, links one that loses that role
-        with it when the PIN changes: read `role` at `/client/v1/me`.
+        with it when the PIN changes: read `role` at `/client/v1/me`. Without a token and without a PIN the TV is a viewer when
+        an admin has set that (see `/client/v1/profiles/select`).
       security: [{device: []}, {}]
       requestBody:
         required: true
@@ -290,7 +291,7 @@ paths:
               properties:
                 user_code: {type: string, description: "As typed: case, spaces and dashes do not matter."}
                 role:
-                  description: The most the TV can do. At most the caller's own role, which is the default.
+                  description: The most the TV can do. At most, and by default, the caller's own role or what the named account gives here.
                   $ref: "#/components/schemas/Role"
                 name: {type: string, description: "The account the TV gets. Required without a sign-in at home, else ignored."}
                 pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Required when `name` is used and that account has one."}

@@ -256,6 +256,21 @@ class LinkApiTests(ClientApiCase):
         row = next(r for r in self.events() if r["event"] == "link_approved")
         self.assertEqual((row["user"], row["account"]), ("local", "Keith"))
 
+    def test_at_home_without_a_sign_in_a_link_gives_what_a_profile_pick_gives(self):
+        """Settings > Access: Home devices without a sign-in can be admins, off."""
+        self.store.update(lambda cfg: cfg["access"].update(home_device_admin=False))
+        me = lambda got: self.ask("GET", "/me", got["token"])[1]["role"]   # noqa: E731
+        link = self.start()[1]
+        self.assertEqual(self.approve(link["user_code"], name="Keith", role="admin")[0], 403)
+        self.assertEqual(self.approve(link["user_code"], name="Keith")[1]["role"], "viewer")
+        got = self.poll(link)[1]
+        self.assertEqual((got["role"], me(got)), ("viewer", "viewer"))
+        self.app.users.set_pin("Keith", "2468")
+        got = self.poll(self.linked(None, name="Keith", pin="2468"))[1]
+        self.assertEqual((got["role"], me(got)), ("admin", "admin"))
+        self.app.users.set_pin("Keith", "9999")
+        self.assertEqual(me(got), "viewer")
+
     def test_signed_in_a_name_changes_nothing(self):
         with remote():
             self.assertEqual(self.poll(self.linked("Sam", name="Keith"))[1]["user"], "Sam")

@@ -2140,6 +2140,10 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(403, "your account cannot do this")
         return profile
 
+    def _home_cap(self):
+        """The cap of a device made at home without a sign-in (Settings > Access)."""
+        return "admin" if self.app.store.get()["access"]["home_device_admin"] else "viewer"
+
     def h_client_profiles_select(self):
         """Switch this device to another profile, or at home give a device without a token its first one. Refusals
         are 403: a 401 would tell the app that its token is gone."""
@@ -2164,7 +2168,7 @@ class Handler(BaseHTTPRequestHandler):
             devices.set_user(device["id"], name, pin)
             device_id, cap = device["id"], device["cap"]
         else:
-            cap = "admin" if self.app.store.get()["access"]["home_device_admin"] else "viewer"
+            cap = self._home_cap()
             device_id, out["token"] = devices.create(name, device_name, kind, cap, pin=pin)
             self._audit("device_added", name=device_name, kind=kind, profile=name)
         if users.role(name) != profile["role"]:   # deleted or another role meanwhile, which ended its devices before this
@@ -2314,18 +2318,24 @@ class Handler(BaseHTTPRequestHandler):
         """Link the device that shows user_code to the caller's account. A browser at home has no account (it is
         "local"), so it names one, under the rules of a profile pick."""
         body = self._body_object(limit=4096)
-        user, own = self.user, self.role
+        user, own, cap, pin, linked_by = self.user, self.role, "admin", None, None
         if self.trusted:
             if not body.get("name"):
                 raise bad_request("Choose the account this device is for.")
             profile = self._profile(body["name"])
-            user, own = profile["name"], profile["role"]
+            user, own, cap = profile["name"], profile["role"], self._home_cap()
+            pin = self.app.users.pin_mark(user)   # before the check, as in a profile pick
+            if not pin:
+                own = authmod.lower_role(own, cap)
+        elif self.device:   # the TV ends as its approver does: with whoever linked that
+            cap, linked_by = self.device["cap"], self.device["linked_by"]
+            pin = self.device["pin"] if self._pin_lifted(self.device) else None
         role = own if body.get("role") is None else body["role"]
         if role not in authmod.ROLES:
             raise bad_request("A role is one of %s." % ", ".join(authmod.ROLES))
         if not authmod.role_at_least(own, role):
-            raise ApiError(403, "A device can have at most the account's own role.")
-        if self.trusted and profile["pin"]:
+            raise ApiError(403, "This device can be at most a %s." % own)
+        if self.trusted and pin:
             self._check_pin(user, body.get("pin"))
         fails, address = self.app.fails, self.client_address[0]
         if not fails.reserve(address):
@@ -2335,11 +2345,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.device:
                 return any(d["id"] == self.device["id"] for d in self.app.devices.list())
             return self.trusted or self.app.sessions.user_for(self._cookie(authmod.COOKIE)) == user
-        # A TV ends as its approver does: with whoever linked that, and above that one's cap only while its PIN holds.
-        linked_by, cap, pin = None, role, None
-        if self.device:
-            linked_by, cap = self.device["linked_by"], authmod.lower_role(role, self.device["cap"])
-            pin = self.device["pin"] if cap != role else None
+        cap = authmod.lower_role(role, cap)
+        if cap == role:
+            pin = None   # else it is above the cap, and only while the PIN holds
         device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role)
         if not device:
             self._audit("link_failed")

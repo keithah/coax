@@ -1146,7 +1146,7 @@ Stream ids, URLs and credentials never reach the browser.
   the DRM routes answer a redirect or raw bytes.
 - A device token comes from `login` (cap: the account's role), a link (cap: the role picked at the approval, up to the
   approver's own) or, at home without a sign-in, `profiles/select` (cap: admin, or
-  viewer with `access.home_device_admin` off). Its rights are the lower of the
+  viewer with `access.home_device_admin` off, `_home_cap`; a link approved at home without a sign-in too). Its rights are the lower of the
   account's role and the cap, on every request, or the account's role while the PIN its profile was opened with is still
   that profile's (`Devices.set_user`'s `pin`, `Handler._device_role`). A TV linked by a device a PIN lifted gets that device's
   cap and PIN mark, and the picked role as its `top` while the PIN holds. It ends with a logout, a revoke or `_sign_out` of its account or of the

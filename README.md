@@ -3565,7 +3565,8 @@ leaves the switch as it is.
 
 **Home devices without a sign-in can be admins.** While sign-in at home is off, a client app picks a profile without
 signing in, and that device keeps working away from home. With this on (the default) it can do everything its profile can.
-With it off the device is a Viewer, whichever profile it picks, unless it types that profile's PIN. It counts for new
+With it off the device is a Viewer, whichever profile it picks, unless it types that profile's PIN. The same goes for a TV
+linked on the *Link a TV* page without a sign-in. It counts for new
 devices: the ones you have keep their rights until you revoke them. It does not limit browsers at home.
 
 **App passwords.** An account can also have an app password (App password on its row), for IPTV apps away from
