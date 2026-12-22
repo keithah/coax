@@ -639,14 +639,14 @@ function otherPlayersHtml(s, base, baseSet = true) {
   }).join("");
   // Xtream Codes lists every lineup switched on at one server address, so it sits under the lineups.
   const xc = rows && baseSet ? `<div class="stack" style="gap:8px"><strong>IPTV apps (Xtream Codes)</strong>${field("SERVER", base, "Xtream Codes server")}<p class="faint small">Every lineup switched on. Any user name and password on your home network; away from home, through the Cloudflare Tunnel, an account's app password (Access).</p></div>` : "";
-  const needsBase = baseSet || !rows ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist, HDHomeRun and Xtream Codes addresses.`;
+  const needsBase = baseSet || !rows ? "" : can("admin") ? ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist, HDHomeRun and Xtream Codes addresses.` : " The playlist, HDHomeRun and Xtream Codes addresses need the Base URL. An admin sets it in Settings.";
   return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR. Plex (Live TV &amp; DVR) finds each lineup as an HDHomeRun tuner by itself; if it does not, type the HDHR address. IPTV apps such as TiviMate log in as an Xtream Codes server.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}${xc}</div>`;
 }
 // What each Kodi addon instance needs: coax's address and a lineup ID; guideStatus carries the enabled lineups.
 function kodiEndpointsHtml(s, base, baseSet = true) {
   const field = `<div class="copy-field"><span class="tag">SERVER</span><code title="${esc(base)}">${esc(base)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(base)}" aria-label="Copy Kodi server URL">${icon("copy")}</button></div>`;
   const rows = (s.lineups || []).map((l) => `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div class="small" style="min-width:0;overflow-wrap:anywhere"><strong>${esc(l.name)}</strong> <span class="faint mono">${esc(l.id)}</span></div><button class="btn btn-ghost btn-sm" data-copy="${esc(l.id)}" aria-label="Copy lineup ID ${esc(l.id)}">${icon("copy")}Copy ID</button></div>`).join("");
-  const needsBase = baseSet ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> so Kodi can reach coax.`;
+  const needsBase = baseSet ? "" : can("admin") ? ` Set the Base URL in <a href="#/settings/general">General</a> so Kodi can reach coax.` : " Kodi needs the Base URL to reach coax. An admin sets it in Settings.";
   return `${field}<p class="faint small">In each pvr.coax addon instance, set <strong>Server URL</strong> to this address and <strong>Lineup ID</strong> to one of these.${needsBase}</p><div class="stack" style="gap:6px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}</div>`;
 }
 // A Save check that fails names a field that may be in another section: show that section with the warning.

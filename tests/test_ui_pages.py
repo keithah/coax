@@ -979,12 +979,12 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
              "fastchannels": {"channels": 12}, "no_guide": 7, "xmltv_none": 9,
              "lineups": [{"id": "l1", "name": "Main", "guide": "gracenote"}, {"id": "l2", "name": "Kids", "guide": "xmltv"}]}
 
-    def guide_fn(self, name, call):
+    def guide_fn(self, name, call, role="admin"):
         js = source("settings.js")
         fn = re.search(r"^function %s\(.*?^}\n" % name, js, re.S | re.M).group(0)
         fn = re.search(r"^function plural\(.*?^}\n", js, re.S | re.M).group(0) + fn
         stubs = ("const esc = (s) => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;');"
-                 "const icon = () => '';"
+                 "const icon = () => '', can = () => " + ("true" if role == "admin" else "false") + ";"
                  "const routes = { outputM3u: (l) => `/output/m3u/${l}.m3u`, outputXmltv: (l) => `/output/xmltv/${l}.xml`, hdhr: (l) => `/hdhr/${l}` };"
                  "const fmtAgo = (iso) => 'AGO(' + iso + ')';")
         return run(stubs + fn + "console.log(JSON.stringify(%s))" % call)
@@ -1398,6 +1398,12 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertNotIn("Set the Base URL", out)
         js = source("settings.js")
         self.assertIn("otherPlayersHtml(guideStatus, base, !!saved)", js)
+
+    def test_a_manager_is_not_sent_to_the_base_url(self):
+        for fn in ("otherPlayersHtml", "kodiEndpointsHtml"):
+            out = self.guide_fn(fn, "%s(%s, 'http://h:7780', false)" % (fn, json.dumps(self.GUIDE)), role="manager")
+            self.assertIn("An admin sets it in Settings.", out)
+            self.assertNotIn("#/settings/general", out)
 
     def test_other_players_says_when_every_lineup_is_switched_off(self):
         for off, text in ((2, "Every lineup is switched off."), (0, "No lineups yet.")):
