@@ -29,8 +29,8 @@ def _ffmpeg():
 
 
 def _short(exc):
-    text = str(exc) or type(exc).__name__
-    return text if len(text) <= 160 else text[:157] + "..."
+    # whole, never cut: a requests error carries the address, and the hub can only mask a login it sees complete
+    return str(exc) or type(exc).__name__
 
 
 def _get(session, url, proxies, deadline, limit):

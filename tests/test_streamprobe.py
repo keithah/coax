@@ -112,6 +112,13 @@ class PlaylistTest(unittest.TestCase):
             self._describe("hls", [(b"#EXTM3U\n#EXTINF:6.0,\n", "http://panel/live/u/p/s1.m3u8")])
 
 
+class ErrorTextTest(unittest.TestCase):
+    def test_an_error_is_never_cut(self):
+        # Cut at 160 characters, an address lost the end of its login and the hub's masking no longer matched it.
+        long = "x" * 150 + " http://panel/live/user/secretpassword/1.ts"
+        self.assertEqual(streamprobe._short(OSError(long)), long)
+
+
 class SlowSourceTest(unittest.TestCase):
     def test_a_trickling_source_cannot_hold_the_probe_past_its_deadline(self):
         # One byte at a time, slower than the deadline allows: read1 hands back what has arrived, so the bound is
