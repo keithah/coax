@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import secrets
+import threading
 import time
 import uuid
 
@@ -22,6 +23,7 @@ log = logging.getLogger("coax.clientapi")
 
 API = 1
 MEDIA_FOR = 6 * 3600   # a media token's life
+MEDIA_GAP = 120        # one in use when it ends goes on until it is unused this long: a player keeps its address
 
 
 def identity(data_dir):
@@ -58,7 +60,7 @@ def mint(key, device_id, channel):
 
 
 def media_device(key, token, channel):
-    """The id of the device a t= was made for, or None: not one of coax's, expired, or another channel's."""
+    """(the id of the device a t= was made for, when it ends), or None: not one of coax's, or another channel's."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", token):   # b64decode skips what is not base64, and playlists repeat it
         return None
     try:
@@ -69,7 +71,25 @@ def media_device(key, token, channel):
     if not hmac.compare_digest(mac, b"|" + hmac.digest(base64.b64decode(key), text, "sha256")):
         return None
     device_id, uid, expiry = text.decode().split("|")
-    return device_id if uid == channel and time.time() < int(expiry) else None
+    return (device_id, int(expiry)) if uid == channel else None
+
+
+class MediaUses:
+    """When each t= was last used, in memory only: after a restart one that has ended stays ended."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.seen = {}
+
+    def allow(self, token, expiry):
+        """True while the t= has not ended, or was in use until now. Only for one that is otherwise good: this is a use."""
+        now = time.time()
+        with self.lock:
+            self.seen = {t: at for t, at in self.seen.items() if now - at < MEDIA_GAP}
+            if now >= expiry and token not in self.seen:
+                return False
+            self.seen[token] = now
+            return True
 
 
 def server_info(server_id, cfg, accounts, tunnel):

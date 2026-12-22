@@ -798,11 +798,28 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
         with remote():
             for token in bad:
                 self.assertEqual(self.get("/stream/u1/seg/104.ts?t=" + token)[0], 401, token)
-            now = time.time()
-            with mock.patch.object(clientapi.time, "time", return_value=now + 6 * 3600 - 60):
-                self.assertEqual(self.get("/stream/u1/seg/104.ts?t=" + good)[0], 200)
-            with mock.patch.object(clientapi.time, "time", return_value=now + 6 * 3600 + 60):
-                self.assertEqual(self.get("/stream/u1/seg/104.ts?t=" + good)[0], 401)
+
+    def test_one_in_use_when_it_ends_goes_on(self):
+        start = time.time()
+
+        def at(seconds, path):
+            with remote(), mock.patch.object(clientapi.time, "time", return_value=start + seconds):
+                return self.get(path)[0]
+        end = clientapi.MEDIA_FOR
+        with mock.patch.object(clientapi.time, "time", return_value=start):
+            path = "/stream/u1/variant.m3u8?t=" + self.mint()
+        self.assertEqual(at(end + 1, path), 401)          # never used before it ended
+        self.assertEqual(at(end + 2, path), 401)          # and being refused is no use
+        self.assertEqual(at(end - 5, path), 200)
+        for later in range(5, 3600, 110):                 # a player asks again and again
+            self.assertEqual(at(end + later, path), 200, later)
+        self.assertEqual(at(end + later, path.replace("/u1/", "/u2/")), 401)
+        self.assertEqual(at(end + later + 121, path), 401)   # stopped, and it is over
+        self.assertEqual(at(end + later + 122, path), 401)
+        self.assertEqual(at(end - 5, path), 200)
+        self.assertEqual(at(end + 5, path), 200)
+        self.app.devices.revoke(self.device_id)
+        self.assertEqual(at(end + 6, path), 401)
 
     def test_it_ends_with_the_device_and_the_account(self):
         path = "/stream/u1/seg/104.ts?t=" + self.mint()

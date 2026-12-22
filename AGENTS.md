@@ -1168,6 +1168,7 @@ Stream ids, URLs and credentials never reach the browser.
   uses the tunnel's address when asked through it.
 - `t=` (`clientapi.mint`): `/stream/<uuid>.m3u8?t=1` with a device token answers playlists whose variant, init and segment
   addresses carry a token signed with server.json's key: one channel, viewer, 6 hours, while the device exists.
+  One in use when it ends goes on until it is unused for `MEDIA_GAP` (`MediaUses`, in memory).
   `hub._REDACT` masks it. One that is not valid counts as none. `/client/v1/channels/<uid>/media-token` gives the same
   token before a play, for HLS and MPEG-TS (Kodi: a header would also go to the source's own audio addresses).
   Those addresses can have the provider's login in them, so `h_stream_master` names them only for an admin (Channels DVR at home is one), never with a `t=` alone.

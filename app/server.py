@@ -284,6 +284,7 @@ class App:
         self.xc_fails = authmod.FailLimit()   # app password retries never lock the web sign-in
         self.pin_fails = authmod.FailLimit()  # profile PINs, see _check_pin; a sign-in never clears it
         self.links = authmod.Links()
+        self.media_uses = clientapi.MediaUses()
         self.link_starts = authmod.FailLimit()   # every link a TV starts counts, by address
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
         self.refresh_lock = threading.Lock()
@@ -1661,8 +1662,9 @@ class Handler(BaseHTTPRequestHandler):
         if not at or not token or self.command not in ("GET", "HEAD"):
             return None
         found = clientapi.media_device(self.app.identity["key"], token, at.group(1))
-        device = found and next((d for d in self.app.devices.list() if d["id"] == found), None)
-        if not device or not authmod.role_at_least(self.app.users.role(device["user"]), "viewer"):
+        device = found and next((d for d in self.app.devices.list() if d["id"] == found[0]), None)
+        if not device or not authmod.role_at_least(self.app.users.role(device["user"]), "viewer") \
+                or not self.app.media_uses.allow(token, found[1]):
             return None
         self.media_token = token
         return device
