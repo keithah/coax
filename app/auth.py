@@ -460,13 +460,14 @@ class Links:
             items[device_code] = {"code": code, "name": name, "kind": kind, "started": now, "polled": None}
         return {"device_code": device_code, "user_code": code, "expires_in": LINK_SECONDS, "interval": LINK_POLL}
 
-    def approve(self, user_code, user, cap, linked_by=None):
+    def approve(self, user_code, user, cap, linked_by=None, still=lambda: True):
         """The device's (name, kind), or None when no waiting link has this code. A code works once. linked_by: as for
-        Devices.create."""
+        Devices.create. still(): whether the approver is still signed in, asked under the lock, so an approval that a
+        sign-out overtook links nothing."""
         code = re.sub(r"[\s-]", "", user_code).lower() if isinstance(user_code, str) else ""
         with self.lock:
             link = next((v for v in self._live().values() if v["code"] == code and "user" not in v), None)
-            if not link:
+            if not link or not still():
                 return None
             link.update(user=user, cap=cap, linked_by=linked_by or user)
             return link["name"], link["kind"]

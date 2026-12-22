@@ -127,6 +127,33 @@ class LinkApiTests(ClientApiCase):
             self.assertEqual(self.poll(waiting)[1], {"status": "expired"}, path)
             self.assertEqual(self.ask("GET", "/me", own)[0], 200, path)
 
+    def test_an_approval_that_races_a_password_change_links_nothing(self):
+        """The approval was let in before the change and lands at each step of the sign-out: no device is left after it."""
+        app = self.app
+        for step in ((app.sessions, "end_user"), (app.links, "end_user"), (app.devices, "end_user")):
+            for signed_in in ("device", "cookie"):
+                app.link_starts = auth.FailLimit()
+                token = app.devices.create("Mia", "Phone", "app", "manager")[1] if signed_in == "device" else None
+                user = None if token else "Mia"
+                link, done = self.start()[1], []
+                approve = app.links.approve
+
+                def late(*args, **kwargs):   # _identify has passed; the password changes now
+                    real = getattr(*step)
+
+                    def ended(name):
+                        real(name)
+                        if not done:
+                            done.append(approve(*args, **kwargs))
+                            self.poll(link)
+                    with mock.patch.object(step[0], step[1], ended):
+                        self.assertEqual(self.request("PUT", "/api/users/Mia", {"password": "another-pass"})[0], 200)
+                    return done[0] if done else None
+                with mock.patch.object(app.links, "approve", late):
+                    self.approve(link["user_code"], user, token)
+                self.poll(link)
+                self.assertEqual(app.devices.list(), [], (step[1], type(step[0]).__name__, signed_in))
+
     def test_two_polls_at_once_get_one_token(self):
         link, answers = self.linked(name="Sam", user=None), []
         threads = [threading.Thread(target=lambda: answers.append(self.poll(link)[1])) for _ in range(6)]

@@ -1982,8 +1982,9 @@ class Handler(BaseHTTPRequestHandler):
     def _sign_out(self, name):
         """End the account's sessions, devices and the links it approved."""
         self.app.sessions.end_user(name)
-        self.app.links.end_user(name)   # before the devices: a link collected meanwhile is one of them
-        self.app.devices.end_user(name)
+        self.app.devices.end_user(name)   # before the links: from here on nothing of the account can approve one
+        self.app.links.end_user(name)
+        self.app.devices.end_user(name)   # again: a link collected meanwhile is one of them
 
     def h_users_password(self, name):
         name = urllib.parse.unquote(name)
@@ -2312,8 +2313,14 @@ class Handler(BaseHTTPRequestHandler):
         fails, address = self.app.fails, self.client_address[0]
         if not fails.reserve(address):
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
+
+        def still():
+            if self.device:
+                return any(d["id"] == self.device["id"] for d in self.app.devices.list())
+            return self.trusted or self.app.sessions.user_for(self._cookie(authmod.COOKIE)) == user
         device = self.app.links.approve(body.get("user_code"), user, role,
-                                        self.device and self.device["linked_by"])   # a TV ends with whoever linked the approver
+                                        self.device and self.device["linked_by"],   # a TV ends with whoever linked the approver
+                                        still)
         if not device:
             self._audit("link_failed")
             raise ApiError(403, "That code is wrong or has expired.")
