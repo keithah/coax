@@ -788,8 +788,8 @@ def group_label(logins, key, name):
 
 
 def rename_groups(row, name):
-    """A provider, or a save or an answer about its groups (in place), with name() of each group name in it."""
-    for key in ("groups", "tv_only_groups", "movies", "series"):
+    """A provider or a lineup, or a save or an answer about its groups (in place), with name() of each group name in it."""
+    for key in ("groups", "tv_only_groups", "movies", "series", "collections", "collections_off"):
         if isinstance(row.get(key), list):
             row[key] = [name(g) if isinstance(g, str) else g for g in row[key]]
     for key in ("event_groups", "tv_only_changes"):
@@ -1699,21 +1699,35 @@ class Handler(BaseHTTPRequestHandler):
         while the config is locked: it reads the catalog."""
         if self.is_admin:
             return str
-        real = {}
+        names = []
         provider = next((p for p in self.app.store.get()["providers"] if p["id"] == provider_id), {})
         entry = self.app.catalogs.get(provider_id) if provider else None
-        label_of = self._group_label()
-        rename_groups(copy.deepcopy(provider), lambda g: real.setdefault(label_of(g), g))   # the names it holds
-        for names in (entry and entry["catalog"].get("groups"), entry and entry["group_counts"]):
-            real.update((label_of(g), g) for g in names or [])
+        rename_groups(copy.deepcopy(provider), lambda g: names.append(g) or g)   # the names it holds
+        if entry:
+            names += [*(entry["catalog"].get("groups") or []), *entry["group_counts"]]
         if provider:
             from app.providers import vod as vodcat
             listed = vodcat.summary(provider_id) or {}
-            real.update((label_of(g["name"]), g["name"]) for kind in ("movies", "series") for g in listed.get(kind) or [])
+            names += [g["name"] for kind in ("movies", "series") for g in listed.get(kind) or []]
+        return self._real_name(names, "the provider's groups have changed: reload the page")
+
+    def _collection_group(self):
+        """The same for a group of the lineups, which a Channel collection is made of: the groups of the channels."""
+        if self.is_admin:
+            return str
+        cfg = self.app.store.get()
+        names = [*(c.get("group") or "" for c in cfg["channels"]), *(cfg.get("dvr_collections") or {}),
+                 *(g for l in cfg["lineups"] for key in ("collections", "collections_off") for g in l.get(key) or [])]
+        return self._real_name(names, "the lineup's groups have changed: reload the page")
+
+    def _real_name(self, names, gone):
+        """What gives the one of these names a label stands for (group_label)."""
+        label_of = self._group_label()
+        real = {label_of(g): g for g in names}
 
         def name(label):
             if label not in real and HIDDEN_GROUP.search(label):   # never saved as a name: the real one would be lost
-                raise ApiError(409, "the provider's groups have changed: reload the page")
+                raise ApiError(409, gone)
             return real.get(label, label)
         return name
 
@@ -3056,6 +3070,9 @@ class Handler(BaseHTTPRequestHandler):
             label = self._group_label()
             for provider in cfg["providers"]:
                 rename_groups(hide_logins(provider), label)
+            for lineup in cfg["lineups"]:
+                rename_groups(lineup, label)
+            cfg.pop("dvr_collections", None)   # coax's own record, by group name: no page reads it
             logins = lazy("app.guide").Logins(self.app.store.get())   # the masked copy has none to look for
             for channel in cfg["channels"]:
                 hide_text_logins(logins, channel, "Channel %s" % channel["id"])
@@ -3068,6 +3085,7 @@ class Handler(BaseHTTPRequestHandler):
         moved one, and leave out what only an admin changes."""
         body.pop("access", None)
         body.pop("egress", None)   # provider requests, logins included, go through its endpoints
+        body.pop("dvr_collections", None)   # not shown to it (_config_view)
         for key, fields in ADMIN_SETTINGS.items():
             if isinstance(body.get(key), dict):
                 for field in fields:
@@ -3158,6 +3176,10 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(provider, dict):
                 provider.pop("logins_hidden", None)
                 rename_groups(provider, self._group_name(provider.get("id")))
+        group = self._collection_group()
+        for lineup in body["lineups"] if isinstance(body.get("lineups"), list) else []:
+            if isinstance(lineup, dict):
+                rename_groups(lineup, group)
         if not configmod.plex_available():
             body.pop("plex", None)   # Plex is off (PLEX not set): its saved settings stay as they are
         for src in body.get("xmltv_sources") or []:
@@ -6914,7 +6936,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ lineups
     def h_lineups_list(self):
-        return {"lineups": copy.deepcopy(self.app.store.get()["lineups"])}
+        label = self._group_label()
+        return {"lineups": [rename_groups(l, label) for l in copy.deepcopy(self.app.store.get()["lineups"])]}
 
     @staticmethod
     def _lineup_source_clash(cfg, lineup):
@@ -7065,7 +7088,7 @@ class Handler(BaseHTTPRequestHandler):
                                   "delete one lineup and recreate it under another id"
                                   % (lineup["id"], clash[0], clash[1]))
             return lineup
-        return self.app.store.update(mutate)
+        return rename_groups(copy.deepcopy(self.app.store.update(mutate)), self._group_label())
 
     def h_lineup_delete(self, lineup_id):
         cfg = self.app.store.get()
@@ -7160,14 +7183,14 @@ class Handler(BaseHTTPRequestHandler):
         on = set(lineup.get("collections") or [])
         elsewhere = {g for l in cfg.get("lineups") or [] if l.get("id") != lineup_id and l.get("dvr")
                      for g in l.get("collections") or []}
-        records = cfg.get("dvr_collections") or {}
+        records, label = cfg.get("dvr_collections") or {}, self._group_label()
         groups = []
         for name in sorted(set(counts) | on, key=lambda n: n.casefold()):
             rec = records.get(name)
-            groups.append({"name": name, "count": counts.get(name, 0), "on": name in on,
+            groups.append({"name": label(name), "count": counts.get(name, 0), "on": name in on,
                            "elsewhere": name in elsewhere, "mode": rec.get("mode") if rec else None,
                            "separate": bool(rec and rec.get("separate")),
-                           "target": (rec.get("name") or ("%s (coax)" % name if rec.get("separate") else name))
+                           "target": label(rec.get("name") or ("%s (coax)" % name if rec.get("separate") else name))
                            if rec else None})
         return {"groups": groups, "all": bool(lineup.get("collections_all")),
                 "in_dvr": bool(lineup.get("dvr")), "error": syncer.collections_error(lineup_id),
@@ -7184,6 +7207,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("on must be true or false")
         if clash not in (None, "shared", "mine"):
             raise bad_request("clash must be shared or mine")
+        name = self._collection_group()(name)
         module, syncer = self._dvr()
         with syncer.collections_lock:   # never between a collections pass's read of the config and its writes
             return self._lineup_collection_set(module, lineup_id, name, on, clash)
@@ -7209,7 +7233,7 @@ class Handler(BaseHTTPRequestHandler):
         if on and not lineup.get("dvr"):
             raise bad_request("add the lineup to Channels DVR first")
         if on and name not in (lineup.get("collections") or []) and name not in self._lineup_groups(cfg, lineup_id):
-            raise bad_request("%s is not a group of this lineup" % name)
+            raise bad_request("%s is not a group of this lineup" % self._group_label()(name))
         rec = None
         colls = lazy("app.dvr_collections")
         if on and name not in (cfg.get("dvr_collections") or {}):
@@ -7218,8 +7242,9 @@ class Handler(BaseHTTPRequestHandler):
                 rec = self._dvr_call(colls.new_record, cfg, name, clash)
             except colls.Clash as exc:
                 theirs = exc.collection
-                raise ApiError(409, str(exc), {"clash": {"name": theirs.get("name") or name,
-                                                         "items": len(theirs.get("items") or [])}})
+                shown = self._group_label()(theirs.get("name") or name)
+                raise ApiError(409, "Channels DVR already has a collection named %s" % shown,
+                               {"clash": {"name": shown, "items": len(theirs.get("items") or [])}})
 
         def mutate(c):
             target = find_lineup(c, lineup_id)
@@ -7246,18 +7271,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_collection_mode(self):
         body = self._body_object()
-        name, mode = body.get("group"), body.get("mode")
+        group, mode = body.get("group"), body.get("mode")
         if mode not in ("shared", "mine"):
             raise bad_request("mode must be shared or mine")
+        name = self._collection_group()(group) if isinstance(group, str) else None
         module, syncer = self._dvr()
         with syncer.collections_lock:
             cfg = self.app.store.get()
-            if not isinstance(name, str) or name not in (cfg.get("dvr_collections") or {}):
-                raise not_found("no Channel collection for group %r" % (name,))
+            if name not in (cfg.get("dvr_collections") or {}):
+                raise not_found("no Channel collection for group %r" % (group,))
             colls = lazy("app.dvr_collections")
             self._dvr_call(module.dvr_url, cfg)
             rec = self._dvr_call(colls.change_mode, cfg, self.app.store, colls.state_path(self.app.store), name, mode)
-        return {"group": name, "record": rec}
+        return {"group": group, "record": dict(rec, name=self._group_label()(rec["name"])) if rec.get("name") else rec}
 
     def h_lineup_dvr_sync(self, lineup_id):
         module, syncer = self._dvr()

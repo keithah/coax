@@ -12,10 +12,12 @@ import urllib.parse
 from unittest import mock
 
 from app import auth
+from app import channels_dvr
 from app import dvrmon
 from app import server as servermod
 from app.providers import vod as vodcat
 from tests.test_auth_server import remote
+from tests.test_dvr_collections import FakeCall
 from tests.test_ondemand import FakeCatalogs, FakeLibrary
 from tests.test_pvr_api import PvrCase, _channel
 from tests.test_server_api import ApiTestCase
@@ -682,6 +684,74 @@ class NamedTests(PvrCase):
                                    ("POST", "/api/ondemand/preview", {"provider": "p1", "available": {"movies": [gone]}})):
             self.assertEqual(self.ask(method, path, body)[0], 409, path)
         self.assertEqual(self.vod(), saved)
+
+    def test_a_login_in_the_group_of_a_channel_collection(self):
+        """A lineup's groups are its channels': two whose names are the same without their login, and an ordinary one."""
+        cats, dogs = "Cats " + self.URL, "Cats " + self.URL.replace("77", "78")
+        dvr = FakeCall([{"slug": "1", "name": cats, "items": ["x"]}, {"slug": "2", "name": dogs, "items": ["y"]}])
+        patch = mock.patch.object(channels_dvr, "_call", dvr)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+        def seed(cfg):
+            cfg["channels"][1]["group"] = dogs
+            cfg["channels"].append(_channel(3, "Raccoon Network HD", number="7", group="US", streams=[]))
+            cfg["channels_dvr"]["url"] = "http://dvr.example:8089"
+            cfg["lineups"][0].update(channels=[1, 2, 3], dvr={"key": "coax"}, collections=[cats], collections_off=[dogs],
+                                     collections_all=True)
+            cfg["dvr_collections"] = {cats: {"mode": "shared", "slug": "1", "name": cats}}
+        self.store.update(seed)
+
+        def stored():
+            cfg = self.store.snapshot()
+            return cfg["lineups"][0]["collections"], cfg["lineups"][0]["collections_off"], cfg["dvr_collections"]
+        for path in ("/api/config", "/api/lineups", "/api/lineups/main/collections"):
+            status, answer = self.ask("GET", path)
+            self.assertEqual(status, 200, answer)
+            self.assertNotIn(PASSWORD, json.dumps(answer), path)
+            self.assertIn(cats, json.dumps(self.ask("GET", path, user="Keith")[1]))
+        rows = self.ask("GET", "/api/lineups/main/collections")[1]["groups"]
+        first = next(g["name"] for g in rows if g["on"])
+        second = next(g["name"] for g in rows if g["name"].startswith("Cats") and not g["on"])
+        self.assertEqual([re.sub("[0-9a-f]{12}", "*", g["name"]) for g in rows], ["Cats (hidden *)", "Cats (hidden *)", "US"])
+        self.assertEqual(next(g["target"] for g in rows if g["on"]), first)
+
+        before = stored()   # sent back as shown
+        lineups = self.ask("GET", "/api/config")[1]["lineups"]
+        self.assertEqual((lineups[0]["collections"], lineups[0]["collections_off"]), ([first], [second]))
+        for method, path, body in (("PUT", "/api/config", {"lineups": lineups}), ("PUT", "/api/lineups/main", lineups[0])):
+            status, answer = self.ask(method, path, body)
+            self.assertEqual(status, 200, answer)
+            self.assertNotIn(PASSWORD, json.dumps(answer))
+            self.assertEqual(stored(), before, path)
+        self.assertEqual(self.ask("PUT", "/api/config", {"dvr_collections": {}})[0], 200)   # coax's own record stays
+        self.assertEqual(stored(), before)
+
+        status, answer = self.ask("POST", "/api/lineups/main/collections", {"group": second, "on": True})
+        self.assertEqual((status, answer["clash"]), (409, {"name": second, "items": 1}))
+        self.assertNotIn(PASSWORD, json.dumps(answer))
+        status, answer = self.ask("POST", "/api/lineups/main/collections", {"group": second, "on": True, "clash": "mine"})
+        self.assertEqual(status, 200, answer)
+        self.assertNotIn(PASSWORD, json.dumps(answer))
+        self.assertEqual((stored()[:2], stored()[2][dogs]["name"]), (([cats, dogs], []), dogs + " (coax)"))
+        status, answer = self.ask("POST", "/api/collections/mode", {"group": second, "mode": "shared"})
+        self.assertEqual((status, answer), (200, {"group": second, "record": {"mode": "shared", "slug": "2", "name": second}}))
+        self.assertEqual(stored()[2][dogs], {"mode": "shared", "slug": "2", "name": dogs})
+        before, gone = stored(), "Cats (hidden 0123456789ab)"   # a label of no group here
+        lineups[0]["collections"] = [gone]
+        for method, path, body in (("PUT", "/api/config", {"lineups": lineups}),
+                                   ("POST", "/api/lineups/main/collections", {"group": gone, "on": False}),
+                                   ("POST", "/api/collections/mode", {"group": gone, "mode": "mine"})):
+            self.assertEqual(self.ask(method, path, body)[0], 409, path)
+        self.assertEqual(stored(), before)
+        self.store.update(lambda cfg: cfg["lineups"][0].update(channels=[3], collections=[], collections_off=[]))
+        dvr.cols = [c for c in dvr.cols if c["slug"] == "x"]
+        self.store.update(lambda cfg: cfg["dvr_collections"].update({cats: {"mode": "mine", "slug": "1", "name": cats}}))
+        for path, body in (("/api/lineups/main/collections", {"group": second, "on": True}),
+                           ("/api/collections/mode", {"group": first, "mode": "shared"})):   # refused without the name
+            status, answer = self.ask("POST", path, body)
+            self.assertEqual(status, 400, answer)
+            self.assertNotIn(PASSWORD, json.dumps(answer))
 
     def test_a_hidden_name_says_what_it_is(self):
         status = self.ask("GET", "/api/status")[1]
