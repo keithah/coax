@@ -358,6 +358,16 @@ class ManagerTests(ApiTestCase):
         self.assertEqual(self.ask("GET", path + "&q=" + LOGIN, user="Keith")[1]["items"][0]["name"], url)
         self.assertEqual(self.ask("GET", "/api/channels/1", user="Keith")[1]["name"], url)
 
+    def test_a_manager_never_sees_a_login_in_channels_dvrs_files(self):
+        self.store.update(lambda cfg: cfg["channels_dvr"].update(url="http://dvr.example:8089"))
+        url = "http://panel.example/live/%s/%s/77.ts" % (LOGIN, PASSWORD)
+        rows = [{"id": "5", "title": url, "path": "TV/Raccoon.mpg", "size": 7, "airing": {"tags": [url, "HD"]}}]
+        with mock.patch.object(channels_dvr, "_call", lambda *a, **k: rows):
+            for path in ("trash", "missing", "frames"):
+                self.assertEqual(self.ask("GET", "/api/dvr/" + path), (200, [
+                    {"id": "5", "title": "", "path": "TV/Raccoon.mpg", "size": 7, "airing": {"tags": ["", "HD"]}}]), path)
+                self.assertEqual(self.ask("GET", "/api/dvr/" + path, user="Keith"), (200, rows), path)
+
     def test_an_admin_still_sees_them(self):
         self.store.update(lambda cfg: cfg["access"].update(require_signin_at_home=False))   # one asks from home, not signed in
         for status, provider in (self.ask("GET", "/api/providers/p1", user="Keith"), self.request("GET", "/api/providers/p1")[:2]):

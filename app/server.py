@@ -889,6 +889,15 @@ def hide_names(logins, value):
     return out
 
 
+def hide_texts(logins, value):
+    """A copy of another server's answer as an account below admin sees it: any text in it can have a login."""
+    if isinstance(value, list):
+        return [hide_texts(logins, v) for v in value]
+    if isinstance(value, dict):
+        return {k: hide_texts(logins, v) for k, v in value.items()}
+    return logins.text(value) if isinstance(value, str) else value
+
+
 def keep_source_url(body, stored):
     """The other way around, for a save: the shown address stands for the stored one."""
     if body.get("url") == shown_source(stored)["url"]:
@@ -5310,14 +5319,19 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("unknown Channels DVR client %s" % (cid,))
         return self._dvradm("client_settings", cid)
 
+    def _dvradm_rows(self, method):
+        """A raw read of Channels DVR's files: a recording of a stream without a name is named by its URL."""
+        rows = self._dvradm(method)
+        return rows if self.is_admin else hide_texts(lazy("app.guide").Logins(self.app.store.get()), rows)
+
     def h_dvradm_trash(self):
-        return self._dvradm("trash_list")
+        return self._dvradm_rows("trash_list")
 
     def h_dvradm_missing(self):
-        return self._dvradm("missing_content")
+        return self._dvradm_rows("missing_content")
 
     def h_dvradm_frames(self):
-        return self._dvradm("frames_status")
+        return self._dvradm_rows("frames_status")
 
     # DVR admin writes (maintenance + client settings). MANUAL GATE: these routes existing is
     # fine (API-only), but no UI button may ship for an action until the maintainer has clicked
