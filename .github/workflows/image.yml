@@ -29,9 +29,9 @@ concurrency:
 
 jobs:
   test:
-    runs-on: lizard-small-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
-      - uses: lizard-build/checkout@v1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -52,11 +52,11 @@ jobs:
             runner: ubuntu-latest
           - arch: arm64
             runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner == 'ubuntu-latest' && 'lizard-small-ubuntu-2404' || matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
     steps:
-      - uses: lizard-build/checkout@v1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -74,10 +74,10 @@ jobs:
           echo "Stamped version: $v" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Buildx
-        uses: lizard-build/setup-docker-builder@v1 # v4.4.1
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build for smoke test (${{ matrix.arch }})
-        uses: lizard-build/build-push-action@v1 # v7.4.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
@@ -123,7 +123,7 @@ jobs:
 
   publish:
     needs: [test, smoke]
-    runs-on: lizard-small-ubuntu-2404
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
@@ -152,7 +152,7 @@ jobs:
           echo "list=$tags" >> "$GITHUB_OUTPUT"
           echo "Publishing: $tags" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: lizard-build/checkout@v1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 

@@ -363,7 +363,8 @@ threads). `hlsloop.py` is the recommended path.
   Switch probes the other stream's format first (`streamprobe.py`) and keeps playing when it differs from the
   stream playing now; a probe that cannot read it still switches. The sample is a read, so it goes out on a line
   of its own: the line the switch took when nobody holds it, or a spare line of the provider when the switch keeps
-  the one playing (held for the read and given back). A provider with no other line is not probed at all (a second
+  the one playing (held for the read and given back), else the line playing when its `max_streams` is 2 or more
+  with room. A line of one connection, or with no limit set, is not probed on (a second
   connection on the line playing is a 509 at best, and can drop the stream), and neither is a switch whose line
   came from stopping a watch: a viewer is never stopped for a test.
 - **Encoder restarts** (refill edges and stream switches with transcoding on) wait for the next keyframe
@@ -1386,7 +1387,9 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - An account below admin never receives a provider login, masked or not, and its save cannot change one.
 - The DRM relay never fetches an address taken from a request.
 - One DVR connection, one engine, one slot. Kill the engine before releasing the slot.
-- Never two connections on one provider line. Probes use other lines or the DVR's shared tuner.
+- Never two connections on one provider line beyond its limit. Probes use other lines or the DVR's shared tuner;
+  the one exception is the Switch format probe, which may take a free connection on the line playing when that
+  line's `max_streams` is 2 or more (never with a limit of 1, no limit set, or no room).
 - coax does not judge sound against picture; an out-of-sync feed is disabled by hand.
 - Never promote an unchecked stream; never move the order without real trouble; never rubber-band.
 - Never delete a user's stream; block it.
