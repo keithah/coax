@@ -251,7 +251,7 @@ own while the DVR is connected:
   any session playing that stream to the next enabled candidate at once.
 - **Credentials in logs.** `app/main.py` `_Redact` is a logging filter on the console and the Logs page buffer;
   it runs `hub._redact`, which masks usernames and passwords in URL paths (including the short
-  `/<user>/<pass>/<id>.ts` form) and queries, and every configured line login of 6+ characters
+  `/<user>/<pass>/<id>.ts` form) and queries, and every configured login of 6+ characters, on a line or in an M3U or XMLTV address
   (`_learn_secrets`, refreshed from `Hub._config`). Every log record goes through it.
 - **Proxy errors.** Both engines note the last HTTP 407 (`PXE`, a response hook). A stream that fails, or a
   backup that does not answer, within 30 s of one is logged "... during provider proxy errors": the hub still
