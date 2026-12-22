@@ -5,12 +5,16 @@ import os
 import re
 import shutil
 import tempfile
+import time
+import types
 import unittest
 from unittest import mock
 
 from app import auth
+from app import dvrmon
 from app import server as servermod
 from tests.test_auth_server import remote
+from tests.test_pvr_api import PvrCase, _channel
 from tests.test_server_api import ApiTestCase
 
 
@@ -466,6 +470,113 @@ class ManagerTests(ApiTestCase):
         self.assertEqual((status, [x["url"] for x in answer["xmltv_sources"]]), (200, hosts))
         self.assertEqual([x["url"] for x in self.store.get()["xmltv_sources"]], urls)
         self.assertEqual([x["url"] for x in self.ask("GET", "/api/config", user="Keith")[1]["xmltv_sources"]], urls)
+
+
+class NamedTests(PvrCase):
+    """Every route that shows the names of streams and channels to an account below admin. The Guide page's and the
+    watches' hide a login from everyone: test_guide_api, test_no_url_or_login_in_an_answer."""
+    URL = "http://list.example/live/%s/%s/77.ts" % (LOGIN, PASSWORD)   # an M3U entry without a name is named by it
+    LOGO = "http://list.example/logo.png?username=%s&password=%s" % (LOGIN, PASSWORD)
+
+    def setUp(self):
+        super().setUp()
+        self.app.users.add("Keith", "s3cret-pass")
+        self.app.users.add("Mia", "s3cret-pass", "manager")
+        self.app.users.add("Sam", "s3cret-pass", "viewer")
+        self.add_provider(server="http://panel.example", lines=[{"username": LOGIN, "password": PASSWORD, "max_streams": 1}])
+        url, now = self.URL, time.time()
+        named = {"name": url, "group": "Cats " + url, "logo": self.LOGO}
+        stream = dict(named, stream_id="77", tvg_id="", station_id="10149")
+        self.stubs["app.providers.catalog"].next_catalog = {"streams": [stream], "groups": ["Cats " + url]}
+        self.stubs["app.providers.catalog"].refresh({"id": "p1"})
+        self.app.catalogs.invalidate("p1")
+        self.channel = _channel(1, url, number="5", group="Cats " + url, logo=self.LOGO, streams=[{"provider": "p1", "stream_id": "77"}])
+
+        def seed(cfg):
+            cfg["channels"].append(self.channel)
+            other = _channel(2, "Cat Courtroom", number="6", streams=[])
+            other["guide"].update(mode="gracenote", station_id="10149")   # the unnamed stream has its station
+            cfg["channels"].append(other)
+            cfg["lineups"][0]["channels"] = [1, 2]
+            cfg["providers"][0]["groups"] = ["Cats " + url]
+        self.store.update(seed)
+        self.hub.status = lambda: [{
+            "channel_id": 1, "channel": url, "provider_id": "p1", "line_id": "l1", "stream_id": "77", "clients": [],
+            "feeds": [dict(named, provider="p1", stream_id="77")], "events": [{"t": now, "kind": "x", "text": "Playing " + url}]}]
+        self.app.drm.note("Mia", None, "127.0.0.1", 1, url, "widevine")
+        notes = {"items": [{"id": "1", "t": now, "channel_id": 1, "channel": url, "stream_id": "77", "text": url + " is blocked"}], "unread": 1}
+        self.app.health = types.SimpleNamespace(list=lambda: notes, mark_read=lambda: notes)
+        found = {"1": {"guide": [], "backups": [dict(named, provider="p1", stream_id="77", reason="same name")]}}
+        self.app.suggestions = {"rev": 1, "pending": found}
+        self.app.automatch_job = dict.fromkeys(servermod.JOB_KEYS, None) | {"state": "done", "result": found}
+        self.app.dvrmon = dvrmon.Monitor(self.dir, lambda *a: None)
+        play = {"kind": "live", "channel": "5", "channel_name": url, "title": url, "client": "Den TV", "started": now, "ended": now}
+        self.app.dvrmon.snapshot = lambda: {"now_playing": [play]}
+        self.app.dvrmon.touch = lambda: None
+        self.app.dvrmon._load = lambda: [play]
+        game = {"key": "espn:1", "start": now, "stop": None, "title": "Cats at Dogs", "teams": [], "league_key": "x", "league": {"key": "x", "name": "X"},
+                "sources": [{"provider": "p1", "provider_kind": "iptv", "stream_id": "77", "name": url, "why": "event " + url}]}
+        index = servermod.lazy("app.sports.index")
+        for owner, name, value in ((index, "league", lambda key: {"league": {"key": "x", "name": "X"}, "teams": [], "games": [game]}),
+                                   (index, "team", lambda key: {"team": {"key": "x", "name": "X"}, "games": [game]}),
+                                   (index, "starting", lambda *a: [game]),
+                                   (servermod.Handler, "_sports_plan", lambda *a: ({}, {}))):
+            patch = mock.patch.object(owner, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def ask(self, method, path, body=None, user="Mia"):
+        with remote():
+            return self.request(method, path, body,
+                                headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))})[:2]
+
+    def test_no_login_in_a_name(self):
+        for path in ("/api/config", "/api/lineupview", "/api/channels", "/api/channels/1", "/api/catalog/streams?all_groups=1",
+                     "/api/status", "/api/notifications", "/api/suggestions", "/api/automatch/job?result=1",
+                     "/api/dvr/monitor", "/api/dvr/history", "/api/sports/league?key=x", "/api/sports/team?key=x",
+                     "/api/sports/day?sport=Tennis",
+                     "/pvr/v1/lineups/main/channels", "/client/v1/lineups/main/channels"):
+            with self.subTest(path=path):
+                for user in ("Mia", "Sam") if "/v1/" in path else ("Mia",):
+                    status, answer = self.ask("GET", path, user=user)
+                    self.assertEqual(status, 200, answer)
+                    if path == "/api/config":   # a group's name is what a manager's pick of it is saved by
+                        for provider in answer["providers"]:
+                            del provider["groups"]
+                    for secret in (LOGIN, PASSWORD):
+                        self.assertNotIn(secret, json.dumps(answer))
+                # An admin still sees it: the answer had it, and what coax holds is as it was.
+                self.assertIn(PASSWORD, json.dumps(self.ask("GET", path, user="Keith")[1]))
+
+    def test_a_hidden_name_says_what_it_is(self):
+        status = self.ask("GET", "/api/status")[1]
+        session = status["sessions"][0]
+        self.assertEqual((session["channel"], session["feeds"][0]["name"], session["feeds"][0]["group"], session["events"][0]["text"]),
+                         ("Channel 1", "Stream 77", "Cats", "Playing"))
+        self.assertEqual(status["lines"][0]["channels"], [{"id": 1, "name": "Channel 1"}])
+        self.assertEqual([r["name"] for r in self.ask("GET", "/api/lineupview")[1]["rows"]], ["Channel 1", "Cat Courtroom"])
+        first, second = self.ask("GET", "/client/v1/lineups/main/channels", user="Sam")[1]
+        self.assertEqual([first[k] for k in ("name", "group", "groups", "logo")], ["Channel 1", "Cats", ["Cats"], ""])
+        self.assertTrue(first["streams"][0]["url"].endswith("/stream/%s.ts" % self.channel["uuid"]))
+        self.assertEqual(second["name"], "Cat Courtroom")
+
+    def test_a_history_search_never_tells_a_login(self):
+        for q, found in ((PASSWORD[:4], 0), ("den tv", 1)):
+            self.assertEqual(self.ask("GET", "/api/dvr/history?q=" + q.replace(" ", "+"))[1]["total"], found, q)
+        self.assertEqual(self.ask("GET", "/api/dvr/history?q=" + PASSWORD[:4], user="Keith")[1]["total"], 1)
+
+    def test_a_managers_whole_config_save_keeps_the_hidden_names(self):
+        before = self.store.snapshot()["channels"]
+        channels = self.ask("GET", "/api/config")[1]["channels"]
+        self.assertEqual([channels[0][k] for k in ("name", "group", "logo")], ["Channel 1", "Cats", ""])
+        channels[0]["number"] = "8"
+        status, answer = self.ask("PUT", "/api/config", {"channels": channels})
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(self.store.snapshot()["channels"], [dict(before[0], number="8"), before[1]])
+        channels[0].update(name="Raccoon Network HD", group="", logo="http://a.example/c.png")   # typed: saved
+        self.assertEqual(self.ask("PUT", "/api/config", {"channels": channels})[0], 200)
+        saved = self.store.get()["channels"][0]
+        self.assertEqual([saved[k] for k in ("name", "group", "logo")], ["Raccoon Network HD", "", "http://a.example/c.png"])
 
 
 class BridgeTests(unittest.TestCase):

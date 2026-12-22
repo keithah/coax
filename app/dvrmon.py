@@ -495,9 +495,9 @@ class Monitor:
             self._view = view
         log.info("dvrmon: %s job %s", op, job_id)
 
-    def history(self, days=7, device="", q="", offset=0, limit=50):
+    def history(self, days=7, device="", q="", offset=0, limit=50, shown=str):
         """Finished sessions that started within `days` (1 to 365), newest first, filtered by device (client name)
-        and text (title, show, episode, channel or client, any case):
+        and text (title, show, episode, channel or client, any case, as `shown` gives it to who asks):
 
         {"sessions": [record...] (RECORD fields; kind live|recording|video|web), "total": matching count,
          "devices": [{"name", "brand"}] (every device in the range, unfiltered),
@@ -516,7 +516,7 @@ class Monitor:
             rows = [r for r in rows if r.get("client") == device]
         if q:
             q = q.casefold()
-            rows = [r for r in rows if any(q in str(r.get(k) or "").casefold() for k in SEARCH)]
+            rows = [r for r in rows if any(q in shown(r.get(k) or "").casefold() for k in SEARCH)]
         rows.sort(key=lambda r: r.get("started") or 0, reverse=True)
         offset, limit = max(0, int(offset or 0)), max(1, min(int(limit or 50), 500))
         return {"sessions": rows[offset:offset + limit], "total": len(rows), "stats": _stats(rows, days, now),

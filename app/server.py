@@ -817,6 +817,42 @@ def hide_text_logins(logins, row, label):
     return row
 
 
+def keep_text_logins(logins, body, stored):
+    """The other way around, for a save of a channel: what was sent back as it was shown stands for the stored one."""
+    shown = hide_text_logins(logins, dict(stored), "Channel %s" % stored["id"])
+    for key in ("name", "group", "logo"):
+        if key in body and key in shown and body[key] == shown[key]:
+            body[key] = stored[key]
+
+
+# The fields of an answer that are the name of a stream or channel, or a text that can have one in it.
+NAMES = ("name", "channel", "channel_name", "title", "show", "episode_title", "group", "text", "why",
+         "top_channel")
+
+
+def hide_names(logins, value):
+    """A copy of an answer about streams and channels (never of one that is saved back: hide_text_logins) as an account
+    below admin sees it: a name with a login in it is what coax calls the stream or channel instead."""
+    if isinstance(value, list):
+        return [hide_names(logins, v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out = {k: hide_names(logins, v) for k, v in value.items()}
+    for key in NAMES:
+        if out.get(key) and isinstance(out[key], str):
+            out[key] = logins.text(out[key])
+            if not out[key] and key == "name" and value.get("stream_id"):
+                out[key] = "Stream %s" % value["stream_id"]
+            elif not out[key] and key in ("name", "channel", "channel_name"):
+                out[key] = ("Channel %s" % next((value[k] for k in ("channel_id", "channel", "id", "uid", "number")
+                                                 if k != key and value.get(k)), "")).strip()
+    if isinstance(out.get("groups"), list):
+        out["groups"] = [logins.text(g) if isinstance(g, str) else g for g in out["groups"]]
+    if isinstance(out.get("logo"), str):
+        out["logo"] = logins.link(out["logo"])
+    return out
+
+
 def keep_source_url(body, stored):
     """The other way around, for a save: the shown address stands for the stored one."""
     if body.get("url") == shown_source(stored)["url"]:
@@ -1608,6 +1644,10 @@ class Handler(BaseHTTPRequestHandler):
     @property
     def is_admin(self):
         return authmod.role_at_least(self.role, "admin")
+
+    def _named(self, answer):
+        """An answer with names of streams and channels in it, as this caller sees them."""
+        return answer if self.is_admin else hide_names(lazy("app.guide").Logins(self.app.store.get()), answer)
 
     def _cookie(self, name):
         # Split by hand: SimpleCookie silently stops at the first value it dislikes (JSON, a space), which would
@@ -2461,8 +2501,8 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         # Asked per channel only when some lineup can say yes.
         served = hub.channel_hls_direct if hub and any(lu.get("direct_hls") for lu in cfg["lineups"]) else None
-        return lazy("app.pvr").channels(cfg, lineup_id, catalog_lookup=self._pvr_catalog_stream,
-                                        output=lazy("app.guide.output"), hls_served=served, base=base)
+        return self._named(lazy("app.pvr").channels(cfg, lineup_id, catalog_lookup=self._pvr_catalog_stream,
+                                                    output=lazy("app.guide.output"), hls_served=served, base=base))
 
     def h_pvr_epg(self, lineup_id):
         return self._pvr_epg(self.app.store.get(), lineup_id)
@@ -2918,6 +2958,9 @@ class Handler(BaseHTTPRequestHandler):
             cfg["xmltv_sources"] = [shown_source(s) for s in cfg["xmltv_sources"]]
             for provider in cfg["providers"]:
                 hide_logins(provider)
+            logins = lazy("app.guide").Logins(self.app.store.get())   # the masked copy has none to look for
+            for channel in cfg["channels"]:
+                hide_text_logins(logins, channel, "Channel %s" % channel["id"])
             cfg["logins_hidden"] = True
         return cfg
 
@@ -2942,10 +2985,13 @@ class Handler(BaseHTTPRequestHandler):
             if any(str(r["id"]) not in kept for r in stored[key]):
                 raise ApiError(403, "only an admin can delete a %s" % what)
             old = {str(r["id"]): r for r in stored[key]}
+            logins = lazy("app.guide").Logins(stored)
             for row in rows:
                 before = old.get(str(row.get("id")))
                 if key == "xmltv_sources" and before:
                     keep_source_url(row, before)
+                elif key == "channels" and before:
+                    keep_text_logins(logins, row, before)
                 elif key == "providers":
                     if before is None:
                         raise ApiError(403, "only an admin can add a provider")
@@ -4163,7 +4209,7 @@ class Handler(BaseHTTPRequestHandler):
             view.update(checked_at=0, error="")
         if not dvr.is_on(cfg):
             view["dvr_off"] = True   # integration switched off: the page clears its comparison instead of going stale
-        return view
+        return self._named(view)     # last: the comparison is of the real names
 
     def h_channels_list(self):
         cfg = self.app.store.get()
@@ -4295,11 +4341,9 @@ class Handler(BaseHTTPRequestHandler):
                     and not any(not r.get("disabled") for r in body["streams"]):
                 raise ApiError(400, "keep at least one stream of the channel enabled",
                                {"code": "keep_one_enabled"})
-            shown = {} if self.is_admin else hide_text_logins(
-                lazy("app.guide").Logins(cfg), dict(channel), "Channel %s" % channel_id)
+            if not self.is_admin:
+                keep_text_logins(lazy("app.guide").Logins(cfg), body, channel)
             for key in ("number", "name", "group", "logo", "enabled", "streams"):
-                if key in ("name", "group", "logo") and key in shown and body.get(key) == shown[key]:
-                    continue   # sent back as it was shown: the stored one stays, a hidden login included
                 if key in body:
                     channel[key] = body[key]
             if "guide" in body:
@@ -5012,7 +5056,7 @@ class Handler(BaseHTTPRequestHandler):
                 name = hub.stop(cid, int(inst))
             except LookupError as exc:
                 raise bad_request(str(exc))
-            return {"ok": True, "text": "%s stopped." % name}
+            return {"ok": True, "text": "%s stopped." % self._named({"channel_id": cid, "channel": name})["channel"]}
         if what == "vod":
             plays = self.app.vod_plays
             ip, pid = str(body.get("client_ip") or ""), str(body.get("provider_id") or "")
@@ -5048,7 +5092,7 @@ class Handler(BaseHTTPRequestHandler):
             cid = viewers.channel_of(p.get("device_id"), p.get("channel")) if p.get("kind") == "live" else None
             if cid is not None:
                 p["coax_id"] = cid
-        return snap
+        return self._named(snap)
 
     def h_dvrmon_stop(self):
         """Stop a session's playback on its Channels app. The browser names the session; coax knows its address."""
@@ -5070,8 +5114,10 @@ class Handler(BaseHTTPRequestHandler):
             days, offset, limit = (int(self.query.get(k) or d) for k, d in (("days", 7), ("offset", 0), ("limit", 50)))
         except ValueError:
             raise bad_request("days, offset and limit must be numbers")
-        return self._dvrmon("history", days, self.query.get("device") or "", self.query.get("q") or "",
-                            max(0, offset), max(1, min(limit, 500)))
+        # A search is of what is shown: it never tells what a hidden login is.
+        shown = str if self.is_admin else lazy("app.guide").Logins(self.app.store.get()).text
+        return self._named(self._dvrmon("history", days, self.query.get("device") or "", self.query.get("q") or "",
+                                        max(0, offset), max(1, min(limit, 500)), shown))
 
     def h_dvrmon_art(self, kind, ident):
         """An image the monitor names (a channel logo, a program's or job's artwork, a recording preview), looked up
@@ -5498,7 +5544,7 @@ class Handler(BaseHTTPRequestHandler):
         sessions = {"sessions": picked.get(found["league"]["key"])} if found["league"].get("sport") == "Motorsport" else {}
         return {**found, **sessions, "in_guide": found["league"]["key"] in follows[0],
                 "pinned": found["league"]["key"] in favs[0],
-                "games": self._sports_games(found["games"], plan, follows, picked)}
+                "games": self._named(self._sports_games(found["games"], plan, follows, picked))}
 
     def h_sports_team(self):
         found = lazy("app.sports.index").team(self.query.get("key") or "")
@@ -5509,7 +5555,7 @@ class Handler(BaseHTTPRequestHandler):
         follows = lazy("app.sports.guide").follows(cfg)
         return {**found, "in_guide": found["team"]["key"] in follows[1],
                 "pinned": found["team"]["key"] in self._sports_favorites(cfg)[1],
-                "games": self._sports_games(found["games"], plan, follows, lazy("app.sports.guide").sessions(cfg))}
+                "games": self._named(self._sports_games(found["games"], plan, follows, lazy("app.sports.guide").sessions(cfg)))}
 
     @staticmethod
     def _sports_favorites(cfg):
@@ -5615,9 +5661,9 @@ class Handler(BaseHTTPRequestHandler):
                   if f.ok("sports", s)]
         return {"date": date.isoformat(), "sport": sport,
                 "days": [{"date": d.isoformat(), "games": by_day.get((sport, d), 0)} for d in dates],
-                "leagues": sorted(leagues.values(), key=lambda x: (not x["pinned"], not x["in_guide"],
-                                                                   x["games"][0]["start"])),
-                "clubs": sorted(clubs.values(), key=lambda x: x["name"].lower()),
+                "leagues": self._named(sorted(leagues.values(), key=lambda x: (not x["pinned"], not x["in_guide"],
+                                                                               x["games"][0]["start"]))),
+                "clubs": self._named(sorted(clubs.values(), key=lambda x: x["name"].lower())),
                 "sports": sports, "counter": counter, "status": index.status(), "filters": f.active()}
 
     def h_sports_browse(self):
@@ -6383,14 +6429,14 @@ class Handler(BaseHTTPRequestHandler):
             return {"state": "none"}
         view = self._job_view(job)
         if job["state"] == "done" and self.query.get("result") == "1":
-            view["result"] = job["result"]
+            view["result"] = self._named(job["result"])
         return view
 
     def h_suggestions_get(self):
         app = self.app
         with app.suggestions_lock:
             d = app.suggestions
-            return {"rev": d.get("rev", 0), "job_id": d.get("job_id"), "pending": d.get("pending") or {},
+            return {"rev": d.get("rev", 0), "job_id": d.get("job_id"), "pending": self._named(d.get("pending") or {}),
                     "saved_at": d.get("saved_at")}
 
     def h_suggestions_put(self):
@@ -7354,23 +7400,23 @@ class Handler(BaseHTTPRequestHandler):
         return self.app.health
 
     def h_notes(self):
-        return self._feed_health().list()
+        return self._named(self._feed_health().list())
 
     def h_notes_read(self):
-        return self._feed_health().mark_read()
+        return self._named(self._feed_health().mark_read())
 
     def h_notes_clear(self):
-        return self._feed_health().clear()
+        return self._named(self._feed_health().clear())
 
     def h_note_dismiss(self, note_id):
         try:
-            return self._feed_health().dismiss(note_id)
+            return self._named(self._feed_health().dismiss(note_id))
         except KeyError:
             raise not_found("no notification %s" % note_id)
 
     def h_note_undo(self, note_id):
         try:
-            return self._feed_health().undo(note_id)
+            return self._named(self._feed_health().undo(note_id))
         except ValueError as exc:
             raise ApiError(409, str(exc))
         except KeyError:
@@ -7643,7 +7689,7 @@ class Handler(BaseHTTPRequestHandler):
             seen = viewers.describe(p.get("client_ip"))
             if seen:
                 p.update(client_host=seen.get("host"), client_location=seen.get("location"))
-        return {
+        return self._named({
             "vod_plays": plays,
             "drm_plays": direct,
             "uptime": round(time.time() - self.app.started, 1),
@@ -7652,7 +7698,7 @@ class Handler(BaseHTTPRequestHandler):
             "lines": line_usage(cfg, hub, sessions),
             "refresh": {pid: r for pid, r in self.app.refresh_status().items() if pid not in off},
             "channels": {"total": len(shown), "enabled": sum(1 for c in shown if c["enabled"])},
-        }
+        })
 
     def h_log(self):
         since = parse_int(self.query.get("since"), "since", 0, 0)
