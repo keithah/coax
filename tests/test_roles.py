@@ -319,6 +319,36 @@ class ManagerTests(ApiTestCase):
         self.assertEqual([x["url"] for x in cfg["xmltv_sources"]],
                          ["http://panel.example", "http://open.example/a/guide.xml"])
 
+    def test_a_manager_never_sees_a_login_in_a_stream_or_channel(self):
+        url = "http://list.example/live/%s/%s/77.ts" % (LOGIN, PASSWORD)   # an M3U entry without a name is named by it
+        logo = "http://list.example/logo.png?username=%s&password=%s" % (LOGIN, PASSWORD)
+        catalog = {"streams": [{"stream_id": "77", "name": url, "group": "Cats " + url, "logo": logo, "tvg_id": ""},
+                               {"stream_id": "78", "name": "Cat Courtroom", "group": "US", "logo": "http://a.example/c.png", "tvg_id": ""}],
+                   "groups": ["US"]}
+        self.stubs["app.providers.catalog"].next_catalog = catalog
+        self.stubs["app.providers.catalog"].refresh({"id": "p2"})
+        self.app.catalogs.invalidate("p2")
+        stored = {"name": url, "group": url, "logo": logo}
+        self.store.update(lambda cfg: cfg["channels"][0].update(stored, streams=[{"provider": "p2", "stream_id": "77"}]))
+        path = "/api/catalog/streams?all_groups=1&provider=p2"
+        rows = self.ask("GET", path)[1]["items"]
+        self.assertEqual([(r["name"], r["group"], r["logo"]) for r in rows],
+                         [("Stream 77", "Cats", ""), ("Cat Courtroom", "US", "http://a.example/c.png")])
+        for q, found in ((LOGIN, 0), (PASSWORD[:4], 0), ("77.ts", 0), ("courtroom", 1), ("77", 1)):   # nor by asking for it
+            self.assertEqual(self.ask("GET", path + "&q=" + q)[1]["total"], found, q)
+        channel = self.ask("GET", "/api/channels/1")[1]
+        self.assertEqual([channel[k] for k in ("name", "group", "logo")], ["Channel 1", "", ""])
+        self.assertEqual([channel["streams"][0][k] for k in ("name", "group")], ["Stream 77", "Cats"])
+        for answer in (channel, self.ask("GET", "/api/channels")[1]):
+            self.assertNotIn(PASSWORD, json.dumps(answer))
+        # The dialog sends every field back: what was hidden stays as stored, what was typed is saved.
+        body = {"name": "Channel 1", "group": "Cats", "logo": "", "number": "5"}
+        self.assertEqual(self.ask("PUT", "/api/channels/1", body)[0], 200)
+        saved = self.store.get()["channels"][0]
+        self.assertEqual([saved[k] for k in ("name", "group", "logo", "number")], [url, "Cats", logo, "5"])
+        self.assertEqual(self.ask("GET", path + "&q=" + LOGIN, user="Keith")[1]["items"][0]["name"], url)
+        self.assertEqual(self.ask("GET", "/api/channels/1", user="Keith")[1]["name"], url)
+
     def test_an_admin_still_sees_them(self):
         self.store.update(lambda cfg: cfg["access"].update(require_signin_at_home=False))   # one asks from home, not signed in
         for status, provider in (self.ask("GET", "/api/providers/p1", user="Keith"), self.request("GET", "/api/providers/p1")[:2]):

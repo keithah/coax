@@ -806,6 +806,18 @@ def shown_source(cfg, source):
     return dict(source, url=url if lazy("app.guide").Logins(cfg).link(url) else address_only(url))
 
 
+def hide_text_logins(logins, row, label):
+    """A stream or channel (in place) as an account below admin sees it. One without a name in its M3U is named by its
+    URL, login included: label stands for that."""
+    if row.get("name"):
+        row["name"] = logins.text(row["name"]) or label
+    if "group" in row:
+        row["group"] = logins.text(row["group"])
+    if "logo" in row:
+        row["logo"] = logins.link(row["logo"])
+    return row
+
+
 def keep_source_url(cfg, body, stored):
     """The other way around, for a save: the shown address stands for the stored one."""
     if body.get("url") == shown_source(cfg, stored)["url"]:
@@ -4000,6 +4012,14 @@ class Handler(BaseHTTPRequestHandler):
             for ref in channel["streams"]:
                 used[(ref["provider"], ref["stream_id"])].append(channel["id"])
         words = text.split()
+        logins = None if self.is_admin else lazy("app.guide").Logins(cfg)
+
+        def has_words(stream):
+            hay = ("%s %s %s" % (stream.get("name", ""), stream.get("tvg_id", ""), stream.get("stream_id", ""))).lower()
+            return all(w in hay for w in words)
+
+        def shown(stream):
+            return hide_text_logins(logins, dict(stream), "Stream %s" % stream.get("stream_id"))
         matches = []
         for pid in provider_ids:
             provider = find_provider(cfg, pid)
@@ -4013,13 +4033,13 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if not all_groups and stream_group not in selected:
                     continue
-                if words:
-                    hay = ("%s %s %s" % (stream.get("name", ""), stream.get("tvg_id", ""),
-                                          stream.get("stream_id", ""))).lower()
-                    if not all(w in hay for w in words):
-                        continue
+                # Also as it is shown: a search never tells what a hidden login is.
+                if words and not (has_words(stream) and (logins is None or has_words(shown(stream)))):
+                    continue
                 matches.append((pid, stream))
         page = matches[offset:offset + limit]
+        if logins is not None:
+            page = [(pid, shown(s)) for pid, s in page]
         items = [{
             "provider": pid, "stream_id": str(s.get("stream_id")), "name": s.get("name", ""),
             "group": s.get("group", ""), "logo": s.get("logo", ""), "tvg_id": s.get("tvg_id", ""),
@@ -4047,6 +4067,11 @@ class Handler(BaseHTTPRequestHandler):
         view["missing_streams"] = sum(1 for r in view["streams"] if r["missing"])
         view["provider_num"] = self._provider_num(channel)
         view["lineups"] = lineup_map.get(channel["id"], [])
+        if not self.is_admin:
+            logins = lazy("app.guide").Logins(cfg)
+            hide_text_logins(logins, view, "Channel %s" % channel["id"])
+            for ref in view["streams"]:
+                hide_text_logins(logins, ref, "Stream %s" % ref["stream_id"])
         return view
 
     def _provider_num(self, channel):
@@ -4267,7 +4292,11 @@ class Handler(BaseHTTPRequestHandler):
                     and not any(not r.get("disabled") for r in body["streams"]):
                 raise ApiError(400, "keep at least one stream of the channel enabled",
                                {"code": "keep_one_enabled"})
+            shown = {} if self.is_admin else hide_text_logins(
+                lazy("app.guide").Logins(cfg), dict(channel), "Channel %s" % channel_id)
             for key in ("number", "name", "group", "logo", "enabled", "streams"):
+                if key in ("name", "group", "logo") and key in shown and body.get(key) == shown[key]:
+                    continue   # sent back as it was shown: the stored one stays, a hidden login included
                 if key in body:
                     channel[key] = body[key]
             if "guide" in body:
