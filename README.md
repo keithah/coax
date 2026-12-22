@@ -1810,7 +1810,8 @@ it unblocks the stream at once. *Disabled* means you turned it off.
 - **Switch** moves playback to that stream right away. With transcoding off, coax probes the other stream's
   format first (one segment, or a few seconds of MPEG-TS) and keeps playing if its codec, resolution, frame rate
   or audio format does not match the stream playing now, since the picture would freeze until a retune. The
-  sample is read on a line of its own, never on the one playing: where the provider has no spare line, or the
+  sample is read on a connection of its own: another line, or the line playing when its *Max streams* is 2 or
+  more and one is free. Where there is none (one line with one connection, or no limit set), or the
   Switch had to stop a browser *Watch* for its line, the switch goes ahead unchecked, as before, and a stream
   whose format cannot be probed still switches (see
   [Offline placeholders and failover](#offline-placeholders-and-failover)).
@@ -1970,9 +1971,10 @@ best stream, so a blocked or recently failed stream is skipped then. **Switch** 
 coax probes the other stream's format first and stays where it is when that format differs from the stream
 playing now (another codec, resolution, frame rate or audio format): the Status page says why, and the picture
 does not freeze. A probe that cannot read the stream still switches, as
-before, so the picture may freeze and need a retune. The sample goes out on a line of its own: with one line per
-provider, or when the line had to be taken from a browser *Watch*, there is none to read it on and the switch is
-not checked.
+before, so the picture may freeze and need a retune. The sample goes out on a connection of its own (another line, or
+the line playing when its *Max streams* is 2 or more and one is free): with one line of one connection, a line
+with no limit set, or a line taken from a browser *Watch*, there is none to read it on and the switch is not
+checked.
 
 | Situation | What coax does |
 | --- | --- |

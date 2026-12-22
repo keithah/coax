@@ -2328,9 +2328,11 @@ class Hub:
             probe = self._probe_stream or streamprobe.describe
             # A probe is a read, and a read never takes a connection from a line in use: the sample goes out on a
             # line of its own. That is the line this switch took when nobody holds it, or a spare line of the
-            # provider when the switch keeps the one playing. A provider with no other line is not probed at all
-            # (a second connection on the line playing is a 509 at best, and can drop the stream), and neither is
-            # a switch whose line came from stopping a watch: a viewer is never stopped for a test.
+            # provider when the switch keeps the one playing, or the line playing itself when its own limit says it
+            # takes another connection (a tune would use it the same way). A line limited to one connection, or
+            # with no limit set, is not probed on (a second connection there is a 509 at best, and can drop the
+            # stream), and neither is a switch whose line came from stopping a watch: a viewer is never stopped
+            # for a test.
             spare, held = None, False
             if not same and not reuse and not evicted:
                 spare = line                     # taken for this switch: nobody is playing on it
@@ -2338,6 +2340,9 @@ class Hub:
                 with self._lock:
                     spare = next((l for l in self._lines(provider, stream_id)
                                   if str(l.get("id")) != str(s.line_id) and self._free_locked(provider, l)), None)
+                    # Only a limit the user set counts: "no limit" (0) is not proof the provider allows two.
+                    if spare is None and _int(line.get("max_streams")) > 1 and self._free_locked(provider, line):
+                        spare = line
                     if spare is not None:        # held while it is read, so a tune cannot take it meanwhile
                         self._hold_locked(s, (provider_id, spare.get("id")))
                         held = True
@@ -2353,7 +2358,7 @@ class Hub:
                 elif reuse:
                     reason = "the line it would reuse is in use and no other line is free"
                 else:
-                    reason = "its line is in use and no other line is free"
+                    reason = "its line is in use with no room for a second connection, and no other line is free"
                 log.info("[%s] switching to stream %s without a format check: %s", s.name, stream_id, reason)
             else:
                 target, problem = None, None

@@ -731,6 +731,40 @@ class PassthroughSwitchProbeTest(unittest.TestCase):
         used = {(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()}
         self.assertEqual(used, {("p1", "l1"): 1})   # the session's own line, nothing else taken
 
+    def test_a_line_with_room_for_a_second_connection_is_probed_on_and_given_back(self):
+        # One line that allows two connections: the sample is read on it, as a second tune would be.
+        calls, during = [], []
+        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
+
+        def probe(fmt, url, route):
+            calls.append(url)
+            during.append({(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()})
+            return dict(self.DIFF)
+
+        h, _, s = self._open(cfg, probe)
+        with self.assertRaisesRegex(ValueError, "would freeze"):
+            h.switch(1, 0, "p1", "b")
+        self.assertEqual(calls, ["fake://p1/l1/b"])
+        self.assertEqual(during, [{("p1", "l1"): 2}])   # held while it is read
+        self.assertEqual(s.cur_key, ("p1", "a"))
+        used = {(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()}
+        self.assertEqual(used, {("p1", "l1"): 1})
+
+    def test_a_full_line_or_one_without_a_limit_is_never_probed_on(self):
+        for limit, others in ((0, 0), (2, 1)):   # no limit set; a limit of two with another viewer on it
+            with self.subTest(limit=limit):
+                probe, calls = self._spy()
+                cfg = config([provider("p1", limit)],
+                             [channel(1, [("p1", "a"), ("p1", "b")]), channel(2, [("p1", "c")])], transcode="off")
+                h, _, s = self._open(cfg, probe)
+                if others:
+                    o = h.open("uuid-2", "ip", "ua")
+                    self.assertIsNotNone(o)
+                    self.addCleanup(o.close)
+                h.switch(1, 0, "p1", "b")
+                self.assertEqual(s.cur_key, ("p1", "b"))
+                self.assertEqual(calls, [], "probed on the line that is playing")
+
     def test_the_spare_line_is_read_and_given_back(self):
         # Switching within one provider keeps the line playing, so the format is read on the provider's spare line,
         # held for the length of the read so a tune cannot take it meanwhile, and given back afterwards.
