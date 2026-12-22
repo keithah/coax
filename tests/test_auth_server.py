@@ -152,7 +152,7 @@ class AuthServerTests(ApiTestCase):
 
     def test_the_last_account_cannot_be_deleted_with_the_tunnel_on(self):
         # Deleting the only account while the tunnel is on would lock remote access out forever (403 on
-        # every sign-in): refused until the tunnel is off or a second account exists. (RevEngine review)
+        # every sign-in): refused until a second account exists. (RevEngine review)
         self.assertEqual(self.raw("POST", "/api/users", {"name": "Keith", "password": "s3cret-pass"})[0], 200)
         self.store.update(lambda c: c["tunnel"].update(mode="free"))
         status, data, _ = self.raw("DELETE", "/api/users/Keith")
@@ -277,10 +277,11 @@ class SecondReviewTests(AuthServerTests):
     def test_longest_unicode_name_can_be_managed(self):
         name = "\u754c" * 64   # Users.add allows 64 characters; encoded in the URL that is 576
         self.app.users.add(name, "s3cret-pass")
+        self.app.users.add("Keith", "s3cret-pass")
         path = "/api/users/" + urllib.parse.quote(name)
         self.assertEqual(self.raw("PUT", path, {"password": "new-password"})[0], 200)
         self.assertEqual(self.raw("DELETE", path)[0], 200)
-        self.assertEqual(self.app.users.list(), [])
+        self.assertEqual(self.app.users.list(), ["Keith"])
 
     def test_sign_out_from_home_ends_the_session(self):
         self.app.users.add("Keith", "s3cret-pass")

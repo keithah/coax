@@ -197,7 +197,7 @@ class TunnelApiTests(ApiTestCase):
         self.assertEqual(status, 200, data)
         self.assertEqual(self.saved()["mode"], "free")
         self.assertEqual(data["mode"], "free")
-        self.app.users.delete("helper")
+        os.remove(self.app.users.path)   # the last admin cannot be deleted in coax
         self.assertEqual(self.request("PUT", "/api/tunnel", {"mode": "off"})[0], 200)
 
     def test_secrets_masked_and_mask_keeps_saved(self):

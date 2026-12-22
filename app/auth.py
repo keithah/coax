@@ -26,6 +26,7 @@ FAIL_WINDOW = 900.0
 MIN_PASSWORD = 8
 APP_ALPHABET, APP_LENGTH = "abcdefghjkmnpqrstuvwxyz23456789", 16   # about 79 bits; no 0/o, 1/l/i to misread on a TV
 COOKIE = "coax_session"
+ROLES = ("viewer", "recorder", "manager", "admin")   # ascending
 _N, _R, _P = 2 ** 14, 8, 1
 
 
@@ -77,6 +78,12 @@ def _save(path, data):
     atomic_write(path, json.dumps(data, indent=1).encode("utf-8"))
 
 
+def role_at_least(role, minimum):
+    """True when role is minimum or above it. A role coax does not know is below viewer."""
+    need = ROLES.index(minimum)
+    return role in ROLES and ROLES.index(role) >= need
+
+
 class Users:
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "users.json")
@@ -93,6 +100,29 @@ class Users:
     def list(self):
         return [u["name"] for u in self._all()]
 
+    @staticmethod
+    def _role(user):
+        return user.get("role", "admin")   # accounts from before roles have none
+
+    def role(self, name):
+        """The account's role, or None when there is no such account."""
+        user = self._find(self._all(), name)
+        return self._role(user) if user else None
+
+    def detail(self):
+        return [{"name": u["name"], "role": self._role(u), "app": bool(u.get("app")), "pin": bool(u.get("pin"))}
+                for u in self._all()]
+
+    @staticmethod
+    def _check_role(role):
+        if role not in ROLES:
+            raise ValueError("A role is one of %s." % ", ".join(ROLES))
+
+    def _keep_an_admin(self, users, user):
+        """Called before user is deleted or loses the admin role."""
+        if [u for u in users if self._role(u) == "admin"] == [user]:
+            raise ValueError("%s is the only admin: make another account an admin first." % user["name"])
+
     def empty(self):
         return not self._all()
 
@@ -101,16 +131,17 @@ class Users:
         if not isinstance(password, str) or len(password) < MIN_PASSWORD:
             raise ValueError("Passwords need at least %d characters." % MIN_PASSWORD)
 
-    def add(self, name, password):
+    def add(self, name, password, role="admin"):
         name = str(name or "").strip()
         if not name or len(name) > 64:
             raise ValueError("A user name needs 1 to 64 characters.")
         self._check_password(password)
+        self._check_role(role)
         with self.lock:
             users = self._all()
             if self._find(users, name):
                 raise ValueError("There is already an account named %s." % name)
-            users.append({"name": name, "hash": hash_password(password)})
+            users.append({"name": name, "hash": hash_password(password), "role": role})
             _save(self.path, users)
 
     def set_password(self, name, password):
@@ -124,12 +155,26 @@ class Users:
             _save(self.path, users)
         return user["name"]
 
+    def set_role(self, name, role):
+        self._check_role(role)
+        with self.lock:
+            users = self._all()
+            user = self._find(users, name)
+            if not user:
+                raise ValueError("There is no account named %s." % name)
+            if role != "admin":
+                self._keep_an_admin(users, user)
+            user["role"] = role
+            _save(self.path, users)
+        return user["name"]
+
     def delete(self, name):
         with self.lock:
             users = self._all()
             user = self._find(users, name)
             if not user:
                 raise ValueError("There is no account named %s." % name)
+            self._keep_an_admin(users, user)
             users.remove(user)
             _save(self.path, users)
         return user["name"]

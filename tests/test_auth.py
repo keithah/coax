@@ -71,8 +71,9 @@ class StoreTests(unittest.TestCase):
             users.delete("nobody")
         users.set_password("KEITH", "new-password")
         self.assertEqual(users.check("Keith", "new-password"), "Keith")
+        users.add("Sam", "s3cret-pass")   # the last admin stays (test_roles)
         users.delete("keith")
-        self.assertTrue(users.empty())
+        self.assertEqual(users.list(), ["Sam"])
 
     def test_session_expiry(self):
         sessions = auth.Sessions(self.dir)
