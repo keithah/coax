@@ -3274,8 +3274,8 @@ away from home through the Cloudflare Tunnel, it signs in with an account's name
 is enough. Type the Server URL yourself then: the add-on never sends a password to an address it found by itself. Kodi
 is then one of the devices in Settings > Access, where you can sign it out.
 
-**How channels play.** Kodi plays channels as coax's own apps do, see [Client apps](#client-apps). A channel with
-Widevine needs a Widevine CDM on the device: Kodi has one on Android, and other devices need it installed.
+**How channels play.** Kodi plays channels as coax's own apps do, see [Client apps](#client-apps). A channel that has
+only Widevine needs a Widevine CDM on the device: Kodi has one on Android, and other devices need it installed.
 
 Kodi can also read a lineup's playlist and guide with its *IPTV Simple Client*, without the add-on: use the addresses
 in *For other players* in Settings > Outputs.
@@ -3325,7 +3325,8 @@ set.
 An encrypted FastChannels channel can also play straight from its source, when it is the channel's main stream and
 FastChannels has everything the player needs: Widevine, or FairPlay with its certificate. coax passes the certificate
 and the keys between FastChannels and the app, so this works away from home without reaching FastChannels, and the
-video goes from the source to the player. Such a play uses no provider line and has no reserve or failover. The Status
+video goes from the source to the player. An app is offered this after coax's own clear stream, so it is used only when the
+channel has no clear stream the app can play. Such a play uses no provider line and has no reserve or failover. The Status
 page shows it as *direct (DRM)* until 2 minutes after its last key.
 
 ## GPU transcoding

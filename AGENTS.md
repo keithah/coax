@@ -1157,8 +1157,9 @@ Stream ids, URLs and credentials never reach the browser.
 - Links (`auth.Links`) are in memory, 10 minutes, single use, 20 at most; the user code is typed at `/link.html`, the
   device code collects the token. A wrong user code counts with the failed sign-ins (`app.fails`), PINs
   (`app.pin_fails`, by address and by device) and link starts (`app.link_starts`) have limits of their own.
-- `pvr.stream_descs` makes a channel's `streams`, best first: FairPlay, Widevine (main stream from FastChannels only,
-  and only what `drmrelay.addresses` accepts, so the relay answers every address named), then coax's clear stream, `hls` when `hub.channel_hls_direct`, else `ts`. An encrypted
+- `pvr.stream_descs` makes a channel's `streams`, best first: coax's clear stream whenever there is one (`hls` when
+  `hub.channel_hls_direct`, else `ts`), then FairPlay, Widevine (main stream from FastChannels only, and only what
+  `drmrelay.addresses` accepts, so the relay answers every address named). An encrypted
   channel nothing can play has `[]`. The channel list never names the source's addresses or headers; `/client/v1`
   uses the tunnel's address when asked through it.
 - `t=` (`clientapi.mint`): `/stream/<uuid>.m3u8?t=1` with a device token answers playlists whose variant, init and segment

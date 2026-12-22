@@ -902,12 +902,13 @@ class PvrStreamsTests(PvrChannelsCase):
             self.resolve_fc(**entry)
             self.assertEqual(self.kinds(), [("dash", "widevine")], entry)
 
-    def test_the_clear_stream_is_last_when_there_is_one(self):
+    def test_the_clear_stream_comes_first_when_there_is_one(self):
         self.resolve_fc()
         self.add_fc_channel_ref()
         self.assertEqual(self.kinds(), [("hls", "widevine")])
         self.bridge_fc()
-        self.assertEqual(self.fc()["streams"][1:], [self.CLEAR])
+        self.assertEqual(self.kinds(), [("ts", None), ("hls", "widevine")])
+        self.assertEqual(self.fc()["streams"][0], self.CLEAR)
         self.resolve_fc(license_type="")
         self.assertEqual(self.fc()["streams"], [self.CLEAR])
 
@@ -916,7 +917,7 @@ class PvrStreamsTests(PvrChannelsCase):
         self.add_fc_channel_ref()
         backup = {"provider": "p1", "stream_id": "1"}
         self.mutate(lambda cfg: cfg["channels"][-1]["streams"].append(backup))
-        self.assertEqual(self.kinds(), [("hls", "widevine"), ("ts", None)])
+        self.assertEqual(self.kinds(), [("ts", None), ("hls", "widevine")])
         self.mutate(lambda cfg: cfg["channels"][-1]["streams"][-1].update(disabled=True))
         self.assertEqual(self.kinds(), [("hls", "widevine")])
 

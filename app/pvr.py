@@ -155,15 +155,18 @@ def _drm_only(provider, ref, catalog_lookup):
 
 
 def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=None, output=None, fc_states=None):
-    """Every way to play one channel, best first: a DRM entry per key system the relay can complete for the main stream
-    (addresses under /client/v1/drm), then coax's own clear stream. Empty when every stream is encrypted and the relay
-    completes none.
+    """Every way to play one channel, best first: coax's own clear stream when there is one, then a DRM entry per key
+    system the relay can complete for the main stream (addresses under /client/v1/drm). Empty when every stream is
+    encrypted and the relay completes none.
 
     hls_served(channel id) is hub.channel_hls_direct. fc_states keeps each FastChannels state read, for a caller with
     many channels."""
     base = (base_url or "").rstrip("/")
     refs, providers = _refs(cfg, ch)
     out = []
+    if not refs or not all(_drm_only(providers[ref["provider"]], ref, catalog_lookup) for ref in refs):
+        kind, ext = ("hls", "m3u8") if hls_served is not None and hls_served(ch.get("id")) else ("ts", "ts")
+        out.append({"kind": kind, "url": "%s/stream/%s.%s" % (base, ch.get("uuid") or "", ext), "is_realtime": True})
     source = drm_source(cfg, ch, fc_states)
     if source is not None:
         drmrelay = importlib.import_module("app.drmrelay")   # it imports this module
@@ -177,9 +180,6 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
             drm["license_url"] = relay + "license"
             drm.update((key, wire[key]) for key in _RELAY_KEYS if key in wire)
             out.append({"kind": kind, "is_realtime": True, "drm": drm})
-    if not refs or not all(_drm_only(providers[ref["provider"]], ref, catalog_lookup) for ref in refs):
-        kind, ext = ("hls", "m3u8") if hls_served is not None and hls_served(ch.get("id")) else ("ts", "ts")
-        out.append({"kind": kind, "url": "%s/stream/%s.%s" % (base, ch.get("uuid") or "", ext), "is_realtime": True})
     return out
 
 
