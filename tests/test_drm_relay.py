@@ -89,6 +89,9 @@ class RelayTests(RelayCase):
         for more, want in (({}, 302), ({"license_url": "/play/src/9/license"}, 404), ({"manifest_kind": "dash"}, 404)):
             self.resolve(both, **more)
             self.assertEqual(self.drm("/3/fairplay/manifest")[0], want, more)
+            row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+            self.assertEqual(([s["drm"]["type"] for s in row["streams"]], row["playable"]),   # only what the relay answers
+                             (["fairplay"], True) if want == 302 else ([], False), more)
             for path, body in (("manifest", None), ("license", KEY_REQUEST)):
                 self.assertStep(self.drm("/3/widevine/" + path, body), 404, "this channel is not available with widevine")
         self.assertEqual([r["key"] for r in self.fake.requests], [FP + ".m3u8"])

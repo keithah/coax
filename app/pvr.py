@@ -228,7 +228,10 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
     out = []
     source = drm_source(cfg, ch, fc_states)
     if source is not None:
+        drmrelay = importlib.import_module("app.drmrelay")   # it imports this module
         for system, (kind, wire) in relay_drm(*source).items():
+            if not drmrelay.addresses(*source, system):   # the relay would answer 404
+                continue
             relay = "%s/client/v1/drm/%d/%s/" % (base, channel_uid(ch, output), system)
             drm = {"type": system, "key_system": wire["key_system"], "manifest_url": relay + "manifest"}
             if system == "fairplay":

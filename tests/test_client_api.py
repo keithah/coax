@@ -284,8 +284,9 @@ class ChannelTests(ClientApiCase, PvrChannelsCase):
         self.assertEqual(self.rows()[3], self.fixture("channel-unplayable"))
 
     def test_no_address_or_header_of_the_source(self):
-        self.resolve_fc(**FAIRPLAY)
+        self.resolve_fc(license_type="fairplay", **FAIRPLAY)
         self.add_fc_channel_ref()
+        self.assertTrue(self.rows()[3]["playable"])
         text = json.dumps(self.rows()[3])
         for part in ("prov.example", "lic.example", "fc.example", "X-Key"):
             self.assertNotIn(part, text)

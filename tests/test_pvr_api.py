@@ -626,7 +626,7 @@ RECORDER_DEFAULT = {"enabled": False, "root": "", "max_gb": 0, "keep_days": 0,
                     "pad": {"pre": 60, "post": 120}}
 # A FastChannels state "resolved" entry of a Widevine channel, and what a channel with a FairPlay variant has beside it.
 FC_ENTRY = {"play_url": "/play/9.m3u8", "xmltv_id": "", "preview_url": "https://prov.example/master.m3u8",
-            "license_url": "https://prov.example/license", "license_type": "widevine",
+            "license_url": "https://fc.example/play/9/license", "license_type": "widevine",
             "license_headers": {"X-Key": "v"}}
 FAIRPLAY = {"server_certificate": "Q0VSVA==", "server_certificate_url": "https://lic.example/cert",
             "content_id": "asset-1", "req_data": "UkVR", "wrapper": "cbcs", "unwrapper": "custom",
@@ -1129,17 +1129,19 @@ class PvrStreamsTests(PvrChannelsCase):
 
     def test_a_source_with_both_systems(self):
         # The catalog says Widevine only; the FairPlay fields are in the FastChannels state.
-        self.resolve_fc(manifest_kind="dash", **FAIRPLAY)
+        # FastChannels gives one license address, FairPlay's when its path says so, so the relay never plays the Widevine.
+        fairplay = dict(FAIRPLAY, license_url="/play/9/fairplay/license")
+        self.resolve_fc(**fairplay)
         self.add_fc_channel_ref()
         at = "http://coax:7780/client/v1/drm/3/"
         self.assertEqual(self.fc()["streams"], [
             {"kind": "hls", "is_realtime": True, "drm": {
                 "type": "fairplay", "key_system": "com.apple.fps", "manifest_url": at + "fairplay/manifest",
                 "certificate_url": at + "fairplay/certificate", "license_url": at + "fairplay/license",
-                **{k: v for k, v in FAIRPLAY.items() if k != "server_certificate_url"}}},
-            {"kind": "dash", "is_realtime": True, "drm": {
-                "type": "widevine", "key_system": "com.widevine.alpha", "manifest_url": at + "widevine/manifest",
-                "license_url": at + "widevine/license"}}])
+                **{k: v for k, v in FAIRPLAY.items() if k != "server_certificate_url"}}}])
+        for more in ({"manifest_kind": "dash"}, {"license_url": "/play/9/license"}, {"license_url": "https://lic.example/fairplay/"}):
+            self.resolve_fc(**dict(fairplay, **more))   # the relay answers 404 for both systems
+            self.assertEqual(self.fc()["streams"], [], more)
 
     def test_what_the_state_completes(self):
         self.add_fc_provider_with_catalog([])
