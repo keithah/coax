@@ -333,7 +333,7 @@ class ProfileTests(ClientApiCase):
         return self.ask("GET", "/me", token)[1]["role"]
 
     def test_the_list(self):
-        self.app.users.set_pin("Keith", "2468")
+        self.app.users.set_pin("Keith", "246824")
         want = [{"name": "Keith", "role": "admin", "pin": True}, {"name": "Sam", "role": "viewer", "pin": False},
                 {"name": "Mia", "role": "manager", "pin": False}]
         status, answer = self.ask("GET", "/profiles")   # at home, nobody signed in
@@ -363,7 +363,7 @@ class ProfileTests(ClientApiCase):
         self.assertEqual(self.app.devices.list("Sam")[0]["kind"], "tv")
 
     def test_a_pick_that_is_refused_makes_no_device(self):
-        self.app.users.set_pin("Keith", "2468")
+        self.app.users.set_pin("Keith", "246824")
         for want, args in ((404, {"name": "nobody"}), (404, {"name": None}), (400, {"kind": "fridge"}),
                            (400, {"device_name": "x" * 65}), (403, {"name": "Keith"}), (403, {"name": "Keith", "pin": "1111"}),
                            (403, {"name": "Keith", "pin": 2468})):
@@ -373,7 +373,7 @@ class ProfileTests(ClientApiCase):
         with mock.patch.object(self.app.users, "role", return_value="owner"):   # a stored role coax does not know
             self.assertEqual(self.pick()[0], 403)
         self.assertEqual(self.app.devices.list(), [])
-        self.assertEqual(self.pick(name="Keith", pin="2468")[0], 200)
+        self.assertEqual(self.pick(name="Keith", pin="246824")[0], 200)
 
     def test_a_home_device_as_a_viewer(self):
         """Settings > Access: a device made at home without a sign-in is a viewer, unless a PIN says otherwise."""
@@ -393,8 +393,8 @@ class ProfileTests(ClientApiCase):
             status, answer = self.pick(name=name)
             self.assertEqual((status, answer["role"], self.role_of(answer["token"])), (200, "viewer", "viewer"), name)
         self.assertEqual(self.role_of(before), "admin")   # a device keeps what it was made with
-        self.app.users.set_pin("Keith", "2468")
-        answer = self.pick(name="Keith", pin="2468")[1]
+        self.app.users.set_pin("Keith", "246824")
+        answer = self.pick(name="Keith", pin="246824")[1]
         self.assertEqual((answer["role"], self.role_of(answer["token"])), ("admin", "admin"))
         self.assertEqual(self.pick(answer["token"], "Mia")[0], 403)   # and the cap is there after it
 
@@ -427,18 +427,18 @@ class ProfileTests(ClientApiCase):
         with remote():
             self.assertEqual(self.pick(token, "Keith")[0], 403)
             self.assertEqual(self.ask("GET", "/me", token)[1]["user"], "Mia")
-            self.app.users.set_pin("Keith", "2468")
+            self.app.users.set_pin("Keith", "246824")
             self.assertEqual(self.pick(token, "Keith")[0], 403)
-            self.assertEqual(self.pick(token, "Keith", pin="1357")[0], 403)
+            self.assertEqual(self.pick(token, "Keith", pin="135713")[0], 403)
             self.assertEqual(self.ask("GET", "/me", token)[1]["user"], "Mia")
-            status, answer = self.pick(token, "Keith", pin="2468")
+            status, answer = self.pick(token, "Keith", pin="246824")
             self.assertEqual((status, answer["user"], answer["role"]), (200, "Keith", "admin"))
             self.assertEqual(self.role_of(token), "admin")
             self.assertEqual(auth.Devices(self.dir).lookup(token), self.app.devices.lookup(token))   # over a restart too
             self.assertNotIn("pin", json.dumps(self.app.devices.list()))
-            self.app.users.set_pin("Keith", "9999")   # a new PIN has to be typed again
+            self.app.users.set_pin("Keith", "999999")   # a new PIN has to be typed again
             self.assertEqual(self.role_of(token), "manager")
-            self.assertEqual(self.pick(token, "Keith", pin="9999")[1]["role"], "admin")
+            self.assertEqual(self.pick(token, "Keith", pin="999999")[1]["role"], "admin")
             self.app.users.clear_pin("Keith")   # a profile without a PIN never takes a device above its cap
             self.assertEqual(self.role_of(token), "manager")
             self.assertEqual(self.pick(token, "Pat")[1]["role"], "recorder")   # nor does the last PIN on the next profile
@@ -458,17 +458,17 @@ class ProfileTests(ClientApiCase):
                                        ("DELETE", "/api/devices/" + kid["device_id"], None)):
                 self.assertEqual(ask(method, path, body), 403, path)
             self.assertEqual(self.ask("GET", "/me", kid["token"])[0], 200)
-            self.app.users.set_pin("Kid", "2468")
-            self.assertEqual(self.pick(sam, "Kid", pin="2468")[0], 200)
-            self.assertEqual(ask("PUT", "/api/users/Kid/pin", {"pin": "1357"}), 200)   # it typed the PIN
-            self.assertEqual(ask("PUT", "/api/users/Kid/pin", {"pin": "2468"}), 403)   # that PIN is gone
+            self.app.users.set_pin("Kid", "246824")
+            self.assertEqual(self.pick(sam, "Kid", pin="246824")[0], 200)
+            self.assertEqual(ask("PUT", "/api/users/Kid/pin", {"pin": "135713"}), 200)   # it typed the PIN
+            self.assertEqual(ask("PUT", "/api/users/Kid/pin", {"pin": "246824"}), 403)   # that PIN is gone
             self.assertEqual(self.pick(sam, "Sam")[0], 200)
             self.assertEqual(ask("PUT", "/api/users/Sam/pin", {"pin": "1111"}), 200)   # its own account
 
     def test_a_tv_linked_by_a_device_a_pin_lifted_ends_as_that_device_does(self):
-        self.app.users.set_pin("Keith", "2468")
+        self.app.users.set_pin("Keith", "246824")
         token = self.login("Sam")[1]["token"]   # capped at viewer
-        self.assertEqual(self.pick(token, "Keith", pin="2468")[1]["role"], "admin")
+        self.assertEqual(self.pick(token, "Keith", pin="246824")[1]["role"], "admin")
 
         def tv(token, **body):
             link = self.ask("POST", "/link/start", body={"device_name": "Den TV", "kind": "tv"})[1]
@@ -481,9 +481,9 @@ class ProfileTests(ClientApiCase):
         self.assertEqual([self.role_of(t) for t in tvs], ["admin", "admin", "recorder", "viewer"])   # what was picked
         self.assertNotIn('"top"', json.dumps(self.app.devices.list()))
         self.assertEqual(self.pick(tvs[1], "Mia")[0], 403)   # its own cap is the phone's
-        self.app.users.set_pin("Keith", "9999")
+        self.app.users.set_pin("Keith", "999999")
         self.assertEqual([self.role_of(t) for t in tvs + [token]], ["viewer"] * 5)
-        self.assertEqual(self.pick(tvs[2], "Keith", pin="9999")[1]["role"], "admin")   # typed on the TV itself
+        self.assertEqual(self.pick(tvs[2], "Keith", pin="999999")[1]["role"], "admin")   # typed on the TV itself
         self.assertEqual(self.request("DELETE", "/api/users/Sam")[0], 200)
         self.assertEqual([self.ask("GET", "/me", t)[0] for t in tvs + [token]], [401] * 5)
 
@@ -499,7 +499,7 @@ class ProfileTests(ClientApiCase):
         self.assertEqual(self.app.devices.list(), [])
 
     def test_wrong_pins_are_limited(self):
-        self.app.users.set_pin("Keith", "2468")
+        self.app.users.set_pin("Keith", "246824")
         self.app.users.set_pin("Sam", "1111")
         for i in range(auth.FAIL_LIMIT):   # no reset by a right PIN, a sign-in, a new device or a pick without one
             token = self.pick(name="Mia")[1]["token"]
@@ -507,40 +507,40 @@ class ProfileTests(ClientApiCase):
             self.assertEqual(self.login("Keith")[0], 200)
             self.assertEqual(self.pick(i % 2 and token or None, "Keith", pin="%04d" % i)[0], 403)
             self.assertEqual(self.pick(token, "Keith")[0], 403)   # asking without a PIN is no guess
-        self.assertEqual(self.pick(name="Keith", pin="2468")[0], 429)
-        self.assertEqual(self.pick(token, "Keith", pin="2468")[0], 429)
+        self.assertEqual(self.pick(name="Keith", pin="246824")[0], 429)
+        self.assertEqual(self.pick(token, "Keith", pin="246824")[0], 429)
         self.assertEqual(self.pick(name="Mia")[0], 200)
         self.assertEqual(self.login("Keith")[0], 200)   # the password sign-in has its own limit
         failed = [r for r in self.events() if r["event"] == "login_failed"]
         self.assertEqual({(r["name"], r["pin"]) for r in failed}, {("Keith", True)})
         self.assertEqual(len(failed), auth.FAIL_LIMIT)
-        self.assertNotIn("2468", json.dumps(self.events()))
+        self.assertNotIn("246824", json.dumps(self.events()))
 
     def test_wrong_pins_follow_the_device_to_another_address(self):
-        self.app.users.set_pin("Keith", "2468")
+        self.app.users.set_pin("Keith", "246824")
         token = self.pick(name="Mia")[1]["token"]
         for _ in range(auth.FAIL_LIMIT):
-            self.assertEqual(self.pick(token, "Keith", pin="1357")[0], 403)
+            self.assertEqual(self.pick(token, "Keith", pin="135713")[0], 403)
         self.app.pin_fails.clear("127.0.0.1")
         for _ in range(auth.FAIL_LIMIT + 1):
-            self.assertEqual(self.pick(token, "Keith", pin="2468")[0], 429)
-        self.assertEqual(self.pick(name="Keith", pin="2468")[0], 200)   # what it was refused never locks its address
+            self.assertEqual(self.pick(token, "Keith", pin="246824")[0], 429)
+        self.assertEqual(self.pick(name="Keith", pin="246824")[0], 200)   # what it was refused never locks its address
 
     def test_wrong_pins_follow_the_account_and_the_profile(self):
         """From new devices of one account, each at an address of its own, then from another account."""
-        self.app.users.set_pin("Keith", "2468")
+        self.app.users.set_pin("Keith", "246824")
         self.app.users.add("Kid", PASSWORD, "viewer")
         self.app.users.set_pin("Kid", "1111")
 
         def guess(user, pin, name="Keith"):
             self.app.pin_fails.clear("127.0.0.1")
             return self.pick(self.login(user)[1]["token"], name, pin=pin)[0]
-        self.assertEqual([guess("Sam", "1357") for _ in range(auth.FAIL_LIMIT)], [403] * auth.FAIL_LIMIT)
-        self.assertEqual(guess("Sam", "2468"), 429)
+        self.assertEqual([guess("Sam", "135713") for _ in range(auth.FAIL_LIMIT)], [403] * auth.FAIL_LIMIT)
+        self.assertEqual(guess("Sam", "246824"), 429)
         self.assertEqual(guess("Sam", "1111", "Kid"), 429)    # the account
-        self.assertEqual(guess("Mia", "2468"), 429)           # the profile
+        self.assertEqual(guess("Mia", "246824"), 429)           # the profile
         self.assertEqual(guess("Mia", "1111", "Kid"), 200)
-        self.assertEqual(self.pick(name="Keith", pin="2468")[0], 200)   # at home without a sign-in only the address counts
+        self.assertEqual(self.pick(name="Keith", pin="246824")[0], 200)   # at home without a sign-in only the address counts
 
     def test_pins(self):
         users = self.app.users
@@ -557,6 +557,32 @@ class ProfileTests(ClientApiCase):
         users.clear_pin("Sam")
         self.assertFalse(users.check_pin("Sam", "0123"))
 
+    def test_a_manager_and_an_admin_need_a_longer_pin(self):
+        def put(path, body):
+            return self.request("PUT", "/api/users/" + path, body)[:2]
+        self.app.users.add("Rae", PASSWORD, "recorder")
+        for name, short in (("Keith", 400), ("Mia", 400), ("Sam", 200), ("Rae", 200)):
+            for pin, want in (("12345", short), ("1234", short), ("123456", 200), ("1234", short)):
+                self.assertEqual(put(name + "/pin", {"pin": pin})[0], want, (name, pin))
+            self.assertTrue(self.app.users.check_pin(name, "123456" if short == 400 else "1234"))   # a refused one changes nothing
+        token = self.login()[1]["token"]
+        for role in ("manager", "admin"):
+            status, answer = put("Sam/role", {"role": role})
+            self.assertEqual((status, "PIN is too short" in answer["error"]), (400, True))
+        self.assertEqual(self.role_of(token), "viewer")   # refused: still signed in
+        self.assertEqual(put("Sam/role", {"role": "recorder"})[0], 200)
+        with open(self.app.users.path) as handle:
+            users = json.load(handle)
+        next(u for u in users if u["name"] == "Rae").pop("pin_digits")   # a length coax does not know
+        with open(self.app.users.path, "w") as handle:
+            json.dump(users, handle)
+        self.assertEqual(put("Rae/role", {"role": "admin"})[0], 400)
+        self.app.users.clear_pin("Rae")
+        self.assertEqual(put("Rae/role", {"role": "admin"})[0], 200)
+        self.app.users.set_pin("Sam", "123456")
+        self.assertEqual(put("Sam/role", {"role": "manager"})[0], 200)
+        self.assertNotIn("digits", json.dumps(self.request("GET", "/api/users")[1]))
+
     def test_an_account_sets_its_own_pin_and_an_admin_any(self):
         def ask(method, name, user, body=None):
             cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))
@@ -565,7 +591,7 @@ class ProfileTests(ClientApiCase):
         self.assertEqual(ask("PUT", "sam", "Sam", {"pin": "1234"}), (200, {"pin": True}))
         for method in ("PUT", "DELETE"):
             for name in ("Sam", "Keith", "nobody"):
-                self.assertEqual(ask(method, name, "Mia", {"pin": "9999"})[0], 403)
+                self.assertEqual(ask(method, name, "Mia", {"pin": "999999"})[0], 403)
         self.assertTrue(self.app.users.check_pin("Sam", "1234"))
         self.assertEqual(ask("DELETE", "Sam", "Sam"), (200, {"pin": False}))
         self.assertEqual(ask("PUT", "Sam", "Keith", {"pin": "4321"})[0], 200)

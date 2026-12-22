@@ -30,6 +30,7 @@ LINK_SECONDS, LINK_POLL, LINK_MAX, LINK_EACH, LINK_LENGTH = 600, 3, 200, 3, 6
 FAIL_LIMIT = 10
 FAIL_WINDOW = 900.0
 MIN_PASSWORD = 8
+LONG_PIN = 6   # a manager's or an admin's: 4 digits are guessed in days, the tries let through in between
 APP_ALPHABET, APP_LENGTH = "abcdefghjkmnpqrstuvwxyz23456789", 16   # about 79 bits; no 0/o, 1/l/i to misread on a TV
 COOKIE = "coax_session"
 UNREADABLE = "coax cannot read its accounts file (users.json). Restore it, or remove it to start over."
@@ -191,6 +192,9 @@ class Users:
                 raise ValueError("There is no account named %s." % name)
             if role != "admin":
                 self._keep_an_admin(users, user)
+            if user.get("pin") and role_at_least(role, "manager") and user.get("pin_digits", 0) < LONG_PIN:
+                raise ValueError("%s's PIN is too short for a %s: set one of at least %d digits or remove it, then change the "
+                                 "role." % (user["name"], role, LONG_PIN))
             user["role"] = role
             _save(self.path, users)
         return user["name"]
@@ -207,13 +211,15 @@ class Users:
             _save(self.path, users)
         return user["name"]
 
-    def _store_pin(self, name, pin):
+    def _store_pin(self, name, pin, digits=0):
         with self.lock:
             users = self._all()
             user = self._find(users, name)
             if not user:
                 raise ValueError("There is no account named %s." % name)
-            user["pin"] = pin
+            if pin and digits < LONG_PIN and role_at_least(self._role(user), "manager"):
+                raise ValueError("A PIN of a manager or an admin is %d to 8 digits." % LONG_PIN)
+            user["pin"], user["pin_digits"] = pin, digits   # the length, for a later role change (set_role)
             _save(self.path, users)
         return user["name"]
 
@@ -221,7 +227,7 @@ class Users:
         """The profile's PIN, asked for when a device switches to it. It never signs in to coax."""
         if not isinstance(pin, str) or not re.fullmatch("[0-9]{4,8}", pin):
             raise ValueError("A PIN is 4 to 8 digits.")
-        return self._store_pin(name, hash_password(pin))
+        return self._store_pin(name, hash_password(pin), len(pin))
 
     def clear_pin(self, name):
         return self._store_pin(name, None)

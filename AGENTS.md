@@ -1152,6 +1152,8 @@ Stream ids, URLs and credentials never reach the browser.
   cap and PIN mark, and the picked role as its `top` while the PIN holds. It ends with a logout, a revoke or `_sign_out` of its account or of the
   one that signed it in (`linked_by`, which a TV takes from the device that approved it; none on devices stored before
   it was kept); one unused for 180 days is refused (`Devices.lookup`) and dropped at the next start.
+- A PIN is 4 to 8 digits, at least `auth.LONG_PIN` for a manager or an admin: checked when it is set and when the role is raised
+  (`pin_digits` in users.json; one of unknown length counts as short).
 - `profiles/select` moves a device to another account. A profile with a PIN always needs it; one above the device's cap
   can be picked only with a PIN (its own, `linked_by`, also without one, at the cap), which lifts the cap until the next switch or PIN change. A device below its account's role, or one
   that switched to the account without its PIN, cannot change the account's PIN or devices (`_need_full_account`; an admin's can). Refusals are 403, since 401 means the token is gone.

@@ -2016,7 +2016,7 @@ function pinDialog(name, has) {
     title: `PIN for ${name}`,
     body: `<form class="stack" style="gap:14px" id="pinForm" novalidate>
       <p class="faint small">coax's own apps ask for it before a device switches to ${esc(name)}. A device opened with it can do everything ${esc(name)} can, whatever it was linked for. It never signs in to coax.</p>
-      <div class="field"><label for="pinNew">${has ? "New PIN" : "PIN"}</label><input class="input" id="pinNew" type="password" inputmode="numeric" autocomplete="off" maxlength="8"><span class="hint">4 to 8 digits.</span></div>
+      <div class="field"><label for="pinNew">${has ? "New PIN" : "PIN"}</label><input class="input" id="pinNew" type="password" inputmode="numeric" autocomplete="off" maxlength="8"><span class="hint">4 to 8 digits, at least 6 for a manager or an admin.</span></div>
       <p class="login-error" id="pinErr" role="alert" hidden></p></form>`,
     foot: `<button type="button" class="btn" data-close>Cancel</button>${has ? `<button type="button" class="btn btn-danger" data-pinclear>Remove</button>` : ""}<button type="button" class="btn btn-primary" data-pinsave>Save</button>`,
   });

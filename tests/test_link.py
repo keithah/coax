@@ -287,12 +287,12 @@ class LinkApiTests(ClientApiCase):
         self.assertEqual({d["user"] for d in self.app.devices.list()}, {"Sam"})
 
     def test_at_home_without_a_sign_in_an_account_is_named(self):
-        self.app.users.set_pin("Keith", "2468")
+        self.app.users.set_pin("Keith", "246824")
         link = self.start()[1]
         for want, args in ((400, {}), (404, {"name": "nobody"}), (404, {"name": "local"}), (403, {"name": "Sam", "role": "admin"}),
                            (403, {"name": "Keith"}), (403, {"name": "Keith", "pin": "1111"})):
             self.assertEqual(self.approve(link["user_code"], **args)[0], want, args)
-        self.assertEqual(self.approve(link["user_code"], name="keith", pin="2468")[1]["user"], "Keith")
+        self.assertEqual(self.approve(link["user_code"], name="keith", pin="246824")[1]["user"], "Keith")
         with remote():   # a device of the account, not of "local"
             self.assertEqual(self.ask("GET", "/me", self.poll(link)[1]["token"])[1]["user"], "Keith")
         row = next(r for r in self.events() if r["event"] == "link_approved")
@@ -307,10 +307,10 @@ class LinkApiTests(ClientApiCase):
         self.assertEqual(self.approve(link["user_code"], name="Keith")[1]["role"], "viewer")
         got = self.poll(link)[1]
         self.assertEqual((got["role"], me(got)), ("viewer", "viewer"))
-        self.app.users.set_pin("Keith", "2468")
-        got = self.poll(self.linked(None, name="Keith", pin="2468"))[1]
+        self.app.users.set_pin("Keith", "246824")
+        got = self.poll(self.linked(None, name="Keith", pin="246824"))[1]
         self.assertEqual((got["role"], me(got)), ("admin", "admin"))
-        self.app.users.set_pin("Keith", "9999")
+        self.app.users.set_pin("Keith", "999999")
         self.assertEqual(me(got), "viewer")
 
     def test_signed_in_a_name_changes_nothing(self):

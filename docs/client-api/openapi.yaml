@@ -167,7 +167,7 @@ paths:
               required: [name]
               properties:
                 name: {type: string}
-                pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Required when the profile has one."}
+                pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Required when the profile has one. A manager's or an admin's has at least 6 digits."}
                 device_name: {type: string, minLength: 1, maxLength: 64, description: "For a new device only."}
                 kind:
                   description: For a new device only. Default home.
@@ -307,7 +307,7 @@ paths:
                   description: The most the TV can do. At most, and by default, the caller's own role or what the named account gives here.
                   $ref: "#/components/schemas/Role"
                 name: {type: string, description: "The account the TV gets. Required without a sign-in at home, else ignored."}
-                pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Required when `name` is used and that account has one."}
+                pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Required when `name` is used and that account has one. A manager's or an admin's has at least 6 digits."}
       responses:
         "200":
           description: The TV gets its token at its next poll.
