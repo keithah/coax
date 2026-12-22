@@ -1486,7 +1486,9 @@ class LineChoiceAndMaskingTest(unittest.TestCase):
             hubmod._learn_secrets({"providers": [   # no login on a line: only in the addresses
                 {"m3u_url": "http://list.example/get.php?username=catlover77&password=hunter2%40meow&type=m3u", "lines": []},
                 {"m3u_url": None, "xmltv_url": "http://guideuser:guidepass@list.example/g.xml"},
-                {"m3u_url": "http://list.example/get.php?username=cat&password=live1", "lines": []}]})
+                {"m3u_url": "http://list.example/get.php?username=cat&password=live1", "lines": []},
+                {"m3u_url": "http://list.example/get?user=dogfan88&pass=bark4ever", "xmltv_url": "http://list.example/g?token=tok3nvalue"}]})
+            self.assertEqual(hubmod._redact("[Dogs dogfan88/bark4ever] tok3nvalue"), "[Dogs ********/********] ********")
             self.assertEqual(hubmod._redact("[Cats catlover77/hunter2@meow] http://h/catlover77/hunter2%40meow/7.mkv"),
                              "[Cats ********/********] http://h/********/********/7.mkv")
             self.assertEqual(hubmod._redact("guideuser guidepass, a cat on live1"), "******** ********, a cat on live1")

@@ -771,6 +771,20 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
             self.store.update(lambda cfg: cfg.update(access={"require_signin_at_home": signs_in}))
             self.assertIn(own, self.get("/stream/u1.m3u8")[1])
 
+    def test_a_login_of_any_name_in_the_playlist_address_is_an_admins(self):
+        for address, uri, seen in (("user=bobuser&pass=s3cretpw", "/live/bobuser/s3cretpw/a0.m3u8", False),
+                                   ("token=s3cretpw99", "/a0.m3u8?token=s3cretpw99", False),
+                                   ("api_key=s3cretpw99", "/a0.m3u8?api_key=s3cretpw99", False),
+                                   ("token=s3cretpw99", "/a0.m3u8?token=of-the-cdn", True)):   # dropped, the channel plays silent
+            with self.subTest(uri=uri):
+                self.store.update(lambda cfg: cfg["providers"][0].update(m3u_url="http://list.example/get?" + address))
+                self.app._hls_subs_cache = {}
+                text = '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",URI="%s"\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n' % uri
+                net.get.return_value.iter_content.side_effect = lambda *a, **k: iter([text.encode()])
+                with remote():
+                    status, master = self.get("/stream/u1.m3u8", self.token)
+                self.assertEqual((status, uri in master), (200, seen))
+
     def test_the_route_for_a_player_without_headers(self):
         """An address with its t= in it, HLS or MPEG-TS, before anything is tuned."""
         tuned = []
