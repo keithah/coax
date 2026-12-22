@@ -30,6 +30,7 @@ app/
   clientapi.py       /client/v1 answers: server id and key (server.json), capabilities, the t= media token; see
                      "Client API"
   pvr.py             the lineups, channels (with every way to play each) and EPG /client/v1 answers with
+  renditions.py      a direct HLS channel's separate audio and subtitle tracks, read through coax for a signed-in device
   drmrelay.py        /client/v1/drm: a FastChannels channel's manifest, certificate and keys for coax's own apps
   hub.py             one DVR connection = one Session = one engine process = one line slot; recovery
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
@@ -1173,7 +1174,13 @@ Stream ids, URLs and credentials never reach the browser.
   One in use when it ends goes on until it is unused for `MEDIA_GAP` (`MediaUses`, in memory).
   `hub._REDACT` masks it. One that is not valid counts as none. `/client/v1/channels/<uid>/media-token` gives the same
   token before a play, for HLS and MPEG-TS (Kodi: a header would also go to the source's own audio addresses).
-  Those addresses can have the provider's login in them, so `h_stream_master` names them only for an admin (Channels DVR at home is one), never with a `t=` alone.
+  Those addresses can have the provider's login in them and be out of reach away from home, so `h_stream_master` names
+  them only for a machine at home without a sign-in (Channels DVR). A device, an admin's too, or a `t=` gets
+  `/stream/<uuid>/media/<name>` (`renditions.py`): coax reads the track's playlist, segments and keys over the provider's
+  route when the player asks, with every address in them renamed. A name is keyed with server.json's key, the same after
+  a restart, good for its channel only, and forgotten 15 minutes after its last use. Only the tags in `TAGS` are passed on,
+  the content type goes by the name's ending, never by the source's, and a provider on the internet cannot name an address
+  at home (`_at_home`, at each redirect): coax is open there. The tracks are the main stream's, also after a failover.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one. A manifest FastChannels serves itself (`manifest_own`, found

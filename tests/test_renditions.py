@@ -1,0 +1,192 @@
+"""The separate audio and subtitle tracks of a direct HLS channel, read through coax (app/renditions.py)."""
+
+import base64
+import http.server
+import re
+import threading
+import unittest
+import urllib.parse
+from unittest import mock
+
+from app import clientapi, renditions
+from app.providers import net
+from tests.test_client_api import ClientApiCase, PvrCase, remote
+from tests.test_hdhomerun import BridgeHlsCase
+
+LOGIN = "someuser/somepass"
+KEY = base64.b64encode(b"k" * 32).decode()
+MASTER = ('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",LANGUAGE="en",URI="audio/en.m3u8"\n'
+          '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",URI="/moved/subs.m3u8"\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="aac"\nv.m3u8\n')
+AUDIO = ('#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:7\n'
+         '#EXT-X-DATERANGE:ID="1",X-ASSET-URI="http://src/{0}/ad.m3u8"\n#EXT-X-PRELOAD-HINT:TYPE=PART,URI="{0}.mp4"\n'
+         '#EXT-X-KEY:METHOD=AES-128,URI="k.key",IV=0x01\n#EXT-X-MAP:URI="init.mp4",BYTERANGE="4@0"\n'
+         '#EXTINF:6.0,{0}\n#EXT-X-BYTERANGE:3@2\n7.m4s\n#EXTINF:6.0,\n8.m4s?u=1\n').format(LOGIN)
+FILES = {"/%s/main.m3u8" % LOGIN: MASTER, "/%s/audio/en.m3u8" % LOGIN: AUDIO,
+         "/%s/s/subs.m3u8" % LOGIN: "#EXTM3U\n#EXTINF:6,\n1.vtt\n", "/%s/s/1.vtt" % LOGIN: "WEBVTT",
+         "/%s/audio/7.m4s" % LOGIN: "0123456789", "/%s/audio/8.m4s" % LOGIN: "EIGHT",
+         "/%s/audio/init.mp4" % LOGIN: "INIT", "/%s/audio/k.key" % LOGIN: "K" * 16}
+
+
+class Source(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/moved/subs.m3u8":
+            self.send_response(302)
+            self.send_header("Location", "/%s/s/subs.m3u8" % LOGIN)
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        body, part = FILES.get(path), re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range") or "")
+        if body is None:
+            return self.send_error(404)
+        data = body.encode()
+        self.send_response(206 if part else 200)
+        if part:
+            self.send_header("Content-Range", "bytes %s-%s/%d" % (part[1], part[2], len(data)))
+            data = data[int(part[1]):int(part[2]) + 1]
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+class RelayTests(ClientApiCase, BridgeHlsCase, PvrCase):
+    def setUp(self):
+        super().setUp()
+        source = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Source)
+        threading.Thread(target=source.serve_forever, daemon=True).start()
+        self.addCleanup(source.server_close)
+        self.addCleanup(source.shutdown)
+        self.source = "http://127.0.0.1:%d/%s/main.m3u8" % (source.server_port, LOGIN)
+
+        def mutate(cfg):
+            next(c for c in cfg["channels"] if c["uuid"] == "u1")["streams"][0]["url"] = self.source
+        self.store.update(mutate)
+        login = self.login()[1]
+        self.query = "?t=" + clientapi.mint(self.app.identity["key"], login["device_id"], "u1")
+
+    def get(self, path, headers=None):
+        status, body, answered = self.request("GET", path, headers=headers)
+        return status, body.decode() if isinstance(body, bytes) else body, answered
+
+    def tracks(self):
+        status, master, _ = self.get("/stream/u1.m3u8" + self.query)
+        self.assertEqual(status, 200)
+        self.assertNotIn("some", master)
+        return re.findall(r'(?<=URI=")[^"]*', master)
+
+    def test_a_track_plays_with_the_t_alone_and_names_no_login(self):
+        with remote():
+            audio, subs = self.tracks()
+            status, text, _ = self.get(audio)
+            self.assertEqual(status, 200)
+            for hidden in ("some", "DATERANGE", "PRELOAD", "127.0.0.1"):
+                self.assertNotIn(hidden, text)
+            self.assertIn("#EXT-X-MEDIA-SEQUENCE:7", text)
+            self.assertEqual(self.get(audio)[1], text)   # a segment keeps its address
+            found = [urllib.parse.urljoin(audio, a) for a in re.findall(r'(?<=URI=")[^"]*|^[^#].*', text, re.M)]
+            self.assertEqual([self.get(a)[:2] for a in found],
+                             [(200, "K" * 16), (200, "INIT"), (200, "0123456789"), (200, "EIGHT")])
+            self.assertTrue(found[2].partition("?")[0].endswith(".m4s"))
+            status, text, answered = self.get(found[2], {"Range": "bytes=2-4"})
+            self.assertEqual((status, text, answered.headers["Content-Range"]), (206, "234", "bytes 2-4/10"))
+            self.assertEqual(answered.headers["Content-Type"], "video/mp4")   # never the source's
+            text = self.get(subs)[1]   # it moved: its files are beside where it is now
+            self.assertEqual(self.get(urllib.parse.urljoin(subs, text.splitlines()[-1]))[:2], (200, "WEBVTT"))
+
+    def test_only_with_the_channels_token_and_only_what_it_lists(self):
+        with remote():
+            audio = self.tracks()[0]
+            path = audio.partition("?")[0]
+            self.assertEqual(self.get(path)[0], 401)
+            self.assertEqual(self.get(audio.replace("u1", "u2"))[0], 401)
+            self.assertEqual(self.get("/stream/u1/media/%s.ts%s" % ("0" * 32, self.query))[0], 404)
+            self.assertIsNone(self.app.renditions.url("u2", path.rpartition("/")[2]))
+
+    def test_a_restart_does_not_end_a_track(self):
+        with remote():
+            audio = self.tracks()[0]
+            self.app.renditions = renditions.Names(self.app.identity["key"])
+            self.app._hls_subs_cache = {}
+            self.assertEqual(self.get(audio)[0], 200)
+
+    def test_a_head_reads_nothing(self):
+        with remote():
+            audio = self.tracks()[0]
+            with mock.patch.object(renditions, "read", side_effect=AssertionError("read")):
+                self.assertEqual(self.request("HEAD", audio)[0], 200)
+
+    def test_an_error_names_no_address(self):
+        with remote():
+            audio = self.tracks()[0]
+            for files, status in (({}, 404), ({"/%s/audio/en.m3u8" % LOGIN: "<html>"}, 502),
+                                  ({"/%s/audio/en.m3u8" % LOGIN: "#EXTM3U\nhttp://[%s\n" % LOGIN}, 502)):
+                with mock.patch.dict(FILES, files, clear=True), self.assertLogs("coax", "WARNING") as logs:
+                    got, body, _ = self.get(audio)
+                self.assertEqual(got, status)
+                self.assertNotIn("some", str(body) + str(logs.output))
+
+
+class ReadTests(unittest.TestCase):
+    """A provider on the internet cannot have coax read an address at home."""
+
+    def read(self, url, source, answers=(), dns=None, proxies=None):
+        def lookup(host, *a, **k):
+            return [(0, 0, 0, "", ((dns or {}).get(host, "93.184.215.14"), 0))]
+        sent = []
+
+        def send(method, address, provider, **k):
+            sent.append(address)
+            where = dict(answers).get(address)
+            resp = mock.Mock(is_redirect=bool(where), status_code=302 if where else 200,
+                             headers={"Location": where} if where else {}, spec=["is_redirect", "status_code", "headers",
+                                                                                 "iter_content", "close"])
+            resp.iter_content.return_value = [b"x"]
+            return resp
+        with mock.patch.object(net, "send", send), mock.patch.object(net, "proxies_for", return_value=proxies), \
+                mock.patch("socket.getaddrinfo", side_effect=lookup) as asked:
+            try:
+                renditions.read({"id": "p"}, url, source, 10)
+                return "read", sent, asked.call_count
+            except renditions.RenditionError:
+                return "refused", sent, asked.call_count
+
+    def test_an_address_at_home(self):
+        far = "http://panel.example/m.m3u8"
+        for url in ("http://127.0.0.1:7780/api/config", "http://192.168.1.5/x", "http://[::1]/x", "http://localhost/x",
+                    "http://[::ffff:10.0.0.1]/x", "http://169.254.169.254/x", "http://home.example/x", "file:///etc/passwd"):
+            self.assertEqual(self.read(url, far, dns={"home.example": "10.0.0.2"})[:2], ("refused", []), url)
+        self.assertEqual(self.read("http://cdn.example/a", far)[0], "read")
+        self.assertEqual(self.read("http://cdn.example/a", far, {"http://cdn.example/a": "http://127.0.0.1/"})[:2],
+                         ("refused", ["http://cdn.example/a"]))
+        self.assertEqual(self.read("http://192.168.1.60:8765/a", "http://192.168.1.60:8765/m.m3u8")[0], "read")
+
+    def test_over_a_proxy_no_name_is_looked_up_here(self):
+        far, proxy = "http://panel.example/m.m3u8", {"http": "socks5h://vpn:1080"}
+        self.assertEqual(self.read("http://cdn.example/a", far, proxies=proxy), ("read", ["http://cdn.example/a"], 0))
+        self.assertEqual(self.read("http://10.0.0.1/a", far, proxies=proxy)[0], "refused")
+
+    def test_a_redirect_loop_ends(self):
+        self.assertEqual(self.read("http://a.example/", "http://a.example/", {"http://a.example/": "/"})[0], "refused")
+
+
+class NamesTests(unittest.TestCase):
+    def test_a_name_unused_for_long_is_forgotten(self):
+        names = renditions.Names(KEY)
+        with mock.patch("app.renditions.time.monotonic", return_value=100.0) as now:
+            old = names.name("u1", "http://a/1.ts")
+            now.return_value += renditions.KEEP + 1
+            new = names.name("u1", "http://a/2.ts")
+        self.assertIsNone(names.url("u1", old))
+        self.assertEqual(names.url("u1", new), "http://a/2.ts")
+
+    def test_a_key_that_is_not_an_address_is_refused(self):
+        with self.assertRaises(renditions.RenditionError):
+            renditions.Names(KEY).playlist("u1", '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://x"\n', "http://a/")
+
+
+if __name__ == "__main__":
+    unittest.main()

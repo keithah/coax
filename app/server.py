@@ -35,6 +35,7 @@ from app import clientapi
 from app import config as configmod
 from app import drmrelay
 from app import ondemand
+from app import renditions
 from app import viewers
 
 log = logging.getLogger("coax.server")
@@ -78,7 +79,7 @@ HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   
 XC_LIVE = r"/live/([^/]{1,200})/([^/]{1,200})/(\d+)(?:\.ts)?"
 DRM_LICENSE = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/license"   # a player's raw key request, no change
 # Where a media token (t=) counts, each form in full: "/stream/x/../../index.html" is the web UI.
-MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/init\.mp4)"
+MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/init\.mp4|/media/" + renditions.NAME + ")"
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
                "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve")
@@ -285,6 +286,7 @@ class App:
         self.pin_fails = authmod.FailLimit()  # profile PINs, see _check_pin; a sign-in never clears it
         self.links = authmod.Links()
         self.media_uses = clientapi.MediaUses()
+        self.renditions = renditions.Names(self.identity["key"])
         self.link_starts = authmod.FailLimit()   # every link a TV starts counts, by address
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
         self.refresh_lock = threading.Lock()
@@ -776,6 +778,13 @@ def hide_logins(provider):
         row["url"] = address_only(row.get("url"))
     provider["logins_hidden"] = True
     return provider
+
+
+def main_provider(cfg, ch):
+    """The provider of the channel's main stream, by output._hls_main_url's rule, or None."""
+    providers = {p["id"]: p for p in cfg.get("providers") or [] if p.get("enabled", True) is not False}
+    return next((providers[s["provider"]] for s in ch.get("streams") or []
+                 if not s.get("disabled") and s.get("provider") in providers), None)
 
 
 HIDDEN_GROUP = re.compile(r" \(hidden [0-9a-f]{12}\)$")
@@ -1416,6 +1425,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/stream/([A-Za-z0-9-]+)/variant\.m3u8", "h_stream_variant", "machine"),
         ("GET", r"/stream/([A-Za-z0-9-]+)/seg/(\d+)\.ts", "h_stream_seg", "machine"),
         ("GET", r"/stream/([A-Za-z0-9-]+)/init\.mp4", "h_stream_init", "machine"),
+        ("GET", r"/stream/([A-Za-z0-9-]+)/media/(" + renditions.NAME + ")", "h_stream_media", "machine"),
         ("GET", r"/player_api\.php", "h_xc_api", "machine"),
         ("GET", r"/get\.php", "h_xc_m3u", "machine"),
         ("GET", r"/xmltv\.php", "h_xc_xmltv", "machine"),
@@ -1826,7 +1836,7 @@ class Handler(BaseHTTPRequestHandler):
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
                             "h_stream_variant": "application/vnd.apple.mpegurl", "h_stream_seg": "video/mp2t",
-                            "h_stream_init": "video/mp4"}
+                            "h_stream_init": "video/mp4", "h_stream_media": "application/octet-stream"}
                 if method == "HEAD" and (name == "h_stream" or name in hls_head):
                     uuid = match.group(1)
                     cfg_now = self.app.store.get()
@@ -2740,9 +2750,8 @@ class Handler(BaseHTTPRequestHandler):
         absolutized, so separate audio renditions keep their language choices too (bridge
         masters mux audio in-band and emit no AUDIO lines, so bridge channels are unaffected).
 
-        The loop still stores the one variant playlist it plays; forwarded rendition
-        playlists are fetched by clients directly from these upstream URIs — the same
-        direct-fetch semantics forwarded subtitles always had. Cached 5s per URL (playlist
+        The loop still stores the one variant playlist it plays; these are the source's own
+        addresses, see h_stream_master for who gets them. Cached 5s per URL (playlist
         polls are frequent; the rendition set changes rarely). Any failure degrades to no
         renditions — the variant still plays."""
         from app.guide import output as _output
@@ -2761,9 +2770,7 @@ class Handler(BaseHTTPRequestHandler):
             # As every provider request: coax's user agent and the provider's route (never the home address
             # for a provider behind the VPN), an overall deadline, and the answer closed.
             from app.providers import net as _net
-            providers = {p["id"]: p for p in cfg.get("providers") or [] if p.get("enabled", True) is not False}
-            provider = next((providers[s["provider"]] for s in ch.get("streams") or []   # the main stream's, as
-                             if not s.get("disabled") and s.get("provider") in providers), None)   # _hls_main_url
+            provider = main_provider(cfg, ch)
             deadline = time.monotonic() + 5
             r = _net.get(url, provider, stream=True, label="master playlist", deadline=deadline)
             try:
@@ -2802,15 +2809,13 @@ class Handler(BaseHTTPRequestHandler):
         # State/store bind to the serving session's instance (its own loop state file
         # and store dir), never to whatever session happens to be newest.
         state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
-        media = self._upstream_media_lines(ch)   # the source's own addresses: never with coax's token
-        if not self.is_admin:   # a machine at home without a sign-in, such as Channels DVR, is one
-            # Only an admin is given an address with a login in it. The others stay: without them a channel
-            # whose sound is a separate track plays silent.
-            logins = lazy("app.guide").Logins(self.app.store.get())
-            media = [line for line in media if logins.link(line)]
         token = self.media_token
         if not token and self.device and self.query.get("t") == "1":
             token = clientapi.mint(self.app.identity["key"], self.device["id"], uuid)
+        media = self._upstream_media_lines(ch)
+        if self.device or not self.is_admin:   # a machine at home without a sign-in, such as Channels DVR, is an admin
+            # The source's own addresses can hold its login, and can be out of reach away from home: coax's instead.
+            media = self.app.renditions.tracks(uuid, media, token and "?t=" + token)
         desc = (ch.get("video") or {}) if isinstance(ch.get("video"), dict) else {}
         res = ""
         if desc.get("width") and desc.get("height"):
@@ -2862,9 +2867,37 @@ class Handler(BaseHTTPRequestHandler):
     def h_stream_init(self, uuid):
         self._hls_store_file(uuid, "init.mp4", "video/mp4")
 
-    def _send_raw(self, code, body, ctype):
+    def h_stream_media(self, uuid, name):
+        """A separate audio or subtitle track of the channel: its playlist, or a file that lists (app/renditions.py)."""
+        ch, _session = self._hls_channel(uuid)
+        cfg, names = self.app.store.get(), self.app.renditions
+        url = names.url(uuid, name)
+        if url is None and name.endswith(".m3u8"):   # coax restarted: the player asks for this again, not for the master
+            names.tracks(uuid, self._upstream_media_lines(ch))
+            url = names.url(uuid, name)
+        if url is None:
+            raise ApiError(404, "no such track")
+        is_list = name.endswith(".m3u8")
+        asked = self.headers.get("Range") or ""
+        asked = asked if not is_list and re.fullmatch(r"bytes=\d+-\d*", asked) else None
+        source = lazy("app.guide.output")._hls_main_url(cfg, ch)
+        try:
+            code, body, at, part = renditions.read(main_provider(cfg, ch), url, source, renditions.MAX_PLAYLIST if is_list
+                                                   else renditions.MAX_SEGMENT, asked)
+            if is_list:
+                query = self.media_token and "?t=" + self.media_token
+                code, part, body = 200, None, names.playlist(uuid, body.decode("utf-8", "replace"), at, query).encode()
+        except renditions.RenditionError as exc:
+            log.warning("channel %s: an audio or subtitle track was not read: %s", ch.get("name") or uuid, exc)
+            raise ApiError(exc.status, str(exc))
+        self._send_raw(code, body, renditions.TYPES.get(name.rpartition(".")[2], renditions.TYPES["bin"]),
+                       {"X-Content-Type-Options": "nosniff", **({"Content-Range": part} if part else {})})
+
+    def _send_raw(self, code, body, ctype, headers=None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
