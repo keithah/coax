@@ -1,8 +1,12 @@
 """Tests for app.streamprobe: which format differences would freeze a passthrough switch, and HLS parsing."""
 
+import http.server
+import threading
 import time
 import unittest
 from unittest import mock
+
+import requests
 
 from app import streamprobe
 
@@ -141,6 +145,36 @@ class SlowSourceTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 1.0)
         self.assertLess(len(data), 64 * 1024, "it stopped at the deadline, not after a whole chunk")
         self.assertEqual(final, Resp.url)
+
+    def test_a_trickled_gzip_answer_cannot_hold_the_probe_past_its_deadline(self):
+        # A real server that answers gzip regardless and trickles a gzip header that never ends: decoding it made
+        # read1 read again and again for decoded bytes, each read inside the read timeout, with no end.
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Encoding", "gzip")
+                self.end_headers()
+                try:
+                    self.wfile.write(b"\x1f\x8b\x08\x08\x00\x00\x00\x00\x00\x03")   # FNAME set: a name follows
+                    for _ in range(100):
+                        self.wfile.write(b"a")
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                except OSError:
+                    pass
+
+            def log_message(self, *a):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        started = time.monotonic()
+        data, _final = streamprobe._get(requests.Session(), "http://127.0.0.1:%d/x" % server.server_port, None,
+                                        started + 0.3, 64 * 1024)
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertTrue(data.startswith(b"\x1f\x8b"), "the bytes come back as sent")
 
 
 if __name__ == "__main__":
