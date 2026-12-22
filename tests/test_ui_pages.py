@@ -23,6 +23,11 @@ def run(script):
     return json.loads(out.stdout)
 
 
+def ui_esc():   # ui.js's own escaping
+    return re.search(r"^const ESC = .*?$", source("../ui.js"), re.M).group(0) + "\n" \
+        + re.search(r"^export (const esc = .*?)$", source("../ui.js"), re.M).group(1) + "\n"
+
+
 @unittest.skipUnless(NODE, "node is not installed")
 class LoginNextTests(unittest.TestCase):
     def test_next_stays_on_this_server(self):
@@ -1748,6 +1753,42 @@ class RoleUiTests(unittest.TestCase):
         self.assertIn('data-acrole="S&quot;am"', viewer)
         self.assertEqual(re.findall(r'value="(\w+)" selected', viewer), ["viewer"])
         self.assertIn('<option value="" selected disabled>No access</option>', odd)
+
+    def test_an_account_shows_whether_it_has_a_pin(self):
+        fn = re.search(r"^const ROLES = .*?^export function accountRow.*?^}\n", source("settings.js"), re.S | re.M).group(0).replace("export ", "")
+        user = {"name": 'S"am', "role": "viewer", "app": False}
+        rows = run(self.ESC + fn + "console.log(JSON.stringify([accountRow(%s, 1), accountRow(%s, 1)]))"
+                   % (json.dumps(dict(user, pin=True)), json.dumps(dict(user, pin=False))))
+        self.assertIn('data-acpin="S&quot;am" data-has="1"', rows[0])
+        self.assertIn('data-acpin="S&quot;am" data-has="0"', rows[1])
+
+    def test_a_device_row(self):
+        fn = re.search(r"^const DEVICE_KIND = .*?^export function deviceRow.*?^}\n", source("settings.js"), re.S | re.M).group(0).replace("export ", "")
+        device = {"id": "ab12", "name": 'Den "<b>TV', "user": "Sam<", "kind": "tv", "cap": "viewer", "created": 1, "used": 5}
+        row = run(ui_esc() + "const fmtAgo = (t) => `${t} d ago`;" + fn + "console.log(JSON.stringify(deviceRow(%s)))" % json.dumps(device))
+        self.assertIn('data-dvrevoke="ab12" data-n="Den &quot;&lt;b&gt;TV"', row)   # the name comes from the TV
+        self.assertIn("TV · Sam&lt; · last used 5 d ago", row)
+        self.assertNotIn("<b>", row)
+
+    def test_the_audit_names_devices_and_who_used_them_at_home(self):
+        fn = re.search(r"^const EVENT = .*?^export function auditRow.*?^}\n", source("logs.js"), re.S | re.M).group(0).replace("export ", "")
+        base = {"at": "2026-12-22T10:00:00+00:00", "ip": "192.168.1.5", "via": "local", "user": "Sam"}
+        cases = [
+            (dict(event="login", via_client=True), ["Sam", "Signed in", "coax app"]),
+            (dict(event="login", user="local"), ["local"]),
+            (dict(event="device_added", name="Den <b>TV", kind="tv", profile="Kid"), ["Device added", "Den &lt;b&gt;TV · for Kid"]),
+            (dict(event="device_revoked", name="Den TV", kind="tv"), ["Device revoked", "Den TV"]),
+            (dict(event="link_started", user="-", name="Den TV", kind="tv"), ["Link started", "Den TV"]),
+            (dict(event="link_approved", name="Den TV", kind="tv", role="viewer", account="Sam"), ["Link approved", "Den TV · for Sam · viewer"]),
+            (dict(event="link_failed"), ["badge-warn", "Wrong link code"]),
+            (dict(event="login_failed", name="Kid", pin=True), ["badge-warn", "as Kid (wrong PIN)"]),
+        ]
+        rows = run(ui_esc() + fn + "console.log(JSON.stringify(%s.map(auditRow)))" % json.dumps([dict(base, **c) for c, _ in cases]))
+        for (case, texts), row in zip(cases, rows):
+            for text in texts:
+                self.assertIn(text, row, case)
+            self.assertNotIn("<b>", row)
+            self.assertEqual("<td>local</td>" in row, case.get("user") == "local", case)
 
     def test_a_manager_sends_no_provider_login_or_address(self):
         fn = re.search(r"^  const collect = \(\) => \{.*?^  \};\n  const validate = .*?^  \};\n", source("providers.js"), re.S | re.M).group(0)

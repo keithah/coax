@@ -1367,7 +1367,8 @@ body.watch-only .shell { padding-left: 0; }
 .login-brand .wm-light { display: none; }
 [data-theme="light"] .login-brand .wm-dark { display: none; }
 [data-theme="light"] .login-brand .wm-light { display: block; }
-.line-row.ac-row { grid-template-columns: minmax(0, 1fr) auto auto auto auto; align-items: center; }
+.line-row.ac-row { grid-template-columns: minmax(0, 1fr) auto auto auto auto auto; align-items: center; }
+.line-row.dv-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .ac-row select { width: auto; }
 .ac-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
 @media (max-width: 600px) {   /* the name gets its own line, the buttons go under it */
