@@ -853,6 +853,11 @@ def keep_text_logins(logins, body, stored):
             body[key] = stored[key]
 
 
+def title_label(logins, title):
+    """The name of an on demand title as an account below admin sees it: one without a name in its M3U is named by its URL."""
+    return logins.text(title.name) or "Title %s" % title.id
+
+
 # The fields of an answer that are the name of a stream or channel, or a text that can have one in it.
 NAMES = ("name", "channel", "channel_name", "title", "show", "episode_title", "group", "text", "why",
          "top_channel")
@@ -3808,6 +3813,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("unknown filter")
         wanted, label = q.get("group") or "", self._group_label()
         words = ondemand.query_words(q.get("q") or "")
+        logins = None if self.is_admin else lazy("app.guide").Logins(cfg)
         providers = self._ondemand_providers(cfg)
         if q.get("provider"):
             providers = [p for p in providers if p["id"] == q["provider"]]
@@ -3832,6 +3838,9 @@ class Handler(BaseHTTPRequestHandler):
             emby_changes = emby_pending.get(pid) or {}
             for t in titles:
                 if not choices.offered(t) or not ondemand.matches(t, kind, group, words):
+                    continue
+                # Also as it is shown: a search never tells what a hidden login is.
+                if words and logins and not all(w in ondemand.norm("%s %s" % (title_label(logins, t), t.year)) for w in words):
                     continue
                 vias = (choices.via(t), plex.via(t), jellyfin.via(t), emby.via(t))
                 drafts = (changes.get(t.key, ""), plex_changes.get(t.key, ""), jellyfin_changes.get(t.key, ""),
@@ -3925,6 +3934,10 @@ class Handler(BaseHTTPRequestHandler):
         limit = parse_int(self.query.get("limit"), "limit", 100, 1, ondemand.MAX_LIMIT)
         label = self._group_label()
         items = [rename_groups(ondemand.row(*r), label) for r in rows[offset:offset + limit]]
+        if not self.is_admin:
+            logins = lazy("app.guide").Logins(cfg)
+            for item, r in zip(items, rows[offset:]):
+                item["name"] = title_label(logins, r[1])
         return {"total": len(rows), "offset": offset, "limit": limit, "items": items}
 
     def h_ondemand_draft_get(self):

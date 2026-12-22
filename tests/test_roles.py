@@ -637,6 +637,20 @@ class NamedTests(PvrCase):
             self.assertEqual([t["name"] for t in items], found)
         self.assertEqual(self.ask("GET", "/api/ondemand/titles?q=up")[1]["items"][0]["groups"], [labels[0], "Action"])
 
+    def test_no_login_in_an_on_demand_title(self):
+        url = self.URL.replace("/live/", "/movie/")   # an M3U movie without a name
+        self.on_demand()
+        self.app.ondemand_titles = FakeCatalogs({"series": [], "movies": [
+            {"id": "77", "name": url, "groups": ["Action"], "added": 2}, {"id": "2", "name": "Heat (1995)", "groups": ["Action"], "added": 1}]})
+        self.store.update(lambda cfg: cfg["providers"][0]["vod"].update(movies=["Action"]))
+
+        def names(q, user="Mia"):
+            answer = self.ask("GET", "/api/ondemand/titles?q=" + urllib.parse.quote(q), user=user)[1]
+            self.assertEqual(answer["total"], len(answer["items"]))
+            return [t["name"] for t in answer["items"]]
+        self.assertEqual((names(""), names("heat 1995")), (["Title 77", "Heat"], ["Heat"]))
+        self.assertEqual((names(PASSWORD[:4]), names(PASSWORD[:4], "Keith")), ([], [url]))   # nor does a search tell it
+
     def test_a_managers_choice_of_a_hidden_on_demand_group_is_saved_by_its_real_name(self):
         cats, dogs = self.on_demand()
         before = copy.deepcopy(self.vod())
