@@ -398,6 +398,17 @@ class ProfileTests(ClientApiCase):
         self.assertEqual((answer["role"], self.role_of(answer["token"])), ("admin", "admin"))
         self.assertEqual(self.pick(answer["token"], "Mia")[0], 403)   # and the cap is there after it
 
+    def test_a_capped_home_device_goes_back_to_its_own_profile(self):
+        self.store.update(lambda cfg: cfg["access"].update(home_device_admin=False))
+        self.app.users.add("Ann", PASSWORD)
+        token = self.pick(name="Keith")[1]["token"]
+        self.assertEqual(self.pick(token, "Sam")[0], 200)
+        self.assertEqual(self.pick(token, "Ann")[0], 403)   # another admin's profile
+        self.assertEqual(self.ask("GET", "/me", token)[1]["user"], "Sam")
+        status, answer = self.pick(token, "keith")
+        self.assertEqual((status, answer.get("user"), answer.get("role")), (200, "Keith", "viewer"))
+        self.assertEqual(self.role_of(token), "viewer")
+
     def test_a_device_switches_profile(self):
         token = self.pick(name="Keith")[1]["token"]
         with remote():

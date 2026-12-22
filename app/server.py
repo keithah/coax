@@ -2157,7 +2157,7 @@ class Handler(BaseHTTPRequestHandler):
         pin = users.pin_mark(name)   # before the check: a PIN changed meanwhile lifts nothing
         if pin:
             self._check_pin(name, body.get("pin"))
-        elif device and not authmod.role_at_least(device["cap"], role):
+        elif device and not authmod.role_at_least(device["cap"], role) and name != device["linked_by"]:
             raise ApiError(403, "This device cannot switch to that profile.")
         out = {}
         if device:
