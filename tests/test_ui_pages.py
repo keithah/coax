@@ -1423,6 +1423,21 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
                   "ask({ signin_home: false }, { access: { require_signin_at_home: true } })]));" % line)
         self.assertEqual(got, [{}, {"access": {"require_signin_at_home": True}}, {}, {"access": {"require_signin_at_home": False}}])
 
+    def test_a_switch_another_page_turned_on_stays_on_after_two_saves(self):
+        js = source("settings.js")
+        line = re.search(r"^ +(\.\.\.\(d\.signin_home .*?),$", js, re.M).group(1)
+        after = "".join(re.findall(r"^    d\.signin_home = [^\n]*\n|^    [^\n]*data-signinhome[^\n]*checked = [^\n]*\n", js, re.M))
+        got = run("""const root = {}, box = { checked: false }, $ = () => box, sent = [];
+let cfg = { access: { require_signin_at_home: false } };
+const d = { signin_home: false };
+for (let i = 0; i < 2; i++) {
+  sent.push({ %s });
+  cfg = { access: { require_signin_at_home: true } };   // the server's answer: turned on somewhere else
+  %s
+}
+console.log(JSON.stringify([sent, box.checked]));""" % (line, after))
+        self.assertEqual(got, [[{}, {}], True])
+
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")
         self.assertRegex(js, r'warnAt\("guide", "Check XMLTV sources"')

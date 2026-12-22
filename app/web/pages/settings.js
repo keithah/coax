@@ -1803,6 +1803,8 @@ async function save() {
     invalidate("config");
     reloadDvrAdminIfDestChanged();   // a DVR URL/enabled change drops the old server's admin reads
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
+    d.signin_home = cfg.access?.require_signin_at_home === true;   // it may have been changed on another page meanwhile
+    const home = $("[data-signinhome]", root); if (home) home.checked = d.signin_home;
     savedPlex = JSON.stringify(d.plex);
     // The key fields empty again: a saved key is never shown back.
     d.thesportsdb_key = ""; d.thesportsdb_clear = false;
