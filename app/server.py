@@ -2077,7 +2077,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body_object()
         self._need_accounts_file()
         name = str(body.get("name") or "").strip()
-        if not self.app.users.find_name(name):   # what is left of an earlier account of this name (users.json removed)
+        if name and not self.app.users.find_name(name):   # what is left of an earlier account of this name (users.json removed)
             self._sign_out(name)
         self._users_call(self.app.users.add, body.get("name"), body.get("password"), body.get("role", "admin"))
         return {"users": self.app.users.list()}

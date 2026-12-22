@@ -514,8 +514,8 @@ class Links:
         """Drop what the account approved and no TV has collected yet."""
         key = str(name or "").casefold()
         with self.lock:
-            self.items = {k: v for k, v in self.items.items() if key not in (
-                v.get("user", "").casefold(), v.get("linked_by", "").casefold())}
+            self.items = {k: v for k, v in self.items.items() if "user" not in v or key not in (
+                v["user"].casefold(), v["linked_by"].casefold())}
 
 
 class FailLimit:

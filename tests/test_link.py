@@ -181,6 +181,13 @@ class LinkApiTests(ClientApiCase):
         self.assertEqual([(status, "token" in body) for status, body in got], [(200, True)], answers)
         self.assertEqual(len(self.app.devices.list()), 1)
 
+    def test_an_account_without_a_name_ends_no_waiting_link(self):
+        link = self.start()[1]
+        for name in ("", "  ", None):
+            self.assertEqual(self.request("POST", "/api/users", {"name": name, "password": PASSWORD})[0], 400)
+        self.app.links.end_user("")
+        self.assertEqual(self.poll(link)[1], {"status": "pending"})
+
     def test_a_poll_before_the_interval(self):
         with remote(), mock.patch.object(auth, "LINK_POLL", 60):
             link = self.start()[1]
