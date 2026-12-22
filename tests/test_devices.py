@@ -95,6 +95,15 @@ class DeviceStoreTests(unittest.TestCase):
         self.assertEqual(used(179 * 86400), (True, True))
         self.assertEqual(used(181 * 86400), (False, False))
 
+    def test_a_device_unused_for_180_days_ends_while_coax_runs(self):
+        _, token = self.devices.create("Sam", "Den TV", "tv", "viewer")
+        item = next(iter(self.devices.items.values()))
+        item["used"] = time.time() - 181 * 86400
+        self.assertIsNone(self.devices.lookup(token))
+        self.assertIsNone(self.devices.lookup(token))   # and asking does not count as a use
+        item["used"] = time.time() - 179 * 86400
+        self.assertTrue(self.devices.lookup(token))
+
     def test_a_damaged_file_is_no_devices(self):
         for text in ("{", "[]", '{"a": 1, "b": {"user": "Sam"}}'):
             with open(self.path, "w") as handle:

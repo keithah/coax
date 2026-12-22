@@ -22,7 +22,7 @@ LOCAL_NETS = [ipaddress.ip_network(n) for n in (
     "127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
     "fc00::/7", "fe80::/10", "100.64.0.0/10")]
 SESSION_DAYS = 30
-DEVICE_DAYS = 180   # a device unused this long is dropped at the next start
+DEVICE_DAYS = 180   # a device unused this long is refused, and dropped at the next start
 DEVICE_KINDS = ("app", "tv", "home")
 TOUCH_EVERY = 60.0
 LINK_SECONDS, LINK_POLL, LINK_MAX, LINK_LENGTH = 600, 3, 20, 6   # a TV's link: how long, how often it asks, how many wait
@@ -379,7 +379,7 @@ class Devices:
         now = time.time()
         with self.lock:
             item = self.items.get(Sessions._key(token))
-            if not item:
+            if not item or now - item["used"] > DEVICE_DAYS * 86400:
                 return None
             if now - item["used"] > TOUCH_EVERY:
                 item["used"] = now

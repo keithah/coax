@@ -3317,7 +3317,8 @@ people out and nobody else.
 
 **Devices.** Settings > Access > Devices lists every device with its account and when it was last used. *Revoke* signs
 one out; something it is playing may go on until it is stopped. Changing an account's password or role, or deleting
-it, signs out its devices too. A device not used for 180 days is removed the next time coax starts.
+it, signs out its devices too. A device not used for 180 days has to sign in again; it
+leaves the list the next time coax starts.
 
 **How channels play.** A channel plays through coax like a Channels DVR tune, on one of your provider lines, with the
 reserve and recovery. It goes out as MPEG-TS, or as HLS when a lineup serves it that way (see
