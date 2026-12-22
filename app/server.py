@@ -2194,7 +2194,7 @@ class Handler(BaseHTTPRequestHandler):
             name = self.app.devices.check(body.get("device_name"), kind)
         except ValueError as exc:
             raise bad_request(str(exc))
-        link = self.app.links.start(name, kind)
+        link = self.app.links.start(name, kind, self.client_address[0])
         if not link:
             raise ApiError(429, "Too many devices are waiting to be linked. Try again in 10 minutes.")
         self._audit("link_started", name=name, kind=kind)

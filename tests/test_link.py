@@ -14,27 +14,36 @@ class LinksTests(unittest.TestCase):
         self.links = auth.Links()
 
     def test_codes(self):
-        got = self.links.start("Den TV", "tv")
+        got = self.links.start("Den TV", "tv", "192.0.2.1")
         self.assertRegex(got["user_code"], "^[%s]{6}$" % auth.APP_ALPHABET)
         self.assertGreaterEqual(len(got["device_code"]), 43)
         self.assertEqual((got["expires_in"], got["interval"]), (600, 3))
 
     def test_the_code_as_people_type_it(self):
-        code = self.links.start("Den TV", "tv")["user_code"].upper()
+        code = self.links.start("Den TV", "tv", "192.0.2.1")["user_code"].upper()
         self.assertEqual(self.links.approve(" %s-%s " % (code[:3], code[3:]), "Sam", "viewer"), ("Den TV", "tv"))
 
-    def test_at_most_20_wait_and_the_waiting_ones_stay(self):
-        first = self.links.start("Den TV", "tv")
-        for _ in range(auth.LINK_MAX - 1):
-            self.assertTrue(self.links.start("Den TV", "tv"))
-        self.assertIsNone(self.links.start("Den TV", "tv"))
+    def test_at_most_200_wait_and_the_waiting_ones_stay(self):
+        first = self.links.start("Den TV", "tv", "192.0.2.0")
+        for i in range(1, auth.LINK_MAX):
+            self.assertTrue(self.links.start("Den TV", "tv", "192.0.2.%d" % i))
+        self.assertIsNone(self.links.start("Den TV", "tv", "192.0.2.250"))
         self.assertTrue(self.links.approve(first["user_code"], "Sam", "viewer"))
         with mock.patch.object(auth, "LINK_SECONDS", 0):   # they end by themselves
             self.assertIsNone(self.links.approve(first["user_code"], "Sam", "viewer"))
-        self.assertTrue(self.links.start("Den TV", "tv"))
+        self.assertTrue(self.links.start("Den TV", "tv", "192.0.2.1"))
+
+    def test_one_address_cannot_take_every_place(self):
+        first = self.links.start("Den TV", "tv", "2001:db8::1")
+        for i in range(2, 4):
+            self.assertTrue(self.links.start("Den TV", "tv", "2001:db8::%d" % i))   # one /64 is one address
+        self.assertIsNone(self.links.start("Den TV", "tv", "2001:db8::9"))
+        self.assertTrue(self.links.start("Den TV", "tv", "192.0.2.1"))
+        self.links.approve(first["user_code"], "Sam", "viewer")   # no longer waiting
+        self.assertTrue(self.links.start("Den TV", "tv", "2001:db8::9"))
 
     def test_a_token_that_could_not_be_saved_is_asked_for_again(self):
-        got = self.links.start("Den TV", "tv")
+        got = self.links.start("Den TV", "tv", "192.0.2.1")
         self.links.approve(got["user_code"], "Sam", "viewer")
         with mock.patch.object(auth, "LINK_POLL", 0):
             with self.assertRaises(OSError):
@@ -133,6 +142,7 @@ class LinkApiTests(ClientApiCase):
         for step in ((app.sessions, "end_user"), (app.links, "end_user"), (app.devices, "end_user")):
             for signed_in in ("device", "cookie"):
                 app.link_starts = auth.FailLimit()
+                app.links.items.clear()
                 token = app.devices.create("Mia", "Phone", "app", "manager")[1] if signed_in == "device" else None
                 user = None if token else "Mia"
                 link, done = self.start()[1], []
@@ -220,13 +230,13 @@ class LinkApiTests(ClientApiCase):
                 self.assertEqual(self.start(**args)[0], 400, args)
             for _ in range(auth.FAIL_LIMIT - 4):
                 self.assertEqual(self.start()[0], 200)
+                self.app.links.items.clear()
             status, answer = self.start()
             self.assertEqual(status, 429)
             self.assertAnswer(answer, "error")
             self.assertEqual(self.login()[0], 200)   # its own limit
             self.app.link_starts.clear("127.0.0.1")
-            with mock.patch.object(auth, "LINK_MAX", 1):
-                self.assertEqual(self.start()[0], 429)
+            self.assertEqual([self.start()[0] for _ in range(auth.LINK_EACH + 1)], [200] * auth.LINK_EACH + [429])
 
     def test_no_accounts(self):
         with mock.patch.object(self.app.users, "empty", return_value=True), remote():

@@ -25,7 +25,8 @@ SESSION_DAYS = 30
 DEVICE_DAYS = 180   # a device unused this long is refused, and dropped at the next start
 DEVICE_KINDS = ("app", "tv", "home")
 TOUCH_EVERY = 60.0
-LINK_SECONDS, LINK_POLL, LINK_MAX, LINK_LENGTH = 600, 3, 20, 6   # a TV's link: how long, how often it asks, how many wait
+# A TV's link: how long, how often it asks, how many wait in all and from one address, the code's length.
+LINK_SECONDS, LINK_POLL, LINK_MAX, LINK_EACH, LINK_LENGTH = 600, 3, 200, 3, 6
 FAIL_LIMIT = 10
 FAIL_WINDOW = 900.0
 MIN_PASSWORD = 8
@@ -454,18 +455,21 @@ class Links:
         self.items = {k: v for k, v in self.items.items() if now - v["started"] < LINK_SECONDS}
         return self.items
 
-    def start(self, name, kind):
-        """What the TV needs, or None while too many wait: a stranger's links never push out a real one."""
-        now = time.monotonic()
+    def start(self, name, kind, address):
+        """What the TV needs, or None while LINK_EACH of its address or LINK_MAX in all wait: a new link never pushes out
+        another, and a few addresses cannot keep every place taken."""
+        now, address = time.monotonic(), FailLimit.key(address)
         with self.lock:
             items = self._live()
-            if len(items) >= LINK_MAX:
+            waiting = [v["address"] for v in items.values() if "user" not in v]
+            if len(waiting) >= LINK_MAX or waiting.count(address) >= LINK_EACH:
                 return None
             taken, code = {v["code"] for v in items.values()}, None
             while code is None or code in taken:
                 code = "".join(secrets.choice(APP_ALPHABET) for _ in range(LINK_LENGTH))
             device_code = secrets.token_urlsafe(32)
-            items[device_code] = {"code": code, "name": name, "kind": kind, "started": now, "polled": None}
+            items[device_code] = {"code": code, "name": name, "kind": kind, "started": now, "polled": None,
+                                  "address": address}
         return {"device_code": device_code, "user_code": code, "expires_in": LINK_SECONDS, "interval": LINK_POLL}
 
     def approve(self, user_code, user, cap, linked_by=None, still=lambda: True, pin=None, top=None):

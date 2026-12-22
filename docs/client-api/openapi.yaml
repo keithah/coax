@@ -232,7 +232,7 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "429":
-          description: Ten codes from this address in 15 minutes, or 20 devices waiting.
+          description: Ten codes from this address in 15 minutes, 3 of its devices waiting, or 200 devices in all.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
