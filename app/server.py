@@ -2800,9 +2800,12 @@ class Handler(BaseHTTPRequestHandler):
         # State/store bind to the serving session's instance (its own loop state file
         # and store dir), never to whatever session happens to be newest.
         state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
-        # The source's own addresses: never with coax's token, and only for an admin, since a login can be in them.
-        # A machine at home without a sign-in, such as Channels DVR, is one.
-        media = self._upstream_media_lines(ch) if self.is_admin else []
+        media = self._upstream_media_lines(ch)   # the source's own addresses: never with coax's token
+        if not self.is_admin:   # a machine at home without a sign-in, such as Channels DVR, is one
+            # Only an admin is given an address with a login in it. The others stay: without them a channel
+            # whose sound is a separate track plays silent.
+            logins = lazy("app.guide").Logins(self.app.store.get())
+            media = [line for line in media if logins.link(line)]
         token = self.media_token
         if not token and self.device and self.query.get("t") == "1":
             token = clientapi.mint(self.app.identity["key"], self.device["id"], uuid)

@@ -748,9 +748,14 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
             self.assertEqual(self.get(found[0], self.token)[1], again[1])
         self.assertNotIn(self.token, master)
 
-    def test_the_sources_own_addresses_are_an_admins(self):
-        """They can have the provider's login in them."""
+    def test_the_sources_own_addresses_with_a_login_are_an_admins(self):
+        """One without a login is everyone's: a channel whose sound is a separate track would else be silent."""
         own = 'URI="%s"' % urllib.parse.urljoin(BRIDGE_URL, "a0.m3u8")
+        with remote():
+            self.assertIn(own, self.get("/stream/u1.m3u8?t=1", self.token)[1])
+        # The folder the rendition is in, standing for a login in the provider's address.
+        self.store.update(lambda cfg: cfg["providers"][0].update(
+            lines=[{"id": "l1", "username": "fc", "password": "channel-x"}]))
         admin = self.login("Keith")[1]["token"]
         with remote():
             master = self.get("/stream/u1.m3u8?t=1", admin)[1]
