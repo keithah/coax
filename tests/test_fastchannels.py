@@ -769,11 +769,15 @@ class CatalogTests(unittest.TestCase):
                                    "url", "format", "fc_state", "fc_tvg", "bridge_tvg"})
         self.assertEqual(tv["bridge_tvg"], "s.andtv")   # the bridge's own id, for hint repair
 
-    def test_a_capture_on_a_non_bridged_channel_is_not_carried(self):
+    def test_a_verified_capture_on_a_non_bridged_channel_is_carried(self):
+        # Non-bridged channels are resolved every pass too; a manifest-verified capture
+        # (license_url plus a derived type) can emit direct DRM without the bridge.
         sid = self.id_named("A&E")
         fastchannels.save_state("p9", {"resolved": {sid: {"play_url": "/play/ae.m3u8", "xmltv_id": "ae.tv",
                                         "license_url": "https://lic.example/ae", "license_type": "widevine"}}})
-        self.assertNotIn("drm", self.streams()["A&E"])
+        ae = self.streams()["A&E"]
+        self.assertEqual(ae["drm"]["license_type"], "widevine")
+        self.assertEqual(ae["drm"]["license_url"], "https://lic.example/ae")
 
     def test_an_old_state_file_shape_loads_and_adds_no_drm(self):
         self.with_bridge(self.BRIDGE_M3U)
@@ -908,6 +912,10 @@ class ResolveTests(unittest.TestCase):
 
     DRM_M3U8 = ('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="https://lic.example/x",KEYID=0x1\n'
                 '#EXTINF:6,\n/seg/x.ts\n')
+    WV_M3U8 = ('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES-CTR,'
+               'URI="data:text/plain;base64,AAAA",'
+               'KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"\n'
+               '#EXTINF:6,\n/seg/x.ts\n')
 
     def serve_preview(self, channel=None, **top):
         body = {"play_url": "/play/drm/x.m3u8", "preview_url": "/preview/drm/x.m3u8",
@@ -934,6 +942,37 @@ class ResolveTests(unittest.TestCase):
         self.assertNotIn("license_type", got)             # never derived from the manifest or the license
         self.assertEqual(fastchannels.load_state("p9")["resolved"]["2709"], got)
         self.assertEqual(len(self.manifest_requests()), 1)
+
+    def test_resolve_derives_widevine_from_a_widevine_keyformat(self):
+        self.serve_preview()
+        self.serve_manifest(body=self.WV_M3U8)
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["license_type"], "widevine")
+        self.assertNotIn("drm_unfetchable", got)
+        block = fastchannels._catalog_drm(self.fake.url, got)
+        self.assertEqual((block["license_type"], block["license_url"]),
+                         ("widevine", "https://lic.example/x"))
+
+    def test_resolve_follows_an_hls_master_to_its_first_variant(self):
+        self.serve_preview()
+        self.serve_manifest(body="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n/preview/drm/v.m3u8\n")
+        self.fake.set("/preview/drm/v.m3u8", (200, {}, self.WV_M3U8.encode()))
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["license_type"], "widevine")
+        self.assertTrue(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests))
+
+    def test_resolve_captures_dash_widevine_mpd(self):
+        for uuid in ("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",
+                     "EDEF8BA9-79D6-4ACE-A3C8-27DCD51D21ED"):   # Fubo uses uppercase
+            self.serve_preview(preview_url="/preview/drm/x.mpd")
+            mpd = ('<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011">'
+                   '<ContentProtection schemeIdUri="urn:uuid:%s"/>'
+                   '</MPD>' % uuid)
+            self.fake.set("/preview/drm/x.mpd", (200, {}, mpd.encode()))
+            got = fastchannels.resolve(self.provider, "2709")
+            self.assertEqual((got.get("manifest_kind"), got.get("license_type")), ("dash", "widevine"))
+            block = fastchannels._catalog_drm(self.fake.url, got)
+            self.assertEqual((block["manifest_kind"], block["license_type"]), ("dash", "widevine"))
 
     def test_resolve_records_drm_unfetchable_when_the_manifest_does_not_pair(self):
         self.serve_preview()

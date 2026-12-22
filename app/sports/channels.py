@@ -42,7 +42,7 @@ FILE = "sports-channels.json"
 GROUP = "Sports Events"    # the M3U group, and the Channel collection coax keeps of the game channels
 FIRST_ID = 900000000    # far above any config channel id
 OVERFLOW = ("%s (%s) was left out of the guide: after a schedule change there would be more than %d game channels "
-            "in 24 hours, and the games placed first keep theirs.")
+            "on one day, and the games placed first keep theirs.")
 _lock = threading.Lock()
 _owed = False   # the last guide rebuild after a change failed: the next plan tries it again
 
@@ -260,7 +260,7 @@ def _plan(config, now, health, games):
         number = p["channel"]
         if number is None:
             if key not in notified and health is not None:
-                text = OVERFLOW % (_name(lead, parts), _when(lead["start"], config), guide.LIMIT)
+                text = OVERFLOW % (_name(lead, parts), _when(lead["start"], config), guide.limit(config))
                 health.note("overflow", _name(lead, parts), text, now)
                 notified[key] = end
             continue

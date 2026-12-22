@@ -1313,6 +1313,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/sports/browse", "h_sports_browse"),
         ("GET", r"/api/sports/filter", "h_sports_filter"),
         ("POST", r"/api/sports/filter", "h_sports_filter_save"),
+        ("POST", r"/api/sports/limit", "h_sports_limit"),
         ("POST", r"/api/sports/pin", "h_sports_pin"),
         ("POST", r"/api/sports/guide", "h_sports_guide"),
     ("POST", r"/api/sports/record", "h_sports_record"),
@@ -2489,7 +2490,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
             for key, value in body.items():
-                if key in ("server", "channels_dvr", "plex", "jellyfin", "emby", "gracenote") and isinstance(value, dict):
+                if key in ("server", "channels_dvr", "kodi", "plex", "jellyfin", "emby", "gracenote") and isinstance(value, dict):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}
                     merged[key].update(value)
@@ -4911,7 +4912,7 @@ class Handler(BaseHTTPRequestHandler):
         # the stored numbers first, planned from the same games as the pool (stored ones the index dropped too)
         games = channels.with_stored(index.followed(*sguide.follows(cfg), sguide.picks(cfg)))
         plan = sguide.plan(games, cfg, now, held=channels.held())
-        counter = sguide.counter(games, plan, now)
+        counter = sguide.counter(games, plan, now, cfg)
         # Every lineup switched on sends Gracenote stations only (or Channels DVR HLS): none can list a game
         # channel, and "Channel 6003" on the page would be a channel nobody has. The page says so.
         lineups = [l for l in cfg.get("lineups") or [] if l.get("enabled", True) is not False]
@@ -5137,6 +5138,20 @@ class Handler(BaseHTTPRequestHandler):
         self.app.store.update(mutate)
         return {"filter": self.app.store.get()["sports"]["filter"]}
 
+    def h_sports_limit(self):
+        """Save the daily game-channel cap (sports.game_limit): {limit: 1..300}; answers {limit, counter}."""
+        configmod = lazy("app.config")
+        body = self._body_object()
+        limit = body.get("limit")
+        if isinstance(limit, bool) or not isinstance(limit, int) or \
+                not (configmod.SPORTS_GAME_LIMIT_MIN <= limit <= configmod.SPORTS_GAME_LIMIT_MAX):
+            raise bad_request("limit must be a whole number from %d to %d" % (
+                configmod.SPORTS_GAME_LIMIT_MIN, configmod.SPORTS_GAME_LIMIT_MAX))
+        self.app.store.update(lambda cfg: cfg["sports"].__setitem__("game_limit", limit))
+        cfg, now = self.app.store.get(), time.time()
+        lazy("app.sports.channels").plan(cfg, now, self.app.health)      # never raises
+        return {"limit": limit, "counter": self._sports_plan(cfg, now)[1]}
+
     def h_sports_pin(self):
         """Pin a sport ({sport, pinned}: answers {pinned: sports}) or a league or team ({kind, key, pinned}: answers
         {favorites}); page only. A league or team is pinned only when the index knows it, and unpinned always, with
@@ -5172,8 +5187,8 @@ class Handler(BaseHTTPRequestHandler):
         return {"pinned": self.app.store.update(mutate)}
 
     def h_sports_guide(self):
-        """Add a league or team to the guide, or take it out. Refused (409) when it would put more than 50 game
-        channels in a 24-hour window. "sessions" (a list out of practice, sprint, qualifying, race) with "on": true
+        """Add a league or team to the guide, or take it out. Refused (409) when it would put more than the
+        daily game-channel limit on one local day. "sessions" (a list out of practice, sprint, qualifying, race) with "on": true
         sets what a motorsport league is followed for, also on one already in the guide; without it a league keeps
         what it had."""
         index, sguide = lazy("app.sports.index"), lazy("app.sports.guide")
@@ -5220,7 +5235,7 @@ class Handler(BaseHTTPRequestHandler):
                 over = sguide.check(index.followed(leagues, teams, sguide.picks(cfg)), old, cfg, now)
                 if over:
                     zone = zoneinfo.ZoneInfo(lazy("app.tz").effective(cfg)[0])
-                    raise ApiError(409, sguide.message(over, zone),
+                    raise ApiError(409, sguide.message(over, zone, cfg),
                                    {"window": {"start": over[0], "stop": over[1]}, "count": over[2]})
         self.app.store.update(mutate)
         cfg = self.app.store.get()
@@ -5230,7 +5245,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_sports_record(self):
         """Record one game, or cancel it. on: a game that has not started is held until Channels DVR has the
         recording (app.sports.record) and gets its own guide entry (kind game), even when a follow covers it; refused
-        (409) like any follow over the 50 cap. off: the request goes, with the Channels DVR job coax made (502 when
+        (409) like any follow over the daily cap. off: the request goes, with the Channels DVR job coax made (502 when
         Channels DVR cannot be reached; the request stays) and the guide entry Record added."""
         index, sguide, record = lazy("app.sports.index"), lazy("app.sports.guide"), lazy("app.sports.record")
         body = self._body_object()
@@ -5268,7 +5283,7 @@ class Handler(BaseHTTPRequestHandler):
                 over = sguide.check(index.followed(leagues, teams, sguide.picks(cfg)), old, cfg, now)
                 if over:
                     zone = zoneinfo.ZoneInfo(lazy("app.tz").effective(cfg)[0])
-                    raise ApiError(409, sguide.message(over, zone),
+                    raise ApiError(409, sguide.message(over, zone, cfg),
                                    {"window": {"start": over[0], "stop": over[1]}, "count": over[2]})
             if added and key not in record.requests(now):
                 self.app.store.update(mutate)

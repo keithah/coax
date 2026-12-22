@@ -70,13 +70,13 @@ class GameOutputs(unittest.TestCase):
         self.assertIn('channel-number="100"', lines[1])
 
     def test_an_ordinary_channel_in_the_pool_keeps_one_number_as_games_come_and_go(self):
-        # It read 6000 with no game live, 6300 while a game held 6000: every change a renumber in Channels DVR.
+        # It read 6000 with no game live, 6600 while a game held 6000: every change a renumber in Channels DVR.
         cfg = config()
         cfg["sports"]["guide"] = [{"kind": "league", "key": "l/epl"}]
         number = lambda: {str(ch.get("id")): n for ch, n, _ in output.numbered(cfg, "main")}["2"]
         idle = number()
         self.store(n6000=assignment())
-        self.assertEqual((idle, number()), ("6300", "6300"))
+        self.assertEqual((idle, number()), ("6600", "6600"))
         cfg["sports"]["guide"] = []                    # nothing followed: no game channels, nothing moves
         self.store()
         self.assertEqual(number(), "6000")
@@ -130,7 +130,7 @@ class GameOutputs(unittest.TestCase):
         self.store(n6000=assignment())
         rows = hdhr.lineup_json(config(), "main", "http://coax:7780")
         self.assertEqual([(r["GuideNumber"], r["URL"]) for r in rows],
-                         [("5", "http://coax:7780/stream/u1.ts"), ("6300", "http://coax:7780/stream/u2.ts"),
+                         [("5", "http://coax:7780/stream/u1.ts"), ("6600", "http://coax:7780/stream/u2.ts"),
                           ("6000", "http://coax:7780/stream/game-6000.ts")])
 
     def test_tv_lineup_numbers_skip_the_game_pool(self):
@@ -143,7 +143,7 @@ class GameOutputs(unittest.TestCase):
                 mock.patch("app.guide.gracenote.number_by_name", return_value=""), \
                 mock.patch("app.guide.gracenote.number_near", return_value=""):
             rows = output.numbered(cfg, "main")
-        self.assertEqual([n for _ch, n, _name in rows], ["6300", "6301", "6000"])
+        self.assertEqual([n for _ch, n, _name in rows], ["6600", "6601", "6000"])
 
     def test_xtream_codes_lists_and_finds_game_channels(self):
         from app import xcapi
@@ -155,7 +155,7 @@ class GameOutputs(unittest.TestCase):
         self.assertEqual(len(streams), 3)
         self.assertEqual((game["num"], game["stream_id"], game["epg_channel_id"], game["name"]),
                          (6000, 2_000_006_000, "coax-game-6000", "Home v Away"))
-        self.assertEqual(streams[1]["num"], 6300)      # the lineup channel on 6000 moves above the pool, the game channel never
+        self.assertEqual(streams[1]["num"], 6600)      # the lineup channel on 6000 moves above the pool, the game channel never
         self.assertEqual(xcapi.find(cfg, "2000006000")["uuid"], "game-6000")
         self.assertIsNone(xcapi.find(cfg, "2000006001"))
         self.assertEqual(xcapi.find(cfg, "1")["uuid"], "u1")

@@ -2,7 +2,9 @@
 #
 # The same as docker-compose.discovery.yml, for the VPN setup: coax shares Gluetun's network, so the listen-only
 # card goes on the gluetun service, and Gluetun's firewall is told to let the searches in on it. Plex and other
-# HDHomeRun apps then find coax by themselves: the UDP 65001 search real tuners answer, and SSDP (UDP 1900).
+# HDHomeRun apps then find coax by themselves: the UDP 65001 search real tuners answer, SSDP (UDP 1900), and mDNS
+# (UDP 5353, the Kodi add-on). The answers are unicast to whoever asked, so Gluetun's LAN rule already lets them
+# out.
 #
 # The card's only address is your LAN's broadcast address, as a single address (/32), so it hears searches sent
 # to 255.255.255.255 (apps on Linux and Windows), to the LAN's broadcast address (apps on a Mac) and to the SSDP
@@ -32,7 +34,7 @@ services:
 configs:
   discovery-firewall:
     content: |
-      iptables -A INPUT -p udp -m multiport --dports 1900,65001 ! -i tun0 -j ACCEPT
+      iptables -A INPUT -p udp -m multiport --dports 1900,65001,5353 ! -i tun0 -j ACCEPT
 
 networks:
   discovery:

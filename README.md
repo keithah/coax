@@ -483,6 +483,10 @@ and `DISCOVERY_BROADCAST` to the LAN's broadcast address (`ip -4 addr show eth0`
 `COMPOSE_FILE` too. With a VPN, use `docker-compose.vpn-discovery.yml` instead (see
 [Run it with a VPN](#run-it-with-a-vpn-gluetun)).
 
+The same discovery interface carries mDNS (DNS-SD) on UDP port 5353, which the Kodi add-on uses to find coax as
+`_coax._tcp.local`. On Docker's bridge or a VPN network, multicast does not reach coax, so automatic discovery in
+Kodi needs one of those discovery compose files. Without it, set coax's address by hand in Kodi.
+
 A tool that names the compose file itself ignores `COMPOSE_FILE`, so the file goes in by hand there, with
 `DISCOVERY_PARENT` and `DISCOVERY_BROADCAST` set in the tool's environment variables:
 
@@ -1098,7 +1102,9 @@ Everything from the table above applies, plus:
 #
 # The same as docker-compose.discovery.yml, for the VPN setup: coax shares Gluetun's network, so the listen-only
 # card goes on the gluetun service, and Gluetun's firewall is told to let the searches in on it. Plex and other
-# HDHomeRun apps then find coax by themselves: the UDP 65001 search real tuners answer, and SSDP (UDP 1900).
+# HDHomeRun apps then find coax by themselves: the UDP 65001 search real tuners answer, SSDP (UDP 1900), and mDNS
+# (UDP 5353, the Kodi add-on). The answers are unicast to whoever asked, so Gluetun's LAN rule already lets them
+# out.
 #
 # The card's only address is your LAN's broadcast address, as a single address (/32), so it hears searches sent
 # to 255.255.255.255 (apps on Linux and Windows), to the LAN's broadcast address (apps on a Mac) and to the SSDP
@@ -1128,7 +1134,7 @@ services:
 configs:
   discovery-firewall:
     content: |
-      iptables -A INPUT -p udp -m multiport --dports 1900,65001 ! -i tun0 -j ACCEPT
+      iptables -A INPUT -p udp -m multiport --dports 1900,65001,5353 ! -i tun0 -j ACCEPT
 
 networks:
   discovery:
@@ -1846,16 +1852,19 @@ history in `dvr-history.jsonl` in the data folder.
 ## Settings reference
 
 The *Settings* page, in six sections picked from the menu beside it (above it on narrower screens): **General**,
-**Guide**, **Transcode**, **Outputs**, **VPN** and **Access**. Outputs is where channels and on demand titles go: Channels DVR, Plex,
-Jellyfin and Emby, any number of them at once. The menu shows what three of them are set to: the transcode format, which outputs
-are on, and whether the VPN is on with how many of its endpoints are switched on. One *Save* covers every
-section. Everything is saved in `data/config.json`.
+**Guide**, **Transcode**, **Outputs**, **VPN** and **Access**. Outputs is where channels and on demand titles go: Channels DVR,
+Kodi, Plex, Jellyfin and Emby, any number of them at once. A board at the top has an on/off switch for each platform, with
+each platform's settings below it. The Plex, Jellyfin and Emby switches cover both their on demand and Live TV features;
+switching one off clears both. The menu shows what three sections are set to: the transcode format, which outputs are on,
+and whether the VPN is on with how many of its endpoints are switched on. One *Save* covers every section. Everything is
+saved in `data/config.json`.
 
 | Section | Setting | What it does |
 | --- | --- | --- |
 | General | Base URL | Required. The address written into the M3U stream links and the video on demand files. Must be reachable from the DVR. |
-| Outputs | Channels DVR | *Send channels and on demand titles to Channels DVR* (on by default). Off is a pause: coax stops syncing lineups (and refuses *Add to Channels DVR*), stops extending recordings, and adds no on demand titles to Channels DVR; the lineup playlists are still served, and what is already in Channels DVR stays. Switched back on, it pushes what changed meanwhile. |
+| Outputs | Channels DVR | The Channels DVR switch in the Outputs board (on by default). Off is a pause: coax stops syncing lineups (and refuses *Add to Channels DVR*), stops extending recordings, and adds no on demand titles to Channels DVR; the lineup playlists are still served, and what is already in Channels DVR stays. Switched back on, it pushes what changed meanwhile. |
 | Outputs | DVR server URL | In the Channels DVR card. Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, Channels DVR's channels on the Guide page, video on demand and Add to Channels DVR. |
+| Outputs | Kodi | The Kodi switch in the Outputs board (on by default). The Kodi card shows the PVR API address and each lineup's ID for the `pvr.coax` addon, and explains Widevine CDM support. Off pauses the Kodi output: `/pvr/v1` returns no lineups, channels or EPG and `capabilities.drm` is false. |
 | General | Time zone | For the backup schedule, log times and the Guide page. Empty means the `TZ` variable, else UTC. |
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
@@ -1886,7 +1895,7 @@ no real programs left for (a placeholder or only the channel's own name every ho
 any error it reported. After a source's address changes, its figures are the old feed's until the next guide refresh,
 and its row says so. *Standalone XMLTV sources* is on the same section.
 
-**Kodi, Jellyfin and Emby.** *For other players* on the Guide section shows each lineup's M3U, XMLTV and HDHomeRun
+**Kodi, Jellyfin and Emby.** *For other players* in the Outputs section shows each lineup's M3U, XMLTV and HDHomeRun
 addresses, and the Xtream Codes server address, each with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the
 same lineup you use for Channels DVR. A channel shows programs in those players when its guide is an XMLTV id, or when
 FastChannels has programs for its station.
@@ -2524,8 +2533,8 @@ league and teams. A game on now with a source has *Watch*, which plays it in the
 **Record.** A game that has not started has *Record*, however far ahead it is. coax then does two things:
 
 - It puts that one game in the guide on its own, even when a league or team switch already brings it, so switching
-  that off later keeps the recording's channel. It gets a game channel like any other and counts toward the 50
-  below.
+  that off later keeps the recording's channel. It gets a game channel like any other and counts toward the daily
+  limit below.
 - It holds the request until the game's channel is in Channels DVR's guide (from 24 hours before the start). Then it
   schedules that one game in Channels DVR, the same way Channels DVR's own web page records a program, with your
   default padding. If Channels DVR already has a recording of that program (from a pass, for example), coax leaves
@@ -2541,15 +2550,16 @@ channels.
 **Motorsport sessions.** A race weekend is several sessions, and each one is a game of its own: Formula 1 with
 every practice is about six channels a weekend. Under a motorsport league that is in the guide, four boxes pick
 which sessions get a channel: *Practice*, *Sprint* (with its own qualifying), *Qualifying* and *Race*. All four are
-on to start with. Only the sessions you pick count toward the 50 below.
+on to start with. Only the sessions you pick count toward the daily limit below.
 
-**Why at most 50 game channels at a time.** coax keeps the game channels to 50 at any one time: the games under
-way plus those starting in the next 24 hours. The counter at the top right shows how many there are now. Channels
-DVR lists only the first 750 channels of a source and takes time to sync each change, so a playlist of hundreds of
-channels that each live for a few hours would make the guide slow and unusable. A switch that would take the known
-schedule past 50 at any moment is refused, and the page says why next to the switch, naming the fullest 24 hours
-and their count (for example "Saturday 12:00 to Sunday 12:00 would have 63 game channels"). A game that would go
-past the limit reads *Over the 50 limit*.
+**Why 100 game channels a day (the limit can be changed).** coax keeps the game channels to 100 for each day,
+counted by the local date of each game's start in your Settings time zone; the count starts over at midnight. The
+*Game channels a day* box at the top of the Sports page sets the number (1 to 300). The counter beside it shows how
+many game channels there are for today. Channels DVR lists only the first 750 channels of a source and takes time to
+sync each change, so hundreds of channels would make the guide slow and unusable. A switch that would take a day in
+the known schedule past the limit is refused, and the page says why next to the switch, naming the local day and
+its count (for example "Saturday 00:00 to Sunday 00:00 would have 63 game channels"). A game that would go past the
+limit reads *Over the 100 a day limit* (with your limit's number).
 
 The schedules come from ESPN's public scoreboards and JustWatch Sports, which also says which channels and services
 carry a game. With a TheSportsDB key in **Settings > Sports schedules**, TheSportsDB adds the leagues the other two do
@@ -3252,8 +3262,9 @@ one addon instance is one coax lineup):
 
 - `GET /pvr/v1/lineups` — every lineup, with `enabled` (disabled lineups included).
 - `GET /pvr/v1/lineups/<id>/channels` — the lineup's channels with the same numbers and groups as its M3U, and a
-  typed `stream` (`kind` `ts` or `hls`, the coax `/stream/<uuid>.ts` or `.m3u8` URL from the Base URL, which must be
-  set for this endpoint) plus a flat `stream_url` mirror. Unknown lineup: 404; disabled lineup: `[]`.
+  typed `stream` (`kind` `ts`, `hls` or `dash`; clear streams use the coax `/stream/<uuid>.ts` or `.m3u8` URL from the
+  Base URL, which must be set for this endpoint, and complete DRM streams carry the provider's manifest and license)
+  plus a flat `stream_url` mirror. Unknown lineup: 404; disabled lineup: `[]`. The Kodi output switch off returns `[]`.
 - `GET /pvr/v1/lineups/<id>/epg?channel=<uid>&start=<epoch>&end=<epoch>` — windowed guide programmes from coax's
   indexes. Omitted bounds default to `[now−3h, now+3d)`; the window can be at most 14 days.
 - `GET /pvr/v1/capabilities` — `{"recorder":"none","recordings":false,"timers":false,"drm":<bool>}`: no recordings
@@ -3262,10 +3273,13 @@ one addon instance is one coax lineup):
   handed a DRM block — a complete stream no offered channel references does not set it.
 
 The auth model is the same as `/stream`: from your home network (or Tailscale) no sign-in is needed; from outside,
-requests need a signed-in session and unsigned ones get `401`. A channel with complete DRM data is handed to Kodi
-with the provider's own manifest and license, so Kodi plays it directly — those plays bypass coax's tuner
-accounting, failover and Status page (an accepted tradeoff, per channel); every other channel plays through coax
-as usual, and no channel is handed a DRM block without complete data.
+requests need a signed-in session and unsigned ones get `401`. A channel with complete DRM data (manifest, license,
+and a verified key system — Widevine for HLS or DASH) is handed to Kodi with the provider's own manifest and license,
+so Kodi plays it directly — those plays bypass coax's tuner accounting, failover and Status page (an accepted
+tradeoff, per channel); every other channel plays through coax as usual, and no channel is handed a DRM block
+without complete data. Kodi's addon translates the descriptor for both Omega and Piers; Widevine playback needs a
+Widevine CDM installed in Kodi on the device (Kodi ships or supports one on Android, and desktop builds need the
+platform CDM). The Kodi switch off in Settings, Outputs pauses all of this.
 
 ## GPU transcoding
 

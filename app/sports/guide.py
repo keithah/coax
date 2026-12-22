@@ -9,12 +9,12 @@ the main broadcast, or CARD_HOURS in all when its main start is unknown. Neither
 A game ESPN marks final (the index's "final") ends without the overtime: its channel goes at the first plan after
 ESPN said so, never before the expected end minus the overtime (a viewer can still be watching the post-game).
 
-The 50 cap: at most LIMIT game channels at any moment, each counted from 24 hours before its start to its end (a card
-once), with or without a source (a game without one still holds its channel, showing it as upcoming). Said from any
-moment on: the games under way then plus those starting in the next 24 hours. The counter and the cap check count the
-same way. (Counting only the starts in 24 hours let 50 games under way sit beside 50 starting within a day: 100
-channels.) When the schedule changes and a moment goes over, the games placed last lose (over_limit, no channel): a game already in its 24-hour
-window keeps its place, then a team follow beats a league follow, then the earlier start, then provider priority.
+The cap: at most sports.game_limit (default 100) game channels a day, counted by the local calendar day of the
+game's start in coax's time zone (a card once), with or without a source (a game without one still holds its channel, showing it as
+upcoming). Each day's count starts over at midnight. When a schedule change puts a day over its limit, the games
+placed last on that day lose (over_limit, no channel): a game already in its 24-hour window keeps its place, then a
+team follow beats a league follow, then the earlier start, then provider priority. The counter shows today's count
+and the limit; the cap check reports the fullest day.
 
 Numbers: a game with a stored number (app.sports.channels, passed in as held) keeps it, outside the cap; the rest
 group by displayed league label and then start time, leaving room for later additions between leagues.
@@ -38,7 +38,6 @@ for one read: follows() and sessions() ask the index which league a stored leagu
 (index.canonical), since two sources' leagues can become one row after a follow was saved.
 """
 
-import bisect
 import collections
 import datetime
 import re
@@ -46,19 +45,28 @@ import re
 
 from . import common, taxonomy
 
-LIMIT = 50
-FIRST, LAST = 6000, 6299         # the reserved pool (D5)
+LIMIT = 100          # the default; a config's sports.game_limit overrides it
+FIRST, LAST = 6000, 6599         # the reserved pool (D5): two days of the largest cap (300) at 600 numbers
 AHEAD = 24 * 3600                # a game's channel appears this long before its start
-WINDOW = 24 * 3600               # the cap's window
+WINDOW = 24 * 3600               # a fight card's parts start within half this
 OVERTIME = int(common.OVERTIME.total_seconds())
 CARD_HOURS = 7      # match window and fallback from the first prelims when the main start is unknown
 MAIN_CARD = re.compile(r"\bmain[\s-]*card\b", re.I)
 NOT_MAIN = re.compile(r"\b(?:buy[\s-]?in|(?:pre|post)[\s-]?show|multi[\s-]?view|preview|analysis)\b", re.I)
 HOURS = {"Unamerican Football": 2, "American Football": 3.5, "Tennis": 12, "Golf": 12}   # tennis, golf: day blocks
 CRICKET_SHORT = re.compile(r"\b(?:t20i?|t10|twenty20|hundred)\b")
-MESSAGE = ("%s to %s would have %d game channels. coax allows %d at any one time: Channels DVR lists only the first "
+MESSAGE = ("%s to %s would have %d game channels. coax allows %d a day: Channels DVR lists only the first "
            "750 channels of a source and syncs each change slowly, so hundreds of short-lived channels make the "
            "guide slow and unusable.")
+
+
+def limit(config):
+    """The game-channel cap: config sports.game_limit, else LIMIT (100)."""
+    from app import config as configmod
+    raw = ((config or {}).get("sports") or {}).get("game_limit")
+    if isinstance(raw, int) and not isinstance(raw, bool) and configmod.SPORTS_GAME_LIMIT_MIN <= raw <= configmod.SPORTS_GAME_LIMIT_MAX:
+        return raw
+    return LIMIT
 
 
 def hours(game):
@@ -264,24 +272,23 @@ def _units(picked):
     return out
 
 
-def _count(starts, ends, t):
-    """How many game channels there are at t, from the games' sorted starts and sorted ends: a channel is there from
-    AHEAD before its start to its end."""
-    return bisect.bisect_right(starts, t + AHEAD) - bisect.bisect_right(ends, t)
+def day_of(ts, config=None):
+    """The local calendar day of a moment in coax's time zone (the day's quota starts over at its midnight)."""
+    return datetime.datetime.fromtimestamp(ts, common._zone(config or {})).date()
 
 
-def _worst(starts, ends, start, stop):
-    """The fullest moment of the life of a game channel listed in starts and ends, as (moment, count). Only a moment
-    a channel appears at can be the fullest: until the next one, channels only end."""
-    return max(((s - AHEAD, _count(starts, ends, s - AHEAD))
-                for s in starts[bisect.bisect_left(starts, start):bisect.bisect_left(starts, stop + AHEAD)]),
-               key=lambda x: x[1], default=(start - AHEAD, 0))
+def day_window(day, config=None):
+    """The start and stop timestamps of a local calendar day in coax's time zone."""
+    zone = common._zone(config or {})
+    start = datetime.datetime.combine(day, datetime.time.min, tzinfo=zone)
+    stop = datetime.datetime.combine(day + datetime.timedelta(days=1), datetime.time.min, tzinfo=zone)
+    return int(start.timestamp()), int(stop.timestamp())
 
 
 def _place(units, held, config, now):
     """(placed, refused) units of plan()'s placement loop: priority order (held numbers first), a unit refused
-    when the running peak in its window (itself included) passes LIMIT, held units never refused. held:
-    {game key: number}. Shared by plan() and check() so the gate and the planner run the same placement
+    when its local day already has the cap (guide.limit(config), held ones included), held units never refused.
+    held: {game key: number}. Shared by plan() and check() so the gate and the planner run the same placement
     (Dec 2026 review)."""
     held = held or {}
     order = {str(p.get("id")): i for i, p in enumerate((config or {}).get("providers") or [])}
@@ -295,15 +302,14 @@ def _place(units, held, config, now):
         return (mine(parts) is None, g["start"] - AHEAD > now, ("team", "league", "game").index(b), g["start"], order.get(str(first), len(order)),
                 g["key"])
 
-    placed, refused, starts, ends = [], [], [], []
+    cap = limit(config)
+    placed, refused, per_day = [], [], collections.Counter()
     for g, b, parts in sorted(units, key=priority):
-        bisect.insort(starts, g["start"])
-        bisect.insort(ends, end(g))
-        if mine(parts) is None and _worst(starts, ends, g["start"], end(g))[1] > LIMIT:
-            starts.remove(g["start"])
-            ends.remove(end(g))
+        day = day_of(g["start"], config)
+        if mine(parts) is None and per_day[day] >= cap:
             refused.append((g, b, parts))
             continue
+        per_day[day] += 1
         placed.append((g, b, parts))
     return placed, refused
 
@@ -332,8 +338,9 @@ def plan(games, config, now, held=None):
     # Placement has already decided admission. Numbering must never change who gets a channel.
     labels = {g["key"]: common.league_label(g).casefold() for g, _, _ in placed}
     leagues = sorted(set(labels.values()))
+    cap = limit(config)
     # Spread groups across the pool so the next hourly refresh can insert games between them.
-    width = (LAST - FIRST + 1 - LIMIT) // max(1, len(leagues))
+    width = (LAST - FIRST + 1 - cap) // max(1, len(leagues))
     preferred = {label: FIRST + i * width for i, label in enumerate(leagues)}
     reserved = set(held.values())
     taken = []
@@ -364,7 +371,7 @@ def plan(games, config, now, held=None):
             if before is not None or after is not None:
                 ordered = [n for n in gap if (before is None or n > before) and (after is None or n < after)]
                 gap = ordered or gap
-            target = before + 1 if before is not None else min(preferred[label], upper - LIMIT)
+            target = before + 1 if before is not None else min(preferred[label], upper - cap)
             if before is None and after is not None and gap and gap[-1] < after:
                 # Fill from just below the first held kickoff, leaving room for earlier games.
                 stop_rank = next(other for n, other in group if n == after)
@@ -382,18 +389,19 @@ def plan(games, config, now, held=None):
     return out
 
 
-def counter(games, planned, now):
-    """{"used": the game channels there are in the next 24 hours, a card once: those of games under way (planned
-    holds no game that is over) and of games starting within 24 hours, "limit": LIMIT}. games must hold the stored
-    game channels' games too (channels.with_stored), or a game the index dropped mid-game is not counted."""
+def counter(games, planned, now, config=None):
+    """{"used": the game channels for today (coax's local day), a card once, "limit": the cap}. games must hold the
+    stored game channels' games too (channels.with_stored), or a game the index dropped mid-game is not counted."""
+    today = day_of(now, config)
     return {"used": len({p.get("card") or g["key"] for g in games for p in [planned.get(g["key"]) or {}]
-                         if p.get("channel") and g["start"] - AHEAD <= now}), "limit": LIMIT}
+                         if p.get("channel") and day_of(p["from"] + AHEAD, config) == today}),
+            "limit": limit(config)}
 
 
 def check(games, old_config, new_config, now):
-    """The fullest moment of a game channel the new follows add, as (moment, 24 hours later, count: the games under
-    way then plus those starting in between) when it has more than LIMIT game channels, else None. games must hold every game of both configs' follows. Every chosen game counts, with or
-    without a source; a change that adds no game is never refused.
+    """The fullest local day the new follows add, as (day start, day end, count of chosen game channels that day)
+    when it has more than the cap (guide.limit(config)) game channels, else None. games must hold every game of both configs' follows.
+    Every chosen game counts, with or without a source; a change that adds no game is never refused.
 
     The decision runs plan()'s own placement (_place) on both configs with the stored held numbers, so the
     gate and the planner cannot disagree (Dec 2026 review, refined after RevEngine): refused when the new
@@ -415,18 +423,16 @@ def check(games, old_config, new_config, now):
     was_placed = {tuple(parts) for _g, _b, parts in placed_old}
     if not any(set(parts) - old_keys or tuple(parts) in was_placed for _g, _b, parts in refused_new):
         return None
-    all_starts = sorted(g["start"] for g, _, _ in units)
-    all_ends = sorted(end(g) for g, _, _ in units)
-    worst = max((_worst(all_starts, all_ends, g["start"], end(g)) for g, _, parts in units if set(parts) - old_keys),
-                key=lambda x: x[1], default=None)
-    if worst is None:   # the eviction case: every refused unit was already followed; still name the window
-        worst = max((_worst(all_starts, all_ends, g["start"], end(g)) for g, _, _parts in refused_new),
-                    key=lambda x: x[1], default=None)
-    return (worst[0], worst[0] + WINDOW, worst[1]) if worst else None
+    counts = collections.Counter(day_of(g["start"], new_config) for g, _, _ in units)
+    if not counts:
+        return None
+    day, count = max(sorted(counts.items()), key=lambda item: item[1])
+    start, stop = day_window(day, new_config)
+    return (start, stop, count)
 
 
-def message(window, zone):
-    """The refusal in plain words, the window in coax's zone ("Saturday 12:00 to Sunday 12:00")."""
+def message(window, zone, config=None):
+    """The refusal in plain words, the local day in coax's zone ("Saturday 00:00 to Sunday 00:00")."""
     start, stop, count = window
     when = [datetime.datetime.fromtimestamp(t, zone).strftime("%A %H:%M") for t in (start, stop)]
-    return MESSAGE % (when[0], when[1], count, LIMIT)
+    return MESSAGE % (when[0], when[1], count, limit(config))
