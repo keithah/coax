@@ -355,7 +355,8 @@ threads). `hlsloop.py` is the recommended path.
   Switch probes the other stream's format first (`streamprobe.py`) and keeps playing when it differs from the
   stream playing now; a probe that cannot read it still switches. The sample is a read, so it goes out on a line
   of its own: the line the switch took when nobody holds it, or a spare line of the provider when the switch keeps
-  the one playing (held for the read and given back). A provider with no other line is not probed at all (a second
+  the one playing (held for the read and given back), else the line playing when its `max_streams` is 2 or more
+  with room. A line of one connection, or with no limit set, is not probed on (a second
   connection on the line playing is a 509 at best, and can drop the stream), and neither is a switch whose line
   came from stopping a watch: a viewer is never stopped for a test.
 - **Encoder restarts** (refill edges and stream switches with transcoding on) wait for the next keyframe
