@@ -1159,7 +1159,8 @@ Stream ids, URLs and credentials never reach the browser.
   uses the tunnel's address when asked through it, and ignores the Kodi switch.
 - `t=` (`clientapi.mint`): `/stream/<uuid>.m3u8?t=1` with a device token answers playlists whose variant, init and segment
   addresses carry a token signed with server.json's key: one channel, viewer, 6 hours, while the device exists.
-  `hub._REDACT` masks it. One that is not valid counts as none.
+  `hub._REDACT` masks it. One that is not valid counts as none. `/client/v1/channels/<uid>/media-token` gives the same
+  token before a play, for HLS and MPEG-TS (Kodi: a header would also go to the source's own audio addresses).
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; the
   manifest is a 302 to a public address, never a private one. Errors name the step and the status, never the answer.
   No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key.

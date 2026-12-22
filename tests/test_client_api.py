@@ -23,7 +23,7 @@ from app import server as servermod
 from app.providers import net
 from tests.test_auth_server import remote
 from tests.test_hdhomerun import BRIDGE_URL, BridgeHlsCase
-from tests.test_pvr_api import FAIRPLAY, PvrChannelsCase, _channel, _prog
+from tests.test_pvr_api import FAIRPLAY, PvrCase, PvrChannelsCase, _channel, _prog
 from tests.test_server_api import ApiTestCase
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -321,6 +321,17 @@ class ChannelTests(ClientApiCase, PvrChannelsCase):
         self.assertEqual(self.ask("GET", "/lineups/main/channels", self.token)[0], 409)
 
 
+class HomeWithoutAccountTests(PvrChannelsCase):
+    """Kodi at home: no account, no token, *Require sign-in at home* off."""
+    def test_it_reads_and_plays(self):
+        status, answer = self.request("GET", "/client/v1/server")[:2]
+        self.assertEqual((status, answer["accounts"], answer["signin_at_home"]), (200, False, False))
+        for path in ("/lineups", "/lineups/main/channels", "/lineups/main/epg", "/capabilities"):
+            self.assertEqual(self.request("GET", "/client/v1" + path)[0], 200, path)
+        self.hub.tune = lambda *a: (None, False)
+        self.assertEqual(self.request("GET", "/stream/u1.ts")[0], 503)   # let in, and the stub has no line
+
+
 class ProfileTests(ClientApiCase):
     """Who's watching: the profiles, their PINs and what a switch may do."""
     def setUp(self):
@@ -578,7 +589,7 @@ class HomeSignInTests(ClientApiCase):
         self.assertIs(self.store.get()["access"]["require_signin_at_home"], False)
 
 
-class MediaTokenTests(ClientApiCase, BridgeHlsCase):
+class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
     """The t= of playlist and segment addresses, for players that cannot send the device's token."""
     def setUp(self):
         super().setUp()
@@ -626,6 +637,24 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase):
         # The source's own rendition never gets coax's token.
         self.assertIn('URI="%s"' % urllib.parse.urljoin(BRIDGE_URL, "a0.m3u8"), master)
         self.assertNotIn(self.token, master)
+
+    def test_the_route_for_a_player_without_headers(self):
+        """An address with its t= in it, HLS or MPEG-TS, before anything is tuned."""
+        tuned = []
+        self.hub.tune = lambda uuid, *a: (tuned.append(uuid), (None, False))[1]
+        with remote():
+            status, answer = self.ask("GET", "/channels/9/media-token", self.token)
+            self.assertEqual((status, answer["expires_in"]), (200, 6 * 3600))
+            self.assertAnswer(answer, "media-token")
+            self.assertEqual(tuned, [])
+            _master, _variant, found = self.follow("/stream/u1.m3u8?t=" + answer["t"])
+            self.assertEqual([self.get(a)[0] for a in found], [200] * 4)
+            self.assertEqual(self.get("/stream/u1.ts?t=" + answer["t"])[0], 503)   # let in, and the stub has no line
+            self.assertEqual(tuned, ["u1"])
+            self.assertEqual(self.get("/stream/u2.ts?t=" + answer["t"])[0], 401)
+            self.assertEqual(self.ask("GET", "/channels/77/media-token", self.token)[0], 404)
+            self.assertEqual(self.ask("GET", "/channels/9/media-token")[0], 401)
+        self.assertEqual(self.ask("GET", "/channels/9/media-token")[0], 400)   # at home, where no address needs one
 
     def test_only_when_a_device_asks(self):
         with remote():

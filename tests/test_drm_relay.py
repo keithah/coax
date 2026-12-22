@@ -3,10 +3,12 @@ literal IPs, so nothing is looked up, and the relay never opens one."""
 import http.client
 import json
 import socket
+import tempfile
 import time
 from unittest import mock
 
 from app import audit
+from app import auth
 from app import drmrelay
 from tests.test_auth_server import remote
 from tests.test_client_api import ClientApiCase
@@ -67,6 +69,14 @@ class RelayTests(RelayCase):
         sent = self.fake.requests[-1]
         self.assertEqual((sent["body"], sent["headers"]["Content-Type"]), (KEY_REQUEST, "application/octet-stream"))
         self.assertEqual([k for r in self.fake.requests for k in r["headers"] if k.lower() in ("authorization", "cookie")], [])
+
+    def test_kodi_at_home_without_an_account(self):
+        self.resolve(WIDEVINE)
+        self.fake.set("/play/src/9.mpd", (302, {"Location": CDN}, b""))
+        self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
+        self.app.users = auth.Users(tempfile.mkdtemp(dir=self.dir))
+        self.assertEqual(self.drm("/3/widevine/manifest", token=False), (302, b"", CDN))
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST, token=False), (200, b"KEYS", None))
 
     def test_widevine(self):
         self.resolve(WIDEVINE)

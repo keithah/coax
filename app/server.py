@@ -1351,6 +1351,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/lineups", "h_client_lineups", "viewer"),
         ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/channels", "h_client_channels", "viewer"),
         ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_client_epg", "viewer"),
+        ("GET", r"/client/v1/channels/([0-9]{1,10})/media-token", "h_client_media_token", "viewer"),
         ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/fairplay/certificate", "h_client_drm_certificate", "viewer"),
@@ -2197,6 +2198,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_epg(self, lineup_id):
         return self._pvr_epg(clientapi.pvr_config(self.app.store.get()), lineup_id)
+
+    def h_client_media_token(self, uid):
+        """A t= for the channel's own addresses, HLS or MPEG-TS. No line is tuned."""
+        if not self.device:
+            raise bad_request("this request has no device token")
+        found = lazy("app.pvr").listed_channel(self.app.store.get(), int(uid), lazy("app.guide.output"))
+        if found is None:
+            raise not_found("unknown channel %s" % uid)
+        return {"t": clientapi.mint(self.app.identity["key"], self.device["id"], str(found[0]["uuid"])),
+                "expires_in": clientapi.MEDIA_FOR}
 
     def h_client_capabilities(self):
         return clientapi.capabilities(self.app.store.get(), self.app.catalogs)

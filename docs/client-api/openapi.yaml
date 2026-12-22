@@ -17,6 +17,13 @@ info:
     request (AirPlay), ask an hls address with the header and `?t=1`: the playlists then carry a `t=` of their own in
     every variant, init and segment address, and those need no header. It is good for that channel only, for 6 hours
     and as long as the device is signed in: load the address with `?t=1` again before that. Treat it as a secret.
+    `/client/v1/channels/{uid}/media-token` gives one before anything plays: add it to a clear address of either kind.
+
+    An hls playlist can name audio and subtitle addresses of the source itself. A player that sends its headers with
+    every request would send them the device's token, so give it a `t=` and no header.
+
+    At home, while `signin_at_home` is false, no request here and no stream address needs a token or an account. A
+    clear stream's address never needs one at home.
 
     Every error is JSON: `{"error": "<what went wrong>"}`. Ignore keys you do not know: new ones can be added.
 servers:
@@ -388,6 +395,28 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /client/v1/channels/{uid}/media-token:
+    get:
+      summary: "A `t=` for one channel, for a player that cannot send the device's token."
+      description: |
+        Ask it right before a play and add `?t=<t>` to the `url` of the channel's hls or ts stream. It is not for the DRM
+        addresses. A ts stream is checked when it opens, an hls one at every request.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+      responses:
+        "200":
+          description: The token.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [t, expires_in]
+                properties:
+                  t: {type: string, description: "Treat it as a secret."}
+                  expires_in: {type: integer, description: "Seconds."}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /client/v1/capabilities:
     get:
       summary: What this server can do.
@@ -514,7 +543,7 @@ components:
       required: [kind, url, is_realtime]
       properties:
         kind: {type: string, enum: [hls, ts]}
-        url: {type: string, description: "Needs the device's token. An hls one takes `?t=1`, see the top."}
+        url: {type: string, description: "Takes the device's token or a `t=`, see the top."}
         is_realtime: {type: boolean}
     DrmStream:
       type: object
