@@ -75,6 +75,9 @@ class AuthServerTests(ApiTestCase):
             status, _, res = self.raw("GET", "/")
             self.assertEqual(status, 302)
             self.assertEqual(res.getheader("Location"), "/login.html?next=%2F")
+            for path, want in (("/link.html?code=k7m2xq", "%2Flink.html%3Fcode%3Dk7m2xq"), ("/link.html?code=a%0d%0ab", "%2Flink.html"),
+                               ("/link.html?code=" + "a" * 13, "%2Flink.html"), ("/?code=k7m2xq", "%2F")):
+                self.assertEqual(self.raw("GET", path)[2].getheader("Location"), "/login.html?next=" + want)
             for path in ("/healthz", "/login.html", "/login.js", "/app.css", "/brand/coax-icon.svg",
                          "/vendor/fonts/InterVariable.woff2"):
                 self.assertEqual(self.raw("GET", path)[0], 200, path)

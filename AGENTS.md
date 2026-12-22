@@ -120,7 +120,7 @@ app/
                      channels_dvr.sync_hdhr_provider). The order of config `providers`
                      is the provider priority (Auto-match order, Smart Standby's top-priority main)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
-                     login.html/login.js, link.html/link.js (a TV's code is typed there),
+                     login.html/login.js, link.html/link.js (a TV's code is typed there; vendor/qrcode.mjs draws its QR code),
                      popover.js, app.css, pages/{channels,guide,sports,ondemand,status,lineups,providers,settings,logs}.js,
                      pages/lineupview.js (the Channels page lineup-view helpers, including planUseFirst and
                      gridRowHtml; channels.js imports it, it is not a page), pages/watch.js (the browser player),
@@ -1154,7 +1154,8 @@ Stream ids, URLs and credentials never reach the browser.
 - `profiles/select` moves a device to another account. A profile with a PIN always needs it; one above the device's cap
   can be picked only with a PIN, which lifts the cap until the next switch or PIN change. A device below its account's role cannot change the
   account's PIN or devices (`_need_full_account`). Refusals are 403, since 401 means the token is gone.
-- Links (`auth.Links`) are in memory, 10 minutes, single use, 20 at most; the user code is typed at `/link.html`, the
+- Links (`auth.Links`) are in memory, 10 minutes, single use, 20 at most; the user code is typed at `/link.html`
+  (or filled in from `?code=`, which the sign-in redirect keeps; its QR code holds that address only), the
   device code collects the token. A wrong user code counts with the failed sign-ins (`app.fails`), PINs
   (`app.pin_fails`, by address and by device) and link starts (`app.link_starts`) have limits of their own.
 - `pvr.stream_descs` makes a channel's `streams`, best first: coax's clear stream whenever there is one (`hls` when

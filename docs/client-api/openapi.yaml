@@ -199,7 +199,8 @@ paths:
       summary: "Link a TV without typing a password: get a code to show on the screen."
       description: |
         Show `user_code` and the page to type it on, `<server>/link.html`. Upper case and a space in the middle are
-        fine to show. Never show or log `device_code`. A restart of coax drops the codes: a poll then says `expired`.
+        fine to show. A QR code of `<server>/link.html?code=<user_code>` opens that page with the code filled in; use
+        an address the phone can reach, and put nothing else in it. Never show or log `device_code`. A restart of coax drops the codes: a poll then says `expired`.
       security: []
       requestBody:
         required: true

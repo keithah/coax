@@ -3297,7 +3297,9 @@ an account's name and password. What it may do is the account's role (see [Remot
 
 **Linking a TV.** Instead of typing a password with a remote, the TV shows a 6-character code. On a phone or computer
 open *Settings > Access > Link a TV* (or `/link.html` on coax's address), type the code and choose what the TV may do,
-up to the account's own role. At home without a sign-in the page also asks which account the TV is for. The TV
+up to the account's own role. On a computer the page also shows a QR code that opens it on your phone, with the code typed
+so far; an app can show one that does the same. The code is only filled in: check that it is the one on the TV, then
+press *Link this TV*. At home without a sign-in the page also asks which account the TV is for. The TV
 starts a few seconds later. A code works once and for 10 minutes.
 
 **Profiles.** Every account is also a profile, for a *Who's watching* screen. A device can switch between profiles
@@ -3860,6 +3862,9 @@ Actions by commit SHA.
   AGPL and nothing is taken from them), itself translated from [jef/zap2xml](https://github.com/jef/zap2xml) (MIT). The
   lineup finder and categories follow [zap2it-GuideScraping](https://github.com/daniel-widrick/zap2it-GuideScraping) by
   Daniel Widrick (MIT). Licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- The QR code on the Link a TV page is drawn by
+  [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 2.0.4 by Kazuhiko Arase (MIT), included unchanged
+  in `app/web/vendor/`. Its license is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Provider ingest, group selection, connection limits and refresh follow the behavior of
   [Dispatcharr](https://github.com/Dispatcharr/Dispatcharr).
 - [Gluetun](https://github.com/qdm12/gluetun) by qdm12 (MIT), used unmodified as a separate container.

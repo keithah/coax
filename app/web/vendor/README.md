@@ -1,7 +1,16 @@
 # Vendored assets
 
-Everything the web UI loads is committed here. No CDN, no npm, no build step. No JavaScript library is vendored:
-the UI is plain ES modules (`app.js`, `api.js`, `ui.js`, `state.js`, `pages/*.js`).
+Everything the web UI loads is committed here. No CDN, no npm, no build step. The UI is plain
+ES modules (`app.js`, `api.js`, `ui.js`, `state.js`, `pages/*.js`); the one JavaScript library is the QR code generator.
+
+## QR code generator (MIT)
+
+| File | Source | Version | SHA-256 |
+|---|---|---|---|
+| `qrcode.mjs` | `package/dist/qrcode.mjs`, unchanged, from https://registry.npmjs.org/qrcode-generator/-/qrcode-generator-2.0.4.tgz (https://github.com/kazuhikoarase/qrcode-generator) | qrcode-generator 2.0.4 | `ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0` |
+
+The archive as downloaded: `02e2e18a99a90b02dad940851f59b7c3c5fd1ab79cbdece8595cb06328878159`. Used by `../link.js`. Its
+license is in `THIRD_PARTY_NOTICES.md`.
 
 ## Fonts (SIL Open Font License 1.1)
 

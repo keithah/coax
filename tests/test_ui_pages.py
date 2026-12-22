@@ -1,4 +1,5 @@
 """Small page behaviors, run in Node on the page's own source with the rest stubbed (skipped without Node)."""
+import hashlib
 import json
 import os
 import re
@@ -34,14 +35,58 @@ class LoginNextTests(unittest.TestCase):
         login = os.path.join(PAGES, "..", "login.js")
         with open(login, encoding="utf-8") as f:
             fn = re.search(r"^export function safeNext\(.*?^}\n", f.read(), re.S | re.M).group(0)
-        cases = ["?next=%2F%23%2Fsettings", "?next=%2Fa%2F..%2F%2Fevil.example", "?next=%2F%2Fevil.example",
+        cases = ["?next=%2Flink.html%3Fcode%3Dk7m2xq", "?next=%2F%23%2Fsettings", "?next=%2Fa%2F..%2F%2Fevil.example", "?next=%2F%2Fevil.example",
                  "?next=%2F%5Cevil.example", "?next=https%3A%2F%2Fevil.example", "?next=%2F%09%2Fevil.example", ""]
         got = run("const location = { origin: 'http://coax.local' };" + fn.replace("export ", "")
                   + "console.log(JSON.stringify(%s.map((q) => new URL(safeNext(q), 'http://coax.local').origin + '|' + safeNext(q))))"
                   % json.dumps(cases))
         for case, out in zip(cases, got):
             self.assertTrue(out.startswith("http://coax.local|"), (case, out))
-        self.assertTrue(got[0].endswith("/#/settings"), got[0])
+        self.assertEqual(got[0], "http://coax.local|http://coax.local/link.html?code=k7m2xq")
+        self.assertTrue(got[1].endswith("/#/settings"), got[1])
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class LinkPageTests(unittest.TestCase):
+    """The page a TV's code is typed on, opened by address and by the QR code."""
+    VENDOR = os.path.join(PAGES, "..", "vendor")
+
+    def page(self, address, me):
+        with open(os.path.join(self.VENDOR, "qrcode.mjs"), encoding="utf-8") as f:
+            library = re.sub(r"^export (default qrcode|const stringToBytes).*$", "", f.read(), flags=re.M).replace("export const", "const")
+        return run(library + """
+const at = new URL(%s), asked = [];
+const location = { href: at.href, origin: at.origin, pathname: at.pathname, search: at.search, hostname: at.hostname, replace: (to) => asked.push(to) };
+const els = {};
+const el = (id) => (els[id] ||= { id, hidden: true, value: "", textContent: "", innerHTML: "", on: {}, focus() {}, replaceChildren() {},
+  addEventListener(name, fn) { this.on[name] = fn; }, setAttribute() {} });
+el("linkForm").elements = { code: el("linkCode"), who: el("linkWho"), role: el("linkRole"), pin: el("linkPin") };
+const document = { getElementById: el }, Option = class {};
+const fetch = async (url, sent) => { asked.push([url, !!sent.method]); return { ok: true, status: 200, json: async () => (%s) }; };
+%s
+setTimeout(() => {
+  const shown = [els.linkCode.value, els.linkQr?.hidden ?? true, els.linkQrText?.textContent, /^<svg/.test(els.linkQrCode?.innerHTML)];
+  els.linkCode.value = "AB c-9";
+  els.linkCode.on.input?.();
+  console.log(JSON.stringify({ asked, shown, then: els.linkQrText?.textContent }));
+}, 20);""" % (json.dumps(address), json.dumps(me), re.sub(r"^import .*$", "", source("../link.js"), flags=re.M)))
+
+    def test_the_code_in_the_address_is_filled_in_and_never_sent_by_itself(self):
+        got = self.page("http://192.168.1.50:7780/link.html?code=k7m2xq", {"user": "Sam", "role": "viewer"})
+        self.assertEqual(got["shown"], ["k7m2xq", False, "http://192.168.1.50:7780/link.html?code=k7m2xq", True])
+        self.assertEqual(got["then"], "http://192.168.1.50:7780/link.html?code=abc9")
+        self.assertEqual(got["asked"], [["/api/auth/me", False]])
+
+    def test_the_code_survives_the_sign_in(self):
+        got = self.page("https://coax.example.com/link.html?code=k7m2xq", {})
+        self.assertEqual(got["asked"][-1], "/login.html?next=%2Flink.html%3Fcode%3Dk7m2xq")
+
+    def test_no_qr_code_for_an_address_a_phone_cannot_open(self):
+        self.assertTrue(self.page("http://localhost:7780/link.html", {"user": "Sam", "role": "viewer"})["shown"][1])
+
+    def test_the_library_is_the_pinned_one(self):
+        with open(os.path.join(self.VENDOR, "qrcode.mjs"), "rb") as f:
+            self.assertIn(hashlib.sha256(f.read()).hexdigest(), source("../vendor/README.md"))
 
 
 @unittest.skipUnless(NODE, "node is not installed")

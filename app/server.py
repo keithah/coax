@@ -1706,6 +1706,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.user is None and not is_open:
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(MACHINE_PREFIXES) \
                         and re.fullmatch(HDHR_ROOT, path) is None:
+                    code = self.query.get("code", "")   # the TV's QR code opens link.html with it; no other query is kept
+                    if path == "/link.html" and re.fullmatch("[A-Za-z0-9]{1,12}", code):
+                        path += "?code=" + code
                     self.send_response(302)
                     self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
                     self.send_header("Content-Length", "0")
