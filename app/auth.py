@@ -25,6 +25,7 @@ SESSION_DAYS = 30
 DEVICE_DAYS = 180   # a device unused this long is dropped at the next start
 DEVICE_KINDS = ("app", "tv", "home")
 TOUCH_EVERY = 60.0
+LINK_SECONDS, LINK_POLL, LINK_MAX, LINK_LENGTH = 600, 3, 20, 6   # a TV's link: how long, how often it asks, how many wait
 FAIL_LIMIT = 10
 FAIL_WINDOW = 900.0
 MIN_PASSWORD = 8
@@ -410,6 +411,67 @@ class Devices:
             if len(kept) != len(self.items):
                 self.items = kept
                 _save(self.path, self.items)
+
+
+class Links:
+    """TVs waiting to be linked, in memory only: a restart drops them. The TV shows the user code and keeps the device
+    code, which is what collects the token once somebody signed in has typed the user code."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.items = {}   # {device code: link}; an approved link has a "user" and a "cap"
+
+    def _live(self):
+        now = time.monotonic()
+        self.items = {k: v for k, v in self.items.items() if now - v["started"] < LINK_SECONDS}
+        return self.items
+
+    def start(self, name, kind):
+        """What the TV needs, or None while too many wait: a stranger's links never push out a real one."""
+        now = time.monotonic()
+        with self.lock:
+            items = self._live()
+            if len(items) >= LINK_MAX:
+                return None
+            taken, code = {v["code"] for v in items.values()}, None
+            while code is None or code in taken:
+                code = "".join(secrets.choice(APP_ALPHABET) for _ in range(LINK_LENGTH))
+            device_code = secrets.token_urlsafe(32)
+            items[device_code] = {"code": code, "name": name, "kind": kind, "started": now, "polled": None}
+        return {"device_code": device_code, "user_code": code, "expires_in": LINK_SECONDS, "interval": LINK_POLL}
+
+    def approve(self, user_code, user, cap):
+        """The device's (name, kind), or None when no waiting link has this code. A code works once."""
+        code = re.sub(r"[\s-]", "", user_code).lower() if isinstance(user_code, str) else ""
+        with self.lock:
+            link = next((v for v in self._live().values() if v["code"] == code and "user" not in v), None)
+            if not link:
+                return None
+            link.update(user=user, cap=cap)
+            return link["name"], link["kind"]
+
+    def poll(self, device_code, create):
+        """"pending", "slow_down", "expired" (an unknown code too), or once create(user, name, kind, cap). create runs
+        under the lock, so end_user() either drops the link before it or finds its device after it."""
+        now = time.monotonic()
+        with self.lock:
+            link = self._live().get(device_code) if isinstance(device_code, str) else None
+            if not link:
+                return "expired"
+            if link["polled"] is not None and now - link["polled"] < LINK_POLL:
+                return "slow_down"
+            link["polled"] = now
+            if "user" not in link:
+                return "pending"
+            made = create(link["user"], link["name"], link["kind"], link["cap"])
+            del self.items[device_code]
+            return made
+
+    def end_user(self, name):
+        """Drop what the account approved and no TV has collected yet."""
+        key = str(name or "").casefold()
+        with self.lock:
+            self.items = {k: v for k, v in self.items.items() if v.get("user", "").casefold() != key}
 
 
 class FailLimit:

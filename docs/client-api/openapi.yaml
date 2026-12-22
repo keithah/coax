@@ -4,12 +4,13 @@ info:
   title: coax client API
   version: "1"
   description: |
-    One token per device. POST /client/v1/login returns it once; every later request sends it as
+    One token per device. POST /client/v1/login or a link returns it once; every later request sends it as
     `Authorization: Bearer <token>`. It has no expiry. It ends on a logout, when the device is revoked, when the
     account's password or role changes or the account is deleted, and after 180 days without use.
 
     A request with a token that is not valid gets a 401 on every route, the open ones included, so send no
-    Authorization header to `/client/v1/server` and `/client/v1/login`.
+    Authorization header to `/client/v1/server`, `/client/v1/login`, `/client/v1/link/start` and
+    `/client/v1/link/poll`.
 
     Every error is JSON: `{"error": "<what went wrong>"}`. Ignore keys you do not know: new ones can be added.
 servers:
@@ -175,6 +176,134 @@ paths:
               schema: {$ref: "#/components/schemas/Error"}
         "429":
           description: Ten wrong PINs from this address or this device in 15 minutes.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /client/v1/link/start:
+    post:
+      summary: "Link a TV without typing a password: get a code to show on the screen."
+      description: |
+        Show `user_code` and the page to type it on, `<server>/link.html`. Upper case and a space in the middle are
+        fine to show. Never show or log `device_code`. A restart of coax drops the codes: a poll then says `expired`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_name, kind]
+              properties:
+                device_name: {type: string, minLength: 1, maxLength: 64, description: "Shown to whoever types the code."}
+                kind: {$ref: "#/components/schemas/Kind"}
+      responses:
+        "200":
+          description: The codes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device_code, user_code, expires_in, interval]
+                properties:
+                  device_code: {type: string, description: "For /client/v1/link/poll only."}
+                  user_code: {type: string, minLength: 6, maxLength: 6, description: "Letters and digits, none that look alike."}
+                  expires_in: {type: integer, description: "Seconds until both codes end."}
+                  interval: {type: integer, description: "Seconds to wait between polls."}
+        "400": {$ref: "#/components/responses/Error"}
+        "403":
+          description: The server has no accounts yet.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429":
+          description: Ten codes from this address in 15 minutes, or 20 devices waiting.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /client/v1/link/poll:
+    post:
+      summary: Ask whether the code was typed yet. The first answer after that has the token, once.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_code]
+              properties:
+                device_code: {type: string}
+      responses:
+        "200":
+          description: A status while there is no token, else the token.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [status]
+                    properties:
+                      status:
+                        type: string
+                        enum: [pending, slow_down, expired]
+                        description: |
+                          `slow_down`: asked before `interval` was over; wait and ask again. `expired`: start again.
+                  - type: object
+                    required: [token, device_id, user, role]
+                    properties:
+                      token: {type: string, description: "Returned this once. Keep it in the platform's secure storage."}
+                      device_id: {type: string}
+                      user: {type: string}
+                      role: {$ref: "#/components/schemas/Role"}
+        "400": {$ref: "#/components/responses/Error"}
+  /client/v1/link/approve:
+    post:
+      summary: "Link the TV that shows this code to the caller's account."
+      description: |
+        Asked with a device's token, by the web page `/link.html`, or without a token at home while `signin_at_home` is
+        false. A code works once.
+      security: [{device: []}, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_code]
+              properties:
+                user_code: {type: string, description: "As typed: case, spaces and dashes do not matter."}
+                role:
+                  description: The most the TV can do. At most the caller's own role, which is the default.
+                  $ref: "#/components/schemas/Role"
+                name: {type: string, description: "The account the TV gets. Required without a sign-in at home, else ignored."}
+                pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Required when `name` is used and that account has one."}
+      responses:
+        "200":
+          description: The TV gets its token at its next poll.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device_name, kind, user, role]
+                properties:
+                  device_name: {type: string}
+                  kind: {$ref: "#/components/schemas/Kind"}
+                  user: {type: string}
+                  role: {$ref: "#/components/schemas/Role"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403":
+          description: The code is wrong, used or expired, the role is above the caller's, or the PIN is missing or wrong.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: No such account.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429":
+          description: Ten wrong codes or failed sign-ins from this address in 15 minutes, or ten wrong PINs.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}

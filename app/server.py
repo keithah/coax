@@ -66,7 +66,7 @@ LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads.
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
-              "/client/v1/server", "/client/v1/login")
+              "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll")
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/")
 # What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
 MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/vod/", "/hdhr/", "/pvr/")
@@ -75,7 +75,8 @@ XC_PATHS = ("/player_api.php", "/get.php", "/xmltv.php")
 HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   # the first lineup, typed without a path
 XC_LIVE = r"/live/([^/]{1,200})/([^/]{1,200})/(\d+)(?:\.ts)?"
 # Audited as their own events, not as changes.
-AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout")
+AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
+               "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve")
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 MIME_TYPES = {
@@ -277,6 +278,8 @@ class App:
         self.fails = authmod.FailLimit()
         self.xc_fails = authmod.FailLimit()   # app password retries never lock the web sign-in
         self.pin_fails = authmod.FailLimit()  # profile PINs, by address and by device; a sign-in never clears it
+        self.links = authmod.Links()
+        self.link_starts = authmod.FailLimit()   # every link a TV starts counts, by address
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
         self.refresh_lock = threading.Lock()
         self.refresh_results = {}   # provider id -> last result dict
@@ -1290,6 +1293,9 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/me", "h_client_me", "viewer"),
         ("GET", r"/client/v1/profiles", "h_client_profiles", "viewer"),
         ("POST", r"/client/v1/profiles/select", "h_client_profiles_select", "viewer"),
+        ("POST", r"/client/v1/link/start", "h_client_link_start", "open"),
+        ("POST", r"/client/v1/link/poll", "h_client_link_poll", "open"),
+        ("POST", r"/client/v1/link/approve", "h_client_link_approve", "viewer"),
         ("GET", r"/api/audit", "h_audit", "admin"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
@@ -1887,8 +1893,9 @@ class Handler(BaseHTTPRequestHandler):
         return {"users": self.app.users.list()}
 
     def _sign_out(self, name):
-        """End the account's sessions and devices."""
+        """End the account's sessions, devices and the links it approved."""
         self.app.sessions.end_user(name)
+        self.app.links.end_user(name)   # before the devices: a link collected meanwhile is one of them
         self.app.devices.end_user(name)
 
     def h_users_password(self, name):
@@ -1998,6 +2005,8 @@ class Handler(BaseHTTPRequestHandler):
     def _check_pin(self, name, pin):
         """403 unless pin is the profile's. A wrong one counts for the address and for the device, each on its own: a
         new device or another address gives no new tries, and neither does a right PIN in between."""
+        if pin is None:
+            raise ApiError(403, "This profile needs its PIN.")
         fails, held = self.app.pin_fails, []
         for key in [self.client_address[0]] + (["device " + self.device["id"]] if self.device else []):
             if not fails.reserve(key):
@@ -2011,19 +2020,24 @@ class Handler(BaseHTTPRequestHandler):
         for key in held:
             fails.refund(key)
 
+    def _profile(self, name):
+        """The account called name, when it can have a device."""
+        name = self.app.users.find_name(name)
+        profile = next((u for u in self.app.users.detail() if u["name"] == name), None)
+        if not profile:
+            raise not_found("no such profile")
+        if not authmod.role_at_least(profile["role"], "viewer"):
+            raise ApiError(403, "your account cannot do this")
+        return profile
+
     def h_client_profiles_select(self):
         """Switch this device to another profile, or at home give a device without a token its first one. Refusals
         are 403: a 401 would tell the app that its token is gone."""
         self._need_device_or_home()
         body = self._body_object(limit=64 * 1024)
         users, devices, device = self.app.users, self.app.devices, self.device
-        name = users.find_name(body.get("name"))
-        profile = next((u for u in users.detail() if u["name"] == name), None)
-        if not profile:
-            raise not_found("no such profile")
-        role = profile["role"]
-        if not authmod.role_at_least(role, "viewer"):
-            raise ApiError(403, "your account cannot do this")
+        profile = self._profile(body.get("name"))
+        name, role = profile["name"], profile["role"]
         if not device:
             kind = body.get("kind", "home")
             try:
@@ -2031,9 +2045,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 raise bad_request(str(exc))
         if profile["pin"]:
-            if body.get("pin") is None:
-                raise ApiError(403, "This profile needs its PIN.")
-            self._check_pin(name, body["pin"])
+            self._check_pin(name, body.get("pin"))
         elif device and not authmod.role_at_least(device["cap"], role):
             raise ApiError(403, "This device cannot switch to that profile.")
         out = {}
@@ -2047,6 +2059,63 @@ class Handler(BaseHTTPRequestHandler):
             devices.revoke(device_id)
             raise ApiError(403, "This profile was just changed. Sign in again.")
         return dict(out, device_id=device_id, user=name, role=role)
+
+    def h_client_link_start(self):
+        if not self.app.link_starts.attempt(self.client_address[0]):   # before the body, like _login_body
+            raise ApiError(429, "Too many codes. Try again in 15 minutes.")
+        body = self._body_object(limit=4096)
+        if self.app.users.empty():
+            raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
+        kind = body.get("kind")
+        try:
+            name = self.app.devices.check(body.get("device_name"), kind)
+        except ValueError as exc:
+            raise bad_request(str(exc))
+        link = self.app.links.start(name, kind)
+        if not link:
+            raise ApiError(429, "Too many devices are waiting to be linked. Try again in 10 minutes.")
+        self._audit("link_started", name=name, kind=kind)
+        return link
+
+    def h_client_link_poll(self):
+        def create(user, name, kind, cap):
+            role = self.app.users.role(user)
+            if not authmod.role_at_least(role, "viewer"):
+                return "expired"
+            device_id, token = self.app.devices.create(user, name, kind, cap)
+            self.user = user
+            self._audit("device_added", name=name, kind=kind)
+            return {"token": token, "device_id": device_id, "user": user, "role": authmod.lower_role(role, cap)}
+        answer = self.app.links.poll(self._body_object(limit=4096).get("device_code"), create)
+        return {"status": answer} if isinstance(answer, str) else answer
+
+    def h_client_link_approve(self):
+        """Link the device that shows user_code to the caller's account. A browser at home has no account (it is
+        "local"), so it names one, under the rules of a profile pick."""
+        body = self._body_object(limit=4096)
+        user, own = self.user, self.role
+        if self.trusted:
+            if not body.get("name"):
+                raise bad_request("Choose the account this device is for.")
+            profile = self._profile(body["name"])
+            user, own = profile["name"], profile["role"]
+        role = own if body.get("role") is None else body["role"]
+        if role not in authmod.ROLES:
+            raise bad_request("A role is one of %s." % ", ".join(authmod.ROLES))
+        if not authmod.role_at_least(own, role):
+            raise ApiError(403, "A device can have at most the account's own role.")
+        if self.trusted and profile["pin"]:
+            self._check_pin(user, body.get("pin"))
+        fails, address = self.app.fails, self.client_address[0]
+        if not fails.reserve(address):
+            raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
+        device = self.app.links.approve(body.get("user_code"), user, role)
+        if not device:
+            self._audit("link_failed")
+            raise ApiError(403, "That code is wrong or has expired.")
+        fails.refund(address)   # not clear(): linking a device of one's own must give no new password tries
+        self._audit("link_approved", name=device[0], kind=device[1], role=role, account=user)
+        return {"device_name": device[0], "kind": device[1], "user": user, "role": role}
 
     def h_audit(self):
         try:
