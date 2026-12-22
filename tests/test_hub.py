@@ -566,6 +566,191 @@ class HubTests(unittest.TestCase):
         self.assertEqual(h.status(), [])
         self.assertTrue(all(l["used"] == 0 for l in h.line_status()))
 
+class PassthroughSwitchProbeTest(unittest.TestCase):
+    """With transcoding off Switch probes the other stream's format first, and stays on the stream playing when
+    the player would freeze on it (another codec, resolution, frame rate or audio format)."""
+
+    CUR = {"video": "H.264 · 1920x1080 · 59.94 fps · 4.1 Mbps", "audio": "AAC-LC · 48 kHz stereo · 96 kbps"}
+    SAME = {"video": "H.264 · 1920x1080 · 59.94 fps · 3.2 Mbps", "audio": "AAC-LC · 48 kHz stereo · 128 kbps"}
+    DIFF = {"video": "H.265 · 1920x1080 · 50 fps · 3.2 Mbps", "audio": "AAC-LC · 48 kHz stereo · 128 kbps"}
+
+    def setUp(self):
+        hubmod.RESTART_DELAY = 0.05
+
+    def _cfg(self, *providers):
+        providers = providers or (provider("p1", 1), provider("p2", 1))
+        return config(list(providers), [channel(1, [("p1", "a"), ("p2", "b")])], transcode="off")
+
+    def _open(self, cfg, probe, reading=True):
+        eng = EngineCommand()
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=eng, stream_probe=probe)
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        r = Reader(s)
+        if reading:
+            r.start()
+            self.addCleanup(r.stop)
+            self.assertTrue(wait_for(lambda: s.proc is not None and r.bytes > 0))
+        s.had_video = True
+        s.input_fmt = dict(self.CUR)
+        return h, eng, s
+
+    def _spy(self):
+        """A probe that records its calls and answers a matching format. A spy, not a probe that raises: Hub.switch
+        treats a raise as a failed probe and switches anyway, so a raising probe cannot prove one was never called."""
+        calls = []
+
+        def probe(fmt, url, route):
+            calls.append((fmt, url, route))
+            return dict(self.SAME)
+        return probe, calls
+
+    def test_a_matching_stream_switches(self):
+        calls = []
+
+        def probe(fmt, url, route):
+            calls.append((fmt, url, route))
+            return dict(self.SAME)
+
+        h, eng, s = self._open(self._cfg(), probe)
+        h.switch(1, 0, "p2", "b")
+        self.assertEqual(calls, [("hls", "fake://p2/l1/b", "")])
+        self.assertEqual(s.cur_key, ("p2", "b"))
+        self.assertTrue(wait_for(lambda: eng.count() == 2))
+
+    def test_a_different_stream_is_not_switched_to_and_its_line_is_free_again(self):
+        h, eng, s = self._open(self._cfg(), lambda *a: dict(self.DIFF))
+        with self.assertRaisesRegex(ValueError, "would freeze"):
+            h.switch(1, 0, "p2", "b")
+        self.assertEqual(s.cur_key, ("p1", "a"))
+        self.assertFalse(s.closed)
+        used = {(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()}
+        self.assertEqual(used, {("p1", "l1"): 1, ("p2", "l1"): 0})
+        time.sleep(0.2)
+        self.assertEqual(eng.count(), 1)   # the engine was never restarted
+
+    def test_a_stream_that_cannot_be_probed_is_switched_to_and_credentials_are_masked(self):
+        from app import streamprobe
+
+        def probe(fmt, url, route):
+            raise streamprobe.ProbeError("HTTP 509 at http://host/live/theuser/thesecret/7.ts")
+
+        h, _, s = self._open(self._cfg(), probe)
+        with self.assertLogs("coax.hub", level="WARNING") as caught:
+            h.switch(1, 0, "p2", "b")
+        said = "\n".join(caught.output)
+        self.assertIn("without a format check", said)
+        self.assertIn("HTTP 509", said)
+        self.assertNotIn("thesecret", said)
+        self.assertEqual(s.cur_key, ("p2", "b"))
+
+    def test_a_stream_that_describes_nothing_is_switched_to_with_a_warning(self):
+        h, _, s = self._open(self._cfg(), lambda *a: {})
+        with self.assertLogs("coax.hub", level="WARNING") as caught:
+            h.switch(1, 0, "p2", "b")
+        self.assertIn("described no video or audio", "\n".join(caught.output))
+        self.assertEqual(s.cur_key, ("p2", "b"))
+
+    def test_the_probe_uses_the_route_the_new_stream_will_leave_by(self):
+        from app import egress as egressmod
+
+        cfg = self._cfg()
+        cfg["egress"] = egressmod.default_settings() | {
+            "enabled": True, "default_endpoint": "warp",
+            "endpoints": [egressmod.default_endpoint() | {"id": "warp", "socks": "127.0.0.1:1082"}]}
+        routes = []
+
+        def probe(fmt, url, route):
+            routes.append(route)
+            return dict(self.SAME)
+
+        h, _, s = self._open(cfg, probe)
+        h.switch(1, 0, "p2", "b")
+        self.assertEqual(routes, ["127.0.0.1:1082"])
+
+    def test_transcoding_on_never_probes(self):
+        cfg = config([provider("p1", 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])
+        probe, calls = self._spy()
+        h, _, s = self._open(cfg, probe)
+        h.switch(1, 0, "p2", "b")
+        self.assertEqual(s.cur_key, ("p2", "b"))
+        self.assertEqual(calls, [], "probed while transcoding is on")
+
+    def test_a_provider_that_transcodes_on_input_never_probes(self):
+        p2 = dict(provider("p2", 1), transcode_input=True)
+        probe, calls = self._spy()
+        h, _, s = self._open(self._cfg(provider("p1", 1), p2), probe)
+        h.switch(1, 0, "p2", "b")
+        self.assertEqual(s.cur_key, ("p2", "b"))
+        self.assertEqual(calls, [], "probed while the new engine transcodes")
+
+    def test_before_any_video_never_probes(self):
+        probe, calls = self._spy()
+        h, _, s = self._open(self._cfg(), probe, reading=False)
+        s.had_video = False
+        h.switch(1, 0, "p2", "b")
+        self.assertEqual(s.cur_key, ("p2", "b"))
+        self.assertEqual(calls, [], "probed before the player set its decoders up")
+
+    def test_with_no_probed_format_now_never_probes(self):
+        probe, calls = self._spy()
+        h, _, s = self._open(self._cfg(), probe, reading=False)
+        s.input_fmt = {}
+        h.switch(1, 0, "p2", "b")
+        self.assertEqual(s.cur_key, ("p2", "b"))
+        self.assertEqual(calls, [], "probed with nothing to compare against")
+
+    def test_switching_to_the_stream_playing_never_probes(self):
+        probe, calls = self._spy()
+        h, _, s = self._open(self._cfg(), probe, reading=False)
+        h.switch(1, 0, "p1", "a")
+        self.assertEqual(s.cur_key, ("p1", "a"))
+        self.assertEqual(calls, [], "probed its own stream")
+
+    def test_disabling_the_playing_stream_stays_when_the_next_would_freeze(self):
+        # Two lines: the format is read on the spare one, never on the line playing.
+        cfg = config([provider("p1", 1, 1)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
+        h, _, s = self._open(cfg, lambda *a: dict(self.DIFF))
+        cfg["channels"][0]["streams"][0]["disabled"] = True
+        self.assertIn("still playing: Stream b was not switched to", h.feed_disabled(1, "p1", "a"))
+        self.assertEqual(s.cur_key, ("p1", "a"))
+        self.assertFalse(s.closed)
+
+    def test_a_single_line_switch_is_never_probed(self):
+        # One line, playing: a sample would be a second connection on it, which a provider answers 509 to or, worse,
+        # drops the playing stream for. The switch goes ahead unchecked, as it did before the probe existed.
+        def probe(*a):
+            raise AssertionError("probed on the line that is playing")
+
+        cfg = config([provider("p1", 1)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
+        h, _, s = self._open(cfg, probe)
+        with self.assertLogs("coax.hub", level="INFO") as caught:
+            h.switch(1, 0, "p1", "b")
+        self.assertEqual(s.cur_key, ("p1", "b"))
+        self.assertIn("without a format check", "\n".join(caught.output))
+        used = {(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()}
+        self.assertEqual(used, {("p1", "l1"): 1})   # the session's own line, nothing else taken
+
+    def test_the_spare_line_is_read_and_given_back(self):
+        # Switching within one provider keeps the line playing, so the format is read on the provider's spare line,
+        # held for the length of the read so a tune cannot take it meanwhile, and given back afterwards.
+        calls = []
+
+        def probe(fmt, url, route):
+            calls.append((fmt, url, route))
+            self.assertEqual({(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()},
+                             {("p1", "l1"): 1, ("p1", "l2"): 1}, "the spare line is held while it is read")
+            return dict(self.SAME)
+
+        cfg = config([provider("p1", 1, 1)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
+        h, _, s = self._open(cfg, probe)
+        h.switch(1, 0, "p1", "b")
+        self.assertEqual(calls, [("hls", "fake://p1/l2/b", "")])
+        self.assertEqual((s.provider_id, s.line_id, s.cur_key), ("p1", "l1", ("p1", "b")))
+        self.assertEqual({(l["provider_id"], l["line_id"]): l["used"] for l in h.line_status()},
+                         {("p1", "l1"): 1, ("p1", "l2"): 0})
+
+
 if __name__ == "__main__":
     unittest.main()
 

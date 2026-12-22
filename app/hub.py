@@ -841,10 +841,11 @@ class VodHold:
 
 
 class Hub:
-    def __init__(self, get_config, stream_url=None, engine_command=None):
+    def __init__(self, get_config, stream_url=None, engine_command=None, stream_probe=None):
         self._get_config = get_config
         self._stream_url = stream_url or _default_stream_url
         self._engine_command = engine_command or default_engine_command
+        self._probe_stream = stream_probe   # None: app.streamprobe.describe (a stream's format before a Switch)
         self._lock = threading.Lock()   # guards _slots and _sessions (ah4c tunerLock)
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
@@ -2315,6 +2316,74 @@ class Hub:
                 with self._lock:
                     self._drop_locked(s, new_key)
             raise ValueError("this lineup is sent to Channels DVR as HLS, and that stream only plays as MPEG-TS")
+        # With transcoding off a player sets its decoders up for the first stream it receives: another stream with
+        # another codec, resolution, frame rate or audio format freezes Channels on the switch until the channel is
+        # retuned. Probe the other stream first and stay on the stream playing when it does not match.
+        cur = (str(s.cur_key[0]), str(s.cur_key[1])) if s.cur_key else None
+        moved = expect_cur is not None and cur != (str(expect_cur[0]), str(expect_cur[1]))
+        playing = dict(s.input_fmt or {})   # as it is now: a retune or failover during the probe clears it
+        if (not s.closed and not moved and cur != (provider_id, stream_id) and s.had_video and playing
+                and not s.tc_preset and not _tc_preset(cfg, provider)):
+            from app import streamprobe
+            probe = self._probe_stream or streamprobe.describe
+            # A probe is a read, and a read never takes a connection from a line in use: the sample goes out on a
+            # line of its own. That is the line this switch took when nobody holds it, or a spare line of the
+            # provider when the switch keeps the one playing. A provider with no other line is not probed at all
+            # (a second connection on the line playing is a 509 at best, and can drop the stream), and neither is
+            # a switch whose line came from stopping a watch: a viewer is never stopped for a test.
+            spare, held = None, False
+            if not same and not reuse and not evicted:
+                spare = line                     # taken for this switch: nobody is playing on it
+            elif same and not evicted:
+                with self._lock:
+                    spare = next((l for l in self._lines(provider, stream_id)
+                                  if str(l.get("id")) != str(s.line_id) and self._free_locked(provider, l)), None)
+                    if spare is not None:        # held while it is read, so a tune cannot take it meanwhile
+                        self._hold_locked(s, (provider_id, spare.get("id")))
+                        held = True
+            probe_url = None
+            if spare is not None:
+                try:
+                    probe_url = url if spare is line else self._stream_url(provider, spare, stream_id)
+                except Exception:  # noqa: BLE001 - an address that cannot be built is a probe not taken
+                    probe_url = None
+            if probe_url is None:
+                if spare is not None:
+                    reason = "its address could not be built"
+                elif reuse:
+                    reason = "the line it would reuse is in use and no other line is free"
+                else:
+                    reason = "its line is in use and no other line is free"
+                log.info("[%s] switching to stream %s without a format check: %s", s.name, stream_id, reason)
+            else:
+                target, problem = None, None
+                try:
+                    with self._lock:
+                        route = self._backup_route_locked(s, provider, cfg)
+                    target = probe(fmt, probe_url, route)
+                except Exception as exc:  # noqa: BLE001 - a probe that failed says nothing about the format
+                    err = _redact(str(exc) or type(exc).__name__)
+                    problem = "its format could not be read (%s)" % (err if len(err) <= 160 else err[:157] + "...")
+                finally:
+                    if held:
+                        with self._lock:
+                            self._drop_locked(s, (provider_id, spare.get("id")))
+                if problem is None and (not isinstance(target, dict)
+                                        or not (target.get("video") or target.get("audio"))):
+                    problem = "its format could not be read (it described no video or audio)"
+                if problem is None and not streamprobe.same(playing, target):
+                    # Only a format another stream really sends stops the Switch: a probe that could not read it
+                    # (a busy answer while the line plays, a sample ffprobe could not open) still switches, as before.
+                    msg = ("Stream %s was not switched to: it sends %s, compared with %s on stream %s; with "
+                           "transcoding off the picture would freeze" %
+                           (stream_id, streamprobe.text(target), streamprobe.text(playing), s.stream_id))
+                    log.info("[%s] stayed on stream %s: %s", s.name, s.stream_id, msg)
+                    if not same and not reuse:
+                        with self._lock:
+                            self._drop_locked(s, new_key)
+                    raise ValueError(msg)
+                if problem is not None:
+                    log.warning("[%s] switching to stream %s without a format check: %s", s.name, stream_id, problem)
         msg = why or "Switched to stream %s by hand" % stream_id
         # The session lock keeps the copy loop from starting an engine on the old address meanwhile: an engine
         # it already started is in s.proc and gets stopped below, a later one starts on the new address.
@@ -2441,8 +2510,11 @@ class Hub:
                 said.append(self.switch(s.channel_id, s.instance, target[0], target[1],
                                         "Stream %s was disabled; switched to stream %s" % (key[1], target[1]),
                                         session=s, expect_disabled=key))
-            except (LookupError, ValueError) as exc:
+            except LookupError as exc:
                 log.warning("[%s] could not leave disabled stream %s: %s", s.name, key[1], exc)
+            except ValueError as exc:   # still playing it: the Status card says why
+                log.warning("[%s] could not leave disabled stream %s: %s", s.name, key[1], exc)
+                said.append("It is still playing: %s" % exc)
         return " ".join(said) or None
 
     def _best_own(self, ch, providers, skip=()):

@@ -384,7 +384,32 @@ class HubWatchTests(unittest.TestCase):
         s.close()
 
 
-    def test_switch_never_moves_a_new_connection_that_took_the_instance_during_its_wait(self):
+    def test_a_switch_that_stopped_a_watch_is_not_format_checked(self):
+        # The only line of the target provider was a watch's, so the Switch stopped it to take the line. A probe
+        # would then spend a viewer's stream on a test, and a refused Switch would leave that watch gone for
+        # nothing: the format is read on a line that was idle, never on one freed by stopping someone.
+        cfg = config([provider("p2", 1), provider("p3", 1)], [channel(1, [("p2", "b"), ("p3", "c")])],
+                     transcode="off")
+        probed = []
+
+        def probe(fmt, url, route):
+            probed.append(url)
+            return {}
+
+        h = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand(), stream_probe=probe)
+        s = h.open("uuid-1", "ip", "ua")
+        self.assertIsNotNone(s)
+        s.had_video = True
+        s.input_fmt = {"video": "H.264 · 1920x1080 · 59.94 fps", "audio": "AAC-LC · 48 kHz stereo"}
+        w = h.open_watch("p3", "z", "Cat Court", "ip", "ua")
+        self.assertIsNotNone(w)
+        h.switch(1, 0, "p3", "c")
+        self.assertEqual(w.reason, "taken")
+        self.assertEqual(s.cur_key, ("p3", "c"))
+        self.assertEqual(probed, [], "a watch was stopped: the switch is not checked")
+        s.close()
+
+
         # The Switch stops a watch on the target provider; while it waits, the DVR connection leaves and a new one on
         # the same channel gets the same instance number. The Switch was for the old one: the new one keeps playing.
         cfg = config([provider("p1", 1), provider("p2", 1)], [channel(1, [("p1", "a"), ("p2", "b")])])

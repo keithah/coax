@@ -45,6 +45,9 @@ app/
   snapshots.py       backups of /data as .tar.gz (daily, manual, restore); old .json backups still restore
   cleanup.py         daily removal of stale engine files, orphaned caches and guide indexes
   names.py           strips provider prefixes (US|, [US], NFL| ...) from names; always on
+  streamprobe.py     probes another stream's format before a Switch with transcoding off (one HLS segment or a
+                     short MPEG-TS sample through fmtprobe); a different codec, resolution, frame rate or
+                     audio format is refused so the picture does not freeze
   vod.py             video on demand: items created through Channels DVR's API, TMDB matching, labels
   vodproxy.py        /vod/... passthrough for those files: one provider connection per play, a hub line slot
   plexserver/        coax's own Plex server (port 32499) for on demand titles sent to Plex (WonkVOD design, MIT)
@@ -348,7 +351,13 @@ threads). `hlsloop.py` is the recommended path.
   - Any change here: run the candidate command for a few seconds offline on real data of the affected feed
     before it reaches a live server (`-map 0:a:0` with a short probe crash-looped a live stream).
 - **Provider format:** `fmtprobe.py` reads the incoming stream once per stream and the engine logs
-  `provider format: {json}`; the hub turns it into the card's "From provider" line.
+  `provider format: {json}`; the hub turns it into the card's "From provider" line. With transcoding off a
+  Switch probes the other stream's format first (`streamprobe.py`) and keeps playing when it differs from the
+  stream playing now; a probe that cannot read it still switches. The sample is a read, so it goes out on a line
+  of its own: the line the switch took when nobody holds it, or a spare line of the provider when the switch keeps
+  the one playing (held for the read and given back). A provider with no other line is not probed at all (a second
+  connection on the line playing is a 509 at best, and can drop the stream), and neither is a switch whose line
+  came from stopping a watch: a viewer is never stopped for a test.
 - **Encoder restarts** (refill edges and stream switches with transcoding on) wait for the next keyframe
   (`kfo`, `iskey` reads H.264/HEVC NAL units itself; providers often do not mark keyframes) and correct the
   audio lead (`avlead`, `eofs`), so audio and video start together.

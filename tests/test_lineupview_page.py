@@ -1054,42 +1054,6 @@ return [unknown, unread, known];""")
         self.assertEqual(got, [True, False, True])
 
     def test_auto_number_uses_refreshed_lineup_settings(self):
-        # Round 39: another browser gave the lineup a start number while this dialog was open:
-        # the refreshed settings (positional) stop the stale holder at that number blocking.
-        chans = [{"id": 1, "number": "20", "lineups": ["main"]}, {"id": 3, "number": "", "lineups": ["main"]}]
-        setup = """
-const calls = [];
-const channels = %s;
-const okBtn = { onclick: null };
-const stubs = { "#anLineup": { value: "" }, "#anShared": { textContent: "" }, "#anStart": { value: "20" },
-  "#anStep": { value: "1" }, "#anOnly": { checked: false }, "[data-ok]": okBtn };
-const $ = (sel) => stubs[sel];
-const openModal = () => ({ el: { addEventListener() {} }, close() { this.closed = true; } });
-const switchHtml = () => "";
-const icon = () => "";
-const esc = String;
-const busy = async (b, fn) => { await fn(); };
-const shownUnder = () => "";
-const sorter = () => () => 0;
-const toast = (...a) => calls.push(["toast", ...a]);
-const toastError = (...a) => calls.push(["toastError", ...a]);
-const api = { autonumber: async (b) => { calls.push(["autonumber", b]); return { numbers: { 3: "20" } }; },
-              listChannels: async () => channels };
-const loadLineups = async () => [{ id: "main", name: "Main", channels: [1, 3], start_number: 100, enabled: true }];
-const visibleChannels = () => channels;
-const lineupsOf = (c) => c.lineups || [];
-const chById = (id) => channels.find((c) => c.id === id);
-const renderRows = () => {}, loadView = () => {};
-let S = { selected: new Set([3]), lineup: "", filter: "all", q: "", tab: "dvr", view: null,
-  lineups: [{ id: "main", channels: [1, 3] }], channels, offLineups: new Set(), pending: new Map() };
-""" % json.dumps(chans) + grab("setLineups") + grab("positionalLineups") + grab("autoNumberNear") + grab("autoNumberModal")
-        got = self.run_js_async(setup, """
-autoNumberModal();
-await okBtn.onclick({ currentTarget: okBtn });
-return [S.lineups[0].start_number, calls.filter((c) => c[0] === "autonumber")];""")
-        self.assertEqual(got, [100, [["autonumber", {"start": 20, "step": 1, "ids": [3], "only_enabled": False}]]])
-
-    def test_auto_number_uses_refreshed_lineup_settings(self):
         # Round 40: another browser gave the lineup a start number while this dialog was open:
         # the refreshed settings (positional) stop the stale holder at 20 blocking the save.
         chans = [{"id": 1, "number": "20", "lineups": ["main"]}, {"id": 3, "number": "", "lineups": ["main"]}]
