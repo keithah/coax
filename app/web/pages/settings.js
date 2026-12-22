@@ -1972,8 +1972,13 @@ document.addEventListener("visibilitychange", () => {
   setTimeout(() => { if (root.isConnected) loadDevices(); }, 4000);
 });
 
-function accountDialog(name) {
-  const first = !$("#acList .ac-row", root);   // the first account is an admin: nobody else could manage coax from outside
+async function addAccount(btn) {
+  let accounts;
+  try { ({ accounts } = await busy(btn, () => api.users())); } catch (e) { toastError("Could not read the accounts", e); return; }
+  accountDialog(null, !accounts.length);
+}
+
+function accountDialog(name, first) {   // first: the first account is an admin, nobody else could manage coax from outside
   const m = openModal({
     title: name ? `New password for ${name}` : "Add account",
     body: `<form class="stack" style="gap:14px" id="acForm" novalidate>
@@ -2186,7 +2191,8 @@ document.addEventListener("click", async (e) => {
     try { await api.deleteUser(name); loadAccounts(); loadDevices(); tunnelAccounts(); } catch (err) { toastError("Delete failed", err); }
     return;
   }
-  accountDialog(t.dataset.acpass ?? null);
+  if (t.dataset.acpass != null) return accountDialog(t.dataset.acpass);
+  addAccount(t);
 });
 
 // Transcoding off: Channels DVR plays an HDHomeRun channel straight from the tuner, so it has no failover to backups.

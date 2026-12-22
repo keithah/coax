@@ -1415,6 +1415,23 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
                   "console.log(JSON.stringify(out)); })();")
         self.assertEqual(got, [[["draw", "http://new:7780"]], [["draw", "http://new:7780"], ["load"]]])
 
+    def test_the_first_account_is_known_from_the_server_not_the_rows(self):
+        js = source("settings.js")
+        fn = "".join(re.search(r"^(async )?function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in ("addAccount", "accountDialog"))
+        got = run("""const root = {}, out = [], $ = () => null, icon = () => "", esc = String;   // no row is drawn yet
+const roleOptions = (role) => role, toastError = (title) => out.push(title);
+const openModal = (m) => { out.push(/id="acRole" disabled/.test(m.body)); throw new Error("opened"); };
+let answer;
+const api = { users: async () => answer() };
+%s
+(async () => {
+  for (answer of [() => ({ accounts: [{ name: "Keith" }] }), () => ({ accounts: [] }), () => { throw new Error("offline"); }]) {
+    try { await addAccount({}); } catch (e) { if (e.message !== "opened") throw e; }
+  }
+  console.log(JSON.stringify(out));
+})();""" % ("const busy = async (el, fn) => fn();" + fn))
+        self.assertEqual(got, [False, True, "Could not read the accounts"])
+
     def test_access_switches_are_sent_only_when_changed_here(self):
         """And taken from every answer: a page left open from before a change must not undo it, at its second save either."""
         js = source("settings.js")
