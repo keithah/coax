@@ -4,10 +4,13 @@ docs/client-api/openapi.yaml is the contract and tests/fixtures/clientapi holds 
 a route here.
 """
 import base64
+import hmac
 import json
 import logging
 import os
+import re
 import secrets
+import time
 import uuid
 
 from app import VERSION
@@ -18,6 +21,7 @@ from app.config import atomic_write
 log = logging.getLogger("coax.clientapi")
 
 API = 1
+MEDIA_FOR = 6 * 3600   # a media token's life
 
 
 def identity(data_dir):
@@ -43,6 +47,29 @@ def identity(data_dir):
     except OSError as exc:
         log.error("cannot save server.json, the server id changes at the next start: %s", exc)
     return made
+
+
+def mint(key, device_id, channel):
+    """The t= of one channel's playlist and segment addresses, for a player that cannot send the device's token.
+    key is identity()'s, channel the uuid in the address."""
+    text = b"%s|%s|%d" % (device_id.encode(), channel.encode(), time.time() + MEDIA_FOR)
+    mac = hmac.digest(base64.b64decode(key), text, "sha256")
+    return base64.urlsafe_b64encode(text + b"|" + mac).decode("ascii").rstrip("=")
+
+
+def media_device(key, token, channel):
+    """The id of the device a t= was made for, or None: not one of coax's, expired, or another channel's."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", token):   # b64decode skips what is not base64, and playlists repeat it
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+    except ValueError:
+        return None
+    text, mac = raw[:-33], raw[-33:]
+    if not hmac.compare_digest(mac, b"|" + hmac.digest(base64.b64decode(key), text, "sha256")):
+        return None
+    device_id, uid, expiry = text.decode().split("|")
+    return device_id if uid == channel and time.time() < int(expiry) else None
 
 
 def server_info(server_id, cfg, accounts, tunnel):

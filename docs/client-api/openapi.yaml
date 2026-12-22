@@ -12,6 +12,11 @@ info:
     Authorization header to `/client/v1/server`, `/client/v1/login`, `/client/v1/link/start` and
     `/client/v1/link/poll`.
 
+    A clear stream's address (`kind` hls or ts) takes the same header. For a player that cannot send it with every
+    request (AirPlay), ask an hls address with the header and `?t=1`: the playlists then carry a `t=` of their own in
+    every variant, init and segment address, and those need no header. It is good for that channel only, for 6 hours
+    and as long as the device is signed in: load the address with `?t=1` again before that. Treat it as a secret.
+
     Every error is JSON: `{"error": "<what went wrong>"}`. Ignore keys you do not know: new ones can be added.
 servers:
   - url: http://coax.local:7780
@@ -508,7 +513,7 @@ components:
       required: [kind, url, is_realtime]
       properties:
         kind: {type: string, enum: [hls, ts]}
-        url: {type: string}
+        url: {type: string, description: "Needs the device's token. An hls one takes `?t=1`, see the top."}
         is_realtime: {type: boolean}
     DrmStream:
       type: object

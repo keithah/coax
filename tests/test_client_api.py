@@ -2,21 +2,27 @@
 request; the client repos copy them, so a live answer must have exactly their keys."""
 import base64
 import json
+import logging
 import os
 import re
 import shutil
 import stat
 import tempfile
+import time
 import types
 import unittest
+import urllib.parse
 from unittest import mock
 
 from app import VERSION
 from app import audit
 from app import auth
 from app import clientapi
+from app import main
 from app import server as servermod
+from app.providers import net
 from tests.test_auth_server import remote
+from tests.test_hdhomerun import BRIDGE_URL, BridgeHlsCase
 from tests.test_pvr_api import FAIRPLAY, PvrChannelsCase, _channel, _prog
 from tests.test_server_api import ApiTestCase
 
@@ -530,6 +536,133 @@ class HomeSignInTests(ClientApiCase):
         self.switch(False)
         self.store.replace(dict(old, access={"require_signin_at_home": True}))
         self.assertIs(self.store.get()["access"]["require_signin_at_home"], False)
+
+
+class MediaTokenTests(ClientApiCase, BridgeHlsCase):
+    """The t= of playlist and segment addresses, for players that cannot send the device's token."""
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.store_dir, "init.mp4"), "wb") as f:
+            f.write(b"INIT")
+        self.state["init"] = True
+        text = ('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",URI="a0.m3u8"\n'
+                '#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n')
+        upstream = mock.Mock(spec=["iter_content", "close"])
+        upstream.iter_content.side_effect = lambda *a, **k: iter([text.encode()])
+        patch = mock.patch.object(net, "get", return_value=upstream)
+        patch.start()
+        self.addCleanup(patch.stop)
+        login = self.login()[1]
+        self.token, self.device_id = login["token"], login["device_id"]
+
+    def get(self, path, token=None):
+        status, body = self.request("GET", path, headers={"Authorization": "Bearer " + token} if token else None)[:2]
+        return status, body.decode() if isinstance(body, bytes) else body
+
+    def follow(self, path, token=None):
+        """(master, variant, [every address in them]) from the playlists' own addresses, token on the master only."""
+        status, master = self.get(path, token)
+        self.assertEqual(status, 200, master)
+        at = urllib.parse.urljoin(path, master.splitlines()[-1])
+        status, variant = self.get(at)
+        self.assertEqual(status, 200, variant)
+        files = re.findall(r'^seg/.*|(?<=URI=")[^"]*', variant, re.M)
+        self.assertEqual(len(files), 3)
+        return master, variant, [at] + [urllib.parse.urljoin(at, f) for f in files]
+
+    def mint(self):
+        return clientapi.mint(self.app.identity["key"], self.device_id, "u1")
+
+    def test_a_player_without_headers_plays(self):
+        with remote():
+            master, _variant, found = self.follow("/stream/u1.m3u8?t=1", self.token)
+            self.assertEqual(len({a.partition("?t=")[2] for a in found}), 1)   # segments keep their address
+            self.assertEqual([self.get(a) for a in found[1:]], [(200, "INIT"), (200, "SEG104"), (200, "SEG105")])
+            token = found[0].partition("?t=")[2]
+            again = self.follow("/stream/u1.m3u8?t=" + token)   # an AirPlay receiver given the master itself
+            self.assertEqual(again[2], found)
+            # A player that sends the header as well gets the same segment addresses.
+            self.assertEqual(self.get(found[0], self.token)[1], again[1])
+        # The source's own rendition never gets coax's token.
+        self.assertIn('URI="%s"' % urllib.parse.urljoin(BRIDGE_URL, "a0.m3u8"), master)
+        self.assertNotIn(self.token, master)
+
+    def test_only_when_a_device_asks(self):
+        with remote():
+            status, master = self.get("/stream/u1.m3u8", self.token)
+            self.assertEqual((status, "t=" in master), (200, False))
+            for path in ("/stream/u1.m3u8?t=1", "/stream/u1.m3u8", "/stream/u1/variant.m3u8?t=1", "/stream/u1/seg/104.ts"):
+                self.assertEqual(self.get(path)[0], 401, path)
+
+    def test_at_home_nothing_changes(self):
+        for signs_in in (False, True):
+            self.store.update(lambda cfg: cfg.update(access={"require_signin_at_home": signs_in}))
+            for query in ("", "?t=1", "?t=" + self.mint()[:-9]):   # one that ran out plays on, as any machine
+                master, variant, found = self.follow("/stream/u1.m3u8" + query)
+                self.assertNotIn("t=", master + variant)
+                self.assertEqual([self.get(a)[0] for a in found], [200] * 4)
+
+    def test_it_is_good_for_one_channel_and_nothing_else(self):
+        query = "?t=" + self.mint()
+        self.assertEqual(self.get("/stream/u1/../../index.html")[0], 200)   # a page, which a prefix would have opened
+        with remote():
+            self.assertEqual(self.get("/stream/u1/seg/104.ts" + query)[0], 200)
+            for path in ("/stream/u2.m3u8", "/stream/u2.ts", "/stream/u2/seg/104.ts", "/stream/u1/../../index.html",
+                         "/stream/u1/../u2.ts", "/output/m3u/drm.m3u", "/pvr/v1/lineups", "/client/v1/me", "/api/config"):
+                self.assertEqual(self.get(path + query)[0], 401, path)
+            self.assertEqual(self.request("POST", "/stream/u1.ts" + query)[0], 401)
+
+    def test_ts_and_head(self):
+        self.hub.tune = lambda uuid, *a: (None, False)
+        with remote():
+            self.assertEqual(self.get("/stream/u1.ts?t=" + self.mint())[0], 503)   # let in, and the stub has no line
+            self.assertEqual(self.request("HEAD", "/stream/u1.ts?t=" + self.mint())[0], 200)
+            self.assertEqual(self.request("HEAD", "/stream/u1.ts")[0], 401)
+
+    def test_a_token_that_is_not_valid(self):
+        good, other = self.mint(), base64.b64encode(b"x" * 32).decode()
+        bad = [good[:20] + ("A" if good[20] != "A" else "B") + good[21:], good[:-4], good + "%0A", good + "!", "A", "%FF",
+               "A" * 80, clientapi.mint(other, self.device_id, "u1"),
+               clientapi.mint(self.app.identity["key"], "0" * 16, "u1")]
+        with remote():
+            for token in bad:
+                self.assertEqual(self.get("/stream/u1/seg/104.ts?t=" + token)[0], 401, token)
+            now = time.time()
+            with mock.patch.object(clientapi.time, "time", return_value=now + 6 * 3600 - 60):
+                self.assertEqual(self.get("/stream/u1/seg/104.ts?t=" + good)[0], 200)
+            with mock.patch.object(clientapi.time, "time", return_value=now + 6 * 3600 + 60):
+                self.assertEqual(self.get("/stream/u1/seg/104.ts?t=" + good)[0], 401)
+
+    def test_it_ends_with_the_device_and_the_account(self):
+        path = "/stream/u1/seg/104.ts?t=" + self.mint()
+        with remote():
+            self.assertEqual(self.get(path)[0], 200)
+            self.app.devices.revoke(self.device_id)
+            self.assertEqual(self.get(path)[0], 401)
+            self.device_id = self.login()[1]["device_id"]
+            path = "/stream/u1/seg/104.ts?t=" + self.mint()
+            self.assertEqual(self.get(path)[0], 200)
+            self.assertEqual(self.request("GET", "/client/v1/me")[0], 401)
+            self.app.users.delete("Sam")   # its device alone is left
+            self.assertEqual(self.get(path)[0], 401)
+
+    def test_the_log_never_has_it(self):
+        lines, handler = [], logging.Handler()
+        handler.emit = lambda record: lines.append(record.getMessage())
+        handler.addFilter(main._Redact())
+        log, level = servermod.log, servermod.log.level
+        log.addHandler(handler)
+        log.setLevel(logging.DEBUG)
+        try:
+            token = self.mint()
+            for path in ("/stream/u1.m3u8?t=", "/stream/u1/seg/104.ts?x=1&t="):
+                self.assertEqual(self.get(path + token)[0], 200)
+        finally:
+            log.removeHandler(handler)
+            log.setLevel(level)
+        text = "\n".join(lines)
+        self.assertIn("/stream/u1/seg/104.ts?x=1&t=********", text)
+        self.assertNotIn(token, text)
 
 
 if __name__ == "__main__":

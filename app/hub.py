@@ -114,6 +114,8 @@ _REDACT = [
     # The short Xtream form http://host:port/<user>/<pass>/<id>.ts that M3U playlists often use.
     (re.compile(r"(https?://[^/\s]+/)(?!(?:dvr|api|devices|providers|internal|stream|output|tms)/)[^/\s?]+/[^/\s?]+/"
                 r"(\d+(?:\.(?:ts|m3u8))?)(?=[\s?'\")]|$)"), r"\1********/********/\2"),
+    # The media token of coax's own stream addresses (clientapi.mint).
+    (re.compile(r"([?&]t=)[^&\s\"']+"), r"\1********"),
     # TheSportsDB v1 carries the API key in the URL path.
     (re.compile(r"(thesportsdb\.com/api/v1/json/)[^/\s]+/"), r"\1********/"),
     (re.compile(r"((?:username|user|password|pass|pwd|token|api_key|apikey|license_key)=)[^&\s'\")]+", re.I), r"\1********"),

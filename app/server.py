@@ -76,6 +76,8 @@ XC_PATHS = ("/player_api.php", "/get.php", "/xmltv.php")
 HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   # the first lineup, typed without a path
 XC_LIVE = r"/live/([^/]{1,200})/([^/]{1,200})/(\d+)(?:\.ts)?"
 DRM_LICENSE = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/license"   # a player's raw key request, no change
+# Where a media token (t=) counts, each form in full: "/stream/x/../../index.html" is the web UI.
+MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/init\.mp4)"
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
                "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve")
@@ -1521,7 +1523,8 @@ class Handler(BaseHTTPRequestHandler):
     def _identify(self):
         """Who is asking: a device by its token, local (LAN, Tailscale, loopback on the main port; no header is
         read) or a signed-in account. Sets self.user (None when not signed in), self.role (auth.ROLES), self.device
-        (None without a token), self.via and self.trusted (at home, let in without a sign-in)."""
+        (None without a token), self.via, self.trusted (at home, let in without a sign-in) and self.media_token (a
+        valid t= of this address, or "")."""
         if self.server.tunnel:
             self.via = "tunnel"
         elif authmod.is_local_ip(self.client_address[0]) \
@@ -1532,6 +1535,7 @@ class Handler(BaseHTTPRequestHandler):
             self.via = "local"
         else:
             self.via = "remote"
+        media = self._media_device()
         scheme, _, token = (self.headers.get("Authorization") or "").strip().partition(" ")
         if scheme.lower() == "bearer":   # before home's trust: a viewer's device is a viewer at home too
             device = self.app.devices.lookup(token.strip())
@@ -1541,6 +1545,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(401, "this device is not signed in")
             self.user, self.role, self.device = device["user"], authmod.lower_role(role, device["cap"]), device
             return
+        if media:
+            self.user, self.role, self.device = media["user"], "viewer", media
+            return
         if self.via == "local" and not self._home_signs_in():
             self.user, self.role, self.trusted = "local", "admin", True
             return
@@ -1548,6 +1555,20 @@ class Handler(BaseHTTPRequestHandler):
         # A session whose account is gone (deleted while it signed in) is no session.
         self.user = user if user and user in self.app.users.list() else None
         self.role = self.app.users.role(self.user) if self.user else None
+
+    def _media_device(self):
+        """The device whose t= this stream address carries, or None. One that is not valid counts as none, so at home
+        the stream plays on as for any machine."""
+        at = re.fullmatch(MEDIA_PATH, urllib.parse.urlsplit(self.path).path)
+        token = self.query.get("t")
+        if not at or not token or self.command not in ("GET", "HEAD"):
+            return None
+        found = clientapi.media_device(self.app.identity["key"], token, at.group(1))
+        device = found and next((d for d in self.app.devices.list() if d["id"] == found), None)
+        if not device or not authmod.role_at_least(self.app.users.role(device["user"]), "viewer"):
+            return None
+        self.media_token = token
+        return device
 
     def _home_signs_in(self):
         """True when this request needs a sign-in on the home network too (Settings > Access)."""
@@ -1614,7 +1635,7 @@ class Handler(BaseHTTPRequestHandler):
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
         is_api = path.startswith(("/api/", "/pvr/v1/", "/client/")) or path == "/pvr/v1"
         self.user, self.role, self.device, self.via, self.status_sent, routed = None, None, None, "local", None, False
-        self.trusted = False
+        self.trusted, self.media_token = False, ""
         try:
             self.connection.settimeout(REQUEST_TIMEOUT)   # streaming handlers raise it via _stream_socket()
         except OSError:
@@ -2591,13 +2612,16 @@ class Handler(BaseHTTPRequestHandler):
         # State/store bind to the serving session's instance (its own loop state file
         # and store dir), never to whatever session happens to be newest.
         state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
-        media = self._upstream_media_lines(ch)
+        media = self._upstream_media_lines(ch)   # the source's own addresses: never with coax's token
+        token = self.media_token
+        if not token and self.device and self.query.get("t") == "1":
+            token = clientapi.mint(self.app.identity["key"], self.device["id"], uuid)
         desc = (ch.get("video") or {}) if isinstance(ch.get("video"), dict) else {}
         res = ""
         if desc.get("width") and desc.get("height"):
             res = "%sx%s" % (desc["width"], desc["height"])
         body = _output.master_playlist(media, bandwidth=desc.get("bandwidth") or 0,
-                                       resolution=res, variant="/stream/%s/variant.m3u8" % uuid)
+                                       resolution=res, variant="/stream/%s/variant.m3u8%s" % (uuid, token and "?t=" + token))
         self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
 
     def h_stream_variant(self, uuid):
@@ -2612,7 +2636,8 @@ class Handler(BaseHTTPRequestHandler):
         state = {}
         for _ in range(16):
             state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
-            body = _output.variant_playlist(state)
+            # The same token each time: a segment whose address changes is a new one to a player.
+            body = _output.variant_playlist(state, self.media_token and "?t=" + self.media_token)
             if body is not None:
                 break
             time.sleep(0.5)

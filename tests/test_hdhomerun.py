@@ -332,8 +332,8 @@ class BridgeHlsStandbyTests(unittest.TestCase):
             self.assertFalse(output.lineup_direct_hls(cfg, "drm"))
 
 
-class BridgeHlsEndpointTests(ApiTestCase):
-    """Master/variant/segment endpoints over the loop's segment store, with a stubbed hub."""
+class BridgeHlsCase(ApiTestCase):
+    """Channel u1 served as HLS from a stubbed hub."""
 
     def setUp(self):
         super().setUp()
@@ -365,6 +365,10 @@ class BridgeHlsEndpointTests(ApiTestCase):
             cfg["lineups"].append({"id": "drm", "name": "DRM", "guide": "xmltv",
                                    "direct_hls": True, "channels": [9]})
         self.store.update(mutate)
+
+
+class BridgeHlsEndpointTests(BridgeHlsCase):
+    """Master/variant/segment endpoints over the loop's segment store."""
 
     def test_master_variant_and_segment(self):
         # Follow the variant URI the master emits (urljoin against the master URL), never a
