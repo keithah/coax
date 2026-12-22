@@ -8,6 +8,7 @@ import tempfile
 import time
 import types
 import unittest
+import urllib.parse
 from unittest import mock
 
 from app import auth
@@ -535,18 +536,57 @@ class NamedTests(PvrCase):
                      "/api/status", "/api/notifications", "/api/suggestions", "/api/automatch/job?result=1",
                      "/api/dvr/monitor", "/api/dvr/history", "/api/sports/league?key=x", "/api/sports/team?key=x",
                      "/api/sports/day?sport=Tennis",
+                     "/api/providers", "/api/providers/p1", "/api/providers/p1/groups",
                      "/client/v1/lineups/main/channels"):
             with self.subTest(path=path):
                 for user in ("Mia", "Sam") if "/v1/" in path else ("Mia",):
                     status, answer = self.ask("GET", path, user=user)
                     self.assertEqual(status, 200, answer)
-                    if path == "/api/config":   # a group's name is what a manager's pick of it is saved by
-                        for provider in answer["providers"]:
-                            del provider["groups"]
                     for secret in (LOGIN, PASSWORD):
                         self.assertNotIn(secret, json.dumps(answer))
                 # An admin still sees it: the answer had it, and what coax holds is as it was.
                 self.assertIn(PASSWORD, json.dumps(self.ask("GET", path, user="Keith")[1]))
+
+    def test_a_managers_pick_of_a_hidden_group_is_saved_by_its_real_name(self):
+        """Two groups whose names are the same without their login, one with nothing left, and an ordinary one."""
+        cats, dogs = "Cats " + self.URL, "Cats " + self.URL.replace("77", "78")
+        names = [cats, dogs, self.URL, "US"]
+        self.stubs["app.providers.catalog"].next_catalog = {"groups": names, "streams": [
+            {"stream_id": str(i), "name": "Cat %d" % i, "group": g} for i, g in enumerate(names)]}
+        self.stubs["app.providers.catalog"].refresh({"id": "p1"})
+        self.app.catalogs.invalidate("p1")
+        zone = {"kind": "slots", "zone": "America/New_York"}
+        stored = {"groups": [cats, self.URL], "event_groups": {dogs: zone}, "tv_only_groups": [self.URL]}
+        self.store.update(lambda cfg: cfg["providers"][0].update(copy.deepcopy(stored)))
+
+        def saved():
+            return {k: self.store.get()["providers"][0][k] for k in stored}
+        rows = self.ask("GET", "/api/providers/p1/groups")[1]["groups"]
+        labels = [r["name"] for r in rows]
+        self.assertEqual([re.sub("[0-9a-f]{12}", "*", x) for x in labels],
+                         ["Cats (hidden *)", "Cats (hidden *)", "Group (hidden *)", "US"])
+        self.assertEqual((len(set(labels)), [r["selected"] for r in rows], rows[1]["event"], rows[2]["tv_only"]),
+                         (4, [True, False, True, False], zone, True))
+        view = self.ask("GET", "/api/providers/p1")[1]
+        shown = {"groups": [labels[0], labels[2]], "event_groups": {labels[1]: zone}, "tv_only_groups": [labels[2]]}
+        self.assertEqual({k: view[k] for k in stored}, shown)
+        for path, body in (("/api/providers/p1", view), ("/api/config", {"providers": [view]}),
+                           ("/api/providers/p1/groups", shown)):   # sent back as shown
+            status, answer = self.ask("PUT", path, body)
+            self.assertEqual(status, 200, answer)
+            self.assertNotIn(PASSWORD, json.dumps(answer))
+            self.assertEqual(saved(), stored, path)
+        for i, label in enumerate(labels):   # the Channels page's group filter
+            found = self.ask("GET", "/api/catalog/streams?all_groups=1&group=" + urllib.parse.quote(label))[1]["items"]
+            self.assertEqual([r["name"] for r in found], ["Cat %d" % i])
+        body = {"groups": labels[1:], "event_groups": {labels[1]: None}, "tv_only_changes": {labels[2]: False, labels[0]: True}}
+        self.assertEqual(self.ask("PUT", "/api/providers/p1/groups", body)[0], 200)
+        self.assertEqual(saved(), {"groups": names[1:], "event_groups": {}, "tv_only_groups": [cats]})
+        before = saved()   # a label of no group here is refused, never saved as a name
+        for path in ("/api/providers/p1", "/api/providers/p1/groups"):
+            self.assertEqual(self.ask("PUT", path, {"groups": ["Cats (hidden 0123456789ab)"]})[0], 409)
+        self.assertEqual(saved(), before)
+        self.assertEqual(self.ask("GET", "/api/providers/p1", user="Keith")[1]["groups"], names[1:])
 
     def test_a_hidden_name_says_what_it_is(self):
         status = self.ask("GET", "/api/status")[1]

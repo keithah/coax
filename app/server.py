@@ -10,6 +10,7 @@ import collections
 import copy
 import datetime
 import email.utils
+import hmac
 import importlib
 import inspect
 import ipaddress
@@ -771,6 +772,30 @@ def hide_logins(provider):
         row["url"] = address_only(row.get("url"))
     provider["logins_hidden"] = True
     return provider
+
+
+HIDDEN_GROUP = re.compile(r" \(hidden [0-9a-f]{12}\)$")
+
+
+def group_label(logins, key, name):
+    """A provider group's name as an account below admin sees it, and picks it by. Without its login two names can be the
+    same, or empty: a mark tells them apart. It is keyed: a plain hash would let a guess at the login be checked."""
+    shown = logins.text(name)
+    if shown == name:
+        return name
+    mark = hmac.new(key.encode(), name.encode("utf-8", "surrogatepass"), "sha256").hexdigest()[:12]
+    return "%s (hidden %s)" % (shown or "Group", mark)
+
+
+def rename_groups(row, name):
+    """A provider, or a save of its groups (in place), with name() of each group name in it."""
+    for key in ("groups", "tv_only_groups"):
+        if isinstance(row.get(key), list):
+            row[key] = [name(g) if isinstance(g, str) else g for g in row[key]]
+    for key in ("event_groups", "tv_only_changes"):
+        if isinstance(row.get(key), dict):
+            row[key] = {name(g): value for g, value in row[key].items()}
+    return row
 
 
 def keep_logins(body, stored):
@@ -1653,6 +1678,32 @@ class Handler(BaseHTTPRequestHandler):
     def _named(self, answer):
         """An answer with names of streams and channels in it, as this caller sees them."""
         return answer if self.is_admin else hide_names(lazy("app.guide").Logins(self.app.store.get()), answer)
+
+    def _group_label(self):
+        """What gives a provider group's name as this caller sees it (group_label)."""
+        if self.is_admin:
+            return str
+        logins, key = lazy("app.guide").Logins(self.app.store.get()), self.app.identity["key"]
+        return lambda name: group_label(logins, key, name)
+
+    def _group_name(self, provider_id):
+        """The other way around: what gives the real name of a group this caller names by its label. Not to be made
+        while the config is locked: it reads the catalog."""
+        if self.is_admin:
+            return str
+        real = {}
+        provider = next((p for p in self.app.store.get()["providers"] if p["id"] == provider_id), {})
+        entry = self.app.catalogs.get(provider_id) if provider else None
+        label_of = self._group_label()
+        for names in (provider.get("groups"), provider.get("event_groups"), provider.get("tv_only_groups"),
+                      entry and entry["catalog"].get("groups"), entry and entry["group_counts"]):
+            real.update((label_of(g), g) for g in names or [])
+
+        def name(label):
+            if label not in real and HIDDEN_GROUP.search(label):   # never saved as a name: the real one would be lost
+                raise ApiError(409, "the provider's groups have changed: reload the page")
+            return real.get(label, label)
+        return name
 
     def _cookie(self, name):
         # Split by hand: SimpleCookie silently stops at the first value it dislikes (JSON, a space), which would
@@ -2990,8 +3041,9 @@ class Handler(BaseHTTPRequestHandler):
         cfg["plex_available"] = configmod.plex_available()
         if not self.is_admin:
             cfg["xmltv_sources"] = [shown_source(s) for s in cfg["xmltv_sources"]]
+            label = self._group_label()
             for provider in cfg["providers"]:
-                hide_logins(provider)
+                rename_groups(hide_logins(provider), label)
             logins = lazy("app.guide").Logins(self.app.store.get())   # the masked copy has none to look for
             for channel in cfg["channels"]:
                 hide_text_logins(logins, channel, "Channel %s" % channel["id"])
@@ -3093,6 +3145,7 @@ class Handler(BaseHTTPRequestHandler):
         for provider in body["providers"] if isinstance(body.get("providers"), list) else []:
             if isinstance(provider, dict):
                 provider.pop("logins_hidden", None)
+                rename_groups(provider, self._group_name(provider.get("id")))
         if not configmod.plex_available():
             body.pop("plex", None)   # Plex is off (PLEX not set): its saved settings stay as they are
         for src in body.get("xmltv_sources") or []:
@@ -3225,7 +3278,7 @@ class Handler(BaseHTTPRequestHandler):
             view["fc_sync"] = {"at": sync.get("at"), "error": sync.get("error") or "",
                                "enabled": sync.get("enabled") or 0, "disabled": sync.get("disabled") or 0,
                                "owned": sync["owned"] if isinstance(sync.get("owned"), int) else len(state["owned"])}
-        return view if self.is_admin else hide_logins(view)
+        return view if self.is_admin else rename_groups(hide_logins(view), self._group_label())
 
     def h_providers_list(self):
         return {"providers": [self._provider_view(p) for p in self.app.store.get()["providers"]]}
@@ -3362,7 +3415,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._provider_view(provider)
 
     def h_provider_update(self, provider_id):
-        body = self._body_object()
+        body = rename_groups(self._body_object(), self._group_name(provider_id))
 
         def mutate(cfg):
             for index, provider in enumerate(cfg["providers"]):
@@ -3469,7 +3522,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_provider_groups(self, provider_id):
         provider = find_provider(self.app.store.get(), provider_id)
         entry = self.app.catalogs.get(provider_id)
-        selected = set(provider["groups"])
+        selected, label = set(provider["groups"]), self._group_label()
         tags = provider.get("event_groups") or {}
         # A tag on a deselected group the catalog no longer lists is listed too, so the dialog shows it and can
         # remove it; a save that leaves it alone keeps it for when the group comes back.
@@ -3482,6 +3535,8 @@ class Handler(BaseHTTPRequestHandler):
                        for g in sorted(tags) if g not in selected]
             groups += [{"name": g, "count": 0, "selected": False, "event": None, "tv_only": True}
                        for g in sorted(tv_only) if g not in selected and g not in tags]
+            for g in groups:
+                g["name"] = label(g["name"])
             return {"provider": provider_id, "fetched_at": None, "groups": groups}
         names = list(entry["catalog"].get("groups") or [])
         seen = set(names)
@@ -3505,10 +3560,12 @@ class Handler(BaseHTTPRequestHandler):
                     found = None
                 if found:
                     g["suggested"] = found
+        for g in groups:
+            g["name"] = label(g["name"])
         return {"provider": provider_id, "fetched_at": entry["catalog"].get("fetched_at"), "groups": groups}
 
     def h_provider_groups_save(self, provider_id):
-        body = self._body_object()
+        body = rename_groups(self._body_object(), self._group_name(provider_id))
         groups = body.get("groups")
         if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
             raise bad_request("groups must be a list of group names")
@@ -4095,7 +4152,7 @@ class Handler(BaseHTTPRequestHandler):
             for ref in channel["streams"]:
                 used[(ref["provider"], ref["stream_id"])].append(channel["id"])
         words = text.split()
-        logins = None if self.is_admin else lazy("app.guide").Logins(cfg)
+        logins, label = None if self.is_admin else lazy("app.guide").Logins(cfg), self._group_label()
 
         def has_words(stream):
             hay = ("%s %s %s" % (stream.get("name", ""), stream.get("tvg_id", ""), stream.get("stream_id", ""))).lower()
@@ -4110,9 +4167,10 @@ class Handler(BaseHTTPRequestHandler):
             if not entry:
                 continue
             selected = set(provider["groups"])
+            wanted = {g for g in entry["group_counts"] if label(g) == group} if group else ()
             for stream in entry["catalog"].get("streams") or []:
                 stream_group = stream.get("group") or ""
-                if group is not None and group != "" and stream_group != group:
+                if group and stream_group not in wanted:
                     continue
                 if not all_groups and stream_group not in selected:
                     continue
