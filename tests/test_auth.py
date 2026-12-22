@@ -103,6 +103,17 @@ class StoreTests(unittest.TestCase):
         self.assertIsNone(sessions.user_for(c))
 
 
+    def test_a_sign_out_that_could_not_be_saved_can_be_tried_again(self):
+        for end in (lambda s, token: s.end(token), lambda s, token: s.end_user("Keith")):
+            sessions = auth.Sessions(self.dir)
+            token = sessions.create("Keith")
+            with mock.patch.object(auth, "_save", side_effect=OSError("full")), self.assertRaises(OSError):
+                end(sessions, token)
+            self.assertEqual(sessions.user_for(token), "Keith")   # as it is on disk
+            end(sessions, token)
+            self.assertIsNone(auth.Sessions(self.dir).user_for(token))
+
+
 class FailLimitTests(unittest.TestCase):
     def test_fail_limit(self):
         limit = auth.FailLimit()

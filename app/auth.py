@@ -310,9 +310,14 @@ class Sessions:
         return now - item.get("used", 0) > SESSION_DAYS * 86400
 
     def _save(self):
+        self._keep(self.items)
+
+    def _keep(self, items):
+        """Drop every other session: saved first, as in Devices._keep."""
         now = time.time()
-        self.items = {k: v for k, v in self.items.items() if not self._expired(v, now)}
-        _save(self.path, self.items)
+        kept = {k: v for k, v in items.items() if not self._expired(v, now)}
+        _save(self.path, kept)
+        self.items = kept
 
     def create(self, user):
         token = secrets.token_urlsafe(32)
@@ -337,14 +342,13 @@ class Sessions:
 
     def end(self, token):
         with self.lock:
-            if token and self.items.pop(self._key(token), None):
-                self._save()
+            if token and self._key(token) in self.items:
+                self._keep({k: v for k, v in self.items.items() if k != self._key(token)})
 
     def end_user(self, name):
         key = str(name or "").casefold()
         with self.lock:
-            self.items = {k: v for k, v in self.items.items() if str(v.get("user", "")).casefold() != key}
-            self._save()
+            self._keep({k: v for k, v in self.items.items() if str(v.get("user", "")).casefold() != key})
 
 
 class Devices:
