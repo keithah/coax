@@ -1968,8 +1968,8 @@ is dead when you tune): no player has set anything up at that point. After the f
 stream, with transcoding off it keeps retrying the stream you tuned instead. A new tune still starts on the
 best stream, so a blocked or recently failed stream is skipped then. **Switch** on the Status page still works:
 coax probes the other stream's format first and stays where it is when that format differs from the stream
-playing now (another codec, resolution, frame rate or audio format), so the picture does not freeze. Otherwise
-the Status page says why and playback stays where it is. A probe that cannot read the stream still switches, as
+playing now (another codec, resolution, frame rate or audio format): the Status page says why, and the picture
+does not freeze. A probe that cannot read the stream still switches, as
 before, so the picture may freeze and need a retune. The sample goes out on a line of its own: with one line per
 provider, or when the line had to be taken from a browser *Watch*, there is none to read it on and the switch is
 not checked.
