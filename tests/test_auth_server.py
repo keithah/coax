@@ -67,6 +67,15 @@ class AuthServerTests(ApiTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": "local", "role": "admin", "local": True, "accounts": False})
 
+    def test_no_page_can_be_framed(self):
+        def headers(path, **sent):
+            _, _, res = self.raw("GET", path, headers=sent)
+            return res.status, res.getheader("X-Frame-Options"), res.getheader("Content-Security-Policy"), res.getheader("ETag")
+        for path in ("/", "/index.html", "/login.html", "/link.html?code=k7m2xq"):
+            status, *want = headers(path)
+            self.assertEqual((status, want[:2]), (200, ["DENY", "frame-ancestors 'none'"]), path)
+            self.assertEqual(headers(path, **{"If-None-Match": want[2]}), (304, *want), path)
+
     def test_remote_needs_session(self):
         with remote():
             status, data, _ = self.raw("GET", "/api/config")

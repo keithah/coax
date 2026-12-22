@@ -1905,6 +1905,8 @@ class Handler(BaseHTTPRequestHandler):
         headers = {"Cache-Control": cache, "ETag": etag,
                    "Last-Modified": email.utils.formatdate(stat.st_mtime, usegmt=True),
                    "X-Content-Type-Options": "nosniff"}
+        if ext == ".html":   # no other site may show a page of coax in a frame and have it clicked
+            headers.update({"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"})
         if self.headers.get("If-None-Match") == etag:
             self.send_response(304)
             for key, value in headers.items():

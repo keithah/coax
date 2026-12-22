@@ -3301,7 +3301,7 @@ an account's name and password. What it may do is the account's role (see [Remot
 open *Settings > Access > Link a TV* (or `/link.html` on coax's address), type the code and choose what the TV may do,
 up to the account's own role. On a computer the page also shows a QR code that opens it on your phone, with the code typed
 so far; an app can show one that does the same. The code is only filled in: check that it is the one on the TV, then
-press *Link this TV*. At home without a sign-in the page also asks which account the TV is for. The TV
+press *Link this TV*. At home without a sign-in you also pick the account the TV is for. The TV
 starts a few seconds later. A code works once and for 10 minutes.
 
 **Profiles.** Every account is also a profile, for a *Who's watching* screen. A device can switch between profiles
@@ -3539,6 +3539,7 @@ coax decides who has to sign in by the address a request comes from. Requests fr
 private ranges 10.x, 172.16-31.x, 192.168.x, link-local and IPv6 local addresses) and from Tailscale
 (100.64.0.0/10) do not sign in and can do everything, unless you turn on *Require sign-in at home* (below).
 Everything else signs in with a user name and password. No header a client sends can make a request count as local.
+Another web page cannot show coax inside a frame, so a dashboard can link to coax but not embed it.
 
 **Accounts.** In Settings > Access, add an account for each person who will use coax from outside or in one of its
 [client apps](#client-apps). The first account is an admin, and an admin stays as long as there are other accounts.
