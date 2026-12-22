@@ -1153,8 +1153,8 @@ Stream ids, URLs and credentials never reach the browser.
   PIN gave it its rights; none on devices stored before
   it was kept); one unused for 180 days is refused (`Devices.lookup`) and dropped at the next start.
 - `profiles/select` moves a device to another account. A profile with a PIN always needs it; one above the device's cap
-  can be picked only with a PIN, which lifts the cap until the next switch or PIN change. A device below its account's role cannot change the
-  account's PIN or devices (`_need_full_account`). Refusals are 403, since 401 means the token is gone.
+  can be picked only with a PIN, which lifts the cap until the next switch or PIN change. A device below its account's role, or one
+  that switched to the account without its PIN, cannot change the account's PIN or devices (`_need_full_account`; an admin's can). Refusals are 403, since 401 means the token is gone.
 - Links (`auth.Links`) are in memory, 10 minutes, single use, 20 at most; the user code is typed at `/link.html`
   (or filled in from `?code=`, which the sign-in redirect keeps; its QR code holds that address only), the
   device code collects the token. A wrong user code counts with the failed sign-ins (`app.fails`), PINs

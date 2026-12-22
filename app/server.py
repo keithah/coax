@@ -2008,8 +2008,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.h_users_list()
 
     def _need_full_account(self):
-        """A device below its account's role (a TV linked as a viewer) changes nothing of the account."""
-        if self.device and self.role != self.app.users.role(self.user):
+        """A device below its account's role (a TV linked as a viewer) changes nothing of the account, nor does one that
+        only switched to it: that takes a sign-in or link by the account, or its PIN. An admin's changes any account."""
+        if self.device and (self.role != self.app.users.role(self.user) or not (
+                self.is_admin or self.device["linked_by"].casefold() == self.user.casefold()
+                or self._pin_lifted(self.device))):
             self.close_connection = True   # the body is left unread
             raise ApiError(403, "this device cannot do this")
 

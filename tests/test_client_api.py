@@ -435,6 +435,25 @@ class ProfileTests(ClientApiCase):
             self.assertEqual(self.pick(token, "Ann")[0], 403)
             self.assertEqual(self.pick(token, "Keith")[0], 403)
 
+    def test_a_switch_without_a_pin_does_not_own_the_account(self):
+        self.app.users.add("Kid", PASSWORD, "viewer")
+        sam, kid = self.login()[1]["token"], self.login("Kid", device_name="Kid's phone")[1]
+        ask = lambda method, path, body=None: self.request(   # noqa: E731
+            method, path, body, headers={"Authorization": "Bearer " + sam})[0]
+        with remote():
+            self.assertEqual(self.pick(sam, "Kid")[0], 200)
+            for method, path, body in (("PUT", "/api/users/Kid/pin", {"pin": "1111"}), ("DELETE", "/api/users/Kid/pin", None),
+                                       ("PUT", "/api/devices/" + kid["device_id"], {"name": "x"}),
+                                       ("DELETE", "/api/devices/" + kid["device_id"], None)):
+                self.assertEqual(ask(method, path, body), 403, path)
+            self.assertEqual(self.ask("GET", "/me", kid["token"])[0], 200)
+            self.app.users.set_pin("Kid", "2468")
+            self.assertEqual(self.pick(sam, "Kid", pin="2468")[0], 200)
+            self.assertEqual(ask("PUT", "/api/users/Kid/pin", {"pin": "1357"}), 200)   # it typed the PIN
+            self.assertEqual(ask("PUT", "/api/users/Kid/pin", {"pin": "2468"}), 403)   # that PIN is gone
+            self.assertEqual(self.pick(sam, "Sam")[0], 200)
+            self.assertEqual(ask("PUT", "/api/users/Sam/pin", {"pin": "1111"}), 200)   # its own account
+
     def test_a_tv_linked_by_a_device_a_pin_lifted_ends_with_that_profile(self):
         self.app.users.set_pin("Keith", "2468")
         token = self.login("Sam")[1]["token"]   # capped at viewer
