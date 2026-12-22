@@ -3556,7 +3556,7 @@ minutes. For IPv6 the whole /64 network counts as one address, so devices sharin
 | --- | --- |
 | Viewer | The Guide and Watch |
 | Recorder | The same as a Viewer |
-| Manager | Every page and most settings: channels, lineups, matching, guide sources, provider groups. Not deleting these, adding a provider or changing its address, seeing or changing provider logins, downloading, deleting or restoring backups, connecting Plex, Jellyfin or Emby, stopping recordings or doing maintenance in Channels DVR, downloading the log, Settings > VPN, Settings > Access or the audit |
+| Manager | Every page and most settings: channels, lineups, matching, guide sources, provider groups. Not deleting these, adding a provider or changing its address, changing the Base URL or the Channels DVR address, seeing or changing provider logins, downloading, deleting or restoring backups, connecting Plex, Jellyfin or Emby, stopping recordings or doing maintenance in Channels DVR, downloading the log, Settings > VPN, Settings > Access or the audit |
 | Admin | Everything |
 
 **Require sign-in at home.** Turn it on in Settings > Access when not everyone on your home network should be able to

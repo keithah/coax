@@ -385,7 +385,7 @@ class ManagerTests(ApiTestCase):
     def test_a_managers_whole_config_save_keeps_the_admin_settings(self):
         before = self.store.snapshot()
         body = self.ask("GET", "/api/config")[1]
-        del body["server"]   # no Base URL is set here
+        self.assertEqual(self.ask("PUT", "/api/config", {"server": body["server"]})[0], 200)   # no Base URL is set yet
         for provider in body["providers"]:
             provider["lines"][0].update(username="evil", password="evil", search="x", replace="evil")
         body.update(access={"require_signin_at_home": False}, tunnel={"mode": "off"}, autosave_minutes=7)
@@ -395,13 +395,18 @@ class ManagerTests(ApiTestCase):
         body["emby"].update(url="http://evil.example", api_key="evil")
         body["plex"].update(identity_url="http://evil.example")
         body["xmltv_sources"].append({"name": "New", "url": "http://new.example/g.xml", "refresh_hours": 24})
-        with mock.patch.object(servermod.configmod, "plex_available", return_value=True):
-            status, answer = self.ask("PUT", "/api/config", body)
+        # coax asks both from 127.0.0.1, where it answers without a sign-in, and apps send their token to the Base URL.
+        body["channels_dvr"]["url"] = "http://evil.example"
+        with mock.patch.object(servermod.configmod, "plex_available", return_value=True), \
+                mock.patch.object(servermod, "check_base_url") as check:
+            status, answer = self.ask("PUT", "/api/config", dict(body, server=dict(body["server"], base_url="http://evil.example")))
+        check.assert_not_called()
         self.assertEqual(status, 200, answer)
         self.assertNotIn(PASSWORD, json.dumps(answer))
         after = self.store.snapshot()
         self.assertEqual(after["autosave_minutes"], 7)
-        for key in ("access", "tunnel", "egress", "jellyfin", "emby", "plex", "providers", "channels", "lineups"):
+        for key in ("access", "tunnel", "egress", "jellyfin", "emby", "plex", "providers", "channels", "lineups",
+                    "server", "channels_dvr"):
             self.assertEqual(after[key], before[key], key)
         self.assertEqual(after["xmltv_sources"][:2], before["xmltv_sources"])
         self.assertEqual(len(after["xmltv_sources"]), 3)

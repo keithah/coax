@@ -567,7 +567,7 @@ const GRACENOTE_GUIDES = [["", "Off"], ["channels_dvr", "Channels DVR"], ["plex"
 function gracenoteHtml(d) {
   const g = d.gracenote_guide || "";
   let note = "";
-  if (g === "channels_dvr" && !String(d.dvr || "").trim()) note = `Channels DVR has no address yet. Set it in the Channels DVR card on the <a href="#/settings/outputs">Outputs</a> tab.`;
+  if (g === "channels_dvr" && !String(d.dvr || "").trim()) note = `Channels DVR has no address yet. ${can("admin") ? `Set it in the Channels DVR card on the <a href="#/settings/outputs">Outputs</a> tab.` : "An admin sets it in Settings."}`;
   if (g === "plex" && !(d.xmltv_sources || []).some((s) => s.plex)) note = "No Plex lineup is set up as a guide source yet. Add one under Standalone XMLTV sources below (the Plex guide data switch on the Outputs tab is not read here).";
   return `<div class="card-head"><div><h2>Gracenote details</h2><p class="faint small">Which of your Gracenote guides coax reads for details it adds itself, such as the description and picture of a game channel from the Sports page. Nothing extra is downloaded: coax reads the copy of that guide it already keeps.</p></div></div>
     <div class="card-body stack" style="gap:10px">
@@ -718,7 +718,7 @@ function render() {
   <nav class="set-rail" role="tablist" aria-label="Settings sections">${TABS.map(([id, name, desc]) => `<button role="tab" id="sTab-${id}" aria-controls="sForm" data-stab="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}"><span class="set-ri-name">${name}<span data-sbadge="${id}"></span></span><span class="set-ri-desc">${typeof desc === "function" ? desc() : desc}</span></button>`).join("")}</nav>
   <div class="stack" id="sForm" role="tabpanel" aria-labelledby="sTab-${tab}">
     <section class="card" data-tab="general"><div class="card-head"><h2>Addresses</h2></div><div class="card-body form-grid">
-      <div class="field"><label for="sBase">Base URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sBase" data-k="base_url" value="${esc(d.base_url)}" placeholder="http://192.168.1.50:7780"><span class="hint">How your DVR reaches coax. Used in the playlist stream URLs.</span></div>
+      <div class="field" data-need="admin"><label for="sBase">Base URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sBase" data-k="base_url" value="${esc(d.base_url)}" placeholder="http://192.168.1.50:7780"><span class="hint">How your DVR reaches coax. Used in the playlist stream URLs.</span></div>
       <div class="field"><label for="sTz">Time zone</label><input class="input mono" autocomplete="off" spellcheck="false" id="sTz" data-k="timezone" list="tzList" value="${esc(d.timezone)}" placeholder="${esc(cfg.timezone_effective?.name || "UTC")} (automatic)"><datalist id="tzList">${(Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : []).map((z) => `<option value="${esc(z)}">`).join("")}</datalist><span class="hint">Used for the backup schedule and log times. Now ${esc(cfg.timezone_effective?.now || "")}, from ${esc(cfg.timezone_effective?.source || "default")}. Leave empty for automatic.</span></div>
       <div class="field"><label for="sPort">Port</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPort" data-k="port" type="number" min="1" max="65535" value="${esc(d.port)}"><span class="hint">Takes effect after a restart.</span></div>
     </div></section>
@@ -743,7 +743,7 @@ function render() {
 
 
     ${outputsBoardHtml(d)}
-    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Channels DVR</h2><p class="faint small">coax's main platform: channels go to it as a custom source with Gracenote guide data. Switch it on or off in the Outputs row above.</p></div></div><div class="card-body form-grid">
+    <section class="card" data-tab="outputs" data-need="admin"><div class="card-head"><div><h2>Channels DVR</h2><p class="faint small">coax's main platform: channels go to it as a custom source with Gracenote guide data. Switch it on or off in the Outputs row above.</p></div></div><div class="card-body form-grid">
       <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
     </div></section>
 
@@ -1730,7 +1730,7 @@ function accessOf(cfg) {
 async function save() {
   const d = draft;
   d.base_url = fixUrl(d.base_url); d.dvr = fixUrl(d.dvr);
-  if (!d.base_url) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
+  if (!d.base_url && can("admin")) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
   if (!urlOk(d.base_url)) return warnAt("general", "Base URL looks wrong", "Use http://IP:PORT");
   if (!urlOk(d.dvr)) return warnAt("outputs", "DVR server URL looks wrong", "Use http://IP:8089");
   if (d.xmltv_sources.some(sourceBad)) return warnAt("guide", "Check XMLTV sources", "Every source needs an http(s) URL.");

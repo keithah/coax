@@ -1935,6 +1935,15 @@ console.log(JSON.stringify([role, dirty, draft]));""" % handler)
             self.assertNotIn("<b>", row)
             self.assertEqual("<td>local</td>" in row, case.get("user") == "local", case)
 
+    def test_a_manager_is_not_asked_for_the_addresses_an_admin_sets(self):
+        js = source("settings.js")
+        for box in ('id="sBase"', 'id="sDvr"'):
+            card = js[:js.index(box)]
+            self.assertIn('data-need="admin"', card[card.rindex("<section" if "sDvr" in box else '<div class="field"'):], box)
+        check = re.search(r"^  if \(!d\.base_url.*\n", js, re.M).group(0)
+        script = "const warnAt = () => 'asked', d = { base_url: '' }; console.log(JSON.stringify((() => { %s return ''; })()))" % check
+        self.assertEqual([self.as_role(role, script) for role in ("manager", "admin")], ["", "asked"])
+
     def test_a_manager_sends_no_provider_login_or_address(self):
         fn = re.search(r"^  const collect = \(\) => \{.*?^  \};\n  const validate = .*?^  \};\n", source("providers.js"), re.S | re.M).group(0)
         script = """
