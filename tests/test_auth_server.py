@@ -65,7 +65,7 @@ class AuthServerTests(ApiTestCase):
     def test_local_never_checked(self):
         status, _, _ = self.raw("GET", "/api/config", headers={"Cookie": "coax_session=bogus"})
         self.assertEqual(status, 200)
-        self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": "local", "local": True, "accounts": False})
+        self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": "local", "role": "admin", "local": True, "accounts": False})
 
     def test_remote_needs_session(self):
         with remote():
@@ -79,7 +79,7 @@ class AuthServerTests(ApiTestCase):
                          "/vendor/fonts/InterVariable.woff2"):
                 self.assertEqual(self.raw("GET", path)[0], 200, path)
             self.assertEqual(self.raw("GET", "/stream/abc.ts")[0], 401)
-            self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": None, "local": False, "accounts": False})
+            self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": None, "role": None, "local": False, "accounts": False})
             status, data, _, _ = self.login()
             self.assertEqual(status, 403)
             self.assertIn("Settings", data["error"])
