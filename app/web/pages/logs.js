@@ -15,10 +15,10 @@ export async function mount(el) {
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Diagnostics</div><h1>Logs</h1>
     <p class="sub">Everything coax is doing, live: tunes, engine output, provider and guide refreshes, Channels DVR sync. Passwords are masked.</p></div>
     <div class="page-actions">
-      <div class="seg" role="group" aria-label="View"><button type="button" data-view="log" aria-pressed="true">Log</button><button type="button" data-view="audit" aria-pressed="false">Audit</button></div>
+      <div class="seg" role="group" aria-label="View"><button type="button" data-view="log" aria-pressed="true">Log</button><button type="button" data-view="audit" data-need="admin" aria-pressed="false">Audit</button></div>
       <button class="btn" data-pause>${icon("pause")}<span>Pause</span></button>
       <button class="btn" data-clear>${icon("trash")}Clear view</button>
-      <a class="btn" href="/api/log/download">${icon("download")}Download</a>
+      <a class="btn" href="/api/log/download" data-need="admin">${icon("download")}Download</a>
     </div></div>
   <section class="card" id="auditCard" hidden>
     <div class="toolbar" style="padding:12px 14px;border-bottom:1px solid var(--border)"><span class="faint small">Sign-ins, failed sign-ins, changes and Watch plays, newest first. Local is your home network or Tailscale.</span>

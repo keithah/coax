@@ -730,6 +730,72 @@ def _as_list(value):
 
 # ---------------------------------------------------------------- config lookups
 
+def address_only(url):
+    """Scheme and host of an address: its user info, path and query can hold a login."""
+    scheme, host = re.match(r"([a-z][a-z0-9+.-]*://)?([^/?#]*)", str(url or "").strip(), re.I).groups()
+    return (scheme or "") + host.rpartition("@")[2]
+
+
+LINE_LOGIN = ("username", "password", "search", "replace")   # an M3U line's rewrite can hold a login too
+PROVIDER_ADDRESSES = ("server", "m3u_url", "xmltv_url")
+# What signs coax in to another server, address included (a stored key goes to that address): Connect is an admin's.
+ADMIN_SETTINGS = {"jellyfin": ("url", "api_key", "token", "user"), "emby": ("url", "api_key"),
+                  "plex": ("identity_url", "identity_dir")}
+
+
+def hide_logins(provider):
+    """A provider (in place) as an account below admin sees it: no login, and of each address only the host."""
+    for line in provider.get("lines") or []:
+        for key in LINE_LOGIN:
+            line.pop(key, None)
+        line["server"] = address_only(line.get("server"))
+    for key in PROVIDER_ADDRESSES:
+        provider[key] = address_only(provider.get(key))
+    for row in provider.get("bridges") or []:
+        row["url"] = address_only(row.get("url"))
+    provider["logins_hidden"] = True
+    return provider
+
+
+def keep_logins(body, stored):
+    """Put the stored logins and addresses back in body, a provider saved (or tested) by an account below admin.
+    Another address is refused, not just another login: coax would send the stored login there."""
+    def keep(new, old, keys):
+        for key in keys:
+            if key in new and new[key] not in (old.get(key), address_only(old.get(key))):
+                raise ApiError(403, "only an admin can change a provider's type or address")
+            new[key] = old.get(key)
+    keep(body, stored, PROVIDER_ADDRESSES)
+    if body.setdefault("type", stored["type"]) != stored["type"]:
+        raise ApiError(403, "only an admin can change a provider's type or address")
+    if any(key in body for key in ("bridges", "bridge", "bridge_tunes")):
+        rows = lazy("app.providers.fastchannels").bridge_rows(stored) if stored["type"] == "fastchannels" else []
+        if "bridge" in body or "bridge_tunes" in body or body.pop("bridges") not in (
+                rows, [dict(row, url=address_only(row["url"])) for row in rows]):
+            raise ApiError(403, "only an admin can change a provider's DRM bridges")
+    lines = body.setdefault("lines", copy.deepcopy(stored["lines"]))
+    if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines) \
+            or sorted(str(line.get("id")) for line in lines) != sorted(line["id"] for line in stored["lines"]):
+        raise ApiError(403, "only an admin can add or remove a provider's lines")
+    old_lines = {line["id"]: line for line in stored["lines"]}
+    for line in lines:
+        old = old_lines[str(line["id"])]
+        keep(line, old, ("server",))
+        line.update({key: old.get(key, "") for key in LINE_LOGIN})
+
+
+def shown_source(cfg, source):
+    """An XMLTV source for an account below admin: of an address with a login in it, only the host."""
+    url = source.get("url") or ""
+    return dict(source, url=url if lazy("app.guide").Logins(cfg).link(url) else address_only(url))
+
+
+def keep_source_url(cfg, body, stored):
+    """The other way around, for a save: the shown address stands for the stored one."""
+    if body.get("url") == shown_source(cfg, stored)["url"]:
+        body["url"] = stored.get("url") or ""
+
+
 def find_provider(cfg, provider_id):
     for provider in cfg["providers"]:
         if provider["id"] == provider_id:
@@ -1202,6 +1268,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/users", "h_users_add", "admin"),
         ("PUT", r"/api/users/([^/]{1,600})", "h_users_password", "admin"),   # 64 characters, up to 9 bytes each encoded
         ("DELETE", r"/api/users/([^/]{1,600})", "h_users_delete", "admin"),
+        ("PUT", r"/api/users/([^/]{1,600})/role", "h_users_role", "admin"),
         ("POST", r"/api/users/([^/]{1,600})/app-password", "h_users_app_new", "admin"),
         ("DELETE", r"/api/users/([^/]{1,600})/app-password", "h_users_app_revoke", "admin"),
         ("GET", r"/api/audit", "h_audit", "admin"),
@@ -1446,6 +1513,10 @@ class Handler(BaseHTTPRequestHandler):
         if not authmod.role_at_least(self.role, "viewer" if need == "machine" else need):
             self.close_connection = True
             raise ApiError(403, "your account cannot do this")
+
+    @property
+    def is_admin(self):
+        return authmod.role_at_least(self.role, "admin")
 
     def _cookie(self, name):
         # Split by hand: SimpleCookie silently stops at the first value it dislikes (JSON, a space), which would
@@ -1743,7 +1814,7 @@ class Handler(BaseHTTPRequestHandler):
                          {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
 
     def h_users_list(self):
-        return {"users": self.app.users.list(), "apps": self.app.users.apps()}
+        return {"users": self.app.users.list(), "apps": self.app.users.apps(), "accounts": self.app.users.detail()}
 
     def h_users_app_new(self, name):
         """A new app password for IPTV apps away from home, shown this once."""
@@ -1762,7 +1833,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_users_add(self):
         body = self._body_object()
-        self._users_call(self.app.users.add, body.get("name"), body.get("password"))
+        self._users_call(self.app.users.add, body.get("name"), body.get("password"), body.get("role", "admin"))
         return {"users": self.app.users.list()}
 
     def h_users_password(self, name):
@@ -1770,6 +1841,11 @@ class Handler(BaseHTTPRequestHandler):
         self.app.sessions.end_user(self._users_call(self.app.users.set_password, name,
                                                     self._body_object().get("password")))
         return {"users": self.app.users.list()}
+
+    def h_users_role(self, name):
+        name = urllib.parse.unquote(name)
+        self.app.sessions.end_user(self._users_call(self.app.users.set_role, name, self._body_object().get("role")))
+        return self.h_users_list()
 
     def h_users_delete(self, name):
         name = urllib.parse.unquote(name)
@@ -2441,9 +2517,47 @@ class Handler(BaseHTTPRequestHandler):
                 "number": channel["number"]}
 
     # ------------------------------------------------------------ config
-    def h_config_get(self):
+    def _config_view(self):
         cfg = self.app.store.masked()
         cfg["plex_available"] = configmod.plex_available()
+        if not self.is_admin:
+            cfg["xmltv_sources"] = [shown_source(self.app.store.get(), s) for s in cfg["xmltv_sources"]]
+            for provider in cfg["providers"]:
+                hide_logins(provider)
+            cfg["logins_hidden"] = True
+        return cfg
+
+    @staticmethod
+    def _keep_for_admin(body, stored):
+        """A settings save by an account below admin (body, changed in place): refuse a delete, a new provider and a
+        moved one, and leave out what only an admin changes."""
+        body.pop("access", None)
+        for key, fields in ADMIN_SETTINGS.items():
+            if isinstance(body.get(key), dict):
+                for field in fields:
+                    body[key].pop(field, None)
+            else:
+                body.pop(key, None)   # null would put the defaults back, the sign-in lost
+        for key, what in (("channels", "channel"), ("lineups", "lineup"), ("providers", "provider"),
+                          ("xmltv_sources", "guide source")):
+            if key not in body:
+                continue
+            rows = [r for r in body[key] if isinstance(r, dict)] if isinstance(body[key], list) else []
+            kept = {str(r.get("id")) for r in rows}
+            if any(str(r["id"]) not in kept for r in stored[key]):
+                raise ApiError(403, "only an admin can delete a %s" % what)
+            old = {str(r["id"]): r for r in stored[key]}
+            for row in rows:
+                before = old.get(str(row.get("id")))
+                if key == "xmltv_sources" and before:
+                    keep_source_url(stored, row, before)
+                elif key == "providers":
+                    if before is None:
+                        raise ApiError(403, "only an admin can add a provider")
+                    keep_logins(row, before)
+
+    def h_config_get(self):
+        cfg = self._config_view()
         try:
             name, source = lazy("app.tz").effective(self.app.store.get())
             cfg["timezone_effective"] = {"name": name, "source": source, "now": time.strftime("%Y-%m-%d %H:%M %Z")}
@@ -2496,6 +2610,10 @@ class Handler(BaseHTTPRequestHandler):
         body.pop("tunnel", None)   # Settings > Access > Tunnel saves it (PUT /api/tunnel), never a whole-config save
         body.pop("sports", None)   # the Sports page saves it (POST /api/sports/pin and /guide), never a whole-config save
         body.pop("plex_available", None)
+        body.pop("logins_hidden", None)
+        for provider in body["providers"] if isinstance(body.get("providers"), list) else []:
+            if isinstance(provider, dict):
+                provider.pop("logins_hidden", None)
         if not configmod.plex_available():
             body.pop("plex", None)   # Plex is off (PLEX not set): its saved settings stay as they are
         for src in body.get("xmltv_sources") or []:
@@ -2503,6 +2621,8 @@ class Handler(BaseHTTPRequestHandler):
                 src["url"] = fix_url(src["url"])
 
         def mutate(merged):
+            if not self.is_admin:
+                self._keep_for_admin(body, merged)
             configmod.unmask(body, merged)
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
@@ -2585,9 +2705,7 @@ class Handler(BaseHTTPRequestHandler):
         # Another Gracenote guide picked changes the game channels' descriptions: plan them now, not at the hour.
         if (self.app.store.get().get("gracenote") or {}).get("guide") != gracenote_guide:
             lazy("app.sports.channels").plan(self.app.store.get(), time.time(), self.app.health)    # never raises
-        cfg = self.app.store.masked()
-        cfg["plex_available"] = configmod.plex_available()
-        return cfg
+        return self._config_view()
 
     @staticmethod
     def _settle_sources(cfg, sources):
@@ -2627,7 +2745,7 @@ class Handler(BaseHTTPRequestHandler):
             view["fc_sync"] = {"at": sync.get("at"), "error": sync.get("error") or "",
                                "enabled": sync.get("enabled") or 0, "disabled": sync.get("disabled") or 0,
                                "owned": sync["owned"] if isinstance(sync.get("owned"), int) else len(state["owned"])}
-        return view
+        return view if self.is_admin else hide_logins(view)
 
     def h_providers_list(self):
         return {"providers": [self._provider_view(p) for p in self.app.store.get()["providers"]]}
@@ -2638,6 +2756,10 @@ class Handler(BaseHTTPRequestHandler):
     def _normalize_provider(self, body, existing=None):
         if not isinstance(body, dict):
             raise bad_request("provider must be a JSON object")
+        if not self.is_admin:
+            if existing is None:   # a new one, or a test of one that is not saved
+                raise ApiError(403, "only an admin can add a provider: it needs a login")
+            keep_logins(body, existing)
         provider = copy.deepcopy(existing) if existing else configmod.default_provider()
         for key in ("name", "type", "server", "m3u_url", "xmltv_url", "user_agent", "format", "refresh_hours",
                     "auto_add", "groups", "lines", "max_streams", "enabled"):
@@ -5754,7 +5876,11 @@ class Handler(BaseHTTPRequestHandler):
         return source
 
     def h_xmltv_sources_list(self):
-        return {"sources": copy.deepcopy(self.app.store.get()["xmltv_sources"])}
+        cfg = self.app.store.get()
+        return {"sources": [self._source_view(cfg, s) for s in cfg["xmltv_sources"]]}
+
+    def _source_view(self, cfg, source):
+        return copy.deepcopy(source) if self.is_admin else shown_source(cfg, source)
 
     def h_xmltv_sources_create(self):
         body = self._body_object()
@@ -5768,7 +5894,7 @@ class Handler(BaseHTTPRequestHandler):
         source = self.app.store.update(mutate)
         log.info("XMLTV source %s added", source["name"])
         wake_scheduler(guide=True)
-        return source
+        return self._source_view(self.app.store.get(), source)
 
     def h_xmltv_source_update(self, source_id):
         body = self._body_object()
@@ -5776,11 +5902,13 @@ class Handler(BaseHTTPRequestHandler):
         def mutate(cfg):
             for source in cfg["xmltv_sources"]:
                 if source["id"] == source_id:
+                    if not self.is_admin:
+                        keep_source_url(cfg, body, source)
                     return self._source_fields(body, source)
             raise not_found("unknown XMLTV source %s" % source_id)
         source = self.app.store.update(mutate)
         wake_scheduler(guide=True)
-        return source
+        return self._source_view(self.app.store.get(), source)
 
     def h_xmltv_source_delete(self, source_id):
         def mutate(cfg):

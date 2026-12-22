@@ -19,7 +19,7 @@ export async function mount(el) {
     <div class="page-head">
       <div><div class="eyebrow">Sources</div><h1>Providers</h1>
       <p class="sub">Xtream Codes, M3U playlists, FastChannels or an HDHomeRun tuner. Add several lines per provider to pool their connections. The order here is the Auto-match priority: a match from the top provider becomes the main stream, the next ones back it up.</p></div>
-      <div class="page-actions"><button class="btn btn-primary" data-act="add">${icon("plus")}Add provider</button></div>
+      <div class="page-actions"><button class="btn btn-primary" data-act="add" data-need="admin">${icon("plus")}Add provider</button></div>
     </div>
     <div class="grid" id="pList">${skeletonCards(2, 200)}</div>`;
   root.onclick = onClick;
@@ -57,7 +57,7 @@ function render() {
       : `<div class="card">${emptyState({
           title: "No providers yet",
           text: "Add your IPTV service with its Xtream Codes login, or paste an M3U playlist URL. You can add more lines later to pool connections.",
-          actions: `<button class="btn btn-primary" data-act="add">${icon("plus")}Add provider</button>`,
+          actions: `<button class="btn btn-primary" data-act="add" data-need="admin">${icon("plus")}Add provider</button>`,
         })}</div>`;
     return;
   }
@@ -144,7 +144,7 @@ function cardHtml(p) {
         <button class="btn btn-sm" data-act="groups">${icon("filter")}Groups</button>
         ${fc || p.type === "hdhomerun" ? "" : `<button class="btn btn-sm" data-act="vod">${icon("film")}On demand groups</button>`}
         <button class="btn btn-sm btn-ghost btn-icon" data-act="edit" aria-label="Edit ${esc(p.name)}">${icon("edit")}</button>
-        <button class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" aria-label="Delete ${esc(p.name)}">${icon("trash")}</button>
+        <button class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" data-need="admin" aria-label="Delete ${esc(p.name)}">${icon("trash")}</button>
       </div>
     </div>
     <div class="provider-stats">
@@ -281,22 +281,22 @@ function editModal(p) {
     title: p ? `Edit ${p.name}` : "Add provider",
     wide: true,
     body: `<form id="pForm" class="stack" novalidate>
-      <div class="row row-wrap"><div class="seg" role="group" aria-label="Type">
+      <div class="row row-wrap" data-need="admin"><div class="seg" role="group" aria-label="Type">
         <button type="button" class="seg-accent" data-type="xtream" aria-pressed="${d.type === "xtream"}">Xtream Codes</button>
         <button type="button" class="seg-accent" data-type="m3u" aria-pressed="${d.type === "m3u"}">M3U playlist</button>
         <button type="button" class="seg-accent" data-type="fastchannels" aria-pressed="${d.type === "fastchannels"}">FastChannels</button>
         <button type="button" class="seg-accent" data-type="hdhomerun" aria-pressed="${d.type === "hdhomerun"}">HDHomeRun</button></div></div>
       <div class="form-grid">
         <div class="field"><label for="fName">Name</label><input class="input" id="fName" value="${esc(d.name)}" placeholder="My provider" required autofocus></div>
-        <div class="field" data-xf><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${serverHint(d.type)}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span><span class="hint" data-hd>The address of your HDHomeRun tuner on your network. coax reads its channels; with transcoding off Channels DVR plays them straight from the tuner, with transcoding on coax plays them with failover to your other providers.</span></div>
-        <div class="stack" style="grid-column:1/-1" data-fc>
+        <div class="field" data-xf data-need="admin"><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${serverHint(d.type)}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span><span class="hint" data-hd>The address of your HDHomeRun tuner on your network. coax reads its channels; with transcoding off Channels DVR plays them straight from the tuner, with transcoding on coax plays them with failover to your other providers.</span></div>
+        <div class="stack" style="grid-column:1/-1" data-fc data-need="admin">
           <div class="row row-wrap"><strong>DRM bridges</strong>
             <button type="button" class="btn btn-sm" data-add-bridge>Add bridge</button></div>
           <span class="hint">Enter each full M3U playlist URL and its simultaneous tune limit. The first matching playlist wins. Use Auto for mixed playlists. Choose MPEG-TS for TS-only streams without an extension or with an Xtream /live/ path.</span>
           <div class="stack" id="fBridges">${bridges.map(bridgeRow).join("")}</div>
         </div>
-        <div class="field" data-m><label for="fM3u">M3U URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fM3u" value="${esc(d.m3u_url)}" placeholder="http://host/playlist.m3u"></div>
-        <div class="field" data-nofc><label for="fXmltv">XMLTV URL <span class="faint">(optional)</span></label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fXmltv" value="${esc(d.xmltv_url)}" placeholder="Xtream: built from the first line"></div>
+        <div class="field" data-m data-need="admin"><label for="fM3u">M3U URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fM3u" value="${esc(d.m3u_url)}" placeholder="http://host/playlist.m3u"></div>
+        <div class="field" data-nofc data-need="admin"><label for="fXmltv">XMLTV URL <span class="faint">(optional)</span></label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fXmltv" value="${esc(d.xmltv_url)}" placeholder="Xtream: built from the first line"></div>
         <div class="field" data-nofc><label for="fFormat">Stream format</label><select class="input" id="fFormat"><option value="hls" ${d.format !== "ts" ? "selected" : ""}>HLS (recommended)</option><option value="ts" ${d.format === "ts" ? "selected" : ""}>MPEG-TS</option></select><span class="hint">Use HLS if your provider supports it: segments can be retried and caught up, so stalls and drops recover far better than with a single MPEG-TS connection.</span></div>
         <div class="field" data-nofc><label for="fMax">Total stream limit</label><input class="input mono" type="number" min="0" id="fMax" value="${esc(d.max_streams ?? 0)}"><span class="hint">Most streams this provider allows at once across all its lines. 0 means only the per-line limits apply.</span></div>
         <div class="field"><label for="fRefresh">Refresh every (hours)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fRefresh" type="number" min="0" max="720" value="${esc(d.refresh_hours ?? 24)}"><span class="hint">0 means refresh only when you press Refresh.</span></div>
@@ -304,7 +304,7 @@ function editModal(p) {
         <div class="field full"><span data-tcinput>${switchHtml("", d.transcode_input === true, "Transcode on input", 'id="fTcInput"')}</span><span class="hint">Play this provider's streams through transcoding (1080p60) even when Settings &gt; Transcode is off, so they keep failover and a fixed output format. For an HDHomeRun (MPEG-2) with transcoding off elsewhere. No effect while the global setting is on.</span></div>
       </div>
       <hr class="divider" style="margin:4px 0" data-lines>
-      <div class="row" data-lines><div><div style="font-weight:620">Lines</div><div class="faint small" data-x>Separate logins on the same service. Each adds its own connection slots.</div><div class="faint small" data-m>Optional URL rewrite per line (regex search and replace). 0 max streams means unlimited.</div></div><span class="spacer"></span><button type="button" class="btn btn-sm" data-addline>${icon("plus")}Add line</button></div>
+      <div class="row" data-lines><div><div style="font-weight:620">Lines</div>${p?.logins_hidden ? `<div class="faint small">Only an admin sees and changes the logins and addresses.</div>` : ""}<div class="faint small" data-x>Separate logins on the same service. Each adds its own connection slots.</div><div class="faint small" data-m>Optional URL rewrite per line (regex search and replace). 0 max streams means unlimited.</div></div><span class="spacer"></span><button type="button" class="btn btn-sm" data-addline data-need="admin">${icon("plus")}Add line</button></div>
       <div class="lines-list" id="fLines" data-lines></div>
     </form>`,
     foot: `<button class="btn" data-test style="margin-right:auto">${icon("plug")}Test connection</button><button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>${p ? "Save" : "Add provider"}</button>`,
@@ -328,17 +328,17 @@ function editModal(p) {
   const drawLines = () => {
     $("#fLines", el).innerHTML = d.lines.map((l, i) => d.type === "xtream" ? `<div class="line-row">
         <div class="field"><label>Name</label><input class="input input-sm" data-f="name" value="${esc(l.name)}"></div>
-        <div class="field"><label>Server <span class="faint">(optional)</span></label><input class="input input-sm mono" data-f="server" value="${esc(l.server || "")}" placeholder="Same as provider" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" title="Only if this line uses a different address than the provider"></div>
-        <div class="field"><label>Username</label><input class="input input-sm mono" data-f="username" value="${esc(l.username)}" autocomplete="off"></div>
-        <div class="field"><label>Password</label><input class="input input-sm mono" type="password" data-f="password" value="${esc(l.password)}" autocomplete="new-password"></div>
+        <div class="field" data-need="admin"><label>Server <span class="faint">(optional)</span></label><input class="input input-sm mono" data-f="server" value="${esc(l.server || "")}" placeholder="Same as provider" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" title="Only if this line uses a different address than the provider"></div>
+        <div class="field" data-need="admin"><label>Username</label><input class="input input-sm mono" data-f="username" value="${esc(l.username)}" autocomplete="off"></div>
+        <div class="field" data-need="admin"><label>Password</label><input class="input input-sm mono" type="password" data-f="password" value="${esc(l.password)}" autocomplete="new-password"></div>
         <div class="field"><label>Max streams</label><input class="input input-sm mono" type="number" min="0" data-f="max_streams" value="${esc(l.max_streams)}"></div>
-        <button type="button" class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmline="${i}" aria-label="Remove line" ${d.lines.length < 2 ? "disabled" : ""}>${icon("trash")}</button></div>`
+        <button type="button" class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmline="${i}" data-need="admin" aria-label="Remove line" ${d.lines.length < 2 ? "disabled" : ""}>${icon("trash")}</button></div>`
       : `<div class="line-row m3u">
         <div class="field"><label>Name</label><input class="input input-sm" data-f="name" value="${esc(l.name)}"></div>
-        <div class="field"><label>URL search (regex)</label><input class="input input-sm mono" data-f="search" value="${esc(l.search || "")}" placeholder="optional"></div>
-        <div class="field"><label>Replace with</label><input class="input input-sm mono" data-f="replace" value="${esc(l.replace || "")}" placeholder="optional"></div>
+        <div class="field" data-need="admin"><label>URL search (regex)</label><input class="input input-sm mono" data-f="search" value="${esc(l.search || "")}" placeholder="optional"></div>
+        <div class="field" data-need="admin"><label>Replace with</label><input class="input input-sm mono" data-f="replace" value="${esc(l.replace || "")}" placeholder="optional"></div>
         <div class="field"><label>Max streams</label><input class="input input-sm mono" type="number" min="0" data-f="max_streams" value="${esc(l.max_streams)}"></div>
-        <button type="button" class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmline="${i}" aria-label="Remove line" ${d.lines.length < 2 ? "disabled" : ""}>${icon("trash")}</button></div>`).join("");
+        <button type="button" class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmline="${i}" data-need="admin" aria-label="Remove line" ${d.lines.length < 2 ? "disabled" : ""}>${icon("trash")}</button></div>`).join("");
   };
   syncType();
   el.addEventListener("click", (e) => {
@@ -364,6 +364,12 @@ function editModal(p) {
   });
   const collect = () => {
     readLines();
+    if (p?.logins_hidden) return {   // only what this role may change: the server keeps the logins and addresses
+      id: p.id, name: $("#fName", el).value.trim(),
+      format: $("#fFormat", el).value, max_streams: Number($("#fMax", el).value) || 0, refresh_hours: $("#fRefresh", el).value === "" ? 24 : Number($("#fRefresh", el).value),
+      auto_add: $("#fAuto", el).checked, transcode_input: $("#fTcInput", el).checked,
+      lines: d.lines.map((l) => ({ id: l.id, name: l.name, max_streams: Number(l.max_streams) || 0 })),
+    };
     return {
       ...(p ? { id: p.id } : {}),
       name: $("#fName", el).value.trim(), type: d.type,
@@ -379,6 +385,7 @@ function editModal(p) {
   };
   const validate = (b) => {
     if (!b.name) return "Give the provider a name.";
+    if (p?.logins_hidden) return null;
     if (b.type !== "m3u" && !/^https?:\/\//.test(b.server)) return "Server URL must start with http:// or https://";
     if (b.type === "m3u" && !/^https?:\/\//.test(b.m3u_url)) return "M3U URL must start with http:// or https://";
     for (const row of b.bridges || []) {

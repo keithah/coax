@@ -1652,5 +1652,101 @@ const loadDvrAdminMaintenance = () => calls.push("maintenance " + cfg.channels_d
                 self.assertEqual(out.returncode, 0, "%s:\n%s" % (path, out.stderr))
 
 
+def web(*parts):
+    with open(os.path.join(PAGES, "..", *parts), encoding="utf-8") as f:
+        return f.read()
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class RoleUiTests(unittest.TestCase):
+    """What each role sees. The server check (test_roles.py) is the real one."""
+
+    CAN = re.search(r"^const ROLES = .*?^}\n", web("ui.js"), re.S | re.M).group(0).replace("export ", "")
+    ESC = "const esc = (s) => String(s ?? '').replace(/\"/g, '&quot;'); const icon = () => '';"
+
+    def as_role(self, role, script):
+        body = {} if role is None else {"role": role}
+        return run("globalThis.document = { body: { dataset: %s } };" % json.dumps(body) + self.CAN + script)
+
+    def test_can(self):
+        ask = "console.log(JSON.stringify(['viewer', 'manager', 'admin'].map(can)))"
+        for role, want in (("viewer", [True, False, False]), ("recorder", [True, False, False]),
+                           ("manager", [True, True, False]), ("admin", [True, True, True]),
+                           ("owner", [False, False, False]), (None, [True, True, True])):   # not known yet: the server refuses
+            self.assertEqual(self.as_role(role, ask), want, role)
+
+    def test_the_pages_of_each_role(self):
+        app = web("app.js")
+        script = re.search(r"^const PAGES = \[.*?^\];\n", app, re.S | re.M).group(0) \
+            + re.search(r"^const pages = .*\n", app, re.M).group(0) + "console.log(JSON.stringify(pages().map((p) => p.id)))"
+        for role in ("viewer", "recorder"):
+            self.assertEqual(self.as_role(role, script), ["guide"])
+        self.assertEqual(self.as_role("manager", script), self.as_role("admin", script))
+        self.assertIn("settings", self.as_role("manager", script))
+
+    def test_settings_has_access_for_an_admin_only(self):
+        script = "let cfg = {};" + re.search(r"^const TABS = \[.*?^let tab", source("settings.js"), re.S | re.M).group(0)[:-len("let tab")] \
+            + "console.log(JSON.stringify(TABS.map(([id]) => id)))"
+        tabs = self.as_role("admin", script)
+        self.assertIn("access", tabs)
+        self.assertEqual(self.as_role("manager", script), [t for t in tabs if t != "access"])
+
+    def test_admin_controls_are_marked(self):
+        marks = {
+            "channels.js": ['data-act="sel-delete"', "data-del "],
+            "lineups.js": ['data-act="delete"', 'data-act="${dest}-remove"'],
+            "logs.js": ['data-view="audit"', 'href="/api/log/download"'],
+            "status.js": ["data-job="],
+            "providers.js": ['data-act="add"', 'data-act="delete"', "data-addline", "data-rmline="],
+            "settings.js": ["data-bkrestore=", "data-bkdel=", 'href="/api/backups/', "data-rmsrc=", "data-plexconnect",
+                            "data-plexdisconnect", "data-jfconnect", "data-jfdisconnect", "${SERVER[dest].remove}",
+                            "api.dvrBackupDownloadURL("],
+        }
+        for page, controls in marks.items():
+            tags = re.findall(r"<(?:button|a)\b[^\n]*?>(?=\$|[A-Z<])", source(page))
+            for control in controls:
+                found = [t for t in tags if control in t]
+                self.assertTrue(found, (page, control))
+                for tag in found:
+                    self.assertIn('data-need="admin"', tag[tag.rindex("<button" if "<button" in tag else "<a"):], (page, control))
+        css = web("app.css")
+        self.assertIn('body[data-role="manager"] [data-need="admin"] { display: none !important; }', css)
+
+    def test_the_role_picker_is_off_on_the_last_admin(self):
+        js = source("settings.js")
+        fn = re.search(r"^const ROLES = .*?^export function accountRow.*?^}\n", js, re.S | re.M).group(0).replace("export ", "")
+        keith, sam = {"name": "Keith", "role": "admin", "app": True}, {"name": 'S"am', "role": "viewer", "app": False}
+        only, two, viewer, odd = run(self.ESC + fn + "console.log(JSON.stringify([accountRow(%s, 1), accountRow(%s, 2), accountRow(%s, 1), accountRow(%s, 1)]))"
+                                     % tuple(json.dumps(u) for u in (keith, keith, sam, dict(sam, role="owner"))))
+        picker = lambda row: re.search(r"<select.*?</select>", row, re.S).group(0)
+        self.assertRegex(picker(only), r'^<select[^>]* disabled title=')
+        self.assertIn('<option value="admin" selected>', only)
+        for row in (two, viewer, odd):
+            self.assertNotRegex(picker(row), r"^<select[^>]* disabled")
+        self.assertIn('data-acrole="S&quot;am"', viewer)
+        self.assertEqual(re.findall(r'value="(\w+)" selected', viewer), ["viewer"])
+        self.assertIn('<option value="" selected disabled>No access</option>', odd)
+
+    def test_a_manager_sends_no_provider_login_or_address(self):
+        fn = re.search(r"^  const collect = \(\) => \{.*?^  \};\n  const validate = .*?^  \};\n", source("providers.js"), re.S | re.M).group(0)
+        script = """
+const $ = (s) => ({ value: s === "#fName" ? "Pets" : s === "#fFormat" ? "hls" : "6", checked: false }), $$ = () => [];
+const ADDRESS_ONLY = [], readLines = () => {};
+const ask = (hidden) => {
+  const p = { id: "p1", type: "xtream", logins_hidden: hidden };
+  const d = { type: "xtream", lines: [{ id: "l1", name: "One", username: "", password: "", server: "", max_streams: 2 }] }, el = null;
+  %s
+  const body = collect();
+  return [body, validate(body)];
+};
+console.log(JSON.stringify([ask(true), ask(undefined)]));""" % fn
+        (sent, problem), (full, missing) = run(script)
+        self.assertIsNone(problem)
+        self.assertFalse({"server", "m3u_url", "xmltv_url", "type", "bridges"} & set(sent))
+        self.assertEqual(sent["lines"], [{"id": "l1", "name": "One", "max_streams": 2}])
+        self.assertIn("password", full["lines"][0])
+        self.assertIsNotNone(missing)   # an admin's form still needs them
+
+
 if __name__ == "__main__":
     unittest.main()

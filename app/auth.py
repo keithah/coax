@@ -141,6 +141,8 @@ class Users:
             users = self._all()
             if self._find(users, name):
                 raise ValueError("There is already an account named %s." % name)
+            if not users and role != "admin":
+                raise ValueError("The first account must be an admin.")
             users.append({"name": name, "hash": hash_password(password), "role": role})
             _save(self.path, users)
 

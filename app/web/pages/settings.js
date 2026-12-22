@@ -1,6 +1,6 @@
 // Settings, in six sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources), Transcode, Outputs (Channels DVR, Kodi, Plex and its guide data, Jellyfin, Emby, plus addresses for other players), VPN, Access (accounts, Cloudflare Tunnel).
 import { api, routes } from "../api.js";
-import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo, openModal } from "../ui.js";
+import { $, $$, can, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo, openModal } from "../ui.js";
 import { invalidate } from "../state.js";
 import { SETTINGS, SIDEBAR, NAVIGATION_ITEMS_KEY, CHANNEL_COLLECTIONS_KEY } from "./clientSettingsCatalog.js";
 
@@ -25,6 +25,7 @@ const TABS = [
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
   ["access", "Access", "Accounts and the Cloudflare Tunnel for reaching coax from outside"],
 ];
+if (!can("admin")) TABS.splice(TABS.findIndex(([id]) => id === "access"), 1);
 let tab = (() => { try { let t = sessionStorage.getItem("coax.settings.tab"); if (t === "vod" || t === "dvr") t = "outputs"; return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
 
 let langs = { top: 0, languages: [] };
@@ -247,7 +248,7 @@ function dvrAdminBackupsHtml(data, error) {
     const last = dvrAdminText(data.last_backup);
     const rows = dvrAdminItems(data, "backups", "items").map((b) => {
       const name = dvrAdminField(b, "name", "Name");
-      const download = name ? `<a href="${esc(api.dvrBackupDownloadURL(name, cfg?.channels_dvr?.url || ""))}" download>Download</a>` : "—";
+      const download = name ? `<a data-need="admin" href="${esc(api.dvrBackupDownloadURL(name, cfg?.channels_dvr?.url || ""))}" download>Download</a>` : "—";
       return `<tr><td>${esc(name || "—")}</td><td>${esc(dvrAdminField(b, "time", "Time") || "—")}</td><td>${download}</td></tr>`;
     }).join("");
     body = `<p class="small" style="margin:0">Last backup: <strong>${last ? esc(last) : "not reported"}</strong></p>`
@@ -763,7 +764,7 @@ function render() {
     <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Plex</h2><p class="faint small">One Plex sign-in for everything coax does with Plex: guide data from Plex (the card below, any Plex account, no Plex server needed) and serving your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <div class="set-connect">
-          <div class="stack" style="gap:6px;flex:none"><div class="row row-wrap" style="gap:8px"><button type="button" class="btn btn-primary" data-plexconnect>${icon("link")}Connect to Plex</button><button type="button" class="btn" data-plexdisconnect disabled>Disconnect</button></div><div class="small" id="plexAccount"></div><div class="small" id="plexConnect" aria-live="polite"></div></div>
+          <div class="stack" style="gap:6px;flex:none"><div class="row row-wrap" style="gap:8px"><button type="button" class="btn btn-primary" data-need="admin" data-plexconnect>${icon("link")}Connect to Plex</button><button type="button" class="btn" data-plexdisconnect data-need="admin" disabled>Disconnect</button></div><div class="small" id="plexAccount"></div><div class="small" id="plexConnect" aria-live="polite"></div></div>
           <p class="faint small set-note">A Plex sign-in page opens in a new tab. coax keeps the sign-in to read Plex's guide; Disconnect forgets it.</p>
         </div>
         ${cfg?.plex_available === false ? "" : `
@@ -774,8 +775,8 @@ function render() {
         <label class="switch" ${d.plex.convert ? "" : "hidden"}><input type="checkbox" data-plx="convert_heavy" ${d.plex.convert_heavy ? "checked" : ""}><span class="track"></span><span>Also convert 4K, HDR and Dolby Vision video</span></label>
         <p class="faint small" style="margin-top:-8px">Plex apps play titles as they are whenever they can (Apple TV, phones and most TV apps nearly always). When an app cannot (a web browser, often), coax converts the title for it, on the GPU when coax has one, else on the CPU, using one provider line like any play. Switched off, coax never converts: such an app says it cannot play the title. The second switch, off by default, is for files many players cannot read at all (an old AVI, say). It applies to every Plex app, and costs GPU or CPU time while a title converts. <strong>Never converted:</strong> H.264, HEVC (H.265, including HDR and Dolby Vision), AV1, VP9 and VVC (H.266) video in MKV, WebM, MP4, M4V, MOV, TS (M2TS) or MPG. <strong>Everything else is converted.</strong> Jellyfin and Emby make this choice themselves. Re-encoding 4K, HDR or Dolby Vision video is heavy work, so that also needs the last switch.</p>
         <div class="form-grid">
-          <div class="field"><label for="sPlexUrl">Identity server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexUrl" data-plx="identity_url" value="${esc(d.plex.identity_url)}" placeholder="http://192.168.1.50:33400"><span class="hint">The coax-plex container's admin address. coax asks it whether each Plex app may see the titles.</span></div>
-          <div class="field"><label for="sPlexDir">Identity folder</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexDir" data-plx="identity_dir" value="${esc(d.plex.identity_dir)}" placeholder="/plex-identity"><span class="hint">Where the coax-plex container's config is mounted in coax (read-only): its certificate and server id.</span></div>
+          <div class="field" data-need="admin"><label for="sPlexUrl">Identity server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexUrl" data-plx="identity_url" value="${esc(d.plex.identity_url)}" placeholder="http://192.168.1.50:33400"><span class="hint">The coax-plex container's admin address. coax asks it whether each Plex app may see the titles.</span></div>
+          <div class="field" data-need="admin"><label for="sPlexDir">Identity folder</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexDir" data-plx="identity_dir" value="${esc(d.plex.identity_dir)}" placeholder="/plex-identity"><span class="hint">Where the coax-plex container's config is mounted in coax (read-only): its certificate and server id.</span></div>
           <div class="field"><label for="sPlexPort">Port</label><input class="input mono" autocomplete="off" id="sPlexPort" data-plx="port" type="number" min="1" max="65535" value="${esc(d.plex.port)}"><span class="hint">The port Plex apps reach coax on. Must match the published port. coax tells the Plex apps this port with Base URL's host.</span></div>
         </div>
         <div class="small" id="plexStatus"><span class="faint">Checking the Plex server…</span></div>
@@ -790,12 +791,12 @@ function render() {
         <label class="switch"><input type="checkbox" data-jf="live_enabled" ${d.jellyfin.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve live channels to Jellyfin</span></label>
           <p class="faint small" style="margin:-4px 0 4px">Uses the same URL and API key. Add lineups on the Lineups page; switching this off pauses live sync, the tuners stay in Jellyfin.</p>
         <div class="form-grid">
-          <div class="field"><label for="sJfUrl">Jellyfin URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfUrl" data-jf="url" value="${esc(d.jellyfin.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Jellyfin server.</span></div>
-          <div class="field"><label for="sJfKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sJfKey" data-jf="api_key" value="" placeholder="${esc(keyHint("jellyfin"))}"><span class="hint">From Jellyfin's Dashboard, API Keys. ${jfKeySaved() ? "Leave empty to keep the saved key." : ""}</span></div>
+          <div class="field" data-need="admin"><label for="sJfUrl">Jellyfin URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfUrl" data-jf="url" value="${esc(d.jellyfin.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Jellyfin server.</span></div>
+          <div class="field" data-need="admin"><label for="sJfKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sJfKey" data-jf="api_key" value="" placeholder="${esc(keyHint("jellyfin"))}"><span class="hint">From Jellyfin's Dashboard, API Keys. ${jfKeySaved() ? "Leave empty to keep the saved key." : ""}</span></div>
           <div class="field"><label for="sJfDir">Folder (coax)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfDir" data-jf="folder" value="${esc(d.jellyfin.folder)}" placeholder="/jellyfin"><span class="hint">Where coax writes the .strm files: the shared folder as mounted in coax.</span></div>
           <div class="field"><label for="sJfDir2">Folder (Jellyfin)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfDir2" data-jf="jellyfin_folder" value="${esc(d.jellyfin.jellyfin_folder)}" placeholder="/media/coax"><span class="hint">The same folder as Jellyfin's container sees it. coax only touches this folder and the libraries it made.</span></div>
         </div>
-        <div class="row row-wrap" style="gap:8px"><button class="btn btn-primary btn-sm" data-jfconnect>${icon("link")}Connect to Jellyfin</button><button class="btn btn-sm" data-jfdisconnect>Disconnect</button><button class="btn btn-sm" data-jfcheck>${icon("check")}Check folder</button></div>
+        <div class="row row-wrap" style="gap:8px"><button class="btn btn-primary btn-sm" data-jfconnect data-need="admin">${icon("link")}Connect to Jellyfin</button><button class="btn btn-sm" data-jfdisconnect data-need="admin">Disconnect</button><button class="btn btn-sm" data-jfcheck>${icon("check")}Check folder</button></div>
         <div class="small" id="jfConnect" aria-live="polite"></div>
         <div class="small" id="jfStatus"><span class="faint">Checking Jellyfin…</span></div>
       </div></section>
@@ -806,8 +807,8 @@ function render() {
         <label class="switch"><input type="checkbox" data-em="live_enabled" ${d.emby.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve live channels to Emby</span></label>
           <p class="faint small" style="margin:-4px 0 4px">Uses the same URL and API key. Add lineups on the Lineups page; switching this off pauses live sync, the tuners stay in Emby.</p>
         <div class="form-grid">
-          <div class="field"><label for="sEmUrl">Emby URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmUrl" data-em="url" value="${esc(d.emby.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Emby server.</span></div>
-          <div class="field"><label for="sEmKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sEmKey" data-em="api_key" value="" placeholder="${esc(keyHint("emby"))}"><span class="hint">From Emby's Dashboard, API Keys. ${keySaved("emby") ? "Leave empty to keep the saved key." : ""}</span></div>
+          <div class="field" data-need="admin"><label for="sEmUrl">Emby URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmUrl" data-em="url" value="${esc(d.emby.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Emby server.</span></div>
+          <div class="field" data-need="admin"><label for="sEmKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sEmKey" data-em="api_key" value="" placeholder="${esc(keyHint("emby"))}"><span class="hint">From Emby's Dashboard, API Keys. ${keySaved("emby") ? "Leave empty to keep the saved key." : ""}</span></div>
           <div class="field"><label for="sEmDir">Folder (coax)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmDir" data-em="folder" value="${esc(d.emby.folder)}" placeholder="/emby"><span class="hint">Where coax writes the .strm files: the shared folder as mounted in coax.</span></div>
           <div class="field"><label for="sEmDir2">Folder (Emby)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmDir2" data-em="emby_folder" value="${esc(d.emby.emby_folder)}" placeholder="/media/coax"><span class="hint">The same folder as Emby's container sees it. coax only touches this folder and the libraries it made.</span></div>
         </div>
@@ -844,7 +845,7 @@ function render() {
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
 
-    <section class="card" data-tab="access"><div class="card-head"><div><h2>Accounts</h2><p class="faint small">Your home network and Tailscale never sign in. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with one of these accounts. Every account can change everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div><button type="button" class="btn btn-sm" data-acadd>${icon("plus")}Add account</button></div>
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Accounts</h2><p class="faint small">Your home network and Tailscale never sign in. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with one of these accounts. What an account can do is its role. <b>Viewer</b> and <b>Recorder</b>: the Guide and Watch. <b>Manager</b>: everything except deleting, provider logins, restoring a backup, connecting other servers and this section. <b>Admin</b>: everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div><button type="button" class="btn btn-sm" data-acadd>${icon("plus")}Add account</button></div>
       <div class="card-body stack" id="acList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account above.</p></div></div>
       <div class="card-body stack" id="tnBody" style="gap:14px"><span class="skel" style="height:40px"></span></div></section>
@@ -1191,7 +1192,7 @@ async function loadServerStatus(dest) {
   const last = s.last_sync ? new Date(typeof s.last_sync === "number" ? s.last_sync * 1000 : s.last_sync) : null;
   const when = last && !isNaN(last) ? `<span class="faint">Last sync ${esc(last.toLocaleString())}</span>` : "";
   // Switched off and saved: offer to take coax out of the server (only its own libraries and files).
-  const remove = !s.enabled && cfg[dest]?.url ? `<div style="margin-top:8px"><button class="btn btn-sm btn-danger" ${SERVER[dest].remove}>${icon("trash")}Remove coax's libraries and files from ${n}</button></div>` : "";
+  const remove = !s.enabled && cfg[dest]?.url ? `<div style="margin-top:8px"><button class="btn btn-sm btn-danger" data-need="admin" ${SERVER[dest].remove}>${icon("trash")}Remove coax's libraries and files from ${n}</button></div>` : "";
   // Live TV summary (additive key from _media_status): counts, syncing pulse, its own error/shadow lines.
   const lv = s.live;
   const liveParts = [];
@@ -1238,7 +1239,7 @@ function xsHtml() {
     ${s.plex ? `<div class="field"><label>Plex lineup</label><div class="small mono" style="overflow-wrap:anywhere">${esc(s.plex.lineup || "")}</div></div>`
       : `<div class="field"><label>URL (gzip or plain)</label><input class="input input-sm mono" data-xf="url" value="${esc(s.url || "")}" placeholder="https://example.com/guide.xml.gz"></div>`}
     <div class="field"><label>Refresh (h)</label><input class="input input-sm mono" type="number" min="1" data-xf="refresh_hours" value="${esc(s.refresh_hours ?? 24)}"></div>
-    <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmsrc="${i}" aria-label="Remove source">${icon("trash")}</button></div>`).join("");
+    <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmsrc="${i}" ${s.id ? `data-need="admin"` : ""} aria-label="Remove source">${icon("trash")}</button></div>`).join("");
 }
 const tsdbClearHtml = (on) => `<label class="switch"><input type="checkbox" data-tsdbclear ${on ? "checked" : ""}><span class="track"></span><span>Remove the saved key</span></label>`;
 function langOptions(sel) {
@@ -1849,9 +1850,9 @@ async function loadBackups() {
     const tz = $("#bkTz", root); if (tz) tz.textContent = `Container time now: ${r.now} ${r.timezone || ""}`;
     el.innerHTML = r.backups.length ? r.backups.map((b) => `<div class="line-row bk-row">
       <div><div class="mono small">${esc(b.created)}</div><div class="faint small">${esc(b.kind)}${b.channels != null ? ` · ${b.channels} channels · ${b.providers} providers` : ""}</div></div>
-      <button class="btn btn-sm" data-bkrestore="${esc(b.name)}">Restore</button>
-      <a class="btn btn-sm btn-ghost" href="/api/backups/${encodeURIComponent(b.name)}">${icon("download")}Download</a>
-      <button class="btn btn-sm btn-ghost btn-danger" data-bkdel="${esc(b.name)}">${icon("trash")}</button></div>`).join("")
+      <button class="btn btn-sm" data-bkrestore="${esc(b.name)}" data-need="admin">Restore</button>
+      <a class="btn btn-sm btn-ghost" data-need="admin" href="/api/backups/${encodeURIComponent(b.name)}">${icon("download")}Download</a>
+      <button class="btn btn-sm btn-ghost btn-danger" data-bkdel="${esc(b.name)}" data-need="admin">${icon("trash")}</button></div>`).join("")
       : `<p class="faint small">No backups yet. Press Back up now, or wait for the daily one.</p>`;
   } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
 }
@@ -1896,32 +1897,42 @@ function wireExtra() {
     }
   });
   loadBackups();
-  loadAccounts();
-  loadTunnel();
+  if (can("admin")) { loadAccounts(); loadTunnel(); }
 }
 
 // ---------- Access: sign-in accounts (kept in /data/users.json, never in config or backups) ----------
+const ROLES = [["viewer", "Viewer"], ["recorder", "Recorder"], ["manager", "Manager"], ["admin", "Admin"]];
+const roleOptions = (role) => (ROLES.some(([id]) => id === role) ? "" : `<option value="" selected disabled>No access</option>`)
+  + ROLES.map(([id, name]) => `<option value="${id}"${id === role ? " selected" : ""}>${name}</option>`).join("");
+export function accountRow(u, admins) {
+  const last = u.role === "admin" && admins < 2;
+  return `<div class="line-row ac-row">
+      <div class="ac-name">${esc(u.name)}</div>
+      <select class="input input-sm" data-acrole="${esc(u.name)}" aria-label="Role of ${esc(u.name)}"${last ? ` disabled title="The only admin: make another account an admin first"` : ""}>${roleOptions(u.role)}</select>
+      <button type="button" class="btn btn-sm" data-acapp="${esc(u.name)}" data-has="${u.app ? 1 : 0}">${u.app ? icon("check") : ""}App password</button>
+      <button type="button" class="btn btn-sm" data-acpass="${esc(u.name)}">Change password</button>
+      <button type="button" class="btn btn-sm btn-ghost btn-danger" data-acdel="${esc(u.name)}" aria-label="Delete ${esc(u.name)}">${icon("trash")}</button></div>`;
+}
 async function loadAccounts() {
   const el = $("#acList", root);
   if (!el) return;
   try {
-    const { users, apps = [] } = await api.users();
-    el.innerHTML = users.length ? users.map((u) => `<div class="line-row ac-row">
-      <div class="ac-name">${esc(u)}</div>
-      <button type="button" class="btn btn-sm" data-acapp="${esc(u)}" data-has="${apps.includes(u) ? 1 : 0}">${apps.includes(u) ? icon("check") : ""}App password</button>
-      <button type="button" class="btn btn-sm" data-acpass="${esc(u)}">Change password</button>
-      <button type="button" class="btn btn-sm btn-ghost btn-danger" data-acdel="${esc(u)}" aria-label="Delete ${esc(u)}">${icon("trash")}</button></div>`).join("")
+    const { accounts } = await api.users();
+    const admins = accounts.filter((u) => u.role === "admin").length;
+    el.innerHTML = accounts.length ? accounts.map((u) => accountRow(u, admins)).join("")
       : `<p class="faint small">No accounts yet, so nobody can sign in from outside your home network.</p>`;
   } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
 }
 
 function accountDialog(name) {
+  const first = !$("#acList .ac-row", root);   // the first account is an admin: nobody else could manage coax from outside
   const m = openModal({
     title: name ? `New password for ${name}` : "Add account",
     body: `<form class="stack" style="gap:14px" id="acForm" novalidate>
       ${name ? "" : `<div class="field"><label for="acName">User name</label><input class="input" id="acName" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64"></div>`}
       <div class="field"><label for="acPass">Password</label><input class="input" id="acPass" type="password" autocomplete="new-password"><span class="hint">At least 8 characters.</span></div>
       <div class="field"><label for="acPass2">Password again</label><input class="input" id="acPass2" type="password" autocomplete="new-password"></div>
+      ${name ? "" : `<div class="field"><label for="acRole">Role</label><select class="input" id="acRole"${first ? " disabled" : ""}>${roleOptions(first ? "admin" : "viewer")}</select>${first ? `<span class="hint">The first account is an admin.</span>` : ""}</div>`}
       <p class="login-error" id="acErr" role="alert" hidden></p></form>`,
     foot: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn btn-primary" data-acsave>${name ? "Save" : "Add"}</button>`,
   });
@@ -1932,7 +1943,7 @@ function accountDialog(name) {
     if (pass.length < 8) return err("Passwords need at least 8 characters.");
     try {
       if (name) await api.setUserPassword(name, pass);
-      else await api.addUser($("#acName", m.el).value.trim(), pass);
+      else await api.addUser($("#acName", m.el).value.trim(), pass, $("#acRole", m.el).value);
       m.close();
       toast(name ? "Password changed" : "Account added", name ? `${name} is signed out everywhere.` : "", "ok");
       loadAccounts();
@@ -2045,6 +2056,15 @@ function watchTunnel(d) {   // refresh only the status line: often while it star
     try { const n = await api.tunnel(); el.innerHTML = tunnelStatus(n); watchTunnel(n); } catch { /* next load shows it */ }
   }, wait);
 }
+
+document.addEventListener("change", async (e) => {
+  if (!root || !root.isConnected || !e.target.matches("[data-acrole]")) return;
+  const name = e.target.dataset.acrole;
+  e.target.disabled = true;
+  try { await api.setUserRole(name, e.target.value); toast("Role changed", `${name} is signed out everywhere.`, "ok"); }
+  catch (err) { toastError("Could not change the role", err); }
+  loadAccounts();
+});
 
 document.addEventListener("change", (e) => {
   if (!root || !root.isConnected || e.target.id !== "tnMode") return;

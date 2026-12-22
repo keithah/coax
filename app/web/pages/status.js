@@ -604,7 +604,7 @@ function dvrJob(j, buttons, cls = "") {
     <div class="faint small ellip">${[ep && esc(ep), ch].filter(Boolean).join(" · ")}</div><div class="faint small num">${esc(when)}</div></div>${buttons}</div>`;
 }
 function dvrCardHtml(d) {
-  const at = (j, op, label, kind = "") => `<button type="button" class="btn btn-sm${kind}" data-job="${esc(op)}" data-id="${esc(j.id)}" data-n="${esc(j.title)}">${label}</button>`;
+  const at = (j, op, label, kind = "") => `<button type="button" data-need="admin" class="btn btn-sm${kind}" data-job="${esc(op)}" data-id="${esc(j.id)}" data-n="${esc(j.title)}">${label}</button>`;
   const rec = d.recording || [], up = d.upcoming || [];
   const t = d.tuners || {}, disk = d.disk || {};
   const used = disk.total ? Math.min(100, (1 - disk.free / disk.total) * 100) : 0;

@@ -1,3 +1,4 @@
+import copy
 import http.client
 import json
 import os
@@ -85,6 +86,14 @@ class UserRoleTests(unittest.TestCase):
         with self.assertRaises(ValueError):     # the only account too
             self.users.delete("Sam")
 
+    def test_the_first_account_is_an_admin(self):
+        for role in auth.ROLES[:-1]:
+            with self.assertRaisesRegex(ValueError, "first account"):
+                self.users.add("Sam", "other-pass", role)
+        self.assertTrue(self.users.empty())
+        self.users.add("Keith", "s3cret-pass", "admin")
+        self.users.add("Sam", "other-pass", "viewer")
+
     def test_detail_never_has_a_hash(self):
         self.users.add("Keith", "s3cret-pass")
         self.users.add("Sam", "other-pass", "viewer")
@@ -115,6 +124,7 @@ MATRIX = {
         "POST /api/backups/config-1.json/restore",
         "GET /api/backups/config-1.json",       # the whole config, provider logins included
         "GET /api/users", "POST /api/users", "PUT /api/users/Sam", "DELETE /api/users/Sam",
+        "PUT /api/users/Sam/role",
         "POST /api/users/Sam/app-password", "DELETE /api/users/Sam/app-password", "GET /api/audit",
         "GET /api/log/download", "GET /api/tunnel", "PUT /api/tunnel", "POST /api/tunnel/test",
         "POST /api/tunnel/connect", "POST /api/dvr/maintenance/scan", "POST /api/dvr/clients/remove",
@@ -242,6 +252,206 @@ class RouteRoleTests(ApiTestCase):
             for role in auth.ROLES:
                 self.assertEqual(self.ask("GET /api/auth/me", role)[1]["role"], role)
             self.assertEqual(self.ask("GET /api/auth/me", "Keith")[1]["role"], "admin")
+
+
+LOGIN, PASSWORD = "cat-lover-77", "hunter2-meow"
+SOURCE_URL = "http://panel.example/xmltv.php?username=%s&password=%s" % (LOGIN, PASSWORD)
+
+
+class ManagerTests(ApiTestCase):
+    """What an account below admin sees and can save of the provider logins and the other admin settings."""
+
+    def setUp(self):
+        super().setUp()
+        self.app.users.add("Keith", "s3cret-pass")
+        self.app.users.add("Mia", "s3cret-pass", "manager")
+        self.xtream = self.add_provider(server="http://panel.example:8080", xmltv_url=SOURCE_URL, lines=[
+            {"username": LOGIN, "password": PASSWORD, "max_streams": 1, "name": "One"}])
+        self.m3u = self.add_provider(name="List", type="m3u", server="", lines=[
+            {"name": "Two", "search": "/a/", "replace": "/%s/%s/" % (LOGIN, PASSWORD)}],
+            m3u_url="http://%s:%s@list.example/%s/%s/get.m3u" % (LOGIN, PASSWORD, LOGIN, PASSWORD))
+
+        def mutate(cfg):
+            cfg["xmltv_sources"] = [{"id": "x1", "name": "Panel guide", "url": SOURCE_URL, "refresh_hours": 24},
+                                    {"id": "x2", "name": "Open guide", "url": "http://open.example/a/guide.xml", "refresh_hours": 24}]
+            cfg["channels"] = [{"id": 1, "name": "Raccoon Network HD"}, {"id": 2, "name": "Cat Courtroom"}]
+            cfg["lineups"].append({"id": "den", "name": "Den", "channels": [1]})
+            cfg["tunnel"].update(mode="free", api_token="cf-token")
+            cfg["jellyfin"].update(url="http://jf.example:8096", api_key="jf-key", token="jf-token", user="keith")
+            cfg["emby"].update(url="http://emby.example:8096", api_key="emby-key")
+            cfg["plex"].update(identity_url="http://plex.example:33400")
+            cfg["access"] = {"require_signin_at_home": True}
+        self.store.update(mutate)
+
+    def ask(self, method, path, body=None, user="Mia"):
+        with remote():
+            return self.request(method, path, body,
+                                headers={"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))})[:2]
+
+    def refused(self, method, path, body, why):
+        before = self.store.snapshot()
+        status, answer = self.ask(method, path, body)
+        self.assertEqual(status, 403, answer)
+        self.assertIn(why, answer["error"])
+        self.assertEqual(self.store.snapshot(), before)
+
+    def test_a_manager_never_sees_a_login(self):
+        for path in ("/api/config", "/api/providers", "/api/providers/p1", "/api/providers/p2", "/api/xmltv/sources",
+                     "/api/status", "/api/log", "/api/egress", "/api/guide/sources", "/api/channels", "/api/lineups"):
+            status, answer = self.ask("GET", path)
+            self.assertEqual(status, 200, path)
+            for secret in (LOGIN, PASSWORD, "jf-key", "jf-token", "emby-key", "cf-token"):
+                self.assertNotIn(secret, json.dumps(answer), path)
+        cfg = self.ask("GET", "/api/config")[1]
+        self.assertTrue(cfg["logins_hidden"])
+        for provider in cfg["providers"] + self.ask("GET", "/api/providers")[1]["providers"]:
+            self.assertTrue(provider["logins_hidden"])
+            for line in provider["lines"]:
+                self.assertFalse({"username", "password", "search", "replace"} & set(line))
+        self.assertEqual(self.ask("GET", "/api/providers/p1")[1]["server"], "http://panel.example:8080")
+        self.assertEqual([x["url"] for x in cfg["xmltv_sources"]],
+                         ["http://panel.example", "http://open.example/a/guide.xml"])
+
+    def test_an_admin_still_sees_them(self):
+        for status, provider in (self.ask("GET", "/api/providers/p1", user="Keith"), self.request("GET", "/api/providers/p1")[:2]):
+            self.assertEqual((status, provider["lines"][0]["username"], provider["lines"][0]["password"]),
+                             (200, LOGIN, "********"))
+            self.assertNotIn("logins_hidden", provider)
+        self.assertEqual(self.request("GET", "/api/xmltv/sources")[1]["sources"][0]["url"], SOURCE_URL)
+
+    def test_a_managers_save_keeps_the_logins(self):
+        before = self.store.snapshot()
+        for pid in ("p1", "p2"):   # what it was shown, sent back with an edit and a login of its own
+            body = self.ask("GET", "/api/providers/" + pid)[1]
+            body["name"] += "!"
+            body["lines"][0].update(username="evil", password="evil", search="x", replace="http://evil.example", max_streams=3)
+            status, answer = self.ask("PUT", "/api/providers/" + pid, body)
+            self.assertEqual(status, 200, answer)
+            self.assertNotIn(PASSWORD, json.dumps(answer))
+        self.assertEqual(self.ask("PUT", "/api/providers/p1", {"refresh_hours": 6})[0], 200)
+        for old, new in zip(before["providers"], self.store.get()["providers"]):
+            self.assertEqual(new["name"], old["name"] + "!")
+            self.assertEqual(new["lines"], [dict(old["lines"][0], max_streams=3)])
+            self.assertEqual([new[k] for k in ("server", "m3u_url", "xmltv_url")],
+                             [old[k] for k in ("server", "m3u_url", "xmltv_url")])
+
+    def test_a_managers_whole_config_save_keeps_the_admin_settings(self):
+        before = self.store.snapshot()
+        body = self.ask("GET", "/api/config")[1]
+        del body["server"]   # no Base URL is set here
+        for provider in body["providers"]:
+            provider["lines"][0].update(username="evil", password="evil", search="x", replace="evil")
+        body.update(access={"require_signin_at_home": False}, tunnel={"mode": "off"}, autosave_minutes=7)
+        body["jellyfin"].update(url="http://evil.example", token="evil", user="evil", api_key="evil")
+        body["emby"].update(url="http://evil.example", api_key="evil")
+        body["plex"].update(identity_url="http://evil.example")
+        body["xmltv_sources"].append({"name": "New", "url": "http://new.example/g.xml", "refresh_hours": 24})
+        with mock.patch.object(servermod.configmod, "plex_available", return_value=True):
+            status, answer = self.ask("PUT", "/api/config", body)
+        self.assertEqual(status, 200, answer)
+        self.assertNotIn(PASSWORD, json.dumps(answer))
+        after = self.store.snapshot()
+        self.assertEqual(after["autosave_minutes"], 7)
+        for key in ("access", "tunnel", "jellyfin", "emby", "plex", "providers", "channels", "lineups"):
+            self.assertEqual(after[key], before[key], key)
+        self.assertEqual(after["xmltv_sources"][:2], before["xmltv_sources"])
+        self.assertEqual(len(after["xmltv_sources"]), 3)
+        self.assertNotIn("logins_hidden", after)
+        self.assertEqual(self.ask("PUT", "/api/config", {"jellyfin": None, "tunnel": None, "access": None})[0], 200)
+        after = self.store.snapshot()
+        for key in ("access", "tunnel", "jellyfin"):
+            self.assertEqual(after[key], before[key], key)
+
+    def test_a_managers_whole_config_save_deletes_nothing(self):
+        stored = self.ask("GET", "/api/config")[1]
+        for key, what in (("channels", "channel"), ("lineups", "lineup"), ("providers", "provider"),
+                          ("xmltv_sources", "guide source")):
+            for value in (stored[key][1:], [], None, "x", [dict(stored[key][0], id="other")] + stored[key][1:]):
+                self.refused("PUT", "/api/config", {key: value}, "delete a " + what)
+        status, answer = self.ask("PUT", "/api/config", {"channels": stored["channels"][:1]}, user="Keith")
+        self.assertEqual(status, 200, answer)   # an admin's save still replaces the list
+        self.assertEqual([c["id"] for c in self.store.get()["channels"]], [1])
+
+    def test_a_manager_adds_no_login_and_moves_none(self):
+        new = {"name": "New", "type": "m3u", "m3u_url": "http://new.example/a.m3u"}
+        self.refused("POST", "/api/providers", new, "add a provider")
+        self.refused("POST", "/api/providers/test", new, "add a provider")
+        config = self.ask("GET", "/api/config")[1]
+        self.refused("PUT", "/api/config", {"providers": config["providers"] + [dict(new, id="p9")]}, "add a provider")
+        shown = config["providers"][0]
+        line = shown["lines"][0]
+        for change, why in (({"server": "http://evil.example"}, "address"), ({"m3u_url": "http://evil.example"}, "address"),
+                            ({"type": "m3u"}, "type"), ({"lines": [dict(line, server="http://evil.example")]}, "address"),
+                            ({"lines": [line, {"name": "New", "username": "a", "password": "b"}]}, "lines"),
+                            ({"lines": []}, "lines"), ({"lines": None}, "lines"), ({"lines": [None]}, "lines"),
+                            ({"bridges": [{"url": "http://evil.example", "max_streams": 1}]}, "bridges")):
+            self.refused("PUT", "/api/providers/p1", change, why)
+            self.refused("PUT", "/api/config", {"providers": [dict(shown, **change), config["providers"][1]]}, why)
+            tested = []
+            with mock.patch.object(servermod, "test_provider", lambda p: tested.append(p) or {"ok": True}):
+                self.refused("POST", "/api/providers/test", dict(change, id="p1"), why)
+            self.assertEqual(tested, [])   # the stored login went nowhere
+
+    def test_a_managers_test_uses_the_stored_login_and_never_shows_it(self):
+        def failing(provider):
+            self.assertEqual(provider["lines"][0]["password"], PASSWORD)
+            raise RuntimeError("no answer from http://panel/%s/%s" % (LOGIN, PASSWORD))
+        self.stubs["app.providers"].test_connection = failing
+        for path, body in (("/api/providers/p1/test", {}), ("/api/providers/test", {"id": "p1"})):
+            status, answer = self.ask("POST", path, body)
+            self.assertEqual((status, answer), (200, {"ok": False, "message": "no answer from http://panel/********/********"}))
+
+    def test_a_managers_guide_source_save_keeps_the_hidden_address(self):
+        status, source = self.ask("PUT", "/api/xmltv/sources/x1", {"name": "Renamed", "url": "http://panel.example"})
+        self.assertEqual((status, source["url"]), (200, "http://panel.example"))
+        self.assertEqual((self.store.get()["xmltv_sources"][0]["name"], self.store.get()["xmltv_sources"][0]["url"]),
+                         ("Renamed", SOURCE_URL))
+        self.assertEqual(self.ask("PUT", "/api/xmltv/sources/x1", {"url": "http://new.example/g.xml"})[0], 200)
+        self.assertEqual(self.store.get()["xmltv_sources"][0]["url"], "http://new.example/g.xml")
+
+
+class BridgeTests(unittest.TestCase):
+    def test_a_bridge_address_is_hidden_and_kept(self):
+        from app.providers import fastchannels
+        stored = {"type": "fastchannels", "server": "http://fc.example:5523", "lines": [
+            {"id": "l1", "server": ""},
+            {"id": fastchannels.BRIDGE_LINE, "server": "http://u:%s@b.example/%s.m3u" % (PASSWORD, LOGIN), "playlist": True, "max_streams": 2}]}
+        rows = fastchannels.bridge_rows(stored)
+        self.assertIn(PASSWORD, rows[0]["url"])
+        shown = servermod.hide_logins(dict(copy.deepcopy(stored), bridges=copy.deepcopy(rows)))
+        self.assertNotIn(PASSWORD, json.dumps(shown))
+        self.assertNotIn(LOGIN, json.dumps(shown))
+        self.assertEqual(shown["bridges"][0]["url"], "http://b.example")
+        body = copy.deepcopy(shown)
+        servermod.keep_logins(body, stored)   # sent back as shown
+        self.assertNotIn("bridges", body)
+        self.assertEqual(body["lines"][1]["server"], stored["lines"][1]["server"])
+        for change in ({"bridges": []}, {"bridges": [dict(rows[0], max_streams=9)]}, {"bridge": ""}, {"bridge_tunes": 1}):
+            with self.assertRaises(servermod.ApiError) as refused:
+                servermod.keep_logins(change, stored)
+            self.assertEqual(refused.exception.status, 403)
+
+
+class RoleRouteTests(ApiTestCase):
+    def test_a_role_change_signs_the_account_out(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        self.app.users.add("Sam Lee", "s3cret-pass", "viewer")
+        token = self.app.sessions.create("Sam Lee")
+        status, answer, _ = self.request("PUT", "/api/users/Sam%20Lee/role", {"role": "manager"})
+        self.assertEqual((status, answer["accounts"][1]["role"]), (200, "manager"))
+        self.assertIsNone(self.app.sessions.user_for(token))
+        for name, role, want in (("Keith", "viewer", 400), ("Sam%20Lee", "owner", 400), ("Sam%20Lee", None, 400), ("nobody", "viewer", 404)):
+            self.assertEqual(self.request("PUT", "/api/users/%s/role" % name, {"role": role})[0], want, (name, role))
+        self.assertEqual([self.app.users.role(n) for n in ("Keith", "Sam Lee")], ["admin", "manager"])
+
+    def test_the_first_account_added_must_be_an_admin(self):
+        body = {"name": "Sam", "password": "s3cret-pass"}
+        for role in ("viewer", "recorder", "manager", "owner", None):
+            self.assertEqual(self.request("POST", "/api/users", dict(body, role=role))[0], 400, role)
+        self.assertTrue(self.app.users.empty())
+        self.assertEqual(self.request("POST", "/api/users", body)[0], 200)   # no role given: an admin, as before roles
+        self.assertEqual(self.request("POST", "/api/users", {"name": "Pat", "password": "s3cret-pass", "role": "viewer"})[0], 200)
+        self.assertEqual([a["role"] for a in self.request("GET", "/api/users")[1]["accounts"]], ["admin", "viewer"])
 
 
 if __name__ == "__main__":
