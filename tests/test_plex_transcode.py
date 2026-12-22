@@ -892,9 +892,12 @@ class TranscodeFacadeTest(unittest.TestCase):
 
     def test_ping_keeps_and_idle_kills(self):
         self.request("/video/:/transcode/universal/start.m3u8?path=%s&session=i1" % PATH)
-        session = self.service.transcoder.get("i1")
-        session.last -= 50
-        self.assertEqual(self.request("/video/:/transcode/universal/ping?session=i1")[0].status, 200)
+        tx = self.service.transcoder
+        session = tx.get("i1")
+        # the janitor's own sweep, once a second, must not find the aged session before the ping arrives
+        with mock.patch.object(tx, "sweep", lambda: None):
+            session.last -= 50
+            self.assertEqual(self.request("/video/:/transcode/universal/ping?session=i1")[0].status, 200)
         self.service.transcoder.sweep()
         self.assertIsNotNone(self.service.transcoder.get("i1"))
         session.last -= 61
