@@ -292,7 +292,7 @@ def download(provider):
     if not url:
         raise ProviderError("M3U URL is empty")
     deadline = time.monotonic() + DOWNLOAD_DEADLINE
-    resp = get(url, provider, stream=True, label="M3U download", deadline=deadline)
+    resp = get(url, provider, stream=True, label="M3U download", deadline=deadline, sensitive_url=True)
     try:
         # iter_body undoes Content-Encoding: gzip; iter_text_lines handles a raw .gz body. The byte cap bounds
         # what parse_lines can accumulate, alongside the deadline. (Dec 2026 review)
