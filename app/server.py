@@ -788,13 +788,16 @@ def group_label(logins, key, name):
 
 
 def rename_groups(row, name):
-    """A provider, or a save of its groups (in place), with name() of each group name in it."""
-    for key in ("groups", "tv_only_groups"):
+    """A provider, or a save or an answer about its groups (in place), with name() of each group name in it."""
+    for key in ("groups", "tv_only_groups", "movies", "series"):
         if isinstance(row.get(key), list):
             row[key] = [name(g) if isinstance(g, str) else g for g in row[key]]
     for key in ("event_groups", "tv_only_changes"):
         if isinstance(row.get(key), dict):
             row[key] = {name(g): value for g, value in row[key].items()}
+    for key in ("vod", "library", "all", "plex_all", "jellyfin_all", "emby_all"):   # not the picks: title ids
+        if isinstance(row.get(key), dict):
+            rename_groups(row[key], name)
     return row
 
 
@@ -1695,9 +1698,13 @@ class Handler(BaseHTTPRequestHandler):
         provider = next((p for p in self.app.store.get()["providers"] if p["id"] == provider_id), {})
         entry = self.app.catalogs.get(provider_id) if provider else None
         label_of = self._group_label()
-        for names in (provider.get("groups"), provider.get("event_groups"), provider.get("tv_only_groups"),
-                      entry and entry["catalog"].get("groups"), entry and entry["group_counts"]):
+        rename_groups(copy.deepcopy(provider), lambda g: real.setdefault(label_of(g), g))   # the names it holds
+        for names in (entry and entry["catalog"].get("groups"), entry and entry["group_counts"]):
             real.update((label_of(g), g) for g in names or [])
+        if provider:
+            from app.providers import vod as vodcat
+            listed = vodcat.summary(provider_id) or {}
+            real.update((label_of(g["name"]), g["name"]) for kind in ("movies", "series") for g in listed.get(kind) or [])
 
         def name(label):
             if label not in real and HIDDEN_GROUP.search(label):   # never saved as a name: the real one would be lost
@@ -3656,7 +3663,7 @@ class Handler(BaseHTTPRequestHandler):
         vod = provider.get("vod") or {}
         all_m, all_s = ondemand.vodlib.add_all(provider)
         adding = {"movies": set(all_m), "series": set(all_s)}
-        out = {"provider": provider_id, "fetched_at": counts.get("fetched_at")}
+        out, label = {"provider": provider_id, "fetched_at": counts.get("fetched_at")}, self._group_label()
         pick_m, pick_s = ondemand.vodlib.picks(provider)
         picked = {"movies": {}, "series": {}}   # group -> hand-picked titles in it
         if pick_m or pick_s:
@@ -3673,6 +3680,8 @@ class Handler(BaseHTTPRequestHandler):
             rows += [{"name": g, "count": 0, "selected": True, "add_all": g in adding[kind],
                       "picked": picked[kind].get(g, 0)}
                      for g in vod.get(kind) or [] if g not in {r["name"] for r in rows}]
+            for row in rows:
+                row["name"] = label(row["name"])
             out[kind] = rows
         out["library"] = self.app.vod.status(provider_id) if self.app.vod is not None else None
         return out
@@ -3681,7 +3690,7 @@ class Handler(BaseHTTPRequestHandler):
         """Which of the provider's movie and series groups are available on the On demand page. A group made
         unavailable leaves Channels DVR (its Add all and its hand-picks go); a group made available adds nothing
         by itself: its titles show in the On demand catalog to be picked, or added whole with Add all."""
-        body = self._body_object()
+        body = rename_groups(self._body_object(), self._group_name(provider_id))
         groups = {}
         for kind in ("movies", "series"):
             value = body.get(kind, [])
@@ -3714,7 +3723,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_ondemand(self):
         """The page's frame: each provider's available groups (counts, Add all, hand-picks) and library status."""
         cfg = self.app.store.get()
-        providers = []
+        providers, label = [], self._group_label()
         for p in self._ondemand_providers(cfg):
             titles, _by_key = self.app.ondemand_titles.get(p["id"])
             choices = ondemand.Choices(p)
@@ -3756,7 +3765,7 @@ class Handler(BaseHTTPRequestHandler):
                 groups[name] = []
                 for g in order:
                     c = counts.get((kind, g), [0] * 9)
-                    groups[name].append({"name": g, "count": c[0], "picked": c[1], "in_channels": c[2],
+                    groups[name].append({"name": label(g), "count": c[0], "picked": c[1], "in_channels": c[2],
                                          "add_all": g in choices.all[kind], "plex_picked": c[3], "in_plex": c[4],
                                          "plex_all": g in plex.all[kind], "jellyfin_picked": c[5],
                                          "in_jellyfin": c[6], "jellyfin_all": g in jellyfin.all[kind],
@@ -3797,7 +3806,7 @@ class Handler(BaseHTTPRequestHandler):
         if flt not in ("", "duplicates", "pending", "picked", "add_all", "draft", "chosen", "not_added", "in_channels",
                        "in_plex", "in_jellyfin", "in_emby"):
             raise bad_request("unknown filter")
-        group = q.get("group") or ""
+        wanted, label = q.get("group") or "", self._group_label()
         words = ondemand.query_words(q.get("q") or "")
         providers = self._ondemand_providers(cfg)
         if q.get("provider"):
@@ -3811,6 +3820,11 @@ class Handler(BaseHTTPRequestHandler):
             plex = ondemand.Choices(p, "plex", cfg)
             jellyfin = ondemand.Choices(p, "jellyfin", cfg)
             emby = ondemand.Choices(p, "emby", cfg)
+            group = wanted
+            if wanted and not self.is_admin:
+                group = next((g for g in choices.avail["m"] | choices.avail["s"] if label(g) == wanted), None)
+                if group is None:   # never looked for as it was sent: a search never tells what a hidden login is
+                    continue
             present = self.app.vod.present(pid) if self.app.vod is not None else set()
             changes = draft_pending.get(pid) or {}
             plex_changes = plex_pending.get(pid) or {}
@@ -3909,7 +3923,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"total": len(keys), "keys": keys}
         offset = parse_int(self.query.get("offset"), "offset", 0, 0)
         limit = parse_int(self.query.get("limit"), "limit", 100, 1, ondemand.MAX_LIMIT)
-        items = [ondemand.row(*r) for r in rows[offset:offset + limit]]
+        label = self._group_label()
+        items = [rename_groups(ondemand.row(*r), label) for r in rows[offset:offset + limit]]
         return {"total": len(rows), "offset": offset, "limit": limit, "items": items}
 
     def h_ondemand_draft_get(self):
@@ -4054,12 +4069,13 @@ class Handler(BaseHTTPRequestHandler):
             kind, group, on = change.get("kind"), change.get("group"), change.get("on")
             if kind not in ("movies", "series") or not isinstance(group, str) or not isinstance(on, bool):
                 raise bad_request("add_all needs kind (movies or series), group and on")
+            group = self._group_name(pid)(group)
             try:
                 ondemand.set_add_all(cfg, pid, "m" if kind == "movies" else "s", group, on, titles, dest)
             except ValueError as exc:
                 raise bad_request(str(exc))
         elif isinstance(avail, dict):
-            groups = {}
+            groups, avail = {}, rename_groups(avail, self._group_name(pid))
             for kind in ("movies", "series"):
                 value = avail.get(kind, [])
                 if not isinstance(value, list) or not all(isinstance(g, str) for g in value):
@@ -4091,6 +4107,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("%s is switched off in Settings" % ondemand.LABELS[dest])
         k = "m" if kind == "movies" else "s"
         find_provider(self.app.store.get(), pid)
+        group = self._group_name(pid)(group)
         catalog, by_key = self.app.ondemand_titles.get(pid)   # before the config is locked
 
         def mutate(cfg):

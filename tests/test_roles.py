@@ -14,7 +14,9 @@ from unittest import mock
 from app import auth
 from app import dvrmon
 from app import server as servermod
+from app.providers import vod as vodcat
 from tests.test_auth_server import remote
+from tests.test_ondemand import FakeCatalogs, FakeLibrary
 from tests.test_pvr_api import PvrCase, _channel
 from tests.test_server_api import ApiTestCase
 
@@ -587,6 +589,85 @@ class NamedTests(PvrCase):
             self.assertEqual(self.ask("PUT", path, {"groups": ["Cats (hidden 0123456789ab)"]})[0], 409)
         self.assertEqual(saved(), before)
         self.assertEqual(self.ask("GET", "/api/providers/p1", user="Keith")[1]["groups"], names[1:])
+
+    def on_demand(self):
+        """An on demand catalog with a login in its groups' names, two of them the same without it. Returns the names."""
+        cats, dogs = "Cats " + self.URL, "Cats " + self.URL.replace("77", "78")
+        self.app.ondemand_titles = FakeCatalogs({
+            "movies": [{"id": "1", "name": "Up (2009)", "groups": [cats, "Action"], "added": 3},
+                       {"id": "2", "name": "Heat (1995)", "groups": [dogs], "added": 2}],
+            "series": [{"id": "s1", "name": "Lost (2004)", "groups": [self.URL], "modified": 1}]})
+        self.app.vod = FakeLibrary()
+        counts = {"movies": [{"name": g, "count": 1} for g in (cats, dogs, "Action")], "series": [{"name": self.URL, "count": 1}]}
+        patch = mock.patch.object(vodcat, "summary", lambda pid: counts)
+        patch.start()
+        self.addCleanup(patch.stop)
+        none = {"movies": [], "series": []}
+        vod = {"movies": [cats, dogs], "series": [self.URL], "all": {"movies": [dogs], "series": []},
+               "picks": {"movies": ["1"], "series": []}, "plex_all": {"movies": [cats], "series": []}, "plex_picks": none,
+               "jellyfin_all": {"movies": [], "series": [self.URL]}, "jellyfin_picks": none, "emby_all": none, "emby_picks": none}
+
+        def seed(cfg):
+            cfg["providers"][0]["vod"] = copy.deepcopy(vod)
+        self.store.update(seed)
+        return cats, dogs
+
+    def vod(self):
+        return self.store.get()["providers"][0]["vod"]
+
+    def test_no_login_in_an_on_demand_group(self):
+        cats, dogs = self.on_demand()
+        for path in ("/api/config", "/api/providers", "/api/providers/p1", "/api/providers/p1/vod", "/api/ondemand",
+                     "/api/ondemand/titles"):
+            with self.subTest(path=path):
+                status, answer = self.ask("GET", path)
+                self.assertEqual(status, 200, answer)
+                self.assertNotIn(PASSWORD, json.dumps(answer))
+                self.assertIn(dogs, json.dumps(self.ask("GET", path, user="Keith")[1]))
+        rows = self.ask("GET", "/api/providers/p1/vod")[1]
+        labels = [g["name"] for g in rows["movies"]]
+        self.assertEqual([re.sub("[0-9a-f]{12}", "*", x) for x in labels], ["Cats (hidden *)", "Cats (hidden *)", "Action"])
+        self.assertEqual(([(g["selected"], g["add_all"], g["picked"]) for g in rows["movies"]], len(set(labels))),
+                         ([(True, False, 1), (True, True, 0), (False, False, 1)], 3))
+        frame = self.ask("GET", "/api/ondemand")[1]["providers"][0]["groups"]
+        self.assertEqual([(g["name"], g["count"]) for g in frame["movies"]], [(labels[0], 1), (labels[1], 1)])
+        for group, found in ((labels[0], ["Up"]), (labels[1], ["Heat"]), (frame["series"][0]["name"], ["Lost"]),
+                             (cats, [])):   # the page's group filter; a guess at the real name finds nothing
+            items = self.ask("GET", "/api/ondemand/titles?group=" + urllib.parse.quote(group))[1]["items"]
+            self.assertEqual([t["name"] for t in items], found)
+        self.assertEqual(self.ask("GET", "/api/ondemand/titles?q=up")[1]["items"][0]["groups"], [labels[0], "Action"])
+
+    def test_a_managers_choice_of_a_hidden_on_demand_group_is_saved_by_its_real_name(self):
+        cats, dogs = self.on_demand()
+        before = copy.deepcopy(self.vod())
+        view = self.ask("GET", "/api/providers/p1")[1]
+        first, second = view["vod"]["movies"]
+        shown = {"movies": [first, second], "series": view["vod"]["series"]}
+        for path, body in (("/api/providers/p1", view), ("/api/config", {"providers": [view]}),
+                           ("/api/providers/p1/vod", shown)):   # sent back as shown
+            status, answer = self.ask("PUT", path, body)
+            self.assertEqual(status, 200, answer)
+            self.assertNotIn(PASSWORD, json.dumps(answer))
+            self.assertEqual(self.vod(), before, path)
+        # The unsaved changes are kept by title: a group in Add all drops the ones inside it.
+        rev = self.ask("GET", "/api/ondemand/draft")[1]["rev"]
+        self.assertEqual(self.ask("PUT", "/api/ondemand/draft", {"rev": rev, "pending": {"p1": {"m:1": "remove"}}})[0], 200)
+        change = {"kind": "movies", "group": first, "on": True}
+        self.assertEqual(self.ask("POST", "/api/ondemand/preview", {"provider": "p1", "add_all": dict(change, group=second, on=False)})[1]
+                         ["leaving"]["titles"], 1)
+        self.assertEqual(self.ask("POST", "/api/ondemand/preview", {"provider": "p1", "available": dict(shown, movies=[first])})[1]
+                         ["leaving"]["titles"], 1)
+        self.assertEqual(self.ask("POST", "/api/ondemand/add-all", dict(change, provider="p1"))[:2], (200, {"ok": True, "dropped": 1}))
+        self.assertEqual((self.vod()["all"]["movies"], self.vod()["picks"]["movies"]), ([dogs, cats], []))
+        self.assertEqual(self.ask("PUT", "/api/providers/p1/vod", {"movies": [second], "series": []})[0], 200)
+        self.assertEqual((self.vod()["movies"], self.vod()["series"], self.vod()["all"]["movies"]), ([dogs], [], [dogs]))
+        saved, gone = copy.deepcopy(self.vod()), "Cats (hidden 0123456789ab)"   # a label of no group here
+        for method, path, body in (("PUT", "/api/providers/p1/vod", {"movies": [gone]}),
+                                   ("PUT", "/api/providers/p1", {"vod": dict(saved, all={"movies": [gone], "series": []})}),
+                                   ("POST", "/api/ondemand/add-all", dict(change, provider="p1", group=gone)),
+                                   ("POST", "/api/ondemand/preview", {"provider": "p1", "available": {"movies": [gone]}})):
+            self.assertEqual(self.ask(method, path, body)[0], 409, path)
+        self.assertEqual(self.vod(), saved)
 
     def test_a_hidden_name_says_what_it_is(self):
         status = self.ask("GET", "/api/status")[1]
