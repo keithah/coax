@@ -4101,6 +4101,12 @@ class RouteTests(DvrTestCase):
         status, out = self.call("GET", "/api/dvr/frames")
         self.assertEqual((status, out), (200, self.fake.frames))
 
+    def test_dvr_admin_lists_are_empty_when_the_dvr_answers_null(self):
+        self.fake.trash = self.fake.missing = self.fake.frames = None
+        for path in ("/api/dvr/trash", "/api/dvr/missing", "/api/dvr/frames"):
+            with self.subTest(path=path):
+                self.assertEqual(self.call("GET", path), (200, []))
+
     def test_dvr_admin_client_settings_unknown_client_is_404(self):
         # The DVR answers 200 null for an unknown client; the route surfaces the
         # explicit 404 from app.dvradmin.client_settings, not an empty dict.

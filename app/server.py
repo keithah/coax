@@ -5331,6 +5331,8 @@ class Handler(BaseHTTPRequestHandler):
     def _dvradm_rows(self, method):
         """A raw read of Channels DVR's files: a recording of a stream without a name is named by its URL."""
         rows = self._dvradm(method)
+        if rows is None:   # Channels DVR's null for an empty list; a handler's None sends no answer
+            return []
         return rows if self.is_admin else hide_texts(lazy("app.guide").Logins(self.app.store.get()), rows)
 
     def h_dvradm_trash(self):
