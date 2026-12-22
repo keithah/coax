@@ -1400,7 +1400,8 @@ class TeamBucketTest(unittest.TestCase):
         raw = {("espn", "", "20261211"): (NOW, games)}
         began = time.monotonic()
         built = index._build(raw, NOW)
-        self.assertLess(time.monotonic() - began, 3)
+        # comparing every pair of 4,000 names takes minutes; 10 s leaves room for a loaded test runner (3.5 s seen)
+        self.assertLess(time.monotonic() - began, 10)
         self.assertEqual(len(built["teams"]), len(names))
         # the same games from a second source find the teams already there: no new team
         again = [dict(g, source="thesportsdb", id="s" + g["id"],
