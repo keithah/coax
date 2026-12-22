@@ -352,7 +352,8 @@ class Sessions:
 
 
 class Devices:
-    """Bearer tokens, one per device: stored as their SHA-256, no expiry, ended by a revoke or with the account."""
+    """Bearer tokens, one per device: stored as their SHA-256, ended by a revoke, with the account, or after
+    DEVICE_DAYS unused."""
 
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "devices.json")
