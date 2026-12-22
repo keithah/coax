@@ -2137,11 +2137,11 @@ class Handler(BaseHTTPRequestHandler):
         return link
 
     def h_client_link_poll(self):
-        def create(user, name, kind, cap):
+        def create(user, name, kind, cap, linked_by):
             role = self.app.users.role(user)
             if not authmod.role_at_least(role, "viewer"):
                 return "expired"
-            device_id, token = self.app.devices.create(user, name, kind, cap)
+            device_id, token = self.app.devices.create(user, name, kind, cap, linked_by)
             self.user = user
             self._audit("device_added", name=name, kind=kind)
             return {"token": token, "device_id": device_id, "user": user, "role": authmod.lower_role(role, cap)}
@@ -2230,7 +2230,8 @@ class Handler(BaseHTTPRequestHandler):
         fails, address = self.app.fails, self.client_address[0]
         if not fails.reserve(address):
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
-        device = self.app.links.approve(body.get("user_code"), user, role)
+        device = self.app.links.approve(body.get("user_code"), user, role,
+                                        self.device and self.device["linked_by"])   # a TV ends with whoever linked the approver
         if not device:
             self._audit("link_failed")
             raise ApiError(403, "That code is wrong or has expired.")

@@ -39,7 +39,8 @@ class LinksTests(unittest.TestCase):
         with mock.patch.object(auth, "LINK_POLL", 0):
             with self.assertRaises(OSError):
                 self.links.poll(got["device_code"], mock.Mock(side_effect=OSError))
-            self.assertEqual(self.links.poll(got["device_code"], lambda *args: args), ("Sam", "Den TV", "tv", "viewer"))
+            self.assertEqual(self.links.poll(got["device_code"], lambda *args: args),
+                             ("Sam", "Den TV", "tv", "viewer", "Sam"))
 
 
 class LinkApiTests(ClientApiCase):
@@ -100,6 +101,31 @@ class LinkApiTests(ClientApiCase):
             link = self.linked("Sam")
             self.assertEqual(self.approve(link["user_code"], "Keith")[0], 403)
             self.assertEqual(self.poll(link)[1]["user"], "Sam")
+
+    def test_a_tv_ends_with_the_account_whose_device_approved_it(self):
+        """The approving phone was signed in by Pat and is on Sam's profile. So are the TVs it links, and theirs."""
+        for method, path, body in (("PUT", "/api/users/Pat", {"password": "another-pass"}),
+                                   ("PUT", "/api/users/Pat/role", {"role": "viewer"}), ("DELETE", "/api/users/Pat", None)):
+            if not self.app.users.find_name("Pat"):
+                self.app.users.add("Pat", PASSWORD)
+            self.app.users.set_role("Pat", "admin")
+            self.app.link_starts = auth.FailLimit()
+            phone = self.app.devices.create("Pat", "Phone", "app", "admin")[1]
+            self.assertEqual(self.ask("POST", "/profiles/select", phone, {"name": "Sam"})[0], 200)
+            token, tokens = phone, []
+            for _ in range(2):
+                link = self.linked(token=token)
+                got = self.poll(link)[1]
+                self.assertEqual((got["user"], self.ask("GET", "/me", got["token"])[0]), ("Sam", 200))
+                token = got["token"]
+                tokens.append(token)
+            waiting = self.linked(token=phone)   # approved, not collected yet
+            own = self.poll(self.linked(None, name="Sam"))[1]["token"]
+            self.assertNotIn("Pat", json.dumps([self.ask("GET", "/me", token), self.app.devices.list("Sam")]))
+            self.assertEqual(self.request(method, path, body)[0], 200)
+            self.assertEqual([self.ask("GET", "/me", t)[0] for t in tokens], [401, 401], path)
+            self.assertEqual(self.poll(waiting)[1], {"status": "expired"}, path)
+            self.assertEqual(self.ask("GET", "/me", own)[0], 200, path)
 
     def test_two_polls_at_once_get_one_token(self):
         link, answers = self.linked(name="Sam", user=None), []

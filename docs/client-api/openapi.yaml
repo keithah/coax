@@ -7,7 +7,7 @@ info:
     One token per device. POST /client/v1/login or a link returns it once; every later request sends it as
     `Authorization: Bearer <token>`. It has no expiry. It ends on a logout, when the device is revoked, when the
     account's password or role changes or the account is deleted (its profile's or that of the account it was
-    signed in with), and after 180 days without use.
+    signed in with, which a linked TV shares with the device that approved it), and after 180 days without use.
 
     A request with a token that is not valid gets a 401 on every route, the open ones included, so send no
     Authorization header to `/client/v1/server`, `/client/v1/login`, `/client/v1/link/start` and

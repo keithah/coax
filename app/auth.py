@@ -362,20 +362,22 @@ class Devices:
     def _find(self, device_id):
         return next((k for k, v in self.items.items() if v["id"] == device_id), None)
 
-    def create(self, user, name, kind, cap):
-        """(device id, token). The token is returned this once."""
+    def create(self, user, name, kind, cap, linked_by=None):
+        """(device id, token). The token is returned this once. linked_by: the account it ends with too, user's own by
+        default."""
         name = self.check(name, kind)
         Users._check_role(cap)
         token, device_id, now = secrets.token_urlsafe(32), secrets.token_hex(8), time.time()
         with self.lock:
-            # linked_by: the account it was signed in with. "user" is the profile it is on now.
-            self.items[Sessions._key(token)] = {"id": device_id, "user": user, "linked_by": user, "name": name,
+            # linked_by: the account it was signed in with (for a TV linked by a device, that device's). "user" is the
+            # profile it is on now.
+            self.items[Sessions._key(token)] = {"id": device_id, "user": user, "linked_by": linked_by or user, "name": name,
                                                 "kind": kind, "cap": cap, "created": now, "used": now}
             _save(self.path, self.items)
         return device_id, token
 
     def lookup(self, token):
-        """The token's device ({"id", "user", "name", "kind", "cap"}), or None."""
+        """The token's device ({"id", "user", "name", "kind", "cap", "linked_by"}), or None."""
         now = time.time()
         with self.lock:
             item = self.items.get(Sessions._key(token))
@@ -384,7 +386,8 @@ class Devices:
             if now - item["used"] > TOUCH_EVERY:
                 item["used"] = now
                 _save(self.path, self.items)
-            return {k: item[k] for k in ("id", "user", "name", "kind", "cap")}
+            return dict({k: item[k] for k in ("id", "user", "name", "kind", "cap")},
+                        linked_by=item.get("linked_by") or item["user"])
 
     def list(self, user=None):
         """Every device, or one account's. Never a token or its hash."""
@@ -433,7 +436,7 @@ class Links:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.items = {}   # {device code: link}; an approved link has a "user" and a "cap"
+        self.items = {}   # {device code: link}; an approved link has a "user", a "cap" and a "linked_by"
 
     def _live(self):
         now = time.monotonic()
@@ -454,19 +457,20 @@ class Links:
             items[device_code] = {"code": code, "name": name, "kind": kind, "started": now, "polled": None}
         return {"device_code": device_code, "user_code": code, "expires_in": LINK_SECONDS, "interval": LINK_POLL}
 
-    def approve(self, user_code, user, cap):
-        """The device's (name, kind), or None when no waiting link has this code. A code works once."""
+    def approve(self, user_code, user, cap, linked_by=None):
+        """The device's (name, kind), or None when no waiting link has this code. A code works once. linked_by: as for
+        Devices.create."""
         code = re.sub(r"[\s-]", "", user_code).lower() if isinstance(user_code, str) else ""
         with self.lock:
             link = next((v for v in self._live().values() if v["code"] == code and "user" not in v), None)
             if not link:
                 return None
-            link.update(user=user, cap=cap)
+            link.update(user=user, cap=cap, linked_by=linked_by or user)
             return link["name"], link["kind"]
 
     def poll(self, device_code, create):
-        """"pending", "slow_down", "expired" (an unknown code too), or once create(user, name, kind, cap). create runs
-        under the lock, so end_user() either drops the link before it or finds its device after it."""
+        """"pending", "slow_down", "expired" (an unknown code too), or once create(user, name, kind, cap, linked_by).
+        create runs under the lock, so end_user() either drops the link before it or finds its device after it."""
         now = time.monotonic()
         with self.lock:
             link = self._live().get(device_code) if isinstance(device_code, str) else None
@@ -477,7 +481,7 @@ class Links:
             link["polled"] = now
             if "user" not in link:
                 return "pending"
-            made = create(link["user"], link["name"], link["kind"], link["cap"])
+            made = create(link["user"], link["name"], link["kind"], link["cap"], link["linked_by"])
             del self.items[device_code]
             return made
 
@@ -485,7 +489,8 @@ class Links:
         """Drop what the account approved and no TV has collected yet."""
         key = str(name or "").casefold()
         with self.lock:
-            self.items = {k: v for k, v in self.items.items() if v.get("user", "").casefold() != key}
+            self.items = {k: v for k, v in self.items.items() if key not in (
+                v.get("user", "").casefold(), v.get("linked_by", "").casefold())}
 
 
 class FailLimit:
