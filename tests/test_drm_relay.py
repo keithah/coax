@@ -10,6 +10,7 @@ from unittest import mock
 from app import audit
 from app import auth
 from app import drmrelay
+from app.providers import fastchannels
 from tests.test_auth_server import remote
 from tests.test_client_api import ClientApiCase
 from tests.test_providers_support import FakeProvider
@@ -105,6 +106,24 @@ class RelayTests(RelayCase):
             for path, body in (("manifest", None), ("license", KEY_REQUEST)):
                 self.assertStep(self.drm("/3/widevine/" + path, body), 404, "this channel is not available with widevine")
         self.assertEqual([r["key"] for r in self.fake.requests], [FP + ".m3u8"])
+
+    def test_a_manifest_fastchannels_serves_itself_is_not_named(self):
+        cdn = FakeProvider()
+        self.addCleanup(cdn.close)
+        playlist = b'#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://x",KEYFORMAT="com.apple.streamingkeydelivery"\n'
+        cdn.set("/x.m3u8", (200, {}, playlist))
+        channel = {"source_name": "src", "source_channel_id": "9", "license_url": FP + "/license",
+                   "server_certificate_url": FP + "/certificate"}
+        self.fake.set("/api/channels/9/preview", (200, {"Content-Type": "application/json"}, json.dumps(
+            {"play_url": "/play/src/9.m3u8", "preview_url": FP + ".m3u8", "channel": channel}).encode()))
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        for answer, want in (((302, {"Location": cdn.url + "/x.m3u8"}, b""), ["fairplay"]), ((200, {}, playlist), []),
+                             ((503, {}, b""), [])):   # the last: what is known of this manifest stands
+            self.fake.set(FP + ".m3u8", answer)
+            fastchannels.resolve(provider, "9")
+            row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+            self.assertEqual([s["drm"]["type"] for s in row["streams"] if "drm" in s], want, answer[0])
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 404)
 
     def test_the_stored_certificate_when_there_is_no_address(self):
         self.resolve(FAIRPLAY, server_certificate_url="https://8.8.8.8/cert", server_certificate="Q0VSVA==")

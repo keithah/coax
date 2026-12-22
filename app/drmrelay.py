@@ -42,7 +42,7 @@ def addresses(provider, entry, system):
     fields, so that address counts only as FairPlay's, and only when its path says so: Widevine has none then."""
     from app.providers import fastchannels
     found = pvr.relay_drm(provider, entry)
-    if system not in found or (system == "fairplay" and entry.get("manifest_kind") == "dash"):
+    if system not in found or entry.get("manifest_own") or (system == "fairplay" and entry.get("manifest_kind") == "dash"):
         return None
     stored = found[system][1]["license_url"]
     if len(found) > 1 and (system != "fairplay" or "/fairplay/" not in stored.partition("?")[0]):

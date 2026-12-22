@@ -959,7 +959,7 @@ class ResolveTests(unittest.TestCase):
         self.serve_manifest(body=self.FP_M3U8)
         fastchannels.resolve(self.provider, "2709")
         with patch.object(fastchannels, "_manifest_paired",
-                               return_value=(fastchannels._TRANSIENT, set(), "hls")):
+                               return_value=(fastchannels._TRANSIENT, set(), "hls", False)):
             self.serve_preview()        # the later preview names no FairPlay field at all
             got = fastchannels.resolve(self.provider, "2709")
         block = fastchannels._catalog_drm(self.fake.url, got)

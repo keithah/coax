@@ -12,6 +12,7 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
   {"resolved": {fc_id: {"play_url", "xmltv_id", and when a preview carries them, for the Kodi handoff:
                         "preview_url", "license_url", "license_type" (an explicit value or Widevine derived
                         from the manifest's key system), "manifest_kind" ("dash" when the manifest is DASH),
+                        "manifest_own" (true when FC serves the manifest itself: the DRM relay plays no such channel),
                         "license_headers"/"custom_headers", "drm_unfetchable": true when the preview's manifest
                         candidate did not answer anonymously as a DRM playlist}},
    "owned": [fc_id], "in_use": [fc_id],
@@ -934,33 +935,35 @@ def _read_manifest(provider, absolute, end, label):
 
 
 def _manifest_paired(provider, url, deadline):
-    """Inspect a DRM manifest candidate with bounded anonymous reads. Returns (outcome, types, kind): outcome is
+    """Inspect a DRM manifest candidate with bounded anonymous reads. Returns (outcome, types, kind, own): outcome is
     _PAIRED / _UNFETCHABLE / _TRANSIENT; types is the set of DRM key systems the playlist/MPD carries; kind is
-    "hls" or "dash". HLS masters are followed to their first variant so keys in media playlists are seen. A
+    "hls" or "dash"; own is True when FC serves the manifest itself instead of redirecting to the source. HLS
+    masters are followed to their first variant so keys in media playlists are seen. A
     definite non-DRM answer (HTTP 401/403/404, a clear playlist, an empty or non-playlist body) is _UNFETCHABLE.
     A transport failure is _TRANSIENT so the next reconcile retries. Never raises."""
     if not url:
-        return _UNFETCHABLE, set(), "hls"
+        return _UNFETCHABLE, set(), "hls", False
     end = time.monotonic() + DRM_PAIR_DEADLINE
     if deadline is not None:
         end = min(end, deadline)
     absolute = _abs_url(base(provider), url)
     text, final_url, error = _read_manifest(provider, absolute, end, "FastChannels DRM manifest check")
     if error:
-        return error, set(), "hls"
+        return error, set(), "hls", False
+    own = http_origin(urlsplit(final_url)) == http_origin(urlsplit(base(provider)))
     kind, types, variants = _inspect_manifest_text(text)
     if kind == "dash":
-        return (_PAIRED if types else _UNFETCHABLE), types, "dash"
+        return (_PAIRED if types else _UNFETCHABLE), types, "dash", own
     if not types and variants:
         variant_url = urljoin(final_url or absolute, variants[0])
         vtext, _vfinal, verror = _read_manifest(provider, variant_url, end, "FastChannels DRM variant check")
         if verror:
-            return verror, set(), "hls"
+            return verror, set(), "hls", False
         _vkind, vtypes, _vvariants = _inspect_manifest_text(vtext)
         types |= vtypes
     if not text.lstrip().startswith("#EXTM3U"):
-        return _UNFETCHABLE, set(), "hls"
-    return (_PAIRED if types else _UNFETCHABLE), types, "hls"
+        return _UNFETCHABLE, set(), "hls", False
+    return (_PAIRED if types else _UNFETCHABLE), types, "hls", own
 
 
 def resolve(provider, fc_id, deadline=None, gen=None):
@@ -1009,10 +1012,12 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             params = data.get("unwrapper_params")
         if isinstance(params, dict) and params:
             entry["unwrapper_params"] = {str(k): str(v) for k, v in params.items()}
-        paired, types, manifest_kind = _manifest_paired(provider, entry.get("preview_url") or play, deadline)
+        paired, types, manifest_kind, own = _manifest_paired(provider, entry.get("preview_url") or play, deadline)
         outcome = paired
         if manifest_kind == "dash" and paired == _PAIRED:
             entry["manifest_kind"] = "dash"
+        if own and paired == _PAIRED:
+            entry["manifest_own"] = True
         if paired == _PAIRED and not kind:
             if "widevine" in types:
                 entry["license_type"] = "widevine"
@@ -1054,7 +1059,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
                     # Same manifest, same (or no fresh) license: keep the proved set, the
                     # fresh preview's own fields winning where it carries them.
                     for key in ("preview_url", "license_url", "license_type", "license_headers",
-                                "custom_headers", "drm_unfetchable", "manifest_kind",
+                                "custom_headers", "drm_unfetchable", "manifest_kind", "manifest_own",
                                 "unwrapper_params") + _FAIRPLAY_TEXT:
                         if key in fresh:
                             entry[key] = fresh[key]
