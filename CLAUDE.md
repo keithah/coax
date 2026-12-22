@@ -50,7 +50,8 @@ usually after a mistake.
 - **HLS first.** MPEG-TS is used only when HLS is not possible. Nothing may force TS where HLS can play.
 - **Gracenote station IDs in the M3U are a hard requirement. Channels DVR is the platform.** Do not suggest
   another player. Channels DVR stays the default platform; Kodi, Jellyfin and others are supported through the guide
-  output on the Settings Guide tab (Dec 8, 2026).
+  output on the Settings Guide tab (Dec 8, 2026). coax also serves its own client apps through `/client/v1` (Dec 22,
+  2026); Channels DVR stays the default and never needs an account.
 - **When porting, keep every feature and every piece of documented research**, but improve rather than copy
   blindly.
 
@@ -210,7 +211,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   motion-following rate put audio 10 s off). Never change pitch, never let audio lead early. "Why 3%" stays in
   the README. (HISTORY 3.7, A.6, A.7)
 - **Hub = ah4c model:** one DVR connection, one engine, one line slot, kill then release. No fan-out (Channels
-  shares its own tuner). Two DVR clients on one channel use two slots (accepted).
+  shares its own tuner). Two DVR clients on one channel use two slots (accepted). Reopened Dec 22, 2026 for client app
+  and recorder sessions only, and not built: an app's MPEG-TS play is one engine and one slot too (HLS players
+  already share the channel's one serving session). Channels DVR's path stays as is.
 - **Auto-match suggestions are a holding pattern, never approval.** Checked suggestions are kept (on the server,
   across reloads, devices and restarts) until Save or Discard; nothing applies them for you. The old autosave
   that applied checked items was removed (it approved checked items instead of just keeping them
@@ -684,6 +687,12 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 
 ## 8. Open items
 
+- Client API (`/client/v1`, roles, devices, linking, DRM relay), Dec 22: tested offline only. Not run:
+  - on the production server, with a real client app, on a real TV, or against a real FastChannels;
+  - the relay with a real Widevine or FairPlay license, and the `t=` HLS addresses on an AirPlay receiver;
+  - Require sign-in at home beside a real Channels DVR, and a sign-in or a link through a real Cloudflare Tunnel.
+- Client API limits: a channel no lineup serves as HLS goes to apps as MPEG-TS only, which AVPlayer cannot play; the
+  recorder role has a viewer's rights until there is a recorder; *Open in VLC* gets 401 with Require sign-in at home on.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real
