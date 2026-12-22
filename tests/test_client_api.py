@@ -1,6 +1,7 @@
 """The client API (/client/v1), against the real HTTP server. tests/fixtures/clientapi holds one recorded answer per
 request; the client repos copy them, so a live answer must have exactly their keys."""
 import base64
+import contextlib
 import json
 import logging
 import os
@@ -865,6 +866,17 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
         self.assertEqual(at(end + 5, path), 200)
         self.app.devices.revoke(self.device_id)
         self.assertEqual(at(end + 6, path), 401)
+
+    def test_a_use_that_waited_for_the_lock_is_not_an_older_one(self):
+        uses, clock = clientapi.MediaUses(), [100]
+
+        class Waited(contextlib.nullcontext):   # another request has it for 5 s
+            def __enter__(self):
+                clock[0] += 5
+        uses.lock = Waited()
+        with mock.patch.object(clientapi.time, "time", lambda: clock[0]):
+            self.assertTrue(uses.allow("t", 1000))
+        self.assertEqual(uses.seen, {"t": 105})
 
     def test_it_ends_with_the_device_and_the_account(self):
         path = "/stream/u1/seg/104.ts?t=" + self.mint()

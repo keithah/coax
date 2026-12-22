@@ -83,8 +83,8 @@ class MediaUses:
 
     def allow(self, token, expiry):
         """True while the t= has not ended, or was in use until now. Only for one that is otherwise good: this is a use."""
-        now = time.time()
         with self.lock:
+            now = time.time()
             self.seen = {t: at for t, at in self.seen.items() if now - at < MEDIA_GAP}
             if now >= expiry and token not in self.seen:
                 return False
