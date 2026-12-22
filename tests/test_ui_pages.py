@@ -1879,6 +1879,31 @@ setImmediate(() => console.log(JSON.stringify(out)));""" % script)
         self.assertIn("TV · Sam&lt; · last used 5 d ago", row)
         self.assertNotIn("<b>", row)
 
+    def test_a_device_load_overtaken_by_another_or_by_a_revoke_draws_nothing(self):
+        js = source("settings.js")
+        fns = re.search(r"^let devicesHtml = .*?^async function loadDevices\(.*?^}\n", js, re.S | re.M).group(0)
+        revoke = re.search(r"^  if \(t\.dataset\.dvrevoke != null\) \{\n.*?^  }\n", js, re.S | re.M).group(0)
+        got = run("""
+const list = { innerHTML: "" }, root = {}, waiting = [], shown = [];
+const $ = (sel) => (sel === "#dvList" ? list : null), esc = String, deviceRow = (d) => d.id;
+const toast = () => {}, toastError = () => {}, confirmDialog = async () => true, busy = (t, fn) => fn();
+const answer = (...ids) => ({ devices: ids.map((id) => ({ id, used: 0 })) });
+const api = { devices: () => new Promise((ok, no) => waiting.push({ ok, no })), revokeDevice: async () => answer("b") };
+""" + fns + "async function revoke(t) {\n" + revoke + """}
+(async () => {
+  const load = () => { loadDevices(); return waiting.at(-1); };
+  const drawn = async () => { await new Promise((ok) => setTimeout(ok, 0)); shown.push(list.innerHTML); };
+  const first = load(), second = load();
+  second.ok(answer("a", "b")); await drawn();
+  first.ok(answer("old")); await drawn();                   // the older load answers last
+  const slow = load(), failed = load();
+  await revoke({ dataset: { dvrevoke: "a", n: "Den" } }); await drawn();
+  slow.ok(answer("a", "b")); failed.no(new Error("gone")); await drawn();   // both asked before the revoke
+  load().ok(answer("b", "c")); await drawn();
+  console.log(JSON.stringify(shown));
+})();""")
+        self.assertEqual(got, ["ab", "ab", "b", "b", "bc"])
+
     def test_the_audit_names_devices_and_who_used_them_at_home(self):
         fn = re.search(r"^const EVENT = .*?^export function auditRow.*?^}\n", source("logs.js"), re.S | re.M).group(0).replace("export ", "")
         base = {"at": "2026-12-22T10:00:00+00:00", "ip": "192.168.1.5", "via": "local", "user": "Sam"}

@@ -1953,7 +1953,7 @@ export function deviceRow(d) {
       <div class="faint small" style="overflow-wrap:anywhere">${esc(DEVICE_KIND[d.kind] || d.kind)} · ${esc(d.user)} · last used ${esc(fmtAgo(d.used))}</div></div>
       <button type="button" class="btn btn-sm btn-danger" data-dvrevoke="${esc(d.id)}" data-n="${esc(d.name)}" aria-label="Revoke ${esc(d.name)}">Revoke</button></div>`;
 }
-let devicesHtml = "";
+let devicesHtml = "", devicesGen = 0;
 function drawDevices(devices) {
   const el = $("#dvList", root);
   const html = devices.length ? [...devices].sort((a, b) => b.used - a.used).map(deviceRow).join("") : `<p class="faint small">No devices yet.</p>`;
@@ -1962,8 +1962,9 @@ function drawDevices(devices) {
 }
 async function loadDevices() {
   if (!$("#dvList", root)) return;
-  try { drawDevices((await api.devices()).devices); }
-  catch (e) { const el = $("#dvList", root); if (el) el.innerHTML = devicesHtml = `<p class="faint small">${esc(e.message)}</p>`; }
+  const gen = ++devicesGen;   // a load overtaken by a newer one never draws its older list
+  try { const { devices } = await api.devices(); if (gen === devicesGen) drawDevices(devices); }
+  catch (e) { if (gen !== devicesGen) return; const el = $("#dvList", root); if (el) el.innerHTML = devicesHtml = `<p class="faint small">${esc(e.message)}</p>`; }
 }
 // Back from the Link a TV tab: the TV is listed once it has asked for its token, up to 3 seconds after the approval.
 document.addEventListener("visibilitychange", () => {
@@ -2179,7 +2180,7 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.dvrevoke != null) {
     const ok = await confirmDialog({ title: `Revoke ${t.dataset.n}?`, message: "It is signed out and has to be linked or signed in again. Something it is playing may go on until it is stopped.", confirm: "Revoke", danger: true });
     if (!ok) return;
-    try { drawDevices((await busy(t, () => api.revokeDevice(t.dataset.dvrevoke))).devices); toast("Device revoked", t.dataset.n, "ok"); }
+    try { const { devices } = await busy(t, () => api.revokeDevice(t.dataset.dvrevoke)); devicesGen++; drawDevices(devices); toast("Device revoked", t.dataset.n, "ok"); }
     catch (err) { toastError("Revoke failed", err); loadDevices(); }
     return;
   }
