@@ -396,6 +396,7 @@ class ManagerTests(ApiTestCase):
         before = self.store.snapshot()
         body = self.ask("GET", "/api/config")[1]
         self.assertEqual(self.ask("PUT", "/api/config", {"server": body["server"]})[0], 200)   # no Base URL is set yet
+        self.assertEqual(self.ask("PUT", "/api/config", {"server": {"port": servermod.TUNNEL_PORT}})[0], 200)   # nor is an old port asked
         for provider in body["providers"]:
             provider["lines"][0].update(username="evil", password="evil", search="x", replace="evil")
         body.update(access={"require_signin_at_home": False}, tunnel={"mode": "off"}, autosave_minutes=7)
@@ -409,7 +410,8 @@ class ManagerTests(ApiTestCase):
         body["channels_dvr"]["url"] = "http://evil.example"
         with mock.patch.object(servermod.configmod, "plex_available", return_value=True), \
                 mock.patch.object(servermod, "check_base_url") as check:
-            status, answer = self.ask("PUT", "/api/config", dict(body, server=dict(body["server"], base_url="http://evil.example")))
+            status, answer = self.ask("PUT", "/api/config", dict(body, server=dict(
+                body["server"], base_url="http://evil.example", port=9999)))
         check.assert_not_called()
         self.assertEqual(status, 200, answer)
         self.assertNotIn(PASSWORD, json.dumps(answer))

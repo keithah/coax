@@ -759,7 +759,7 @@ PROVIDER_ADDRESSES = ("server", "m3u_url", "xmltv_url")
 # What signs coax in to another server, address included (a stored key goes to that address): Connect is an admin's. So
 # are the addresses coax asks itself and answers from: at its own port it gets in from 127.0.0.1 without a sign-in, and
 # apps send their token to the Base URL.
-ADMIN_SETTINGS = {"channels_dvr": ("url",), "server": ("base_url",),
+ADMIN_SETTINGS = {"channels_dvr": ("url",), "server": ("base_url", "port"),
                   "jellyfin": ("url", "api_key", "token", "user"), "emby": ("url", "api_key"),
                   "plex": ("identity_url", "identity_dir")}
 
@@ -3160,7 +3160,8 @@ class Handler(BaseHTTPRequestHandler):
 
         server = body.get("server") if isinstance(body.get("server"), dict) else None
         if server is not None and not self.is_admin:
-            server.pop("base_url", None)   # before it is asked below (ADMIN_SETTINGS)
+            for field in ADMIN_SETTINGS["server"]:
+                server.pop(field, None)   # before it is asked below
         if isinstance(body.get("channels_dvr"), dict) and "url" in body["channels_dvr"]:
             body["channels_dvr"]["url"] = fix_url(body["channels_dvr"]["url"])
         if isinstance(body.get("plex"), dict) and "identity_url" in body["plex"]:

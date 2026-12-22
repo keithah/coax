@@ -1,6 +1,6 @@
 // Lineups: named profiles, each its own DVR custom source with its own M3U and XMLTV URLs and guide source.
 import { api, routes } from "../api.js";
-import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, copyText, fmtInt, fmtAgo, switchHtml } from "../ui.js";
+import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, copyText, fmtInt, fmtAgo, switchHtml, can } from "../ui.js";
 import { invalidate, loadConfig } from "../state.js";
 
 let root, lineups = [], channels = [], base = "", liveCfg = null;   // liveCfg: the loaded config's jellyfin/emby live_enabled gates
@@ -285,7 +285,7 @@ function dvrBlock(l) {
   if (d.dvr_off) return `<p class="faint small">Channels DVR is switched off in <a href="#/settings/outputs">Settings</a>: coax does not sync this lineup or add new ones until it is switched on.</p>`;
   if (d.dvr_url_set === false || d.base_url_set === false) {
     const missing = d.dvr_url_set === false ? "Channels DVR URL" : "coax base URL";
-    return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap"><p class="faint small">Set the ${missing} in <a href="#/settings/${d.dvr_url_set === false ? "outputs" : "general"}">Settings</a> to add this lineup with one click.</p>
+    return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap"><p class="faint small">${can("admin") ? `Set the ${missing} in <a href="#/settings/${d.dvr_url_set === false ? "outputs" : "general"}">Settings</a> to add this lineup with one click.` : `This lineup can be added with one click once the ${missing} is set. An admin sets it in Settings.`}</p>
       <button class="btn btn-primary btn-sm" disabled>${icon("plug")}Add to Channels DVR</button></div>`;
   }
   const sync = d.last_sync;

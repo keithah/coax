@@ -1937,12 +1937,20 @@ console.log(JSON.stringify([role, dirty, draft]));""" % handler)
 
     def test_a_manager_is_not_asked_for_the_addresses_an_admin_sets(self):
         js = source("settings.js")
-        for box in ('id="sBase"', 'id="sDvr"'):
+        for box in ('id="sBase"', 'id="sPort"', 'id="sDvr"'):
             card = js[:js.index(box)]
             self.assertIn('data-need="admin"', card[card.rindex("<section" if "sDvr" in box else '<div class="field"'):], box)
         check = re.search(r"^  if \(!d\.base_url.*\n", js, re.M).group(0)
         script = "const warnAt = () => 'asked', d = { base_url: '' }; console.log(JSON.stringify((() => { %s return ''; })()))" % check
         self.assertEqual([self.as_role(role, script) for role in ("manager", "admin")], ["", "asked"])
+
+    def test_a_manager_is_not_sent_to_an_address_an_admin_sets(self):
+        stubs = "const esc = String, icon = () => ''; const dvr = { a: { dvr_url_set: false }, b: { base_url_set: false } };"
+        script = stubs + re.search(r"^function dvrBlock.*?^}\n", source("lineups.js"), re.S | re.M).group(0) + "console.log(JSON.stringify([dvrBlock({ id: 'a' }), dvrBlock({ id: 'b' })]))"
+        for role in ("manager", "admin"):
+            for text, what, tab in zip(self.as_role(role, script), ("Channels DVR URL", "coax base URL"), ("outputs", "general")):
+                self.assertIn(what, text)
+                self.assertEqual((f'<a href="#/settings/{tab}">' in text, "An admin sets" in text), (role == "admin", role != "admin"))
 
     def test_a_manager_sends_no_provider_login_or_address(self):
         fn = re.search(r"^  const collect = \(\) => \{.*?^  \};\n  const validate = .*?^  \};\n", source("providers.js"), re.S | re.M).group(0)
