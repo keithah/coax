@@ -151,6 +151,15 @@ class ClientApiTests(ClientApiCase):
             self.assertEqual(self.login()[0], 429)
             self.assertEqual(self.request("POST", "/api/auth/login", {"name": "Sam", "password": PASSWORD})[0], 429)
 
+    def test_ones_own_sign_in_gives_no_new_tries(self):
+        web = lambda: self.request("POST", "/api/auth/login", {"name": "Sam", "password": PASSWORD})[0]   # noqa: E731
+        with remote():
+            for i in range(auth.FAIL_LIMIT - 1):
+                self.assertEqual(self.login("Keith", "guess-%04d" % i)[0], 401)
+                self.assertEqual(self.login()[0] if i % 2 else web(), 200)   # and takes none itself
+            self.assertEqual(self.login("Keith", "guess-last")[0], 401)
+            self.assertEqual((self.login("Keith", "guess-more")[0], web(), self.login()[0]), (429, 429, 429))
+
     def test_a_device_on_another_profile_ends_with_the_account_that_signed_it_in(self):
         for method, path, body in (("PUT", "/api/users/Pat", {"password": "another-pass"}),
                                    ("PUT", "/api/users/Pat/role", {"role": "viewer"}), ("DELETE", "/api/users/Pat", None)):

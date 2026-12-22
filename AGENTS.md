@@ -1102,7 +1102,7 @@ Stream ids, URLs and credentials never reach the browser.
 - Sessions survive a restart (`sessions.json`), last 30 days from last use, and end on logout, password change, role
   change or account delete; the last three also end its devices and the links it approved (`Handler._sign_out`) (`Users.login` makes the session under the users lock only if the hash is still the one checked).
   `GET /api/auth/me` re-sends the cookie, so it too lasts 30 days from the last visit. `FailLimit`: 10 failed
-  sign-ins per client in 15 minutes (an IPv6 /64 is one client, every try counted before the check), then 429.
+  sign-ins per client in 15 minutes (an IPv6 /64 is one client, every try counted before the check, a right one given back), then 429.
   Unknown names still run scrypt, and `login_failed` records a name only when it is a real account. `_cookie`
   splits the header by hand (SimpleCookie stops at another site's JSON cookie). `server.port` may not be 7781, and
   main starts no tunnel when 7781 cannot be bound.

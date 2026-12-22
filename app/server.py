@@ -1870,7 +1870,7 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ plain routes
     # -- sign-in, accounts, audit
     def _login_body(self):
-        """The body of a password sign-in, counted as a failed one until _login clears it."""
+        """The body of a password sign-in, counted as a failed one until _login gives it back."""
         # Counted before the body is read: an unauthenticated client trickling a near-16MB body
         # must hit the limit (and a small body cap) before any thread time is spent on it.
         if not self.app.fails.attempt(self.client_address[0]):   # checked and counted at once, before the slow check
@@ -1888,7 +1888,7 @@ class Handler(BaseHTTPRequestHandler):
             known = self.app.users.find_name(body.get("name"))
             self._audit("login_failed", name=known or "(unknown)", **fields)
             raise ApiError(401, "Wrong user name or password.")
-        self.app.fails.clear(self.client_address[0])
+        self.app.fails.refund(self.client_address[0])   # not clear(): one's own sign-in must give no new tries at another
         self.user = name
         self._audit("login", **fields)
         return name, made
