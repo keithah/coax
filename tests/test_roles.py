@@ -110,6 +110,7 @@ MATRIX = {
         "GET /api/watch/abcdefgh", "POST /api/watch/abcdefgh/stop", "GET /api/version", "GET /api/languages",
         "GET /stream/abc.ts", "GET /output/m3u/main.m3u", "GET /pvr/v1/lineups", "GET /hdhr/main/lineup.json",
         "GET /livetv/main.m3u", "GET /vod/p1/m/7.mkv", "GET /api/devices", "PUT /api/devices/abc",
+        "GET /client/v1/me", "POST /client/v1/logout",
         "DELETE /api/devices/abc"],         # its own devices only (tests/test_devices.py)
     "manager": [
         "GET /api/status", "GET /api/log", "POST /api/status/stop", "POST /api/channels/1/switch",

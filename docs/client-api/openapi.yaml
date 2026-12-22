@@ -1,0 +1,141 @@
+# The contract coax's client apps build against. tests/fixtures/clientapi holds a recorded answer of each request.
+openapi: 3.1.0
+info:
+  title: coax client API
+  version: "1"
+  description: |
+    One token per device. POST /client/v1/login returns it once; every later request sends it as
+    `Authorization: Bearer <token>`. It has no expiry. It ends on a logout, when the device is revoked, when the
+    account's password or role changes or the account is deleted, and after 180 days without use.
+
+    A request with a token that is not valid gets a 401 on every route, the open ones included, so send no
+    Authorization header to `/client/v1/server` and `/client/v1/login`.
+
+    Every error is JSON: `{"error": "<what went wrong>"}`. Ignore keys you do not know: new ones can be added.
+servers:
+  - url: http://coax.local:7780
+security:
+  - device: []
+paths:
+  /client/v1/server:
+    get:
+      summary: Which server this is. Ask it before showing a sign-in form.
+      security: []
+      responses:
+        "200":
+          description: The server.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Server"}
+  /client/v1/login:
+    post:
+      summary: Sign in with an account's name and password, and make this device's token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, password, device_name, kind]
+              properties:
+                name: {type: string}
+                password: {type: string}
+                device_name: {type: string, minLength: 1, maxLength: 64, description: "Shown in the account's list of devices."}
+                kind: {$ref: "#/components/schemas/Kind"}
+      responses:
+        "200":
+          description: Signed in.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, device_id, user, role]
+                properties:
+                  token: {type: string, description: "Returned this once. Keep it in the platform's secure storage."}
+                  device_id: {type: string}
+                  user: {type: string, description: "The account's name as it is stored."}
+                  role: {$ref: "#/components/schemas/Role"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403":
+          description: The server has no accounts yet, or the account has no role that can sign in.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429":
+          description: Ten failed sign-ins from this address in 15 minutes.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /client/v1/logout:
+    post:
+      summary: End this device's token.
+      responses:
+        "200":
+          description: Signed out. An empty object.
+          content:
+            application/json:
+              schema: {type: object}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+  /client/v1/me:
+    get:
+      summary: Who this request is from.
+      responses:
+        "200":
+          description: The account and the device.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, role, device, home]
+                properties:
+                  user: {type: string, description: "\"local\" for a request at home without a token."}
+                  role: {$ref: "#/components/schemas/Role"}
+                  device:
+                    description: Null for a request without a token.
+                    oneOf:
+                      - type: "null"
+                      - type: object
+                        required: [id, name, kind]
+                        properties:
+                          id: {type: string}
+                          name: {type: string}
+                          kind: {$ref: "#/components/schemas/Kind"}
+                  home: {type: boolean, description: "The request came from the home network or Tailscale."}
+        "401": {$ref: "#/components/responses/Error"}
+components:
+  securitySchemes:
+    device: {type: http, scheme: bearer}
+  responses:
+    Error:
+      description: Refused. The message says why.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+    Kind:
+      type: string
+      enum: [app, tv, home]
+    Role:
+      type: string
+      enum: [viewer, recorder, manager, admin]
+      description: Each can do everything the one before it can.
+    Server:
+      type: object
+      required: [id, name, version, api, accounts, signin_at_home, link, remote_url]
+      properties:
+        id: {type: string, format: uuid, description: "The same at every address of this server, and after a restart."}
+        name: {type: string}
+        version: {type: string, description: "The coax version."}
+        api: {type: integer, const: 1}
+        accounts: {type: boolean, description: "False: no account exists, so nobody can sign in."}
+        signin_at_home: {type: boolean, description: "True: a device at home signs in like one away from home."}
+        link: {type: boolean, description: "A TV can be linked with a code."}
+        remote_url: {type: string, description: "The address from outside while the tunnel is connected, else empty."}

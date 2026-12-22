@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from app import audit
 from app import auth as authmod
+from app import clientapi
 from app import config as configmod
 from app import ondemand
 from app import viewers
@@ -64,13 +65,15 @@ DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedErr
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads.
-OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout")
+OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
+              "/client/v1/server", "/client/v1/login")
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/")
 # Xtream Codes routes carry their own login (an IPTV app sends no cookie); their handlers check it.
 XC_PATHS = ("/player_api.php", "/get.php", "/xmltv.php")
 HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   # the first lineup, typed without a path
 XC_LIVE = r"/live/([^/]{1,200})/([^/]{1,200})/(\d+)(?:\.ts)?"
-AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout")   # audited as their own events, not as changes
+# Audited as their own events, not as changes.
+AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout")
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 MIME_TYPES = {
@@ -268,6 +271,7 @@ class App:
         self.users = authmod.Users(store.data_dir)        # sign-in accounts (users.json, outside config and backups)
         self.sessions = authmod.Sessions(store.data_dir)
         self.devices = authmod.Devices(store.data_dir)
+        self.identity = clientapi.identity(store.data_dir)   # {"id", "key"}: only the id is ever sent
         self.fails = authmod.FailLimit()
         self.xc_fails = authmod.FailLimit()   # app password retries never lock the web sign-in
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
@@ -1275,6 +1279,10 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/devices", "h_devices_list", "viewer"),
         ("PUT", r"/api/devices/([A-Za-z0-9]+)", "h_devices_rename", "viewer"),
         ("DELETE", r"/api/devices/([A-Za-z0-9]+)", "h_devices_revoke", "viewer"),   # its own; an admin any
+        ("GET", r"/client/v1/server", "h_client_server", "open"),
+        ("POST", r"/client/v1/login", "h_client_login", "open"),
+        ("POST", r"/client/v1/logout", "h_client_logout", "viewer"),
+        ("GET", r"/client/v1/me", "h_client_me", "viewer"),
         ("GET", r"/api/audit", "h_audit", "admin"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
@@ -1570,7 +1578,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
-        is_api = path.startswith("/api/") or path.startswith("/pvr/v1/") or path == "/pvr/v1"
+        is_api = path.startswith(("/api/", "/pvr/v1/", "/client/")) or path == "/pvr/v1"
         self.user, self.role, self.device, self.via, self.status_sent, routed = None, None, None, "local", None, False
         try:
             self.connection.settimeout(REQUEST_TIMEOUT)   # streaming handlers raise it via _stream_socket()
@@ -1789,24 +1797,32 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ plain routes
     # -- sign-in, accounts, audit
-    def h_auth_login(self):
-        ip = self.client_address[0]
+    def _login_body(self):
+        """The body of a password sign-in, counted as a failed one until _login clears it."""
         # Counted before the body is read: an unauthenticated client trickling a near-16MB body
         # must hit the limit (and a small body cap) before any thread time is spent on it.
-        if not self.app.fails.attempt(ip):   # checked and counted at once, before the slow check
+        if not self.app.fails.attempt(self.client_address[0]):   # checked and counted at once, before the slow check
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
         body = self._body_object(limit=64 * 1024)
         if self.app.users.empty():
             raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
-        name, token = self.app.users.login(body.get("name"), body.get("password"), self.app.sessions.create)
+        return body
+
+    def _login(self, body, create, **fields):
+        """(name, create(name)) when the password is right, else a 401. fields go into the audit log."""
+        name, made = self.app.users.login(body.get("name"), body.get("password"), create)
         if not name:
             # Only a real account's name: a password typed into the name field never reaches the log.
             known = self.app.users.find_name(body.get("name"))
-            self._audit("login_failed", name=known or "(unknown)")
+            self._audit("login_failed", name=known or "(unknown)", **fields)
             raise ApiError(401, "Wrong user name or password.")
-        self.app.fails.clear(ip)
+        self.app.fails.clear(self.client_address[0])
         self.user = name
-        self._audit("login")
+        self._audit("login", **fields)
+        return name, made
+
+    def h_auth_login(self):
+        name, token = self._login(self._login_body(), self.app.sessions.create)
         cookie = self._session_cookie(token)
         body = json.dumps({"user": name}).encode("utf-8")
         self._send_bytes(200, body, "application/json; charset=utf-8", {"Cache-Control": "no-store", "Set-Cookie": cookie})
@@ -1900,6 +1916,40 @@ class Handler(BaseHTTPRequestHandler):
         if self.app.devices.revoke(device_id):
             self._audit("device_revoked", name=device["name"], kind=device["kind"])
         return self.h_devices_list()
+
+    # -- the client API (app/clientapi.py)
+    def h_client_server(self):
+        return clientapi.server_info(self.app.identity["id"], self.app.store.get(), not self.app.users.empty(),
+                                     self.app.tunnel)
+
+    def h_client_login(self):
+        body = self._login_body()
+        kind = body.get("kind")
+        try:   # before the password: a bad device never tells whether it was right
+            device_name = self.app.devices.check(body.get("device_name"), kind)
+        except ValueError as exc:
+            raise bad_request(str(exc))
+
+        def create(name):
+            role = self.app.users.role(name)
+            if not authmod.role_at_least(role, "viewer"):
+                raise ApiError(403, "your account cannot do this")
+            # Its cap is its account's role now, so switching profiles never raises it above who signed it in.
+            return (role,) + self.app.devices.create(name, device_name, kind, role)
+        name, (role, device_id, token) = self._login(body, create, via_client=True)
+        self._audit("device_added", name=device_name, kind=kind)
+        return {"token": token, "device_id": device_id, "user": name, "role": role}
+
+    def h_client_logout(self):
+        if not self.device:
+            raise bad_request("this request has no device token")
+        self.app.devices.revoke(self.device["id"])
+        self._audit("logout", name=self.device["name"], via_client=True)
+        return {}
+
+    def h_client_me(self):
+        device = self.device and {k: self.device[k] for k in ("id", "name", "kind")}
+        return {"user": self.user, "role": self.role, "device": device, "home": self.via == "local"}
 
     def h_audit(self):
         try:

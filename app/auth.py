@@ -316,15 +316,19 @@ class Devices:
             raise ValueError("A device name needs 1 to 64 characters.")
         return name
 
+    def check(self, name, kind):
+        """The name as it is stored. ValueError when a device cannot have this name or kind."""
+        if kind not in DEVICE_KINDS:
+            raise ValueError("A device kind is one of %s." % ", ".join(DEVICE_KINDS))
+        return self._name(name)
+
     def _find(self, device_id):
         return next((k for k, v in self.items.items() if v["id"] == device_id), None)
 
     def create(self, user, name, kind, cap):
         """(device id, token). The token is returned this once."""
-        name = self._name(name)
+        name = self.check(name, kind)
         Users._check_role(cap)
-        if kind not in DEVICE_KINDS:
-            raise ValueError("A device kind is one of %s." % ", ".join(DEVICE_KINDS))
         token, device_id, now = secrets.token_urlsafe(32), secrets.token_hex(8), time.time()
         with self.lock:
             self.items[Sessions._key(token)] = {"id": device_id, "user": user, "name": name, "kind": kind, "cap": cap,

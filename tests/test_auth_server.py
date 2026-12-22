@@ -186,6 +186,8 @@ class AuthServerTests(ApiTestCase):
             text = b"".join(tar.extractfile(n).read() for n in names if tar.getmember(n).isfile())
         self.assertNotIn("users.json", names)
         self.assertNotIn("devices.json", names)
+        self.assertTrue(os.path.exists(os.path.join(self.store.data_dir, "server.json")))
+        self.assertNotIn("server.json", names)
         self.assertNotIn(b"scrypt$", text)
 
     def test_audit_route(self):
