@@ -1371,7 +1371,7 @@ body.watch-only .shell { padding-left: 0; }
 .line-row.dv-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .ac-row select { width: auto; }
 .ac-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
-@media (max-width: 600px) {   /* the name gets its own line, the buttons go under it */
+@media (max-width: 1040px) {   /* the name gets its own line, the buttons go under it: beside the sidebar too (901 px and up) */
   .line-row.ac-row { display: flex; flex-wrap: wrap; gap: 8px; }   /* buttons wrap when they do not fit */
   .ac-row .ac-name { flex-basis: 100%; }
   .ac-row [data-acdel] { margin-left: auto; }

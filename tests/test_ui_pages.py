@@ -1866,6 +1866,11 @@ setImmediate(() => console.log(JSON.stringify(out)));""" % script)
         self.assertIn('data-acpin="S&quot;am" data-has="1"', rows[0])
         self.assertIn('data-acpin="S&quot;am" data-has="0"', rows[1])
 
+    def test_an_account_row_wraps_until_the_name_has_room(self):
+        # In one line beside its buttons the name had no width at 601 to 640 px, nor beside the sidebar from 901 px.
+        width = re.search(r"@media \(max-width: (\d+)px\) \{[^\n]*\n  \.line-row\.ac-row \{ display: flex; flex-wrap: wrap;", source("../app.css"))
+        self.assertGreaterEqual(int(width[1]), 1000)
+
     def test_a_device_row(self):
         fn = re.search(r"^const DEVICE_KIND = .*?^export function deviceRow.*?^}\n", source("settings.js"), re.S | re.M).group(0).replace("export ", "")
         device = {"id": "ab12", "name": 'Den "<b>TV', "user": "Sam<", "kind": "tv", "cap": "viewer", "created": 1, "used": 5}
