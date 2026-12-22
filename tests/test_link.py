@@ -167,11 +167,18 @@ class LinkApiTests(ClientApiCase):
 
     def test_two_polls_at_once_get_one_token(self):
         link, answers = self.linked(name="Sam", user=None), []
-        threads = [threading.Thread(target=lambda: answers.append(self.poll(link)[1])) for _ in range(6)]
+        def poll():
+            try:
+                answers.append(self.poll(link))
+            except Exception as exc:   # else the thread ends with it and the test passes
+                answers.append(exc)
+        threads = [threading.Thread(target=poll) for _ in range(6)]
         for step in (threading.Thread.start, threading.Thread.join):
             for thread in threads:
                 step(thread)
-        self.assertEqual(len([a for a in answers if "token" in a]), 1, answers)
+        self.assertEqual(len(answers), 6)
+        got = [a for a in answers if a != (200, {"status": "expired"})]
+        self.assertEqual([(status, "token" in body) for status, body in got], [(200, True)], answers)
         self.assertEqual(len(self.app.devices.list()), 1)
 
     def test_a_poll_before_the_interval(self):
