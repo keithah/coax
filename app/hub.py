@@ -116,8 +116,6 @@ _REDACT = [
     # The short Xtream form http://host:port/<user>/<pass>/<id>.ts that M3U playlists often use.
     (re.compile(r"(https?://[^/\s]+/)(?!(?:dvr|api|devices|providers|internal|stream|output|tms)/)[^/\s?]+/[^/\s?]+/"
                 r"(\d+(?:\.(?:ts|m3u8))?)(?=[\s?'\")]|$)"), r"\1********/********/\2"),
-    # The media token of coax's own stream addresses (clientapi.mint).
-    (re.compile(r"([?&]t=)[^&\s\"']+"), r"\1********"),
     # TheSportsDB v1 carries the API key in the URL path.
     (re.compile(r"(thesportsdb\.com/api/v1/json/)[^/\s]+/"), r"\1********/"),
     (re.compile(r"((?:username|user|password|pass|pwd|token|api_key|apikey|license_key)=)[^&\s'\")]+", re.I), r"\1********"),
@@ -126,7 +124,8 @@ _REDACT = [
     # a log line), the token alone is masked.
     (re.compile(r"(?<=[/=#])eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+){0,2}(?![A-Za-z0-9_-])"), "********"),
     (re.compile(r"(?<=/)[A-Za-z0-9_-]{48,}(?:\.[A-Za-z0-9_-]{16,}){0,2}(?=[/?\s\x27\")]|$)"), "********"),
-    # CDN segment URLs carry a session token as a short query key (?t=..., &s=..., &e=...).
+    # CDN segment URLs carry a session token as a short query key (?t=..., &s=..., &e=...), and coax's own stream
+    # addresses their media token (clientapi.mint).
     (re.compile(r"([?&](?:t|s|e|sig|st|hash|key|auth|session|jwt)=)[^&\s'\")]+"), r"\1********"),
 ]
 _SECRETS = []      # every configured line username and password, longest first (set by Hub._config)
