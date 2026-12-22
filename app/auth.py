@@ -197,7 +197,8 @@ class Users:
             user = self._find(users, name)
             if not user:
                 raise ValueError("There is no account named %s." % name)
-            self._keep_an_admin(users, user)
+            if len(users) > 1:   # the last account may go: without any, home is open and nobody signs in
+                self._keep_an_admin(users, user)
             users.remove(user)
             _save(self.path, users)
         return user["name"]

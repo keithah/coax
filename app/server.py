@@ -2032,7 +2032,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(self.app.users.list()) <= 1 and ((cfg.get("tunnel") or {}).get("mode") or "off") != "off":
             # Deleting the last account would leave the tunnel on with nobody able to sign in remotely.
             raise bad_request("this is the only account and remote access (the tunnel) is on: "
-                              "add another account first")
+                              "turn the tunnel off first, or add another account")
         self._sign_out(self._users_call(self.app.users.delete, name))
         return {"users": self.app.users.list()}
 

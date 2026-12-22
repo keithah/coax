@@ -87,8 +87,8 @@ class UserRoleTests(unittest.TestCase):
         self.users.set_role("Keith", "viewer")
         self.users.delete("Keith")
         self.assertEqual(self.users.list(), ["Sam"])
-        with self.assertRaises(ValueError):     # the only account too
-            self.users.delete("Sam")
+        self.users.delete("Sam")                # the only account: coax is as before the first one
+        self.assertTrue(self.users.none_made())
 
     def test_the_first_account_is_an_admin(self):
         for role in auth.ROLES[:-1]:

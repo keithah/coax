@@ -153,12 +153,12 @@ class AuthServerTests(ApiTestCase):
 
     def test_the_last_account_cannot_be_deleted_with_the_tunnel_on(self):
         # Deleting the only account while the tunnel is on would lock remote access out forever (403 on
-        # every sign-in): refused until a second account exists. (RevEngine review)
+        # every sign-in): refused until the tunnel is off or a second account exists. (RevEngine review)
         self.assertEqual(self.raw("POST", "/api/users", {"name": "Keith", "password": "s3cret-pass"})[0], 200)
         self.store.update(lambda c: c["tunnel"].update(mode="free"))
         status, data, _ = self.raw("DELETE", "/api/users/Keith")
         self.assertEqual(status, 400)
-        self.assertIn("tunnel", data["error"])
+        self.assertIn("turn the tunnel off", data["error"])
         self.assertEqual(self.app.users.list(), ["Keith"])   # still there
         self.raw("POST", "/api/users", {"name": "Sam", "password": "other-pass"})
         self.assertEqual(self.raw("DELETE", "/api/users/Keith")[0], 200)   # a second account: allowed
@@ -282,11 +282,30 @@ class SecondReviewTests(AuthServerTests):
     def test_longest_unicode_name_can_be_managed(self):
         name = "\u754c" * 64   # Users.add allows 64 characters; encoded in the URL that is 576
         self.app.users.add(name, "s3cret-pass")
-        self.app.users.add("Keith", "s3cret-pass")
         path = "/api/users/" + urllib.parse.quote(name)
         self.assertEqual(self.raw("PUT", path, {"password": "new-password"})[0], 200)
         self.assertEqual(self.raw("DELETE", path)[0], 200)
-        self.assertEqual(self.app.users.list(), ["Keith"])
+        self.assertEqual(self.app.users.list(), [])
+
+    def test_the_last_account_goes_and_everyone_is_signed_out(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        self.app.users.add("Sam", "other-pass", "viewer")
+        self.store.update(lambda c: c["access"].update(require_signin_at_home=True))
+        cookie = {"Cookie": self.login()[3]}
+        device = {"Authorization": "Bearer " + self.app.devices.create("Keith", "Den TV", "tv", "admin")[1]}
+        status, data, _ = self.raw("DELETE", "/api/users/Keith", headers=cookie)
+        self.assertEqual((status, "only admin" in data["error"]), (400, True))   # Sam could not manage coax
+        self.assertEqual(self.raw("GET", "/api/config", headers=device)[0], 200)
+        for name in ("Sam", "Keith"):
+            self.assertEqual(self.raw("DELETE", "/api/users/" + name, headers=cookie)[0], 200)
+        self.assertEqual((self.app.sessions.items, self.app.devices.list()), ({}, []))
+        self.assertEqual(self.raw("GET", "/client/v1/me", headers=device)[0], 401)
+        self.assertEqual(self.raw("GET", "/api/config")[0], 200)   # no accounts: home is open, whatever the switch says
+        with remote():
+            for headers in ({}, cookie, device):
+                self.assertEqual(self.raw("GET", "/api/config", headers=headers)[0], 401)
+        self.assertEqual(self.raw("POST", "/api/users", {"name": "Keith", "password": "s3cret-pass"})[0], 200)
+        self.assertEqual(self.raw("GET", "/api/config", headers=device)[0], 401)   # the new Keith gets none of the old's
 
     def test_sign_out_from_home_ends_the_session(self):
         self.app.users.add("Keith", "s3cret-pass")

@@ -2165,7 +2165,7 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.acapp != null) return appPasswordDialog(t.dataset.acapp, t.dataset.has === "1");
   if (t.dataset.acdel != null) {
     const name = t.dataset.acdel;
-    const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in.`, confirm: "Delete", danger: true });
+    const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in.${$(".ac-row ~ .ac-row", root) ? "" : " It is the last account: nobody can sign in then, and your home network needs no sign-in."}`, confirm: "Delete", danger: true });
     if (!ok) return;
     try { await api.deleteUser(name); loadAccounts(); loadDevices(); tunnelAccounts(); } catch (err) { toastError("Delete failed", err); }
     return;

@@ -1092,7 +1092,7 @@ Stream ids, URLs and credentials never reach the browser.
   `ROUTES` is the least role, `open`, or `machine` (any account; an Xtream Codes login is checked by its handler).
   `_check_role` runs before the handler, for HEAD too; a route without a role is refused with 500, and
   `tests/test_roles.py` fails. An account without a stored role is an admin (it is from before roles); an unknown role
-  has no access. The first account must be an admin, and the last admin cannot be deleted or demoted.
+  has no access. The first account must be an admin, and the last admin cannot be demoted, or deleted while there are other accounts. The last account can be deleted with the tunnel off.
 - Below admin, `hide_logins` / `shown_source` take the logins out of every provider and guide source (addresses keep
   their host only) and `keep_logins` / `_keep_for_admin` put the stored ones back on a save, refusing a new address, line or
   provider (coax would send the stored login there) and any delete. `hide_text_logins` does the same for the names,
