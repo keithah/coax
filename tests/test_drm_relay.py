@@ -85,9 +85,32 @@ class RelayTests(RelayCase):
         self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
         self.assertEqual(self.drm("/3/widevine/manifest"), (302, b"", CDN))
         self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
-        self.assertNotIn("X-Source-Secret", self.fake.requests[-1]["headers"])
+        # What FastChannels names for a license request goes with that request only, and never to the app.
+        self.assertEqual([r["headers"].get("X-Source-Secret") for r in self.fake.requests], [None, "s"])
+        self.assertNotIn("X-Source-Secret", json.dumps(self.ask("GET", "/lineups/main/channels", self.token)[1]))
         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 404)
         self.assertEqual(self.drm("/3/fairplay/certificate")[0], 404)
+
+    def test_the_stored_license_headers(self):
+        """They never change how the request is framed or where it goes, and another server never gets them."""
+        self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
+        for headers in ({"license_headers": {"Host": "evil.example", "content-length": "1", "X-A": "1", "Content-Type": "text/plain"}},
+                        {"license_headers": {}, "custom_headers": {"X-A": "1", "Content-Type": "text/plain"}}):
+            self.resolve(WIDEVINE, **headers)
+            self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
+            sent = self.fake.requests[-1]
+            self.assertEqual((sent["body"], sent["headers"]["X-A"], sent["headers"]["Content-Type"], sent["headers"]["Host"]),
+                             (KEY_REQUEST, "1", "text/plain", self.fake.url.partition("://")[2]))
+        self.resolve(WIDEVINE, license_headers={"X-A": "bad\nvalue"})
+        self.assertStep(self.drm("/3/widevine/license", KEY_REQUEST), 502, "license: FastChannels did not answer")
+        other = FakeProvider()
+        self.addCleanup(other.close)
+        self.resolve(WIDEVINE, license_url=other.url + "/license")
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 404)
+        self.fake.set("/play/src/license/9", (307, {"Location": other.url + "/license"}, b""))
+        self.resolve(WIDEVINE)
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 502)
+        self.assertEqual(other.requests, [])
 
     def test_the_routes_are_the_addresses_the_channel_list_names(self):
         drm = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)["streams"][0]["drm"]

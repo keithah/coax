@@ -15,6 +15,7 @@ DEADLINE = 20
 MAX_KEY_REQUEST = 128 << 10
 MAX_ANSWER = 1 << 20
 CERTIFICATE_FOR = 3600
+FRAMING = ("host", "content-length", "transfer-encoding", "connection")   # the request's own, never a stored one
 PLAY_FOR = 120   # a play has no end coax can see: it leaves Status this long after its last manifest or license
 
 
@@ -36,7 +37,8 @@ def _at_fastchannels(provider, address):
 
 def addresses(provider, entry, system):
     """{"manifest", "license", and for FairPlay "certificate" (an address or "") and "inline" (base64 or "")}: what the
-    relay asks for one channel and key system, or None when the stored fields do not name them.
+    relay asks for one channel and key system, or None when the stored fields do not name them. "headers" are those
+    FastChannels names for a license request: they go there with it, and nowhere else.
 
     FastChannels gives one license address per channel. For a source with both systems it is asked for the FairPlay
     fields, so that address counts only as FairPlay's, and only when its path says so: Widevine has none then."""
@@ -47,8 +49,9 @@ def addresses(provider, entry, system):
     stored = found[system][1]["license_url"]
     if len(found) > 1 and (system != "fairplay" or "/fairplay/" not in stored.partition("?")[0]):
         return None
-    out = {"manifest": fastchannels._catalog_drm(fastchannels.base(provider), entry)["manifest_url"],
-           "license": _at_fastchannels(provider, stored)}
+    block = fastchannels._catalog_drm(fastchannels.base(provider), entry)
+    out = {"manifest": block["manifest_url"], "license": _at_fastchannels(provider, stored),
+           "headers": {k: v for k, v in block.get("license_headers", {}).items() if k.strip().lower() not in FRAMING}}
     if system == "fairplay":
         out["certificate"] = _at_fastchannels(provider, entry.get("server_certificate_url") or "")
         out["inline"] = entry.get("server_certificate") or ""
@@ -57,7 +60,7 @@ def addresses(provider, entry, system):
     return out if out["license"] else None
 
 
-def _ask(step, method, provider, url, data=None):
+def _ask(step, method, provider, url, data=None, headers=None):
     """FastChannels' answer: the body, or for the manifest the address it redirects to."""
     import urllib3
     from app.providers import net
@@ -65,7 +68,7 @@ def _ask(step, method, provider, url, data=None):
     resp = None
     try:
         resp = net.send(method, url, provider, label=step, deadline=end, data=data, follow=False, stream=True,
-                        headers=None if data is None else {"Content-Type": "application/octet-stream"})
+                        headers=None if data is None else dict({"Content-Type": "application/octet-stream"}, **headers))
         if step == "manifest" and resp.is_redirect:
             return urljoin(url, resp.headers["Location"])
         if resp.status_code != 200 or step == "manifest":   # a manifest it serves itself is not reachable from away
@@ -115,7 +118,7 @@ class Relay:
         return body
 
     def license(self, provider, found, key_request):
-        return _ask("license", "POST", provider, found["license"], key_request)
+        return _ask("license", "POST", provider, found["license"], key_request, found["headers"])
 
     def note(self, user, device, ip, uid, channel, system):
         """A device got a manifest or a key. It plays one channel at a time, so another channel takes its row."""
