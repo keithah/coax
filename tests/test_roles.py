@@ -109,7 +109,8 @@ MATRIX = {
         "GET /api/guide", "GET /api/guide/grid", "GET /api/guide/watch", "GET /api/watch", "GET /api/watch.m3u",
         "GET /api/watch/abcdefgh", "POST /api/watch/abcdefgh/stop", "GET /api/version", "GET /api/languages",
         "GET /stream/abc.ts", "GET /output/m3u/main.m3u", "GET /pvr/v1/lineups", "GET /hdhr/main/lineup.json",
-        "GET /livetv/main.m3u", "GET /vod/p1/m/7.mkv"],
+        "GET /livetv/main.m3u", "GET /vod/p1/m/7.mkv", "GET /api/devices", "PUT /api/devices/abc",
+        "DELETE /api/devices/abc"],         # its own devices only (tests/test_devices.py)
     "manager": [
         "GET /api/status", "GET /api/log", "POST /api/status/stop", "POST /api/channels/1/switch",
         "POST /api/channels/1/feed", "POST /api/channels/1/unblock", "POST /api/dvr/monitor/stop",
@@ -166,7 +167,7 @@ class RouteRoleTests(ApiTestCase):
                     or pattern.replace("\\", "") in servermod.XC_PATHS
                 self.assertEqual(role == "machine", machine)
                 self.assertEqual(role == "open", pattern in servermod.OPEN_PATHS)
-                if method == "DELETE":
+                if method == "DELETE" and name != "h_devices_revoke":   # its own device
                     self.assertEqual(role, "admin")
 
     def test_each_role_can_do_what_the_table_says(self):

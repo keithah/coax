@@ -175,6 +175,7 @@ class AuthServerTests(ApiTestCase):
 
     def test_users_never_in_config_or_backup(self):
         self.app.users.add("Keith", "s3cret-pass")
+        self.app.devices.create("Keith", "Den TV", "tv", "viewer")
         self.assertNotIn("scrypt$", json.dumps(self.raw("GET", "/api/config")[1]))
         import io
         import tarfile
@@ -184,6 +185,7 @@ class AuthServerTests(ApiTestCase):
             names = tar.getnames()
             text = b"".join(tar.extractfile(n).read() for n in names if tar.getmember(n).isfile())
         self.assertNotIn("users.json", names)
+        self.assertNotIn("devices.json", names)
         self.assertNotIn(b"scrypt$", text)
 
     def test_audit_route(self):

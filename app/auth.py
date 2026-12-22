@@ -1,8 +1,9 @@
-"""Sign-in for requests from outside the home network: accounts, sessions and a limit on failed sign-ins.
+"""Sign-in: accounts, sessions, device tokens and a limit on failed sign-ins.
 
 Local means the connecting address is loopback, a private LAN range or Tailscale's 100.64.0.0/10; no header is
-ever read to decide it. Accounts are kept in /data/users.json and sessions in /data/sessions.json (both 0600),
-outside config.json, so they never reach a backup or its download and a restore never brings an old account back.
+ever read to decide it. Accounts are kept in /data/users.json, sessions in /data/sessions.json and devices in
+/data/devices.json (all 0600), outside config.json, so they never reach a backup or its download and a restore never
+brings an old account back.
 """
 import base64
 import hashlib
@@ -20,6 +21,8 @@ LOCAL_NETS = [ipaddress.ip_network(n) for n in (
     "127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
     "fc00::/7", "fe80::/10", "100.64.0.0/10")]
 SESSION_DAYS = 30
+DEVICE_DAYS = 180   # a device unused this long is dropped at the next start
+DEVICE_KINDS = ("app", "tv", "home")
 TOUCH_EVERY = 60.0
 FAIL_LIMIT = 10
 FAIL_WINDOW = 900.0
@@ -82,6 +85,11 @@ def role_at_least(role, minimum):
     """True when role is minimum or above it. A role coax does not know is below viewer."""
     need = ROLES.index(minimum)
     return role in ROLES and ROLES.index(role) >= need
+
+
+def lower_role(role, cap):
+    """The lower of the two. A role coax does not know stays as it is: no access."""
+    return cap if role_at_least(role, cap) else role
 
 
 class Users:
@@ -289,6 +297,90 @@ class Sessions:
         with self.lock:
             self.items = {k: v for k, v in self.items.items() if str(v.get("user", "")).casefold() != key}
             self._save()
+
+
+class Devices:
+    """Bearer tokens, one per device: stored as their SHA-256, no expiry, ended by a revoke or with the account."""
+
+    def __init__(self, data_dir):
+        self.path = os.path.join(data_dir, "devices.json")
+        self.lock = threading.Lock()
+        data, now = _load(self.path, {}), time.time()
+        self.items = {k: v for k, v in data.items() if isinstance(v, dict) and v.get("id") and v.get("cap") in ROLES
+                      and now - v.get("used", 0) <= DEVICE_DAYS * 86400} if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _name(name):
+        name = str(name or "").strip()
+        if not name or len(name) > 64:
+            raise ValueError("A device name needs 1 to 64 characters.")
+        return name
+
+    def _find(self, device_id):
+        return next((k for k, v in self.items.items() if v["id"] == device_id), None)
+
+    def create(self, user, name, kind, cap):
+        """(device id, token). The token is returned this once."""
+        name = self._name(name)
+        Users._check_role(cap)
+        if kind not in DEVICE_KINDS:
+            raise ValueError("A device kind is one of %s." % ", ".join(DEVICE_KINDS))
+        token, device_id, now = secrets.token_urlsafe(32), secrets.token_hex(8), time.time()
+        with self.lock:
+            self.items[Sessions._key(token)] = {"id": device_id, "user": user, "name": name, "kind": kind, "cap": cap,
+                                                "created": now, "used": now}
+            _save(self.path, self.items)
+        return device_id, token
+
+    def lookup(self, token):
+        """The token's device ({"id", "user", "name", "kind", "cap"}), or None."""
+        now = time.time()
+        with self.lock:
+            item = self.items.get(Sessions._key(token))
+            if not item:
+                return None
+            if now - item["used"] > TOUCH_EVERY:
+                item["used"] = now
+                _save(self.path, self.items)
+            return {k: item[k] for k in ("id", "user", "name", "kind", "cap")}
+
+    def list(self, user=None):
+        """Every device, or one account's. Never a token or its hash."""
+        with self.lock:
+            return [dict(v) for v in self.items.values()
+                    if user is None or v["user"].casefold() == user.casefold()]
+
+    def _set(self, device_id, key, value):
+        """True when there is such a device."""
+        with self.lock:
+            found = self._find(device_id)
+            if found:
+                self.items[found][key] = value
+                _save(self.path, self.items)
+            return bool(found)
+
+    def set_user(self, device_id, user):
+        return self._set(device_id, "user", user)
+
+    def rename(self, device_id, name):
+        return self._set(device_id, "name", self._name(name))
+
+    def revoke(self, device_id):
+        """True when there was such a device."""
+        with self.lock:
+            found = self._find(device_id)
+            if found:
+                del self.items[found]
+                _save(self.path, self.items)
+            return bool(found)
+
+    def end_user(self, name):
+        key = str(name or "").casefold()
+        with self.lock:
+            kept = {k: v for k, v in self.items.items() if v["user"].casefold() != key}
+            if len(kept) != len(self.items):
+                self.items = kept
+                _save(self.path, self.items)
 
 
 class FailLimit:

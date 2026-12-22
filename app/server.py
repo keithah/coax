@@ -267,6 +267,7 @@ class App:
         self.started = time.time()
         self.users = authmod.Users(store.data_dir)        # sign-in accounts (users.json, outside config and backups)
         self.sessions = authmod.Sessions(store.data_dir)
+        self.devices = authmod.Devices(store.data_dir)
         self.fails = authmod.FailLimit()
         self.xc_fails = authmod.FailLimit()   # app password retries never lock the web sign-in
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
@@ -1271,6 +1272,9 @@ class Handler(BaseHTTPRequestHandler):
         ("PUT", r"/api/users/([^/]{1,600})/role", "h_users_role", "admin"),
         ("POST", r"/api/users/([^/]{1,600})/app-password", "h_users_app_new", "admin"),
         ("DELETE", r"/api/users/([^/]{1,600})/app-password", "h_users_app_revoke", "admin"),
+        ("GET", r"/api/devices", "h_devices_list", "viewer"),
+        ("PUT", r"/api/devices/([A-Za-z0-9]+)", "h_devices_rename", "viewer"),
+        ("DELETE", r"/api/devices/([A-Za-z0-9]+)", "h_devices_revoke", "viewer"),   # its own; an admin any
         ("GET", r"/api/audit", "h_audit", "admin"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
@@ -1484,8 +1488,9 @@ class Handler(BaseHTTPRequestHandler):
         super().send_response(code, message)
 
     def _identify(self):
-        """Who is asking: local (LAN, Tailscale, loopback on the main port; no header is read) or a signed-in
-        account. Sets self.user (None when not signed in), self.role (auth.ROLES) and self.via."""
+        """Who is asking: a device by its token, local (LAN, Tailscale, loopback on the main port; no header is
+        read) or a signed-in account. Sets self.user (None when not signed in), self.role (auth.ROLES), self.device
+        (None without a token) and self.via."""
         if self.server.tunnel:
             self.via = "tunnel"
         elif authmod.is_local_ip(self.client_address[0]) \
@@ -1493,10 +1498,21 @@ class Handler(BaseHTTPRequestHandler):
             # A proxy in front of 7780 would make every visitor look like the proxy's LAN address:
             # forwarded-for/real-ip headers mean the peer is not the visitor, so fail closed to a
             # signed-in account instead of granting local admin to whoever the proxy forwards.
-            self.via, self.user, self.role = "local", "local", "admin"
-            return
+            self.via = "local"
         else:
             self.via = "remote"
+        scheme, _, token = (self.headers.get("Authorization") or "").strip().partition(" ")
+        if scheme.lower() == "bearer":   # before home's trust: a viewer's device is a viewer at home too
+            device = self.app.devices.lookup(token.strip())
+            role = self.app.users.role(device["user"]) if device else None
+            if role is None:   # unknown, revoked or its account is gone: never a fall back to local or the cookie
+                self.close_connection = True   # the body is left unread
+                raise ApiError(401, "this device is not signed in")
+            self.user, self.role, self.device = device["user"], authmod.lower_role(role, device["cap"]), device
+            return
+        if self.via == "local":
+            self.user, self.role = "local", "admin"
+            return
         user = self.app.sessions.user_for(self._cookie(authmod.COOKIE))
         # A session whose account is gone (deleted while it signed in) is no session.
         self.user = user if user and user in self.app.users.list() else None
@@ -1555,7 +1571,7 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
         is_api = path.startswith("/api/") or path.startswith("/pvr/v1/") or path == "/pvr/v1"
-        self.user, self.role, self.via, self.status_sent, routed = None, None, "local", None, False
+        self.user, self.role, self.device, self.via, self.status_sent, routed = None, None, None, "local", None, False
         try:
             self.connection.settimeout(REQUEST_TIMEOUT)   # streaming handlers raise it via _stream_socket()
         except OSError:
@@ -1576,7 +1592,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Cache-Control", "no-store")
                     return self.end_headers()
                 raise ApiError(401, "sign in first")
-            if method in ("POST", "PUT", "DELETE"):
+            if method in ("POST", "PUT", "DELETE") and not self.device:   # no other site's page can send a token
                 self._refuse_cross_site()
             lookup = "GET" if method == "HEAD" else method
             path_matched = False
@@ -1836,15 +1852,19 @@ class Handler(BaseHTTPRequestHandler):
         self._users_call(self.app.users.add, body.get("name"), body.get("password"), body.get("role", "admin"))
         return {"users": self.app.users.list()}
 
+    def _sign_out(self, name):
+        """End the account's sessions and devices."""
+        self.app.sessions.end_user(name)
+        self.app.devices.end_user(name)
+
     def h_users_password(self, name):
         name = urllib.parse.unquote(name)
-        self.app.sessions.end_user(self._users_call(self.app.users.set_password, name,
-                                                    self._body_object().get("password")))
+        self._sign_out(self._users_call(self.app.users.set_password, name, self._body_object().get("password")))
         return {"users": self.app.users.list()}
 
     def h_users_role(self, name):
         name = urllib.parse.unquote(name)
-        self.app.sessions.end_user(self._users_call(self.app.users.set_role, name, self._body_object().get("role")))
+        self._sign_out(self._users_call(self.app.users.set_role, name, self._body_object().get("role")))
         return self.h_users_list()
 
     def h_users_delete(self, name):
@@ -1854,8 +1874,32 @@ class Handler(BaseHTTPRequestHandler):
             # Deleting the last account would leave the tunnel on with nobody able to sign in remotely.
             raise bad_request("this is the only account and remote access (the tunnel) is on: "
                               "add another account first")
-        self.app.sessions.end_user(self._users_call(self.app.users.delete, name))
+        self._sign_out(self._users_call(self.app.users.delete, name))
         return {"users": self.app.users.list()}
+
+    def h_devices_list(self):
+        return {"devices": self.app.devices.list(None if self.is_admin else self.user)}
+
+    def _own_device(self, device_id):
+        """The device when the caller may change it: its own, or any for an admin."""
+        device = next((d for d in self.h_devices_list()["devices"] if d["id"] == device_id), None)
+        if not device:
+            raise not_found("no such device")
+        return device
+
+    def h_devices_rename(self, device_id):
+        self._own_device(device_id)
+        try:
+            self.app.devices.rename(device_id, self._body_object().get("name"))
+        except ValueError as exc:
+            raise bad_request(str(exc))
+        return self.h_devices_list()
+
+    def h_devices_revoke(self, device_id):
+        device = self._own_device(device_id)
+        if self.app.devices.revoke(device_id):
+            self._audit("device_revoked", name=device["name"], kind=device["kind"])
+        return self.h_devices_list()
 
     def h_audit(self):
         try:
