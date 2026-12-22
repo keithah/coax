@@ -867,6 +867,24 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
         self.app.devices.revoke(self.device_id)
         self.assertEqual(at(end + 6, path), 401)
 
+    def test_a_long_mpegts_play_counts_as_in_use(self):
+        """One request can outlast the token. Its player reconnects to the same address, also before coax notices that
+        the old connection is gone."""
+        clock, during, path = [time.time()], [], "/stream/u1.ts?t=" + self.mint()
+
+        def play():
+            yield b"x"
+            clock[0] += clientapi.MEDIA_FOR + 600
+            yield b"x"
+            during.append(self.get(path)[0])
+        tunes = iter([(types.SimpleNamespace(iter_bytes=play, close=lambda: None), False)])
+        self.hub.tune = lambda *a: next(tunes, (None, False))
+        with remote(), mock.patch.object(clientapi.time, "time", lambda: clock[0]):
+            self.assertEqual(self.get(path), (200, "xx"))
+            self.assertEqual((during, self.get(path)[0]), ([503], 503))   # let in, and the stub has no line
+            clock[0] += clientapi.MEDIA_GAP + 1
+            self.assertEqual(self.get(path)[0], 401)
+
     def test_a_use_that_waited_for_the_lock_is_not_an_older_one(self):
         uses, clock = clientapi.MediaUses(), [100]
 

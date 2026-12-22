@@ -2697,6 +2697,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 self.wfile.flush()
                 sent += len(chunk)
+                if self.media_token:   # one request can outlast it: still a use, so the player's reconnect is let in
+                    self.app.media_uses.allow(self.media_token, float("inf"))
         except DISCONNECT_ERRORS:
             pass
         except OSError as exc:
