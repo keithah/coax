@@ -170,7 +170,7 @@ def reply(config, packet, ip, cache_flush=True, server_id=""):
         label = _instance()
         instance = "%s.%s" % (label, SERVICE)
         host = "coax-%08x.local" % (zlib.crc32(instance.encode("utf-8")) & 0xFFFFFFFF)
-        txt = _txt({"url": url, "path": "/pvr/v1", "client": "/client/v1", "id": server_id, "name": label,
+        txt = _txt({"url": url, "client": "/client/v1", "id": server_id, "name": label,
                     "version": "1"})
         srv = struct.pack(">HHH", 0, 0, port) + _name(host)
         rclass = CACHE_FLUSH if cache_flush else CLASS_IN

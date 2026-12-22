@@ -146,9 +146,8 @@ class RelayTests(RelayCase):
             self.mutate(lambda cfg: cfg.update(channels=before["channels"], lineups=before["lineups"]))
         self.assertEqual({r["key"] for r in self.fake.requests}, {FP + ".m3u8"})
 
-    def test_a_game_channel_and_the_kodi_switch(self):
+    def test_a_game_channel(self):
         self.store_game(6000, streams=[{"provider": "fc1", "stream_id": "9"}])
-        self.mutate(lambda cfg: cfg.update(kodi={"enabled": False}))
         self.assertEqual(self.drm("/1000006000/fairplay/manifest")[0], 302)
 
     def test_a_key_request_too_large_or_empty(self):

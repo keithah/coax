@@ -229,7 +229,7 @@ class ClientApiTests(ClientApiCase):
 
 
 class ChannelTests(ClientApiCase, PvrChannelsCase):
-    """The read routes: app.pvr's answers as an app gets them."""
+    """The read routes: app.pvr's answers as an app gets them. More of them: test_pvr_api."""
     def setUp(self):
         super().setUp()
         self.token = self.login()[1]["token"]
@@ -256,7 +256,6 @@ class ChannelTests(ClientApiCase, PvrChannelsCase):
 
     def test_lineups_and_capabilities(self):
         self.assertAnswer(self.ask("GET", "/lineups", self.token)[1], "lineups")
-        self.assertEqual(self.ask("GET", "/lineups", self.token)[1], self.request("GET", "/pvr/v1/lineups")[1])
         answer = self.ask("GET", "/capabilities", self.token)[1]
         self.assertEqual(answer, self.fixture("capabilities"))
 
@@ -266,7 +265,6 @@ class ChannelTests(ClientApiCase, PvrChannelsCase):
         path = "/lineups/main/epg?start=1700000000&end=1700086400&channel=1"
         answer = self.ask("GET", path, self.token)[1]
         self.assertEqual(answer, self.fixture("epg"))
-        self.assertEqual(answer, self.request("GET", "/pvr/v1" + path)[1])
 
     def test_channels(self):
         hls = _channel(4, "Cat Courtroom", number="4", group="News", streams=[
@@ -290,16 +288,6 @@ class ChannelTests(ClientApiCase, PvrChannelsCase):
         text = json.dumps(self.rows()[3])
         for part in ("prov.example", "lic.example", "fc.example", "X-Key"):
             self.assertNotIn(part, text)
-
-    def test_the_kodi_switch_is_kodis(self):
-        self.resolve_fc()
-        self.add_fc_channel_ref()
-        before = self.rows()
-        self.mutate(lambda cfg: cfg.update(kodi={"enabled": False}))
-        self.assertEqual(self.request("GET", "/pvr/v1/lineups/main/channels")[1], [])
-        self.assertEqual(self.rows(), before)
-        self.assertEqual(len(self.ask("GET", "/lineups", self.token)[1]), 1)
-        self.assertIs(self.ask("GET", "/capabilities", self.token)[1]["drm"], True)
 
     def test_addresses_are_where_the_app_reached_coax(self):
         self.resolve_fc()
@@ -490,8 +478,7 @@ class ProfileTests(ClientApiCase):
 class HomeSignInTests(ClientApiCase):
     """access.require_signin_at_home."""
     MACHINE = ("/stream/nope.ts", "/output/m3u/main.m3u", "/output/m3u/nope.m3u", "/output/xmltv/main.xml", "/livetv/main.m3u",
-               "/livetv/nope.xml", "/hdhr/main/discover.json", "/discover.json", "/vod/p1/m/7.mkv", "/pvr/v1/lineups",
-               "/pvr/v1/capabilities", "/pvr/v1/nope", "/player_api.php?username=x&password=y", "/get.php?username=x&password=y",
+               "/livetv/nope.xml", "/hdhr/main/discover.json", "/discover.json", "/vod/p1/m/7.mkv", "/player_api.php?username=x&password=y", "/get.php?username=x&password=y",
                "/live/x/y/999.ts", "/internal/channels/999", "/healthz")
 
     def switch(self, on=True):
@@ -677,7 +664,7 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
         with remote():
             self.assertEqual(self.get("/stream/u1/seg/104.ts" + query)[0], 200)
             for path in ("/stream/u2.m3u8", "/stream/u2.ts", "/stream/u2/seg/104.ts", "/stream/u1/../../index.html",
-                         "/stream/u1/../u2.ts", "/output/m3u/drm.m3u", "/pvr/v1/lineups", "/client/v1/me", "/api/config"):
+                         "/stream/u1/../u2.ts", "/output/m3u/drm.m3u", "/client/v1/me", "/api/config"):
                 self.assertEqual(self.get(path + query)[0], 401, path)
             self.assertEqual(self.request("POST", "/stream/u1.ts" + query)[0], 401)
 

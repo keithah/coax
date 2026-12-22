@@ -1,4 +1,4 @@
-"""Kodi PVR server API (/pvr/v1): auth parity, lineups/channels, EPG, capabilities and stream kinds."""
+"""app.pvr through /client/v1: lineups, channels, EPG, capabilities and streams. Who may ask: test_client_api."""
 
 import http.client
 import json
@@ -10,7 +10,6 @@ import unittest
 from unittest import mock
 
 from tests.test_server_api import ApiTestCase
-from tests.test_auth_server import remote
 from app import config as configmod
 from app import server as servermod
 from app.guide import index as guide_index
@@ -19,15 +18,12 @@ from app.providers import fastchannels
 from app.providers import stream_format as real_stream_format
 import app.providers as real_providers_pkg
 
-PATHS = ("/pvr/v1/lineups", "/pvr/v1/lineups/main/channels", "/pvr/v1/lineups/main/epg",
-         "/pvr/v1/capabilities")
-
 
 class PvrCase(ApiTestCase):
     def setUp(self):
         super().setUp()
         # ApiTestCase installs a stub app.guide.output; give it the real spine
-        # functions so /pvr/v1 numbers/groups cannot drift from the M3U output.
+        # functions so /client/v1 numbers/groups cannot drift from the M3U output.
         stub_output = self.stubs["app.guide.output"]
         for name in ("numbered", "grouped", "listed_channels", "listed", "is_game", "tvg_id",
                      "lineup_direct_hls", "_hls_main_url", "_channel_hls_served", "games", "carries_games"):
@@ -71,59 +67,10 @@ class PvrCase(ApiTestCase):
         payload = json.loads(raw) if res.getheader("Content-Type", "").startswith("application/json") else raw
         return res.status, payload, res
 
-    def login_cookie(self, port=None):
-        self.app.users.add("Keith", "s3cret-pass")
-        status, _data, res = self.raw("POST", "/api/auth/login", {"name": "Keith", "password": "s3cret-pass"},
-                                      port=port)
-        self.assertEqual(status, 200)
-        return (res.getheader("Set-Cookie") or "").split(";")[0]
-
     def start_tunnel(self):
         self.tunnel_httpd = servermod.make_server(self.app, "127.0.0.1", 0, tunnel=True)
         threading.Thread(target=self.tunnel_httpd.serve_forever, daemon=True).start()
         return self.tunnel_httpd.server_address[1]
-
-
-class PvrAuthTests(PvrCase):
-    def test_local_gets_200_on_all_four(self):
-        for path in PATHS:
-            self.assertEqual(self.request("GET", path)[0], 200, path)
-
-    def test_remote_unsigned_is_401_never_a_login_redirect(self):
-        with remote():
-            for path in PATHS:
-                status, data, res = self.request("GET", path)
-                self.assertEqual(status, 401, path)
-                self.assertNotEqual(status, 302, path)
-                self.assertIsNone(res.getheader("Location"), path)
-                self.assertIn("error", data, path)
-
-    def test_remote_with_session_cookie_gets_200(self):
-        cookie = self.login_cookie()
-        with remote():
-            for path in PATHS:
-                self.assertEqual(self.request("GET", path, headers={"Cookie": cookie})[0], 200, path)
-
-    def test_tunnel_port_unsigned_is_401(self):
-        port = self.start_tunnel()
-        for path in PATHS:
-            status, _data, res = self.raw("GET", path, port=port)
-            self.assertEqual(status, 401, path)
-            self.assertNotEqual(status, 302, path)
-            self.assertIsNone(res.getheader("Location"), path)
-
-    def test_unmatched_pvr_path_is_a_json_404(self):
-        status, data, res = self.request("GET", "/pvr/v1/nope")
-        self.assertEqual(status, 404)
-        self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
-        self.assertIn("error", data)
-
-    def test_no_open_paths_addition(self):
-        for path in PATHS:
-            self.assertNotIn(path, servermod.OPEN_PATHS)
-        self.assertFalse(any(p.startswith("/pvr") for p in servermod.OPEN_PATHS))
-        self.assertFalse(any(p.startswith("/pvr") for p in servermod.OPEN_PREFIXES))
-        self.assertFalse(any(p.startswith("/pvr") for p in servermod.XC_PATHS))
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +102,7 @@ class PvrChannelsCase(PvrCase):
         self.store.update(fn)
 
     def channels(self, lineup="main"):
-        status, data, _res = self.request("GET", "/pvr/v1/lineups/%s/channels" % lineup)
+        status, data, _res = self.request("GET", "/client/v1/lineups/%s/channels" % lineup)
         return status, data
 
     def add_fc_channel_ref(self):
@@ -217,7 +164,7 @@ class PvrLineupsTests(PvrChannelsCase):
             cfg["lineups"].append({"id": "off", "name": "Off", "guide": "per-channel", "channels": [1],
                                    "enabled": False})
         self.mutate(seed)
-        status, data, _res = self.request("GET", "/pvr/v1/lineups")
+        status, data, _res = self.request("GET", "/client/v1/lineups")
         self.assertEqual(status, 200)
         self.assertEqual(data, [{"id": "main", "name": "Main", "enabled": True},
                                 {"id": "off", "name": "Off", "enabled": False}])
@@ -227,16 +174,15 @@ class PvrLineupsTests(PvrChannelsCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(data), 2)
         one, two = data
-        self.assertEqual(set(one), {"uid", "number", "name", "logo", "group", "groups", "stream_url", "stream", "streams"})
+        self.assertEqual(set(one), {"uid", "number", "name", "logo", "group", "groups", "playable", "streams"})
         self.assertEqual(one["uid"], 1)
         self.assertEqual(one["number"], "2.1")
         self.assertEqual(one["name"], "Example HD")
         self.assertEqual(one["logo"], "http://logo/1.png")
         self.assertEqual(one["group"], "News")
         self.assertEqual(one["groups"], ["News"])
-        self.assertEqual(one["stream"], {"kind": "ts", "url": "http://coax:7780/stream/u1.ts",
-                                         "is_realtime": True})
-        self.assertEqual(one["stream_url"], one["stream"]["url"])
+        self.assertEqual(one["streams"], [{"kind": "ts", "url": "http://coax:7780/stream/u1.ts", "is_realtime": True}])
+        self.assertIs(one["playable"], True)
         self.assertEqual(two["number"], "")
         self.assertEqual(two["logo"], "")
 
@@ -267,8 +213,8 @@ class PvrLineupsTests(PvrChannelsCase):
         self.assertEqual(game["number"], "6000")
         self.assertEqual(game["group"], "Sports Events")
         self.assertEqual(game["groups"], ["Sports Events"])
-        self.assertEqual(game["stream_url"], "http://coax:7780/stream/game-6000.ts")
-        self.assertEqual(game["stream"]["kind"], "ts")
+        self.assertEqual(game["streams"][0]["url"], "http://coax:7780/stream/game-6000.ts")
+        self.assertEqual(game["streams"][0]["kind"], "ts")
         # Disjoint from config channel ids in the same lineup.
         self.assertTrue(all(c["uid"] < 1_000_000_000 for c in data[:-1]))
 
@@ -302,7 +248,7 @@ class PvrLineupsTests(PvrChannelsCase):
         status, data = self.channels()
         self.assertEqual(status, 409)
         self.assertIn("Base URL", data["error"])
-        self.assertEqual(self.request("GET", "/pvr/v1/lineups")[0], 200)
+        self.assertEqual(self.request("GET", "/client/v1/lineups")[0], 200)
 
     def test_provider_sort_order_matches_m3u(self):
         # M5: a provider-sorted lineup numbers channels by the provider's own num (_pnum,
@@ -328,16 +274,6 @@ class PvrLineupsTests(PvrChannelsCase):
         m3u_ids = [line.split('channel-id="coax-')[1].split('"')[0]
                    for line in m3u.decode("utf-8").splitlines() if 'channel-id="coax-' in line]
         self.assertEqual([str(u) for u in pvr_order], m3u_ids)
-
-    def test_kodi_output_off_serves_no_lineups_or_channels_or_epg(self):
-        self.mutate(lambda cfg: cfg["kodi"].update(enabled=False))
-        status, data, _res = self.request("GET", "/pvr/v1/lineups")
-        self.assertEqual((status, data), (200, []))
-        status, data = self.channels()
-        self.assertEqual((status, data), (200, []))
-        now = int(__import__("time").time())
-        status, data, _res = self.request("GET", "/pvr/v1/lineups/main/epg?start=%d&end=%d" % (now, now + 3600))
-        self.assertEqual((status, data), (200, []))
 
     def test_uid_stable_across_renumber(self):
         _s, before = self.channels()
@@ -365,7 +301,7 @@ class PvrPureChannelsTests(unittest.TestCase):
                 "group": "Sports Events", "logo": "", "streams": [{"provider": "p1", "stream_id": "11"}]}
 
         def boom(*a, **k):
-            raise AssertionError("direct_url must never leak into /pvr/v1")
+            raise AssertionError("direct_url must never leak into /client/v1")
 
         fake = types.SimpleNamespace(
             numbered=lambda cfg, lid: [(normal, "2.1", "Seven"), (game, "6001", "Game")],
@@ -375,15 +311,14 @@ class PvrPureChannelsTests(unittest.TestCase):
             tvg_id=lambda ch: "coax-game-%d" % ch["game_number"] if "game_number" in ch else "coax-%s" % ch["id"],
             direct_url=boom,
         )
-        cfg = {"server": {"base_url": "http://coax:7780/"},
-               "providers": [{"id": "hd1", "enabled": True}, {"id": "p1", "enabled": True}]}
-        rows = pvr.channels(cfg, "main", output=fake)
+        cfg = {"providers": [{"id": "hd1", "enabled": True}, {"id": "p1", "enabled": True}]}
+        rows = pvr.channels(cfg, "main", "http://coax:7780/", output=fake)
         self.assertEqual(rows[0]["groups"], ["News", "SF lineup"])
         self.assertEqual(rows[0]["group"], "News")
-        self.assertEqual(rows[0]["stream_url"], "http://coax:7780/stream/u7.ts")   # coax URL, never tuner-direct
+        self.assertEqual(rows[0]["streams"][0]["url"], "http://coax:7780/stream/u7.ts")   # coax URL, never tuner-direct
         self.assertEqual(rows[1]["uid"], 1_000_000_000 + 6001)
         self.assertEqual(rows[1]["groups"], ["Sports Events"])
-        self.assertEqual(rows[1]["stream_url"], "http://coax:7780/stream/game-6001.ts")
+        self.assertEqual(rows[1]["streams"][0]["url"], "http://coax:7780/stream/game-6001.ts")
 
 
 # ---------------------------------------------------------------------------
@@ -407,7 +342,7 @@ class PvrEpgTests(PvrChannelsCase):
         return calls
 
     def epg(self, query=""):
-        return self.request("GET", "/pvr/v1/lineups/main/epg" + query)
+        return self.request("GET", "/client/v1/lineups/main/epg" + query)
 
     def test_field_mapping_and_episode_parsing(self):
         self.stub_browser({1: [_prog(self.T0, self.T0 + 3600, "News", "Morning", "The news", "1.4"),
@@ -510,7 +445,7 @@ class PvrEpgTests(PvrChannelsCase):
 
     def test_unknown_lineup_404(self):
         status, data, _res = self.request(
-            "GET", "/pvr/v1/lineups/nope/epg?start=%d&end=%d" % (self.T0, self.T0 + 3600))
+            "GET", "/client/v1/lineups/nope/epg?start=%d&end=%d" % (self.T0, self.T0 + 3600))
         self.assertEqual(status, 404)
         self.assertIn("error", data)
 
@@ -675,9 +610,9 @@ class RecorderConfigTests(unittest.TestCase):
 
 class PvrCapabilitiesTests(PvrChannelsCase):
     def capabilities(self):
-        status, data, _res = self.request("GET", "/pvr/v1/capabilities")
+        status, data, _res = self.request("GET", "/client/v1/capabilities")
         self.assertEqual(status, 200)
-        return data
+        return {k: v for k, v in data.items() if k in ("recorder", "recordings", "timers", "drm")}   # the rest: test_client_api
 
     def test_shape_exact_without_drm_data(self):
         self.assertEqual(self.capabilities(),
@@ -702,16 +637,15 @@ class PvrCapabilitiesTests(PvrChannelsCase):
         self.assertIs(self.capabilities()["drm"], False)
         # Manifest + license + explicit widevine type, as a fixture: Option 1 data-driven true.
         # The stream must also be referenced by a channel (see
-        # test_catalog_only_stream_does_not_set_drm): the capability counts what
-        # stream_desc would emit for a real channel, not catalog-wide data.
+        # test_catalog_only_stream_does_not_set_drm): the capability counts a real channel's
+        # data, not catalog-wide data.
         self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
         self.add_fc_channel_ref()
         self.assertIs(self.capabilities()["drm"], True)
 
     def test_drm_true_for_xtream_provider_with_complete_data(self):
-        # M1: an Xtream provider's complete DRM catalog data flips the capability too,
-        # matching stream_desc emission (any provider, not only FastChannels) -- for a
-        # channel referencing that stream.
+        # M1: an Xtream provider's complete DRM catalog data flips the capability too
+        # (any provider, not only FastChannels) -- for a channel referencing that stream.
         self.assertIs(self.capabilities()["drm"], False)
         cache = os.path.join(self.store.data_dir, "cache")
         os.makedirs(cache, exist_ok=True)
@@ -719,7 +653,7 @@ class PvrCapabilitiesTests(PvrChannelsCase):
             json.dump({"streams": [{"stream_id": "9", "drm": dict(COMPLETE_DRM)}]}, f)
         self.app.catalogs.invalidate("p1")
         self.assertIs(self.capabilities()["drm"], False)   # catalog-only: no channel refs stream 9
-        # A channel on p1 stream 9 makes the merged stream complete, like stream_desc.
+        # A channel on p1 stream 9 makes the merged stream complete.
         ch = _channel(5, "Xtream DRM", streams=[{"provider": "p1", "stream_id": "9"}])
 
         def seed5(cfg):
@@ -730,7 +664,7 @@ class PvrCapabilitiesTests(PvrChannelsCase):
 
     def test_game_channel_drm_sets_the_capability(self):
         # A game channel is offered by channels() but lives in sports-channels.json, never in cfg["channels"]:
-        # a complete DRM descriptor it hands to Kodi still has to show in the capability.
+        # its complete DRM data still has to show in the capability.
         self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
         self.store_game(6000, streams=[{"provider": "fc1", "stream_id": "9"}])
         self.assertIs(self.capabilities()["drm"], True)
@@ -740,13 +674,6 @@ class PvrCapabilitiesTests(PvrChannelsCase):
         self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
         self.store_game(6000, streams=[{"provider": "fc1", "stream_id": "9"}])
         self.mutate(lambda cfg: cfg["lineups"][0].update(guide="gracenote"))
-        self.assertIs(self.capabilities()["drm"], False)
-
-    def test_kodi_output_off_reports_no_drm_capability(self):
-        self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
-        self.add_fc_channel_ref()
-        self.assertIs(self.capabilities()["drm"], True)
-        self.mutate(lambda cfg: cfg["kodi"].update(enabled=False))
         self.assertIs(self.capabilities()["drm"], False)
 
     def test_catalog_only_stream_does_not_set_drm(self):
@@ -780,8 +707,7 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
         return pvr.capabilities(cfg, catalogs=self.fake_catalogs(streams_by_provider))["drm"]
 
     def test_complete_counts_for_any_enabled_provider(self):
-        # M1/P3: stream_desc emits DRM for any provider's complete catalog stream when a
-        # channel's main ref points at it, so the capability counts any enabled provider
+        # M1/P3: the capability counts any enabled provider
         # -- not only FastChannels -- through the channel-ref merged stream. The known-type
         # predicate is the same _complete_drm map (fairplay without a certificate does not count).
         complete = [{"stream_id": "9", "drm": dict(COMPLETE_DRM)}]
@@ -799,7 +725,7 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
         self.assertFalse(self._channel_ref_caps(xtream_on, {"p1": fairplay}, xt_ch))
 
     def test_unserved_or_disabled_channel_does_not_set_drm(self):
-        # The capability describes what Kodi is offered: a complete-DRM channel in no
+        # The capability describes what an app is offered: a complete-DRM channel in no
         # enabled lineup (or disabled itself) is never offered, so it must not flip drm.
         from app import pvr
         complete = [{"stream_id": "9", "drm": dict(COMPLETE_DRM)}]
@@ -865,10 +791,9 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
         self.assertTrue(self._channel_ref_caps(fc_on, {"fc1": streams}, ch))
 
     def test_partial_catalog_drm_blocked_ref_completion_does_not_count(self):
-        # The merge stream_desc emits with fills a catalog stream's missing fields from
+        # The merge fills a catalog stream's missing fields from
         # the ref, but a partial catalog drm{} blocks the ref's complete drm{} wholesale
-        # copy — so that channel emits no DRM, and a lookup-free ref-only merge must not
-        # flip the capability past it. Capabilities count exactly what is emitted.
+        # copy, and a lookup-free ref-only merge must not flip the capability past it.
         from app import pvr
         fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
         partial = [{"stream_id": "9", "drm": {"manifest_url": COMPLETE_DRM["manifest_url"]}}]
@@ -876,15 +801,12 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
                                                    "drm": dict(COMPLETE_DRM)}]}
         cfg = {"providers": fc_on, "channels": [ch],
                "lineups": [{"id": "main", "enabled": True, "channels": [1]}]}
-        desc = pvr.stream_desc(cfg, "main", ch, "http://coax:7780",
-                               catalog_lookup=lambda pid, sid: partial[0], direct_hls=False)
-        self.assertNotIn("drm", desc)
         self.assertFalse(pvr.capabilities(cfg, catalogs=self.fake_catalogs({"fc1": partial}))["drm"])
 
     def test_ref_only_complete_drm_counts(self):
-        # stream_desc merges the channel's main ref DRM fields over its catalog stream, so a
+        # The channel's main ref DRM fields are merged over its catalog stream, so a
         # completion that exists only in the merged view (catalog incomplete, ref carries the
-        # missing type) must flip capabilities too -- the same predicate, the same merge.
+        # missing type) must flip capabilities too.
         from app import pvr
         fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
         incomplete = [{"stream_id": "9", "manifest_url": COMPLETE_DRM["manifest_url"],
@@ -896,12 +818,8 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
         # The catalog alone is incomplete: no capability (and, after P3, a complete
         # unreferenced catalog stream would not flip it either).
         self.assertFalse(self.caps(fc_on, self.fake_catalogs({"fc1": incomplete}))["drm"])
-        # Merged with the ref's drm_type it completes, for both caps and stream_desc.
+        # Merged with the ref's drm_type it completes.
         self.assertTrue(pvr.capabilities(cfg, catalogs=self.fake_catalogs({"fc1": incomplete}))["drm"])
-        desc = pvr.stream_desc(cfg, "main", ch, "http://coax:7780",
-                               catalog_lookup=lambda pid, sid: incomplete[0], direct_hls=False)
-        self.assertEqual(desc["kind"], "hls")
-        self.assertIn("drm", desc)
         # Dormant otherwise: without the ref's drm_type nothing counts.
         ch_plain = {"id": 1, "uuid": "u1", "streams": [{"provider": "fc1", "stream_id": "9"}]}
         cfg_plain = {"providers": fc_on, "channels": [ch_plain],
@@ -910,171 +828,11 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
                                           catalogs=self.fake_catalogs({"fc1": incomplete}))["drm"])
 
 
-# ---------------------------------------------------------------------------
-# Task 4: stream-kind selection (TS default / coax HLS master / DRM-direct gated on data)
-
-class PvrStreamDescTests(unittest.TestCase):
-    CFG = {"server": {"base_url": "http://coax:7780"},
-           "providers": [{"id": "p1", "type": "xtream", "enabled": True},
-                         {"id": "hd1", "type": "hdhomerun", "enabled": True},
-                         {"id": "fc1", "type": "fastchannels", "enabled": True},
-                         {"id": "offp", "type": "fastchannels", "enabled": False}]}
-
-    def desc(self, ch, catalog=None, direct_hls=False):
-        from app import pvr
-        lookup = (lambda pid, sid: (catalog or {}).get((pid, sid))) if catalog is not None else None
-        return pvr.stream_desc(self.CFG, "main", ch, "http://coax:7780",
-                               catalog_lookup=lookup, direct_hls=direct_hls)
-
-    def ch(self, streams, uuid="u1"):
-        return {"id": 1, "uuid": uuid, "name": "One", "streams": streams}
-
-    def test_ts_default(self):
-        d = self.desc(self.ch([{"provider": "p1", "stream_id": "1"}]), catalog={})
-        self.assertEqual(d, {"kind": "ts", "url": "http://coax:7780/stream/u1.ts", "is_realtime": True})
-
-    def test_direct_hls_lineup_gets_coax_master(self):
-        d = self.desc(self.ch([{"provider": "p1", "stream_id": "1"}]), catalog={}, direct_hls=True)
-        self.assertEqual(d, {"kind": "hls", "url": "http://coax:7780/stream/u1.m3u8", "is_realtime": True})
-
-    def test_complete_drm_emits_provider_manifest_verbatim(self):
-        catalog = {("fc1", "9"): {"stream_id": "9", "headers": {"X-H": "1"},
-                                  "drm": {**COMPLETE_DRM, "priority": 2, "use_http_get": True,
-                                          "force_single_session": False}}}
-        d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]), catalog=catalog)
-        self.assertEqual(d["kind"], "hls")
-        self.assertEqual(d["url"], COMPLETE_DRM["manifest_url"])
-        self.assertIs(d["is_realtime"], True)
-        self.assertEqual(d["drm"], {"type": "widevine", "key_system": "com.widevine.alpha",
-                                    "license_url": COMPLETE_DRM["license_url"],
-                                    "license_headers": {"X-Key": "v"}, "use_http_get": True,
-                                    "priority": 2, "force_single_session": False})
-        self.assertEqual(d["headers"], {"X-H": "1"})
-
-    def test_dash_manifest_emits_kind_dash(self):
-        for drm in ({**COMPLETE_DRM, "manifest_kind": "dash"},
-                    {**COMPLETE_DRM, "manifest_url": "https://prov.example/x.mpd"}):
-            catalog = {("fc1", "9"): {"stream_id": "9", "drm": drm}}
-            d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]), catalog=catalog)
-            self.assertEqual(d["kind"], "dash")
-            self.assertEqual(d["drm"]["type"], "widevine")
-
-    def test_fairplay_with_a_certificate_emits_the_avplayer_fields(self):
-        fields = {"server_certificate_url": "https://lic.example/cert", "content_id": "asset-1",
-                  "req_data": "UkVR", "wrapper": "cbcs", "unwrapper": "custom",
-                  "unwrapper_params": {"path_data": "cGF0aA=="}}
-        want = {"type": "fairplay", "key_system": "com.apple.fps", "license_url": COMPLETE_DRM["license_url"],
-                "license_headers": {"X-Key": "v"}, **fields}
-        drm = {**COMPLETE_DRM, "license_type": "fairplay"}
-        in_catalog = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]),
-                               catalog={("fc1", "9"): {"stream_id": "9", "drm": {**drm, **fields}}})
-        on_the_ref = self.desc(self.ch([{"provider": "fc1", "stream_id": "9", **fields}]),
-                               catalog={("fc1", "9"): {"stream_id": "9", "drm": drm}})
-        for d in (in_catalog, on_the_ref):
-            self.assertEqual((d["kind"], d["url"]), ("hls", COMPLETE_DRM["manifest_url"]))
-            self.assertEqual(d["drm"], want)
-
-    def test_fairplay_without_a_certificate_falls_back_to_bridge_clear_ts(self):
-        # AVPlayer needs the certificate: incomplete FairPlay data plays the bridge-clear TS (no drm block).
-        catalog = {("fc1", "9"): {"stream_id": "9",
-                                   "drm": {**COMPLETE_DRM, "license_type": "fairplay"}}}
-        d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]), catalog=catalog)
-        self.assertEqual(d, {"kind": "ts", "url": "http://coax:7780/stream/u1.ts",
-                             "is_realtime": True})
-        self.assertNotIn("drm", d)
-
-    def test_playready_and_clearkey_are_emittable_known_types(self):
-        # The emittable set matching the addon translator: widevine/playready/clearkey.
-        for kind, key_system in (("playready", "com.microsoft.playready"),
-                                 ("clearkey", "org.w3.clearkey")):
-            catalog = {("fc1", "9"): {"stream_id": "9",
-                                       "drm": {**COMPLETE_DRM, "license_type": kind}}}
-            d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]), catalog=catalog)
-            self.assertEqual(d["kind"], "hls", kind)
-            self.assertEqual(d["drm"]["type"], kind)
-            self.assertEqual(d["drm"]["key_system"], key_system, kind)
-
-    def test_complete_drm_beats_direct_hls(self):
-        catalog = {("fc1", "9"): {"stream_id": "9", "drm": dict(COMPLETE_DRM)}}
-        d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]), catalog=catalog, direct_hls=True)
-        self.assertEqual(d["url"], COMPLETE_DRM["manifest_url"])
-        self.assertIn("drm", d)
-
-    def test_drm_branch_off_falls_back_to_ts(self):
-        from app import pvr
-        catalog = {("fc1", "9"): {"stream_id": "9", "drm": dict(COMPLETE_DRM)}}
-        with mock.patch.object(pvr, "D_A1_APPROVED", False):
-            d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]), catalog=catalog)
-        self.assertEqual(d, {"kind": "ts", "url": "http://coax:7780/stream/u1.ts", "is_realtime": True})
-
-    def test_incomplete_drm_never_emits(self):
-        variants = [
-            {"url": "https://bridge.example/x.m3u8", "format": "hls", "fc_tvg": "1"},
-            {"drm": {"manifest_url": COMPLETE_DRM["manifest_url"], "license_url": COMPLETE_DRM["license_url"]}},
-            {"drm": {**COMPLETE_DRM, "license_type": "mystery"}},
-            {"drm": {"license_url": COMPLETE_DRM["license_url"], "license_type": "widevine"}},
-        ]
-        for stream in variants:
-            d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]),
-                          catalog={("fc1", "9"): {"stream_id": "9", **stream}})
-            self.assertEqual(d["kind"], "ts", stream)
-            self.assertNotIn("drm", d, stream)
-
-    def test_first_non_disabled_ref_on_enabled_provider_wins(self):
-        catalog = {("fc1", "9"): {"stream_id": "9", "drm": dict(COMPLETE_DRM)},
-                   ("offp", "9"): {"stream_id": "9", "drm": dict(COMPLETE_DRM)}}
-        ch = self.ch([{"provider": "fc1", "stream_id": "9", "disabled": True},
-                      {"provider": "p1", "stream_id": "1"}])
-        self.assertEqual(self.desc(ch, catalog=catalog)["kind"], "ts")
-        ch = self.ch([{"provider": "offp", "stream_id": "9"}, {"provider": "fc1", "stream_id": "9"}])
-        self.assertEqual(self.desc(ch, catalog=catalog)["url"], COMPLETE_DRM["manifest_url"])
-
-    def test_ref_only_drm_type_completes(self):
-        # M2: _complete_drm accepts a top-level drm_type on the catalog stream, so a ref
-        # carrying drm_type alone (catalog has manifest+license, no type anywhere) completes.
-        catalog = {("fc1", "9"): {"stream_id": "9", "drm_manifest_url": COMPLETE_DRM["manifest_url"],
-                                   "license_url": COMPLETE_DRM["license_url"]}}
-        ch = self.ch([{"provider": "fc1", "stream_id": "9", "drm_type": "widevine"}])
-        d = self.desc(ch, catalog=catalog)
-        self.assertEqual(d["kind"], "hls")
-        self.assertEqual(d["drm"]["type"], "widevine")
-        self.assertEqual(d["drm"]["key_system"], "com.widevine.alpha")
-        # Without the ref's drm_type the same catalog stream stays incomplete -> TS fallback.
-        ch = self.ch([{"provider": "fc1", "stream_id": "9"}])
-        self.assertEqual(self.desc(ch, catalog=catalog)["kind"], "ts")
-
-    def test_ref_carried_drm_data_counts(self):
-        ch = self.ch([{"provider": "fc1", "stream_id": "9", "drm": dict(COMPLETE_DRM)}])
-        self.assertEqual(self.desc(ch, catalog={})["url"], COMPLETE_DRM["manifest_url"])
-
-    def test_hdhr_main_and_game_and_no_streams_are_coax_ts(self):
-        self.assertEqual(self.desc(self.ch([{"provider": "hd1", "stream_id": "3"}]), catalog={})["url"],
-                         "http://coax:7780/stream/u1.ts")
-        game = {"id": "900000000", "game_number": 6000, "uuid": "game-6000", "name": "G",
-                "streams": [{"provider": "p1", "stream_id": "11"}]}
-        self.assertEqual(self.desc(game, catalog={})["url"], "http://coax:7780/stream/game-6000.ts")
-        self.assertEqual(self.desc(self.ch([]), catalog=None)["kind"], "ts")
-
-
 class PvrStreamKindHttpTests(PvrChannelsCase):
     def add_fc_channel(self):
         ch = _channel(3, "FC One", number="3", streams=[{"provider": "fc1", "stream_id": "9"}])
         self.mutate(lambda cfg: (cfg["channels"].append(ch),
                                  cfg["lineups"][0].update(channels=[1, 2, 3])))
-
-    def test_drm_channel_hls_others_ts_over_http(self):
-        self.add_fc_provider_with_catalog([{"stream_id": "9", "drm": dict(COMPLETE_DRM)}])
-        self.add_fc_channel()
-        status, data = self.channels()
-        self.assertEqual(status, 200)
-        fc = next(c for c in data if c["uid"] == 3)
-        self.assertEqual(fc["stream"]["kind"], "hls")
-        self.assertEqual(fc["stream_url"], COMPLETE_DRM["manifest_url"])
-        self.assertEqual((fc["stream"]["drm"]["type"], fc["stream"]["drm"]["key_system"]),
-                         ("widevine", "com.widevine.alpha"))
-        one = next(c for c in data if c["uid"] == 1)
-        self.assertEqual(one["stream"]["kind"], "ts")
-        self.assertNotIn("drm", one["stream"])
 
     def test_bridged_fc_without_drm_data_is_ts_over_http(self):
         self.add_fc_provider_with_catalog([{"stream_id": "9", "url": "https://bridge.example/x.m3u8",
@@ -1082,8 +840,7 @@ class PvrStreamKindHttpTests(PvrChannelsCase):
         self.add_fc_channel()
         _status, data = self.channels()
         fc = next(c for c in data if c["uid"] == 3)
-        self.assertEqual(fc["stream"], {"kind": "ts", "url": "http://coax:7780/stream/u3.ts",
-                                        "is_realtime": True})
+        self.assertEqual(fc["streams"], [{"kind": "ts", "url": "http://coax:7780/stream/u3.ts", "is_realtime": True}])
 
     def test_direct_hls_lineup_and_mixed_lineup_over_http(self):
         hls_ch = _channel(4, "HLS One", number="4",
@@ -1095,18 +852,15 @@ class PvrStreamKindHttpTests(PvrChannelsCase):
                                  cfg["lineups"].append({"id": "mixed", "name": "Mixed", "guide": "per-channel",
                                                         "channels": [1, 4], "enabled": True})))
         _s, data = self.channels("hls")
-        self.assertEqual(data[0]["stream"], {"kind": "hls", "url": "http://coax:7780/stream/u4.m3u8",
-                                             "is_realtime": True})
+        self.assertEqual(data[0]["streams"], [{"kind": "hls", "url": "http://coax:7780/stream/u4.m3u8", "is_realtime": True}])
         _s, data = self.channels("mixed")
-        four = next(c for c in data if c["uid"] == 4)
-        self.assertEqual(four["stream"]["kind"], "ts")   # one HLS main never flips a mixed lineup
         # The hub serves it as HLS all the same, for the lineup that asked.
         self.assertEqual([[s["url"] for s in c["streams"]] for c in data],
                          [["http://coax:7780/stream/u1.ts"], ["http://coax:7780/stream/u4.m3u8"]])
 
 
 class PvrStreamsTests(PvrChannelsCase):
-    """"streams": every way to play a channel, best first, beside the unchanged "stream" and "stream_url"."""
+    """"streams": every way to play a channel, best first."""
     CLEAR = {"kind": "ts", "url": "http://coax:7780/stream/u3.ts", "is_realtime": True}
 
     def fc(self):
@@ -1114,18 +868,6 @@ class PvrStreamsTests(PvrChannelsCase):
 
     def kinds(self):
         return [(s["kind"], s.get("drm", {}).get("type")) for s in self.fc()["streams"]]
-
-    def test_streams_is_the_only_new_key(self):
-        self.resolve_fc()
-        self.add_fc_channel_ref()
-        old = {1: ("ts", "http://coax:7780/stream/u1.ts"), 2: ("ts", "http://coax:7780/stream/u2.ts"),
-               3: ("hls", FC_ENTRY["preview_url"])}
-        for row in self.channels()[1]:
-            self.assertEqual(list(row), ["uid", "number", "name", "logo", "group", "groups", "stream_url", "stream", "streams"])
-            self.assertEqual((row["stream"]["kind"], row["stream_url"], row["stream"]["url"]), old[row["uid"]] + old[row["uid"]][1:])
-        self.assertEqual(self.fc()["stream"]["drm"], {
-            "type": "widevine", "key_system": "com.widevine.alpha", "license_url": FC_ENTRY["license_url"],
-            "license_headers": {"X-Key": "v"}})
 
     def test_a_source_with_both_systems(self):
         # The catalog says Widevine only; the FairPlay fields are in the FastChannels state.
@@ -1153,6 +895,13 @@ class PvrStreamsTests(PvrChannelsCase):
             self.resolve_fc(**entry)
             self.assertEqual([s["drm"]["type"] for s in self.fc()["streams"]], want, entry)
 
+    def test_a_dash_manifest_says_so(self):
+        self.add_fc_provider_with_catalog([])
+        self.add_fc_channel_ref()
+        for entry in ({"manifest_kind": "dash"}, {"preview_url": "https://prov.example/x.mpd?a=1"}):
+            self.resolve_fc(**entry)
+            self.assertEqual(self.kinds(), [("dash", "widevine")], entry)
+
     def test_the_clear_stream_is_last_when_there_is_one(self):
         self.resolve_fc()
         self.add_fc_channel_ref()
@@ -1176,7 +925,7 @@ class PvrStreamsTests(PvrChannelsCase):
         self.stubs["app.providers.catalog"].refresh({"id": "p1"})
         self.app.catalogs.invalidate("p1")
         one = self.channels()[1][0]
-        self.assertEqual((one["stream_url"], one["streams"]), (COMPLETE_DRM["manifest_url"], []))
+        self.assertEqual((one["playable"], one["streams"]), (False, []))
 
     def test_a_game_channel_is_named_by_its_uid(self):
         self.resolve_fc()

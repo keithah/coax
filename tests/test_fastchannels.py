@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from app import providers
+from app import pvr
 from app.providers import catalog, fastchannels, net
 from app.providers.net import ProviderError
 from tests.test_providers_support import FakeProvider, fixture_bytes
@@ -721,14 +722,6 @@ class CatalogTests(unittest.TestCase):
         fastchannels.save_state("p9", {"resolved": {sid: entry}})
         return self.streams()["&TV"]
 
-    def pvr_desc(self, stream):
-        from app import pvr
-        cfg = {"server": {"base_url": "http://coax:7780"},
-               "providers": [{"id": "p9", "type": "fastchannels", "enabled": True}]}
-        ch = {"id": 7, "uuid": "u1", "streams": [{"provider": "p9", "stream_id": stream["stream_id"]}]}
-        return pvr.stream_desc(cfg, "main", ch, "http://coax:7780",
-                               catalog_lookup=lambda _pid, _sid: stream, direct_hls=False)
-
     def test_bridged_with_captured_license_carries_a_drm_block_but_plays_at_the_bridge(self):
         tv = self.bridged_with_capture({"license_url": "https://lic.example/tv",
                                         "custom_headers": {"X-H": "1"}})
@@ -736,30 +729,23 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(tv["drm"], {"manifest_url": self.fake.url + "/preview/fubo/tv.m3u8",
                                      "license_url": "https://lic.example/tv",
                                      "license_headers": {"X-H": "1"}})
-        desc = self.pvr_desc(tv)     # no verified type anywhere: still incomplete, so coax TS and no drm block
-        self.assertEqual(desc["kind"], "ts")
-        self.assertNotIn("drm", desc)
+        self.assertIsNone(pvr._complete_drm(tv))     # no verified type anywhere: still incomplete
 
-    def test_bridged_with_an_injected_type_emits_hls_and_drm_through_pvr(self):
+    def test_bridged_with_an_injected_type_is_complete_for_pvr(self):
         # Wiring proof only: no FC sample carries a type, so production never reaches this shape today.
         tv = self.bridged_with_capture({"license_url": "https://lic.example/tv",
                                         "license_type": "widevine", "custom_headers": {"X-H": "1"}})
-        desc = self.pvr_desc(tv)
-        self.assertEqual((desc["kind"], desc["url"]), ("hls", self.fake.url + "/preview/fubo/tv.m3u8"))
-        self.assertEqual(desc["drm"], {"type": "widevine", "key_system": "com.widevine.alpha",
-                                       "license_url": "https://lic.example/tv",
-                                       "license_headers": {"X-H": "1"}})
+        self.assertEqual(pvr._complete_drm(tv), (self.fake.url + "/preview/fubo/tv.m3u8", {
+            "type": "widevine", "key_system": "com.widevine.alpha", "license_url": "https://lic.example/tv"}))
 
     def test_an_unpaired_capture_with_an_injected_type_emits_no_drm_block(self):
         # resolve() records drm_unfetchable when the manifest does not pair anonymously; even if a type is
-        # ever captured for such a channel, the catalog must carry no drm block, so pvr falls back to the
-        # bridge-clear TS stream instead of handing Kodi a DRM manifest coax never verified.
+        # ever captured for such a channel, the catalog must carry no drm block, so pvr never
+        # offers a DRM manifest coax never verified.
         tv = self.bridged_with_capture({"license_url": "https://lic.example/tv",
                                         "license_type": "widevine", "drm_unfetchable": True})
         self.assertNotIn("drm", tv)
-        desc = self.pvr_desc(tv)
-        self.assertEqual(desc["kind"], "ts")
-        self.assertNotIn("drm", desc)
+        self.assertIsNone(pvr._complete_drm(tv))
 
     def test_bridged_without_capture_is_unchanged(self):
         self.with_bridge(self.BRIDGE_M3U)

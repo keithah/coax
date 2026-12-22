@@ -29,36 +29,23 @@ class ProviderTranscodeInputTest(unittest.TestCase):
             configmod.validate(self.cfg(transcode_input="yes"))
 
 
-class KodiOutputConfigTest(unittest.TestCase):
-    def test_default_is_on_for_existing_installs(self):
-        cfg = configmod.fill_defaults({})
-        self.assertEqual(cfg["kodi"], {"enabled": True})
-        configmod.validate(cfg)
-        self.assertEqual(configmod.fill_defaults({})["kodi"], configmod.default_config()["kodi"])
-
-    def test_off_is_kept_and_validated(self):
-        cfg = configmod.fill_defaults({"kodi": {"enabled": False}})
-        self.assertEqual(cfg["kodi"], {"enabled": False})
-        configmod.validate(cfg)
-        cfg["kodi"]["enabled"] = "off"
-        with self.assertRaises(configmod.ConfigError) as cm:
+class OldKodiSettingTest(unittest.TestCase):
+    def test_a_config_that_still_has_it_loads_without_it(self):
+        for value in ({"enabled": False}, "off", None):
+            cfg = configmod.fill_defaults({"kodi": value})
+            self.assertNotIn("kodi", cfg)
+            cfg["lineups"][0]["kodi"] = "x"   # nor the block a lineup could have
             configmod.validate(cfg)
-        self.assertIn("kodi.enabled must be true or false", str(cm.exception))
-        cfg = configmod.fill_defaults({})
-        cfg["kodi"] = "off"
-        with self.assertRaises(configmod.ConfigError) as cm:
-            configmod.validate(cfg)
-        self.assertIn("kodi must be an object", str(cm.exception))
 
 
 class LiveDestConfigTest(unittest.TestCase):
-    """Per-lineup live dest blocks (plex/jellyfin/emby/kodi): presence = opt-in; live_enabled gates."""
+    """Per-lineup live dest blocks (plex/jellyfin/emby): presence = opt-in; live_enabled gates."""
 
     def cfg(self):
         return configmod.fill_defaults(configmod.default_config())
 
     def test_lineup_dest_block_must_be_object(self):
-        for key in ("plex", "jellyfin", "emby", "kodi"):
+        for key in ("plex", "jellyfin", "emby"):
             cfg = self.cfg()
             cfg["lineups"][0][key] = "x"
             with self.assertRaises(configmod.ConfigError, msg=key) as cm:
@@ -90,7 +77,7 @@ class LiveDestConfigTest(unittest.TestCase):
     def test_absent_blocks_stay_absent(self):
         cfg = configmod.fill_defaults(configmod.default_config())
         configmod.validate(cfg)
-        for key in ("plex", "jellyfin", "emby", "kodi"):
+        for key in ("plex", "jellyfin", "emby"):
             self.assertNotIn(key, cfg["lineups"][0])
 
     def test_live_enabled_defaults_and_validation(self):

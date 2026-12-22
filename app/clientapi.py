@@ -1,4 +1,4 @@
-"""Client API (/client/v1): what coax's own apps ask, behind the thin handlers in app/server.py.
+"""Client API (/client/v1): what coax's own apps and the Kodi add-on ask, behind the thin handlers in app/server.py.
 
 docs/client-api/openapi.yaml is the contract and tests/fixtures/clientapi holds its recorded answers; both change with
 a route here.
@@ -80,17 +80,6 @@ def server_info(server_id, cfg, accounts, tunnel):
             "remote_url": state["url"] if state.get("state") == "connected" else ""}
 
 
-def pvr_config(cfg):
-    """cfg for app.pvr with the Kodi output on: its switch in Settings is for Kodi, never for coax's own apps."""
-    return dict(cfg, kodi=dict(cfg.get("kodi") or {}, enabled=True))
-
-
-def channels(rows):
-    """app.pvr's channel records for an app: "streams" alone, since "stream" names the source's own addresses."""
-    return [dict({k: v for k, v in row.items() if k not in ("stream", "stream_url")}, playable=bool(row["streams"]))
-            for row in rows]
-
-
 def capabilities(cfg, catalogs):
-    return dict(pvr.capabilities(pvr_config(cfg), catalogs=catalogs), roles=True, profiles=True, link=True,
+    return dict(pvr.capabilities(cfg, catalogs=catalogs), roles=True, profiles=True, link=True,
                 hls_everywhere=False, abr=False)

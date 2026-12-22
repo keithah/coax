@@ -673,7 +673,7 @@ def _catalog_drm(root, resolved):
     if isinstance(manifest, str) and manifest:
         # The same resolution the pairing probe used: absolute as supplied, anything else
         # (root-relative or bare) joined onto the provider base — never a bare relative
-        # string handed to Kodi as if it were an address.
+        # string handed on as if it were an address.
         block["manifest_url"] = _abs_url(root, manifest)
     block["license_url"] = license_url
     kind = resolved.get("license_type")
@@ -684,7 +684,7 @@ def _catalog_drm(root, resolved):
         block["license_headers"] = {str(k): str(v) for k, v in headers.items()}
     if resolved.get("manifest_kind") == "dash":
         block["manifest_kind"] = "dash"
-    # Only beside FairPlay: Kodi would take the certificate for a Widevine service certificate.
+    # Only beside FairPlay: a player would take the certificate for a Widevine service certificate.
     if str(kind or "").strip().lower() == "fairplay":
         for key in _FAIRPLAY_TEXT + ("unwrapper_params",):
             if resolved.get(key):

@@ -9,7 +9,7 @@ The README is the user guide; this file is the engineering guide.
 A self-hosted Docker appliance that sits between IPTV providers (Xtream Codes or M3U, plus FastChannels and
 HDHomeRun tuners) and Channels DVR. It gives Channels DVR one steady MPEG-TS tuner stream per channel, M3U lineups
 with Gracenote station IDs, and XMLTV. The same lineups also go out as an Xtream Codes server for IPTV apps and as
-HDHomeRun tuners for Plex Live TV (and Emby or Jellyfin set up that way), and `/client/v1` serves coax's own apps.
+HDHomeRun tuners for Plex Live TV (and Emby or Jellyfin set up that way), and `/client/v1` serves coax's own apps and the Kodi add-on.
 It hides provider stalls with a reserve, fails over between streams, confirms a backup answers before switching,
 and keeps each channel's streams in their most stable order (Smart Standby). It does not judge a feed's sound
 against its picture; feeds that are out of sync are disabled by hand.
@@ -27,8 +27,9 @@ app/
   server.py          HTTP: /stream, /output (M3U, XMLTV), /internal (engines), /api (UI), /client/v1 (coax's own
                      apps), static web UI
   auth.py            accounts and roles, sessions, device tokens, TV links, failed sign-in limits; see "Remote access"
-  clientapi.py       /client/v1 answers: server id and key (server.json), channel records, capabilities, the t= media
-                     token; see "Client API"
+  clientapi.py       /client/v1 answers: server id and key (server.json), capabilities, the t= media token; see
+                     "Client API"
+  pvr.py             the lineups, channels (with every way to play each) and EPG /client/v1 answers with
   drmrelay.py        /client/v1/drm: a FastChannels channel's manifest, certificate and keys for coax's own apps
   hub.py             one DVR connection = one Session = one engine process = one line slot; recovery
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
@@ -76,7 +77,7 @@ app/
   mdns.py            `_coax._tcp.local` by mDNS/DNS-SD: one responder on UDP 5353 (IPv4, and IPv6 answered with
                      the same records) answering the service, instance, host and service-enumeration queries with
                      the Base URL in TXT `url` (the address Settings says reaches coax: a card's own address is
-                     unreachable on Docker's bridge), `path=/pvr/v1`, `client=/client/v1` and the server id in `id`
+                     unreachable on Docker's bridge), `client=/client/v1` and the server id in `id`
                      (server.json), so LAN apps (the Kodi add-on, coax's own) find coax and know it again.
                      Answers go unicast to the querier, as the SSDP listener's do. Like the tuner listeners, it
                      needs one of the discovery compose files
@@ -141,9 +142,8 @@ mode gracenote|xmltv|none, station_id, xmltv_id, ...; one source only: `config.o
 drops the XMLTV id beside it, on every load and save; new channels start as gracenote with the provider tvg-id
 as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `lineups`
 (id, name, guide source, channel ids, sort, start_number, enabled, DVR options), `xmltv_sources`, `gracenote.regions`,
-`backups`, `timezone`, `access.require_signin_at_home` (false; saved by an admin only, kept through a restore), `kodi` (`enabled` true: the Kodi PVR output, `/pvr/v1`; off answers no lineups, channels or
-EPG and `capabilities.drm` false, `PUT /api/config` merges it like `server`), `plex` (`enabled` false, `port` 32499, `identity_dir` `/plex-identity`, `identity_url` ""
-and required when enabled; `PUT /api/config` merges it like `server`), `autosave_minutes` (unused since the held
+`backups`, `timezone`, `access.require_signin_at_home` (false; saved by an admin only, kept through a restore), `plex` (`enabled` false, `port` 32499, `identity_dir` `/plex-identity`, `identity_url` ""
+and required when enabled; `PUT /api/config` merges it like `server`; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
 suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), `sports.game_limit` (100: the game channels one local day of
 coax's time zone may hold, `guide.limit`; the Sports page's box calls `POST /api/sports/limit`), per provider `event_groups` (group name -> `{kind: slots, zone}` or
@@ -1084,7 +1084,7 @@ Stream ids, URLs and credentials never reach the browser.
   to `/login.html?next=` (page loads), except `OPEN_PATHS` / `OPEN_PREFIXES` (the sign-in page, its CSS, fonts and
   brand, `/healthz`, `/api/auth/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
 - `access.require_signin_at_home` (`_home_signs_in`) drops the local step for the web UI, `/api` and `/client`, never for
-  `MACHINE_PREFIXES` (`/internal`, `/stream`, `/output`, `/livetv`, `/vod`, `/hdhr`, `/pvr`), Xtream Codes or the
+  `MACHINE_PREFIXES` (`/internal`, `/stream`, `/output`, `/livetv`, `/vod`, `/hdhr`), Xtream Codes or the
   HDHomeRun root. It does nothing while there is no account, and cannot be turned on then; a
   `users.json` that cannot be read refuses instead (`Users.none_made`). *Open in VLC* plays
   `/api/watch`, so it stops working with it.
@@ -1140,7 +1140,8 @@ Stream ids, URLs and credentials never reach the browser.
 ## Client API (/client/v1: app/clientapi.py, app/drmrelay.py, auth.Devices, auth.Links)
 
 - `docs/client-api/openapi.yaml` is the contract and `tests/fixtures/clientapi` its recorded answers: change both with a
-  route. Only add fields, there and in `/pvr/v1`. Every error below `/client/` is JSON, a 401 included;
+  route. Only add fields. The Kodi add-on (repo coax-pvr) uses it too; `app/pvr.py` makes its lineups, channels and
+  EPG. Every error below `/client/` is JSON, a 401 included;
   the DRM routes answer a redirect or raw bytes.
 - A device token comes from `login` (cap: the account's role), a link (cap: the role picked at the approval, up to the
   approver's own) or, at home without a sign-in, `profiles/select` (cap: admin). Its rights are the lower of the
@@ -1156,7 +1157,7 @@ Stream ids, URLs and credentials never reach the browser.
 - `pvr.stream_descs` makes a channel's `streams`, best first: FairPlay, Widevine (main stream from FastChannels only,
   and only what `drmrelay.addresses` accepts, so the relay answers every address named), then coax's clear stream, `hls` when `hub.channel_hls_direct`, else `ts`. An encrypted
   channel nothing can play has `[]`. The channel list never names the source's addresses or headers; `/client/v1`
-  uses the tunnel's address when asked through it, and ignores the Kodi switch.
+  uses the tunnel's address when asked through it.
 - `t=` (`clientapi.mint`): `/stream/<uuid>.m3u8?t=1` with a device token answers playlists whose variant, init and segment
   addresses carry a token signed with server.json's key: one channel, viewer, 6 hours, while the device exists.
   `hub._REDACT` masks it. One that is not valid counts as none. `/client/v1/channels/<uid>/media-token` gives the same

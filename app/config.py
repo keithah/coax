@@ -41,7 +41,7 @@ LINEUP_SORTS = ("manual", "provider", "alpha")  # channel order in the lineup's 
 # Live TV destinations: dest name -> the per-lineup block key that opts a lineup into it. The one
 # registry: app.guide.livetv derives DEST_BLOCKS/LIVE_DESTS from this (config imports nothing from
 # guide, so the mapping lives here to stay cycle-free).
-LIVE_DEST_BLOCKS = {"channels-dvr": "dvr", "plex": "plex", "jellyfin": "jellyfin", "emby": "emby", "kodi": "kodi"}
+LIVE_DEST_BLOCKS = {"channels-dvr": "dvr", "plex": "plex", "jellyfin": "jellyfin", "emby": "emby"}
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -79,8 +79,6 @@ def default_config():
         "version": CURRENT_VERSION,
         "server": {"port": 7780, "base_url": "", "new_client_behind_seconds": 30, "channel_shutdown_delay": 10},
         "channels_dvr": {"url": "", "enabled": True},   # enabled: Channels DVR is an output (Settings, Outputs)
-        # Kodi: the PVR API (/pvr/v1) for the pvr.coax addon. On by default so existing addons keep working.
-        "kodi": {"enabled": True},
         # Plex's guide fills the channels that got no programs from their own guide and have a Plex
         # station (the channel's guide.plex_key, app.guide.plexmatch). Opt in.
         "plex_guide": {"enabled": False},
@@ -134,7 +132,7 @@ def default_config():
         # Off by default, so an upgrade changes nothing until it is switched on in Settings.
         "egress": __import__("app.egress", fromlist=["default_settings"]).default_settings(),
         # The (future) recorder engine's settings: inert in v1 - nothing reads this block, it only
-        # reserves the shape /pvr/v1/capabilities reports on. No secrets, so no mask/unmask entry.
+        # reserves the shape /client/v1/capabilities reports on. No secrets, so no mask/unmask entry.
         "recorder": default_recorder(),
         # Remote access through the built-in Cloudflare Tunnel (Settings > Access). mode: off, free (a random
         # trycloudflare.com address) or account (hostname on the user's own domain). api_token is what the user
@@ -411,9 +409,7 @@ def fill_defaults(cfg):
     if not isinstance(cfg["recorder"].get("pad"), dict):
         cfg["recorder"]["pad"] = {}
     _fill(cfg["recorder"]["pad"], default_recorder()["pad"])
-    if not isinstance(cfg.get("kodi"), dict):
-        cfg["kodi"] = {}
-    _fill(cfg["kodi"], default_config()["kodi"])
+    cfg.pop("kodi", None)   # an old setting: Kodi uses the client API and has no switch of its own
     if not isinstance(cfg.get("plex"), dict):
         cfg["plex"] = {}
     _fill(cfg["plex"], default_config()["plex"])
@@ -591,9 +587,6 @@ def validate(cfg):
     _require(isinstance(cfg.get("channels_dvr"), dict), "channels_dvr must be an object")
     _url(cfg["channels_dvr"].get("url", ""), "channels_dvr.url")
     _require(isinstance(cfg["channels_dvr"].get("enabled", True), bool), "channels_dvr.enabled must be true or false")
-    kodi = cfg.get("kodi")
-    _require(isinstance(kodi, dict), "kodi must be an object")
-    _require(isinstance(kodi.get("enabled", True), bool), "kodi.enabled must be true or false")
     _require(cfg.get("transcode") in TRANSCODE_VALUES,
              "transcode must be one of: %s" % ", ".join(TRANSCODE_VALUES))
     _require(isinstance(cfg.get("transcode_dolby", False), bool), "transcode_dolby must be true or false")

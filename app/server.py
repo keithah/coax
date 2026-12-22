@@ -70,7 +70,7 @@ OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/log
               "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll")
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/")
 # What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
-MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/vod/", "/hdhr/", "/pvr/")
+MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/vod/", "/hdhr/")
 # Xtream Codes routes carry their own login (an IPTV app sends no cookie); their handlers check it.
 XC_PATHS = ("/player_api.php", "/get.php", "/xmltv.php")
 HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   # the first lineup, typed without a path
@@ -1365,10 +1365,6 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv", "machine"),
         ("GET", r"/livetv/([A-Za-z0-9_-]+)\.xml", "h_livetv_xmltv", "machine"),
         ("GET", r"/livetv/([A-Za-z0-9_-]+)\.m3u", "h_livetv_m3u", "machine"),
-        ("GET", r"/pvr/v1/lineups", "h_pvr_lineups", "machine"),
-        ("GET", r"/pvr/v1/lineups/([A-Za-z0-9_-]+)/channels", "h_pvr_channels", "machine"),
-        ("GET", r"/pvr/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_pvr_epg", "machine"),
-        ("GET", r"/pvr/v1/capabilities", "h_pvr_capabilities", "machine"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream", "machine"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.m3u8", "h_stream_master", "machine"),
         ("GET", r"/stream/([A-Za-z0-9-]+)/variant\.m3u8", "h_stream_variant", "machine"),
@@ -1686,7 +1682,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
-        is_api = path.startswith(("/api/", "/pvr/v1/", "/client/")) or path == "/pvr/v1"
+        is_api = path.startswith(("/api/", "/client/"))
         self.user, self.role, self.device, self.via, self.status_sent, routed = None, None, None, "local", None, False
         self.trusted, self.media_token = False, ""
         try:
@@ -2189,15 +2185,51 @@ class Handler(BaseHTTPRequestHandler):
         return {"status": answer} if isinstance(answer, str) else answer
 
     def h_client_lineups(self):
-        return lazy("app.pvr").lineups(clientapi.pvr_config(self.app.store.get()))
+        return lazy("app.pvr").lineups(self.app.store.get())
+
+    def _catalog_stream(self, provider_id, stream_id):
+        """One catalog stream for app.pvr, from the on-disk catalogs (via CatalogCache): no catalog or a broken one
+        reads as no stream, never an error here."""
+        try:
+            entry = self.app.catalogs.get(provider_id)
+        except Exception:  # noqa: BLE001 - the clear stream stands without catalog data
+            log.warning("pvr: catalog of %s unreadable", provider_id, exc_info=True)
+            return None
+        return entry["by_id"].get(str(stream_id)) if entry else None
 
     def h_client_channels(self, lineup_id):
-        cfg = clientapi.pvr_config(self.app.store.get())
-        find_lineup(cfg, lineup_id)   # 404 before the 409 of a missing address
-        return clientapi.channels(self._pvr_channels(cfg, lineup_id, base=self._xc_base()))
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)   # 404 before the 409 of a missing address
+        base = self._xc_base()
+        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
+            cfg = self.app.with_provider_numbers(cfg)
+        hub = self.app.hub
+        # Asked per channel only when some lineup can say yes.
+        served = hub.channel_hls_direct if hub and any(lu.get("direct_hls") for lu in cfg["lineups"]) else None
+        return self._named(lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
+                                                    output=lazy("app.guide.output"), hls_served=served))
 
     def h_client_epg(self, lineup_id):
-        return self._pvr_epg(clientapi.pvr_config(self.app.store.get()), lineup_id)
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        now = int(time.time())
+        start = parse_int(self.query.get("start"), "start", default=now - 3 * 3600)
+        end = parse_int(self.query.get("end"), "end", default=start + 3 * 86400)
+        if end <= start:
+            raise bad_request("end must be after start")
+        if end - start > 14 * 86400:
+            raise bad_request("the EPG window can be at most 14 days")
+        only_uid = None
+        if "channel" in self.query:   # present-but-empty is a 400 (parse_int), not omitted
+            only_uid = parse_int(self.query.get("channel"), "channel")
+        try:
+            programmes = self.app.browser.programmes(lineup_id, start, end)
+        except KeyError:
+            raise not_found("unknown lineup %s" % lineup_id)
+        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
+            cfg = self.app.with_provider_numbers(cfg)
+        return lazy("app.pvr").epg(cfg, lineup_id, programmes or {}, only_uid=only_uid,
+                                   output=lazy("app.guide.output"), start=start, end=end)
 
     def h_client_media_token(self, uid):
         """A t= for the channel's own addresses, HLS or MPEG-TS. No line is tuned."""
@@ -2482,65 +2514,6 @@ class Handler(BaseHTTPRequestHandler):
             lazy("app.guide.livetv").ensure(lineup_id, cfg, self.app.browser, get_cfg=self.app.store.get)
         text = self.app.lineup_m3u(cfg, lineup_id, livetv=True)
         self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
-
-    # Kodi PVR API (/pvr/v1): LAN/Tailscale auth exactly like /stream (see _identify); unsigned remote
-    # gets 401, never a login redirect (the "/pvr/" prefix in _dispatch). Logic lives in app.pvr.
-    def h_pvr_lineups(self):
-        return lazy("app.pvr").lineups(self.app.store.get())
-
-    def _pvr_catalog_stream(self, provider_id, stream_id):
-        """One catalog stream for the PVR stream-kind decision, from the on-disk catalogs (via
-        CatalogCache): no catalog or a broken one reads as no stream, never an error here."""
-        try:
-            entry = self.app.catalogs.get(provider_id)
-        except Exception:  # noqa: BLE001 - the TS/HLS decision stands without catalog data
-            log.warning("pvr: catalog of %s unreadable", provider_id, exc_info=True)
-            return None
-        return entry["by_id"].get(str(stream_id)) if entry else None
-
-    def h_pvr_channels(self, lineup_id):
-        cfg = self.app.store.get()
-        find_lineup(cfg, lineup_id)   # 404 for unknown lineup
-        if not (cfg["server"].get("base_url") or "").strip():
-            raise ApiError(409, "Set the Base URL in coax Settings first")
-        return self._pvr_channels(cfg, lineup_id)
-
-    def _pvr_channels(self, cfg, lineup_id, base=None):
-        lineup = find_lineup(cfg, lineup_id)
-        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
-            cfg = self.app.with_provider_numbers(cfg)
-        hub = self.app.hub
-        # Asked per channel only when some lineup can say yes.
-        served = hub.channel_hls_direct if hub and any(lu.get("direct_hls") for lu in cfg["lineups"]) else None
-        return self._named(lazy("app.pvr").channels(cfg, lineup_id, catalog_lookup=self._pvr_catalog_stream,
-                                                    output=lazy("app.guide.output"), hls_served=served, base=base))
-
-    def h_pvr_epg(self, lineup_id):
-        return self._pvr_epg(self.app.store.get(), lineup_id)
-
-    def _pvr_epg(self, cfg, lineup_id):
-        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
-        now = int(time.time())
-        start = parse_int(self.query.get("start"), "start", default=now - 3 * 3600)
-        end = parse_int(self.query.get("end"), "end", default=start + 3 * 86400)
-        if end <= start:
-            raise bad_request("end must be after start")
-        if end - start > 14 * 86400:
-            raise bad_request("the EPG window can be at most 14 days")
-        only_uid = None
-        if "channel" in self.query:   # present-but-empty is a 400 (parse_int), not omitted
-            only_uid = parse_int(self.query.get("channel"), "channel")
-        try:
-            programmes = self.app.browser.programmes(lineup_id, start, end)
-        except KeyError:
-            raise not_found("unknown lineup %s" % lineup_id)
-        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
-            cfg = self.app.with_provider_numbers(cfg)
-        return lazy("app.pvr").epg(cfg, lineup_id, programmes or {}, only_uid=only_uid,
-                                   output=lazy("app.guide.output"), start=start, end=end)
-
-    def h_pvr_capabilities(self):
-        return lazy("app.pvr").capabilities(self.app.store.get(), catalogs=self.app.catalogs)
 
     def _stream_socket(self):
         """Time out a stalled write and notice a peer that vanished without closing (TCP keepalive)."""
@@ -3083,7 +3056,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
             for key, value in body.items():
-                if key in ("server", "channels_dvr", "kodi", "plex", "jellyfin", "emby", "gracenote", "access") \
+                if key in ("server", "channels_dvr", "plex", "jellyfin", "emby", "gracenote", "access") \
                         and isinstance(value, dict):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}

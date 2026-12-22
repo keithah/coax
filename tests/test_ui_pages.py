@@ -986,45 +986,43 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
 
     def test_outputs_board_lists_all_platforms_in_order_with_switches(self):
         script = ("let cfg = {};"
-                  "const draft = { dvr_on: true, dvr: 'http://dvr:8089', kodi_on: true,"
+                  "const draft = { dvr_on: true, dvr: 'http://dvr:8089',"
                   "  plex: { enabled: true, live_enabled: false }, jellyfin: { enabled: false, live_enabled: true }, emby: { enabled: false, live_enabled: false } };"
                   "const esc = (s) => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;');"
                   + self.outputs_fns() +
                   "console.log(JSON.stringify({ summaries: outputSummaries(draft), html: outputsBoardHtml(draft) }));")
         got = run(script)
-        self.assertEqual([s["id"] for s in got["summaries"]], ["dvr", "kodi", "plex", "jellyfin", "emby"])
+        self.assertEqual([s["id"] for s in got["summaries"]], ["dvr", "plex", "jellyfin", "emby"])
         html = got["html"]
-        order = [html.index(">%s<" % name) for name in ("Channels DVR", "Kodi", "Plex", "Jellyfin", "Emby")]
+        order = [html.index(">%s<" % name) for name in ("Channels DVR", "Plex", "Jellyfin", "Emby")]
         self.assertEqual(order, sorted(order))
-        for id in ("dvr", "kodi", "plex", "jellyfin", "emby"):
+        for id in ("dvr", "plex", "jellyfin", "emby"):
             self.assertIn('data-out="%s"' % id, html)
             self.assertIn('data-out-tile="%s"' % id, html)
         states = {s["id"]: (s["on"], s["text"]) for s in got["summaries"]}
         self.assertEqual(states["dvr"], (True, "On"))
-        self.assertEqual(states["kodi"], (True, "On · PVR API"))
         self.assertEqual(states["plex"], (True, "On demand"))
         self.assertEqual(states["jellyfin"], (True, "Live TV"))
         self.assertEqual(states["emby"], (False, "Off"))
 
     def test_outputs_board_leaves_out_plex_when_unavailable(self):
         script = ("let cfg = { plex_available: false };"
-                  "const draft = { dvr_on: false, dvr: '', kodi_on: false, plex: { enabled: true, live_enabled: true },"
+                  "const draft = { dvr_on: false, dvr: '', plex: { enabled: true, live_enabled: true },"
                   "  jellyfin: { enabled: false, live_enabled: false }, emby: { enabled: false, live_enabled: false } };"
                   "const esc = (s) => String(s);"
                   + self.outputs_fns() +
                   "console.log(JSON.stringify({ ids: outputSummaries(draft).map((s) => s.id), html: outputsBoardHtml(draft) }));")
         got = run(script)
-        self.assertEqual(got["ids"], ["dvr", "kodi", "jellyfin", "emby"])
+        self.assertEqual(got["ids"], ["dvr", "jellyfin", "emby"])
         self.assertNotIn('data-out="plex"', got["html"])
 
     def test_output_toggle_off_clears_both_plex_jellyfin_emby_features(self):
-        script = ("const draft = { dvr_on: false, dvr: '', kodi_on: true,"
+        script = ("const draft = { dvr_on: false, dvr: '',"
                   "  plex: { enabled: true, live_enabled: true }, jellyfin: { enabled: true, live_enabled: true }, emby: { enabled: false, live_enabled: true } };"
                   + self.outputs_fns() +
-                  "setOutputOn('kodi', false); setOutputOn('plex', false); setOutputOn('jellyfin', true); setOutputOn('emby', false);"
-                  "console.log(JSON.stringify({ kodi: draft.kodi_on, plex: draft.plex, jellyfin: draft.jellyfin, emby: draft.emby }));")
+                  "setOutputOn('plex', false); setOutputOn('jellyfin', true); setOutputOn('emby', false);"
+                  "console.log(JSON.stringify({ plex: draft.plex, jellyfin: draft.jellyfin, emby: draft.emby }));")
         got = run(script)
-        self.assertIs(got["kodi"], False)
         self.assertEqual(got["plex"], {"enabled": False, "live_enabled": False})
         self.assertEqual(got["jellyfin"], {"enabled": True, "live_enabled": True})
         self.assertEqual(got["emby"], {"enabled": False, "live_enabled": False})
@@ -1347,9 +1345,9 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
             s = dict(self.GUIDE, lineups=[], lineups_off=off)
             self.assertIn(text, self.guide_fn("otherPlayersHtml", "otherPlayersHtml(%s, 'http://h')" % json.dumps(s)))
 
-    def test_kodi_card_lists_pvr_api_and_lineup_ids(self):
+    def test_kodi_card_lists_the_address_and_lineup_ids(self):
         out = self.guide_fn("kodiEndpointsHtml", "kodiEndpointsHtml(%s, 'http://h:7780')" % json.dumps(self.GUIDE))
-        self.assertIn("http://h:7780/pvr/v1", out)
+        self.assertIn('data-copy="http://h:7780"', out)
         self.assertIn("Lineup ID", out)
         self.assertIn("<strong>Main</strong>", out)
         self.assertIn("l1", out)
@@ -1365,9 +1363,8 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertIn('data-tab="outputs" id="oKodi"', js)
         self.assertIn('<section class="card" data-tab="outputs" id="gPlayers"></section>', js)
         self.assertIn('id="kodiLineups"', js)
-        self.assertIn("kodi: { enabled: !!d.kodi_on },", js)
+        self.assertNotIn("kodi_on", js)
         self.assertNotIn('<section class="card" data-tab="guide" id="gPlayers">', js)
-        self.assertIn('kodi_on: cfg.kodi?.enabled !== false,', js)
 
     def test_standalone_card_is_on_the_guide_tab(self):
         js = source("settings.js")

@@ -28,13 +28,12 @@ class MdnsTest(unittest.TestCase):
         self.assertEqual((flags, qd, an), (0x8400, 1, 4))     # the question comes back with the answers
         self.assertIn(b"\x05_coax\x04_tcp\x05local", packet)
         self.assertIn(b"url=http://192.168.1.5:7780", packet)
-        self.assertIn(b"path=/pvr/v1", packet)
         self.assertIn(b"\xc0\xa8\x01\x05", packet)   # A record 192.168.1.5
 
     def test_txt_carries_the_client_api_and_server_id(self):
         sid = "0b7a3c1e-5d2f-4a8b-9c6d-1e2f3a4b5c6d"
         packet = mdns.reply(self.cfg, _query("_coax._tcp.local"), "192.168.1.5", server_id=sid)
-        for entry in ("url=http://192.168.1.5:7780", "path=/pvr/v1", "client=/client/v1", "id=" + sid,
+        for entry in ("url=http://192.168.1.5:7780", "client=/client/v1", "id=" + sid,
                       "name=" + mdns._instance(), "version=1"):
             self.assertIn(bytes([len(entry)]) + entry.encode(), packet)
 

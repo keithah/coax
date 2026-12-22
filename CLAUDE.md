@@ -51,7 +51,8 @@ usually after a mistake.
 - **Gracenote station IDs in the M3U are a hard requirement. Channels DVR is the platform.** Do not suggest
   another player. Channels DVR stays the default platform; Kodi, Jellyfin and others are supported through the guide
   output on the Settings Guide tab (Dec 8, 2026). coax also serves its own client apps through `/client/v1` (Dec 22,
-  2026); Channels DVR stays the default and never needs an account.
+  2026); Channels DVR stays the default and never needs an account. The Kodi add-on (repo coax-pvr) uses `/client/v1`
+  like every coax app, and its own `/pvr/v1` is gone (Dec 22, 2026).
 - **When porting, keep every feature and every piece of documented research**, but improve rather than copy
   blindly.
 
@@ -691,6 +692,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - on the production server, with a real client app, on a real TV, or against a real FastChannels;
   - the relay with a real Widevine or FairPlay license, and the `t=` HLS addresses on an AirPlay receiver;
   - Require sign-in at home beside a real Channels DVR, and a sign-in or a link through a real Cloudflare Tunnel.
+- Kodi through `/client/v1`: the add-on still has to be moved to it (the installed one only knows the old routes), so
+  nothing was run in a real Kodi, Widevine through the relay included.
 - Client API limits: a channel no lineup serves as HLS goes to apps as MPEG-TS only, which AVPlayer cannot play; the
   recorder role has a viewer's rights until there is a recorder; *Open in VLC* gets 401 with Require sign-in at home on.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).

@@ -1,6 +1,6 @@
-"""Kodi PVR server API (/pvr/v1): pure logic behind the thin handlers in app/server.py.
+"""Live channels for the client API (/client/v1): pure logic behind the thin handlers in app/server.py.
 
-Read-only JSON for the pvr.coax addon: lineups, channels (numbers/groups verbatim from
+Read-only JSON for coax's own apps and the Kodi add-on: lineups, channels (numbers/groups verbatim from
 app.guide.output, so they cannot drift from the M3U), windowed EPG from the guide indexes
 (Browser.programmes) and capabilities. No network reads happen here: catalog data comes
 through the caller's lookup (the server's CatalogCache, fed from the on-disk catalogs).
@@ -16,29 +16,14 @@ from app.guide import xmltv
 
 log = logging.getLogger("coax.pvr")
 
-# Game channels keep their pool number (6000-6599); their PVR uid is 1_000_000_000 + that
+# Game channels keep their pool number (6000-6599); their uid is 1_000_000_000 + that
 # number: a synthetic reserved range, disjoint from config channel ids (validated
 # <= 10**9) and from the sports per-game channel_id counter (900000000 up, int32-safe).
 GAME_UID_BASE = 1_000_000_000
 
-# D-A1 (maintainer, Dec 2026): Option 1 approved - hand Kodi the provider DRM manifest
-# verbatim per channel, but only with complete DRM data; honoring it costs hub accounting/
-# failover for those channels. Deferred future work: Option 2 coax-proxied short
-# manifest/license URLs, if secrets or the Omega 1024-char truncation ever demand it.
-D_A1_APPROVED = True
-
 
 def _output(output):
     return output if output is not None else importlib.import_module("app.guide.output")
-
-
-def _base_url(cfg):
-    return (((cfg or {}).get("server") or {}).get("base_url") or "").strip().rstrip("/")
-
-
-def enabled(cfg):
-    """The Kodi output switch in Settings, Outputs. Missing means on (older configs keep working)."""
-    return ((cfg or {}).get("kodi") or {}).get("enabled", True) is not False
 
 
 def is_game(ch, output=None):
@@ -49,17 +34,14 @@ def is_game(ch, output=None):
 
 
 def channel_uid(ch, output=None):
-    """The stable PVR uid: a normal channel's config id, a game channel's reserved range."""
+    """The stable uid: a normal channel's config id, a game channel's reserved range."""
     if is_game(ch, output):
         return GAME_UID_BASE + int(ch["game_number"])
     return int(ch["id"])
 
 
 def lineups(cfg):
-    """Every lineup, disabled included with enabled:false (the addon picks its instance).
-    An off Kodi output offers no lineups."""
-    if not enabled(cfg):
-        return []
+    """Every lineup, disabled included with enabled:false (the app picks one)."""
     return [{"id": str(lineup.get("id")), "name": lineup.get("name") or str(lineup.get("id")),
              "enabled": lineup.get("enabled", True) is not False}
             for lineup in (cfg or {}).get("lineups") or []]
@@ -85,33 +67,23 @@ def _catalog_stream(catalog_lookup, provider_id, stream_id):
         return None
     try:
         return catalog_lookup(provider_id, str(stream_id)) or None
-    except Exception:  # noqa: BLE001 - no catalog: the TS/HLS decision below still works
+    except Exception:  # noqa: BLE001 - no catalog: the clear stream still plays
         log.warning("pvr: catalog lookup failed for %s/%s", provider_id, stream_id, exc_info=True)
         return None
 
 
-def _direct_hls(cfg, lineup_id, output):
-    try:
-        return bool(output.lineup_direct_hls(cfg, lineup_id))
-    except Exception:  # noqa: BLE001 - a failed lookup keeps the TS registration
-        log.exception("pvr: direct-HLS lookup failed for lineup %s", lineup_id)
-        return False
-
-
-# The ref fields stream_desc's DRM step merges over the catalog stream (pinned by
-# test_ref_carried_drm_data_counts / test_ref_only_drm_type_completes): the drm{} sub-keys ride the
+# The ref fields merged over the catalog stream (pinned by test_ref_only_complete_drm_counts): the drm{} sub-keys ride the
 # ref's own "drm" dict (merged wholesale when the catalog stream has none), and every top-level key
 # _complete_drm reads off a stream -- drm_manifest_url, manifest_url, license_url, license_type,
-# drm_type, license_headers (M2 added drm_type; the rest were already merged), and the FairPlay fields.
+# drm_type, and the FairPlay fields.
 _FAIRPLAY_TEXT = ("server_certificate_url", "content_id", "req_data", "wrapper", "unwrapper")
 _REF_DRM_KEYS = ("drm_manifest_url", "manifest_url", "license_url", "license_type", "drm_type",
-                 "license_headers", "manifest_kind", "server_certificate", "unwrapper_params") + _FAIRPLAY_TEXT
+                 "manifest_kind", "server_certificate", "unwrapper_params") + _FAIRPLAY_TEXT
 
 
 def _merged_stream(cfg, ch, catalog_lookup=None):
     """(stream, ref): the channel's main catalog stream with its main ref's DRM fields merged in
-    (the one merge stream_desc's DRM step and capabilities() both read): the catalog stream copied,
-    the ref's drm{} dict filled in wholesale when the catalog stream has none, and each _REF_DRM_KEYS
+    (what capabilities() reads): the catalog stream copied, the ref's drm{} dict filled in wholesale when the catalog stream has none, and each _REF_DRM_KEYS
     field the ref carries copied over only when the stream lacks it. `stream` is {} when the channel
     has no main ref on an enabled provider; `ref` is that main ref or None."""
     ref, _providers = _main_ref(cfg, ch)
@@ -128,41 +100,7 @@ def _merge_ref(ref, catalog_lookup):
     return stream
 
 
-def stream_desc(cfg, lineup_id, ch, base_url, catalog_lookup=None, direct_hls=None, output=None):
-    """The typed stream object for one channel (decision order per the Kodi plan, Task 4).
-
-    The flat "stream_url" mirror is always this object's "url". Stream URLs are coax's own
-    (built from the Base URL); output.direct_url() - the tuner-direct exception in the M3U -
-    never leaks into /pvr/v1.
-    """
-    base = (base_url or "").rstrip("/")
-    uuid = ch.get("uuid") or ""
-    # Step 1 (DRM-direct, D-A1 Option 1): only when the D-A1 decision stands AND the channel's
-    # main catalog stream carries complete DRM data - the provider manifest verbatim, no hub
-    # tune (accounting/failover/slate bypassed for that channel, the accepted tradeoff).
-    # Deferred: Option 2 coax-proxied short manifest/license URLs, if ever needed.
-    if D_A1_APPROVED:
-        stream, _ref = _merged_stream(cfg, ch, catalog_lookup)
-        complete = _complete_drm(stream)
-        if complete is not None:
-            manifest, wire = complete
-            desc = {"kind": _drm_kind(stream, manifest), "url": manifest, "is_realtime": True, "drm": wire}
-            headers = stream.get("headers")
-            if isinstance(headers, dict) and headers:
-                desc["headers"] = {str(k): str(v) for k, v in headers.items()}
-            return desc
-    # Step 2 (clear HLS): a direct-HLS lineup is served coax's own hub master for every channel.
-    if direct_hls is None:
-        direct_hls = _direct_hls(cfg, lineup_id, _output(output))
-    if direct_hls:
-        return {"kind": "hls", "url": "%s/stream/%s.m3u8" % (base, uuid), "is_realtime": True}
-    # Step 3 (default): coax's MPEG-TS stream - including bridged FastChannels channels, whose
-    # bridge-clear HLS the hub tunes on the bridge line (no drm block: nothing to decrypt).
-    return {"kind": "ts", "url": "%s/stream/%s.ts" % (base, uuid), "is_realtime": True}
-
-
-# What a player still needs from a DRM block once its addresses are the relay's. License headers are not here: they are
-# for the source's own license server, which only FastChannels asks.
+# What a player still needs from a DRM block once its addresses are the relay's.
 _RELAY_KEYS = ("server_certificate", "content_id", "req_data", "wrapper", "unwrapper", "unwrapper_params")
 
 
@@ -245,17 +183,14 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
     return out
 
 
-def channels(cfg, lineup_id, catalog_lookup=None, output=None, hls_served=None, base=None):
+def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=None):
     """Channel records for one lineup: output.numbered() (order, numbers, games) and
     output.grouped() (group lists) verbatim. A disabled lineup numbers to [] here, so the
     answer is 200 []. Unknown lineup: output.numbered raises KeyError (the handler 404s first).
-    `base` is the address the caller reaches coax at, by default the Base URL.
+    `base` is the address the caller reaches coax at.
     """
     output = _output(output)
-    base = base or _base_url(cfg)
     fc_states = {}
-    if not enabled(cfg):
-        return []
     rows = output.numbered(cfg, lineup_id)
     try:
         grouped_rows = output.grouped(cfg, lineup_id)
@@ -265,14 +200,13 @@ def channels(cfg, lineup_id, catalog_lookup=None, output=None, hls_served=None, 
     groups_by = {}
     for ch, groups in grouped_rows:
         groups_by[output.tvg_id(ch)] = list(groups)
-    direct = _direct_hls(cfg, lineup_id, output)
     out = []
     for ch, number, name in rows:
         groups = groups_by.get(output.tvg_id(ch))
         if groups is None:      # game channels are absent from grouped(): their own group only
             groups = [g for g in [ch.get("group") or ""] if g]
-        desc = stream_desc(cfg, lineup_id, ch, base, catalog_lookup=catalog_lookup,
-                           direct_hls=direct, output=output)
+        streams = stream_descs(cfg, lineup_id, ch, base, catalog_lookup=catalog_lookup, hls_served=hls_served,
+                               output=output, fc_states=fc_states)
         out.append({
             "uid": channel_uid(ch, output),
             "number": "" if number is None else str(number),
@@ -280,10 +214,8 @@ def channels(cfg, lineup_id, catalog_lookup=None, output=None, hls_served=None, 
             "logo": xmltv._icon_url(ch.get("logo")),
             "group": groups[0] if groups else "",
             "groups": groups,
-            "stream_url": desc["url"],
-            "stream": desc,
-            "streams": stream_descs(cfg, lineup_id, ch, base, catalog_lookup=catalog_lookup, hls_served=hls_served,
-                                    output=output, fc_states=fc_states),
+            "playable": bool(streams),
+            "streams": streams,
         })
     return out
 
@@ -359,10 +291,10 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
     """EPG records for the game channels among `game_uids`, from xmltv.game_entries elements.
 
     Game channels are not Browser.programmes rows (browse keys only config channels), and the
-    livetv renderer takes games from game_entries verbatim, so PVR EPG must merge the same
+    livetv renderer takes games from game_entries verbatim, so the EPG here must merge the same
     elements here or game channels never have guide data. Only uids numbered() lists (and the
     only_uid filter, when set) appear; programmes are kept when they overlap [start, end).
-    The server handler passes the window it parsed (h_pvr_epg's start/end); an omitted bound
+    The server handler passes the window it parsed (h_client_epg's start/end); an omitted bound
     defaults like the handler's: now-3h to three days on.
     """
     wanted = [u for u in game_uids if only_uid is None or u == only_uid]
@@ -449,8 +381,6 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
     """
     output = _output(output)
     out = []
-    if not enabled(cfg):
-        return out
     game_uids = []
     for ch, _number, _name in output.numbered(cfg, lineup_id):
         uid = channel_uid(ch, output)
@@ -481,14 +411,13 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
     return out
 
 
-# Emittable DRM types, matching the Kodi addon's translator. FairPlay plays only in AVPlayer
-# (Kodi Piers on Apple devices) and only with a certificate, see _complete_drm.
+# Known DRM types. FairPlay plays only in AVPlayer and only with a certificate, see _complete_drm.
 KEY_SYSTEMS = {"widevine": "com.widevine.alpha", "playready": "com.microsoft.playready",
                "clearkey": "org.w3.clearkey", "fairplay": "com.apple.fps"}
 
 
 def _drm_kind(stream, manifest):
-    """The stream kind for a direct DRM manifest: dash for a .mpd or a captured manifest_kind,
+    """The stream kind for a DRM manifest: dash for a .mpd or a captured manifest_kind,
     else hls."""
     drm = stream.get("drm") if isinstance(stream.get("drm"), dict) else {}
     kind = str(drm.get("manifest_kind") or stream.get("manifest_kind") or "").lower()
@@ -520,18 +449,6 @@ def _complete_drm(stream):
                                    or stream.get("server_certificate_url")):
         return None
     wire = {"type": kind, "key_system": KEY_SYSTEMS[kind], "license_url": str(license_url)}
-    headers = drm.get("license_headers") or stream.get("license_headers")
-    if isinstance(headers, dict) and headers:
-        wire["license_headers"] = {str(k): str(v) for k, v in headers.items()}
-    if isinstance(drm.get("use_http_get"), bool):
-        wire["use_http_get"] = drm["use_http_get"]
-    if isinstance(drm.get("priority"), int) and not isinstance(drm.get("priority"), bool):
-        wire["priority"] = drm["priority"]
-    if isinstance(drm.get("force_single_session"), bool):
-        wire["force_single_session"] = drm["force_single_session"]
-    for key in ("server_certificate", "init_data"):
-        if drm.get(key):
-            wire[key] = str(drm[key])
     if kind == "fairplay":
         if certificate:
             wire["server_certificate"] = str(certificate)
@@ -546,8 +463,8 @@ def _complete_drm(stream):
 
 
 def _capabilities_catalog_lookup(catalogs):
-    """A stream_desc-shaped lookup over a capabilities `catalogs` cache: entry["by_id"] first (the
-    CatalogCache entry stream_desc's server hands it), then the entry's own catalog streams."""
+    """A stream lookup over a capabilities `catalogs` cache: entry["by_id"] first (the
+    CatalogCache entry the server hands it), then the entry's own catalog streams."""
     def lookup(provider_id, stream_id):
         entry = catalogs.get(provider_id)
         if not isinstance(entry, dict):
@@ -565,30 +482,21 @@ def _capabilities_catalog_lookup(catalogs):
 
 
 def capabilities(cfg, catalogs=None):
-    """{"recorder": "none", "recordings": false, "timers": false, "drm": bool} for /pvr/v1.
+    """{"recorder": "none", "recordings": false, "timers": false, "drm": bool}, what app.clientapi adds its own to.
 
     The recorder block is inert in v1 (nothing reads it), so the answer is always "none".
-    drm is data-driven under D-A1 Option 1 and counts exactly what stream_desc would emit
-    for a real channel: true only when some channel an enabled lineup serves (a disabled
-    channel, or one in no enabled lineup, is never offered) has a merged stream (the channel's main
-    catalog stream with its main ref's DRM fields merged in, _merged_stream -- the same merge
-    and predicate stream_desc's step 1 runs) is complete — a completion the ref carries past
-    a catalog miss flips the capability exactly when stream_desc emits it per channel.
-    A complete-DRM stream sitting in a provider catalog but
-    referenced by NO channel deliberately does not count: the capability must describe what
-    Kodi will actually be offered, and scanning every enabled provider's whole catalog on
-    each capabilities call was unbounded work for a stream nobody can tune. FairPlay
-    counts only with its certificate (_complete_drm). Game channels count too: they are
-    offered by channels() from app.sports.channels (never in cfg["channels"]), so a lineup
-    that carries games can hand Kodi one.
-    Deferred: Option 2 coax-proxied short manifest/license URLs, if ever needed.
+    drm is data-driven: true only when some channel an enabled lineup lists (a disabled channel, or one in no
+    enabled lineup, is never offered) has a merged stream (_merged_stream) that is complete (_complete_drm). It says
+    that DRM data is there, not that the relay can play it: the channel's "streams" say that. A complete stream in a
+    provider catalog that no channel references deliberately does not count: scanning every enabled provider's whole
+    catalog on each call was unbounded work for a stream nobody can tune. Game channels count too: channels() offers
+    them from app.sports.channels (never in cfg["channels"]).
     """
     drm = False
-    if enabled(cfg) and D_A1_APPROVED and catalogs is not None:
+    if catalogs is not None:
         lookup = _capabilities_catalog_lookup(catalogs)
         # Merged (catalog + main ref) completeness over the channels enabled lineups
-        # serve: the same predicate stream_desc emits with, so a ref-only completion
-        # counts here too. There is deliberately no catalog-wide phase: an unreferenced
+        # serve, so a ref-only completion counts here too. There is deliberately no catalog-wide phase: an unreferenced
         # catalog stream never flips this, and neither does a channel no lineup offers.
         served = set()
         for lu in (cfg or {}).get("lineups") or []:
@@ -608,10 +516,8 @@ def capabilities(cfg, catalogs=None):
             if not isinstance(ch, dict) or ch.get("enabled") is False \
                     or str(ch.get("id")) not in served:
                 continue
-            # The catalog lookup alone: exactly the merge stream_desc emits with. A catalog
-            # miss merges ref-only in both; there is no extra lookup-free fallback, which
-            # would complete (wholesale ref drm) past a partial catalog drm{} that
-            # stream_desc itself cannot complete, flipping a capability nothing emits.
+            # The catalog lookup alone: a catalog miss merges ref-only, and a partial catalog drm{} is
+            # never completed by the ref's.
             try:
                 merged, _ref = _merged_stream(cfg, ch, lookup)
             except Exception:  # noqa: BLE001 - a channel whose lookup fails never flips the capability
@@ -626,7 +532,7 @@ def capabilities(cfg, catalogs=None):
 
 
 def _game_drm(cfg, lookup):
-    """Whether a live game channel an enabled lineup carries is handed to Kodi with complete DRM data: the same
+    """Whether a live game channel an enabled lineup carries comes with complete DRM data: the same
     merge and predicate the config channels above are judged by. A game channel comes from
     app.sports.channels and never from cfg["channels"], so the loop above cannot see it."""
     output = _output(None)

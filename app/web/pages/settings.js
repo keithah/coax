@@ -83,7 +83,6 @@ export async function mount(el) {
     dvr: cfg.channels_dvr?.url || "",
     dvr_on: cfg.channels_dvr?.enabled !== false,
     signin_home: cfg.access?.require_signin_at_home === true,
-    kodi_on: cfg.kodi?.enabled !== false,
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
     plex_guide: cfg.plex_guide?.enabled === true,
@@ -643,13 +642,12 @@ function otherPlayersHtml(s, base, baseSet = true) {
   const needsBase = baseSet || !rows ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist, HDHomeRun and Xtream Codes addresses.`;
   return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR. Plex (Live TV &amp; DVR) finds each lineup as an HDHomeRun tuner by itself; if it does not, type the HDHR address. IPTV apps such as TiviMate log in as an Xtream Codes server.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}${xc}</div>`;
 }
-// Kodi's PVR API address and the lineup IDs each addon instance needs; guideStatus carries the enabled lineups.
+// What each Kodi addon instance needs: coax's address and a lineup ID; guideStatus carries the enabled lineups.
 function kodiEndpointsHtml(s, base, baseSet = true) {
-  const pvr = base.replace(/\/+$/, "") + "/pvr/v1";
-  const field = `<div class="copy-field"><span class="tag">PVR API</span><code title="${esc(pvr)}">${esc(pvr)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(pvr)}" aria-label="Copy PVR API URL">${icon("copy")}</button></div>`;
+  const field = `<div class="copy-field"><span class="tag">SERVER</span><code title="${esc(base)}">${esc(base)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(base)}" aria-label="Copy Kodi server URL">${icon("copy")}</button></div>`;
   const rows = (s.lineups || []).map((l) => `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div class="small" style="min-width:0;overflow-wrap:anywhere"><strong>${esc(l.name)}</strong> <span class="faint mono">${esc(l.id)}</span></div><button class="btn btn-ghost btn-sm" data-copy="${esc(l.id)}" aria-label="Copy lineup ID ${esc(l.id)}">${icon("copy")}Copy ID</button></div>`).join("");
   const needsBase = baseSet ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> so Kodi can reach coax.`;
-  return `${field}<p class="faint small">In each pvr.coax addon instance, set <strong>Server URL</strong> to <code>${esc(base)}</code> and <strong>Lineup ID</strong> to one of these.${needsBase}</p><div class="stack" style="gap:6px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}</div>`;
+  return `${field}<p class="faint small">In each pvr.coax addon instance, set <strong>Server URL</strong> to this address and <strong>Lineup ID</strong> to one of these.${needsBase}</p><div class="stack" style="gap:6px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}</div>`;
 }
 // A Save check that fails names a field that may be in another section: show that section with the warning.
 function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }
@@ -660,7 +658,6 @@ function outputSummaries(d) {
   const side = (enabled, live) => enabled && live ? "On demand + Live TV" : enabled ? "On demand" : live ? "Live TV" : "Off";
   const out = [
     { id: "dvr", name: "Channels DVR", on: !!d.dvr_on, text: d.dvr_on ? (String(d.dvr || "").trim() ? "On" : "On · no DVR URL") : "Off" },
-    { id: "kodi", name: "Kodi", on: !!d.kodi_on, text: d.kodi_on ? "On · PVR API" : "Off" },
   ];
   if (cfg?.plex_available !== false)
     out.push({ id: "plex", name: "Plex", on: !!(d.plex.enabled || d.plex.live_enabled), text: side(!!d.plex.enabled, !!d.plex.live_enabled) });
@@ -689,7 +686,6 @@ function drawOutputControls() {
 function setOutputOn(id, on) {
   const d = draft; if (!d) return;
   if (id === "dvr") d.dvr_on = on;
-  else if (id === "kodi") d.kodi_on = on;
   else if (id === "plex") { d.plex.enabled = on; if (!on) d.plex.live_enabled = false; }
   else if (id === "jellyfin") { d.jellyfin.enabled = on; if (!on) d.jellyfin.live_enabled = false; }
   else if (id === "emby") { d.emby.enabled = on; if (!on) d.emby.live_enabled = false; }
@@ -698,7 +694,7 @@ function setOutputOn(id, on) {
 // Each menu entry's badge: what that section is set to now, from the draft (so unsaved edits show too).
 function railBadges() {
   const d = draft;
-  const outs = [d.dvr_on && "Channels DVR", d.kodi_on && "Kodi", cfg?.plex_available === false ? "" : d.plex.enabled && "Plex", d.jellyfin.enabled && "Jellyfin", d.emby.enabled && "Emby"].filter(Boolean);
+  const outs = [d.dvr_on && "Channels DVR", cfg?.plex_available === false ? "" : d.plex.enabled && "Plex", d.jellyfin.enabled && "Jellyfin", d.emby.enabled && "Emby"].filter(Boolean);
   const n = (d.egress.endpoints || []).filter((e) => e.enabled !== false).length;   // switched-off ones carry no traffic
   return {
     transcode: d.transcode === "off" ? ["", "Off"] : ["badge-accent", d.transcode],
@@ -756,7 +752,7 @@ function render() {
     <section class="card" data-tab="outputs" id="dvrAdminClients" data-dvradmin>${dvrAdminClientsHtml(dvrAdminClients, dvrAdminClientsError, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c))}</section>
     <section class="card" data-tab="outputs" id="dvrAdminTrash" data-dvradmin>${dvrAdminTrashHtml(dvrAdminTrash, dvrAdminTrashError)}</section>
 
-    <section class="card" data-tab="outputs" id="oKodi"><div class="card-head"><div><h2>Kodi</h2><p class="faint small">The <b>pvr.coax</b> addon reads coax's lineups, channel groups and guide from the PVR API. Use one addon instance per lineup. Channels with complete Widevine data are handed directly to Kodi's inputstream.adaptive; install a Widevine CDM on any device where Kodi needs one. Switch Kodi on or off in the Outputs row above: off returns no lineups or channels.</p></div></div>
+    <section class="card" data-tab="outputs" id="oKodi"><div class="card-head"><div><h2>Kodi</h2><p class="faint small">The <b>pvr.coax</b> addon gives Kodi coax's lineups, channel groups, guide and live channels through the same client API as coax's own apps. Use one addon instance per lineup. At home it needs no account unless <b>Require sign-in at home</b> is on (Access); away from home it signs in with one. A channel with Widevine plays in Kodi's inputstream.adaptive: install a Widevine CDM on any device where Kodi needs one.</p></div></div>
       <div class="card-body stack" style="gap:12px"><div class="stack" id="kodiLineups" style="gap:10px"><p class="faint small">Reading lineups…</p></div></div>
     </section>
 
@@ -850,7 +846,7 @@ function render() {
       <div class="card-body stack" style="gap:14px">
         <div class="stack" id="acList" style="gap:8px"><span class="skel" style="height:40px"></span></div>
         <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" data-signinhome ${d.signin_home ? "checked" : ""}><span class="track"></span><span>Require sign-in at home</span></label>
-          <p class="faint small">Browsers and coax's own apps then sign in on your home network and Tailscale too, this browser included, so be sure you know an admin's password. Channels DVR, Kodi, Plex, IPTV apps at home and every playlist, guide and stream address keep working without an account; Open in VLC does not, since VLC cannot sign in. While this is off, anyone on your home network can do everything here and use any profile without a PIN.</p></div></div></section>
+          <p class="faint small">Browsers, coax's own apps and the Kodi addon then sign in on your home network and Tailscale too, this browser included, so be sure you know an admin's password. Channels DVR, Plex, IPTV apps at home and every playlist, guide and stream address keep working without an account; Open in VLC does not, since VLC cannot sign in. While this is off, anyone on your home network can do everything here and use any profile without a PIN.</p></div></div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Devices</h2><p class="faint small">TVs, phones and computers signed in to one of coax's own apps. A device stays signed in until you revoke it, its account's password or role changes, or it is not used for 180 days.</p></div><a class="btn btn-sm" href="/link.html" target="_blank" rel="noopener">${icon("link")}Link a TV</a></div>
       <div class="card-body stack" id="dvList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account above.</p></div></div>
@@ -1770,7 +1766,6 @@ async function save() {
     cfg = await api.putConfig({
       server: { base_url: d.base_url.replace(/\/+$/, ""), port: d.port },
       channels_dvr: { url: d.dvr.replace(/\/+$/, ""), enabled: !!d.dvr_on },
-      kodi: { enabled: !!d.kodi_on },
       // Only when it was changed here: a page left open from before must not switch it back.
       ...(d.signin_home !== (cfg.access?.require_signin_at_home === true) ? { access: { require_signin_at_home: d.signin_home } } : {}),
       transcode: d.transcode,

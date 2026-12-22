@@ -112,7 +112,7 @@ MATRIX = {
     "viewer": [
         "GET /api/guide", "GET /api/guide/grid", "GET /api/guide/watch", "GET /api/watch", "GET /api/watch.m3u",
         "GET /api/watch/abcdefgh", "POST /api/watch/abcdefgh/stop", "GET /api/version", "GET /api/languages",
-        "GET /stream/abc.ts", "GET /output/m3u/main.m3u", "GET /pvr/v1/lineups", "GET /hdhr/main/lineup.json",
+        "GET /stream/abc.ts", "GET /output/m3u/main.m3u", "GET /hdhr/main/lineup.json",
         "GET /livetv/main.m3u", "GET /vod/p1/m/7.mkv", "GET /api/devices", "PUT /api/devices/abc",
         "GET /client/v1/me", "POST /client/v1/logout", "GET /client/v1/profiles", "POST /client/v1/profiles/select",
         "POST /client/v1/link/approve", "GET /client/v1/lineups", "GET /client/v1/lineups/main/channels",
@@ -145,7 +145,7 @@ MATRIX = {
         "GET /api/jellyfin/connect/abc", "POST /api/jellyfin/disconnect", "POST /api/jellyfin/remove",
         "POST /api/emby/remove", "POST /api/lineups/main/jellyfin/remove", "POST /api/lineups/main/emby/remove"],
 }
-MACHINE = ("/stream/", "/output/", "/hdhr/", "/livetv/", "/vod/", "/pvr/v1/", "/internal/")
+MACHINE = ("/stream/", "/output/", "/hdhr/", "/livetv/", "/vod/", "/internal/")
 
 
 class RouteRoleTests(ApiTestCase):
@@ -535,7 +535,7 @@ class NamedTests(PvrCase):
                      "/api/status", "/api/notifications", "/api/suggestions", "/api/automatch/job?result=1",
                      "/api/dvr/monitor", "/api/dvr/history", "/api/sports/league?key=x", "/api/sports/team?key=x",
                      "/api/sports/day?sport=Tennis",
-                     "/pvr/v1/lineups/main/channels", "/client/v1/lineups/main/channels"):
+                     "/client/v1/lineups/main/channels"):
             with self.subTest(path=path):
                 for user in ("Mia", "Sam") if "/v1/" in path else ("Mia",):
                     status, answer = self.ask("GET", path, user=user)
