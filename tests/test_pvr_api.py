@@ -11,6 +11,7 @@ from unittest import mock
 
 from tests.test_server_api import ApiTestCase
 from app import config as configmod
+from app import pvr
 from app import server as servermod
 from app.guide import index as guide_index
 from app.guide import output as real_output
@@ -156,6 +157,49 @@ class PvrChannelsCase(PvrCase):
                       "streams": streams or [{"provider": "p1", "stream_id": "11"}], "channel_id": 900000000}
         with open(os.path.join(self.store.data_dir, "sports-channels.json"), "w", encoding="utf-8") as f:
             json.dump({"channels": {str(number): assignment}, "notified": {}}, f)
+
+
+class ListedChannelTests(unittest.TestCase):
+    def test_one_channel_is_found_by_the_rules_of_the_whole_list(self):
+        """Switched off, in no lineup, only in a lineup that is off, an event slot, TV-lineup only (carried or not) and a
+        game: the same answer as a look through every lineup, with no lineup numbered whole."""
+        from app.guide import gracenote
+        from app.providers import catalog
+        from app.sports import channels as games
+        cfg = configmod.default_config()
+        provider = dict(configmod.default_provider(), id="p1", groups=["Slots", "Local"], tv_only_groups=["Local"],
+                        event_groups={"Slots": {"kind": "slots", "zone": "America/New_York"}})
+        cfg["providers"] = [provider]
+        cfg["channels"] = [_channel(i, "C%d" % i, enabled=i != 3) for i in range(1, 9)]
+        cfg["channels"][7]["guide"]["station_id"] = "10149"
+        lineup = {"id": "main", "name": "Main", "guide": "per-channel", "channels": [1, 2, 3, 6, 7, 8], "sort": "alpha", "number_lineup": "TV-1"}
+        cfg["lineups"] = [lineup, {"id": "off", "name": "Off", "guide": "per-channel", "channels": [5], "enabled": False},
+                          {"id": "den", "name": "Den", "guide": "gracenote", "channels": [2, 1]}]
+        group = {"6": "Slots", "7": "Local", "8": "Local"}
+        game = {"id": 900000000, "uuid": "game-6000", "name": "Cats at Dogs", "game_number": 6000, "streams": []}
+        numbered, sizes = real_output.numbered, []
+
+        def counted(config, lineup_id):
+            sizes.append(len(config["channels"]))
+            return numbered(config, lineup_id)
+        game_uid = pvr.GAME_UID_BASE + 6000
+        with mock.patch.object(catalog, "find_stream", lambda pid, sid: {"group": group.get(str(sid), "US")}), \
+                mock.patch.object(gracenote, "lineup_numbers", lambda *a: {"stations": {"10149": "8"}}), \
+                mock.patch.object(gracenote, "cached_matcher", lambda *a: None), \
+                mock.patch.object(gracenote, "number_for", lambda n, guide, m: n["stations"].get(guide.get("station_id"))), \
+                mock.patch.object(gracenote, "number_by_name", lambda *a: ""), \
+                mock.patch.object(gracenote, "number_near", lambda *a, **k: ""), \
+                mock.patch.object(games, "channels", lambda *a: [game]):
+            for guide, listed in (("per-channel", [1, 2, 8, game_uid]), ("gracenote", [1, 2, 8])):   # only XMLTV has games
+                lineup["guide"], want = guide, {}
+                for row in cfg["lineups"]:
+                    for ch, _number, name in numbered(cfg, row["id"]):
+                        want.setdefault(pvr.channel_uid(ch), (ch, name))
+                self.assertEqual(sorted(want), listed)
+                with mock.patch.object(real_output, "numbered", counted):
+                    for uid in (*range(1, 10), game_uid, game_uid + 1):
+                        self.assertEqual(pvr.listed_channel(cfg, uid), want.get(uid), uid)
+        self.assertEqual(set(sizes), {1})
 
 
 class PvrLineupsTests(PvrChannelsCase):

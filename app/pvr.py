@@ -135,10 +135,14 @@ def drm_source(cfg, ch, fc_states=None):
 
 
 def listed_channel(cfg, uid, output=None):
-    """(channel, name) of a uid some lineup lists, by the same list channels() answers with, else None."""
+    """(channel, name) of a uid some lineup lists, by the same rules channels() answers with, else None. Only that channel
+    goes through them: a player asks this for every key, and a whole lineup takes far longer to number."""
     output = _output(output)
+    one = dict(cfg, channels=[ch for ch in cfg.get("channels") or [] if channel_uid(ch, output) == uid])
     for lineup in cfg.get("lineups") or []:
-        for ch, _number, name in output.numbered(cfg, lineup["id"]):
+        # A game channel is not in the config, and whether a lineup has it can depend on all of the lineup's channels.
+        rows = output.numbered(one, lineup["id"]) if one["channels"] else output.games(cfg, lineup)
+        for ch, _number, name in rows:
             if channel_uid(ch, output) == uid:
                 return ch, name
     return None
