@@ -68,12 +68,16 @@ def lineups(cfg):
 def _main_ref(cfg, ch):
     """(ref, stream) of the channel's first non-disabled ref on an enabled provider: the same
     resolution output._hls_main_url uses. The catalog stream is filled in by the caller."""
+    refs, providers = _refs(cfg, ch)
+    return (refs[0] if refs else None), providers
+
+
+def _refs(cfg, ch):
+    """(refs, providers): the channel's non-disabled refs on enabled providers, in order, and those providers by id."""
     providers = {p["id"]: p for p in (cfg or {}).get("providers") or []
                  if isinstance(p, dict) and p.get("enabled", True) is not False}
-    for ref in ch.get("streams") or []:
-        if isinstance(ref, dict) and not ref.get("disabled") and ref.get("provider") in providers:
-            return ref, providers
-    return None, providers
+    return [ref for ref in ch.get("streams") or []
+            if isinstance(ref, dict) and not ref.get("disabled") and ref.get("provider") in providers], providers
 
 
 def _catalog_stream(catalog_lookup, provider_id, stream_id):
@@ -111,15 +115,17 @@ def _merged_stream(cfg, ch, catalog_lookup=None):
     field the ref carries copied over only when the stream lacks it. `stream` is {} when the channel
     has no main ref on an enabled provider; `ref` is that main ref or None."""
     ref, _providers = _main_ref(cfg, ch)
-    stream = {}
-    if ref is not None:
-        stream = dict(_catalog_stream(catalog_lookup, ref.get("provider"), ref.get("stream_id")) or {})
-        if isinstance(ref.get("drm"), dict) and "drm" not in stream:
-            stream["drm"] = ref["drm"]
-        for key in _REF_DRM_KEYS:
-            if key in ref and key not in stream:
-                stream[key] = ref[key]
-    return stream, ref
+    return ({} if ref is None else _merge_ref(ref, catalog_lookup)), ref
+
+
+def _merge_ref(ref, catalog_lookup):
+    stream = dict(_catalog_stream(catalog_lookup, ref.get("provider"), ref.get("stream_id")) or {})
+    if isinstance(ref.get("drm"), dict) and "drm" not in stream:
+        stream["drm"] = ref["drm"]
+    for key in _REF_DRM_KEYS:
+        if key in ref and key not in stream:
+            stream[key] = ref[key]
+    return stream
 
 
 def stream_desc(cfg, lineup_id, ch, base_url, catalog_lookup=None, direct_hls=None, output=None):
@@ -155,13 +161,77 @@ def stream_desc(cfg, lineup_id, ch, base_url, catalog_lookup=None, direct_hls=No
     return {"kind": "ts", "url": "%s/stream/%s.ts" % (base, uuid), "is_realtime": True}
 
 
-def channels(cfg, lineup_id, catalog_lookup=None, output=None):
+# What a player still needs from a DRM block once its addresses are the relay's. License headers are not here: they are
+# for the source's own license server, which only FastChannels asks.
+_RELAY_KEYS = ("server_certificate", "content_id", "req_data", "wrapper", "unwrapper", "unwrapper_params")
+
+
+def relay_drm(provider, entry):
+    """{"fairplay": (kind, drm block), "widevine": ...}: the key systems coax's DRM relay can play a channel with, from
+    its "resolved" entry in the FastChannels state, FairPlay first. The blocks still name the source's addresses.
+
+    A source with both systems is stored as Widevine beside the FairPlay fields. FastChannels names a certificate only
+    for a channel with a FairPlay variant, which is always HLS, also when the captured manifest is DASH."""
+    fastchannels = importlib.import_module("app.providers.fastchannels")
+    stored = str(entry.get("license_type") or "").strip().lower()
+    out = {}
+    for system in {"fairplay": ("fairplay",), "widevine": ("fairplay", "widevine")}.get(stored, ()):
+        stream = {"drm": fastchannels._catalog_drm(fastchannels.base(provider), dict(entry, license_type=system))}
+        complete = _complete_drm(stream)
+        if complete is not None:
+            out[system] = ("hls" if system == "fairplay" else _drm_kind(stream, complete[0]), complete[1])
+    return out
+
+
+def _drm_only(provider, ref, catalog_lookup):
+    """Whether the hub cannot play this stream because it is encrypted. A bridged one is clear."""
+    if provider.get("type") == "fastchannels" and str(ref.get("stream_id")) in \
+            importlib.import_module("app.providers.fastchannels").bridged(provider):
+        return False
+    stream = _merge_ref(ref, catalog_lookup)
+    return bool(any(stream.get(key) for key in ("drm", "license_url", "license_type", "drm_type"))
+                or "DRM" in str(stream.get("fc_state") or ""))
+
+
+def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=None, output=None, fc_states=None):
+    """Every way to play one channel, best first: a DRM entry per key system the relay can complete for the main stream
+    (addresses under /client/v1/drm), then coax's own clear stream. Empty when every stream is encrypted and the relay
+    completes none.
+
+    hls_served(channel id) is hub.channel_hls_direct. fc_states keeps each FastChannels state read, for a caller with
+    many channels."""
+    base = (base_url or "").rstrip("/")
+    refs, providers = _refs(cfg, ch)
+    out = []
+    if refs and providers[refs[0]["provider"]].get("type") == "fastchannels":
+        provider = providers[refs[0]["provider"]]
+        fc_states = {} if fc_states is None else fc_states
+        if provider["id"] not in fc_states:
+            fc_states[provider["id"]] = importlib.import_module("app.providers.fastchannels").load_state(provider["id"])
+        entry = fc_states[provider["id"]]["resolved"].get(str(refs[0].get("stream_id"))) or {}
+        for system, (kind, wire) in relay_drm(provider, entry).items():
+            relay = "%s/client/v1/drm/%d/%s/" % (base, channel_uid(ch, output), system)
+            drm = {"type": system, "key_system": wire["key_system"], "manifest_url": relay + "manifest"}
+            if system == "fairplay":
+                drm["certificate_url"] = relay + "certificate"
+            drm["license_url"] = relay + "license"
+            drm.update((key, wire[key]) for key in _RELAY_KEYS if key in wire)
+            out.append({"kind": kind, "is_realtime": True, "drm": drm})
+    if not refs or not all(_drm_only(providers[ref["provider"]], ref, catalog_lookup) for ref in refs):
+        kind, ext = ("hls", "m3u8") if hls_served is not None and hls_served(ch.get("id")) else ("ts", "ts")
+        out.append({"kind": kind, "url": "%s/stream/%s.%s" % (base, ch.get("uuid") or "", ext), "is_realtime": True})
+    return out
+
+
+def channels(cfg, lineup_id, catalog_lookup=None, output=None, hls_served=None, base=None):
     """Channel records for one lineup: output.numbered() (order, numbers, games) and
     output.grouped() (group lists) verbatim. A disabled lineup numbers to [] here, so the
     answer is 200 []. Unknown lineup: output.numbered raises KeyError (the handler 404s first).
+    `base` is the address the caller reaches coax at, by default the Base URL.
     """
     output = _output(output)
-    base = _base_url(cfg)
+    base = base or _base_url(cfg)
+    fc_states = {}
     if not enabled(cfg):
         return []
     rows = output.numbered(cfg, lineup_id)
@@ -190,6 +260,8 @@ def channels(cfg, lineup_id, catalog_lookup=None, output=None):
             "groups": groups,
             "stream_url": desc["url"],
             "stream": desc,
+            "streams": stream_descs(cfg, lineup_id, ch, base, catalog_lookup=catalog_lookup, hls_served=hls_served,
+                                    output=output, fc_states=fc_states),
         })
     return out
 

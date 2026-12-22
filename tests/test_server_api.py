@@ -21,6 +21,7 @@ mock = unittest.mock
 
 from app import config as configmod
 from app import dvradmin as dvradminmod
+from app import hub as hubmod
 from app import server as servermod
 from app.channels_dvr import DvrError
 # Imported before any test puts its stub catalog in sys.modules: schedule takes atomic_write_json from the real one.
@@ -148,6 +149,9 @@ class StubHub:
 
     def open(self, uuid, ip, ua):
         return self.tune(uuid, ip, ua)[0]
+
+    def channel_hls_direct(self, channel_id):
+        return hubmod.Hub.channel_hls_direct(types.SimpleNamespace(_config=self.get_config), channel_id)
 
     def backup_urls(self, channel_id):
         return ["http://backup/%d" % channel_id]

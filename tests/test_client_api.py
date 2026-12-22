@@ -17,6 +17,7 @@ from app import auth
 from app import clientapi
 from app import server as servermod
 from tests.test_auth_server import remote
+from tests.test_pvr_api import FAIRPLAY, PvrChannelsCase, _channel, _prog
 from tests.test_server_api import ApiTestCase
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -199,6 +200,98 @@ class ClientApiTests(ClientApiCase):
         routes = {(m, re.sub(r"\([^)]*\)", "{}", p).replace("\\", "")) for m, p, *_ in servermod.Handler.ROUTES
                   if p.startswith("/client/")}
         self.assertEqual({(m, re.sub(r"\{[^}]*\}", "{}", p)) for m, p in found}, routes)
+
+
+class ChannelTests(ClientApiCase, PvrChannelsCase):
+    """The read routes: app.pvr's answers as an app gets them."""
+    def setUp(self):
+        super().setUp()
+        self.token = self.login()[1]["token"]
+
+    def fixture(self, name):
+        with open(os.path.join(FIXTURES, name + ".json")) as handle:
+            return json.load(handle)
+
+    def rows(self, lineup="main", **headers):
+        status, rows = self.ask("GET", "/lineups/%s/channels" % lineup, self.token, **headers)
+        self.assertEqual(status, 200, rows)
+        return {row["uid"]: row for row in rows}
+
+    def test_a_viewer_reads_and_nobody_else(self):
+        for path in ("/lineups", "/lineups/main/channels", "/lineups/main/epg", "/capabilities"):
+            self.assertEqual(self.ask("GET", path)[0], 200)   # at home
+            with remote():
+                self.assertEqual(self.ask("GET", path)[0], 401)
+        for path in ("/lineups/nope/channels", "/lineups/nope/epg"):
+            status, answer = self.ask("GET", path, self.token)
+            self.assertEqual(status, 404)
+            self.assertAnswer(answer, "error")
+        self.assertEqual(self.ask("GET", "/lineups/main/epg?start=5&end=4", self.token)[0], 400)
+
+    def test_lineups_and_capabilities(self):
+        self.assertAnswer(self.ask("GET", "/lineups", self.token)[1], "lineups")
+        self.assertEqual(self.ask("GET", "/lineups", self.token)[1], self.request("GET", "/pvr/v1/lineups")[1])
+        answer = self.ask("GET", "/capabilities", self.token)[1]
+        self.assertEqual(answer, self.fixture("capabilities"))
+
+    def test_epg(self):
+        self.app._browser = types.SimpleNamespace(
+            programmes=lambda *a: {1: [_prog(1_700_000_000, 1_700_003_600, "News", "Morning", "The news", "1.4")]})
+        path = "/lineups/main/epg?start=1700000000&end=1700086400&channel=1"
+        answer = self.ask("GET", path, self.token)[1]
+        self.assertEqual(answer, self.fixture("epg"))
+        self.assertEqual(answer, self.request("GET", "/pvr/v1" + path)[1])
+
+    def test_channels(self):
+        hls = _channel(4, "Cat Courtroom", number="4", group="News", streams=[
+            {"provider": "p1", "stream_id": "4", "format": "hls", "url": "https://bridge.example/hls.m3u8"}])
+        self.mutate(lambda cfg: (cfg["channels"].append(hls), cfg["channels"][0].update(name="Raccoon Network HD"), cfg["lineups"].append({
+            "id": "hls", "name": "HLS", "guide": "per-channel", "channels": [4], "enabled": True, "direct_hls": True})))
+        self.assertEqual(self.rows()[1], self.fixture("channel-ts"))
+        self.assertEqual(self.rows("hls")[4], self.fixture("channel-hls"))
+        self.resolve_fc(license_type="fairplay", **FAIRPLAY)
+        self.add_fc_channel_ref()
+        self.assertEqual(self.rows()[3], self.fixture("channel-fairplay"))
+        self.resolve_fc()
+        self.assertEqual(self.rows()[3], self.fixture("channel-widevine"))
+        self.resolve_fc(license_type="playready")
+        self.assertEqual(self.rows()[3], self.fixture("channel-unplayable"))
+
+    def test_no_address_or_header_of_the_source(self):
+        self.resolve_fc(**FAIRPLAY)
+        self.add_fc_channel_ref()
+        text = json.dumps(self.rows()[3])
+        for part in ("prov.example", "lic.example", "fc.example", "X-Key"):
+            self.assertNotIn(part, text)
+
+    def test_the_kodi_switch_is_kodis(self):
+        self.resolve_fc()
+        self.add_fc_channel_ref()
+        before = self.rows()
+        self.mutate(lambda cfg: cfg.update(kodi={"enabled": False}))
+        self.assertEqual(self.request("GET", "/pvr/v1/lineups/main/channels")[1], [])
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(len(self.ask("GET", "/lineups", self.token)[1]), 1)
+        self.assertIs(self.ask("GET", "/capabilities", self.token)[1]["drm"], True)
+
+    def test_addresses_are_where_the_app_reached_coax(self):
+        self.resolve_fc()
+        self.add_fc_channel_ref()
+        port, state = self.start_tunnel(), {"state": "connected", "url": "https://coax.example.com"}
+        self.app.tunnel = types.SimpleNamespace(status=lambda: state)
+
+        def through_the_tunnel():
+            return self.raw("GET", "/client/v1/lineups/main/channels", port=port,
+                            headers={"Authorization": "Bearer " + self.token})[:2]
+        status, rows = through_the_tunnel()
+        self.assertEqual(status, 200)
+        self.assertEqual(rows[0]["streams"][0]["url"], "https://coax.example.com/stream/u1.ts")
+        self.assertTrue(rows[2]["streams"][0]["drm"]["license_url"].startswith("https://coax.example.com/client/v1/drm/3/"))
+        self.assertEqual(self.rows()[1]["streams"][0]["url"], "http://coax:7780/stream/u1.ts")
+        state["url"] = ""
+        self.assertEqual(through_the_tunnel()[0], 503)
+        self.mutate(lambda cfg: cfg["server"].update(base_url=""))
+        self.assertEqual(self.ask("GET", "/lineups/main/channels", self.token)[0], 409)
 
 
 class ProfileTests(ClientApiCase):

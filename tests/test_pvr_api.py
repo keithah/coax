@@ -15,6 +15,7 @@ from app import config as configmod
 from app import server as servermod
 from app.guide import index as guide_index
 from app.guide import output as real_output
+from app.providers import fastchannels
 from app.providers import stream_format as real_stream_format
 import app.providers as real_providers_pkg
 
@@ -29,7 +30,7 @@ class PvrCase(ApiTestCase):
         # functions so /pvr/v1 numbers/groups cannot drift from the M3U output.
         stub_output = self.stubs["app.guide.output"]
         for name in ("numbered", "grouped", "listed_channels", "listed", "is_game", "tvg_id",
-                     "lineup_direct_hls", "_hls_main_url", "games", "carries_games"):
+                     "lineup_direct_hls", "_hls_main_url", "_channel_hls_served", "games", "carries_games"):
             if hasattr(real_output, name):
                 setattr(stub_output, name, getattr(real_output, name))
         # The Guide browser is stubbed per test (programmes seam); {} until then.
@@ -182,6 +183,23 @@ class PvrChannelsCase(PvrCase):
             json.dump({"streams": streams}, f)
         self.app.catalogs.invalidate("fc1")
 
+    def resolve_fc(self, **entry):
+        """What fastchannels.resolve stored for stream 9, and the catalog a refresh makes of it."""
+        entry = dict(FC_ENTRY, **entry)
+        with fastchannels.state_lock("fc1"):
+            fastchannels.save_state("fc1", dict(fastchannels.load_state("fc1"), resolved={"9": entry}))
+        self.add_fc_provider_with_catalog([{"stream_id": "9", "fc_state": "DRM via bridge",
+                                            "drm": fastchannels._catalog_drm("https://fc.example", entry)}])
+
+    def bridge_fc(self):
+        with fastchannels.state_lock("fc1"):
+            fastchannels.save_state("fc1", dict(fastchannels.load_state("fc1"), bridged={"9": "https://bridge.example/9.m3u8"},
+                                                bridge_lines={"9": "bridge"}))
+        fastchannels.forget_bridged("fc1")
+        self.addCleanup(fastchannels.forget_bridged, "fc1")
+        line = dict(configmod.default_line(), id="bridge", server="https://bridge.example")
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["lines"].append(line))
+
     def store_game(self, number=6000, streams=None):
         now = int(__import__("time").time())
         assignment = {"game_key": "espn:1", "from": now - 3600, "end": now + 3 * 3600, "by": "league",
@@ -209,7 +227,7 @@ class PvrLineupsTests(PvrChannelsCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(data), 2)
         one, two = data
-        self.assertEqual(set(one), {"uid", "number", "name", "logo", "group", "groups", "stream_url", "stream"})
+        self.assertEqual(set(one), {"uid", "number", "name", "logo", "group", "groups", "stream_url", "stream", "streams"})
         self.assertEqual(one["uid"], 1)
         self.assertEqual(one["number"], "2.1")
         self.assertEqual(one["name"], "Example HD")
@@ -606,6 +624,13 @@ class PvrPureGameEpgTests(unittest.TestCase):
 
 RECORDER_DEFAULT = {"enabled": False, "root": "", "max_gb": 0, "keep_days": 0,
                     "pad": {"pre": 60, "post": 120}}
+# A FastChannels state "resolved" entry of a Widevine channel, and what a channel with a FairPlay variant has beside it.
+FC_ENTRY = {"play_url": "/play/9.m3u8", "xmltv_id": "", "preview_url": "https://prov.example/master.m3u8",
+            "license_url": "https://prov.example/license", "license_type": "widevine",
+            "license_headers": {"X-Key": "v"}}
+FAIRPLAY = {"server_certificate": "Q0VSVA==", "server_certificate_url": "https://lic.example/cert",
+            "content_id": "asset-1", "req_data": "UkVR", "wrapper": "cbcs", "unwrapper": "custom",
+            "unwrapper_params": {"path_data": "cGF0aA=="}}
 COMPLETE_DRM = {"manifest_url": "https://prov.example/master.m3u8",
                 "license_url": "https://prov.example/license",
                 "license_type": "widevine", "license_headers": {"X-Key": "v"}}
@@ -1075,6 +1100,96 @@ class PvrStreamKindHttpTests(PvrChannelsCase):
         _s, data = self.channels("mixed")
         four = next(c for c in data if c["uid"] == 4)
         self.assertEqual(four["stream"]["kind"], "ts")   # one HLS main never flips a mixed lineup
+        # The hub serves it as HLS all the same, for the lineup that asked.
+        self.assertEqual([[s["url"] for s in c["streams"]] for c in data],
+                         [["http://coax:7780/stream/u1.ts"], ["http://coax:7780/stream/u4.m3u8"]])
+
+
+class PvrStreamsTests(PvrChannelsCase):
+    """"streams": every way to play a channel, best first, beside the unchanged "stream" and "stream_url"."""
+    CLEAR = {"kind": "ts", "url": "http://coax:7780/stream/u3.ts", "is_realtime": True}
+
+    def fc(self):
+        return next(c for c in self.channels()[1] if c["uid"] == 3)
+
+    def kinds(self):
+        return [(s["kind"], s.get("drm", {}).get("type")) for s in self.fc()["streams"]]
+
+    def test_streams_is_the_only_new_key(self):
+        self.resolve_fc()
+        self.add_fc_channel_ref()
+        old = {1: ("ts", "http://coax:7780/stream/u1.ts"), 2: ("ts", "http://coax:7780/stream/u2.ts"),
+               3: ("hls", FC_ENTRY["preview_url"])}
+        for row in self.channels()[1]:
+            self.assertEqual(list(row), ["uid", "number", "name", "logo", "group", "groups", "stream_url", "stream", "streams"])
+            self.assertEqual((row["stream"]["kind"], row["stream_url"], row["stream"]["url"]), old[row["uid"]] + old[row["uid"]][1:])
+        self.assertEqual(self.fc()["stream"]["drm"], {
+            "type": "widevine", "key_system": "com.widevine.alpha", "license_url": FC_ENTRY["license_url"],
+            "license_headers": {"X-Key": "v"}})
+
+    def test_a_source_with_both_systems(self):
+        # The catalog says Widevine only; the FairPlay fields are in the FastChannels state.
+        self.resolve_fc(manifest_kind="dash", **FAIRPLAY)
+        self.add_fc_channel_ref()
+        at = "http://coax:7780/client/v1/drm/3/"
+        self.assertEqual(self.fc()["streams"], [
+            {"kind": "hls", "is_realtime": True, "drm": {
+                "type": "fairplay", "key_system": "com.apple.fps", "manifest_url": at + "fairplay/manifest",
+                "certificate_url": at + "fairplay/certificate", "license_url": at + "fairplay/license",
+                **{k: v for k, v in FAIRPLAY.items() if k != "server_certificate_url"}}},
+            {"kind": "dash", "is_realtime": True, "drm": {
+                "type": "widevine", "key_system": "com.widevine.alpha", "manifest_url": at + "widevine/manifest",
+                "license_url": at + "widevine/license"}}])
+
+    def test_what_the_state_completes(self):
+        self.add_fc_provider_with_catalog([])
+        self.add_fc_channel_ref()
+        for entry, want in (({}, ["widevine"]), ({"license_type": "fairplay"}, []),
+                            (dict(FAIRPLAY, license_type="fairplay"), ["fairplay"]),
+                            (dict(FAIRPLAY, license_type="playready"), []), ({"license_type": ""}, []),
+                            (dict(FAIRPLAY, drm_unfetchable=True), []), ({"license_url": ""}, [])):   # the last: only FC's own mark says encrypted
+            self.resolve_fc(**entry)
+            self.assertEqual([s["drm"]["type"] for s in self.fc()["streams"]], want, entry)
+
+    def test_the_clear_stream_is_last_when_there_is_one(self):
+        self.resolve_fc()
+        self.add_fc_channel_ref()
+        self.assertEqual(self.kinds(), [("hls", "widevine")])
+        self.bridge_fc()
+        self.assertEqual(self.fc()["streams"][1:], [self.CLEAR])
+        self.resolve_fc(license_type="")
+        self.assertEqual(self.fc()["streams"], [self.CLEAR])
+
+    def test_a_backup_that_is_not_encrypted_is_a_clear_stream(self):
+        self.resolve_fc()
+        self.add_fc_channel_ref()
+        backup = {"provider": "p1", "stream_id": "1"}
+        self.mutate(lambda cfg: cfg["channels"][-1]["streams"].append(backup))
+        self.assertEqual(self.kinds(), [("hls", "widevine"), ("ts", None)])
+        self.mutate(lambda cfg: cfg["channels"][-1]["streams"][-1].update(disabled=True))
+        self.assertEqual(self.kinds(), [("hls", "widevine")])
+
+    def test_the_relay_is_fastchannels_only(self):
+        self.stubs["app.providers.catalog"].next_catalog = {"streams": [{"stream_id": "1", "drm": dict(COMPLETE_DRM)}]}
+        self.stubs["app.providers.catalog"].refresh({"id": "p1"})
+        self.app.catalogs.invalidate("p1")
+        one = self.channels()[1][0]
+        self.assertEqual((one["stream_url"], one["streams"]), (COMPLETE_DRM["manifest_url"], []))
+
+    def test_a_game_channel_is_named_by_its_uid(self):
+        self.resolve_fc()
+        self.store_game(6000, streams=[{"provider": "fc1", "stream_id": "9"}])
+        game = next(c for c in self.channels()[1] if c["uid"] == 1_000_006_000)
+        self.assertEqual([s["drm"]["manifest_url"] for s in game["streams"]],
+                         ["http://coax:7780/client/v1/drm/1000006000/widevine/manifest"])
+
+    def test_the_state_is_read_once_for_a_whole_lineup(self):
+        self.resolve_fc()
+        self.add_fc_channel_ref()
+        self.mutate(lambda cfg: cfg["channels"][0].update(streams=[{"provider": "fc1", "stream_id": "9"}]))
+        with mock.patch.object(fastchannels, "load_state", wraps=fastchannels.load_state) as load:
+            self.assertEqual([len(c["streams"]) for c in self.channels()[1]], [1, 1, 1])
+        self.assertEqual(load.call_count, 1)
 
 
 if __name__ == "__main__":

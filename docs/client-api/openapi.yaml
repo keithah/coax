@@ -307,7 +307,106 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
+  /client/v1/lineups:
+    get:
+      summary: Every lineup.
+      responses:
+        "200":
+          description: The lineups, the ones switched off included. Those have no channels.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, name, enabled]
+                  properties:
+                    id: {type: string}
+                    name: {type: string}
+                    enabled: {type: boolean}
+        "401": {$ref: "#/components/responses/Error"}
+  /client/v1/lineups/{id}/channels:
+    get:
+      summary: A lineup's channels in order, with every way to play each.
+      parameters:
+        - {$ref: "#/components/parameters/Lineup"}
+      responses:
+        "200":
+          description: The channels. Empty for a lineup that is switched off.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Channel"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409":
+          description: The server has no Base URL set, so it cannot name its streams' addresses.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503":
+          description: Asked through the tunnel before the tunnel has an address. Try again.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /client/v1/lineups/{id}/epg:
+    get:
+      summary: The programs of a lineup's channels.
+      parameters:
+        - {$ref: "#/components/parameters/Lineup"}
+        - {name: start, in: query, schema: {type: integer}, description: "Unix seconds. Default three hours ago."}
+        - {name: end, in: query, schema: {type: integer}, description: "Unix seconds. Default three days after start, at most 14 days after it."}
+        - {name: channel, in: query, schema: {type: integer}, description: "One channel's uid. Default every channel."}
+      responses:
+        "200":
+          description: Programs that overlap the window.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [epg_uid, channel_uid, start, end, title, subtitle, plot, season, episode, year]
+                  properties:
+                    epg_uid: {type: integer}
+                    channel_uid: {type: integer}
+                    start: {type: integer, description: "Unix seconds."}
+                    end: {type: integer, description: "Unix seconds."}
+                    title: {type: string}
+                    subtitle: {type: string}
+                    plot: {type: string}
+                    season: {type: integer, description: "0: not known."}
+                    episode: {type: integer, description: "0: not known."}
+                    year: {type: integer, description: "0: not known."}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /client/v1/capabilities:
+    get:
+      summary: What this server can do.
+      responses:
+        "200":
+          description: The capabilities.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recorder, recordings, timers, drm, roles, profiles, link, hls_everywhere, abr]
+                properties:
+                  recorder: {type: string, description: "\"none\": this server does not record."}
+                  recordings: {type: boolean}
+                  timers: {type: boolean}
+                  drm: {type: boolean, description: "A channel some lineup lists comes with DRM data. Its `streams` say what can play it."}
+                  roles: {type: boolean}
+                  profiles: {type: boolean}
+                  link: {type: boolean}
+                  hls_everywhere: {type: boolean, description: "True: every clear stream is HLS. False: some are MPEG-TS."}
+                  abr: {type: boolean, description: "True: the server's own HLS has more than one quality."}
+        "401": {$ref: "#/components/responses/Error"}
 components:
+  parameters:
+    Lineup: {name: id, in: path, required: true, schema: {type: string}}
   securitySchemes:
     device: {type: http, scheme: bearer}
   responses:
@@ -322,6 +421,55 @@ components:
       required: [error]
       properties:
         error: {type: string}
+    Channel:
+      type: object
+      required: [uid, number, name, logo, group, groups, playable, streams]
+      properties:
+        uid: {type: integer, description: "The channel in the EPG and the DRM addresses. It outlives a rename or a new number."}
+        number: {type: string, description: "Can have a decimal part, or be empty."}
+        name: {type: string}
+        logo: {type: string}
+        group: {type: string, description: "The first of `groups`, or empty."}
+        groups: {type: array, items: {type: string}}
+        playable: {type: boolean, description: "False when `streams` is empty: list the channel, but gray it out."}
+        streams:
+          type: array
+          description: Best first. Play the first one the device supports, and go to the next when it fails.
+          items:
+            oneOf:
+              - {$ref: "#/components/schemas/ClearStream"}
+              - {$ref: "#/components/schemas/DrmStream"}
+    ClearStream:
+      type: object
+      required: [kind, url, is_realtime]
+      properties:
+        kind: {type: string, enum: [hls, ts]}
+        url: {type: string}
+        is_realtime: {type: boolean}
+    DrmStream:
+      type: object
+      required: [kind, drm, is_realtime]
+      properties:
+        kind: {type: string, enum: [hls, dash]}
+        is_realtime: {type: boolean}
+        drm:
+          type: object
+          description: |
+            Every address is this server's and needs the device's token. Post the player's raw key request to
+            `license_url`. The other fields are only for a player that wraps its own requests; ignore them otherwise.
+          required: [type, key_system, manifest_url, license_url]
+          properties:
+            type: {type: string, enum: [fairplay, widevine]}
+            key_system: {type: string, enum: [com.apple.fps, com.widevine.alpha]}
+            manifest_url: {type: string}
+            certificate_url: {type: string, description: "FairPlay only."}
+            license_url: {type: string}
+            server_certificate: {type: string}
+            content_id: {type: string}
+            req_data: {type: string}
+            wrapper: {type: string}
+            unwrapper: {type: string}
+            unwrapper_params: {type: object, additionalProperties: {type: string}}
     Kind:
       type: string
       enum: [app, tv, home]

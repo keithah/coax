@@ -3264,7 +3264,7 @@ one addon instance is one coax lineup):
 - `GET /pvr/v1/lineups/<id>/channels` — the lineup's channels with the same numbers and groups as its M3U, and a
   typed `stream` (`kind` `ts`, `hls` or `dash`; clear streams use the coax `/stream/<uuid>.ts` or `.m3u8` URL from the
   Base URL, which must be set for this endpoint, and complete DRM streams carry the provider's manifest and license)
-  plus a flat `stream_url` mirror. Unknown lineup: 404; disabled lineup: `[]`. The Kodi output switch off returns `[]`.
+  plus a flat `stream_url` mirror. `streams` lists every way to play the channel, best first. Unknown lineup: 404; disabled lineup: `[]`. The Kodi output switch off returns `[]`.
 - `GET /pvr/v1/lineups/<id>/epg?channel=<uid>&start=<epoch>&end=<epoch>` — windowed guide programmes from coax's
   indexes. Omitted bounds default to `[now−3h, now+3d)`; the window can be at most 14 days.
 - `GET /pvr/v1/capabilities` — `{"recorder":"none","recordings":false,"timers":false,"drm":<bool>}`: no recordings

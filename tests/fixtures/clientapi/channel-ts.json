@@ -1,0 +1,18 @@
+{
+  "uid": 1,
+  "number": "2.1",
+  "name": "Raccoon Network HD",
+  "logo": "http://logo/1.png",
+  "group": "News",
+  "groups": [
+    "News"
+  ],
+  "playable": true,
+  "streams": [
+    {
+      "kind": "ts",
+      "url": "http://coax:7780/stream/u1.ts",
+      "is_realtime": true
+    }
+  ]
+}

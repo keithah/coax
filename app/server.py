@@ -1296,6 +1296,10 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/client/v1/link/start", "h_client_link_start", "open"),
         ("POST", r"/client/v1/link/poll", "h_client_link_poll", "open"),
         ("POST", r"/client/v1/link/approve", "h_client_link_approve", "viewer"),
+        ("GET", r"/client/v1/lineups", "h_client_lineups", "viewer"),
+        ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/channels", "h_client_channels", "viewer"),
+        ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_client_epg", "viewer"),
+        ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
         ("GET", r"/api/audit", "h_audit", "admin"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
@@ -2089,6 +2093,20 @@ class Handler(BaseHTTPRequestHandler):
         answer = self.app.links.poll(self._body_object(limit=4096).get("device_code"), create)
         return {"status": answer} if isinstance(answer, str) else answer
 
+    def h_client_lineups(self):
+        return lazy("app.pvr").lineups(clientapi.pvr_config(self.app.store.get()))
+
+    def h_client_channels(self, lineup_id):
+        cfg = clientapi.pvr_config(self.app.store.get())
+        find_lineup(cfg, lineup_id)   # 404 before the 409 of a missing address
+        return clientapi.channels(self._pvr_channels(cfg, lineup_id, base=self._xc_base()))
+
+    def h_client_epg(self, lineup_id):
+        return self._pvr_epg(clientapi.pvr_config(self.app.store.get()), lineup_id)
+
+    def h_client_capabilities(self):
+        return clientapi.capabilities(self.app.store.get(), self.app.catalogs)
+
     def h_client_link_approve(self):
         """Link the device that shows user_code to the caller's account. A browser at home has no account (it is
         "local"), so it names one, under the rules of a profile pick."""
@@ -2328,16 +2346,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_pvr_channels(self, lineup_id):
         cfg = self.app.store.get()
-        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        find_lineup(cfg, lineup_id)   # 404 for unknown lineup
         if not (cfg["server"].get("base_url") or "").strip():
             raise ApiError(409, "Set the Base URL in coax Settings first")
+        return self._pvr_channels(cfg, lineup_id)
+
+    def _pvr_channels(self, cfg, lineup_id, base=None):
+        lineup = find_lineup(cfg, lineup_id)
         if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
             cfg = self.app.with_provider_numbers(cfg)
+        hub = self.app.hub
+        # Asked per channel only when some lineup can say yes.
+        served = hub.channel_hls_direct if hub and any(lu.get("direct_hls") for lu in cfg["lineups"]) else None
         return lazy("app.pvr").channels(cfg, lineup_id, catalog_lookup=self._pvr_catalog_stream,
-                                        output=lazy("app.guide.output"))
+                                        output=lazy("app.guide.output"), hls_served=served, base=base)
 
     def h_pvr_epg(self, lineup_id):
-        cfg = self.app.store.get()
+        return self._pvr_epg(self.app.store.get(), lineup_id)
+
+    def _pvr_epg(self, cfg, lineup_id):
         lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
         now = int(time.time())
         start = parse_int(self.query.get("start"), "start", default=now - 3 * 3600)
