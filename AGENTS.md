@@ -71,7 +71,8 @@ app/
   mdns.py            `_coax._tcp.local` by mDNS/DNS-SD: one responder on UDP 5353 (IPv4, and IPv6 answered with
                      the same records) answering the service, instance, host and service-enumeration queries with
                      the Base URL in TXT `url` (the address Settings says reaches coax: a card's own address is
-                     unreachable on Docker's bridge) and `path=/pvr/v1`, so LAN apps (the Kodi add-on) find coax.
+                     unreachable on Docker's bridge), `path=/pvr/v1`, `client=/client/v1` and the server id in `id`
+                     (server.json), so LAN apps (the Kodi add-on, coax's own) find coax and know it again.
                      Answers go unicast to the querier, as the SSDP listener's do. Like the tuner listeners, it
                      needs one of the discovery compose files
   engine/

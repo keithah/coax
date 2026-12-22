@@ -347,7 +347,7 @@ def main(argv=None):
     except Exception:  # noqa: BLE001 - live TV works without discovery
         log.exception("HDHomeRun discovery failed to start")
     try:   # Kodi and other LAN apps find coax as _coax._tcp.local (mDNS)
-        importlib.import_module("app.mdns").start(store)
+        importlib.import_module("app.mdns").start(store, app.identity["id"])
     except Exception:  # noqa: BLE001 - live TV works without discovery
         log.exception("mDNS discovery failed to start")
     try:   # the Cloudflare Tunnel port: every request there must sign in. The main port serves without it
