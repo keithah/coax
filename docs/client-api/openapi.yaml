@@ -19,8 +19,10 @@ info:
     and as long as the device is signed in: load the address with `?t=1` again before that. Treat it as a secret.
     `/client/v1/channels/{uid}/media-token` gives one before anything plays: add it to a clear address of either kind.
 
-    An hls playlist can name audio and subtitle addresses of the source itself. A player that sends its headers with
-    every request would send them the device's token, so give it a `t=` and no header.
+    An hls playlist asked with an admin's token can name audio and subtitle addresses of the source itself. A player that
+    sends its headers with every request would send them the device's token, so give it a `t=` and no header. For any
+    other role, and with a `t=` alone, they are left out, since the provider's login can be in them: the playlist then
+    has only what is in the video's own segments.
 
     At home, while `signin_at_home` is false, no request here and no stream address needs a token or an account. A
     clear stream's address never needs one at home.

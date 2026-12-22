@@ -1170,6 +1170,7 @@ Stream ids, URLs and credentials never reach the browser.
   addresses carry a token signed with server.json's key: one channel, viewer, 6 hours, while the device exists.
   `hub._REDACT` masks it. One that is not valid counts as none. `/client/v1/channels/<uid>/media-token` gives the same
   token before a play, for HLS and MPEG-TS (Kodi: a header would also go to the source's own audio addresses).
+  Those addresses can have the provider's login in them, so `h_stream_master` names them only for an admin (Channels DVR at home is one), never with a `t=` alone.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; the
   manifest is a 302 to a public address, never a private one. A manifest FastChannels serves itself (`manifest_own`, found
   when the channel is resolved) is not relayed, so its DRM streams are not named either. Errors name the step and the status, never the answer.

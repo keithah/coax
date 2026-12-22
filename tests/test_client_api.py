@@ -720,9 +720,25 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
             self.assertEqual(again[2], found)
             # A player that sends the header as well gets the same segment addresses.
             self.assertEqual(self.get(found[0], self.token)[1], again[1])
-        # The source's own rendition never gets coax's token.
-        self.assertIn('URI="%s"' % urllib.parse.urljoin(BRIDGE_URL, "a0.m3u8"), master)
         self.assertNotIn(self.token, master)
+
+    def test_the_sources_own_addresses_are_an_admins(self):
+        """They can have the provider's login in them."""
+        own = 'URI="%s"' % urllib.parse.urljoin(BRIDGE_URL, "a0.m3u8")
+        admin = self.login("Keith")[1]["token"]
+        with remote():
+            master = self.get("/stream/u1.m3u8?t=1", admin)[1]
+            self.assertIn(own, master)
+            self.assertNotIn(admin, master)
+            self.assertRegex(master, r"variant\.m3u8\?t=")   # and none of them gets coax's token
+            self.assertNotRegex(master, r"a0\.m3u8\?")
+            for path, token in (("/stream/u1.m3u8", self.token), ("/stream/u1.m3u8?t=1", self.token),
+                                ("/stream/u1.m3u8?t=" + self.mint(), None)):
+                status, master = self.get(path, token)
+                self.assertEqual((status, "EXT-X-MEDIA" in master, "AUDIO=" in master), (200, False, False), path)
+        for signs_in in (False, True):   # Channels DVR, which never signs in
+            self.store.update(lambda cfg: cfg.update(access={"require_signin_at_home": signs_in}))
+            self.assertIn(own, self.get("/stream/u1.m3u8")[1])
 
     def test_the_route_for_a_player_without_headers(self):
         """An address with its t= in it, HLS or MPEG-TS, before anything is tuned."""
