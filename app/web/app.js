@@ -241,7 +241,15 @@ function showWho(me) {
 }
 
 // The role comes first: it decides which pages there are and what may be asked.
-api.me().catch(() => ({})).then((me) => {
+async function whoAmI() {
+  for (;;) {
+    try { return await api.me(); } catch {
+      $("#main").innerHTML = `<div class="empty" role="status" style="padding:36px 16px"><h3>Could not reach coax</h3><p class="small">Trying again.</p></div>`;
+      await new Promise((done) => setTimeout(done, 3000));
+    }
+  }
+}
+whoAmI().then((me) => {
   if (me?.role) document.body.dataset.role = me.role;
   showWho(me || {});
   window.addEventListener("hashchange", route);

@@ -1743,6 +1743,19 @@ class RoleUiTests(unittest.TestCase):
         self.assertEqual(self.as_role("manager", script), self.as_role("admin", script))
         self.assertIn("settings", self.as_role("manager", script))
 
+    def test_nothing_starts_until_the_role_is_known(self):
+        app = web("app.js")
+        script = app[app.index("// The role comes first"):]
+        got = self.as_role(None, """const out = [], el = { innerHTML: "", querySelector: () => el };
+const $ = () => el, window = { addEventListener() {} }, setInterval = () => {}, setTimeout = (fn) => { out.push("wait", !!el.innerHTML); fn(); };
+let fails = 2;
+const api = { me: async () => { if (fails-- > 0) throw new Error("offline"); return { user: "Sam", role: "viewer" }; } };
+const showWho = (me) => out.push(me.user), route = () => out.push("route", can("manager")), health = () => out.push("health");
+const pollNotes = () => out.push("notes"), refreshNetwork = async () => out.push("network"), adoptZone = () => out.push("zone");
+%s
+setImmediate(() => console.log(JSON.stringify(out)));""" % script)
+        self.assertEqual(got, ["wait", True, "wait", True, "Sam", "route", False, "health"])
+
     def test_settings_has_access_for_an_admin_only(self):
         script = "let cfg = {};" + re.search(r"^const TABS = \[.*?^let tab", source("settings.js"), re.S | re.M).group(0)[:-len("let tab")] \
             + "console.log(JSON.stringify(TABS.map(([id]) => id)))"
