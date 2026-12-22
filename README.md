@@ -3269,17 +3269,18 @@ one addon instance is one coax lineup):
   indexes. Omitted bounds default to `[now−3h, now+3d)`; the window can be at most 14 days.
 - `GET /pvr/v1/capabilities` — `{"recorder":"none","recordings":false,"timers":false,"drm":<bool>}`: no recordings
   or timers in this version, and `drm` only reports whether a channel Kodi is actually offered (in an enabled
-  lineup, listed with its merged stream complete: manifest, license and an explicit license type) would be
-  handed a DRM block — a complete stream no offered channel references does not set it.
+  lineup, listed with its merged stream complete: manifest, license and license type, and a certificate for
+  FairPlay) would be handed a DRM block — a complete stream no offered channel references does not set it.
 
 The auth model is the same as `/stream`: from your home network (or Tailscale) no sign-in is needed; from outside,
 requests need a signed-in session and unsigned ones get `401`. A channel with complete DRM data (manifest, license,
-and a verified key system — Widevine for HLS or DASH) is handed to Kodi with the provider's own manifest and license,
-so Kodi plays it directly — those plays bypass coax's tuner accounting, failover and Status page (an accepted
-tradeoff, per channel); every other channel plays through coax as usual, and no channel is handed a DRM block
-without complete data. Kodi's addon translates the descriptor for both Omega and Piers; Widevine playback needs a
-Widevine CDM installed in Kodi on the device (Kodi ships or supports one on Android, and desktop builds need the
-platform CDM). The Kodi switch off in Settings, Outputs pauses all of this.
+and a verified key system: Widevine for HLS or DASH, or FairPlay for HLS when FastChannels also gives its certificate)
+is handed to Kodi with the provider's own manifest and license, so Kodi plays it directly — those plays bypass coax's
+tuner accounting, failover and Status page (an accepted tradeoff, per channel); every other channel plays through coax
+as usual, and no channel is handed a DRM block without complete data. Kodi's addon translates the descriptor for both
+Omega and Piers; Widevine playback needs a Widevine CDM installed in Kodi on the device (Kodi ships or supports one on
+Android, and desktop builds need the platform CDM). FairPlay plays only in Kodi Piers on Apple devices. The Kodi
+switch off in Settings, Outputs pauses all of this.
 
 ## GPU transcoding
 

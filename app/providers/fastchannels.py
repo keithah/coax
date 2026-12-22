@@ -684,6 +684,11 @@ def _catalog_drm(root, resolved):
         block["license_headers"] = {str(k): str(v) for k, v in headers.items()}
     if resolved.get("manifest_kind") == "dash":
         block["manifest_kind"] = "dash"
+    # Only beside FairPlay: Kodi would take the certificate for a Widevine service certificate.
+    if str(kind or "").strip().lower() == "fairplay":
+        for key in _FAIRPLAY_TEXT + ("unwrapper_params",):
+            if resolved.get(key):
+                block[key] = resolved[key]
     return block
 
 
@@ -810,6 +815,8 @@ _PAIRED, _UNFETCHABLE, _TRANSIENT = "paired", "unfetchable", "transient"
 # never retryable through this check.
 _DEFINITE_STATUSES = frozenset({401, 403, 404})
 _HTTP_STATUS_RE = re.compile(r"HTTP (\d{3})")
+# What AVPlayer needs beside the license address, as the preview names it ("unwrapper_params" too, a dict).
+_FAIRPLAY_TEXT = ("server_certificate", "server_certificate_url", "content_id", "req_data", "wrapper", "unwrapper")
 _HLS_KEY_RE = re.compile(r"^#EXT-X-(?:SESSION-)?KEY:(.+)$", re.IGNORECASE)
 _HLS_ATTR_RE = re.compile(r"([A-Z0-9-]+)=(\"[^\"]*\"|[^,]+)", re.IGNORECASE)
 _HLS_DRM_METHODS = frozenset({"SAMPLE-AES", "SAMPLE-AES-CTR", "SAMPLE-AES-CENC"})
@@ -965,7 +972,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
     except UnicodeError:
         raise ProviderError("FastChannels channel id cannot be encoded") from None
     data = _get_json(provider, _path, "FastChannels preview",
-                     params={"detect": 0}, deadline=deadline)
+                     params={"detect": 0, "fairplay": 1}, deadline=deadline)
     _down.pop(str(provider.get("id")), None)
     play = data.get("play_url") if isinstance(data, dict) else ""
     if not isinstance(play, str) or not play:
@@ -976,8 +983,9 @@ def resolve(provider, fc_id, deadline=None, gen=None):
     # Kodi handoff capture: the preview's manifest candidate as stored, its license URL, any type-ish field the
     # preview carries, and license/custom headers. When the preview carries no type, the manifest is inspected
     # anonymously (HLS master -> first variant, or DASH MPD) and Widevine is derived only when the manifest's key
-    # system is Widevine; app.pvr only emits complete DRM data. A license_url costs one bounded manifest read to
-    # establish pairing (see _manifest_paired).
+    # system is Widevine, FairPlay only when it is FairPlay and the preview names a certificate (without one the
+    # license_url is FC's Widevine proxy); app.pvr only emits complete DRM data. A license_url costs one bounded
+    # manifest read to establish pairing (see _manifest_paired). fairplay=1 asks for the FairPlay fields.
     preview_url = data.get("preview_url") if isinstance(data, dict) else ""
     if isinstance(preview_url, str) and preview_url:
         entry["preview_url"] = preview_url
@@ -992,12 +1000,24 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             headers = channel.get(key) if isinstance(channel.get(key), dict) else data.get(key)
             if isinstance(headers, dict) and headers:
                 entry[key] = {str(k): str(v) for k, v in headers.items()}
+        for key in _FAIRPLAY_TEXT:
+            value = _preview_text(data, channel, (key,))
+            if value:
+                entry[key] = value
+        params = channel.get("unwrapper_params")
+        if not isinstance(params, dict):
+            params = data.get("unwrapper_params")
+        if isinstance(params, dict) and params:
+            entry["unwrapper_params"] = {str(k): str(v) for k, v in params.items()}
         paired, types, manifest_kind = _manifest_paired(provider, entry.get("preview_url") or play, deadline)
         outcome = paired
         if manifest_kind == "dash" and paired == _PAIRED:
             entry["manifest_kind"] = "dash"
-        if paired == _PAIRED and not kind and "widevine" in types:
-            entry["license_type"] = "widevine"
+        if paired == _PAIRED and not kind:
+            if "widevine" in types:
+                entry["license_type"] = "widevine"
+            elif "fairplay" in types and (entry.get("server_certificate") or entry.get("server_certificate_url")):
+                entry["license_type"] = "fairplay"
         if outcome == _TRANSIENT:
             # No answer was reached (timeout/connection/5xx/deadline). The fresh
             # play_url/xmltv_id always stand. An earlier capture is kept only when it was
@@ -1034,7 +1054,8 @@ def resolve(provider, fc_id, deadline=None, gen=None):
                     # Same manifest, same (or no fresh) license: keep the proved set, the
                     # fresh preview's own fields winning where it carries them.
                     for key in ("preview_url", "license_url", "license_type", "license_headers",
-                                "custom_headers", "drm_unfetchable", "manifest_kind"):
+                                "custom_headers", "drm_unfetchable", "manifest_kind",
+                                "unwrapper_params") + _FAIRPLAY_TEXT:
                         if key in fresh:
                             entry[key] = fresh[key]
                         elif key in prior:

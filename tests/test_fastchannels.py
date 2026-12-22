@@ -906,12 +906,18 @@ class ResolveTests(unittest.TestCase):
         stored = fastchannels.load_state("p9")["resolved"]["2709"]
         self.assertIsInstance(stored.pop("captured_at"), float)
         self.assertEqual(stored, want)
-        self.assertEqual(self.previews()[0]["query"], {"detect": "0"})
+        self.assertEqual(self.previews()[0]["query"], {"detect": "0", "fairplay": "1"})
 
     # -- Kodi handoff capture (Plan A Task 5): raw preview fields, never a guessed type ----------------------------
 
     DRM_M3U8 = ('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="https://lic.example/x",KEYID=0x1\n'
                 '#EXTINF:6,\n/seg/x.ts\n')
+    FP_M3U8 = ('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,'
+               'URI="skd://asset-1",KEYFORMAT="com.apple.streamingkeydelivery"\n'
+               '#EXTINF:6,\n/seg/x.ts\n')
+    FAIRPLAY = {"server_certificate": "Q0VSVA==", "server_certificate_url": "https://lic.example/cert",
+                "content_id": "asset-1", "req_data": "UkVR", "wrapper": "cbcs", "unwrapper": "custom",
+                "unwrapper_params": {"path_data": "cGF0aA=="}}
     WV_M3U8 = ('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES-CTR,'
                'URI="data:text/plain;base64,AAAA",'
                'KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"\n'
@@ -952,6 +958,37 @@ class ResolveTests(unittest.TestCase):
         block = fastchannels._catalog_drm(self.fake.url, got)
         self.assertEqual((block["license_type"], block["license_url"]),
                          ("widevine", "https://lic.example/x"))
+
+    def test_resolve_derives_fairplay_only_with_a_certificate(self):
+        self.serve_preview()
+        self.serve_manifest(body=self.FP_M3U8)
+        self.assertNotIn("license_type", fastchannels.resolve(self.provider, "2709"))
+        for cert in ("server_certificate", "server_certificate_url"):
+            self.serve_preview(channel={cert: self.FAIRPLAY[cert]})
+            got = fastchannels.resolve(self.provider, "2709")
+            self.assertEqual((got["license_type"], got[cert]), ("fairplay", self.FAIRPLAY[cert]))
+
+    def test_fairplay_fields_reach_the_catalog_and_survive_a_transient_check(self):
+        self.serve_preview(channel=self.FAIRPLAY)
+        self.serve_manifest(body=self.FP_M3U8)
+        fastchannels.resolve(self.provider, "2709")
+        with patch.object(fastchannels, "_manifest_paired",
+                               return_value=(fastchannels._TRANSIENT, set(), "hls")):
+            self.serve_preview()        # the later preview names no FairPlay field at all
+            got = fastchannels.resolve(self.provider, "2709")
+        block = fastchannels._catalog_drm(self.fake.url, got)
+        self.assertEqual(block["license_type"], "fairplay")
+        self.assertEqual({k: block.get(k) for k in self.FAIRPLAY}, self.FAIRPLAY)
+
+    def test_a_widevine_block_never_carries_the_fairplay_certificate(self):
+        # Kodi reads server_certificate beside Widevine as the Widevine service certificate.
+        self.serve_preview(channel=self.FAIRPLAY)
+        self.serve_manifest(body=self.WV_M3U8 + self.FP_M3U8)
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["server_certificate"], "Q0VSVA==")
+        block = fastchannels._catalog_drm(self.fake.url, got)
+        self.assertEqual(block["license_type"], "widevine")
+        self.assertFalse(set(block) & set(self.FAIRPLAY))
 
     def test_resolve_follows_an_hls_master_to_its_first_variant(self):
         self.serve_preview()

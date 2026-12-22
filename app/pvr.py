@@ -98,9 +98,10 @@ def _direct_hls(cfg, lineup_id, output):
 # test_ref_carried_drm_data_counts / test_ref_only_drm_type_completes): the drm{} sub-keys ride the
 # ref's own "drm" dict (merged wholesale when the catalog stream has none), and every top-level key
 # _complete_drm reads off a stream -- drm_manifest_url, manifest_url, license_url, license_type,
-# drm_type, license_headers (M2 added drm_type; the rest were already merged).
+# drm_type, license_headers (M2 added drm_type; the rest were already merged), and the FairPlay fields.
+_FAIRPLAY_TEXT = ("server_certificate_url", "content_id", "req_data", "wrapper", "unwrapper")
 _REF_DRM_KEYS = ("drm_manifest_url", "manifest_url", "license_url", "license_type", "drm_type",
-                 "license_headers", "manifest_kind")
+                 "license_headers", "manifest_kind", "server_certificate", "unwrapper_params") + _FAIRPLAY_TEXT
 
 
 def _merged_stream(cfg, ch, catalog_lookup=None):
@@ -386,12 +387,10 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
     return out
 
 
-# Emittable DRM types, matching the Kodi addon's translator (widevine/playready/clearkey
-# only). FairPlay is deliberately absent: the addon treats it as unknown and falls back to a
-# plain (unplayable) DRM URL, so a fairplay-typed catalog stream must fall back here to the
-# bridge-clear TS instead of emitting an hls+drm descriptor the addon cannot play.
+# Emittable DRM types, matching the Kodi addon's translator. FairPlay plays only in AVPlayer
+# (Kodi Piers on Apple devices) and only with a certificate, see _complete_drm.
 KEY_SYSTEMS = {"widevine": "com.widevine.alpha", "playready": "com.microsoft.playready",
-               "clearkey": "org.w3.clearkey"}
+               "clearkey": "org.w3.clearkey", "fairplay": "com.apple.fps"}
 
 
 def _drm_kind(stream, manifest):
@@ -408,9 +407,8 @@ def _drm_kind(stream, manifest):
 def _complete_drm(stream):
     """(manifest_url, wire drm block) when a catalog stream carries complete DRM data, else None.
 
-    Complete means a manifest URL, a license URL and an explicit license type with a known
-    key system - the type is never derived or guessed (per-channel derivation is unverified
-    until the deferred FC capture lands, so production catalogs qualify nowhere today).
+    Complete means a manifest URL, a license URL and a license type with a known key system
+    (never guessed here), and for FairPlay a server_certificate or server_certificate_url.
     Optional wire fields are emitted only when the catalog carries them.
     """
     if not isinstance(stream, dict):
@@ -422,6 +420,10 @@ def _complete_drm(stream):
     kind = str(drm.get("license_type") or drm.get("type") or stream.get("license_type")
                or stream.get("drm_type") or "").strip().lower()
     if not manifest or not license_url or kind not in KEY_SYSTEMS:
+        return None
+    certificate = drm.get("server_certificate") or stream.get("server_certificate")
+    if kind == "fairplay" and not (certificate or drm.get("server_certificate_url")
+                                   or stream.get("server_certificate_url")):
         return None
     wire = {"type": kind, "key_system": KEY_SYSTEMS[kind], "license_url": str(license_url)}
     headers = drm.get("license_headers") or stream.get("license_headers")
@@ -436,6 +438,16 @@ def _complete_drm(stream):
     for key in ("server_certificate", "init_data"):
         if drm.get(key):
             wire[key] = str(drm[key])
+    if kind == "fairplay":
+        if certificate:
+            wire["server_certificate"] = str(certificate)
+        for key in _FAIRPLAY_TEXT:
+            value = drm.get(key) or stream.get(key)
+            if value:
+                wire[key] = str(value)
+        params = drm.get("unwrapper_params") or stream.get("unwrapper_params")
+        if isinstance(params, dict) and params:
+            wire["unwrapper_params"] = {str(k): str(v) for k, v in params.items()}
     return str(manifest), wire
 
 
@@ -471,8 +483,8 @@ def capabilities(cfg, catalogs=None):
     A complete-DRM stream sitting in a provider catalog but
     referenced by NO channel deliberately does not count: the capability must describe what
     Kodi will actually be offered, and scanning every enabled provider's whole catalog on
-    each capabilities call was unbounded work for a stream nobody can tune. FairPlay never
-    counts: it is not in the emittable KEY_SYSTEMS map. Game channels count too: they are
+    each capabilities call was unbounded work for a stream nobody can tune. FairPlay
+    counts only with its certificate (_complete_drm). Game channels count too: they are
     offered by channels() from app.sports.channels (never in cfg["channels"]), so a lineup
     that carries games can hand Kodi one.
     Deferred: Option 2 coax-proxied short manifest/license URLs, if ever needed.

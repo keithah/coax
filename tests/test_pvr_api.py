@@ -758,7 +758,7 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
         # M1/P3: stream_desc emits DRM for any provider's complete catalog stream when a
         # channel's main ref points at it, so the capability counts any enabled provider
         # -- not only FastChannels -- through the channel-ref merged stream. The known-type
-        # predicate is the same _complete_drm map (fairplay does not count, see item 7 tests).
+        # predicate is the same _complete_drm map (fairplay without a certificate does not count).
         complete = [{"stream_id": "9", "drm": dict(COMPLETE_DRM)}]
         fc_on = [{"id": "fc1", "type": "fastchannels", "enabled": True}]
         fc_ch = {"id": 1, "uuid": "u1", "streams": [{"provider": "fc1", "stream_id": "9"}]}
@@ -833,10 +833,11 @@ class PvrPureCapabilitiesTests(unittest.TestCase):
         streams = [{"stream_id": "9", "drm_manifest_url": COMPLETE_DRM["manifest_url"],
                     "license_url": COMPLETE_DRM["license_url"], "license_type": "widevine"}]
         self.assertTrue(self._channel_ref_caps(fc_on, {"fc1": streams}, ch))
-        # FairPlay is not an emittable known type (the Kodi addon translator treats it as
-        # unknown), so even top-level complete FairPlay data must not count.
+        # FairPlay counts only with its certificate.
         streams[0]["license_type"] = "fairplay"
         self.assertFalse(self._channel_ref_caps(fc_on, {"fc1": streams}, ch))
+        streams[0]["server_certificate_url"] = "https://lic.example/cert"
+        self.assertTrue(self._channel_ref_caps(fc_on, {"fc1": streams}, ch))
 
     def test_partial_catalog_drm_blocked_ref_completion_does_not_count(self):
         # The merge stream_desc emits with fills a catalog stream's missing fields from
@@ -933,11 +934,23 @@ class PvrStreamDescTests(unittest.TestCase):
             self.assertEqual(d["kind"], "dash")
             self.assertEqual(d["drm"]["type"], "widevine")
 
-    def test_fairplay_drm_falls_back_to_bridge_clear_ts(self):
-        # FairPlay alignment: the Kodi addon translator treats fairplay as unknown and would
-        # emit a plain fallback for a DRM URL it cannot play, so coax must not emit fairplay
-        # as a known DRM type at all. A fairplay-typed catalog stream falls back to the
-        # bridge-clear TS (no drm block), exactly like incomplete DRM data.
+    def test_fairplay_with_a_certificate_emits_the_avplayer_fields(self):
+        fields = {"server_certificate_url": "https://lic.example/cert", "content_id": "asset-1",
+                  "req_data": "UkVR", "wrapper": "cbcs", "unwrapper": "custom",
+                  "unwrapper_params": {"path_data": "cGF0aA=="}}
+        want = {"type": "fairplay", "key_system": "com.apple.fps", "license_url": COMPLETE_DRM["license_url"],
+                "license_headers": {"X-Key": "v"}, **fields}
+        drm = {**COMPLETE_DRM, "license_type": "fairplay"}
+        in_catalog = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]),
+                               catalog={("fc1", "9"): {"stream_id": "9", "drm": {**drm, **fields}}})
+        on_the_ref = self.desc(self.ch([{"provider": "fc1", "stream_id": "9", **fields}]),
+                               catalog={("fc1", "9"): {"stream_id": "9", "drm": drm}})
+        for d in (in_catalog, on_the_ref):
+            self.assertEqual((d["kind"], d["url"]), ("hls", COMPLETE_DRM["manifest_url"]))
+            self.assertEqual(d["drm"], want)
+
+    def test_fairplay_without_a_certificate_falls_back_to_bridge_clear_ts(self):
+        # AVPlayer needs the certificate: incomplete FairPlay data plays the bridge-clear TS (no drm block).
         catalog = {("fc1", "9"): {"stream_id": "9",
                                    "drm": {**COMPLETE_DRM, "license_type": "fairplay"}}}
         d = self.desc(self.ch([{"provider": "fc1", "stream_id": "9"}]), catalog=catalog)
