@@ -80,6 +80,20 @@ class UiPageTests(unittest.TestCase):
         self.assertIn("Original format", got[1])
         self.assertNotIn("Converting", got[1])
 
+    def test_a_drm_play_card(self):
+        js = source("status.js")
+        fn = re.search(r"^const DRM_NAMES = .*?^function drmCardInner\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = ("const esc = (s) => String(s).replaceAll('<', '&lt;'); const icon = () => ''; const viewerAbout = () => '';"
+                 "const fmtDuration = (s) => s + ' s';")
+        play = {"key": "Sam~d1", "channel": "Cat <Courtroom>", "user": "Sam", "device": "Den TV", "client_ip": "192.168.1.9",
+                "system": "fairplay", "seconds": 65}
+        got = run(stubs + fn + "console.log(JSON.stringify([drmCardInner(%s), drmCardInner(%s)]))"
+                  % (json.dumps(play), json.dumps(dict(play, device=""))))
+        for part in ("Cat &lt;Courtroom>", "Sam · Den TV", "192.168.1.9", "65 s", "FairPlay key", ">direct (DRM)<"):
+            self.assertIn(part, got[0])
+        self.assertNotIn("data-stop", got[0])
+        self.assertIn(">Sam<", got[1])
+
     def test_live_channels_leave_out_browser_watches(self):
         js = source("status.js")
         expr = re.search(r'kpi\("Live channels", fmtInt\((.*?)\), "channels"', js).group(1)

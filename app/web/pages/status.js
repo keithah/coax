@@ -93,6 +93,7 @@ async function poll() {
   }
   // Video on demand plays hold a line like a tune: each one gets a card beside the channels.
   const plays = s.vod_plays || [];
+  const direct = s.drm_plays || [];   // played from the source itself: no line, and no bytes coax could count
   for (const x of plays) {
     const key = vkey(x);
     // Averaged over the last minute: a player that reads ahead in bursts (Native Player) and then plays from its
@@ -107,7 +108,7 @@ async function poll() {
     while (h.length > SPARK_N) h.shift();
     history.set(key, h);
   }
-  const viewers = countViewers(sessions, plays, dvrPlays);
+  const viewers = countViewers(sessions, [...plays, ...direct], dvrPlays);
   const total = sessions.reduce((a, x) => a + (Number(x.bitrate_bps) || (history.get(skey(x)) || []).slice(-1)[0] || 0), 0)
     + plays.reduce((a, x) => a + ((history.get(vkey(x)) || []).slice(-1)[0] || 0), 0);
   const lines = s.lines || [];
@@ -119,8 +120,8 @@ async function poll() {
     kpi("Line slots", `${used}<span class="faint" style="font-size:16px"> / ${cap}</span>`, "gauge", `${lines.length} line${lines.length === 1 ? "" : "s"}`),
     kpi("Throughput", fmtRate(total), "signal", `up ${fmtDuration(s.uptime)}${s.hub_running === false ? " · hub stopped" : ""}`),
   ].join("");
-  shown = { sessions, plays };
-  drawSessions(sessions, plays);
+  shown = { sessions, plays, direct };
+  drawSessions(sessions, plays, direct);
   drawLines(lines);
   drawRefresh(s.refresh || {});
   } finally { if (gen === pollGen) pollBusy = false; }   // an older mount's poll never frees its successor's flag
@@ -148,10 +149,10 @@ function countViewers(sessions, plays, dvr) {
     return a + viewerRows(x, mine[i]).length;
   }, left.length + plays.length);
 }
-function drawSessions(sessions, plays = []) {
+function drawSessions(sessions, plays = [], direct = []) {
   const el = $("#sessions", root);
   const { mine, left } = joinPlays(sessions, dvrPlays);
-  if (!sessions.length && !plays.length && !left.length) {
+  if (!sessions.length && !plays.length && !direct.length && !left.length) {
     el.style.gridTemplateColumns = "minmax(0, 1fr)";
     el.innerHTML = `<div class="card">${emptyState({ art: "signal", title: "Nothing is playing", text: "When a client tunes a channel or plays a movie or episode on demand, it appears here with its viewer, line and throughput." })}</div>`;
     return;
@@ -160,6 +161,7 @@ function drawSessions(sessions, plays = []) {
   if (!el.querySelector(".session-card")) el.innerHTML = "";
   const cards = [
     ...plays.map((x) => { const key = vkey(x); return [key, "vod-card", vodCardInner(x, key)]; }),
+    ...direct.map((x) => [`drm~${x.key}`, "vod-card", drmCardInner(x)]),
     ...sessions.map((x, i) => { const key = skey(x); return [key, "", cardInner(x, key, mine[i])]; }),
     ...left.map((x) => [`dvr~${x.key}`, "dvr-card", dvrInner(x)]),
   ];
@@ -247,6 +249,18 @@ function vodCardInner(x, key) {
     ${viewerAbout(x.client_host, x.client_location).replace('class="faint viewer-about"', 'class="faint small viewer-about"')}
     <div class="row row-wrap" style="gap:6px"><span class="badge badge-copper" title="Played from the provider's on demand library">On demand</span>${x.converting ? `<span class="badge badge-info" title="coax's Plex server converts this title for the viewer's app">Converting${x.encoder ? ` · ${esc(x.encoder)}` : ""}</span>` : `<span class="badge" title="Sent as the provider has it, not converted"><span class="dot" style="opacity:.5"></span>Original format</span>`}<span class="badge badge-info" title="Each play uses one of the provider's connections while it plays, seeking included">Uses 1 connection${x.line_name ? ` on ${esc(x.line_name)}` : ""}</span>${x.streaming ? "" : `<span class="badge" title="Paused or between seeks: the connection is kept for a few seconds">Idle</span>`}</div>
     <div class="row" style="justify-content:space-between;gap:8px"><span class="faint small">${fmtBytes(x.sent)} sent</span>${stopVodButton(x)}</div>`;
+}
+const DRM_NAMES = { fairplay: "FairPlay", widevine: "Widevine" };
+function drmCardInner(x) {
+  return `<div class="head"><span class="vod-icon" aria-hidden="true">${icon("signal")}</span><div style="min-width:0;flex:1"><div class="title ellip" data-pop="${esc(x.channel)}">${esc(x.channel)}</div>
+      <div class="faint small ellip">${esc([x.user, x.device].filter(Boolean).join(" · "))}</div></div>
+</div>
+    <div class="session-stats">
+      <div><div class="stat-label">Viewer</div><div class="stat-value num" style="font-size:15px">${esc(x.client_ip)}</div></div>
+      <div><div class="stat-label">Playing for</div><div class="stat-value">${fmtDuration(x.seconds)}</div></div>
+    </div>
+    ${viewerAbout(x.client_host, x.client_location).replace('class="faint viewer-about"', 'class="faint small viewer-about"')}
+    <div class="row row-wrap" style="gap:6px"><span class="badge badge-copper" title="The player gets the video from the source itself, with its ${DRM_NAMES[x.system]} key through coax. It uses no provider line. It leaves this page 2 minutes after its last key">direct (DRM)</span></div>`;
 }
 function stopVodButton(x) {
   return `<button type="button" class="btn btn-sm btn-danger" data-stop="vod" data-ip="${esc(x.client_ip)}" data-p="${esc(x.provider_id)}" data-k="${esc(x.kind)}" data-i="${esc(x.item_id)}" data-n="${esc(x.name)}">Stop stream</button>`;
@@ -549,7 +563,7 @@ async function pollDvr(force = false) {
   const on = !!d?.enabled;
   $("#dvrCard", root).hidden = !on;
   dvrPlays = on ? d.now_playing || [] : [];
-  if (shown) drawSessions(shown.sessions, shown.plays);
+  if (shown) drawSessions(shown.sessions, shown.plays, shown.direct);
   if (!on) { $("#dvrNote", root).textContent = ""; return; }
   $("#dvrNote", root).textContent = d.stale ? `Channels DVR is not answering${d.at ? `, last read ${fmtAgo(new Date(d.at * 1000).toISOString())}` : ""}` : "";
   const body = dvrCardHtml(d), el = $("#dvrBody", root);

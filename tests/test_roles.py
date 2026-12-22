@@ -112,7 +112,8 @@ MATRIX = {
         "GET /livetv/main.m3u", "GET /vod/p1/m/7.mkv", "GET /api/devices", "PUT /api/devices/abc",
         "GET /client/v1/me", "POST /client/v1/logout", "GET /client/v1/profiles", "POST /client/v1/profiles/select",
         "POST /client/v1/link/approve", "GET /client/v1/lineups", "GET /client/v1/lineups/main/channels",
-        "GET /client/v1/lineups/main/epg", "GET /client/v1/capabilities",
+        "GET /client/v1/lineups/main/epg", "GET /client/v1/capabilities", "GET /client/v1/drm/1/widevine/manifest",
+        "GET /client/v1/drm/1/fairplay/certificate", "POST /client/v1/drm/1/fairplay/license",
         "PUT /api/users/Sam/pin", "DELETE /api/users/Sam/pin",   # its own; an admin any (tests/test_client_api.py)
         "DELETE /api/devices/abc"],         # its own devices only (tests/test_devices.py)
     "manager": [

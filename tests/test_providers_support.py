@@ -75,6 +75,10 @@ class FakeProvider:
                     body = raw
                 self._answer({"method": "PATCH", "key": parsed.path, "body": body}, parsed.path)
 
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self._answer({"method": "POST", "key": self.path, "body": body, "headers": dict(self.headers)}, self.path)
+
             def log_message(self, *args):
                 pass
 

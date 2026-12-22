@@ -32,6 +32,7 @@ from app import audit
 from app import auth as authmod
 from app import clientapi
 from app import config as configmod
+from app import drmrelay
 from app import ondemand
 from app import viewers
 
@@ -74,6 +75,7 @@ MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/vod/", "
 XC_PATHS = ("/player_api.php", "/get.php", "/xmltv.php")
 HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   # the first lineup, typed without a path
 XC_LIVE = r"/live/([^/]{1,200})/([^/]{1,200})/(\d+)(?:\.ts)?"
+DRM_LICENSE = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/license"   # a player's raw key request, no change
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
                "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve")
@@ -288,6 +290,7 @@ class App:
         self.dvr = None             # app.channels_dvr.Syncer, set by main (created on demand otherwise)
         self.vod = None             # app.vod.Library, set by main
         self.vod_plays = None       # app.vodproxy.Plays, set by main
+        self.drm = drmrelay.Relay()
         self.plex = None            # app.plexserver.server.PlexService, set by main
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
@@ -1300,6 +1303,9 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/channels", "h_client_channels", "viewer"),
         ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_client_epg", "viewer"),
         ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
+        ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
+        ("GET", r"/client/v1/drm/([0-9]{1,10})/fairplay/certificate", "h_client_drm_certificate", "viewer"),
+        ("POST", DRM_LICENSE, "h_client_drm_license", "viewer"),
         ("GET", r"/api/audit", "h_audit", "admin"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
@@ -1642,7 +1648,8 @@ class Handler(BaseHTTPRequestHandler):
                 if path.startswith("/internal/") and (self.server.tunnel or
                                                       self.client_address[0] not in LOCAL_ADDRESSES):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
-                routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS
+                routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \
+                    and not re.fullmatch(DRM_LICENSE, path)
                 self._check_role(name, role)
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
@@ -1723,10 +1730,11 @@ class Handler(BaseHTTPRequestHandler):
         if site not in ("", "same-origin", "none") or (site != "same-origin" and origin and not self._own_origin(origin)):
             self.close_connection = True   # the body is left unread
             raise ApiError(403, "cross-site request refused")
-        # The one multipart route: POST /api/dvr/backups/restore/upload carries a form-data
-        # body (a backup zip), so the JSON-body rule below does not apply to exactly that
-        # method+path. The cross-site checks above still apply, everywhere.
-        if self.command == "POST" and urllib.parse.urlsplit(self.path).path == "/api/dvr/backups/restore/upload":
+        # Two routes take no JSON: POST /api/dvr/backups/restore/upload carries a form-data
+        # body (a backup zip) and a DRM license call the player's raw key request, so the JSON-body
+        # rule below does not apply to exactly those. The cross-site checks above still apply, everywhere.
+        path = urllib.parse.urlsplit(self.path).path
+        if self.command == "POST" and (path == "/api/dvr/backups/restore/upload" or re.fullmatch(DRM_LICENSE, path)):
             return
         kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if (self.headers.get("Content-Length") or "0").strip() != "0" and kind != "application/json":
@@ -1764,17 +1772,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send_bytes(status, (message + "\n").encode("utf-8"), "text/plain; charset=utf-8",
                              {"Cache-Control": "no-store"})
 
-    def _body(self, limit=None):
+    def _raw_body(self, limit=None):
         length = self.headers.get("Content-Length")
         if not length:
-            return {}
+            return b""
         try:
             length = int(length)
         except ValueError:
             raise bad_request("invalid Content-Length")
         if length < 0 or length > (limit or MAX_BODY):
             raise ApiError(413, "request body is too large")
-        raw = self.rfile.read(length)
+        return self.rfile.read(length)
+
+    def _body(self, limit=None):
+        raw = self._raw_body(limit)
         if not raw.strip():
             return {}
         try:
@@ -2106,6 +2117,54 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_capabilities(self):
         return clientapi.capabilities(self.app.store.get(), self.app.catalogs)
+
+    def _drm_source(self, uid, system):
+        """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404."""
+        pvr, cfg = lazy("app.pvr"), self.app.store.get()
+        found = pvr.listed_channel(cfg, int(uid), lazy("app.guide.output"))
+        if found is None:
+            raise not_found("unknown channel %s" % uid)
+        source = pvr.drm_source(cfg, found[0])
+        addresses = source and drmrelay.addresses(*source, system)
+        if not addresses:
+            raise not_found("this channel is not available with %s" % system)
+        return (found[1], *source, addresses)
+
+    def _drm_play(self, uid, channel, system):
+        self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
+
+    def h_client_drm_manifest(self, uid, system):
+        channel, provider, _entry, found = self._drm_source(uid, system)
+        try:
+            url = self.app.drm.manifest(provider, found)
+        except drmrelay.RelayError as exc:
+            raise ApiError(502, str(exc))
+        self._drm_play(uid, channel, system)
+        self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
+
+    def h_client_drm_certificate(self, uid):
+        _channel, provider, entry, found = self._drm_source(uid, "fairplay")
+        try:
+            body = self.app.drm.certificate(provider, entry, found)
+        except drmrelay.RelayError as exc:
+            raise ApiError(502, str(exc))
+        self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
+
+    def h_client_drm_license(self, uid, system):
+        try:
+            key_request = self._raw_body(drmrelay.MAX_KEY_REQUEST)   # read before any refusal: the connection lives on
+            if not key_request:
+                raise bad_request("send the player's key request as the body, with its Content-Length")
+        except ApiError:
+            self.close_connection = True   # the body is left unread
+            raise
+        channel, provider, _entry, found = self._drm_source(uid, system)
+        try:
+            body = self.app.drm.license(provider, found, key_request)
+        except drmrelay.RelayError as exc:
+            raise ApiError(502, str(exc))
+        self._drm_play(uid, channel, system)
+        self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
     def h_client_link_approve(self):
         """Link the device that shows user_code to the caller's account. A browser at home has no account (it is
@@ -7513,12 +7572,14 @@ class Handler(BaseHTTPRequestHandler):
         for s in sessions:
             if s.get("kind") != "watch" and watching.get(s.get("channel_id")):
                 s["watchers"] = [dict(w, **viewers.describe(w["ip"])) for w in watching[s["channel_id"]]]
-        for p in plays:
+        direct = self.app.drm.plays()
+        for p in plays + direct:
             seen = viewers.describe(p.get("client_ip"))
             if seen:
                 p.update(client_host=seen.get("host"), client_location=seen.get("location"))
         return {
             "vod_plays": plays,
+            "drm_plays": direct,
             "uptime": round(time.time() - self.app.started, 1),
             "hub_running": hub is not None,
             "sessions": sessions,

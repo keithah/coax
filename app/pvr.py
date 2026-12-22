@@ -183,6 +183,29 @@ def relay_drm(provider, entry):
     return out
 
 
+def drm_source(cfg, ch, fc_states=None):
+    """(provider, "resolved" entry) of the channel's main stream in the FastChannels state, what relay_drm reads. None
+    when the main stream is another provider's. fc_states: see stream_descs."""
+    refs, providers = _refs(cfg, ch)
+    provider = providers[refs[0]["provider"]] if refs else {}
+    if provider.get("type") != "fastchannels":
+        return None
+    fc_states = {} if fc_states is None else fc_states
+    if provider["id"] not in fc_states:
+        fc_states[provider["id"]] = importlib.import_module("app.providers.fastchannels").load_state(provider["id"])
+    return provider, fc_states[provider["id"]]["resolved"].get(str(refs[0].get("stream_id"))) or {}
+
+
+def listed_channel(cfg, uid, output=None):
+    """(channel, name) of a uid some lineup lists, by the same list channels() answers with, else None."""
+    output = _output(output)
+    for lineup in cfg.get("lineups") or []:
+        for ch, _number, name in output.numbered(cfg, lineup["id"]):
+            if channel_uid(ch, output) == uid:
+                return ch, name
+    return None
+
+
 def _drm_only(provider, ref, catalog_lookup):
     """Whether the hub cannot play this stream because it is encrypted. A bridged one is clear."""
     if provider.get("type") == "fastchannels" and str(ref.get("stream_id")) in \
@@ -203,13 +226,9 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
     base = (base_url or "").rstrip("/")
     refs, providers = _refs(cfg, ch)
     out = []
-    if refs and providers[refs[0]["provider"]].get("type") == "fastchannels":
-        provider = providers[refs[0]["provider"]]
-        fc_states = {} if fc_states is None else fc_states
-        if provider["id"] not in fc_states:
-            fc_states[provider["id"]] = importlib.import_module("app.providers.fastchannels").load_state(provider["id"])
-        entry = fc_states[provider["id"]]["resolved"].get(str(refs[0].get("stream_id"))) or {}
-        for system, (kind, wire) in relay_drm(provider, entry).items():
+    source = drm_source(cfg, ch, fc_states)
+    if source is not None:
+        for system, (kind, wire) in relay_drm(*source).items():
             relay = "%s/client/v1/drm/%d/%s/" % (base, channel_uid(ch, output), system)
             drm = {"type": system, "key_system": wire["key_system"], "manifest_url": relay + "manifest"}
             if system == "fairplay":
