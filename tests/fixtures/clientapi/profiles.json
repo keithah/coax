@@ -1,0 +1,12 @@
+[
+  {
+    "name": "Keith",
+    "role": "admin",
+    "pin": true
+  },
+  {
+    "name": "Sam",
+    "role": "viewer",
+    "pin": false
+  }
+]

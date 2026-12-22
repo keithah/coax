@@ -27,7 +27,8 @@ def record(data_dir, event, user, ip, via, **fields):
     if "name" in fields:
         fields["name"] = str(fields["name"])[:64]
     entry.update(fields)
-    line = json.dumps(entry, ensure_ascii=False) + "\n"
+    # ascii: a lone surrogate in a device's name cannot be written as UTF-8, and its record would be lost
+    line = json.dumps(entry, ensure_ascii=True) + "\n"
     path = _path(data_dir)
     try:
         with _lock:

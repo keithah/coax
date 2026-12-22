@@ -1,0 +1,608 @@
+# The contract coax's client apps build against. tests/fixtures/clientapi holds a recorded answer of each request.
+openapi: 3.1.0
+info:
+  title: coax client API
+  version: "1"
+  description: |
+    One token per device. POST /client/v1/login or a link returns it once; every later request sends it as
+    `Authorization: Bearer <token>`. It has no expiry. It ends on a logout, when the device is revoked, when the
+    account's password or role changes or the account is deleted (its profile's or that of the account it was
+    signed in with, which a linked TV shares with the device that approved it), and after 180 days without use.
+
+    A request with a token that is not valid gets a 401 on every route, the open ones included, so send no
+    Authorization header to `/client/v1/server`, `/client/v1/login`, `/client/v1/link/start` and
+    `/client/v1/link/poll`.
+
+    A clear stream's address (`kind` hls or ts) takes the same header. For a player that cannot send it with every
+    request (AirPlay), ask an hls address with the header and `?t=1`: the playlists then carry a `t=` of their own in
+    every variant, init and segment address, and those need no header. It is good for that channel only, for 6 hours
+    and as long as the device is signed in. A playlist or segment that is asked for again and again when the 6 hours end
+    goes on, until nothing asks with its `t=` for 2 minutes: then load the address with `?t=1` again. Treat it as a secret.
+    `/client/v1/channels/{uid}/media-token` gives one before anything plays: add it to a clear address of either kind.
+
+    An hls playlist can name audio and subtitle addresses of the source itself. A player that sends its headers with
+    every request would send them the device's token, so give it a `t=` and no header. For any role but admin, and with
+    a `t=` alone, an address with the provider's login in it is left out.
+
+    At home, while `signin_at_home` is false, no request here and no stream address needs a token or an account. A
+    clear stream's address never needs one at home.
+
+    Every error is JSON: `{"error": "<what went wrong>"}`. Ignore keys you do not know: new ones can be added.
+servers:
+  - url: http://coax.local:7780
+security:
+  - device: []
+paths:
+  /client/v1/server:
+    get:
+      summary: Which server this is. Ask it before showing a sign-in form.
+      security: []
+      responses:
+        "200":
+          description: The server.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Server"}
+  /client/v1/login:
+    post:
+      summary: Sign in with an account's name and password, and make this device's token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, password, device_name, kind]
+              properties:
+                name: {type: string}
+                password: {type: string}
+                device_name: {type: string, minLength: 1, maxLength: 64, description: "Shown in the account's list of devices."}
+                kind: {$ref: "#/components/schemas/Kind"}
+      responses:
+        "200":
+          description: Signed in.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, device_id, user, role]
+                properties:
+                  token: {type: string, description: "Returned this once. Keep it in the platform's secure storage."}
+                  device_id: {type: string}
+                  user: {type: string, description: "The account's name as it is stored."}
+                  role: {$ref: "#/components/schemas/Role"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403":
+          description: The server has no accounts yet, or the account has no role that can sign in.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429":
+          description: Ten failed sign-ins from this address in 15 minutes.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503":
+          description: The server cannot read its accounts file. Nobody can sign in until its owner restores it.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /client/v1/logout:
+    post:
+      summary: End this device's token.
+      responses:
+        "200":
+          description: Signed out. An empty object.
+          content:
+            application/json:
+              schema: {type: object}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+  /client/v1/me:
+    get:
+      summary: Who this request is from.
+      responses:
+        "200":
+          description: The account and the device.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, role, device, home]
+                properties:
+                  user: {type: string, description: "\"local\" for a request at home without a token."}
+                  role: {$ref: "#/components/schemas/Role"}
+                  device:
+                    description: Null for a request without a token.
+                    oneOf:
+                      - type: "null"
+                      - type: object
+                        required: [id, name, kind]
+                        properties:
+                          id: {type: string}
+                          name: {type: string}
+                          kind: {$ref: "#/components/schemas/Kind"}
+                  home: {type: boolean, description: "The request came from the home network or Tailscale."}
+        "401": {$ref: "#/components/responses/Error"}
+  /client/v1/profiles:
+    get:
+      summary: The accounts a "Who's watching" screen lists.
+      description: |
+        Asked with a device's token, or without one at home while `signin_at_home` is false.
+      security: [{device: []}, {}]
+      responses:
+        "200":
+          description: Every account.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [name, role, pin]
+                  properties:
+                    name: {type: string}
+                    role: {$ref: "#/components/schemas/Role"}
+                    pin: {type: boolean, description: "True: switching to it needs its PIN."}
+        "401": {$ref: "#/components/responses/Error"}
+  /client/v1/profiles/select:
+    post:
+      summary: Switch this device to another profile, or at home get its first token.
+      description: |
+        With a token the device keeps it and becomes that profile. Opened with its PIN, it has the profile's role. A
+        profile without a PIN never gives more than the role the device was signed in with, and one above that is
+        refused, except the profile the device was signed in with. `role` in the answer is what the device can do as it; a changed PIN has to be sent again. Without a
+        token, at home while `signin_at_home` is false, it makes a device and returns its token. An admin can set that
+        such a device is a viewer, whatever the profile, unless its PIN is sent: read `role`.
+      security: [{device: []}, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string}
+                pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Required when the profile has one. A manager's or an admin's has at least 6 digits."}
+                device_name: {type: string, minLength: 1, maxLength: 64, description: "For a new device only."}
+                kind:
+                  description: For a new device only. Default home.
+                  $ref: "#/components/schemas/Kind"
+      responses:
+        "200":
+          description: The device is this profile now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device_id, user, role]
+                properties:
+                  token: {type: string, description: "For a new device only, returned this once."}
+                  device_id: {type: string}
+                  user: {type: string}
+                  role: {$ref: "#/components/schemas/Role"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403":
+          description: The PIN is missing or wrong, or the profile has none and is above what this device can be. The token stays valid.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: No such profile.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429":
+          description: Ten wrong PINs in 15 minutes from this address, from devices of this device's account, or for this profile.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /client/v1/link/start:
+    post:
+      summary: "Link a TV without typing a password: get a code to show on the screen."
+      description: |
+        Show `user_code` and the page to type it on, `<server>/link.html`. Upper case and a space in the middle are
+        fine to show. A QR code of `<server>/link.html?code=<user_code>` opens that page with the code filled in; use
+        an address the phone can reach, and put nothing else in it. Never show or log `device_code`. A restart of coax drops the codes: a poll then says `expired`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_name, kind]
+              properties:
+                device_name: {type: string, minLength: 1, maxLength: 64, description: "Shown to whoever types the code."}
+                kind: {$ref: "#/components/schemas/Kind"}
+      responses:
+        "200":
+          description: The codes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device_code, user_code, expires_in, interval]
+                properties:
+                  device_code: {type: string, description: "For /client/v1/link/poll only."}
+                  user_code: {type: string, minLength: 6, maxLength: 6, description: "Letters and digits, none that look alike."}
+                  expires_in: {type: integer, description: "Seconds until both codes end."}
+                  interval: {type: integer, description: "Seconds to wait between polls."}
+        "400": {$ref: "#/components/responses/Error"}
+        "403":
+          description: The server has no accounts yet.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429":
+          description: Ten codes from this address in 15 minutes, 3 of its devices waiting, or 200 devices in all.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503":
+          description: The server cannot read its accounts file. Nobody can sign in until its owner restores it.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /client/v1/link/poll:
+    post:
+      summary: Ask whether the code was typed yet. The first answer after that has the token, once.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_code]
+              properties:
+                device_code: {type: string}
+      responses:
+        "200":
+          description: A status while there is no token, else the token.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [status]
+                    properties:
+                      status:
+                        type: string
+                        enum: [pending, slow_down, expired]
+                        description: |
+                          `slow_down`: asked before `interval` was over; wait and ask again. `expired`: start again.
+                  - type: object
+                    required: [token, device_id, user, role]
+                    properties:
+                      token: {type: string, description: "Returned this once. Keep it in the platform's secure storage."}
+                      device_id: {type: string}
+                      user: {type: string}
+                      role: {$ref: "#/components/schemas/Role"}
+        "400": {$ref: "#/components/responses/Error"}
+  /client/v1/link/approve:
+    post:
+      summary: "Link the TV that shows this code to the caller's account."
+      description: |
+        Asked with a device's token, by the web page `/link.html`, or without a token at home while `signin_at_home` is
+        false. A code works once. A device above the role it signed in with, by a PIN, links one that loses that role
+        with it when the PIN changes: read `role` at `/client/v1/me`. Without a token and without a PIN the TV is a viewer when
+        an admin has set that (see `/client/v1/profiles/select`).
+      security: [{device: []}, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_code]
+              properties:
+                user_code: {type: string, description: "As typed: case, spaces and dashes do not matter."}
+                role:
+                  description: The most the TV can do. At most, and by default, the caller's own role or what the named account gives here.
+                  $ref: "#/components/schemas/Role"
+                name: {type: string, description: "The account the TV gets. Required without a sign-in at home, else ignored."}
+                pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Required when `name` is used and that account has one. A manager's or an admin's has at least 6 digits."}
+      responses:
+        "200":
+          description: The TV gets its token at its next poll.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device_name, kind, user, role]
+                properties:
+                  device_name: {type: string}
+                  kind: {$ref: "#/components/schemas/Kind"}
+                  user: {type: string}
+                  role: {$ref: "#/components/schemas/Role"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403":
+          description: The code is wrong, used or expired, the role is above the caller's, or the PIN is missing or wrong.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: No such account.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "429":
+          description: Ten wrong codes or failed sign-ins from this address in 15 minutes, or ten wrong PINs.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /client/v1/lineups:
+    get:
+      summary: Every lineup.
+      responses:
+        "200":
+          description: The lineups, the ones switched off included. Those have no channels.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, name, enabled]
+                  properties:
+                    id: {type: string}
+                    name: {type: string}
+                    enabled: {type: boolean}
+        "401": {$ref: "#/components/responses/Error"}
+  /client/v1/lineups/{id}/channels:
+    get:
+      summary: A lineup's channels in order, with every way to play each.
+      parameters:
+        - {$ref: "#/components/parameters/Lineup"}
+      responses:
+        "200":
+          description: The channels. Empty for a lineup that is switched off.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Channel"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409":
+          description: The server has no Base URL set, so it cannot name its streams' addresses.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503":
+          description: Asked through the tunnel before the tunnel has an address. Try again.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /client/v1/lineups/{id}/epg:
+    get:
+      summary: The programs of a lineup's channels.
+      parameters:
+        - {$ref: "#/components/parameters/Lineup"}
+        - {name: start, in: query, schema: {type: integer}, description: "Unix seconds. Default three hours ago."}
+        - {name: end, in: query, schema: {type: integer}, description: "Unix seconds. Default three days after start, at most 14 days after it."}
+        - {name: channel, in: query, schema: {type: integer}, description: "One channel's uid. Default every channel."}
+      responses:
+        "200":
+          description: Programs that overlap the window.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [epg_uid, channel_uid, start, end, title, subtitle, plot, season, episode, year]
+                  properties:
+                    epg_uid: {type: integer}
+                    channel_uid: {type: integer}
+                    start: {type: integer, description: "Unix seconds."}
+                    end: {type: integer, description: "Unix seconds."}
+                    title: {type: string}
+                    subtitle: {type: string}
+                    plot: {type: string}
+                    season: {type: integer, description: "0: not known."}
+                    episode: {type: integer, description: "0: not known."}
+                    year: {type: integer, description: "0: not known."}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /client/v1/channels/{uid}/media-token:
+    get:
+      summary: "A `t=` for one channel, for a player that cannot send the device's token."
+      description: |
+        Ask it right before a play and add `?t=<t>` to the `url` of the channel's hls or ts stream. It is not for the DRM
+        addresses. A ts stream is checked when it opens, an hls one at every request: one that
+        is playing when the token ends plays on.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+      responses:
+        "200":
+          description: The token.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [t, expires_in]
+                properties:
+                  t: {type: string, description: "Treat it as a secret."}
+                  expires_in: {type: integer, description: "Seconds."}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /client/v1/capabilities:
+    get:
+      summary: What this server can do.
+      responses:
+        "200":
+          description: The capabilities.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recorder, recordings, timers, drm, roles, profiles, link, hls_everywhere, abr]
+                properties:
+                  recorder: {type: string, description: "\"none\": this server does not record."}
+                  recordings: {type: boolean}
+                  timers: {type: boolean}
+                  drm: {type: boolean, description: "A channel some lineup lists comes with DRM data. Its `streams` say what can play it."}
+                  roles: {type: boolean}
+                  profiles: {type: boolean}
+                  link: {type: boolean}
+                  hls_everywhere: {type: boolean, description: "True: every clear stream is HLS. False: some are MPEG-TS."}
+                  abr: {type: boolean, description: "True: the server's own HLS has more than one quality."}
+        "401": {$ref: "#/components/responses/Error"}
+  /client/v1/drm/{uid}/{system}/manifest:
+    get:
+      summary: Where the source's encrypted manifest is.
+      description: |
+        The three DRM addresses come ready made in a channel's `streams`. The video goes from the source to the player.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+        - {$ref: "#/components/parameters/System"}
+      responses:
+        "302":
+          description: Go to `Location`, always an address on the public internet. Do not send it the device's token.
+          headers:
+            Location: {schema: {type: string}}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/NoDrm"}
+        "502": {$ref: "#/components/responses/DrmStep"}
+  /client/v1/drm/{uid}/fairplay/certificate:
+    get:
+      summary: The source's FairPlay certificate.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+      responses:
+        "200":
+          description: The certificate's bytes.
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/NoDrm"}
+        "502": {$ref: "#/components/responses/DrmStep"}
+  /client/v1/drm/{uid}/{system}/license:
+    post:
+      summary: The key for the player's raw key request.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+        - {$ref: "#/components/parameters/System"}
+      requestBody:
+        required: true
+        description: The FairPlay SPC or the Widevine challenge as the player made it, at most 128 KB, with its Content-Length.
+        content:
+          application/octet-stream: {schema: {type: string, format: binary}}
+      responses:
+        "200":
+          description: The answer for the player, as it is.
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/NoDrm"}
+        "413": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/DrmStep"}
+components:
+  parameters:
+    Uid: {name: uid, in: path, required: true, schema: {type: integer}, description: "The channel's `uid`."}
+    System: {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
+    Lineup: {name: id, in: path, required: true, schema: {type: string}}
+  securitySchemes:
+    device: {type: http, scheme: bearer}
+  responses:
+    Error:
+      description: Refused. The message says why.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NoDrm:
+      description: No lineup lists the channel, or it cannot be played with this key system. Try the next of its `streams`.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    DrmStep:
+      description: |
+        FastChannels failed. The message starts with the step, `manifest`, `certificate` or `license`, and has its
+        HTTP status when it answered. Try the next of the channel's `streams`.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+    Channel:
+      type: object
+      required: [uid, number, name, logo, group, groups, playable, streams]
+      properties:
+        uid: {type: integer, description: "The channel in the EPG and the DRM addresses. It outlives a rename or a new number."}
+        number: {type: string, description: "Can have a decimal part, or be empty."}
+        name: {type: string}
+        logo: {type: string}
+        group: {type: string, description: "The first of `groups`, or empty."}
+        groups: {type: array, items: {type: string}}
+        playable: {type: boolean, description: "False when `streams` is empty: list the channel, but gray it out."}
+        streams:
+          type: array
+          description: "In the order coax would play them: the channel's main stream first. Play the first one the device supports, and go to the next when it fails."
+          items:
+            oneOf:
+              - {$ref: "#/components/schemas/ClearStream"}
+              - {$ref: "#/components/schemas/DrmStream"}
+    ClearStream:
+      type: object
+      required: [kind, url, is_realtime]
+      properties:
+        kind: {type: string, enum: [hls, ts]}
+        url: {type: string, description: "Takes the device's token or a `t=`, see the top."}
+        is_realtime: {type: boolean}
+    DrmStream:
+      type: object
+      required: [kind, drm, is_realtime]
+      properties:
+        kind: {type: string, enum: [hls, dash]}
+        is_realtime: {type: boolean}
+        drm:
+          type: object
+          description: |
+            Every address is this server's and needs the device's token. Post the player's raw key request to
+            `license_url`. The other fields are only for a player that wraps its own requests; ignore them otherwise.
+          required: [type, key_system, manifest_url, license_url]
+          properties:
+            type: {type: string, enum: [fairplay, widevine]}
+            key_system: {type: string, enum: [com.apple.fps, com.widevine.alpha]}
+            manifest_url: {type: string}
+            certificate_url: {type: string, description: "FairPlay only."}
+            license_url: {type: string}
+            server_certificate: {type: string}
+            content_id: {type: string}
+            req_data: {type: string}
+            wrapper: {type: string}
+            unwrapper: {type: string}
+            unwrapper_params: {type: object, additionalProperties: {type: string}}
+    Kind:
+      type: string
+      enum: [app, tv, home]
+    Role:
+      type: string
+      enum: [viewer, recorder, manager, admin]
+      description: Each can do everything the one before it can.
+    Server:
+      type: object
+      required: [id, name, version, api, accounts, signin_at_home, link, remote_url]
+      properties:
+        id: {type: string, format: uuid, description: "The same at every address of this server, and after a restart."}
+        name: {type: string}
+        version: {type: string, description: "The coax version."}
+        api: {type: integer, const: 1}
+        accounts: {type: boolean, description: "False: no account exists, so nobody can sign in. True also when the server cannot read its accounts: a sign-in then answers 503."}
+        signin_at_home: {type: boolean, description: "True: a device at home signs in like one away from home."}
+        link: {type: boolean, description: "A TV can be linked with a code."}
+        remote_url: {type: string, description: "The address from outside while the tunnel is connected, else empty."}

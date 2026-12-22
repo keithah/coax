@@ -1,0 +1,10 @@
+{
+  "user": "Sam",
+  "role": "viewer",
+  "device": {
+    "id": "5f2c9a7be1d04386",
+    "name": "Sam's phone",
+    "kind": "app"
+  },
+  "home": false
+}

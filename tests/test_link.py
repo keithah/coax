@@ -1,0 +1,331 @@
+"""Linking a TV with a code (/client/v1/link): start on the TV, approve by somebody signed in, poll for the token."""
+import json
+import os
+import threading
+import unittest
+from unittest import mock
+
+from app import auth
+from tests.test_auth_server import remote
+from tests.test_client_api import PASSWORD, ClientApiCase
+
+
+class LinksTests(unittest.TestCase):
+    def setUp(self):
+        self.links = auth.Links()
+
+    def test_codes(self):
+        got = self.links.start("Den TV", "tv", "192.0.2.1")
+        self.assertRegex(got["user_code"], "^[%s]{6}$" % auth.APP_ALPHABET)
+        self.assertGreaterEqual(len(got["device_code"]), 43)
+        self.assertEqual((got["expires_in"], got["interval"]), (600, 3))
+
+    def test_the_code_as_people_type_it(self):
+        code = self.links.start("Den TV", "tv", "192.0.2.1")["user_code"].upper()
+        self.assertEqual(self.links.approve(" %s-%s " % (code[:3], code[3:]), "Sam", "viewer"), ("Den TV", "tv"))
+
+    def test_at_most_200_wait_and_the_waiting_ones_stay(self):
+        first = self.links.start("Den TV", "tv", "192.0.2.0")
+        for i in range(1, auth.LINK_MAX):
+            self.assertTrue(self.links.start("Den TV", "tv", "192.0.2.%d" % i))
+        self.assertIsNone(self.links.start("Den TV", "tv", "192.0.2.250"))
+        self.assertTrue(self.links.approve(first["user_code"], "Sam", "viewer"))
+        with mock.patch.object(auth, "LINK_SECONDS", 0):   # they end by themselves
+            self.assertIsNone(self.links.approve(first["user_code"], "Sam", "viewer"))
+        self.assertTrue(self.links.start("Den TV", "tv", "192.0.2.1"))
+
+    def test_one_address_cannot_take_every_place(self):
+        first = self.links.start("Den TV", "tv", "2001:db8::1")
+        for i in range(2, 4):
+            self.assertTrue(self.links.start("Den TV", "tv", "2001:db8::%d" % i))   # one /64 is one address
+        self.assertIsNone(self.links.start("Den TV", "tv", "2001:db8::9"))
+        self.assertTrue(self.links.start("Den TV", "tv", "192.0.2.1"))
+        self.links.approve(first["user_code"], "Sam", "viewer")   # no longer waiting
+        self.assertTrue(self.links.start("Den TV", "tv", "2001:db8::9"))
+
+    def test_a_token_that_could_not_be_saved_is_asked_for_again(self):
+        got = self.links.start("Den TV", "tv", "192.0.2.1")
+        self.links.approve(got["user_code"], "Sam", "viewer")
+        with mock.patch.object(auth, "LINK_POLL", 0):
+            with self.assertRaises(OSError):
+                self.links.poll(got["device_code"], mock.Mock(side_effect=OSError))
+            self.assertEqual(self.links.poll(got["device_code"], lambda *args: args),
+                             ("Sam", "Den TV", "tv", "viewer", "Sam", None, None))
+
+
+class LinkApiTests(ClientApiCase):
+    def setUp(self):
+        super().setUp()
+        self.app.users.add("Mia", PASSWORD, "manager")
+        patch = mock.patch.object(auth, "LINK_POLL", 0)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def start(self, device_name="Den TV", kind="tv"):
+        return self.ask("POST", "/link/start", body={"device_name": device_name, "kind": kind})
+
+    def poll(self, link):
+        return self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})
+
+    def approve(self, code, user=None, token=None, **body):
+        headers = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(user))} if user else {}
+        return self.ask("POST", "/link/approve", token, dict(body, user_code=code), **headers)
+
+    def linked(self, user="Sam", **body):
+        link = self.start()[1]
+        self.assertEqual(self.approve(link["user_code"], user, **body)[0], 200)
+        return link
+
+    def test_a_tv_is_linked(self):
+        with remote():
+            status, link = self.start(" Den TV ")
+            self.assertEqual(status, 200, link)
+            self.assertAnswer(link, "link-start")
+            status, answer = self.poll(link)
+            self.assertAnswer(answer, "link-poll-pending")
+            self.assertEqual((status, answer), (200, {"status": "pending"}))
+            status, answer = self.approve(link["user_code"].upper(), "Mia", role="recorder")
+            self.assertAnswer(answer, "link-approve")
+            self.assertEqual((status, answer), (200, {"device_name": "Den TV", "kind": "tv", "user": "Mia", "role": "recorder"}))
+            self.assertEqual(self.app.devices.list(), [])   # only the TV itself gets the token
+            status, got = self.poll(link)
+            self.assertEqual(status, 200)
+            self.assertAnswer(got, "link-poll")
+            self.assertEqual((got["user"], got["role"]), ("Mia", "recorder"))
+            me = self.ask("GET", "/me", got["token"])[1]
+            self.assertEqual((me["user"], me["role"], me["device"]),
+                             ("Mia", "recorder", {"id": got["device_id"], "name": "Den TV", "kind": "tv"}))
+            self.assertEqual(self.poll(link), (200, {"status": "expired"}))   # once
+            self.assertEqual(self.approve(link["user_code"], "Mia")[0], 403)
+        self.assertEqual([d["cap"] for d in self.app.devices.list()], ["recorder"])
+        rows = self.events()   # and no "change" for a poll
+        self.assertEqual([(r["event"], r["user"], r.get("name")) for r in rows],
+                         [("link_started", "-", "Den TV"), ("link_approved", "Mia", "Den TV"), ("device_added", "Mia", "Den TV"),
+                          ("link_failed", "Mia", None)])
+        self.assertEqual((rows[1]["role"], rows[1]["account"], rows[2]["kind"]), ("recorder", "Mia", "tv"))
+        for secret in (link["user_code"], link["device_code"], got["token"]):
+            self.assertNotIn(secret, json.dumps(rows).lower() + json.dumps(rows))
+
+    def test_a_code_works_once(self):
+        with remote():
+            link = self.linked("Sam")
+            self.assertEqual(self.approve(link["user_code"], "Keith")[0], 403)
+            self.assertEqual(self.poll(link)[1]["user"], "Sam")
+
+    def test_a_tv_ends_with_the_account_whose_device_approved_it(self):
+        """The approving phone was signed in by Pat and is on Sam's profile. So are the TVs it links, and theirs."""
+        for method, path, body in (("PUT", "/api/users/Pat", {"password": "another-pass"}),
+                                   ("PUT", "/api/users/Pat/role", {"role": "viewer"}), ("DELETE", "/api/users/Pat", None)):
+            if not self.app.users.find_name("Pat"):
+                self.app.users.add("Pat", PASSWORD)
+            self.app.users.set_role("Pat", "admin")
+            self.app.link_starts = auth.FailLimit()
+            phone = self.app.devices.create("Pat", "Phone", "app", "admin")[1]
+            self.assertEqual(self.ask("POST", "/profiles/select", phone, {"name": "Sam"})[0], 200)
+            token, tokens = phone, []
+            for _ in range(2):
+                link = self.linked(token=token)
+                got = self.poll(link)[1]
+                self.assertEqual((got["user"], self.ask("GET", "/me", got["token"])[0]), ("Sam", 200))
+                token = got["token"]
+                tokens.append(token)
+            waiting = self.linked(token=phone)   # approved, not collected yet
+            own = self.poll(self.linked(None, name="Sam"))[1]["token"]
+            self.assertNotIn("Pat", json.dumps([self.ask("GET", "/me", token), self.app.devices.list("Sam")]))
+            self.assertEqual(self.request(method, path, body)[0], 200)
+            self.assertEqual([self.ask("GET", "/me", t)[0] for t in tokens], [401, 401], path)
+            self.assertEqual(self.poll(waiting)[1], {"status": "expired"}, path)
+            self.assertEqual(self.ask("GET", "/me", own)[0], 200, path)
+
+    def test_an_approval_that_races_a_password_change_links_nothing(self):
+        """The approval was let in before the change and lands at each step of the sign-out: no device is left after it."""
+        app = self.app
+        for step in ((app.sessions, "end_user"), (app.links, "end_user"), (app.devices, "end_user")):
+            for signed_in in ("device", "cookie"):
+                app.link_starts = auth.FailLimit()
+                app.links.items.clear()
+                token = app.devices.create("Mia", "Phone", "app", "manager")[1] if signed_in == "device" else None
+                user = None if token else "Mia"
+                link, done = self.start()[1], []
+                approve = app.links.approve
+
+                def late(*args, **kwargs):   # _identify has passed; the password changes now
+                    real = getattr(*step)
+
+                    def ended(name):
+                        real(name)
+                        if not done:
+                            done.append(approve(*args, **kwargs))
+                            self.poll(link)
+                    with mock.patch.object(step[0], step[1], ended):
+                        self.assertEqual(self.request("PUT", "/api/users/Mia", {"password": "another-pass"})[0], 200)
+                    return done[0] if done else None
+                with mock.patch.object(app.links, "approve", late):
+                    self.approve(link["user_code"], user, token)
+                self.poll(link)
+                self.assertEqual(app.devices.list(), [], (step[1], type(step[0]).__name__, signed_in))
+
+    def test_two_polls_at_once_get_one_token(self):
+        link, answers = self.linked(name="Sam", user=None), []
+        def poll():
+            try:
+                answers.append(self.poll(link))
+            except Exception as exc:   # else the thread ends with it and the test passes
+                answers.append(exc)
+        threads = [threading.Thread(target=poll) for _ in range(6)]
+        for step in (threading.Thread.start, threading.Thread.join):
+            for thread in threads:
+                step(thread)
+        self.assertEqual(len(answers), 6)
+        got = [a for a in answers if a != (200, {"status": "expired"})]
+        self.assertEqual([(status, "token" in body) for status, body in got], [(200, True)], answers)
+        self.assertEqual(len(self.app.devices.list()), 1)
+
+    def test_an_account_without_a_name_ends_no_waiting_link(self):
+        link = self.start()[1]
+        for name in ("", "  ", None):
+            self.assertEqual(self.request("POST", "/api/users", {"name": name, "password": PASSWORD})[0], 400)
+        self.app.links.end_user("")
+        self.assertEqual(self.poll(link)[1], {"status": "pending"})
+
+    def test_a_poll_before_the_interval(self):
+        with remote(), mock.patch.object(auth, "LINK_POLL", 60):
+            link = self.start()[1]
+            self.assertEqual(self.poll(link)[1], {"status": "pending"})
+            item, = self.app.links.items.values()
+            before = dict(item)
+            self.assertEqual(self.poll(link)[1], {"status": "slow_down"})
+            self.assertEqual(item, before)   # neither the wait nor the link starts again
+            self.approve(link["user_code"], "Sam")
+            self.assertEqual(self.poll(link)[1], {"status": "slow_down"})   # and the token waits too
+            item["polled"] -= 60
+            self.assertIn("token", self.poll(link)[1])
+
+    def test_both_codes_end(self):
+        with remote():
+            link, approved = self.start()[1], self.linked()
+            for item in self.app.links.items.values():
+                item["started"] -= 600
+            self.assertEqual(self.approve(link["user_code"], "Sam")[0], 403)
+            for one in (link, approved, {"device_code": "made-up"}, {"device_code": None}, {"device_code": ["x"]}):
+                self.assertEqual(self.poll(one), (200, {"status": "expired"}))
+        self.assertEqual(self.app.devices.list(), [])
+
+    def test_a_role_above_the_approver_is_refused_and_costs_no_try(self):
+        phone = self.login("Keith")[1]["token"]
+        self.app.devices._set(self.app.devices.list("Keith")[0]["id"], cap="recorder")   # an admin's capped phone
+        with remote():
+            link = self.start()[1]
+            for want, args in ((403, {"user": "Sam", "role": "recorder"}), (403, {"user": "Mia", "role": "admin"}),
+                               (403, {"token": phone, "role": "manager"}), (400, {"user": "Sam", "role": "owner"}),
+                               (400, {"user": "Sam", "role": ["viewer"]})):
+                for _ in range(auth.FAIL_LIMIT // 2):
+                    self.assertEqual(self.approve(link["user_code"], **args)[0], want, args)
+            self.assertEqual(self.approve(link["user_code"], token=phone)[1]["role"], "recorder")   # its own by default
+            self.assertEqual(self.poll(link)[1]["role"], "recorder")
+
+    def test_wrong_codes_count_with_failed_sign_ins(self):
+        with remote():
+            for i in range(auth.FAIL_LIMIT):
+                self.linked()   # a right one gives no tries back
+                code = (None, 5, "", "nope00")[i % 4]
+                self.app.link_starts.clear("127.0.0.1")
+                got = self.login(password="wrong-pass")[0] if i % 2 else self.approve(code, "Sam")[0]
+                self.assertEqual(got, 401 if i % 2 else 403)
+            link = self.start()[1]
+            self.assertEqual(self.approve(link["user_code"], "Sam")[0], 429)
+            self.assertEqual(self.login()[0], 429)
+        failed = [r for r in self.events() if r["event"] == "link_failed"]
+        self.assertEqual(len(failed), auth.FAIL_LIMIT // 2)
+        self.assertEqual(set(failed[0]), {"at", "event", "user", "ip", "via"})   # never what was typed
+
+    def test_starts_are_limited(self):
+        with remote():
+            for args in ({"device_name": ""}, {"device_name": "x" * 65}, {"kind": "fridge"}, {"kind": None}):
+                self.assertEqual(self.start(**args)[0], 400, args)
+            for _ in range(auth.FAIL_LIMIT - 4):
+                self.assertEqual(self.start()[0], 200)
+                self.app.links.items.clear()
+            status, answer = self.start()
+            self.assertEqual(status, 429)
+            self.assertAnswer(answer, "error")
+            self.assertEqual(self.login()[0], 200)   # its own limit
+            self.app.link_starts.clear("127.0.0.1")
+            self.assertEqual([self.start()[0] for _ in range(auth.LINK_EACH + 1)], [200] * auth.LINK_EACH + [429])
+
+    def test_no_accounts(self):
+        os.remove(self.app.users.path)
+        with remote():
+            self.assertEqual(self.start()[0], 403)
+            self.assertIs(self.ask("GET", "/server")[1]["accounts"], False)
+
+    def test_a_damaged_accounts_file(self):
+        """Not "no accounts": everything says the same, and adding one never replaces the file."""
+        with open(self.app.users.path, "w") as handle:
+            handle.write('[{"name": "Keith", "ha')
+        with remote():
+            self.assertEqual((self.start()[0], self.login()[0]), (503, 503))
+            self.assertIs(self.ask("GET", "/server")[1]["accounts"], True)
+        phone = self.app.devices.create("Keith", "Phone", "app", "admin")[0]
+        self.assertEqual(self.request("POST", "/api/users", {"name": "Keith", "password": PASSWORD})[0], 503)
+        self.assertEqual([d["id"] for d in self.app.devices.list("Keith")], [phone])   # the file may come back
+        with self.assertRaises(ValueError):
+            self.app.users.add("Keith", PASSWORD)
+        with open(self.app.users.path) as handle:
+            self.assertEqual(handle.read(), '[{"name": "Keith", "ha')
+
+    def test_an_account_changed_before_the_tv_asks(self):
+        for change in (lambda: self.request("PUT", "/api/users/Mia", {"password": "another-pass"}),
+                       lambda: self.request("PUT", "/api/users/Mia/role", {"role": "viewer"}),
+                       lambda: self.request("DELETE", "/api/users/Mia")):
+            with remote():
+                link, other = self.linked("Mia"), self.linked("Sam")
+            self.assertEqual(change()[0], 200)
+            with remote():
+                self.assertEqual(self.poll(link)[1], {"status": "expired"})
+                self.assertIn("token", self.poll(other)[1])
+        self.assertEqual({d["user"] for d in self.app.devices.list()}, {"Sam"})
+
+    def test_at_home_without_a_sign_in_an_account_is_named(self):
+        self.app.users.set_pin("Keith", "246824")
+        link = self.start()[1]
+        for want, args in ((400, {}), (404, {"name": "nobody"}), (404, {"name": "local"}), (403, {"name": "Sam", "role": "admin"}),
+                           (403, {"name": "Keith"}), (403, {"name": "Keith", "pin": "1111"})):
+            self.assertEqual(self.approve(link["user_code"], **args)[0], want, args)
+        self.assertEqual(self.approve(link["user_code"], name="keith", pin="246824")[1]["user"], "Keith")
+        with remote():   # a device of the account, not of "local"
+            self.assertEqual(self.ask("GET", "/me", self.poll(link)[1]["token"])[1]["user"], "Keith")
+        row = next(r for r in self.events() if r["event"] == "link_approved")
+        self.assertEqual((row["user"], row["account"]), ("local", "Keith"))
+
+    def test_at_home_without_a_sign_in_a_link_gives_what_a_profile_pick_gives(self):
+        """Settings > Access: Home devices without a sign-in can be admins, off."""
+        self.store.update(lambda cfg: cfg["access"].update(home_device_admin=False))
+        me = lambda got: self.ask("GET", "/me", got["token"])[1]["role"]   # noqa: E731
+        link = self.start()[1]
+        self.assertEqual(self.approve(link["user_code"], name="Keith", role="admin")[0], 403)
+        self.assertEqual(self.approve(link["user_code"], name="Keith")[1]["role"], "viewer")
+        got = self.poll(link)[1]
+        self.assertEqual((got["role"], me(got)), ("viewer", "viewer"))
+        self.app.users.set_pin("Keith", "246824")
+        got = self.poll(self.linked(None, name="Keith", pin="246824"))[1]
+        self.assertEqual((got["role"], me(got)), ("admin", "admin"))
+        self.app.users.set_pin("Keith", "999999")
+        self.assertEqual(me(got), "viewer")
+
+    def test_signed_in_a_name_changes_nothing(self):
+        with remote():
+            self.assertEqual(self.poll(self.linked("Sam", name="Keith"))[1]["user"], "Sam")
+
+    def test_who_may_ask(self):
+        with remote():
+            link = self.start()[1]
+            self.assertEqual(self.approve(link["user_code"])[0], 401)
+            self.assertEqual(self.request("GET", "/link.html")[0], 302)
+            for path in ("/link.html", "/link.js"):
+                cookie = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create("Sam"))}
+                self.assertEqual(self.request("GET", path, headers=cookie)[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

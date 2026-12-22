@@ -376,7 +376,7 @@ class Browser:
         lineup that has a programme source and at least one programme in the window. Channels with zero programmes
         are absent (omit-empty). Raises KeyError for an unknown lineup (propagated from listed_channels).
 
-        An export (the livetv and PVR EPG callers): a channel listed in the lineup keeps its programmes even when
+        An export (the livetv and client API EPG callers): a channel listed in the lineup keeps its programmes even when
         its only Channels DVR copy is turned off there, so include_dvr_hidden defaults True; the Guide page asks
         for rows without them."""
         cfg = cfg if cfg is not None else self._get_config()

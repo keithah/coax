@@ -423,7 +423,7 @@ def change_mode(cfg, store, path, name, mode, call=None):
     if mode == "shared":
         found = find_clash(theirs(cfg, cols), name)
         if found is None:                     # no collection of the user's by that name: nothing to add to
-            raise channels_dvr.DvrError("Channels DVR has no collection of yours named %s" % name, 400)
+            raise channels_dvr.DvrError("Channels DVR has no collection of yours with this group's name", 400)
         new = {"mode": "shared", "slug": str(found.get("slug")), "name": found.get("name") or name}
     # The old collection is cleaned up before anything new is made, so a failure here leaves no orphan: the record
     # stays as it was and the next sync puts coax's entries back where they were.

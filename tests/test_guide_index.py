@@ -426,6 +426,18 @@ class LoginsTest(unittest.TestCase):
                     self.assertEqual(logins.link("http://i.example/get/m3u/1.png"), "http://i.example/get/m3u/1.png")
                     self.assertEqual(logins.text("M3U Cats"), "M3U Cats")
 
+    def test_other_names_of_a_login_in_a_playlist_url(self):
+        for query, login in (("user=m3uuser&pass=m3upass", "m3uuser/m3upass"), ("username=m3uuser&pass=m3upass", "m3uuser/m3upass"),
+                             ("user=m3uuser&token=m3upass", "m3uuser/m3upass"), ("token=m3upass", "m3upass"),
+                             ("API_KEY=m3upass", "m3upass"), ("username=other&user=m3uuser&pass=m3upass", "m3uuser/m3upass")):
+            with self.subTest(query=query):
+                logins = guide.Logins({"providers": [{"m3u_url": "http://h.example/list?type=m3u&" + query}]})
+                self.assertEqual(logins.text("Cats %s" % login), "")
+                for link in ("http://h.example/live/%s/a.m3u8" % login, "http://h.example/a.m3u8?t=m3upass"):
+                    self.assertEqual(logins.link(link), "", link)
+                for link in ("http://cdn.example/a.m3u8?token=another", "http://cdn.example/a.m3u8?user=1&pass=2"):   # the CDN's own
+                    self.assertEqual(logins.link(link), link)
+
     def test_short_logins_of_playlist_urls(self):
         """As on a line: under 6 characters only as a whole part of a URL. An empty one is none."""
         logins = guide.Logins({"providers": [

@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from app import providers
+from app import pvr
 from app.providers import catalog, fastchannels, net
 from app.providers.net import ProviderError
 from tests.test_providers_support import FakeProvider, fixture_bytes
@@ -721,14 +722,6 @@ class CatalogTests(unittest.TestCase):
         fastchannels.save_state("p9", {"resolved": {sid: entry}})
         return self.streams()["&TV"]
 
-    def pvr_desc(self, stream):
-        from app import pvr
-        cfg = {"server": {"base_url": "http://coax:7780"},
-               "providers": [{"id": "p9", "type": "fastchannels", "enabled": True}]}
-        ch = {"id": 7, "uuid": "u1", "streams": [{"provider": "p9", "stream_id": stream["stream_id"]}]}
-        return pvr.stream_desc(cfg, "main", ch, "http://coax:7780",
-                               catalog_lookup=lambda _pid, _sid: stream, direct_hls=False)
-
     def test_bridged_with_captured_license_carries_a_drm_block_but_plays_at_the_bridge(self):
         tv = self.bridged_with_capture({"license_url": "https://lic.example/tv",
                                         "custom_headers": {"X-H": "1"}})
@@ -736,30 +729,23 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(tv["drm"], {"manifest_url": self.fake.url + "/preview/fubo/tv.m3u8",
                                      "license_url": "https://lic.example/tv",
                                      "license_headers": {"X-H": "1"}})
-        desc = self.pvr_desc(tv)     # no verified type anywhere: still incomplete, so coax TS and no drm block
-        self.assertEqual(desc["kind"], "ts")
-        self.assertNotIn("drm", desc)
+        self.assertIsNone(pvr._complete_drm(tv))     # no verified type anywhere: still incomplete
 
-    def test_bridged_with_an_injected_type_emits_hls_and_drm_through_pvr(self):
+    def test_bridged_with_an_injected_type_is_complete_for_pvr(self):
         # Wiring proof only: no FC sample carries a type, so production never reaches this shape today.
         tv = self.bridged_with_capture({"license_url": "https://lic.example/tv",
                                         "license_type": "widevine", "custom_headers": {"X-H": "1"}})
-        desc = self.pvr_desc(tv)
-        self.assertEqual((desc["kind"], desc["url"]), ("hls", self.fake.url + "/preview/fubo/tv.m3u8"))
-        self.assertEqual(desc["drm"], {"type": "widevine", "key_system": "com.widevine.alpha",
-                                       "license_url": "https://lic.example/tv",
-                                       "license_headers": {"X-H": "1"}})
+        self.assertEqual(pvr._complete_drm(tv), (self.fake.url + "/preview/fubo/tv.m3u8", {
+            "type": "widevine", "key_system": "com.widevine.alpha", "license_url": "https://lic.example/tv"}))
 
     def test_an_unpaired_capture_with_an_injected_type_emits_no_drm_block(self):
         # resolve() records drm_unfetchable when the manifest does not pair anonymously; even if a type is
-        # ever captured for such a channel, the catalog must carry no drm block, so pvr falls back to the
-        # bridge-clear TS stream instead of handing Kodi a DRM manifest coax never verified.
+        # ever captured for such a channel, the catalog must carry no drm block, so pvr never
+        # offers a DRM manifest coax never verified.
         tv = self.bridged_with_capture({"license_url": "https://lic.example/tv",
                                         "license_type": "widevine", "drm_unfetchable": True})
         self.assertNotIn("drm", tv)
-        desc = self.pvr_desc(tv)
-        self.assertEqual(desc["kind"], "ts")
-        self.assertNotIn("drm", desc)
+        self.assertIsNone(pvr._complete_drm(tv))
 
     def test_bridged_without_capture_is_unchanged(self):
         self.with_bridge(self.BRIDGE_M3U)
@@ -906,12 +892,18 @@ class ResolveTests(unittest.TestCase):
         stored = fastchannels.load_state("p9")["resolved"]["2709"]
         self.assertIsInstance(stored.pop("captured_at"), float)
         self.assertEqual(stored, want)
-        self.assertEqual(self.previews()[0]["query"], {"detect": "0"})
+        self.assertEqual(self.previews()[0]["query"], {"detect": "0", "fairplay": "1"})
 
     # -- Kodi handoff capture (Plan A Task 5): raw preview fields, never a guessed type ----------------------------
 
     DRM_M3U8 = ('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="https://lic.example/x",KEYID=0x1\n'
                 '#EXTINF:6,\n/seg/x.ts\n')
+    FP_M3U8 = ('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,'
+               'URI="skd://asset-1",KEYFORMAT="com.apple.streamingkeydelivery"\n'
+               '#EXTINF:6,\n/seg/x.ts\n')
+    FAIRPLAY = {"server_certificate": "Q0VSVA==", "server_certificate_url": "https://lic.example/cert",
+                "content_id": "asset-1", "req_data": "UkVR", "wrapper": "cbcs", "unwrapper": "custom",
+                "unwrapper_params": {"path_data": "cGF0aA=="}}
     WV_M3U8 = ('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES-CTR,'
                'URI="data:text/plain;base64,AAAA",'
                'KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"\n'
@@ -952,6 +944,37 @@ class ResolveTests(unittest.TestCase):
         block = fastchannels._catalog_drm(self.fake.url, got)
         self.assertEqual((block["license_type"], block["license_url"]),
                          ("widevine", "https://lic.example/x"))
+
+    def test_resolve_derives_fairplay_only_with_a_certificate(self):
+        self.serve_preview()
+        self.serve_manifest(body=self.FP_M3U8)
+        self.assertNotIn("license_type", fastchannels.resolve(self.provider, "2709"))
+        for cert in ("server_certificate", "server_certificate_url"):
+            self.serve_preview(channel={cert: self.FAIRPLAY[cert]})
+            got = fastchannels.resolve(self.provider, "2709")
+            self.assertEqual((got["license_type"], got[cert]), ("fairplay", self.FAIRPLAY[cert]))
+
+    def test_fairplay_fields_reach_the_catalog_and_survive_a_transient_check(self):
+        self.serve_preview(channel=self.FAIRPLAY)
+        self.serve_manifest(body=self.FP_M3U8)
+        fastchannels.resolve(self.provider, "2709")
+        with patch.object(fastchannels, "_manifest_paired",
+                               return_value=(fastchannels._TRANSIENT, set(), "hls", False)):
+            self.serve_preview()        # the later preview names no FairPlay field at all
+            got = fastchannels.resolve(self.provider, "2709")
+        block = fastchannels._catalog_drm(self.fake.url, got)
+        self.assertEqual(block["license_type"], "fairplay")
+        self.assertEqual({k: block.get(k) for k in self.FAIRPLAY}, self.FAIRPLAY)
+
+    def test_a_widevine_block_never_carries_the_fairplay_certificate(self):
+        # Kodi reads server_certificate beside Widevine as the Widevine service certificate.
+        self.serve_preview(channel=self.FAIRPLAY)
+        self.serve_manifest(body=self.WV_M3U8 + self.FP_M3U8)
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["server_certificate"], "Q0VSVA==")
+        block = fastchannels._catalog_drm(self.fake.url, got)
+        self.assertEqual(block["license_type"], "widevine")
+        self.assertFalse(set(block) & set(self.FAIRPLAY))
 
     def test_resolve_follows_an_hls_master_to_its_first_variant(self):
         self.serve_preview()

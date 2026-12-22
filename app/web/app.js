@@ -1,7 +1,7 @@
 import { initPopovers } from "./popover.js";
 // coax web UI entry: router, theme, server health. Pages live in pages/*.js.
 import { api } from "./api.js";
-import { $, icon, esc, flag, openModal, toast, toastError } from "./ui.js";
+import { $, can, icon, esc, flag, openModal, toast, toastError } from "./ui.js";
 
 const PAGES = [
   { id: "channels", label: "Channels", icon: "channels", load: () => import("./pages/channels.js") },
@@ -21,10 +21,13 @@ const HIDDEN = [
   { id: "watch", label: "Watch", load: () => import("./pages/watchpage.js") },
 ];
 
+// A viewer and a recorder have the Guide and Watch.
+const pages = () => (can("manager") ? PAGES : PAGES.filter((p) => ["guide"].includes(p.id)));
+
 let current = null; // {id, mod}
 
 function renderNav(active) {
-  $("#nav").innerHTML = PAGES.map((p) => `<a href="#/${p.id}" ${p.id === active ? 'aria-current="page"' : ""}>${icon(p.icon)}<span>${esc(p.label)}</span><span class="nav-badge" data-badge="${p.id}"></span></a>`).join("");
+  $("#nav").innerHTML = pages().map((p) => `<a href="#/${p.id}" ${p.id === active ? 'aria-current="page"' : ""}>${icon(p.icon)}<span>${esc(p.label)}</span><span class="nav-badge" data-badge="${p.id}"></span></a>`).join("");
 }
 
 export function setBadge(id, text) {
@@ -35,7 +38,7 @@ export function setBadge(id, text) {
 let routeTurn = 0;   // counts page loads; a load finishing after a newer one started is dropped
 async function route() {
   const id = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "channels").toLowerCase();
-  const page = PAGES.find((p) => p.id === id) || HIDDEN.find((p) => p.id === id) || PAGES[0];
+  const page = pages().find((p) => p.id === id) || HIDDEN.find((p) => p.id === id) || pages()[0];
   document.body.classList.toggle("watch-only", page.id === "watch");
   renderNav(page.id);
   // Same page, another part of its address (Settings' #/settings/<section>, or the sidebar's plain #/settings while
@@ -88,7 +91,7 @@ applyThemeIcon();
 async function health() {
   const el = $("#health");
   try {
-    const s = await api.status();
+    const s = await (can("manager") ? api.status() : api.version());
     el.className = "pulse-row ok";
     const n = (s.sessions || []).length;
     el.querySelector(".pulse-label").textContent = n ? `${n} live` : "Online";
@@ -99,8 +102,6 @@ async function health() {
     el.querySelector(".pulse-label").textContent = "Offline";
   }
 }
-health();
-setInterval(health, 10000);
 
 // ---------- Notifications bell (feed health: removed and promoted streams) ----------
 let notes = { items: [], unread: 0 };
@@ -151,8 +152,6 @@ async function openNotes() {
   }
 }
 $("#bell").addEventListener("click", openNotes);
-pollNotes();
-setInterval(pollNotes, 15000);
 
 // ---------- Public IP pill (lets users confirm they are behind their VPN) ----------
 const REGIONS = (() => { try { return new Intl.DisplayNames(["en"], { type: "region" }); } catch { return null; } })();
@@ -205,9 +204,6 @@ function placeMeta() {
 narrow.addEventListener("change", placeMeta);
 placeMeta();
 
-refreshNetwork().catch(() => {});
-setInterval(() => refreshNetwork().catch(() => {}), 300000);
-
 // Keyboard: "/" focuses the page search.
 document.addEventListener("keydown", (e) => {
   if (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !document.querySelector(".modal")) {
@@ -217,11 +213,9 @@ document.addEventListener("keydown", (e) => {
 });
 
 initPopovers();
-window.addEventListener("hashchange", route);
-route();
 
 // First run: adopt the browser's time zone if coax has none of its own (user can change it in Settings).
-(async () => {
+async function adoptZone() {
   try {
     const cfg = await api.getConfig();
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -229,10 +223,10 @@ route();
       await api.putConfig({ timezone: zone });
     }
   } catch {}
-})();
+}
 
-// ---------- Signed-in user (only from outside the home network; local users never sign in) ----------
-api.me().then((me) => {
+// ---------- Signed-in user (nobody at home, unless Settings > Access asks for a sign-in there) ----------
+function showWho(me) {
   if (me.local || !me.user) return;
   const who = document.createElement("div");
   who.className = "who small";
@@ -244,4 +238,28 @@ api.me().then((me) => {
   });
   document.body.append(who);
   placeMeta();
-}).catch(() => {});
+}
+
+// The role comes first: it decides which pages there are and what may be asked.
+async function whoAmI() {
+  for (;;) {
+    try { return await api.me(); } catch {
+      $("#main").innerHTML = `<div class="empty" role="status" style="padding:36px 16px"><h3>Could not reach coax</h3><p class="small">Trying again.</p></div>`;
+      await new Promise((done) => setTimeout(done, 3000));
+    }
+  }
+}
+whoAmI().then((me) => {
+  if (me?.role) document.body.dataset.role = me.role;
+  showWho(me || {});
+  window.addEventListener("hashchange", route);
+  route();
+  health();
+  setInterval(health, 10000);
+  if (!can("manager")) return;
+  pollNotes();
+  setInterval(pollNotes, 15000);
+  refreshNetwork().catch(() => {});
+  setInterval(() => refreshNetwork().catch(() => {}), 300000);
+  adoptZone();
+});

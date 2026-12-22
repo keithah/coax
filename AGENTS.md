@@ -9,7 +9,7 @@ The README is the user guide; this file is the engineering guide.
 A self-hosted Docker appliance that sits between IPTV providers (Xtream Codes or M3U, plus FastChannels and
 HDHomeRun tuners) and Channels DVR. It gives Channels DVR one steady MPEG-TS tuner stream per channel, M3U lineups
 with Gracenote station IDs, and XMLTV. The same lineups also go out as an Xtream Codes server for IPTV apps and as
-HDHomeRun tuners for Plex Live TV (and Emby or Jellyfin set up that way).
+HDHomeRun tuners for Plex Live TV (and Emby or Jellyfin set up that way), and `/client/v1` serves coax's own apps and the Kodi add-on.
 It hides provider stalls with a reserve, fails over between streams, confirms a backup answers before switching,
 and keeps each channel's streams in their most stable order (Smart Standby). It does not judge a feed's sound
 against its picture; feeds that are out of sync are disabled by hand.
@@ -24,7 +24,13 @@ app/
   main.py            entry: load config, start hub, feed health, DVR sync, guide index timer, sports index timer
                      (start_sports), backups, cleanup, scheduler, HTTP
   config.py          /data/config.json: defaults, migration, validation, atomic writes, ConfigStore.update(mutate)
-  server.py          HTTP: /stream, /output (M3U, XMLTV), /internal (engines), /api (UI), static web UI
+  server.py          HTTP: /stream, /output (M3U, XMLTV), /internal (engines), /api (UI), /client/v1 (coax's own
+                     apps), static web UI
+  auth.py            accounts and roles, sessions, device tokens, TV links, failed sign-in limits; see "Remote access"
+  clientapi.py       /client/v1 answers: server id and key (server.json), capabilities, the t= media token; see
+                     "Client API"
+  pvr.py             the lineups, channels (with every way to play each) and EPG /client/v1 answers with
+  drmrelay.py        /client/v1/drm: a FastChannels channel's manifest, certificate and keys for coax's own apps
   hub.py             one DVR connection = one Session = one engine process = one line slot; recovery
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
   channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync;
@@ -71,7 +77,8 @@ app/
   mdns.py            `_coax._tcp.local` by mDNS/DNS-SD: one responder on UDP 5353 (IPv4, and IPv6 answered with
                      the same records) answering the service, instance, host and service-enumeration queries with
                      the Base URL in TXT `url` (the address Settings says reaches coax: a card's own address is
-                     unreachable on Docker's bridge) and `path=/pvr/v1`, so LAN apps (the Kodi add-on) find coax.
+                     unreachable on Docker's bridge), `client=/client/v1` and the server id in `id`
+                     (server.json), so LAN apps (the Kodi add-on, coax's own) find coax and know it again.
                      Answers go unicast to the querier, as the SSDP listener's do. Like the tuner listeners, it
                      needs one of the discovery compose files
   engine/
@@ -113,11 +120,13 @@ app/
                      channels_dvr.sync_hdhr_provider). The order of config `providers`
                      is the provider priority (Auto-match order, Smart Standby's top-priority main)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
+                     login.html/login.js, link.html/link.js (a TV's code is typed there; vendor/qrcode.mjs draws its QR code),
                      popover.js, app.css, pages/{channels,guide,sports,ondemand,status,lineups,providers,settings,logs}.js,
                      pages/lineupview.js (the Channels page lineup-view helpers, including planUseFirst and
                      gridRowHtml; channels.js imports it, it is not a page), pages/watch.js (the browser player),
                      pages/watchpage.js (the Watch tab)
 tests/               unittest suite (fake engine in tests/fixtures/hub/fake_engine.py)
+docs/client-api/     openapi.yaml, the contract of /client/v1; its recorded answers are tests/fixtures/clientapi
 reference/           the original matcher and backup scripts from channels-dvr-iptv-tools (ported, not used)
 scripts/make_logo.py brand asset generator
 .github/workflows/   tests.yml (on push), image.yml (manual dispatch only: version + tag, amd64 + arm64)
@@ -133,9 +142,8 @@ mode gracenote|xmltv|none, station_id, xmltv_id, ...; one source only: `config.o
 drops the XMLTV id beside it, on every load and save; new channels start as gracenote with the provider tvg-id
 as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `lineups`
 (id, name, guide source, channel ids, sort, start_number, enabled, DVR options), `xmltv_sources`, `gracenote.regions`,
-`backups`, `timezone`, `kodi` (`enabled` true: the Kodi PVR output, `/pvr/v1`; off answers no lineups, channels or
-EPG and `capabilities.drm` false, `PUT /api/config` merges it like `server`), `plex` (`enabled` false, `port` 32499, `identity_dir` `/plex-identity`, `identity_url` ""
-and required when enabled; `PUT /api/config` merges it like `server`), `autosave_minutes` (unused since the held
+`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true; saved by an admin only, kept through a restore), `plex` (`enabled` false, `port` 32499, `identity_dir` `/plex-identity`, `identity_url` ""
+and required when enabled; `PUT /api/config` merges it like `server`; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
 suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), `sports.game_limit` (100: the game channels one local day of
 coax's time zone may hold, `guide.limit`; the Sports page's box calls `POST /api/sports/limit`), per provider `event_groups` (group name -> `{kind: slots, zone}` or
@@ -166,7 +174,7 @@ already run the guide refresh. An events-only rewrite cannot restore ordinary pr
 Always change config through `ConfigStore.update(mutate)`: it deep-copies, validates, writes atomically and calls
 listeners (time zone, DVR sync). Never write the file directly.
 
-Other files: `users.json` and `sessions.json` (sign-in accounts as scrypt hashes and sessions as SHA-256 of the token, 0600, never in backups; `app/auth.py`), `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
+Other files: `users.json`, `sessions.json` and `devices.json` (accounts with role, password and PIN as scrypt hashes; sessions and device tokens as SHA-256), `server.json` (this server's id and signing key, `clientapi.identity`; a new one makes every app see another server), all 0600 and never in backups, `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
 guide refresh, numbers channels left, source-clash refused parts and their held numbers, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
 as a renumber anyway, and refused parts are re-judged against the restored config), `cache/` (catalogs, XMLTV,
@@ -243,7 +251,7 @@ own while the DVR is connected:
   any session playing that stream to the next enabled candidate at once.
 - **Credentials in logs.** `app/main.py` `_Redact` is a logging filter on the console and the Logs page buffer;
   it runs `hub._redact`, which masks usernames and passwords in URL paths (including the short
-  `/<user>/<pass>/<id>.ts` form) and queries, and every configured line login of 6+ characters
+  `/<user>/<pass>/<id>.ts` form) and queries, and every configured login of 6+ characters, on a line or in an M3U or XMLTV address
   (`_learn_secrets`, refreshed from `Hub._config`). Every log record goes through it.
 - **Proxy errors.** Both engines note the last HTTP 407 (`PXE`, a response hook). A stream that fails, or a
   backup that does not answer, within 30 s of one is logged "... during provider proxy errors": the hub still
@@ -1069,25 +1077,49 @@ Stream ids, URLs and credentials never reach the browser.
   by `main` on 127.0.0.1; a bind failure there is logged and the main port still serves). 7781 is for the built-in
   cloudflared only and never published.
 - `Handler._identify` runs first in `_dispatch`. On 7780 a request is local when `auth.is_local_ip` of the socket
-  address is true (loopback, RFC 1918, link-local, fc00::/7, fe80::/10, 100.64.0.0/10 for Tailscale); no header is
-  read. Local requests are user `local` and never see a cookie check. Every 7781 request is remote. A remote request
-  without a valid `coax_session` cookie gets 401 (API and app paths) or a 302 to `/login.html?next=` (page loads),
-  except `OPEN_PATHS` / `OPEN_PREFIXES` (the sign-in page, its CSS, fonts and brand, `/healthz`, `/api/auth/*`).
+  address is true (loopback, RFC 1918, link-local, fc00::/7, fe80::/10, 100.64.0.0/10 for Tailscale) and it has no
+  `X-Forwarded-For` or `X-Real-IP` (a proxy in front): a header can only take trust away. Every 7781 request is remote.
+  In this order: a bearer token is that device's account (a bad one is 401, never local or the cookie); a valid `t=`
+  on a `/stream` address is its device's account as a viewer; a local request is user `local`, an admin, with no
+  cookie check (`self.trusted`); else the `coax_session` cookie. Without any of them: 401 (API and app paths) or a 302
+  to `/login.html?next=` (page loads), except `OPEN_PATHS` / `OPEN_PREFIXES` (the sign-in page, its CSS, fonts and
+  brand, `/healthz`, `/api/auth/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
+- `access.require_signin_at_home` (`_home_signs_in`) drops the local step for the web UI, `/api` and `/client`, never for
+  `MACHINE_PREFIXES` (`/internal`, `/stream`, `/output`, `/livetv`, `/vod`, `/hdhr`), Xtream Codes or the
+  HDHomeRun root. It does nothing while there is no account, and cannot be turned on then; a
+  `users.json` that cannot be read refuses instead (`Users.none_made`), and sign-ins, link starts and new accounts answer 503. *Open in VLC* plays
+  `/api/watch`, so it stops working with it.
+- Roles (`auth.ROLES`): viewer, recorder (the same rights as viewer today), manager, admin. The fourth column of
+  `ROUTES` is the least role, `open`, or `machine` (any account; an Xtream Codes login is checked by its handler).
+  `_check_role` runs before the handler, for HEAD too; a route without a role is refused with 500, and
+  `tests/test_roles.py` fails. An account without a stored role is an admin (it is from before roles); an unknown role
+  has no access. The first account must be an admin, and the last admin cannot be demoted, or deleted while there are other accounts. The last account can be deleted with the tunnel off.
+- Below admin, `hide_logins` / `shown_source` take the logins out of every provider and guide source (addresses keep
+  their host only) and `keep_logins` / `_keep_for_admin` put the stored ones back on a save, refusing a new address, line or
+  provider (coax would send the stored login there) and any delete. `hide_text_logins` does the same for the names,
+  groups and logos of `/api/catalog/streams`, `/api/channels` and `/api/config` (an M3U entry without a name is named by
+  its URL), with `keep_text_logins` for a save; every other JSON answer with such names goes through `Handler._named`
+  (tests/test_roles.py, `NamedTests`: add a new route there). Group pickers keep a group's real name, which a save is by.
+  Playlists for players (`/output`, `/livetv`, `/hdhr`, Xtream Codes) carry the real names whoever asks. `egress` is the
+  admin's too, its three POST routes included: a provider request, login and all, goes through its endpoints.
 - On 7781, `Handler.parse_request` replaces `client_address` with `CF-Connecting-IP` when it is a valid address,
   so Status viewers, Watch, on demand plays and the audit all see the visitor. `/internal/` is refused on 7781.
-- Sessions survive a restart (`sessions.json`), last 30 days from last use, and end on logout, password change or
-  account delete (`Users.login` makes the session under the users lock only if the hash is still the one checked).
+- Sessions survive a restart (`sessions.json`), last 30 days from last use, and end on logout, password change, role
+  change or account delete; the last three also end its devices and the links it approved (`Handler._sign_out`; `Links.approve` asks again, under its lock, whether the approver is signed in) (`Users.login` makes the session under the users lock only if the hash is still the one checked).
   `GET /api/auth/me` re-sends the cookie, so it too lasts 30 days from the last visit. `FailLimit`: 10 failed
-  sign-ins per client in 15 minutes (an IPv6 /64 is one client, every try counted before the check), then 429.
+  sign-ins per client in 15 minutes (an IPv6 /64 is one client, every try counted before the check, a right one given back), then 429.
   Unknown names still run scrypt, and `login_failed` records a name only when it is a real account. `_cookie`
   splits the header by hand (SimpleCookie stops at another site's JSON cookie). `server.port` may not be 7781, and
   main starts no tunnel when 7781 cannot be bound.
-- Audit (`audit.record`): `login`, `login_failed`, `logout`, `change` (every routed POST/PUT/DELETE except the two
-  auth routes, written in `_dispatch`'s `finally` with the status `send_response` saw) and `watch` (`h_watch`, after
-  the first chunk). Never a body, query string, cookie or header. `GET /api/audit` adds `host` for local rows.
+- Audit (`audit.record`): `login`, `login_failed` (`pin` for a wrong PIN), `logout`, `device_added`, `device_revoked`,
+  `link_started`, `link_approved`, `link_failed`, `change` (every routed POST/PUT/DELETE except `AUTH_EVENTS` and DRM
+  key requests, written in `_dispatch`'s `finally` with the status `send_response` saw) and `watch` (`h_watch`, after
+  the first chunk, and Xtream Codes plays from outside). What coax's own apps play is not in it. Never a body, query string, cookie,
+  header, link code or device code. `GET /api/audit` adds `host` for local rows.
 - UI: `login.html`/`login.js` (plain fetch; `safeNext` keeps only same-site paths), `api.js` sends any non-auth
-  401 to the sign-in page, the sidebar shows the user and Sign out when remote, Settings > Access manages
-  accounts, Logs > Audit lists the log.
+  401 to the sign-in page, the sidebar shows the user and Sign out when signed in, `can(role)` and
+  `data-need` hide what the role cannot do (the server refuses it anyway), Settings > Access manages accounts, roles,
+  PINs and devices, Logs > Audit lists the log.
 - cloudflared is in the image (Dockerfile, pinned by version and SHA-256 per architecture, `cloudflared --version`
   in the smoke run); no compose service. coax starts it itself (Settings > Access > Tunnel).
 - `app/tunnel.py` `Tunnel` (`app.tunnel`, a config listener): config key `tunnel` (`mode` off/free/account,
@@ -1105,6 +1137,48 @@ Stream ids, URLs and credentials never reach the browser.
   record is there (never changed), manual when DNS cannot be edited or the domain cannot be seen, with the record).
   `ConfigStore.replace` (restore) keeps the stored `tunnel`.
   `POST /api/tunnel/test` (the mask means the saved token) and `POST /api/tunnel/connect` (saves mode account).
+
+## Client API (/client/v1: app/clientapi.py, app/drmrelay.py, auth.Devices, auth.Links)
+
+- `docs/client-api/openapi.yaml` is the contract and `tests/fixtures/clientapi` its recorded answers: change both with a
+  route. Only add fields. The Kodi add-on (repo coax-pvr) uses it too; `app/pvr.py` makes its lineups, channels and
+  EPG. Every error below `/client/` is JSON, a 401 included;
+  the DRM routes answer a redirect or raw bytes.
+- A device token comes from `login` (cap: the account's role), a link (cap: the role picked at the approval, up to the
+  approver's own) or, at home without a sign-in, `profiles/select` (cap: admin, or
+  viewer with `access.home_device_admin` off, `_home_cap`; a link approved at home without a sign-in too). Its rights are the lower of the
+  account's role and the cap, on every request, or the account's role while the PIN its profile was opened with is still
+  that profile's (`Devices.set_user`'s `pin`, `Handler._device_role`). A TV linked by a device a PIN lifted gets that device's
+  cap and PIN mark, and the picked role as its `top` while the PIN holds. It ends with a logout, a revoke or `_sign_out` of its account or of the
+  one that signed it in (`linked_by`, which a TV takes from the device that approved it; none on devices stored before
+  it was kept); one unused for 180 days is refused (`Devices.lookup`) and dropped at the next start.
+- A PIN is 4 to 8 digits, at least `auth.LONG_PIN` for a manager or an admin: checked when it is set and when the role is raised
+  (`pin_digits` in users.json; one of unknown length counts as short).
+- `profiles/select` moves a device to another account. A profile with a PIN always needs it; one above the device's cap
+  can be picked only with a PIN (its own, `linked_by`, also without one, at the cap), which lifts the cap until the next switch or PIN change. A device below its account's role, or one
+  that switched to the account without its PIN, cannot change the account's PIN or devices (`_need_full_account`; an admin's can). Refusals are 403, since 401 means the token is gone.
+- Links (`auth.Links`) are in memory, 10 minutes, single use, 3 waiting per address and 200 in all; the user code is typed at `/link.html`
+  (or filled in from `?code=`, which the sign-in redirect keeps; its QR code holds that address only; unsigned at home it
+  preselects no account and no role; no page of coax can be framed, `_serve_static`), the
+  device code collects the token. A wrong user code counts with the failed sign-ins (`app.fails`), PINs
+  (`app.pin_fails`, by address, by the account a device came from and by profile) and link starts (`app.link_starts`) have limits of their own.
+- `pvr.stream_descs` makes a channel's `streams`, in the order coax would play them, the channel's main stream first: coax's
+  clear stream (`hls` when `hub.channel_hls_direct`, else `ts`), then FairPlay, Widevine (main stream from FastChannels only,
+  and only what `drmrelay.addresses` accepts, so the relay answers every address named); the DRM ones go before the clear
+  stream when the main stream is DRM only, so the clear one is a backup. An encrypted
+  channel nothing can play has `[]`. The channel list never names the source's addresses or headers; `/client/v1`
+  uses the tunnel's address when asked through it.
+- `t=` (`clientapi.mint`): `/stream/<uuid>.m3u8?t=1` with a device token answers playlists whose variant, init and segment
+  addresses carry a token signed with server.json's key: one channel, viewer, 6 hours, while the device exists.
+  One in use when it ends goes on until it is unused for `MEDIA_GAP` (`MediaUses`, in memory).
+  `hub._REDACT` masks it. One that is not valid counts as none. `/client/v1/channels/<uid>/media-token` gives the same
+  token before a play, for HLS and MPEG-TS (Kodi: a header would also go to the source's own audio addresses).
+  Those addresses can have the provider's login in them, so `h_stream_master` names them only for an admin (Channels DVR at home is one), never with a `t=` alone.
+- The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
+  request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
+  manifest is a 302 to a public address, never a private one. A manifest FastChannels serves itself (`manifest_own`, found
+  when the channel is resolved) is not relayed, so its DRM streams are not named either. Errors name the step and the status, never the answer.
+  No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key.
 
 ## Web UI (app/web)
 
@@ -1311,6 +1385,13 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 
 ## Invariants
 
+- Channels DVR never needs an account: `MACHINE_PREFIXES` and Xtream Codes keep their rules at home, whatever
+  `access.require_signin_at_home` says.
+- Every route names its role. A device token is checked before home's trust: a viewer's device is a viewer at home too.
+- Never log or return a password, PIN, hash, token, device code, cookie, request body or query string. The one
+  exception is answering whoever a secret was made for (a token, a link's device code, a `t=`, an app password).
+- An account below admin never receives a provider login, masked or not, and its save cannot change one.
+- The DRM relay never fetches an address taken from a request.
 - One DVR connection, one engine, one slot. Kill the engine before releasing the slot.
 - Never two connections on one provider line beyond its limit. Probes use other lines or the DVR's shared tuner;
   the one exception is the Switch format probe, which may take a free connection on the line playing when that

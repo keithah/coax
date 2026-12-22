@@ -1,6 +1,6 @@
 // Lineups: named profiles, each its own DVR custom source with its own M3U and XMLTV URLs and guide source.
 import { api, routes } from "../api.js";
-import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, copyText, fmtInt, fmtAgo, switchHtml } from "../ui.js";
+import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, copyText, fmtInt, fmtAgo, switchHtml, can } from "../ui.js";
 import { invalidate, loadConfig } from "../state.js";
 
 let root, lineups = [], channels = [], base = "", liveCfg = null;   // liveCfg: the loaded config's jellyfin/emby live_enabled gates
@@ -285,7 +285,7 @@ function dvrBlock(l) {
   if (d.dvr_off) return `<p class="faint small">Channels DVR is switched off in <a href="#/settings/outputs">Settings</a>: coax does not sync this lineup or add new ones until it is switched on.</p>`;
   if (d.dvr_url_set === false || d.base_url_set === false) {
     const missing = d.dvr_url_set === false ? "Channels DVR URL" : "coax base URL";
-    return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap"><p class="faint small">Set the ${missing} in <a href="#/settings/${d.dvr_url_set === false ? "outputs" : "general"}">Settings</a> to add this lineup with one click.</p>
+    return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap"><p class="faint small">${can("admin") ? `Set the ${missing} in <a href="#/settings/${d.dvr_url_set === false ? "outputs" : "general"}">Settings</a> to add this lineup with one click.` : `This lineup can be added with one click once the ${missing} is set. An admin sets it in Settings.`}</p>
       <button class="btn btn-primary btn-sm" disabled>${icon("plug")}Add to Channels DVR</button></div>`;
   }
   const sync = d.last_sync;
@@ -330,7 +330,7 @@ function liveBlock(l, dest) {
     const text = `<p class="faint small">${n} live TV is switched off in <a href="#/settings/outputs">Settings</a>: coax does not sync this lineup's live tuner${hasRecorded ? `, but the tuner coax made stays in ${n}` : ""}.</p>`;
     // I2: paused is not torn down — a present block (even {}) still offers Remove.
     if (d[dest] == null) return text;
-    return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">${text}<button class="btn btn-ghost btn-sm btn-danger" data-act="${dest}-remove">${icon("trash")}Remove</button></div>`;
+    return `<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">${text}<button class="btn btn-ghost btn-sm btn-danger" data-act="${dest}-remove" data-need="admin">${icon("trash")}Remove</button></div>`;
   }
   if (d.dest_url_set === false || d.base_url_set === false) {
     const missing = d.dest_url_set === false ? `${n} URL` : "coax base URL";
@@ -350,7 +350,7 @@ function liveBlock(l, dest) {
   const hasBlock = !!d[dest];
   return `${err}${shadow}<div class="row" style="justify-content:space-between;gap:12px;flex-wrap:wrap">
     <span class="faint small">${syncText} ${provisioning}</span>
-    <div class="row" style="flex-wrap:wrap;gap:8px">${hasBlock ? `<button class="btn btn-ghost btn-sm" data-act="${dest}-sync">${icon("refresh")}Sync now</button><button class="btn btn-ghost btn-sm btn-danger" data-act="${dest}-remove">${icon("trash")}Remove</button>` : ""}
+    <div class="row" style="flex-wrap:wrap;gap:8px">${hasBlock ? `<button class="btn btn-ghost btn-sm" data-act="${dest}-sync">${icon("refresh")}Sync now</button><button class="btn btn-ghost btn-sm btn-danger" data-act="${dest}-remove" data-need="admin">${icon("trash")}Remove</button>` : ""}
     <button class="btn btn-primary btn-sm" data-act="${dest}">${icon("plug")}${d.in_server ? `Update in ${n} live TV` : `Add to ${n} live TV`}</button></div></div>`;
 }
 
@@ -413,7 +413,7 @@ function render() {
     const on = l.enabled !== false;
     return `<article class="card lineup-card${on ? "" : " is-off"}" data-id="${esc(l.id)}">
       <div class="card-head lineup-head"><div class="lineup-title"><h3 class="ellip" data-pop="${esc(l.name)}">${esc(l.name)}</h3><div class="lineup-pills">${on ? "" : `<span class="badge badge-warn"><span class="dot"></span>Off</span>`}<span class="badge ${guideBadge(g)}">${esc(g)}</span><span data-dvr-badge>${dvr[l.id]?.in_dvr ? `<span class="badge badge-ok"><span class="dot"></span>In Channels DVR</span>` : ""}</span><span data-jellyfin-badge>${live.jellyfin[l.id]?.in_server ? `<span class="badge badge-ok"><span class="dot"></span>In Jellyfin live</span>` : ""}</span><span data-emby-badge>${live.emby[l.id]?.in_server ? `<span class="badge badge-ok"><span class="dot"></span>In Emby live</span>` : ""}</span></div></div>
-        <div class="row">${switchHtml("", on, "", `data-power aria-label="${esc(l.name)} on or off" title="${on ? "On" : "Off"}"`)}<button class="btn btn-ghost btn-sm btn-icon" data-act="edit" aria-label="Edit ${esc(l.name)}">${icon("edit")}</button><button class="btn btn-ghost btn-sm btn-icon btn-danger" data-act="delete" aria-label="Delete ${esc(l.name)}">${icon("trash")}</button></div></div>
+        <div class="row">${switchHtml("", on, "", `data-power aria-label="${esc(l.name)} on or off" title="${on ? "On" : "Off"}"`)}<button class="btn btn-ghost btn-sm btn-icon" data-act="edit" aria-label="Edit ${esc(l.name)}">${icon("edit")}</button><button class="btn btn-ghost btn-sm btn-icon btn-danger" data-act="delete" data-need="admin" aria-label="Delete ${esc(l.name)}">${icon("trash")}</button></div></div>
       <div class="card-body stack" style="gap:12px">
         <div class="row" style="gap:24px"><div><div class="stat-label">Channels</div><div class="stat-value">${fmtInt(n)}</div></div><div><div class="stat-label">Enabled</div><div class="stat-value">${fmtInt(enabled)}</div></div><div><div class="stat-label">Id</div><div class="stat-value" style="font-size:14px;margin-top:5px">${esc(l.id)}</div></div></div>
         <div class="copy-field"><span class="tag">M3U</span><code title="${esc(m3u)}">${esc(m3u)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(m3u)}" aria-label="Copy M3U URL">${icon("copy")}</button></div>

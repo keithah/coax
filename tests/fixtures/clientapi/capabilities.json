@@ -1,0 +1,11 @@
+{
+  "recorder": "none",
+  "recordings": false,
+  "timers": false,
+  "drm": false,
+  "roles": true,
+  "profiles": true,
+  "link": true,
+  "hls_everywhere": false,
+  "abr": false
+}

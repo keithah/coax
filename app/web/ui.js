@@ -9,6 +9,14 @@ export const flag = (cc) => /^[A-Za-z]{2}$/.test(cc || "") ? String.fromCodePoin
 export const shortProvider = (name) => (name === "FastChannels" ? "FC" : name);
 export const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ESC[c]);
 
+// Whether the signed-in role (app.js puts it on <body>) reaches `need`. Markup says it with data-need="manager" or
+// "admin" instead (app.css hides it). For show only: the server checks every request.
+const ROLES = ["viewer", "recorder", "manager", "admin"];
+export function can(need) {
+  const role = document.body?.dataset?.role;
+  return !role || ROLES.indexOf(role) >= ROLES.indexOf(need);
+}
+
 export function debounce(fn, ms = 200) {
   let t;
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };

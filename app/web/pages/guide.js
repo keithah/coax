@@ -3,7 +3,7 @@
 // A provider's stream can be added as a channel or as a backup from everywhere it shows. A row with something to play
 // has a play button: the Watch dialog plays it in the browser, and the dock keeps it playing in a corner of the page.
 import { api, routes } from "../api.js";
-import { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy, debounce } from "../ui.js";
+import { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy, debounce } from "../ui.js";
 import { invalidate } from "../state.js";
 import { createPlayer, codecName, logoHtml, headHtml, providerOf, feedIdent } from "./watch.js";
 
@@ -646,7 +646,7 @@ const channelText = (row) => [row.number, row.name].filter(Boolean).join(" ");
 const titleText = (p) => [p.title, p.subtitle].filter(Boolean).join(": ");
 // What can be done with a provider's stream, {action: [label, icon]}.
 const ACTIONS = { add: ["Add channel", "plus"], on: ["Turn on", "power"], backup: ["Add as backup", "layers"] };
-const actionsOf = (row) => (row.kind !== "stream" || row.state === "added" ? [] : [row.state === "off" ? "on" : "add", "backup"]);
+const actionsOf = (row) => (row.kind !== "stream" || row.state === "added" || !can("manager") ? [] : [row.state === "off" ? "on" : "add", "backup"]);
 function actionsHtml(row, inGrid) {
   const names = actionsOf(row);
   return !names.length ? "" : `<div class="gd-acts">${names.map((name) => {
@@ -1463,7 +1463,7 @@ function agesHtml() {
     return narrow ? `<span class="gd-bad">${text}: ${esc(a.error)}</span>`
       : `<details><summary><span class="gd-bad">${text}</span></summary><div>${esc(a.error)}</div></details>`;
   }).join("");
-  return (dvr.configured ? "" : `<span>Add your Channels DVR address in <a href="#/settings/outputs">Settings</a> to see its channels here.</span>`)
+  return (dvr.configured || !can("manager") ? "" : `<span>Add your Channels DVR address in <a href="#/settings/outputs">Settings</a> to see its channels here.</span>`)
     + (!ages.length ? "" : narrow ? `<details><summary>${agesSummary(ages)}</summary><div class="gd-ages-all">${items}</div></details>`
       : `<span>Guides read:</span>${items}`);
 }

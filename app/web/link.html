@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#070A16">
+  <title>Link a TV · coax</title>
+  <link rel="icon" type="image/svg+xml" href="brand/coax-favicon.svg">
+  <link rel="stylesheet" href="app.css">
+  <script>
+    try {
+      var t = localStorage.getItem("coax.theme");
+      if (!t) t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  </script>
+</head>
+<body class="login-page">
+  <main class="login-wrap">
+    <form class="card card-pad login-card" id="linkForm" novalidate>
+      <div class="login-brand">
+        <img class="wm-dark" src="brand/coax-wordmark-dark.svg" alt="coax" width="128" height="34">
+        <img class="wm-light" src="brand/coax-wordmark-light.svg" alt="coax" width="128" height="34">
+      </div>
+      <p class="faint small" id="linkNote">Enter the code your TV shows. It works for 10 minutes.</p>
+      <div class="field">
+        <label for="linkCode">Code</label>
+        <input class="input mono" id="linkCode" name="code" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="12" required>
+      </div>
+      <div class="field" id="linkWhoField" hidden>
+        <label for="linkWho">Account</label>
+        <select class="input" id="linkWho" name="who"></select>
+      </div>
+      <div class="field" id="linkPinField" hidden>
+        <label for="linkPin">PIN of this account</label>
+        <input class="input" id="linkPin" name="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8">
+      </div>
+      <div class="field">
+        <label for="linkRole">What the TV may do</label>
+        <select class="input" id="linkRole" name="role"></select>
+      </div>
+      <p class="login-error" id="linkError" role="alert" hidden></p>
+      <p class="small" id="linkDone" role="status" hidden></p>
+      <button class="btn btn-primary" id="linkBtn" type="submit" disabled>Link this TV</button>
+      <div class="link-qr" id="linkQr" hidden>
+        <p class="faint small">Or scan this to open the page on your phone.</p>
+        <div id="linkQrCode" aria-hidden="true"></div>
+        <p class="mono small" id="linkQrText"></p>
+      </div>
+    </form>
+  </main>
+  <script type="module" src="link.js"></script>
+</body>
+</html>

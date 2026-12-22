@@ -47,8 +47,8 @@ globalThis.localStorage = { getItem: (k) => (k in stored ? stored[k] : null), se
         `store` is script that sets up localStorage before the page loads (`stored` holds what it keeps)."""
         script = (store if store is not None else self.STORE) + """
 globalThis.document = { addEventListener() {} };
-const ui = (() => { %s; return { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy }; })();
-const { $, $$, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy } = ui;
+const ui = (() => { %s; return { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy }; })();
+const { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy } = ui;
 const qs = (p) => "?" + new URLSearchParams(p);
 const routes = { watch: (p) => "/api/watch" + qs(p), watchState: (wid) => "/api/watch/" + wid, watchStop: (wid) => "/api/watch/" + wid + "/stop",
   watchM3u: (p) => "/api/watch.m3u" + qs(p) };
@@ -1558,6 +1558,20 @@ return filtersHtml();""")
         html, text = self.ages(one, bad, narrow=True)
         self.assertIn("One 1 min ago Bad 2 h ago, last read failed: timed &lt;out&gt;", text)
         self.assertEqual(self.ages(narrow=True)[0], "")
+
+    def test_a_viewer_can_watch_but_not_add(self):
+        got = self.run_js("""
+const stream = %s, out = {};
+for (const role of ["viewer", "recorder", "manager", "admin"]) {
+  document.body.dataset.role = role;
+  S.info.dvr.configured = false;
+  out[role] = [actionsOf(stream), playHtml(stream, true) !== "", agesHtml().includes("#/settings/outputs")];
+}
+return out;""" % json.dumps(row(kind="stream", plays=True)))
+        for role in ("viewer", "recorder"):
+            self.assertEqual(got[role], [[], True, False])
+        for role in ("manager", "admin"):
+            self.assertEqual(got[role], [["add", "backup"], True, True])
 
     def test_guide_route_no_longer_redirects(self):
         js = read("app.js")

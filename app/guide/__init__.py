@@ -17,7 +17,8 @@ CACHE_DIR = "/data/cache"
 # once, not once per letter.
 _URL = re.compile(r"(?<![a-z0-9+.-])([0-9+.-]*)[a-z][a-z0-9+.-]*://.*", re.I)
 _LOGIN = re.compile(r"://[^/?#]*@|[?&](?:username|password)=[^&]", re.I)
-_QUERY_LOGIN = re.compile(r"[?&](username|password)=([^&#]*)", re.I)
+# The names net.secrets_of takes as a login. Not in _LOGIN: a "token=" that is not the provider's can be a CDN's own.
+_QUERY_LOGIN = re.compile(r"[?&](?:(username|user)|password|pass|token|api_key)=([^&#]*)", re.I)
 _USERINFO = re.compile(r"[^/?#]*://([^/?#]*)@")
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
@@ -41,8 +42,8 @@ def no_url(text):
 
 def _url_logins(url):
     """The (username, password) pairs in the address of a playlist or guide. By pattern: the address can be broken."""
-    query = {k.lower(): v for k, v in _QUERY_LOGIN.findall(url)}
-    pairs = [(query.get("username", ""), query.get("password", ""))]
+    query = _QUERY_LOGIN.findall(url)
+    pairs = [(u, p) for u in [v for name, v in query if name] or [""] for p in [v for name, v in query if not name] or [""]]
     userinfo = _USERINFO.match(url)
     if userinfo:
         pairs.append(tuple(userinfo[1].partition(":")[::2]))

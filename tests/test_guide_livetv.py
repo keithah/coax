@@ -1323,7 +1323,7 @@ class DestRegistryTest(unittest.TestCase):
             "emby": {"enabled": True, "live_enabled": True} if emby is None else emby,
             "plex": {"enabled": True, "live_enabled": True} if plex is None else plex,
             "lineups": [
-                {"id": "main", "jellyfin": {}, "kodi": {}, "dvr": {}},
+                {"id": "main", "jellyfin": {}, "dvr": {}},
                 {"id": "kids", "jellyfin": {}},
                 {"id": "plain"},
             ],
@@ -1342,15 +1342,8 @@ class DestRegistryTest(unittest.TestCase):
         self.assertTrue(livetv.lineup_dest_on(cfg, main, "channels-dvr"))
         cfg["channels_dvr"] = {"url": "http://dvr:8089", "enabled": False}
         self.assertFalse(livetv.lineup_dest_on(cfg, main, "channels-dvr"))
-        # kodi: block alone -> True (no server credential gate in v1); the Kodi output switch can pause it
-        self.assertTrue(livetv.lineup_dest_on(cfg, main, "kodi"))
-        cfg["kodi"] = {"enabled": False}
-        self.assertFalse(livetv.lineup_dest_on(cfg, main, "kodi"))
-        cfg["kodi"] = {"enabled": True}
-        self.assertTrue(livetv.lineup_dest_on(cfg, main, "kodi"))
-        del cfg["kodi"]
         # no block -> False for every dest
-        for dest in ("channels-dvr", "plex", "jellyfin", "emby", "kodi"):
+        for dest in ("channels-dvr", "plex", "jellyfin", "emby"):
             self.assertFalse(livetv.lineup_dest_on(cfg, plain, dest), dest)
         # unknown dest -> False
         self.assertFalse(livetv.lineup_dest_on(cfg, main, "plex-off"))
@@ -1358,7 +1351,7 @@ class DestRegistryTest(unittest.TestCase):
         self.assertFalse(livetv.lineup_dest_on(cfg, main, "plex"))
         self.assertFalse(livetv.lineup_dest_on(cfg, main, "emby"))
         # unknown lineup id -> False (resolved via find_lineup, not an exception)
-        self.assertFalse(livetv.lineup_dest_on(cfg, "nope", "kodi"))
+        self.assertFalse(livetv.lineup_dest_on(cfg, "nope", "jellyfin"))
         # lineup by id resolves the same as by dict
         cfg2 = self.cfg()
         cfg2["jellyfin"]["live_enabled"] = True
@@ -1369,7 +1362,6 @@ class DestRegistryTest(unittest.TestCase):
         self.assertEqual([l["id"] for l in livetv.dest_lineups(cfg, "jellyfin")], [])
         cfg["jellyfin"]["live_enabled"] = True
         self.assertEqual([l["id"] for l in livetv.dest_lineups(cfg, "jellyfin")], ["main", "kids"])
-        self.assertEqual([l["id"] for l in livetv.dest_lineups(cfg, "kodi")], ["main"])
         self.assertEqual(livetv.dest_lineups(cfg, "bogus"), [])
 
     def test_live_gate_is_live_enabled_only(self):

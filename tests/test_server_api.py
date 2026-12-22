@@ -21,6 +21,7 @@ mock = unittest.mock
 
 from app import config as configmod
 from app import dvradmin as dvradminmod
+from app import hub as hubmod
 from app import server as servermod
 from app.channels_dvr import DvrError
 # Imported before any test puts its stub catalog in sys.modules: schedule takes atomic_write_json from the real one.
@@ -148,6 +149,9 @@ class StubHub:
 
     def open(self, uuid, ip, ua):
         return self.tune(uuid, ip, ua)[0]
+
+    def channel_hls_direct(self, channel_id):
+        return hubmod.Hub.channel_hls_direct(types.SimpleNamespace(_config=self.get_config), channel_id)
 
     def backup_urls(self, channel_id):
         return ["http://backup/%d" % channel_id]
@@ -489,23 +493,12 @@ class ConfigRoutes(ApiTestCase):
         status, err, _ = self.request("PUT", "/api/config", {"server": {"port": "x"}})
         self.assertEqual(status, 400)
 
-    def test_kodi_output_setting_saves(self):
-        status, cfg, _ = self.request("PUT", "/api/config", {"kodi": {"enabled": False}})
-        self.assertEqual(status, 200, cfg)
-        self.assertEqual(cfg["kodi"], {"enabled": False})
-        self.assertEqual(self.store.get()["kodi"], {"enabled": False})
-        status, cfg, _ = self.request("PUT", "/api/config", {"kodi": {"enabled": True}})
-        self.assertEqual(status, 200, cfg)
-        self.assertEqual(cfg["kodi"], {"enabled": True})
+    def test_the_old_kodi_switch_is_ignored(self):
         # A page open since before the setting went still sends it, with any value: never an error, never saved.
-        for value in ({"prefer": "both"}, {"prefer": "slots"}, "x"):
-            status, cfg, _ = self.request("PUT", "/api/config", {"events": value})
-            self.assertEqual((status, "events" in cfg), (200, False), value)
-        self.assertNotIn("events", self.store.get())
-
-
-class EgressSaveRoutes(ApiTestCase):
-    """A Settings save keeps what the prober owns about an unchanged path, and drops it for a moved one."""
+        for value in ({"enabled": False}, {"enabled": "off"}, "x"):
+            status, cfg, _ = self.request("PUT", "/api/config", {"kodi": value, "transcode": "720p30"})
+            self.assertEqual((status, "kodi" in cfg, cfg["transcode"]), (200, False, "720p30"), value)
+        self.assertNotIn("kodi", self.store.get())
 
     def _seed(self):
         from app import egress as egressmod
@@ -2030,9 +2023,9 @@ class LivetvRoutesTest(ApiTestCase):
                 self.assertIsNone(res.getheader("Location"), path)
 
 
-class PvrServerRoutesTest(ApiTestCase):
-    """M3/M4 (Kodi PVR re-review minors): bare /pvr/v1 answers JSON, and a present-but-empty
-    epg ?channel= is a 400, not silently the omitted-channel default."""
+class ClientEpgTest(ApiTestCase):
+    """/client/v1 EPG windows and channel filter: a present-but-empty ?channel= is a 400, not silently the
+    omitted-channel default."""
 
     def setUp(self):
         super().setUp()
@@ -2041,43 +2034,26 @@ class PvrServerRoutesTest(ApiTestCase):
         # handler-validation tests need (the real spine is pinned in tests/test_pvr_api.py).
         self.stubs["app.guide.output"].numbered = lambda cfg, lid: []
 
-    def test_bare_pvr_v1_local_is_json_404(self):
-        """M3: GET /pvr/v1 (no trailing slash) is a JSON 404, not the text/plain static answer."""
-        status, data, res = self.request("GET", "/pvr/v1")
-        self.assertEqual(status, 404)
-        self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
-        self.assertIn("error", data)
-
-    def test_bare_pvr_v1_remote_unsigned_is_json_401_not_redirect(self):
-        """M3: an unsigned remote GET /pvr/v1 keeps the 401 (never a login redirect) but now as JSON."""
-        from app import auth as authmod
-        with mock.patch.object(authmod, "is_local_ip", return_value=False):
-            status, data, res = self.request("GET", "/pvr/v1")
-        self.assertEqual(status, 401)
-        self.assertIsNone(res.getheader("Location"))
-        self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
-        self.assertIn("error", data)
-
     def test_epg_empty_channel_is_400_json(self):
         """M4: ?channel= (present but empty) is a JSON 400, unlike an omitted channel."""
-        status, data, res = self.request("GET", "/pvr/v1/lineups/main/epg?channel=")
+        status, data, res = self.request("GET", "/client/v1/lineups/main/epg?channel=")
         self.assertEqual(status, 400)
         self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
         self.assertIn("error", data)
 
     def test_epg_omitted_channel_is_200(self):
-        status, data, _res = self.request("GET", "/pvr/v1/lineups/main/epg")
+        status, data, _res = self.request("GET", "/client/v1/lineups/main/epg")
         self.assertEqual((status, data), (200, []))
 
     def test_epg_nonint_channel_is_400_json(self):
         """M4: ?channel=abc stays a JSON 400 (pinned existing parse_int behavior)."""
-        status, data, res = self.request("GET", "/pvr/v1/lineups/main/epg?channel=abc")
+        status, data, res = self.request("GET", "/client/v1/lineups/main/epg?channel=abc")
         self.assertEqual(status, 400)
         self.assertTrue(res.getheader("Content-Type", "").startswith("application/json"))
         self.assertIn("error", data)
 
     def test_epg_valid_channel_uid_is_200(self):
-        status, data, _res = self.request("GET", "/pvr/v1/lineups/main/epg?channel=1")
+        status, data, _res = self.request("GET", "/client/v1/lineups/main/epg?channel=1")
         self.assertEqual((status, data), (200, []))
 
     def _stub_one_game(self, game_start, game_stop, title="Home v Away"):
@@ -2104,7 +2080,7 @@ class PvrServerRoutesTest(ApiTestCase):
         now = int(time.time())
         self._stub_one_game(now + 86400, now + 86400 + 3600)
         status, data, _res = self.request(
-            "GET", "/pvr/v1/lineups/main/epg?start=%d&end=%d" % (now, now + 3600))
+            "GET", "/client/v1/lineups/main/epg?start=%d&end=%d" % (now, now + 3600))
         self.assertEqual(status, 200, data)
         self.assertNotIn(1_000_006_000, [p["channel_uid"] for p in data])
 
@@ -2112,7 +2088,7 @@ class PvrServerRoutesTest(ApiTestCase):
         now = int(time.time())
         self._stub_one_game(now + 86400, now + 86400 + 3600)
         status, data, _res = self.request(
-            "GET", "/pvr/v1/lineups/main/epg?start=%d&end=%d" % (now, now + 2 * 86400))
+            "GET", "/client/v1/lineups/main/epg?start=%d&end=%d" % (now, now + 2 * 86400))
         self.assertEqual(status, 200, data)
         games = [p for p in data if p["channel_uid"] == 1_000_006_000]
         self.assertEqual(len(games), 1, data)

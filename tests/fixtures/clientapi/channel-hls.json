@@ -1,0 +1,18 @@
+{
+  "uid": 4,
+  "number": "4",
+  "name": "Cat Courtroom",
+  "logo": "",
+  "group": "News",
+  "groups": [
+    "News"
+  ],
+  "playable": true,
+  "streams": [
+    {
+      "kind": "hls",
+      "url": "http://coax:7780/stream/u4.m3u8",
+      "is_realtime": true
+    }
+  ]
+}

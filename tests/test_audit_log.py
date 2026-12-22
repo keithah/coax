@@ -41,6 +41,11 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(rows[0]["path"], "/api/19")
         self.assertGreater(len(rows), 3)
 
+    def test_text_that_is_not_unicode_is_still_recorded(self):
+        for name in ("\ud800x", "Café TV"):
+            audit.record(self.dir, "device_added", "Sam", "203.0.113.9", "remote", name=name)
+            self.assertEqual(audit.read(self.dir)[0]["name"], name)
+
     def test_never_raises(self):
         audit.record(os.path.join(self.dir, "missing", "\0bad"), "login", "x", "1.2.3.4", "local")
         self.assertEqual(audit.read(os.path.join(self.dir, "nope")), [])

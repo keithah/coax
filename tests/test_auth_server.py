@@ -65,7 +65,16 @@ class AuthServerTests(ApiTestCase):
     def test_local_never_checked(self):
         status, _, _ = self.raw("GET", "/api/config", headers={"Cookie": "coax_session=bogus"})
         self.assertEqual(status, 200)
-        self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": "local", "local": True, "accounts": False})
+        self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": "local", "role": "admin", "local": True, "accounts": False})
+
+    def test_no_page_can_be_framed(self):
+        def headers(path, **sent):
+            _, _, res = self.raw("GET", path, headers=sent)
+            return res.status, res.getheader("X-Frame-Options"), res.getheader("Content-Security-Policy"), res.getheader("ETag")
+        for path in ("/", "/index.html", "/login.html", "/link.html?code=k7m2xq"):
+            status, *want = headers(path)
+            self.assertEqual((status, want[:2]), (200, ["DENY", "frame-ancestors 'none'"]), path)
+            self.assertEqual(headers(path, **{"If-None-Match": want[2]}), (304, *want), path)
 
     def test_remote_needs_session(self):
         with remote():
@@ -75,11 +84,14 @@ class AuthServerTests(ApiTestCase):
             status, _, res = self.raw("GET", "/")
             self.assertEqual(status, 302)
             self.assertEqual(res.getheader("Location"), "/login.html?next=%2F")
+            for path, want in (("/link.html?code=k7m2xq", "%2Flink.html%3Fcode%3Dk7m2xq"), ("/link.html?code=a%0d%0ab", "%2Flink.html"),
+                               ("/link.html?code=" + "a" * 13, "%2Flink.html"), ("/?code=k7m2xq", "%2F")):
+                self.assertEqual(self.raw("GET", path)[2].getheader("Location"), "/login.html?next=" + want)
             for path in ("/healthz", "/login.html", "/login.js", "/app.css", "/brand/coax-icon.svg",
                          "/vendor/fonts/InterVariable.woff2"):
                 self.assertEqual(self.raw("GET", path)[0], 200, path)
             self.assertEqual(self.raw("GET", "/stream/abc.ts")[0], 401)
-            self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": None, "local": False, "accounts": False})
+            self.assertEqual(self.raw("GET", "/api/auth/me")[1], {"user": None, "role": None, "local": False, "accounts": False})
             status, data, _, _ = self.login()
             self.assertEqual(status, 403)
             self.assertIn("Settings", data["error"])
@@ -143,7 +155,8 @@ class AuthServerTests(ApiTestCase):
 
     def test_user_routes(self):
         self.assertEqual(self.raw("POST", "/api/users", {"name": "Keith", "password": "s3cret-pass"})[0], 200)
-        self.assertEqual(self.raw("GET", "/api/users")[1], {"users": ["Keith"], "apps": []})
+        self.assertEqual(self.raw("GET", "/api/users")[1], {
+            "users": ["Keith"], "apps": [], "accounts": [{"name": "Keith", "role": "admin", "app": False, "pin": False}]})
         status, data, _ = self.raw("POST", "/api/users", {"name": "keith", "password": "s3cret-pass"})
         self.assertEqual(status, 400)
         self.assertIn("already", data["error"])
@@ -157,7 +170,7 @@ class AuthServerTests(ApiTestCase):
         self.store.update(lambda c: c["tunnel"].update(mode="free"))
         status, data, _ = self.raw("DELETE", "/api/users/Keith")
         self.assertEqual(status, 400)
-        self.assertIn("tunnel", data["error"])
+        self.assertIn("turn the tunnel off", data["error"])
         self.assertEqual(self.app.users.list(), ["Keith"])   # still there
         self.raw("POST", "/api/users", {"name": "Sam", "password": "other-pass"})
         self.assertEqual(self.raw("DELETE", "/api/users/Keith")[0], 200)   # a second account: allowed
@@ -174,6 +187,7 @@ class AuthServerTests(ApiTestCase):
 
     def test_users_never_in_config_or_backup(self):
         self.app.users.add("Keith", "s3cret-pass")
+        self.app.devices.create("Keith", "Den TV", "tv", "viewer")
         self.assertNotIn("scrypt$", json.dumps(self.raw("GET", "/api/config")[1]))
         import io
         import tarfile
@@ -183,6 +197,9 @@ class AuthServerTests(ApiTestCase):
             names = tar.getnames()
             text = b"".join(tar.extractfile(n).read() for n in names if tar.getmember(n).isfile())
         self.assertNotIn("users.json", names)
+        self.assertNotIn("devices.json", names)
+        self.assertTrue(os.path.exists(os.path.join(self.store.data_dir, "server.json")))
+        self.assertNotIn("server.json", names)
         self.assertNotIn(b"scrypt$", text)
 
     def test_audit_route(self):
@@ -281,6 +298,26 @@ class SecondReviewTests(AuthServerTests):
         self.assertEqual(self.raw("PUT", path, {"password": "new-password"})[0], 200)
         self.assertEqual(self.raw("DELETE", path)[0], 200)
         self.assertEqual(self.app.users.list(), [])
+
+    def test_the_last_account_goes_and_everyone_is_signed_out(self):
+        self.app.users.add("Keith", "s3cret-pass")
+        self.app.users.add("Sam", "other-pass", "viewer")
+        self.store.update(lambda c: c["access"].update(require_signin_at_home=True))
+        cookie = {"Cookie": self.login()[3]}
+        device = {"Authorization": "Bearer " + self.app.devices.create("Keith", "Den TV", "tv", "admin")[1]}
+        status, data, _ = self.raw("DELETE", "/api/users/Keith", headers=cookie)
+        self.assertEqual((status, "only admin" in data["error"]), (400, True))   # Sam could not manage coax
+        self.assertEqual(self.raw("GET", "/api/config", headers=device)[0], 200)
+        for name in ("Sam", "Keith"):
+            self.assertEqual(self.raw("DELETE", "/api/users/" + name, headers=cookie)[0], 200)
+        self.assertEqual((self.app.sessions.items, self.app.devices.list()), ({}, []))
+        self.assertEqual(self.raw("GET", "/client/v1/me", headers=device)[0], 401)
+        self.assertEqual(self.raw("GET", "/api/config")[0], 200)   # no accounts: home is open, whatever the switch says
+        with remote():
+            for headers in ({}, cookie, device):
+                self.assertEqual(self.raw("GET", "/api/config", headers=headers)[0], 401)
+        self.assertEqual(self.raw("POST", "/api/users", {"name": "Keith", "password": "s3cret-pass"})[0], 200)
+        self.assertEqual(self.raw("GET", "/api/config", headers=device)[0], 401)   # the new Keith gets none of the old's
 
     def test_sign_out_from_home_ends_the_session(self):
         self.app.users.add("Keith", "s3cret-pass")

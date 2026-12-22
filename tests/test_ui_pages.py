@@ -1,4 +1,5 @@
 """Small page behaviors, run in Node on the page's own source with the rest stubbed (skipped without Node)."""
+import hashlib
 import json
 import os
 import re
@@ -23,20 +24,83 @@ def run(script):
     return json.loads(out.stdout)
 
 
+def ui_esc():   # ui.js's own escaping
+    return re.search(r"^const ESC = .*?$", source("../ui.js"), re.M).group(0) + "\n" \
+        + re.search(r"^export (const esc = .*?)$", source("../ui.js"), re.M).group(1) + "\n"
+
+
 @unittest.skipUnless(NODE, "node is not installed")
 class LoginNextTests(unittest.TestCase):
     def test_next_stays_on_this_server(self):
         login = os.path.join(PAGES, "..", "login.js")
         with open(login, encoding="utf-8") as f:
             fn = re.search(r"^export function safeNext\(.*?^}\n", f.read(), re.S | re.M).group(0)
-        cases = ["?next=%2F%23%2Fsettings", "?next=%2Fa%2F..%2F%2Fevil.example", "?next=%2F%2Fevil.example",
+        cases = ["?next=%2Flink.html%3Fcode%3Dk7m2xq", "?next=%2F%23%2Fsettings", "?next=%2Fa%2F..%2F%2Fevil.example", "?next=%2F%2Fevil.example",
                  "?next=%2F%5Cevil.example", "?next=https%3A%2F%2Fevil.example", "?next=%2F%09%2Fevil.example", ""]
         got = run("const location = { origin: 'http://coax.local' };" + fn.replace("export ", "")
                   + "console.log(JSON.stringify(%s.map((q) => new URL(safeNext(q), 'http://coax.local').origin + '|' + safeNext(q))))"
                   % json.dumps(cases))
         for case, out in zip(cases, got):
             self.assertTrue(out.startswith("http://coax.local|"), (case, out))
-        self.assertTrue(got[0].endswith("/#/settings"), got[0])
+        self.assertEqual(got[0], "http://coax.local|http://coax.local/link.html?code=k7m2xq")
+        self.assertTrue(got[1].endswith("/#/settings"), got[1])
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class LinkPageTests(unittest.TestCase):
+    """The page a TV's code is typed on, opened by address and by the QR code."""
+    VENDOR = os.path.join(PAGES, "..", "vendor")
+
+    def page(self, address, me, profiles=(), then=""):
+        with open(os.path.join(self.VENDOR, "qrcode.mjs"), encoding="utf-8") as f:
+            library = re.sub(r"^export (default qrcode|const stringToBytes).*$", "", f.read(), flags=re.M).replace("export const", "const")
+        return run(library + """
+const at = new URL(%s), asked = [];
+const location = { href: at.href, origin: at.origin, pathname: at.pathname, search: at.search, hostname: at.hostname, replace: (to) => asked.push(to) };
+const els = {};
+const el = (id) => (els[id] ||= { id, hidden: true, value: "", textContent: "", innerHTML: "", on: {}, focus() {},
+  replaceChildren(...all) { this.options = all.map((o) => o.value); },
+  addEventListener(name, fn) { this.on[name] = fn; }, setAttribute() {} });
+el("linkForm").elements = { code: el("linkCode"), who: el("linkWho"), role: el("linkRole"), pin: el("linkPin") };
+const document = { getElementById: el }, Option = class { constructor(label, value) { this.value = value; } };
+const fetch = async (url, sent) => { asked.push([url, !!sent.method]); return { ok: true, status: 200, json: async () => (url.endsWith("/profiles") ? %s : %s) }; };
+%s
+setTimeout(() => {
+  const shown = [els.linkCode.value, els.linkQr?.hidden ?? true, els.linkQrText?.textContent, /^<svg/.test(els.linkQrCode?.innerHTML)];
+  els.linkCode.value = "AB c-9";
+  els.linkCode.on.input?.();
+  const more = [];
+  %s
+  console.log(JSON.stringify({ asked, shown, then: els.linkQrText?.textContent, more }));
+}, 20);""" % (json.dumps(address), json.dumps(list(profiles)), json.dumps(me), re.sub(r"^import .*$", "", source("../link.js"), flags=re.M), then))
+
+    def test_at_home_without_a_sign_in_the_visitor_picks_the_account_and_the_role(self):
+        look = "more.push([els.linkWho.value, els.linkRole.value, els.linkRole.options, els.linkBtn.disabled]);"
+        got = self.page("http://192.168.1.50:7780/link.html?code=k7m2xq", {"user": "local", "role": "admin", "local": True},
+                        [{"name": "Keith", "role": "admin", "pin": False}, {"name": "Sam", "role": "recorder", "pin": True}],
+                        look + "els.linkWho.value = 'Sam'; els.linkWho.on.change();" + look
+                        + "els.linkRole.value = 'viewer'; els.linkRole.on.change();" + look)
+        self.assertEqual(got["more"], [["", "", [""], True], ["Sam", "", ["", "viewer", "recorder"], True],
+                                       ["Sam", "viewer", ["", "viewer", "recorder"], False]])
+        got = self.page("https://coax.example.com/link.html", {"user": "Sam", "role": "recorder", "local": False}, (), look)
+        self.assertEqual(got["more"], [["", "recorder", ["viewer", "recorder"], False]])   # signed in: as before
+
+    def test_the_code_in_the_address_is_filled_in_and_never_sent_by_itself(self):
+        got = self.page("http://192.168.1.50:7780/link.html?code=k7m2xq", {"user": "Sam", "role": "viewer"})
+        self.assertEqual(got["shown"], ["k7m2xq", False, "http://192.168.1.50:7780/link.html?code=k7m2xq", True])
+        self.assertEqual(got["then"], "http://192.168.1.50:7780/link.html?code=abc9")
+        self.assertEqual(got["asked"], [["/api/auth/me", False]])
+
+    def test_the_code_survives_the_sign_in(self):
+        got = self.page("https://coax.example.com/link.html?code=k7m2xq", {})
+        self.assertEqual(got["asked"][-1], "/login.html?next=%2Flink.html%3Fcode%3Dk7m2xq")
+
+    def test_no_qr_code_for_an_address_a_phone_cannot_open(self):
+        self.assertTrue(self.page("http://localhost:7780/link.html", {"user": "Sam", "role": "viewer"})["shown"][1])
+
+    def test_the_library_is_the_pinned_one(self):
+        with open(os.path.join(self.VENDOR, "qrcode.mjs"), "rb") as f:
+            self.assertIn(hashlib.sha256(f.read()).hexdigest(), source("../vendor/README.md"))
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -79,6 +143,20 @@ class UiPageTests(unittest.TestCase):
         self.assertNotIn("Original format", got[0])
         self.assertIn("Original format", got[1])
         self.assertNotIn("Converting", got[1])
+
+    def test_a_drm_play_card(self):
+        js = source("status.js")
+        fn = re.search(r"^const DRM_NAMES = .*?^function drmCardInner\(.*?^}\n", js, re.S | re.M).group(0)
+        stubs = ("const esc = (s) => String(s).replaceAll('<', '&lt;'); const icon = () => ''; const viewerAbout = () => '';"
+                 "const fmtDuration = (s) => s + ' s';")
+        play = {"key": "Sam~d1", "channel": "Cat <Courtroom>", "user": "Sam", "device": "Den TV", "client_ip": "192.168.1.9",
+                "system": "fairplay", "seconds": 65}
+        got = run(stubs + fn + "console.log(JSON.stringify([drmCardInner(%s), drmCardInner(%s)]))"
+                  % (json.dumps(play), json.dumps(dict(play, device=""))))
+        for part in ("Cat &lt;Courtroom>", "Sam · Den TV", "192.168.1.9", "65 s", "FairPlay key", ">direct (DRM)<"):
+            self.assertIn(part, got[0])
+        self.assertNotIn("data-stop", got[0])
+        self.assertIn(">Sam<", got[1])
 
     def test_live_channels_leave_out_browser_watches(self):
         js = source("status.js")
@@ -901,12 +979,12 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
              "fastchannels": {"channels": 12}, "no_guide": 7, "xmltv_none": 9,
              "lineups": [{"id": "l1", "name": "Main", "guide": "gracenote"}, {"id": "l2", "name": "Kids", "guide": "xmltv"}]}
 
-    def guide_fn(self, name, call):
+    def guide_fn(self, name, call, role="admin"):
         js = source("settings.js")
         fn = re.search(r"^function %s\(.*?^}\n" % name, js, re.S | re.M).group(0)
         fn = re.search(r"^function plural\(.*?^}\n", js, re.S | re.M).group(0) + fn
         stubs = ("const esc = (s) => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;');"
-                 "const icon = () => '';"
+                 "const icon = () => '', can = () => " + ("true" if role == "admin" else "false") + ";"
                  "const routes = { outputM3u: (l) => `/output/m3u/${l}.m3u`, outputXmltv: (l) => `/output/xmltv/${l}.xml`, hdhr: (l) => `/hdhr/${l}` };"
                  "const fmtAgo = (iso) => 'AGO(' + iso + ')';")
         return run(stubs + fn + "console.log(JSON.stringify(%s))" % call)
@@ -967,45 +1045,43 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
 
     def test_outputs_board_lists_all_platforms_in_order_with_switches(self):
         script = ("let cfg = {};"
-                  "const draft = { dvr_on: true, dvr: 'http://dvr:8089', kodi_on: true,"
+                  "const draft = { dvr_on: true, dvr: 'http://dvr:8089',"
                   "  plex: { enabled: true, live_enabled: false }, jellyfin: { enabled: false, live_enabled: true }, emby: { enabled: false, live_enabled: false } };"
                   "const esc = (s) => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;');"
                   + self.outputs_fns() +
                   "console.log(JSON.stringify({ summaries: outputSummaries(draft), html: outputsBoardHtml(draft) }));")
         got = run(script)
-        self.assertEqual([s["id"] for s in got["summaries"]], ["dvr", "kodi", "plex", "jellyfin", "emby"])
+        self.assertEqual([s["id"] for s in got["summaries"]], ["dvr", "plex", "jellyfin", "emby"])
         html = got["html"]
-        order = [html.index(">%s<" % name) for name in ("Channels DVR", "Kodi", "Plex", "Jellyfin", "Emby")]
+        order = [html.index(">%s<" % name) for name in ("Channels DVR", "Plex", "Jellyfin", "Emby")]
         self.assertEqual(order, sorted(order))
-        for id in ("dvr", "kodi", "plex", "jellyfin", "emby"):
+        for id in ("dvr", "plex", "jellyfin", "emby"):
             self.assertIn('data-out="%s"' % id, html)
             self.assertIn('data-out-tile="%s"' % id, html)
         states = {s["id"]: (s["on"], s["text"]) for s in got["summaries"]}
         self.assertEqual(states["dvr"], (True, "On"))
-        self.assertEqual(states["kodi"], (True, "On · PVR API"))
         self.assertEqual(states["plex"], (True, "On demand"))
         self.assertEqual(states["jellyfin"], (True, "Live TV"))
         self.assertEqual(states["emby"], (False, "Off"))
 
     def test_outputs_board_leaves_out_plex_when_unavailable(self):
         script = ("let cfg = { plex_available: false };"
-                  "const draft = { dvr_on: false, dvr: '', kodi_on: false, plex: { enabled: true, live_enabled: true },"
+                  "const draft = { dvr_on: false, dvr: '', plex: { enabled: true, live_enabled: true },"
                   "  jellyfin: { enabled: false, live_enabled: false }, emby: { enabled: false, live_enabled: false } };"
                   "const esc = (s) => String(s);"
                   + self.outputs_fns() +
                   "console.log(JSON.stringify({ ids: outputSummaries(draft).map((s) => s.id), html: outputsBoardHtml(draft) }));")
         got = run(script)
-        self.assertEqual(got["ids"], ["dvr", "kodi", "jellyfin", "emby"])
+        self.assertEqual(got["ids"], ["dvr", "jellyfin", "emby"])
         self.assertNotIn('data-out="plex"', got["html"])
 
     def test_output_toggle_off_clears_both_plex_jellyfin_emby_features(self):
-        script = ("const draft = { dvr_on: false, dvr: '', kodi_on: true,"
+        script = ("const draft = { dvr_on: false, dvr: '',"
                   "  plex: { enabled: true, live_enabled: true }, jellyfin: { enabled: true, live_enabled: true }, emby: { enabled: false, live_enabled: true } };"
                   + self.outputs_fns() +
-                  "setOutputOn('kodi', false); setOutputOn('plex', false); setOutputOn('jellyfin', true); setOutputOn('emby', false);"
-                  "console.log(JSON.stringify({ kodi: draft.kodi_on, plex: draft.plex, jellyfin: draft.jellyfin, emby: draft.emby }));")
+                  "setOutputOn('plex', false); setOutputOn('jellyfin', true); setOutputOn('emby', false);"
+                  "console.log(JSON.stringify({ plex: draft.plex, jellyfin: draft.jellyfin, emby: draft.emby }));")
         got = run(script)
-        self.assertIs(got["kodi"], False)
         self.assertEqual(got["plex"], {"enabled": False, "live_enabled": False})
         self.assertEqual(got["jellyfin"], {"enabled": True, "live_enabled": True})
         self.assertEqual(got["emby"], {"enabled": False, "live_enabled": False})
@@ -1323,14 +1399,20 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         js = source("settings.js")
         self.assertIn("otherPlayersHtml(guideStatus, base, !!saved)", js)
 
+    def test_a_manager_is_not_sent_to_the_base_url(self):
+        for fn in ("otherPlayersHtml", "kodiEndpointsHtml"):
+            out = self.guide_fn(fn, "%s(%s, 'http://h:7780', false)" % (fn, json.dumps(self.GUIDE)), role="manager")
+            self.assertIn("An admin sets it in Settings.", out)
+            self.assertNotIn("#/settings/general", out)
+
     def test_other_players_says_when_every_lineup_is_switched_off(self):
         for off, text in ((2, "Every lineup is switched off."), (0, "No lineups yet.")):
             s = dict(self.GUIDE, lineups=[], lineups_off=off)
             self.assertIn(text, self.guide_fn("otherPlayersHtml", "otherPlayersHtml(%s, 'http://h')" % json.dumps(s)))
 
-    def test_kodi_card_lists_pvr_api_and_lineup_ids(self):
+    def test_kodi_card_lists_the_address_and_lineup_ids(self):
         out = self.guide_fn("kodiEndpointsHtml", "kodiEndpointsHtml(%s, 'http://h:7780')" % json.dumps(self.GUIDE))
-        self.assertIn("http://h:7780/pvr/v1", out)
+        self.assertIn('data-copy="http://h:7780"', out)
         self.assertIn("Lineup ID", out)
         self.assertIn("<strong>Main</strong>", out)
         self.assertIn("l1", out)
@@ -1346,9 +1428,8 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         self.assertIn('data-tab="outputs" id="oKodi"', js)
         self.assertIn('<section class="card" data-tab="outputs" id="gPlayers"></section>', js)
         self.assertIn('id="kodiLineups"', js)
-        self.assertIn("kodi: { enabled: !!d.kodi_on },", js)
+        self.assertNotIn("kodi_on", js)
         self.assertNotIn('<section class="card" data-tab="guide" id="gPlayers">', js)
-        self.assertIn('kodi_on: cfg.kodi?.enabled !== false,', js)
 
     def test_standalone_card_is_on_the_guide_tab(self):
         js = source("settings.js")
@@ -1378,7 +1459,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         js = source("settings.js")
         fn = "".join(re.search(r"^%s.*?\n" % re.escape(head), js, re.S | re.M).group(0)
                      for head in ("const fixUrl", "const urlOk"))
-        for name in ("sourceBad", "sourceOut"):
+        for name in ("sourceBad", "sourceOut", "accessOf"):
             fn += re.search(r"^function %s\(.*?^}\n" % name, js, re.S | re.M).group(0)
         fn += re.search(r"^async function save\(.*?^}\n", js, re.S | re.M).group(0)
         stubs = ("const location = { port: '' }; const calls = []; let dirty = true, savedPlex = '', root = {}, tab = '';"
@@ -1398,6 +1479,49 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
                   "for (const t of ['general', 'guide']) { tab = t; calls.length = 0; await save(); out.push([...calls]); }"
                   "console.log(JSON.stringify(out)); })();")
         self.assertEqual(got, [[["draw", "http://new:7780"]], [["draw", "http://new:7780"], ["load"]]])
+
+    def test_the_first_account_is_known_from_the_server_not_the_rows(self):
+        js = source("settings.js")
+        fn = "".join(re.search(r"^(async )?function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in ("addAccount", "accountDialog"))
+        got = run("""const root = {}, out = [], $ = () => null, icon = () => "", esc = String;   // no row is drawn yet
+const roleOptions = (role) => role, toastError = (title) => out.push(title);
+const openModal = (m) => { out.push(/id="acRole" disabled/.test(m.body)); throw new Error("opened"); };
+let answer;
+const api = { users: async () => answer() };
+%s
+(async () => {
+  for (answer of [() => ({ accounts: [{ name: "Keith" }] }), () => ({ accounts: [] }), () => { throw new Error("offline"); }]) {
+    try { await addAccount({}); } catch (e) { if (e.message !== "opened") throw e; }
+  }
+  console.log(JSON.stringify(out));
+})();""" % ("const busy = async (el, fn) => fn();" + fn))
+        self.assertEqual(got, [False, True, "Could not read the accounts"])
+
+    def test_access_switches_are_sent_only_when_changed_here(self):
+        """And taken from every answer: a page left open from before a change must not undo it, at its second save either."""
+        js = source("settings.js")
+        fn = re.search(r"^function accessOf\(.*?^}\n", js, re.S | re.M).group(0)
+        before = re.search(r"^  const access = \{\}.*?(?=^  try \{)", js, re.S | re.M).group(0)
+        after = re.search(r"^    Object\.assign\(d, accessOf\(cfg\)\);.*?(?=^    savedPlex = )", js, re.S | re.M).group(0)
+        self.assertRegex(js, r"(?m)^      access,$")
+        got = run(fn + """const root = {}, boxes = {}, $ = (sel) => (boxes[sel] ||= {}), out = [];
+const saved = (signin, admin) => ({ access: { require_signin_at_home: signin, home_device_admin: admin } });
+for (const [shown, click, answer] of [[{}, {}, saved(true, false)], [{}, { signin_home: true }, saved(true, true)],
+     [{}, { signin_home: true, home_admin: false }, saved(true, false)], [saved(true, false), { home_admin: true }, saved(true, true)]]) {
+  let cfg = shown;
+  const d = Object.assign(accessOf(cfg), click);
+  for (let i = 0; i < 2; i++) {
+    %s
+    out.push(access);
+    cfg = answer;
+    %s
+  }
+  out.push(Object.values(boxes).map((b) => b.checked));
+}
+console.log(JSON.stringify(out));""" % (before, after))
+        on = {"require_signin_at_home": True}
+        self.assertEqual(got, [{}, {}, [True, False], on, {}, [True, True], dict(on, home_device_admin=False), {}, [True, False],
+                               {"home_device_admin": True}, {}, [True, True]])
 
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")
@@ -1650,6 +1774,209 @@ const loadDvrAdminMaintenance = () => calls.push("maintenance " + cfg.channels_d
             for path in files:
                 out = subprocess.run([NODE, "--check", path], capture_output=True, text=True, timeout=30)
                 self.assertEqual(out.returncode, 0, "%s:\n%s" % (path, out.stderr))
+
+
+def web(*parts):
+    with open(os.path.join(PAGES, "..", *parts), encoding="utf-8") as f:
+        return f.read()
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class RoleUiTests(unittest.TestCase):
+    """What each role sees. The server check (test_roles.py) is the real one."""
+
+    CAN = re.search(r"^const ROLES = .*?^}\n", web("ui.js"), re.S | re.M).group(0).replace("export ", "")
+    ESC = "const esc = (s) => String(s ?? '').replace(/\"/g, '&quot;'); const icon = () => '';"
+
+    def as_role(self, role, script):
+        body = {} if role is None else {"role": role}
+        return run("globalThis.document = { body: { dataset: %s } };" % json.dumps(body) + self.CAN + script)
+
+    def test_can(self):
+        ask = "console.log(JSON.stringify(['viewer', 'manager', 'admin'].map(can)))"
+        for role, want in (("viewer", [True, False, False]), ("recorder", [True, False, False]),
+                           ("manager", [True, True, False]), ("admin", [True, True, True]),
+                           ("owner", [False, False, False]), (None, [True, True, True])):   # not known yet: the server refuses
+            self.assertEqual(self.as_role(role, ask), want, role)
+
+    def test_the_pages_of_each_role(self):
+        app = web("app.js")
+        script = re.search(r"^const PAGES = \[.*?^\];\n", app, re.S | re.M).group(0) \
+            + re.search(r"^const pages = .*\n", app, re.M).group(0) + "console.log(JSON.stringify(pages().map((p) => p.id)))"
+        for role in ("viewer", "recorder"):
+            self.assertEqual(self.as_role(role, script), ["guide"])
+        self.assertEqual(self.as_role("manager", script), self.as_role("admin", script))
+        self.assertIn("settings", self.as_role("manager", script))
+
+    def test_nothing_starts_until_the_role_is_known(self):
+        app = web("app.js")
+        script = app[app.index("// The role comes first"):]
+        got = self.as_role(None, """const out = [], el = { innerHTML: "", querySelector: () => el };
+const $ = () => el, window = { addEventListener() {} }, setInterval = () => {}, setTimeout = (fn) => { out.push("wait", !!el.innerHTML); fn(); };
+let fails = 2;
+const api = { me: async () => { if (fails-- > 0) throw new Error("offline"); return { user: "Sam", role: "viewer" }; } };
+const showWho = (me) => out.push(me.user), route = () => out.push("route", can("manager")), health = () => out.push("health");
+const pollNotes = () => out.push("notes"), refreshNetwork = async () => out.push("network"), adoptZone = () => out.push("zone");
+%s
+setImmediate(() => console.log(JSON.stringify(out)));""" % script)
+        self.assertEqual(got, ["wait", True, "wait", True, "Sam", "route", False, "health"])
+
+    def test_settings_has_access_for_an_admin_only(self):
+        script = "let cfg = {};" + re.search(r"^const TABS = \[.*?^let tab", source("settings.js"), re.S | re.M).group(0)[:-len("let tab")] \
+            + "console.log(JSON.stringify(TABS.map(([id]) => id)))"
+        tabs = self.as_role("admin", script)
+        self.assertIn("access", tabs)
+        self.assertEqual(self.as_role("manager", script), [t for t in tabs if t not in ("vpn", "access")])
+
+    def test_admin_controls_are_marked(self):
+        marks = {
+            "channels.js": ['data-act="sel-delete"', "data-del "],
+            "lineups.js": ['data-act="delete"', 'data-act="${dest}-remove"'],
+            "logs.js": ['data-view="audit"', 'href="/api/log/download"'],
+            "status.js": ["data-job="],
+            "providers.js": ['data-act="add"', 'data-act="delete"', "data-addline", "data-rmline="],
+            "settings.js": ["data-bkrestore=", "data-bkdel=", 'href="/api/backups/', "data-rmsrc=", "data-plexconnect",
+                            "data-plexdisconnect", "data-jfconnect", "data-jfdisconnect", "${SERVER[dest].remove}",
+                            "api.dvrBackupDownloadURL("],
+        }
+        for page, controls in marks.items():
+            tags = re.findall(r"<(?:button|a)\b[^\n]*?>(?=\$|[A-Z<])", source(page))
+            for control in controls:
+                found = [t for t in tags if control in t]
+                self.assertTrue(found, (page, control))
+                for tag in found:
+                    self.assertIn('data-need="admin"', tag[tag.rindex("<button" if "<button" in tag else "<a"):], (page, control))
+        css = web("app.css")
+        self.assertIn('body[data-role="manager"] [data-need="admin"] { display: none !important; }', css)
+
+    def test_the_role_picker_is_off_on_the_last_admin(self):
+        js = source("settings.js")
+        fn = re.search(r"^const ROLES = .*?^export function accountRow.*?^}\n", js, re.S | re.M).group(0).replace("export ", "")
+        keith, sam = {"name": "Keith", "role": "admin", "app": True}, {"name": 'S"am', "role": "viewer", "app": False}
+        only, two, viewer, odd = run(self.ESC + fn + "console.log(JSON.stringify([accountRow(%s, 1), accountRow(%s, 2), accountRow(%s, 1), accountRow(%s, 1)]))"
+                                     % tuple(json.dumps(u) for u in (keith, keith, sam, dict(sam, role="owner"))))
+        picker = lambda row: re.search(r"<select.*?</select>", row, re.S).group(0)
+        self.assertRegex(picker(only), r'^<select[^>]* disabled title=')
+        self.assertIn('<option value="admin" selected>', only)
+        for row in (two, viewer, odd):
+            self.assertNotRegex(picker(row), r"^<select[^>]* disabled")
+        self.assertIn('data-acrole="S&quot;am"', viewer)
+        self.assertEqual(re.findall(r'value="(\w+)" selected', viewer), ["viewer"])
+        self.assertIn('<option value="" selected disabled>No access</option>', odd)
+
+    def test_an_account_shows_whether_it_has_a_pin(self):
+        fn = re.search(r"^const ROLES = .*?^export function accountRow.*?^}\n", source("settings.js"), re.S | re.M).group(0).replace("export ", "")
+        user = {"name": 'S"am', "role": "viewer", "app": False}
+        rows = run(self.ESC + fn + "console.log(JSON.stringify([accountRow(%s, 1), accountRow(%s, 1)]))"
+                   % (json.dumps(dict(user, pin=True)), json.dumps(dict(user, pin=False))))
+        self.assertIn('data-acpin="S&quot;am" data-has="1"', rows[0])
+        self.assertIn('data-acpin="S&quot;am" data-has="0"', rows[1])
+
+    def test_an_account_row_wraps_until_the_name_has_room(self):
+        # In one line beside its buttons the name had no width at 601 to 640 px, nor beside the sidebar from 901 px.
+        width = re.search(r"@media \(max-width: (\d+)px\) \{[^\n]*\n  \.line-row\.ac-row \{ display: flex; flex-wrap: wrap;", source("../app.css"))
+        self.assertGreaterEqual(int(width[1]), 1000)
+
+    def test_a_device_row(self):
+        fn = re.search(r"^const DEVICE_KIND = .*?^export function deviceRow.*?^}\n", source("settings.js"), re.S | re.M).group(0).replace("export ", "")
+        device = {"id": "ab12", "name": 'Den "<b>TV', "user": "Sam<", "kind": "tv", "cap": "viewer", "created": 1, "used": 5}
+        row = run(ui_esc() + "const fmtAgo = (t) => `${t} d ago`;" + fn + "console.log(JSON.stringify(deviceRow(%s)))" % json.dumps(device))
+        self.assertIn('data-dvrevoke="ab12" data-n="Den &quot;&lt;b&gt;TV"', row)   # the name comes from the TV
+        self.assertIn("TV · Sam&lt; · last used 5 d ago", row)
+        self.assertNotIn("<b>", row)
+
+    def test_a_device_load_overtaken_by_another_or_by_a_revoke_draws_nothing(self):
+        js = source("settings.js")
+        fns = re.search(r"^let devicesHtml = .*?^async function loadDevices\(.*?^}\n", js, re.S | re.M).group(0)
+        revoke = re.search(r"^  if \(t\.dataset\.dvrevoke != null\) \{\n.*?^  }\n", js, re.S | re.M).group(0)
+        got = run("""
+const list = { innerHTML: "" }, root = {}, waiting = [], shown = [];
+const $ = (sel) => (sel === "#dvList" ? list : null), esc = String, deviceRow = (d) => d.id;
+const toast = () => {}, toastError = () => {}, confirmDialog = async () => true, busy = (t, fn) => fn();
+const answer = (...ids) => ({ devices: ids.map((id) => ({ id, used: 0 })) });
+const api = { devices: () => new Promise((ok, no) => waiting.push({ ok, no })), revokeDevice: async () => answer("b") };
+""" + fns + "async function revoke(t) {\n" + revoke + """}
+(async () => {
+  const load = () => { loadDevices(); return waiting.at(-1); };
+  const drawn = async () => { await new Promise((ok) => setTimeout(ok, 0)); shown.push(list.innerHTML); };
+  const first = load(), second = load();
+  second.ok(answer("a", "b")); await drawn();
+  first.ok(answer("old")); await drawn();                   // the older load answers last
+  const slow = load(), failed = load();
+  await revoke({ dataset: { dvrevoke: "a", n: "Den" } }); await drawn();
+  slow.ok(answer("a", "b")); failed.no(new Error("gone")); await drawn();   // both asked before the revoke
+  load().ok(answer("b", "c")); await drawn();
+  console.log(JSON.stringify(shown));
+})();""")
+        self.assertEqual(got, ["ab", "ab", "b", "b", "bc"])
+
+    def test_a_role_picked_leaves_the_settings_unchanged(self):
+        handler = re.search(r'^  form\.addEventListener\("input", (\(e\) => \{.*?^  })\);\n', source("settings.js"), re.S | re.M).group(1)
+        got = run("""
+let dirty = 0; const draft = {}, markDirty = () => dirty++;
+const input = %s;
+const field = (name) => ({ dataset: {}, closest: () => null, matches: (sel) => sel === `[${name}]`, checked: true });
+input({ target: field("data-acrole") }); const role = dirty;   // saved on its own, by the change handler
+input({ target: field("data-signinhome") });
+console.log(JSON.stringify([role, dirty, draft]));""" % handler)
+        self.assertEqual(got, [0, 1, {"signin_home": True}])
+
+    def test_the_audit_names_devices_and_who_used_them_at_home(self):
+        fn = re.search(r"^const EVENT = .*?^export function auditRow.*?^}\n", source("logs.js"), re.S | re.M).group(0).replace("export ", "")
+        base = {"at": "2026-12-22T10:00:00+00:00", "ip": "192.168.1.5", "via": "local", "user": "Sam"}
+        cases = [
+            (dict(event="login", via_client=True), ["Sam", "Signed in", "coax app"]),
+            (dict(event="login", user="local"), ["local"]),
+            (dict(event="device_added", name="Den <b>TV", kind="tv", profile="Kid"), ["Device added", "Den &lt;b&gt;TV · for Kid"]),
+            (dict(event="device_revoked", name="Den TV", kind="tv"), ["Device revoked", "Den TV"]),
+            (dict(event="link_started", user="-", name="Den TV", kind="tv"), ["Link started", "Den TV"]),
+            (dict(event="link_approved", name="Den TV", kind="tv", role="viewer", account="Sam"), ["Link approved", "Den TV · for Sam · viewer"]),
+            (dict(event="link_failed"), ["badge-warn", "Wrong link code"]),
+            (dict(event="login_failed", name="Kid", pin=True), ["badge-warn", "as Kid (wrong PIN)"]),
+        ]
+        rows = run(ui_esc() + fn + "console.log(JSON.stringify(%s.map(auditRow)))" % json.dumps([dict(base, **c) for c, _ in cases]))
+        for (case, texts), row in zip(cases, rows):
+            for text in texts:
+                self.assertIn(text, row, case)
+            self.assertNotIn("<b>", row)
+            self.assertEqual("<td>local</td>" in row, case.get("user") == "local", case)
+
+    def test_a_manager_is_not_asked_for_the_addresses_an_admin_sets(self):
+        js = source("settings.js")
+        for box in ('id="sBase"', 'id="sPort"', 'id="sDvr"'):
+            card = js[:js.index(box)]
+            self.assertIn('data-need="admin"', card[card.rindex("<section" if "sDvr" in box else '<div class="field"'):], box)
+        check = re.search(r"^  if \(!d\.base_url.*\n", js, re.M).group(0)
+        script = "const warnAt = () => 'asked', d = { base_url: '' }; console.log(JSON.stringify((() => { %s return ''; })()))" % check
+        self.assertEqual([self.as_role(role, script) for role in ("manager", "admin")], ["", "asked"])
+
+    def test_a_manager_is_not_sent_to_an_address_an_admin_sets(self):
+        stubs = "const esc = String, icon = () => ''; const dvr = { a: { dvr_url_set: false }, b: { base_url_set: false } };"
+        script = stubs + re.search(r"^function dvrBlock.*?^}\n", source("lineups.js"), re.S | re.M).group(0) + "console.log(JSON.stringify([dvrBlock({ id: 'a' }), dvrBlock({ id: 'b' })]))"
+        for role in ("manager", "admin"):
+            for text, what, tab in zip(self.as_role(role, script), ("Channels DVR URL", "coax base URL"), ("outputs", "general")):
+                self.assertIn(what, text)
+                self.assertEqual((f'<a href="#/settings/{tab}">' in text, "An admin sets" in text), (role == "admin", role != "admin"))
+
+    def test_a_manager_sends_no_provider_login_or_address(self):
+        fn = re.search(r"^  const collect = \(\) => \{.*?^  \};\n  const validate = .*?^  \};\n", source("providers.js"), re.S | re.M).group(0)
+        script = """
+const $ = (s) => ({ value: s === "#fName" ? "Pets" : s === "#fFormat" ? "hls" : "6", checked: false }), $$ = () => [];
+const ADDRESS_ONLY = [], readLines = () => {};
+const ask = (hidden) => {
+  const p = { id: "p1", type: "xtream", logins_hidden: hidden };
+  const d = { type: "xtream", lines: [{ id: "l1", name: "One", username: "", password: "", server: "", max_streams: 2 }] }, el = null;
+  %s
+  const body = collect();
+  return [body, validate(body)];
+};
+console.log(JSON.stringify([ask(true), ask(undefined)]));""" % fn
+        (sent, problem), (full, missing) = run(script)
+        self.assertIsNone(problem)
+        self.assertFalse({"server", "m3u_url", "xmltv_url", "type", "bridges"} & set(sent))
+        self.assertEqual(sent["lines"], [{"id": "l1", "name": "One", "max_streams": 2}])
+        self.assertIn("password", full["lines"][0])
+        self.assertIsNotNone(missing)   # an admin's form still needs them
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 // Settings, in six sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources), Transcode, Outputs (Channels DVR, Kodi, Plex and its guide data, Jellyfin, Emby, plus addresses for other players), VPN, Access (accounts, Cloudflare Tunnel).
 import { api, routes } from "../api.js";
-import { $, $$, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo, openModal } from "../ui.js";
+import { $, $$, can, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo, openModal } from "../ui.js";
 import { invalidate } from "../state.js";
 import { SETTINGS, SIDEBAR, NAVIGATION_ITEMS_KEY, CHANNEL_COLLECTIONS_KEY } from "./clientSettingsCatalog.js";
 
@@ -23,8 +23,9 @@ const TABS = [
   ["transcode", "Transcode", "Format, Dolby, audio language"],
   ["outputs", "Outputs", () => (cfg?.plex_available === false ? "Channels DVR, Kodi, Jellyfin, Emby" : "Channels DVR, Kodi, Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
-  ["access", "Access", "Accounts and the Cloudflare Tunnel for reaching coax from outside"],
+  ["access", "Access", "Accounts, linked devices and the Cloudflare Tunnel for reaching coax from outside"],
 ];
+if (!can("admin")) for (const t of ["vpn", "access"]) TABS.splice(TABS.findIndex(([id]) => id === t), 1);
 let tab = (() => { try { let t = sessionStorage.getItem("coax.settings.tab"); if (t === "vod" || t === "dvr") t = "outputs"; return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
 
 let langs = { top: 0, languages: [] };
@@ -81,7 +82,7 @@ export async function mount(el) {
     port: cfg.server?.port ?? 7780,
     dvr: cfg.channels_dvr?.url || "",
     dvr_on: cfg.channels_dvr?.enabled !== false,
-    kodi_on: cfg.kodi?.enabled !== false,
+    ...accessOf(cfg),
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
     plex_guide: cfg.plex_guide?.enabled === true,
@@ -247,7 +248,7 @@ function dvrAdminBackupsHtml(data, error) {
     const last = dvrAdminText(data.last_backup);
     const rows = dvrAdminItems(data, "backups", "items").map((b) => {
       const name = dvrAdminField(b, "name", "Name");
-      const download = name ? `<a href="${esc(api.dvrBackupDownloadURL(name, cfg?.channels_dvr?.url || ""))}" download>Download</a>` : "—";
+      const download = name ? `<a data-need="admin" href="${esc(api.dvrBackupDownloadURL(name, cfg?.channels_dvr?.url || ""))}" download>Download</a>` : "—";
       return `<tr><td>${esc(name || "—")}</td><td>${esc(dvrAdminField(b, "time", "Time") || "—")}</td><td>${download}</td></tr>`;
     }).join("");
     body = `<p class="small" style="margin:0">Last backup: <strong>${last ? esc(last) : "not reported"}</strong></p>`
@@ -566,7 +567,7 @@ const GRACENOTE_GUIDES = [["", "Off"], ["channels_dvr", "Channels DVR"], ["plex"
 function gracenoteHtml(d) {
   const g = d.gracenote_guide || "";
   let note = "";
-  if (g === "channels_dvr" && !String(d.dvr || "").trim()) note = `Channels DVR has no address yet. Set it in the Channels DVR card on the <a href="#/settings/outputs">Outputs</a> tab.`;
+  if (g === "channels_dvr" && !String(d.dvr || "").trim()) note = `Channels DVR has no address yet. ${can("admin") ? `Set it in the Channels DVR card on the <a href="#/settings/outputs">Outputs</a> tab.` : "An admin sets it in Settings."}`;
   if (g === "plex" && !(d.xmltv_sources || []).some((s) => s.plex)) note = "No Plex lineup is set up as a guide source yet. Add one under Standalone XMLTV sources below (the Plex guide data switch on the Outputs tab is not read here).";
   return `<div class="card-head"><div><h2>Gracenote details</h2><p class="faint small">Which of your Gracenote guides coax reads for details it adds itself, such as the description and picture of a game channel from the Sports page. Nothing extra is downloaded: coax reads the copy of that guide it already keeps.</p></div></div>
     <div class="card-body stack" style="gap:10px">
@@ -638,16 +639,15 @@ function otherPlayersHtml(s, base, baseSet = true) {
   }).join("");
   // Xtream Codes lists every lineup switched on at one server address, so it sits under the lineups.
   const xc = rows && baseSet ? `<div class="stack" style="gap:8px"><strong>IPTV apps (Xtream Codes)</strong>${field("SERVER", base, "Xtream Codes server")}<p class="faint small">Every lineup switched on. Any user name and password on your home network; away from home, through the Cloudflare Tunnel, an account's app password (Access).</p></div>` : "";
-  const needsBase = baseSet || !rows ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist, HDHomeRun and Xtream Codes addresses.`;
+  const needsBase = baseSet || !rows ? "" : can("admin") ? ` Set the Base URL in <a href="#/settings/general">General</a> for the playlist, HDHomeRun and Xtream Codes addresses.` : " The playlist, HDHomeRun and Xtream Codes addresses need the Base URL. An admin sets it in Settings.";
   return `<div class="card-head"><div><h2>For other players</h2><p class="faint small">Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address. Use the same lineup as Channels DVR. Plex (Live TV &amp; DVR) finds each lineup as an HDHomeRun tuner by itself; if it does not, type the HDHR address. IPTV apps such as TiviMate log in as an Xtream Codes server.${needsBase}</p></div></div><div class="card-body stack" style="gap:14px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}${xc}</div>`;
 }
-// Kodi's PVR API address and the lineup IDs each addon instance needs; guideStatus carries the enabled lineups.
+// What each Kodi addon instance needs: coax's address and a lineup ID; guideStatus carries the enabled lineups.
 function kodiEndpointsHtml(s, base, baseSet = true) {
-  const pvr = base.replace(/\/+$/, "") + "/pvr/v1";
-  const field = `<div class="copy-field"><span class="tag">PVR API</span><code title="${esc(pvr)}">${esc(pvr)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(pvr)}" aria-label="Copy PVR API URL">${icon("copy")}</button></div>`;
+  const field = `<div class="copy-field"><span class="tag">SERVER</span><code title="${esc(base)}">${esc(base)}</code><button class="btn btn-ghost btn-sm btn-icon" data-copy="${esc(base)}" aria-label="Copy Kodi server URL">${icon("copy")}</button></div>`;
   const rows = (s.lineups || []).map((l) => `<div class="row row-wrap" style="gap:8px;justify-content:space-between"><div class="small" style="min-width:0;overflow-wrap:anywhere"><strong>${esc(l.name)}</strong> <span class="faint mono">${esc(l.id)}</span></div><button class="btn btn-ghost btn-sm" data-copy="${esc(l.id)}" aria-label="Copy lineup ID ${esc(l.id)}">${icon("copy")}Copy ID</button></div>`).join("");
-  const needsBase = baseSet ? "" : ` Set the Base URL in <a href="#/settings/general">General</a> so Kodi can reach coax.`;
-  return `${field}<p class="faint small">In each pvr.coax addon instance, set <strong>Server URL</strong> to <code>${esc(base)}</code> and <strong>Lineup ID</strong> to one of these.${needsBase}</p><div class="stack" style="gap:6px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}</div>`;
+  const needsBase = baseSet ? "" : can("admin") ? ` Set the Base URL in <a href="#/settings/general">General</a> so Kodi can reach coax.` : " Kodi needs the Base URL to reach coax. An admin sets it in Settings.";
+  return `${field}<p class="faint small">In each pvr.coax addon instance, set <strong>Server URL</strong> to this address and <strong>Lineup ID</strong> to one of these.${needsBase}</p><div class="stack" style="gap:6px">${rows || `<p class="faint small">${s.lineups_off > 0 ? "Every lineup is switched off." : "No lineups yet."}</p>`}</div>`;
 }
 // A Save check that fails names a field that may be in another section: show that section with the warning.
 function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }
@@ -658,7 +658,6 @@ function outputSummaries(d) {
   const side = (enabled, live) => enabled && live ? "On demand + Live TV" : enabled ? "On demand" : live ? "Live TV" : "Off";
   const out = [
     { id: "dvr", name: "Channels DVR", on: !!d.dvr_on, text: d.dvr_on ? (String(d.dvr || "").trim() ? "On" : "On · no DVR URL") : "Off" },
-    { id: "kodi", name: "Kodi", on: !!d.kodi_on, text: d.kodi_on ? "On · PVR API" : "Off" },
   ];
   if (cfg?.plex_available !== false)
     out.push({ id: "plex", name: "Plex", on: !!(d.plex.enabled || d.plex.live_enabled), text: side(!!d.plex.enabled, !!d.plex.live_enabled) });
@@ -687,7 +686,6 @@ function drawOutputControls() {
 function setOutputOn(id, on) {
   const d = draft; if (!d) return;
   if (id === "dvr") d.dvr_on = on;
-  else if (id === "kodi") d.kodi_on = on;
   else if (id === "plex") { d.plex.enabled = on; if (!on) d.plex.live_enabled = false; }
   else if (id === "jellyfin") { d.jellyfin.enabled = on; if (!on) d.jellyfin.live_enabled = false; }
   else if (id === "emby") { d.emby.enabled = on; if (!on) d.emby.live_enabled = false; }
@@ -696,7 +694,7 @@ function setOutputOn(id, on) {
 // Each menu entry's badge: what that section is set to now, from the draft (so unsaved edits show too).
 function railBadges() {
   const d = draft;
-  const outs = [d.dvr_on && "Channels DVR", d.kodi_on && "Kodi", cfg?.plex_available === false ? "" : d.plex.enabled && "Plex", d.jellyfin.enabled && "Jellyfin", d.emby.enabled && "Emby"].filter(Boolean);
+  const outs = [d.dvr_on && "Channels DVR", cfg?.plex_available === false ? "" : d.plex.enabled && "Plex", d.jellyfin.enabled && "Jellyfin", d.emby.enabled && "Emby"].filter(Boolean);
   const n = (d.egress.endpoints || []).filter((e) => e.enabled !== false).length;   // switched-off ones carry no traffic
   return {
     transcode: d.transcode === "off" ? ["", "Off"] : ["badge-accent", d.transcode],
@@ -715,14 +713,14 @@ function drawRail() {
 
 function render() {
   const d = draft;
-  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. From outside your home network and Tailscale, coax asks for a sign-in (Access).</p></div></div>
+  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. Who has to sign in is set in Access.</p></div></div>
   <div class="set-layout">
   <nav class="set-rail" role="tablist" aria-label="Settings sections">${TABS.map(([id, name, desc]) => `<button role="tab" id="sTab-${id}" aria-controls="sForm" data-stab="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}"><span class="set-ri-name">${name}<span data-sbadge="${id}"></span></span><span class="set-ri-desc">${typeof desc === "function" ? desc() : desc}</span></button>`).join("")}</nav>
   <div class="stack" id="sForm" role="tabpanel" aria-labelledby="sTab-${tab}">
     <section class="card" data-tab="general"><div class="card-head"><h2>Addresses</h2></div><div class="card-body form-grid">
-      <div class="field"><label for="sBase">Base URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sBase" data-k="base_url" value="${esc(d.base_url)}" placeholder="http://192.168.1.50:7780"><span class="hint">How your DVR reaches coax. Used in the playlist stream URLs.</span></div>
+      <div class="field" data-need="admin"><label for="sBase">Base URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sBase" data-k="base_url" value="${esc(d.base_url)}" placeholder="http://192.168.1.50:7780"><span class="hint">How your DVR reaches coax. Used in the playlist stream URLs.</span></div>
       <div class="field"><label for="sTz">Time zone</label><input class="input mono" autocomplete="off" spellcheck="false" id="sTz" data-k="timezone" list="tzList" value="${esc(d.timezone)}" placeholder="${esc(cfg.timezone_effective?.name || "UTC")} (automatic)"><datalist id="tzList">${(Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : []).map((z) => `<option value="${esc(z)}">`).join("")}</datalist><span class="hint">Used for the backup schedule and log times. Now ${esc(cfg.timezone_effective?.now || "")}, from ${esc(cfg.timezone_effective?.source || "default")}. Leave empty for automatic.</span></div>
-      <div class="field"><label for="sPort">Port</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPort" data-k="port" type="number" min="1" max="65535" value="${esc(d.port)}"><span class="hint">Takes effect after a restart.</span></div>
+      <div class="field" data-need="admin"><label for="sPort">Port</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPort" data-k="port" type="number" min="1" max="65535" value="${esc(d.port)}"><span class="hint">Takes effect after a restart.</span></div>
     </div></section>
 
     <section class="card" data-tab="transcode"><div class="card-head"><h2>Transcode</h2><span class="badge badge-accent num">${esc(d.transcode)}</span></div><div class="card-body grid" style="grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:20px">
@@ -745,7 +743,7 @@ function render() {
 
 
     ${outputsBoardHtml(d)}
-    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Channels DVR</h2><p class="faint small">coax's main platform: channels go to it as a custom source with Gracenote guide data. Switch it on or off in the Outputs row above.</p></div></div><div class="card-body form-grid">
+    <section class="card" data-tab="outputs" data-need="admin"><div class="card-head"><div><h2>Channels DVR</h2><p class="faint small">coax's main platform: channels go to it as a custom source with Gracenote guide data. Switch it on or off in the Outputs row above.</p></div></div><div class="card-body form-grid">
       <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
     </div></section>
 
@@ -754,7 +752,7 @@ function render() {
     <section class="card" data-tab="outputs" id="dvrAdminClients" data-dvradmin>${dvrAdminClientsHtml(dvrAdminClients, dvrAdminClientsError, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c))}</section>
     <section class="card" data-tab="outputs" id="dvrAdminTrash" data-dvradmin>${dvrAdminTrashHtml(dvrAdminTrash, dvrAdminTrashError)}</section>
 
-    <section class="card" data-tab="outputs" id="oKodi"><div class="card-head"><div><h2>Kodi</h2><p class="faint small">The <b>pvr.coax</b> addon reads coax's lineups, channel groups and guide from the PVR API. Use one addon instance per lineup. Channels with complete Widevine data are handed directly to Kodi's inputstream.adaptive; install a Widevine CDM on any device where Kodi needs one. Switch Kodi on or off in the Outputs row above: off returns no lineups or channels.</p></div></div>
+    <section class="card" data-tab="outputs" id="oKodi"><div class="card-head"><div><h2>Kodi</h2><p class="faint small">The <b>pvr.coax</b> addon gives Kodi coax's lineups, channel groups, guide and live channels through the same client API as coax's own apps. Use one addon instance per lineup. At home it needs no account unless <b>Require sign-in at home</b> is on (Access); away from home it signs in with one. A channel with Widevine plays in Kodi's inputstream.adaptive: install a Widevine CDM on any device where Kodi needs one.</p></div></div>
       <div class="card-body stack" style="gap:12px"><div class="stack" id="kodiLineups" style="gap:10px"><p class="faint small">Reading lineups…</p></div></div>
     </section>
 
@@ -763,7 +761,7 @@ function render() {
     <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Plex</h2><p class="faint small">One Plex sign-in for everything coax does with Plex: guide data from Plex (the card below, any Plex account, no Plex server needed) and serving your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <div class="set-connect">
-          <div class="stack" style="gap:6px;flex:none"><div class="row row-wrap" style="gap:8px"><button type="button" class="btn btn-primary" data-plexconnect>${icon("link")}Connect to Plex</button><button type="button" class="btn" data-plexdisconnect disabled>Disconnect</button></div><div class="small" id="plexAccount"></div><div class="small" id="plexConnect" aria-live="polite"></div></div>
+          <div class="stack" style="gap:6px;flex:none"><div class="row row-wrap" style="gap:8px"><button type="button" class="btn btn-primary" data-need="admin" data-plexconnect>${icon("link")}Connect to Plex</button><button type="button" class="btn" data-plexdisconnect data-need="admin" disabled>Disconnect</button></div><div class="small" id="plexAccount"></div><div class="small" id="plexConnect" aria-live="polite"></div></div>
           <p class="faint small set-note">A Plex sign-in page opens in a new tab. coax keeps the sign-in to read Plex's guide; Disconnect forgets it.</p>
         </div>
         ${cfg?.plex_available === false ? "" : `
@@ -774,8 +772,8 @@ function render() {
         <label class="switch" ${d.plex.convert ? "" : "hidden"}><input type="checkbox" data-plx="convert_heavy" ${d.plex.convert_heavy ? "checked" : ""}><span class="track"></span><span>Also convert 4K, HDR and Dolby Vision video</span></label>
         <p class="faint small" style="margin-top:-8px">Plex apps play titles as they are whenever they can (Apple TV, phones and most TV apps nearly always). When an app cannot (a web browser, often), coax converts the title for it, on the GPU when coax has one, else on the CPU, using one provider line like any play. Switched off, coax never converts: such an app says it cannot play the title. The second switch, off by default, is for files many players cannot read at all (an old AVI, say). It applies to every Plex app, and costs GPU or CPU time while a title converts. <strong>Never converted:</strong> H.264, HEVC (H.265, including HDR and Dolby Vision), AV1, VP9 and VVC (H.266) video in MKV, WebM, MP4, M4V, MOV, TS (M2TS) or MPG. <strong>Everything else is converted.</strong> Jellyfin and Emby make this choice themselves. Re-encoding 4K, HDR or Dolby Vision video is heavy work, so that also needs the last switch.</p>
         <div class="form-grid">
-          <div class="field"><label for="sPlexUrl">Identity server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexUrl" data-plx="identity_url" value="${esc(d.plex.identity_url)}" placeholder="http://192.168.1.50:33400"><span class="hint">The coax-plex container's admin address. coax asks it whether each Plex app may see the titles.</span></div>
-          <div class="field"><label for="sPlexDir">Identity folder</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexDir" data-plx="identity_dir" value="${esc(d.plex.identity_dir)}" placeholder="/plex-identity"><span class="hint">Where the coax-plex container's config is mounted in coax (read-only): its certificate and server id.</span></div>
+          <div class="field" data-need="admin"><label for="sPlexUrl">Identity server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexUrl" data-plx="identity_url" value="${esc(d.plex.identity_url)}" placeholder="http://192.168.1.50:33400"><span class="hint">The coax-plex container's admin address. coax asks it whether each Plex app may see the titles.</span></div>
+          <div class="field" data-need="admin"><label for="sPlexDir">Identity folder</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexDir" data-plx="identity_dir" value="${esc(d.plex.identity_dir)}" placeholder="/plex-identity"><span class="hint">Where the coax-plex container's config is mounted in coax (read-only): its certificate and server id.</span></div>
           <div class="field"><label for="sPlexPort">Port</label><input class="input mono" autocomplete="off" id="sPlexPort" data-plx="port" type="number" min="1" max="65535" value="${esc(d.plex.port)}"><span class="hint">The port Plex apps reach coax on. Must match the published port. coax tells the Plex apps this port with Base URL's host.</span></div>
         </div>
         <div class="small" id="plexStatus"><span class="faint">Checking the Plex server…</span></div>
@@ -790,12 +788,12 @@ function render() {
         <label class="switch"><input type="checkbox" data-jf="live_enabled" ${d.jellyfin.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve live channels to Jellyfin</span></label>
           <p class="faint small" style="margin:-4px 0 4px">Uses the same URL and API key. Add lineups on the Lineups page; switching this off pauses live sync, the tuners stay in Jellyfin.</p>
         <div class="form-grid">
-          <div class="field"><label for="sJfUrl">Jellyfin URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfUrl" data-jf="url" value="${esc(d.jellyfin.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Jellyfin server.</span></div>
-          <div class="field"><label for="sJfKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sJfKey" data-jf="api_key" value="" placeholder="${esc(keyHint("jellyfin"))}"><span class="hint">From Jellyfin's Dashboard, API Keys. ${jfKeySaved() ? "Leave empty to keep the saved key." : ""}</span></div>
+          <div class="field" data-need="admin"><label for="sJfUrl">Jellyfin URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfUrl" data-jf="url" value="${esc(d.jellyfin.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Jellyfin server.</span></div>
+          <div class="field" data-need="admin"><label for="sJfKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sJfKey" data-jf="api_key" value="" placeholder="${esc(keyHint("jellyfin"))}"><span class="hint">From Jellyfin's Dashboard, API Keys. ${jfKeySaved() ? "Leave empty to keep the saved key." : ""}</span></div>
           <div class="field"><label for="sJfDir">Folder (coax)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfDir" data-jf="folder" value="${esc(d.jellyfin.folder)}" placeholder="/jellyfin"><span class="hint">Where coax writes the .strm files: the shared folder as mounted in coax.</span></div>
           <div class="field"><label for="sJfDir2">Folder (Jellyfin)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfDir2" data-jf="jellyfin_folder" value="${esc(d.jellyfin.jellyfin_folder)}" placeholder="/media/coax"><span class="hint">The same folder as Jellyfin's container sees it. coax only touches this folder and the libraries it made.</span></div>
         </div>
-        <div class="row row-wrap" style="gap:8px"><button class="btn btn-primary btn-sm" data-jfconnect>${icon("link")}Connect to Jellyfin</button><button class="btn btn-sm" data-jfdisconnect>Disconnect</button><button class="btn btn-sm" data-jfcheck>${icon("check")}Check folder</button></div>
+        <div class="row row-wrap" style="gap:8px"><button class="btn btn-primary btn-sm" data-jfconnect data-need="admin">${icon("link")}Connect to Jellyfin</button><button class="btn btn-sm" data-jfdisconnect data-need="admin">Disconnect</button><button class="btn btn-sm" data-jfcheck>${icon("check")}Check folder</button></div>
         <div class="small" id="jfConnect" aria-live="polite"></div>
         <div class="small" id="jfStatus"><span class="faint">Checking Jellyfin…</span></div>
       </div></section>
@@ -806,8 +804,8 @@ function render() {
         <label class="switch"><input type="checkbox" data-em="live_enabled" ${d.emby.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve live channels to Emby</span></label>
           <p class="faint small" style="margin:-4px 0 4px">Uses the same URL and API key. Add lineups on the Lineups page; switching this off pauses live sync, the tuners stay in Emby.</p>
         <div class="form-grid">
-          <div class="field"><label for="sEmUrl">Emby URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmUrl" data-em="url" value="${esc(d.emby.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Emby server.</span></div>
-          <div class="field"><label for="sEmKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sEmKey" data-em="api_key" value="" placeholder="${esc(keyHint("emby"))}"><span class="hint">From Emby's Dashboard, API Keys. ${keySaved("emby") ? "Leave empty to keep the saved key." : ""}</span></div>
+          <div class="field" data-need="admin"><label for="sEmUrl">Emby URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmUrl" data-em="url" value="${esc(d.emby.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Emby server.</span></div>
+          <div class="field" data-need="admin"><label for="sEmKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sEmKey" data-em="api_key" value="" placeholder="${esc(keyHint("emby"))}"><span class="hint">From Emby's Dashboard, API Keys. ${keySaved("emby") ? "Leave empty to keep the saved key." : ""}</span></div>
           <div class="field"><label for="sEmDir">Folder (coax)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmDir" data-em="folder" value="${esc(d.emby.folder)}" placeholder="/emby"><span class="hint">Where coax writes the .strm files: the shared folder as mounted in coax.</span></div>
           <div class="field"><label for="sEmDir2">Folder (Emby)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmDir2" data-em="emby_folder" value="${esc(d.emby.emby_folder)}" placeholder="/media/coax"><span class="hint">The same folder as Emby's container sees it. coax only touches this folder and the libraries it made.</span></div>
         </div>
@@ -844,8 +842,15 @@ function render() {
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
 
-    <section class="card" data-tab="access"><div class="card-head"><div><h2>Accounts</h2><p class="faint small">Your home network and Tailscale never sign in. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with one of these accounts. Every account can change everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div><button type="button" class="btn btn-sm" data-acadd>${icon("plus")}Add account</button></div>
-      <div class="card-body stack" id="acList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Accounts</h2><p class="faint small">Your home network and Tailscale do not sign in unless you say so below. Everyone else, through the Cloudflare Tunnel or any other way in, signs in with one of these accounts. What an account can do is its role. <b>Viewer</b> and <b>Recorder</b>: the Guide and Watch. <b>Manager</b>: everything except deleting, provider logins, restoring a backup, connecting other servers and this section. <b>Admin</b>: everything. Sign-ins, changes and Watch plays are listed in Logs &gt; Audit.</p></div><button type="button" class="btn btn-sm" data-acadd>${icon("plus")}Add account</button></div>
+      <div class="card-body stack" style="gap:14px">
+        <div class="stack" id="acList" style="gap:8px"><span class="skel" style="height:40px"></span></div>
+        <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" data-signinhome ${d.signin_home ? "checked" : ""}><span class="track"></span><span>Require sign-in at home</span></label>
+          <p class="faint small">Browsers, coax's own apps and the Kodi addon then sign in on your home network and Tailscale too, this browser included, so be sure you know an admin's password. Channels DVR, Plex, IPTV apps at home and every playlist, guide and stream address keep working without an account; Open in VLC does not, since VLC cannot sign in. While this is off, anyone on your home network can do everything here and use any profile without a PIN.</p></div>
+        <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" data-homeadmin ${d.home_admin ? "checked" : ""}><span class="track"></span><span>Home devices without a sign-in can be admins</span></label>
+          <p class="faint small">While sign-in at home is off, an app at home picks a profile without signing in, and that device then keeps working away from home too. On: it can do everything its profile can. Off: it is a Viewer, whichever profile it picks, unless it types that profile's PIN, and so is a TV linked from a browser that is not signed in. This counts for new devices; the ones under Devices keep what they have. It does not limit browsers at home.</p></div></div></section>
+    <section class="card" data-tab="access"><div class="card-head"><div><h2>Devices</h2><p class="faint small">TVs, phones and computers signed in to one of coax's own apps. A device stays signed in until you revoke it, its account's password or role changes, or it is not used for 180 days. To link a TV, type the code it shows on the Link a TV page, or scan that page to do it on your phone.</p></div><a class="btn btn-sm" href="/link.html" target="_blank" rel="noopener">${icon("link")}Link a TV</a></div>
+      <div class="card-body stack" id="dvList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account above.</p></div></div>
       <div class="card-body stack" id="tnBody" style="gap:14px"><span class="skel" style="height:40px"></span></div></section>
 
@@ -1191,7 +1196,7 @@ async function loadServerStatus(dest) {
   const last = s.last_sync ? new Date(typeof s.last_sync === "number" ? s.last_sync * 1000 : s.last_sync) : null;
   const when = last && !isNaN(last) ? `<span class="faint">Last sync ${esc(last.toLocaleString())}</span>` : "";
   // Switched off and saved: offer to take coax out of the server (only its own libraries and files).
-  const remove = !s.enabled && cfg[dest]?.url ? `<div style="margin-top:8px"><button class="btn btn-sm btn-danger" ${SERVER[dest].remove}>${icon("trash")}Remove coax's libraries and files from ${n}</button></div>` : "";
+  const remove = !s.enabled && cfg[dest]?.url ? `<div style="margin-top:8px"><button class="btn btn-sm btn-danger" data-need="admin" ${SERVER[dest].remove}>${icon("trash")}Remove coax's libraries and files from ${n}</button></div>` : "";
   // Live TV summary (additive key from _media_status): counts, syncing pulse, its own error/shadow lines.
   const lv = s.live;
   const liveParts = [];
@@ -1238,7 +1243,7 @@ function xsHtml() {
     ${s.plex ? `<div class="field"><label>Plex lineup</label><div class="small mono" style="overflow-wrap:anywhere">${esc(s.plex.lineup || "")}</div></div>`
       : `<div class="field"><label>URL (gzip or plain)</label><input class="input input-sm mono" data-xf="url" value="${esc(s.url || "")}" placeholder="https://example.com/guide.xml.gz"></div>`}
     <div class="field"><label>Refresh (h)</label><input class="input input-sm mono" type="number" min="1" data-xf="refresh_hours" value="${esc(s.refresh_hours ?? 24)}"></div>
-    <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmsrc="${i}" aria-label="Remove source">${icon("trash")}</button></div>`).join("");
+    <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmsrc="${i}" ${s.id ? `data-need="admin"` : ""} aria-label="Remove source">${icon("trash")}</button></div>`).join("");
 }
 const tsdbClearHtml = (on) => `<label class="switch"><input type="checkbox" data-tsdbclear ${on ? "checked" : ""}><span class="track"></span><span>Remove the saved key</span></label>`;
 function langOptions(sel) {
@@ -1547,6 +1552,7 @@ function wire() {
   form.addEventListener("input", (e) => {
     const t = e.target;
     if (t.closest("#tnBody")) return;   // the Tunnel card saves itself (PUT /api/tunnel)
+    if (t.matches("[data-acrole]")) return;   // so does an account's role
     if (t.closest("[data-dvradmin]")) {   // the DVR admin reads: a search, never a setting, and never dirty
       if (t.matches("[data-dvrclientq]")) { dvrAdminClientQ = t.value; drawDvrAdminClientList(); }
       return;
@@ -1573,6 +1579,10 @@ function wire() {
     } else if (t.matches("[data-out]")) {
       setOutputOn(t.dataset.out, t.checked);
       drawOutputControls();
+    } else if (t.matches("[data-signinhome]")) {
+      draft.signin_home = t.checked;
+    } else if (t.matches("[data-homeadmin]")) {
+      draft.home_admin = t.checked;
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
     } else if (t.matches("[data-alang]")) {
@@ -1712,10 +1722,15 @@ function sourceOut(s, i) {
   if (s.plex) out.plex = s.plex;
   return out;
 }
+// The two switches of Settings > Access, as the draft holds them.
+function accessOf(cfg) {
+  return { signin_home: cfg.access?.require_signin_at_home === true, home_admin: cfg.access?.home_device_admin !== false };
+}
+
 async function save() {
   const d = draft;
   d.base_url = fixUrl(d.base_url); d.dvr = fixUrl(d.dvr);
-  if (!d.base_url) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
+  if (!d.base_url && can("admin")) return warnAt("general", "Base URL is required", "How Channels DVR reaches coax, e.g. http://192.168.1.50:7780");
   if (!urlOk(d.base_url)) return warnAt("general", "Base URL looks wrong", "Use http://IP:PORT");
   if (!urlOk(d.dvr)) return warnAt("outputs", "DVR server URL looks wrong", "Use http://IP:8089");
   if (d.xmltv_sources.some(sourceBad)) return warnAt("guide", "Check XMLTV sources", "Every source needs an http(s) URL.");
@@ -1757,11 +1772,15 @@ async function save() {
   if (em.api_key) emby.api_key = em.api_key;
   else if (oldEmbyKey && !oldEmbyKey.includes("*")) emby.api_key = oldEmbyKey;
   const sources = d.xmltv_sources.map(sourceOut);
+  // Only what was changed here: a page left open from before must not switch it back.
+  const access = {}, was = accessOf(cfg);
+  if (d.signin_home !== was.signin_home) access.require_signin_at_home = d.signin_home;
+  if (d.home_admin !== was.home_admin) access.home_device_admin = d.home_admin;
   try {
     cfg = await api.putConfig({
       server: { base_url: d.base_url.replace(/\/+$/, ""), port: d.port },
       channels_dvr: { url: d.dvr.replace(/\/+$/, ""), enabled: !!d.dvr_on },
-      kodi: { enabled: !!d.kodi_on },
+      access,
       transcode: d.transcode,
       transcode_dolby: !!d.transcode_dolby,
       plex_guide: { enabled: !!d.plex_guide },
@@ -1797,6 +1816,10 @@ async function save() {
     invalidate("config");
     reloadDvrAdminIfDestChanged();   // a DVR URL/enabled change drops the old server's admin reads
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
+    Object.assign(d, accessOf(cfg));   // they may have been changed on another page meanwhile
+    const home = $("[data-signinhome]", root), homeAdmin = $("[data-homeadmin]", root);
+    if (home) home.checked = d.signin_home;
+    if (homeAdmin) homeAdmin.checked = d.home_admin;
     savedPlex = JSON.stringify(d.plex);
     // The key fields empty again: a saved key is never shown back.
     d.thesportsdb_key = ""; d.thesportsdb_clear = false;
@@ -1849,9 +1872,9 @@ async function loadBackups() {
     const tz = $("#bkTz", root); if (tz) tz.textContent = `Container time now: ${r.now} ${r.timezone || ""}`;
     el.innerHTML = r.backups.length ? r.backups.map((b) => `<div class="line-row bk-row">
       <div><div class="mono small">${esc(b.created)}</div><div class="faint small">${esc(b.kind)}${b.channels != null ? ` · ${b.channels} channels · ${b.providers} providers` : ""}</div></div>
-      <button class="btn btn-sm" data-bkrestore="${esc(b.name)}">Restore</button>
-      <a class="btn btn-sm btn-ghost" href="/api/backups/${encodeURIComponent(b.name)}">${icon("download")}Download</a>
-      <button class="btn btn-sm btn-ghost btn-danger" data-bkdel="${esc(b.name)}">${icon("trash")}</button></div>`).join("")
+      <button class="btn btn-sm" data-bkrestore="${esc(b.name)}" data-need="admin">Restore</button>
+      <a class="btn btn-sm btn-ghost" data-need="admin" href="/api/backups/${encodeURIComponent(b.name)}">${icon("download")}Download</a>
+      <button class="btn btn-sm btn-ghost btn-danger" data-bkdel="${esc(b.name)}" data-need="admin">${icon("trash")}</button></div>`).join("")
       : `<p class="faint small">No backups yet. Press Back up now, or wait for the daily one.</p>`;
   } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
 }
@@ -1896,32 +1919,75 @@ function wireExtra() {
     }
   });
   loadBackups();
-  loadAccounts();
-  loadTunnel();
+  if (can("admin")) { loadAccounts(); loadDevices(); loadTunnel(); }
 }
 
 // ---------- Access: sign-in accounts (kept in /data/users.json, never in config or backups) ----------
+const ROLES = [["viewer", "Viewer"], ["recorder", "Recorder"], ["manager", "Manager"], ["admin", "Admin"]];
+const roleOptions = (role) => (ROLES.some(([id]) => id === role) ? "" : `<option value="" selected disabled>No access</option>`)
+  + ROLES.map(([id, name]) => `<option value="${id}"${id === role ? " selected" : ""}>${name}</option>`).join("");
+export function accountRow(u, admins) {
+  const last = u.role === "admin" && admins < 2;
+  return `<div class="line-row ac-row">
+      <div class="ac-name">${esc(u.name)}</div>
+      <select class="input input-sm" data-acrole="${esc(u.name)}" aria-label="Role of ${esc(u.name)}"${last ? ` disabled title="The only admin: make another account an admin first"` : ""}>${roleOptions(u.role)}</select>
+      <button type="button" class="btn btn-sm" data-acapp="${esc(u.name)}" data-has="${u.app ? 1 : 0}">${u.app ? icon("check") : ""}App password</button>
+      <button type="button" class="btn btn-sm" data-acpin="${esc(u.name)}" data-has="${u.pin ? 1 : 0}">${u.pin ? icon("check") : ""}PIN</button>
+      <button type="button" class="btn btn-sm" data-acpass="${esc(u.name)}">Change password</button>
+      <button type="button" class="btn btn-sm btn-ghost btn-danger" data-acdel="${esc(u.name)}" aria-label="Delete ${esc(u.name)}">${icon("trash")}</button></div>`;
+}
 async function loadAccounts() {
   const el = $("#acList", root);
   if (!el) return;
   try {
-    const { users, apps = [] } = await api.users();
-    el.innerHTML = users.length ? users.map((u) => `<div class="line-row ac-row">
-      <div class="ac-name">${esc(u)}</div>
-      <button type="button" class="btn btn-sm" data-acapp="${esc(u)}" data-has="${apps.includes(u) ? 1 : 0}">${apps.includes(u) ? icon("check") : ""}App password</button>
-      <button type="button" class="btn btn-sm" data-acpass="${esc(u)}">Change password</button>
-      <button type="button" class="btn btn-sm btn-ghost btn-danger" data-acdel="${esc(u)}" aria-label="Delete ${esc(u)}">${icon("trash")}</button></div>`).join("")
+    const { accounts } = await api.users();
+    const admins = accounts.filter((u) => u.role === "admin").length;
+    el.innerHTML = accounts.length ? accounts.map((u) => accountRow(u, admins)).join("")
       : `<p class="faint small">No accounts yet, so nobody can sign in from outside your home network.</p>`;
   } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
 }
 
-function accountDialog(name) {
+// ---------- Access: devices signed in to coax's own apps (kept in /data/devices.json) ----------
+const DEVICE_KIND = { app: "App", tv: "TV", home: "Home device" };
+export function deviceRow(d) {
+  return `<div class="line-row dv-row"><div style="min-width:0"><div class="ac-name" title="${esc(d.name)}">${esc(d.name)}</div>
+      <div class="faint small" style="overflow-wrap:anywhere">${esc(DEVICE_KIND[d.kind] || d.kind)} · ${esc(d.user)} · last used ${esc(fmtAgo(d.used))}</div></div>
+      <button type="button" class="btn btn-sm btn-danger" data-dvrevoke="${esc(d.id)}" data-n="${esc(d.name)}" aria-label="Revoke ${esc(d.name)}">Revoke</button></div>`;
+}
+let devicesHtml = "", devicesGen = 0;
+function drawDevices(devices) {
+  const el = $("#dvList", root);
+  const html = devices.length ? [...devices].sort((a, b) => b.used - a.used).map(deviceRow).join("") : `<p class="faint small">No devices yet.</p>`;
+  if (!el || (html === devicesHtml && !$(".skel", el))) return;   // unchanged: leave the rows and the focus alone
+  el.innerHTML = devicesHtml = html;
+}
+async function loadDevices() {
+  if (!$("#dvList", root)) return;
+  const gen = ++devicesGen;   // a load overtaken by a newer one never draws its older list
+  try { const { devices } = await api.devices(); if (gen === devicesGen) drawDevices(devices); }
+  catch (e) { if (gen !== devicesGen) return; const el = $("#dvList", root); if (el) el.innerHTML = devicesHtml = `<p class="faint small">${esc(e.message)}</p>`; }
+}
+// Back from the Link a TV tab: the TV is listed once it has asked for its token, up to 3 seconds after the approval.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !root?.isConnected || !can("admin")) return;
+  loadDevices();
+  setTimeout(() => { if (root.isConnected) loadDevices(); }, 4000);
+});
+
+async function addAccount(btn) {
+  let accounts;
+  try { ({ accounts } = await busy(btn, () => api.users())); } catch (e) { toastError("Could not read the accounts", e); return; }
+  accountDialog(null, !accounts.length);
+}
+
+function accountDialog(name, first) {   // first: the first account is an admin, nobody else could manage coax from outside
   const m = openModal({
     title: name ? `New password for ${name}` : "Add account",
     body: `<form class="stack" style="gap:14px" id="acForm" novalidate>
       ${name ? "" : `<div class="field"><label for="acName">User name</label><input class="input" id="acName" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64"></div>`}
       <div class="field"><label for="acPass">Password</label><input class="input" id="acPass" type="password" autocomplete="new-password"><span class="hint">At least 8 characters.</span></div>
       <div class="field"><label for="acPass2">Password again</label><input class="input" id="acPass2" type="password" autocomplete="new-password"></div>
+      ${name ? "" : `<div class="field"><label for="acRole">Role</label><select class="input" id="acRole"${first ? " disabled" : ""}>${roleOptions(first ? "admin" : "viewer")}</select>${first ? `<span class="hint">The first account is an admin.</span>` : ""}</div>`}
       <p class="login-error" id="acErr" role="alert" hidden></p></form>`,
     foot: `<button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn btn-primary" data-acsave>${name ? "Save" : "Add"}</button>`,
   });
@@ -1932,15 +1998,40 @@ function accountDialog(name) {
     if (pass.length < 8) return err("Passwords need at least 8 characters.");
     try {
       if (name) await api.setUserPassword(name, pass);
-      else await api.addUser($("#acName", m.el).value.trim(), pass);
+      else await api.addUser($("#acName", m.el).value.trim(), pass, $("#acRole", m.el).value);
       m.close();
       toast(name ? "Password changed" : "Account added", name ? `${name} is signed out everywhere.` : "", "ok");
       loadAccounts();
-      if (!name) tunnelAccounts();   // the first account unlocks the tunnel
+      if (name) loadDevices();   // its devices are signed out too
+      else tunnelAccounts();   // the first account unlocks the tunnel
     } catch (e) { err(e.message); }
   };
   $("[data-acsave]", m.el).addEventListener("click", save);
   $("#acForm", m.el).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+}
+
+// A profile's PIN: asked for when a device picks this profile. It never signs in to coax.
+function pinDialog(name, has) {
+  const m = openModal({
+    title: `PIN for ${name}`,
+    body: `<form class="stack" style="gap:14px" id="pinForm" novalidate>
+      <p class="faint small">coax's own apps ask for it before a device switches to ${esc(name)}. A device opened with it can do everything ${esc(name)} can, whatever it was linked for. It never signs in to coax.</p>
+      <div class="field"><label for="pinNew">${has ? "New PIN" : "PIN"}</label><input class="input" id="pinNew" type="password" inputmode="numeric" autocomplete="off" maxlength="8"><span class="hint">4 to 8 digits, at least 6 for a manager or an admin.</span></div>
+      <p class="login-error" id="pinErr" role="alert" hidden></p></form>`,
+    foot: `<button type="button" class="btn" data-close>Cancel</button>${has ? `<button type="button" class="btn btn-danger" data-pinclear>Remove</button>` : ""}<button type="button" class="btn btn-primary" data-pinsave>Save</button>`,
+  });
+  const err = (t) => { const e = $("#pinErr", m.el); e.textContent = t; e.hidden = !t; };
+  const send = async (btn, call, done) => {
+    try { await busy(btn, call); m.close(); toast(done, "", "ok"); loadAccounts(); } catch (e) { err(e.message); }
+  };
+  const save = () => {
+    const pin = $("#pinNew", m.el).value;
+    if (!/^[0-9]{4,8}$/.test(pin)) return err("A PIN needs 4 to 8 digits.");
+    send($("[data-pinsave]", m.el), () => api.setUserPin(name, pin), "PIN saved");
+  };
+  $("[data-pinsave]", m.el).addEventListener("click", save);
+  $("[data-pinclear]", m.el)?.addEventListener("click", (e) => send(e.currentTarget, () => api.clearUserPin(name), "PIN removed"));
+  $("#pinForm", m.el).addEventListener("submit", (e) => { e.preventDefault(); save(); });
 }
 
 // An app password: for IPTV apps (Xtream Codes) away from home. Shown once, when made.
@@ -2046,6 +2137,16 @@ function watchTunnel(d) {   // refresh only the status line: often while it star
   }, wait);
 }
 
+document.addEventListener("change", async (e) => {
+  if (!root || !root.isConnected || !e.target.matches("[data-acrole]")) return;
+  const name = e.target.dataset.acrole;
+  e.target.disabled = true;
+  try { await api.setUserRole(name, e.target.value); toast("Role changed", `${name} is signed out everywhere.`, "ok"); }
+  catch (err) { toastError("Could not change the role", err); }
+  loadAccounts();
+  loadDevices();   // its devices are signed out too
+});
+
 document.addEventListener("change", (e) => {
   if (!root || !root.isConnected || e.target.id !== "tnMode") return;
   const el = $("#tnBody", root);
@@ -2074,17 +2175,26 @@ document.addEventListener("click", async (e) => {
     try { await busy(s, () => api.saveTunnel(body)); toast("Tunnel saved", "", "ok"); loadTunnel(); } catch (err) { toastError("Save failed", err); }
     return;
   }
-  const t = e.target.closest("[data-acadd], [data-acpass], [data-acdel], [data-acapp]");
+  const t = e.target.closest("[data-acadd], [data-acpass], [data-acdel], [data-acapp], [data-acpin], [data-dvrevoke]");
   if (!t || !root.contains(t)) return;
+  if (t.dataset.acpin != null) return pinDialog(t.dataset.acpin, t.dataset.has === "1");
+  if (t.dataset.dvrevoke != null) {
+    const ok = await confirmDialog({ title: `Revoke ${t.dataset.n}?`, message: "It is signed out and has to be linked or signed in again. Something it is playing may go on until it is stopped.", confirm: "Revoke", danger: true });
+    if (!ok) return;
+    try { const { devices } = await busy(t, () => api.revokeDevice(t.dataset.dvrevoke)); devicesGen++; drawDevices(devices); toast("Device revoked", t.dataset.n, "ok"); }
+    catch (err) { toastError("Revoke failed", err); loadDevices(); }
+    return;
+  }
   if (t.dataset.acapp != null) return appPasswordDialog(t.dataset.acapp, t.dataset.has === "1");
   if (t.dataset.acdel != null) {
     const name = t.dataset.acdel;
-    const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in from outside your home network.`, confirm: "Delete", danger: true });
+    const ok = await confirmDialog({ title: `Delete ${name}?`, message: `${name} is signed out everywhere and can no longer sign in.${$(".ac-row ~ .ac-row", root) ? "" : " It is the last account: nobody can sign in then, and your home network needs no sign-in."}`, confirm: "Delete", danger: true });
     if (!ok) return;
-    try { await api.deleteUser(name); loadAccounts(); tunnelAccounts(); } catch (err) { toastError("Delete failed", err); }
+    try { await api.deleteUser(name); loadAccounts(); loadDevices(); tunnelAccounts(); } catch (err) { toastError("Delete failed", err); }
     return;
   }
-  accountDialog(t.dataset.acpass ?? null);
+  if (t.dataset.acpass != null) return accountDialog(t.dataset.acpass);
+  addAccount(t);
 });
 
 // Transcoding off: Channels DVR plays an HDHomeRun channel straight from the tuner, so it has no failover to backups.

@@ -1,0 +1,14 @@
+[
+  {
+    "epg_uid": 1134289772,
+    "channel_uid": 1,
+    "start": 1700000000,
+    "end": 1700003600,
+    "title": "News",
+    "subtitle": "Morning",
+    "plot": "The news",
+    "season": 1,
+    "episode": 4,
+    "year": 0
+  }
+]

@@ -1367,13 +1367,19 @@ body.watch-only .shell { padding-left: 0; }
 .login-brand .wm-light { display: none; }
 [data-theme="light"] .login-brand .wm-dark { display: none; }
 [data-theme="light"] .login-brand .wm-light { display: block; }
-.line-row.ac-row { grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; }
+.line-row.ac-row { grid-template-columns: minmax(0, 1fr) auto auto auto auto auto; align-items: center; }
+.line-row.dv-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.ac-row select { width: auto; }
 .ac-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
-@media (max-width: 600px) {   /* the name gets its own line, the buttons go under it */
+@media (max-width: 1040px) {   /* the name gets its own line, the buttons go under it: beside the sidebar too (901 px and up) */
   .line-row.ac-row { display: flex; flex-wrap: wrap; gap: 8px; }   /* buttons wrap when they do not fit */
   .ac-row .ac-name { flex-basis: 100%; }
   .ac-row [data-acdel] { margin-left: auto; }
 }
+.link-qr { text-align: center; }
+.link-qr svg { display: block; width: 180px; margin: 8px auto; border-radius: 8px; }
+.link-qr .mono { overflow-wrap: anywhere; }
+@media (max-width: 600px) { .link-qr { display: none; } }   /* this is the phone */
 .nowrap { white-space: nowrap; }
 @media (max-width: 900px) { .who { justify-content: center; padding: 0 0 6px; } .who-name, .who-label { display: none; } }
 
@@ -1560,3 +1566,6 @@ div.sp-pop { padding-left: 12px; }
 /* A disabled button swallows its click: let it through, so the whole collapsed box opens the list. */
 .feeds.collapsed .feed { cursor: pointer; }
 .feeds.collapsed .feed [data-feed-switch]:disabled { pointer-events: none; }
+/* What the signed-in role cannot do (ui.js can()). At home the role is always admin. */
+body:is([data-role="viewer"], [data-role="recorder"]) [data-need],
+body[data-role="manager"] [data-need="admin"] { display: none !important; }

@@ -43,11 +43,13 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 log = logging.getLogger("coax.hub")
 
 READ_SIZE = 64 * 1024
 from app import USER_AGENT
+from app.guide import _url_logins
 ENGINE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
 RESTART_WINDOW = 600.0     # restarts within this window make the next one wait longer
 RESTART_DELAY = 1.0        # first restart delay; doubles per recent restart
@@ -122,7 +124,8 @@ _REDACT = [
     # a log line), the token alone is masked.
     (re.compile(r"(?<=[/=#])eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+){0,2}(?![A-Za-z0-9_-])"), "********"),
     (re.compile(r"(?<=/)[A-Za-z0-9_-]{48,}(?:\.[A-Za-z0-9_-]{16,}){0,2}(?=[/?\s\x27\")]|$)"), "********"),
-    # CDN segment URLs carry a session token as a short query key (?t=..., &s=..., &e=...).
+    # CDN segment URLs carry a session token as a short query key (?t=..., &s=..., &e=...), and coax's own stream
+    # addresses their media token (clientapi.mint).
     (re.compile(r"([?&](?:t|s|e|sig|st|hash|key|auth|session|jwt)=)[^&\s'\")]+"), r"\1********"),
 ]
 _SECRETS = []      # every configured line username and password, longest first (set by Hub._config)
@@ -139,6 +142,10 @@ def _learn_secrets(cfg):
                 value = str((line or {}).get(key) or "")
                 if len(value) >= 6:   # shorter values would mask ordinary numbers and words
                     found.add(value)
+        for key in ("m3u_url", "xmltv_url"):   # an M3U provider's login can be in its address only
+            for value in (v for pair in _url_logins(str(provider.get(key) or "")) for v in pair):
+                if len(value) >= 6:
+                    found.update((value, urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value)))
     value = str(cfg.get("thesportsdb_key") or "")
     if len(value) >= 6:   # as for logins; a shorter key is still masked in its URL (the pattern above)
         found.add(value)

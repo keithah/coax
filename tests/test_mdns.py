@@ -1,6 +1,7 @@
 """app.mdns: the _coax._tcp.local mDNS responder packet (no network)."""
 import struct
 import unittest
+from unittest import mock
 
 from app import mdns
 
@@ -27,8 +28,28 @@ class MdnsTest(unittest.TestCase):
         self.assertEqual((flags, qd, an), (0x8400, 1, 4))     # the question comes back with the answers
         self.assertIn(b"\x05_coax\x04_tcp\x05local", packet)
         self.assertIn(b"url=http://192.168.1.5:7780", packet)
-        self.assertIn(b"path=/pvr/v1", packet)
         self.assertIn(b"\xc0\xa8\x01\x05", packet)   # A record 192.168.1.5
+
+    def test_txt_carries_the_client_api_and_server_id(self):
+        sid = "0b7a3c1e-5d2f-4a8b-9c6d-1e2f3a4b5c6d"
+        packet = mdns.reply(self.cfg, _query("_coax._tcp.local"), "192.168.1.5", server_id=sid)
+        for entry in ("url=http://192.168.1.5:7780", "client=/client/v1", "id=" + sid,
+                      "name=" + mdns._instance(), "version=1"):
+            self.assertIn(bytes([len(entry)]) + entry.encode(), packet)
+
+    def test_the_longest_answer_fits_one_frame(self):
+        cfg = {"server": {"base_url": "http://" + "a" * 239 + ":7780"}}   # the longest url TXT can carry
+        with mock.patch.object(mdns.socket, "gethostname", return_value="h" * 63):
+            packet = mdns.reply(cfg, _query("_coax._tcp.local"), "192.168.1.5", server_id="x" * 36)
+        self.assertIn(b"url=http://aaa", packet)
+        self.assertLessEqual(len(packet), 1472)   # one Ethernet frame of UDP, no fragments
+
+    def test_the_responder_sends_the_server_id(self):
+        sock = mock.Mock()
+        sock.recvfrom.side_effect = [(_query("_coax._tcp.local"), ("192.168.1.9", 40000)), KeyboardInterrupt]
+        with self.assertRaises(KeyboardInterrupt):
+            mdns.serve(sock, lambda: self.cfg, server_id="the-id")
+        self.assertIn(b"id=the-id", sock.sendto.call_args[0][0])
 
     def test_any_query_and_wrong_queries(self):
         self.assertIsNotNone(mdns.reply(self.cfg, _query("_coax._tcp.local", mdns.TYPE_ANY), "10.0.0.2"))

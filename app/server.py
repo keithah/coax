@@ -10,6 +10,7 @@ import collections
 import copy
 import datetime
 import email.utils
+import hmac
 import importlib
 import inspect
 import ipaddress
@@ -30,7 +31,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from app import audit
 from app import auth as authmod
+from app import clientapi
 from app import config as configmod
+from app import drmrelay
 from app import ondemand
 from app import viewers
 
@@ -64,13 +67,21 @@ DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedErr
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads.
-OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout")
+OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
+              "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll")
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/")
+# What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
+MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/vod/", "/hdhr/")
 # Xtream Codes routes carry their own login (an IPTV app sends no cookie); their handlers check it.
 XC_PATHS = ("/player_api.php", "/get.php", "/xmltv.php")
 HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   # the first lineup, typed without a path
 XC_LIVE = r"/live/([^/]{1,200})/([^/]{1,200})/(\d+)(?:\.ts)?"
-AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout")   # audited as their own events, not as changes
+DRM_LICENSE = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/license"   # a player's raw key request, no change
+# Where a media token (t=) counts, each form in full: "/stream/x/../../index.html" is the web UI.
+MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/init\.mp4)"
+# Audited as their own events, not as changes.
+AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
+               "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve")
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 MIME_TYPES = {
@@ -267,8 +278,14 @@ class App:
         self.started = time.time()
         self.users = authmod.Users(store.data_dir)        # sign-in accounts (users.json, outside config and backups)
         self.sessions = authmod.Sessions(store.data_dir)
+        self.devices = authmod.Devices(store.data_dir)
+        self.identity = clientapi.identity(store.data_dir)   # {"id", "key"}: only the id is ever sent
         self.fails = authmod.FailLimit()
         self.xc_fails = authmod.FailLimit()   # app password retries never lock the web sign-in
+        self.pin_fails = authmod.FailLimit()  # profile PINs, see _check_pin; a sign-in never clears it
+        self.links = authmod.Links()
+        self.media_uses = clientapi.MediaUses()
+        self.link_starts = authmod.FailLimit()   # every link a TV starts counts, by address
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
         self.refresh_lock = threading.Lock()
         self.refresh_results = {}   # provider id -> last result dict
@@ -277,6 +294,7 @@ class App:
         self.dvr = None             # app.channels_dvr.Syncer, set by main (created on demand otherwise)
         self.vod = None             # app.vod.Library, set by main
         self.vod_plays = None       # app.vodproxy.Plays, set by main
+        self.drm = drmrelay.Relay()
         self.plex = None            # app.plexserver.server.PlexService, set by main
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
@@ -729,6 +747,163 @@ def _as_list(value):
 
 
 # ---------------------------------------------------------------- config lookups
+
+def address_only(url):
+    """Scheme and host of an address: its user info, path and query can hold a login."""
+    scheme, host = re.match(r"([a-z][a-z0-9+.-]*://)?([^/?#]*)", str(url or "").strip(), re.I).groups()
+    return (scheme or "") + host.rpartition("@")[2]
+
+
+LINE_LOGIN = ("username", "password", "search", "replace")   # an M3U line's rewrite can hold a login too
+PROVIDER_ADDRESSES = ("server", "m3u_url", "xmltv_url")
+# What signs coax in to another server, address included (a stored key goes to that address): Connect is an admin's. So
+# are the addresses coax asks itself and answers from: at its own port it gets in from 127.0.0.1 without a sign-in, and
+# apps send their token to the Base URL.
+ADMIN_SETTINGS = {"channels_dvr": ("url",), "server": ("base_url", "port"),
+                  "jellyfin": ("url", "api_key", "token", "user"), "emby": ("url", "api_key"),
+                  "plex": ("identity_url", "identity_dir")}
+
+
+def hide_logins(provider):
+    """A provider (in place) as an account below admin sees it: no login, and of each address only the host."""
+    for line in provider.get("lines") or []:
+        for key in LINE_LOGIN:
+            line.pop(key, None)
+        line["server"] = address_only(line.get("server"))
+    for key in PROVIDER_ADDRESSES:
+        provider[key] = address_only(provider.get(key))
+    for row in provider.get("bridges") or []:
+        row["url"] = address_only(row.get("url"))
+    provider["logins_hidden"] = True
+    return provider
+
+
+HIDDEN_GROUP = re.compile(r" \(hidden [0-9a-f]{12}\)$")
+
+
+def group_label(logins, key, name):
+    """A provider group's name as an account below admin sees it, and picks it by. Without its login two names can be the
+    same, or empty: a mark tells them apart. It is keyed: a plain hash would let a guess at the login be checked."""
+    shown = logins.text(name)
+    if shown == name:
+        return name
+    mark = hmac.new(key.encode(), name.encode("utf-8", "surrogatepass"), "sha256").hexdigest()[:12]
+    return "%s (hidden %s)" % (shown or "Group", mark)
+
+
+def rename_groups(row, name):
+    """A provider or a lineup, or a save or an answer about its groups (in place), with name() of each group name in it."""
+    for key in ("groups", "tv_only_groups", "movies", "series", "collections", "collections_off"):
+        if isinstance(row.get(key), list):
+            row[key] = [name(g) if isinstance(g, str) else g for g in row[key]]
+    for key in ("event_groups", "tv_only_changes"):
+        if isinstance(row.get(key), dict):
+            row[key] = {name(g): value for g, value in row[key].items()}
+    for key in ("vod", "library", "all", "plex_all", "jellyfin_all", "emby_all"):   # not the picks: title ids
+        if isinstance(row.get(key), dict):
+            rename_groups(row[key], name)
+    return row
+
+
+def keep_logins(body, stored):
+    """Put the stored logins and addresses back in body, a provider saved (or tested) by an account below admin.
+    Another address is refused, not just another login: coax would send the stored login there."""
+    def keep(new, old, keys):
+        for key in keys:
+            if key in new and new[key] not in (old.get(key), address_only(old.get(key))):
+                raise ApiError(403, "only an admin can change a provider's type or address")
+            new[key] = old.get(key)
+    keep(body, stored, PROVIDER_ADDRESSES)
+    if body.setdefault("type", stored["type"]) != stored["type"]:
+        raise ApiError(403, "only an admin can change a provider's type or address")
+    if any(key in body for key in ("bridges", "bridge", "bridge_tunes")):
+        rows = lazy("app.providers.fastchannels").bridge_rows(stored) if stored["type"] == "fastchannels" else []
+        if "bridge" in body or "bridge_tunes" in body or body.pop("bridges") not in (
+                rows, [dict(row, url=address_only(row["url"])) for row in rows]):
+            raise ApiError(403, "only an admin can change a provider's DRM bridges")
+    lines = body.setdefault("lines", copy.deepcopy(stored["lines"]))
+    if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines) \
+            or sorted(str(line.get("id")) for line in lines) != sorted(line["id"] for line in stored["lines"]):
+        raise ApiError(403, "only an admin can add or remove a provider's lines")
+    old_lines = {line["id"]: line for line in stored["lines"]}
+    for line in lines:
+        old = old_lines[str(line["id"])]
+        keep(line, old, ("server",))
+        line.update({key: old.get(key, "") for key in LINE_LOGIN})
+
+
+def shown_source(source):
+    """An XMLTV source for an account below admin: of its address only the host, since a key can be in any part of it."""
+    return dict(source, url=address_only(source.get("url")))
+
+
+def hide_text_logins(logins, row, label):
+    """A stream or channel (in place) as an account below admin sees it. One without a name in its M3U is named by its
+    URL, login included: label stands for that."""
+    if row.get("name"):
+        row["name"] = logins.text(row["name"]) or label
+    if "group" in row:
+        row["group"] = logins.text(row["group"])
+    if "logo" in row:
+        row["logo"] = logins.link(row["logo"])
+    return row
+
+
+def keep_text_logins(logins, body, stored):
+    """The other way around, for a save of a channel: what was sent back as it was shown stands for the stored one."""
+    shown = hide_text_logins(logins, dict(stored), "Channel %s" % stored["id"])
+    for key in ("name", "group", "logo"):
+        if key in body and key in shown and body[key] == shown[key]:
+            body[key] = stored[key]
+
+
+def title_label(logins, title):
+    """The name of an on demand title as an account below admin sees it: one without a name in its M3U is named by its URL."""
+    return logins.text(title.name) or "Title %s" % title.id
+
+
+# The fields of an answer that are the name of a stream or channel, or a text that can have one in it.
+NAMES = ("name", "channel", "channel_name", "title", "show", "episode_title", "group", "text", "why",
+         "top_channel")
+
+
+def hide_names(logins, value):
+    """A copy of an answer about streams and channels (never of one that is saved back: hide_text_logins) as an account
+    below admin sees it: a name with a login in it is what coax calls the stream or channel instead."""
+    if isinstance(value, list):
+        return [hide_names(logins, v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out = {k: hide_names(logins, v) for k, v in value.items()}
+    for key in NAMES:
+        if out.get(key) and isinstance(out[key], str):
+            out[key] = logins.text(out[key])
+            if not out[key] and key == "name" and value.get("stream_id"):
+                out[key] = "Stream %s" % value["stream_id"]
+            elif not out[key] and key in ("name", "channel", "channel_name"):
+                out[key] = ("Channel %s" % next((value[k] for k in ("channel_id", "channel", "id", "uid", "number")
+                                                 if k != key and value.get(k)), "")).strip()
+    if isinstance(out.get("groups"), list):
+        out["groups"] = [logins.text(g) if isinstance(g, str) else g for g in out["groups"]]
+    if isinstance(out.get("logo"), str):
+        out["logo"] = logins.link(out["logo"])
+    return out
+
+
+def hide_texts(logins, value):
+    """A copy of another server's answer as an account below admin sees it: any text in it can have a login."""
+    if isinstance(value, list):
+        return [hide_texts(logins, v) for v in value]
+    if isinstance(value, dict):
+        return {k: hide_texts(logins, v) for k, v in value.items()}
+    return logins.text(value) if isinstance(value, str) else value
+
+
+def keep_source_url(body, stored):
+    """The other way around, for a save: the shown address stands for the stored one."""
+    if body.get("url") == shown_source(stored)["url"]:
+        body["url"] = stored.get("url") or ""
+
 
 def find_provider(cfg, provider_id):
     for provider in cfg["providers"]:
@@ -1190,206 +1365,227 @@ class Handler(BaseHTTPRequestHandler):
             pass
         return super().handle_one_request()
 
-    # Routes: (method, regex, handler name). Groups become string arguments.
+    # Routes: (method, regex, handler name, role). Groups become string arguments. role is the least an account needs
+    # (auth.ROLES), "open" (no sign-in: the path is in OPEN_PATHS too) or "machine" (any account, or the login in an
+    # Xtream Codes address). At home every request is an admin, unless access.require_signin_at_home is on.
     ROUTES = [
-        ("GET", r"/healthz", "h_healthz"),
-        ("POST", r"/api/auth/login", "h_auth_login"),
-        ("POST", r"/api/auth/logout", "h_auth_logout"),
-        ("GET", r"/api/auth/me", "h_auth_me"),
-        ("GET", r"/api/users", "h_users_list"),
-        ("POST", r"/api/users", "h_users_add"),
-        ("PUT", r"/api/users/([^/]{1,600})", "h_users_password"),   # 64 characters, up to 9 bytes each encoded
-        ("DELETE", r"/api/users/([^/]{1,600})", "h_users_delete"),
-        ("POST", r"/api/users/([^/]{1,600})/app-password", "h_users_app_new"),
-        ("DELETE", r"/api/users/([^/]{1,600})/app-password", "h_users_app_revoke"),
-        ("GET", r"/api/audit", "h_audit"),
-        ("GET", r"/api/tunnel", "h_tunnel_get"),
-        ("PUT", r"/api/tunnel", "h_tunnel_put"),
-        ("POST", r"/api/tunnel/test", "h_tunnel_test"),
-        ("POST", r"/api/tunnel/connect", "h_tunnel_connect"),
-        ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u"),
-        ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv"),
-        ("GET", r"/livetv/([A-Za-z0-9_-]+)\.xml", "h_livetv_xmltv"),
-        ("GET", r"/livetv/([A-Za-z0-9_-]+)\.m3u", "h_livetv_m3u"),
-        ("GET", r"/pvr/v1/lineups", "h_pvr_lineups"),
-        ("GET", r"/pvr/v1/lineups/([A-Za-z0-9_-]+)/channels", "h_pvr_channels"),
-        ("GET", r"/pvr/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_pvr_epg"),
-        ("GET", r"/pvr/v1/capabilities", "h_pvr_capabilities"),
-        ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream"),
-        ("GET", r"/stream/([A-Za-z0-9-]+)\.m3u8", "h_stream_master"),
-        ("GET", r"/stream/([A-Za-z0-9-]+)/variant\.m3u8", "h_stream_variant"),
-        ("GET", r"/stream/([A-Za-z0-9-]+)/seg/(\d+)\.ts", "h_stream_seg"),
-        ("GET", r"/stream/([A-Za-z0-9-]+)/init\.mp4", "h_stream_init"),
-        ("GET", r"/player_api\.php", "h_xc_api"),
-        ("GET", r"/get\.php", "h_xc_m3u"),
-        ("GET", r"/xmltv\.php", "h_xc_xmltv"),
-        ("GET", XC_LIVE, "h_xc_live"),
-        ("GET", r"/hdhr/([A-Za-z0-9_-]+)/?(discover\.json|lineup\.json|lineup_status\.json|device\.xml)?", "h_hdhr"),
-    ("GET", HDHR_ROOT, "h_hdhr_root"),
-        ("GET", r"/vod/([A-Za-z0-9_-]+)/(m|e)/([A-Za-z0-9_-]+)\.([A-Za-z0-9]{1,5})", "h_vod"),
-        ("GET", r"/internal/channels/(\d+)/streams/?", "h_internal_streams"),
-        ("GET", r"/internal/channels/(\d+)/?", "h_internal_channel"),
-        ("GET", r"/api/config", "h_config_get"),
-        ("PUT", r"/api/config", "h_config_put"),
-        ("GET", r"/api/event-leagues", "h_event_leagues"),
-        ("GET", r"/api/providers", "h_providers_list"),
-        ("POST", r"/api/providers", "h_providers_create"),
-        ("POST", r"/api/providers/test", "h_providers_test_unsaved"),
-        ("POST", r"/api/providers/reorder", "h_providers_reorder"),
-        ("GET", r"/api/providers/([A-Za-z0-9_-]+)", "h_provider_get"),
-        ("PUT", r"/api/providers/([A-Za-z0-9_-]+)", "h_provider_update"),
-        ("DELETE", r"/api/providers/([A-Za-z0-9_-]+)", "h_provider_delete"),
-        ("POST", r"/api/providers/([A-Za-z0-9_-]+)/test", "h_provider_test"),
-        ("POST", r"/api/providers/([A-Za-z0-9_-]+)/refresh", "h_provider_refresh"),
-        ("GET", r"/api/providers/([A-Za-z0-9_-]+)/groups", "h_provider_groups"),
-        ("PUT", r"/api/providers/([A-Za-z0-9_-]+)/groups", "h_provider_groups_save"),
-        ("GET", r"/api/providers/([A-Za-z0-9_-]+)/vod", "h_provider_vod"),
-        ("PUT", r"/api/providers/([A-Za-z0-9_-]+)/vod", "h_provider_vod_save"),
-        ("POST", r"/api/providers/([A-Za-z0-9_-]+)/vod/sync", "h_provider_vod_sync"),
-        ("GET", r"/api/ondemand", "h_ondemand"),
-        ("GET", r"/api/ondemand/titles", "h_ondemand_titles"),
-        ("GET", r"/api/ondemand/draft", "h_ondemand_draft_get"),
-        ("PUT", r"/api/ondemand/draft", "h_ondemand_draft_put"),
-        ("POST", r"/api/ondemand/save", "h_ondemand_save"),
-        ("POST", r"/api/ondemand/add-all", "h_ondemand_add_all"),
-        ("POST", r"/api/ondemand/preview", "h_ondemand_preview"),
-        ("GET", r"/api/catalog/streams", "h_catalog_streams"),
-        ("GET", r"/api/lineupview", "h_lineup_view"),
-        ("GET", r"/api/channels", "h_channels_list"),
-        ("POST", r"/api/channels", "h_channels_create"),
-        ("POST", r"/api/channels/bulk-add", "h_channels_bulk_add"),
-        ("POST", r"/api/channels/bulk-update", "h_channels_bulk_update"),
-        ("POST", r"/api/channels/bulk-delete", "h_channels_bulk_delete"),
-        ("POST", r"/api/channels/reorder", "h_channels_reorder"),
-        ("POST", r"/api/channels/stream-orders", "h_channels_stream_orders"),
-        ("POST", r"/api/channels/auto-number", "h_channels_auto_number"),
-        ("GET", r"/api/channels/(\d+)", "h_channel_get"),
-        ("PUT", r"/api/channels/(\d+)", "h_channel_update"),
-        ("DELETE", r"/api/channels/(\d+)", "h_channel_delete"),
-        ("POST", r"/api/channels/(\d+)/streams", "h_channel_attach"),
-        ("POST", r"/api/channels/(\d+)/feed", "h_channel_feed"),
-        ("POST", r"/api/channels/(\d+)/switch", "h_channel_switch"),
-        ("POST", r"/api/channels/(\d+)/unblock", "h_channel_unblock"),
-        ("POST", r"/api/status/stop", "h_status_stop"),
-        ("GET", r"/api/dvr/monitor", "h_dvrmon_get"),
-        ("POST", r"/api/dvr/monitor/stop", "h_dvrmon_stop"),
-        ("POST", r"/api/dvr/jobs/(stop|skip|unskip|cancel)", "h_dvrmon_job"),
-        ("GET", r"/api/dvr/history", "h_dvrmon_history"),
-        ("GET", r"/api/dvr/art/(logo|file|airing|job)/([\w.-]{1,64})", "h_dvrmon_art"),
-        ("GET", r"/api/dvr/backups", "h_dvradm_backups"),
-        ("GET", r"/api/dvr/clients", "h_dvradm_clients"),
-        ("GET", r"/api/dvr/clients/([^/]{1,128})/settings", "h_dvradm_client_settings"),
-        ("GET", r"/api/dvr/trash", "h_dvradm_trash"),
-        ("GET", r"/api/dvr/missing", "h_dvradm_missing"),
-        ("GET", r"/api/dvr/frames", "h_dvradm_frames"),
-        ("POST", r"/api/dvr/maintenance/([a-z-]+)", "h_dvradm_maintenance"),
-        ("POST", r"/api/dvr/clients/(rename|remove|setting|copy|reset|sidebar|channelcollections)", "h_dvradm_client_op"),
-        ("POST", r"/api/dvr/backups/create", "h_dvradm_backup_create"),
-        ("GET", r"/api/dvr/backups/download", "h_dvradm_backup_download"),
-        ("POST", r"/api/dvr/backups/delete", "h_dvradm_backup_delete"),
-        ("POST", r"/api/dvr/backups/restore", "h_dvradm_backup_restore"),
-        ("POST", r"/api/dvr/backups/restore/upload", "h_dvradm_backup_upload"),
-        ("POST", r"/api/egress/test", "h_egress_test"),
-        ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test"),
-        ("POST", r"/api/egress/apply", "h_egress_apply"),
-        ("GET", r"/api/egress", "h_egress_get"),
-        ("GET", r"/api/guide", "h_guide"),
-        ("GET", r"/api/guide/sources", "h_guide_sources"),
-        ("GET", r"/api/guide/plex", "h_guide_plex"),
-        ("GET", r"/api/guide/zap2it", "h_guide_zap2it"),
-        ("GET", r"/api/guide/zap2it/providers", "h_guide_zap2it_providers"),
-        ("GET", r"/api/guide/grid", "h_guide_grid"),
-        ("GET", r"/api/guide/airings", "h_guide_airings"),
-        ("GET", r"/api/guide/airing", "h_guide_airing"),
-        ("GET", r"/api/guide/watch", "h_guide_watch"),
-        ("GET", r"/api/guide/add", "h_guide_add_options"),
-        ("POST", r"/api/guide/add", "h_guide_add"),
-        ("GET", r"/api/guide/backup-targets", "h_guide_backup_targets"),
-        ("GET", r"/api/sports", "h_sports"),
-        ("GET", r"/api/sports/league", "h_sports_league"),
-        ("GET", r"/api/sports/team", "h_sports_team"),
-        ("GET", r"/api/sports/search", "h_sports_search"),
-        ("GET", r"/api/sports/day", "h_sports_day"),
-        ("GET", r"/api/sports/browse", "h_sports_browse"),
-        ("GET", r"/api/sports/filter", "h_sports_filter"),
-        ("POST", r"/api/sports/filter", "h_sports_filter_save"),
-        ("POST", r"/api/sports/limit", "h_sports_limit"),
-        ("POST", r"/api/sports/pin", "h_sports_pin"),
-        ("POST", r"/api/sports/guide", "h_sports_guide"),
-    ("POST", r"/api/sports/record", "h_sports_record"),
-        ("GET", r"/api/watch", "h_watch"),
-        ("GET", r"/api/watch\.m3u", "h_watch_m3u"),
-        ("GET", r"/api/watch/([A-Za-z0-9-]{8,40})", "h_watch_status"),
-        ("POST", r"/api/watch/([A-Za-z0-9-]{8,40})/stop", "h_watch_stop"),
-        ("GET", r"/api/gracenote/search", "h_gracenote_search"),
-        ("GET", r"/api/gracenote/tv-lineups", "h_gracenote_tv_lineups"),
-        ("GET", r"/api/gracenote/suggest", "h_gracenote_suggest"),
-        ("POST", r"/api/gracenote/bulk-suggest", "h_gracenote_bulk_suggest"),
-        ("GET", r"/api/xmltv/ids", "h_xmltv_ids"),
-        ("GET", r"/api/xmltv/sources", "h_xmltv_sources_list"),
-        ("POST", r"/api/xmltv/sources", "h_xmltv_sources_create"),
-        ("PUT", r"/api/xmltv/sources/([A-Za-z0-9_-]+)", "h_xmltv_source_update"),
-        ("DELETE", r"/api/xmltv/sources/([A-Za-z0-9_-]+)", "h_xmltv_source_delete"),
-        ("POST", r"/api/automatch/start", "h_automatch_start"),
-        ("GET", r"/api/automatch/job", "h_automatch_job"),
-        ("GET", r"/api/suggestions", "h_suggestions_get"),
-        ("PUT", r"/api/suggestions", "h_suggestions_put"),
-        ("POST", r"/api/channels/apply", "h_channels_apply"),
-        ("GET", r"/api/lineups", "h_lineups_list"),
-        ("POST", r"/api/lineups", "h_lineups_create"),
-        ("PUT", r"/api/lineups/([A-Za-z0-9_-]+)", "h_lineup_update"),
-        ("DELETE", r"/api/lineups/([A-Za-z0-9_-]+)", "h_lineup_delete"),
-        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_status"),
-        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_add"),
-        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr/sync", "h_lineup_dvr_sync"),
-        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin", "h_lineup_jellyfin_status"),
-        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin", "h_lineup_jellyfin_add"),
-        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin/sync", "h_lineup_jellyfin_sync"),
-        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin/remove", "h_lineup_jellyfin_remove"),
-        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/emby", "h_lineup_emby_status"),
-        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/emby", "h_lineup_emby_add"),
-        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/emby/sync", "h_lineup_emby_sync"),
-        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/emby/remove", "h_lineup_emby_remove"),
-        ("POST", r"/api/jellyfin/live/sync", "h_jellyfin_live_sync"),
-        ("POST", r"/api/emby/live/sync", "h_emby_live_sync"),
-        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collections"),
-        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/match", "h_lineup_match"),
-        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/match", "h_lineup_match_start"),
-        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collection_set"),
-        ("POST", r"/api/collections/mode", "h_collection_mode"),
-        ("GET", r"/api/status", "h_status"),
-        ("GET", r"/api/network", "h_network"),
-        ("GET", r"/api/version", "h_version"),
-        ("GET", r"/api/plex/status", "h_plex_status"),
-        ("POST", r"/api/plex/connect", "h_plex_connect"),
-        ("GET", r"/api/plex/connect/([A-Za-z0-9_-]+)", "h_plex_connect_poll"),
-        ("POST", r"/api/plex/disconnect", "h_plex_disconnect"),
-        ("GET", r"/api/jellyfin/status", "h_jellyfin_status"),
-        ("POST", r"/api/jellyfin/sync", "h_jellyfin_sync"),
-        ("POST", r"/api/jellyfin/connect", "h_jellyfin_connect"),
-        ("GET", r"/api/jellyfin/connect/([A-Za-z0-9_-]+)", "h_jellyfin_connect_poll"),
-        ("POST", r"/api/jellyfin/disconnect", "h_jellyfin_disconnect"),
-        ("POST", r"/api/jellyfin/check", "h_jellyfin_check"),
-        ("POST", r"/api/jellyfin/remove", "h_jellyfin_remove"),
-        ("GET", r"/api/emby/status", "h_emby_status"),
-        ("POST", r"/api/emby/sync", "h_emby_sync"),
-        ("POST", r"/api/emby/check", "h_emby_check"),
-        ("POST", r"/api/emby/remove", "h_emby_remove"),
-        ("GET", r"/api/languages", "h_languages"),
-        ("GET", r"/api/notifications", "h_notes"),
-        ("POST", r"/api/notifications/read", "h_notes_read"),
-        ("POST", r"/api/notifications/clear", "h_notes_clear"),
-        ("POST", r"/api/notifications/([0-9]+)/dismiss", "h_note_dismiss"),
-        ("POST", r"/api/notifications/([0-9]+)/undo", "h_note_undo"),
-        ("GET", r"/api/backups", "h_backups"),
-        ("POST", r"/api/backups", "h_backup_create"),
-        ("POST", r"/api/backups/(config-[0-9A-Za-z.-]+\.(?:json|tar\.gz))/restore", "h_backup_restore"),
-        ("GET", r"/api/backups/(config-[0-9A-Za-z.-]+\.(?:json|tar\.gz))", "h_backup_download"),
-        ("DELETE", r"/api/backups/(config-[0-9A-Za-z.-]+\.(?:json|tar\.gz))", "h_backup_delete"),
-        ("GET", r"/api/log/download", "h_log_download"),
-        ("GET", r"/api/log", "h_log"),
+        ("GET", r"/healthz", "h_healthz", "open"),
+        ("POST", r"/api/auth/login", "h_auth_login", "open"),
+        ("POST", r"/api/auth/logout", "h_auth_logout", "open"),
+        ("GET", r"/api/auth/me", "h_auth_me", "open"),
+        ("GET", r"/api/users", "h_users_list", "admin"),
+        ("POST", r"/api/users", "h_users_add", "admin"),
+        ("PUT", r"/api/users/([^/]{1,600})", "h_users_password", "admin"),   # 64 characters, up to 9 bytes each encoded
+        ("DELETE", r"/api/users/([^/]{1,600})", "h_users_delete", "admin"),
+        ("PUT", r"/api/users/([^/]{1,600})/role", "h_users_role", "admin"),
+        ("PUT", r"/api/users/([^/]{1,600})/pin", "h_users_pin", "viewer"),   # its own; an admin any
+        ("DELETE", r"/api/users/([^/]{1,600})/pin", "h_users_pin_clear", "viewer"),
+        ("POST", r"/api/users/([^/]{1,600})/app-password", "h_users_app_new", "admin"),
+        ("DELETE", r"/api/users/([^/]{1,600})/app-password", "h_users_app_revoke", "admin"),
+        ("GET", r"/api/devices", "h_devices_list", "viewer"),
+        ("PUT", r"/api/devices/([A-Za-z0-9]+)", "h_devices_rename", "viewer"),
+        ("DELETE", r"/api/devices/([A-Za-z0-9]+)", "h_devices_revoke", "viewer"),   # its own; an admin any
+        ("GET", r"/client/v1/server", "h_client_server", "open"),
+        ("POST", r"/client/v1/login", "h_client_login", "open"),
+        ("POST", r"/client/v1/logout", "h_client_logout", "viewer"),
+        ("GET", r"/client/v1/me", "h_client_me", "viewer"),
+        ("GET", r"/client/v1/profiles", "h_client_profiles", "viewer"),
+        ("POST", r"/client/v1/profiles/select", "h_client_profiles_select", "viewer"),
+        ("POST", r"/client/v1/link/start", "h_client_link_start", "open"),
+        ("POST", r"/client/v1/link/poll", "h_client_link_poll", "open"),
+        ("POST", r"/client/v1/link/approve", "h_client_link_approve", "viewer"),
+        ("GET", r"/client/v1/lineups", "h_client_lineups", "viewer"),
+        ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/channels", "h_client_channels", "viewer"),
+        ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_client_epg", "viewer"),
+        ("GET", r"/client/v1/channels/([0-9]{1,10})/media-token", "h_client_media_token", "viewer"),
+        ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
+        ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
+        ("GET", r"/client/v1/drm/([0-9]{1,10})/fairplay/certificate", "h_client_drm_certificate", "viewer"),
+        ("POST", DRM_LICENSE, "h_client_drm_license", "viewer"),
+        ("GET", r"/api/audit", "h_audit", "admin"),
+        ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
+        ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
+        ("POST", r"/api/tunnel/test", "h_tunnel_test", "admin"),
+        ("POST", r"/api/tunnel/connect", "h_tunnel_connect", "admin"),
+        ("GET", r"/output/m3u/([A-Za-z0-9_-]+)\.m3u", "h_output_m3u", "machine"),
+        ("GET", r"/output/xmltv/([A-Za-z0-9_-]+)\.xml", "h_output_xmltv", "machine"),
+        ("GET", r"/livetv/([A-Za-z0-9_-]+)\.xml", "h_livetv_xmltv", "machine"),
+        ("GET", r"/livetv/([A-Za-z0-9_-]+)\.m3u", "h_livetv_m3u", "machine"),
+        ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream", "machine"),
+        ("GET", r"/stream/([A-Za-z0-9-]+)\.m3u8", "h_stream_master", "machine"),
+        ("GET", r"/stream/([A-Za-z0-9-]+)/variant\.m3u8", "h_stream_variant", "machine"),
+        ("GET", r"/stream/([A-Za-z0-9-]+)/seg/(\d+)\.ts", "h_stream_seg", "machine"),
+        ("GET", r"/stream/([A-Za-z0-9-]+)/init\.mp4", "h_stream_init", "machine"),
+        ("GET", r"/player_api\.php", "h_xc_api", "machine"),
+        ("GET", r"/get\.php", "h_xc_m3u", "machine"),
+        ("GET", r"/xmltv\.php", "h_xc_xmltv", "machine"),
+        ("GET", XC_LIVE, "h_xc_live", "machine"),
+        ("GET", r"/hdhr/([A-Za-z0-9_-]+)/?(discover\.json|lineup\.json|lineup_status\.json|device\.xml)?", "h_hdhr", "machine"),
+        ("GET", HDHR_ROOT, "h_hdhr_root", "machine"),
+        ("GET", r"/vod/([A-Za-z0-9_-]+)/(m|e)/([A-Za-z0-9_-]+)\.([A-Za-z0-9]{1,5})", "h_vod", "machine"),
+        ("GET", r"/internal/channels/(\d+)/streams/?", "h_internal_streams", "machine"),
+        ("GET", r"/internal/channels/(\d+)/?", "h_internal_channel", "machine"),
+        ("GET", r"/api/config", "h_config_get", "manager"),
+        ("PUT", r"/api/config", "h_config_put", "manager"),
+        ("GET", r"/api/event-leagues", "h_event_leagues", "manager"),
+        ("GET", r"/api/providers", "h_providers_list", "manager"),
+        ("POST", r"/api/providers", "h_providers_create", "manager"),
+        ("POST", r"/api/providers/test", "h_providers_test_unsaved", "manager"),
+        ("POST", r"/api/providers/reorder", "h_providers_reorder", "manager"),
+        ("GET", r"/api/providers/([A-Za-z0-9_-]+)", "h_provider_get", "manager"),
+        ("PUT", r"/api/providers/([A-Za-z0-9_-]+)", "h_provider_update", "manager"),
+        ("DELETE", r"/api/providers/([A-Za-z0-9_-]+)", "h_provider_delete", "admin"),
+        ("POST", r"/api/providers/([A-Za-z0-9_-]+)/test", "h_provider_test", "manager"),
+        ("POST", r"/api/providers/([A-Za-z0-9_-]+)/refresh", "h_provider_refresh", "manager"),
+        ("GET", r"/api/providers/([A-Za-z0-9_-]+)/groups", "h_provider_groups", "manager"),
+        ("PUT", r"/api/providers/([A-Za-z0-9_-]+)/groups", "h_provider_groups_save", "manager"),
+        ("GET", r"/api/providers/([A-Za-z0-9_-]+)/vod", "h_provider_vod", "manager"),
+        ("PUT", r"/api/providers/([A-Za-z0-9_-]+)/vod", "h_provider_vod_save", "manager"),
+        ("POST", r"/api/providers/([A-Za-z0-9_-]+)/vod/sync", "h_provider_vod_sync", "manager"),
+        ("GET", r"/api/ondemand", "h_ondemand", "manager"),
+        ("GET", r"/api/ondemand/titles", "h_ondemand_titles", "manager"),
+        ("GET", r"/api/ondemand/draft", "h_ondemand_draft_get", "manager"),
+        ("PUT", r"/api/ondemand/draft", "h_ondemand_draft_put", "manager"),
+        ("POST", r"/api/ondemand/save", "h_ondemand_save", "manager"),
+        ("POST", r"/api/ondemand/add-all", "h_ondemand_add_all", "manager"),
+        ("POST", r"/api/ondemand/preview", "h_ondemand_preview", "manager"),
+        ("GET", r"/api/catalog/streams", "h_catalog_streams", "manager"),
+        ("GET", r"/api/lineupview", "h_lineup_view", "manager"),
+        ("GET", r"/api/channels", "h_channels_list", "manager"),
+        ("POST", r"/api/channels", "h_channels_create", "manager"),
+        ("POST", r"/api/channels/bulk-add", "h_channels_bulk_add", "manager"),
+        ("POST", r"/api/channels/bulk-update", "h_channels_bulk_update", "manager"),
+        ("POST", r"/api/channels/bulk-delete", "h_channels_bulk_delete", "admin"),
+        ("POST", r"/api/channels/reorder", "h_channels_reorder", "manager"),
+        ("POST", r"/api/channels/stream-orders", "h_channels_stream_orders", "manager"),
+        ("POST", r"/api/channels/auto-number", "h_channels_auto_number", "manager"),
+        ("GET", r"/api/channels/(\d+)", "h_channel_get", "manager"),
+        ("PUT", r"/api/channels/(\d+)", "h_channel_update", "manager"),
+        ("DELETE", r"/api/channels/(\d+)", "h_channel_delete", "admin"),
+        ("POST", r"/api/channels/(\d+)/streams", "h_channel_attach", "manager"),
+        ("POST", r"/api/channels/(\d+)/feed", "h_channel_feed", "manager"),
+        ("POST", r"/api/channels/(\d+)/switch", "h_channel_switch", "manager"),
+        ("POST", r"/api/channels/(\d+)/unblock", "h_channel_unblock", "manager"),
+        ("POST", r"/api/status/stop", "h_status_stop", "manager"),
+        ("GET", r"/api/dvr/monitor", "h_dvrmon_get", "manager"),
+        ("POST", r"/api/dvr/monitor/stop", "h_dvrmon_stop", "manager"),
+        ("POST", r"/api/dvr/jobs/(stop|skip|unskip|cancel)", "h_dvrmon_job", "admin"),
+        ("GET", r"/api/dvr/history", "h_dvrmon_history", "manager"),
+        ("GET", r"/api/dvr/art/(logo|file|airing|job)/([\w.-]{1,64})", "h_dvrmon_art", "manager"),
+        ("GET", r"/api/dvr/backups", "h_dvradm_backups", "manager"),
+        ("GET", r"/api/dvr/clients", "h_dvradm_clients", "manager"),
+        ("GET", r"/api/dvr/clients/([^/]{1,128})/settings", "h_dvradm_client_settings", "manager"),
+        ("GET", r"/api/dvr/trash", "h_dvradm_trash", "manager"),
+        ("GET", r"/api/dvr/missing", "h_dvradm_missing", "manager"),
+        ("GET", r"/api/dvr/frames", "h_dvradm_frames", "manager"),
+        ("POST", r"/api/dvr/maintenance/([a-z-]+)", "h_dvradm_maintenance", "admin"),
+        ("POST", r"/api/dvr/clients/(rename|remove|setting|copy|reset|sidebar|channelcollections)", "h_dvradm_client_op", "admin"),
+        ("POST", r"/api/dvr/backups/create", "h_dvradm_backup_create", "admin"),
+        ("GET", r"/api/dvr/backups/download", "h_dvradm_backup_download", "admin"),
+        ("POST", r"/api/dvr/backups/delete", "h_dvradm_backup_delete", "admin"),
+        ("POST", r"/api/dvr/backups/restore", "h_dvradm_backup_restore", "admin"),
+        ("POST", r"/api/dvr/backups/restore/upload", "h_dvradm_backup_upload", "admin"),
+        ("POST", r"/api/egress/test", "h_egress_test", "admin"),
+        ("POST", r"/api/egress/endpoint/test", "h_egress_endpoint_test", "admin"),
+        ("POST", r"/api/egress/apply", "h_egress_apply", "admin"),
+        ("GET", r"/api/egress", "h_egress_get", "manager"),
+        ("GET", r"/api/guide", "h_guide", "viewer"),
+        ("GET", r"/api/guide/sources", "h_guide_sources", "viewer"),
+        ("GET", r"/api/guide/plex", "h_guide_plex", "viewer"),
+        ("GET", r"/api/guide/zap2it", "h_guide_zap2it", "viewer"),
+        ("GET", r"/api/guide/zap2it/providers", "h_guide_zap2it_providers", "viewer"),
+        ("GET", r"/api/guide/grid", "h_guide_grid", "viewer"),
+        ("GET", r"/api/guide/airings", "h_guide_airings", "viewer"),
+        ("GET", r"/api/guide/airing", "h_guide_airing", "viewer"),
+        ("GET", r"/api/guide/watch", "h_guide_watch", "viewer"),
+        ("GET", r"/api/guide/add", "h_guide_add_options", "viewer"),
+        ("POST", r"/api/guide/add", "h_guide_add", "manager"),
+        ("GET", r"/api/guide/backup-targets", "h_guide_backup_targets", "viewer"),
+        ("GET", r"/api/sports", "h_sports", "manager"),
+        ("GET", r"/api/sports/league", "h_sports_league", "manager"),
+        ("GET", r"/api/sports/team", "h_sports_team", "manager"),
+        ("GET", r"/api/sports/search", "h_sports_search", "manager"),
+        ("GET", r"/api/sports/day", "h_sports_day", "manager"),
+        ("GET", r"/api/sports/browse", "h_sports_browse", "manager"),
+        ("GET", r"/api/sports/filter", "h_sports_filter", "manager"),
+        ("POST", r"/api/sports/filter", "h_sports_filter_save", "manager"),
+        ("POST", r"/api/sports/limit", "h_sports_limit", "manager"),
+        ("POST", r"/api/sports/pin", "h_sports_pin", "manager"),
+        ("POST", r"/api/sports/guide", "h_sports_guide", "manager"),
+        ("POST", r"/api/sports/record", "h_sports_record", "manager"),
+        ("GET", r"/api/watch", "h_watch", "viewer"),
+        ("GET", r"/api/watch\.m3u", "h_watch_m3u", "viewer"),
+        ("GET", r"/api/watch/([A-Za-z0-9-]{8,40})", "h_watch_status", "viewer"),
+        ("POST", r"/api/watch/([A-Za-z0-9-]{8,40})/stop", "h_watch_stop", "viewer"),
+        ("GET", r"/api/gracenote/search", "h_gracenote_search", "manager"),
+        ("GET", r"/api/gracenote/tv-lineups", "h_gracenote_tv_lineups", "manager"),
+        ("GET", r"/api/gracenote/suggest", "h_gracenote_suggest", "manager"),
+        ("POST", r"/api/gracenote/bulk-suggest", "h_gracenote_bulk_suggest", "manager"),
+        ("GET", r"/api/xmltv/ids", "h_xmltv_ids", "manager"),
+        ("GET", r"/api/xmltv/sources", "h_xmltv_sources_list", "manager"),
+        ("POST", r"/api/xmltv/sources", "h_xmltv_sources_create", "manager"),
+        ("PUT", r"/api/xmltv/sources/([A-Za-z0-9_-]+)", "h_xmltv_source_update", "manager"),
+        ("DELETE", r"/api/xmltv/sources/([A-Za-z0-9_-]+)", "h_xmltv_source_delete", "admin"),
+        ("POST", r"/api/automatch/start", "h_automatch_start", "manager"),
+        ("GET", r"/api/automatch/job", "h_automatch_job", "manager"),
+        ("GET", r"/api/suggestions", "h_suggestions_get", "manager"),
+        ("PUT", r"/api/suggestions", "h_suggestions_put", "manager"),
+        ("POST", r"/api/channels/apply", "h_channels_apply", "manager"),
+        ("GET", r"/api/lineups", "h_lineups_list", "manager"),
+        ("POST", r"/api/lineups", "h_lineups_create", "manager"),
+        ("PUT", r"/api/lineups/([A-Za-z0-9_-]+)", "h_lineup_update", "manager"),
+        ("DELETE", r"/api/lineups/([A-Za-z0-9_-]+)", "h_lineup_delete", "admin"),
+        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_status", "manager"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr", "h_lineup_dvr_add", "manager"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/dvr/sync", "h_lineup_dvr_sync", "manager"),
+        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin", "h_lineup_jellyfin_status", "manager"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin", "h_lineup_jellyfin_add", "manager"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin/sync", "h_lineup_jellyfin_sync", "manager"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/jellyfin/remove", "h_lineup_jellyfin_remove", "admin"),
+        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/emby", "h_lineup_emby_status", "manager"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/emby", "h_lineup_emby_add", "manager"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/emby/sync", "h_lineup_emby_sync", "manager"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/emby/remove", "h_lineup_emby_remove", "admin"),
+        ("POST", r"/api/jellyfin/live/sync", "h_jellyfin_live_sync", "manager"),
+        ("POST", r"/api/emby/live/sync", "h_emby_live_sync", "manager"),
+        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collections", "manager"),
+        ("GET", r"/api/lineups/([A-Za-z0-9_-]+)/match", "h_lineup_match", "manager"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/match", "h_lineup_match_start", "manager"),
+        ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collection_set", "manager"),
+        ("POST", r"/api/collections/mode", "h_collection_mode", "manager"),
+        ("GET", r"/api/status", "h_status", "manager"),
+        ("GET", r"/api/network", "h_network", "manager"),
+        ("GET", r"/api/version", "h_version", "viewer"),
+        ("GET", r"/api/plex/status", "h_plex_status", "manager"),
+        ("POST", r"/api/plex/connect", "h_plex_connect", "admin"),
+        ("GET", r"/api/plex/connect/([A-Za-z0-9_-]+)", "h_plex_connect_poll", "admin"),
+        ("POST", r"/api/plex/disconnect", "h_plex_disconnect", "admin"),
+        ("GET", r"/api/jellyfin/status", "h_jellyfin_status", "manager"),
+        ("POST", r"/api/jellyfin/sync", "h_jellyfin_sync", "manager"),
+        ("POST", r"/api/jellyfin/connect", "h_jellyfin_connect", "admin"),
+        ("GET", r"/api/jellyfin/connect/([A-Za-z0-9_-]+)", "h_jellyfin_connect_poll", "admin"),
+        ("POST", r"/api/jellyfin/disconnect", "h_jellyfin_disconnect", "admin"),
+        ("POST", r"/api/jellyfin/check", "h_jellyfin_check", "manager"),
+        ("POST", r"/api/jellyfin/remove", "h_jellyfin_remove", "admin"),
+        ("GET", r"/api/emby/status", "h_emby_status", "manager"),
+        ("POST", r"/api/emby/sync", "h_emby_sync", "manager"),
+        ("POST", r"/api/emby/check", "h_emby_check", "manager"),
+        ("POST", r"/api/emby/remove", "h_emby_remove", "admin"),
+        ("GET", r"/api/languages", "h_languages", "viewer"),
+        ("GET", r"/api/notifications", "h_notes", "manager"),
+        ("POST", r"/api/notifications/read", "h_notes_read", "manager"),
+        ("POST", r"/api/notifications/clear", "h_notes_clear", "manager"),
+        ("POST", r"/api/notifications/([0-9]+)/dismiss", "h_note_dismiss", "manager"),
+        ("POST", r"/api/notifications/([0-9]+)/undo", "h_note_undo", "manager"),
+        ("GET", r"/api/backups", "h_backups", "manager"),
+        ("POST", r"/api/backups", "h_backup_create", "manager"),
+        ("POST", r"/api/backups/(config-[0-9A-Za-z.-]+\.(?:json|tar\.gz))/restore", "h_backup_restore", "admin"),
+        ("GET", r"/api/backups/(config-[0-9A-Za-z.-]+\.(?:json|tar\.gz))", "h_backup_download", "admin"),
+        ("DELETE", r"/api/backups/(config-[0-9A-Za-z.-]+\.(?:json|tar\.gz))", "h_backup_delete", "admin"),
+        ("GET", r"/api/log/download", "h_log_download", "admin"),
+        ("GET", r"/api/log", "h_log", "manager"),
     ]
-    COMPILED = [(m, re.compile("^" + p + "$"), n) for m, p, n in ROUTES]
+    COMPILED = [(m, re.compile("^" + p + "$"), n, role[0] if role else None) for m, p, n, *role in ROUTES]
 
     @property
     def app(self):
@@ -1415,8 +1611,10 @@ class Handler(BaseHTTPRequestHandler):
         super().send_response(code, message)
 
     def _identify(self):
-        """Who is asking: local (LAN, Tailscale, loopback on the main port; no header is read) or a signed-in
-        account. Sets self.user (None when not signed in) and self.via."""
+        """Who is asking: a device by its token, local (LAN, Tailscale, loopback on the main port; no header is
+        read) or a signed-in account. Sets self.user (None when not signed in), self.role (auth.ROLES), self.device
+        (None without a token), self.via, self.trusted (at home, let in without a sign-in) and self.media_token (a
+        valid t= of this address, or "")."""
         if self.server.tunnel:
             self.via = "tunnel"
         elif authmod.is_local_ip(self.client_address[0]) \
@@ -1424,13 +1622,128 @@ class Handler(BaseHTTPRequestHandler):
             # A proxy in front of 7780 would make every visitor look like the proxy's LAN address:
             # forwarded-for/real-ip headers mean the peer is not the visitor, so fail closed to a
             # signed-in account instead of granting local admin to whoever the proxy forwards.
-            self.via, self.user = "local", "local"
-            return
+            self.via = "local"
         else:
             self.via = "remote"
+        media = self._media_device()
+        scheme, _, token = (self.headers.get("Authorization") or "").strip().partition(" ")
+        if scheme.lower() == "bearer":   # before home's trust: a viewer's device is a viewer at home too
+            device = self.app.devices.lookup(token.strip())
+            role = self.app.users.role(device["user"]) if device else None
+            if role is None:   # unknown, revoked or its account is gone: never a fall back to local or the cookie
+                self.close_connection = True   # the body is left unread
+                raise ApiError(401, "this device is not signed in")
+            self.user, self.role, self.device = device["user"], self._device_role(role, device), device
+            return
+        if media:
+            self.user, self.role, self.device = media["user"], "viewer", media
+            return
+        if self.via == "local" and not self._home_signs_in():
+            self.user, self.role, self.trusted = "local", "admin", True
+            return
         user = self.app.sessions.user_for(self._cookie(authmod.COOKIE))
         # A session whose account is gone (deleted while it signed in) is no session.
         self.user = user if user and user in self.app.users.list() else None
+        self.role = self.app.users.role(self.user) if self.user else None
+
+    def _pin_lifted(self, device):
+        """True while the device's profile was opened with the PIN it has now."""
+        return bool(device["pin"]) and device["pin"] == self.app.users.pin_mark(device["user"])
+
+    def _device_role(self, role, device):
+        """What the device may do on its account, which has this role."""
+        return authmod.lower_role(role, (device.get("top") or "admin") if self._pin_lifted(device) else device["cap"])
+
+    def _media_device(self):
+        """The device whose t= this stream address carries, or None. One that is not valid counts as none, so at home
+        the stream plays on as for any machine."""
+        at = re.fullmatch(MEDIA_PATH, urllib.parse.urlsplit(self.path).path)
+        token = self.query.get("t")
+        if not at or not token or self.command not in ("GET", "HEAD"):
+            return None
+        found = clientapi.media_device(self.app.identity["key"], token, at.group(1))
+        device = found and next((d for d in self.app.devices.list() if d["id"] == found[0]), None)
+        if not device or not authmod.role_at_least(self.app.users.role(device["user"]), "viewer") \
+                or not self.app.media_uses.allow(token, found[1]):
+            return None
+        self.media_token = token
+        return device
+
+    def _home_signs_in(self):
+        """True when this request needs a sign-in on the home network too (Settings > Access)."""
+        # No accounts (users.json lost or not made yet): nobody could sign in to add one, so home stays open. A file
+        # that cannot be read is not that: open, it would make everybody at home an admin.
+        if not (self.app.store.get().get("access") or {}).get("require_signin_at_home") or self.app.users.none_made():
+            return False
+        path = urllib.parse.urlsplit(self.path).path
+        # Also as the file server will read it: "/stream/../index.html" is the web UI.
+        machine = path.startswith(MACHINE_PREFIXES) and posixpath.normpath(
+            urllib.parse.unquote(path)).startswith(MACHINE_PREFIXES)
+        return not (machine or path in XC_PATHS or re.fullmatch(XC_LIVE, path) or re.fullmatch(HDHR_ROOT, path))
+
+    def _check_role(self, name, need):
+        """Refuse a request below the matched route's role, before its handler runs."""
+        if need not in authmod.ROLES + ("open", "machine"):
+            log.error("no role on the route of %s: refused", name)   # never the path: it can hold a login
+            self.close_connection = True   # the body is left unread
+            raise ApiError(500, "internal error")
+        if need == "open" or (need == "machine" and self.user is None):   # Xtream Codes: its handler checks the login
+            return
+        if not authmod.role_at_least(self.role, "viewer" if need == "machine" else need):
+            self.close_connection = True
+            raise ApiError(403, "your account cannot do this")
+
+    @property
+    def is_admin(self):
+        return authmod.role_at_least(self.role, "admin")
+
+    def _named(self, answer):
+        """An answer with names of streams and channels in it, as this caller sees them."""
+        return answer if self.is_admin else hide_names(lazy("app.guide").Logins(self.app.store.get()), answer)
+
+    def _group_label(self):
+        """What gives a provider group's name as this caller sees it (group_label)."""
+        if self.is_admin:
+            return str
+        logins, key = lazy("app.guide").Logins(self.app.store.get()), self.app.identity["key"]
+        return lambda name: group_label(logins, key, name)
+
+    def _group_name(self, provider_id):
+        """The other way around: what gives the real name of a group this caller names by its label. Not to be made
+        while the config is locked: it reads the catalog."""
+        if self.is_admin:
+            return str
+        names = []
+        provider = next((p for p in self.app.store.get()["providers"] if p["id"] == provider_id), {})
+        entry = self.app.catalogs.get(provider_id) if provider else None
+        rename_groups(copy.deepcopy(provider), lambda g: names.append(g) or g)   # the names it holds
+        if entry:
+            names += [*(entry["catalog"].get("groups") or []), *entry["group_counts"]]
+        if provider:
+            from app.providers import vod as vodcat
+            listed = vodcat.summary(provider_id) or {}
+            names += [g["name"] for kind in ("movies", "series") for g in listed.get(kind) or []]
+        return self._real_name(names, "the provider's groups have changed: reload the page")
+
+    def _collection_group(self):
+        """The same for a group of the lineups, which a Channel collection is made of: the groups of the channels."""
+        if self.is_admin:
+            return str
+        cfg = self.app.store.get()
+        names = [*(c.get("group") or "" for c in cfg["channels"]), *(cfg.get("dvr_collections") or {}),
+                 *(g for l in cfg["lineups"] for key in ("collections", "collections_off") for g in l.get(key) or [])]
+        return self._real_name(names, "the lineup's groups have changed: reload the page")
+
+    def _real_name(self, names, gone):
+        """What gives the one of these names a label stands for (group_label)."""
+        label_of = self._group_label()
+        real = {label_of(g): g for g in names}
+
+        def name(label):
+            if label not in real and HIDDEN_GROUP.search(label):   # never saved as a name: the real one would be lost
+                raise ApiError(409, gone)
+            return real.get(label, label)
+        return name
 
     def _cookie(self, name):
         # Split by hand: SimpleCookie silently stops at the first value it dislikes (JSON, a space), which would
@@ -1468,8 +1781,9 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         self.query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
-        is_api = path.startswith("/api/") or path.startswith("/pvr/v1/") or path == "/pvr/v1"
-        self.user, self.via, self.status_sent, routed = None, "local", None, False
+        is_api = path.startswith(("/api/", "/client/"))
+        self.user, self.role, self.device, self.via, self.status_sent, routed = None, None, None, "local", None, False
+        self.trusted, self.media_token = False, ""
         try:
             self.connection.settimeout(REQUEST_TIMEOUT)   # streaming handlers raise it via _stream_socket()
         except OSError:
@@ -1481,20 +1795,22 @@ class Handler(BaseHTTPRequestHandler):
                 urllib.parse.unquote(path)).startswith(OPEN_PREFIXES))
             is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
-                if method in ("GET", "HEAD") and not is_api and not path.startswith(("/internal/", "/stream/",
-                                                                                    "/output/", "/livetv/", "/vod/", "/hdhr/", "/pvr/")) \
+                if method in ("GET", "HEAD") and not is_api and not path.startswith(MACHINE_PREFIXES) \
                         and re.fullmatch(HDHR_ROOT, path) is None:
+                    code = self.query.get("code", "")   # the TV's QR code opens link.html with it; no other query is kept
+                    if path == "/link.html" and re.fullmatch("[A-Za-z0-9]{1,12}", code):
+                        path += "?code=" + code
                     self.send_response(302)
                     self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
                     self.send_header("Content-Length", "0")
                     self.send_header("Cache-Control", "no-store")
                     return self.end_headers()
                 raise ApiError(401, "sign in first")
-            if method in ("POST", "PUT", "DELETE"):
+            if method in ("POST", "PUT", "DELETE") and not self.device:   # no other site's page can send a token
                 self._refuse_cross_site()
             lookup = "GET" if method == "HEAD" else method
             path_matched = False
-            for route_method, pattern, name in self.COMPILED:
+            for route_method, pattern, name, role in self.COMPILED:
                 match = pattern.match(path)
                 if not match:
                     continue
@@ -1504,7 +1820,9 @@ class Handler(BaseHTTPRequestHandler):
                 if path.startswith("/internal/") and (self.server.tunnel or
                                                       self.client_address[0] not in LOCAL_ADDRESSES):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
-                routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS
+                routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \
+                    and not re.fullmatch(DRM_LICENSE, path)
+                self._check_role(name, role)
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
                             "h_stream_variant": "application/vnd.apple.mpegurl", "h_stream_seg": "video/mp2t",
@@ -1584,10 +1902,11 @@ class Handler(BaseHTTPRequestHandler):
         if site not in ("", "same-origin", "none") or (site != "same-origin" and origin and not self._own_origin(origin)):
             self.close_connection = True   # the body is left unread
             raise ApiError(403, "cross-site request refused")
-        # The one multipart route: POST /api/dvr/backups/restore/upload carries a form-data
-        # body (a backup zip), so the JSON-body rule below does not apply to exactly that
-        # method+path. The cross-site checks above still apply, everywhere.
-        if self.command == "POST" and urllib.parse.urlsplit(self.path).path == "/api/dvr/backups/restore/upload":
+        # Two routes take no JSON: POST /api/dvr/backups/restore/upload carries a form-data
+        # body (a backup zip) and a DRM license call the player's raw key request, so the JSON-body
+        # rule below does not apply to exactly those. The cross-site checks above still apply, everywhere.
+        path = urllib.parse.urlsplit(self.path).path
+        if self.command == "POST" and (path == "/api/dvr/backups/restore/upload" or re.fullmatch(DRM_LICENSE, path)):
             return
         kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if (self.headers.get("Content-Length") or "0").strip() != "0" and kind != "application/json":
@@ -1625,17 +1944,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send_bytes(status, (message + "\n").encode("utf-8"), "text/plain; charset=utf-8",
                              {"Cache-Control": "no-store"})
 
-    def _body(self, limit=None):
+    def _raw_body(self, limit=None):
         length = self.headers.get("Content-Length")
         if not length:
-            return {}
+            return b""
         try:
             length = int(length)
         except ValueError:
             raise bad_request("invalid Content-Length")
         if length < 0 or length > (limit or MAX_BODY):
             raise ApiError(413, "request body is too large")
-        raw = self.rfile.read(length)
+        return self.rfile.read(length)
+
+    def _body(self, limit=None):
+        raw = self._raw_body(limit)
         if not raw.strip():
             return {}
         try:
@@ -1674,6 +1996,8 @@ class Handler(BaseHTTPRequestHandler):
         headers = {"Cache-Control": cache, "ETag": etag,
                    "Last-Modified": email.utils.formatdate(stat.st_mtime, usegmt=True),
                    "X-Content-Type-Options": "nosniff"}
+        if ext == ".html":   # no other site may show a page of coax in a frame and have it clicked
+            headers.update({"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"})
         if self.headers.get("If-None-Match") == etag:
             self.send_response(304)
             for key, value in headers.items():
@@ -1686,24 +2010,40 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ plain routes
     # -- sign-in, accounts, audit
-    def h_auth_login(self):
-        ip = self.client_address[0]
+    def _login_body(self):
+        """The body of a password sign-in, counted as a failed one until _login gives it back."""
         # Counted before the body is read: an unauthenticated client trickling a near-16MB body
         # must hit the limit (and a small body cap) before any thread time is spent on it.
-        if not self.app.fails.attempt(ip):   # checked and counted at once, before the slow check
+        if not self.app.fails.attempt(self.client_address[0]):   # checked and counted at once, before the slow check
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
         body = self._body_object(limit=64 * 1024)
+        self._need_accounts()
+        return body
+
+    def _need_accounts(self):
+        self._need_accounts_file()
         if self.app.users.empty():
             raise ApiError(403, "No accounts yet. Add one in Settings > Access from your home network.")
-        name, token = self.app.users.login(body.get("name"), body.get("password"), self.app.sessions.create)
+
+    def _need_accounts_file(self):
+        if self.app.users.empty() and not self.app.users.none_made():
+            raise ApiError(503, authmod.UNREADABLE)
+
+    def _login(self, body, create, **fields):
+        """(name, create(name)) when the password is right, else a 401. fields go into the audit log."""
+        name, made = self.app.users.login(body.get("name"), body.get("password"), create)
         if not name:
             # Only a real account's name: a password typed into the name field never reaches the log.
             known = self.app.users.find_name(body.get("name"))
-            self._audit("login_failed", name=known or "(unknown)")
+            self._audit("login_failed", name=known or "(unknown)", **fields)
             raise ApiError(401, "Wrong user name or password.")
-        self.app.fails.clear(ip)
+        self.app.fails.refund(self.client_address[0])   # not clear(): one's own sign-in must give no new tries at another
         self.user = name
-        self._audit("login")
+        self._audit("login", **fields)
+        return name, made
+
+    def h_auth_login(self):
+        name, token = self._login(self._login_body(), self.app.sessions.create)
         cookie = self._session_cookie(token)
         body = json.dumps({"user": name}).encode("utf-8")
         self._send_bytes(200, body, "application/json; charset=utf-8", {"Cache-Control": "no-store", "Set-Cookie": cookie})
@@ -1717,8 +2057,9 @@ class Handler(BaseHTTPRequestHandler):
             "Cache-Control": "no-store", "Set-Cookie": "%s=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" % authmod.COOKIE})
 
     def h_auth_me(self):
-        body = {"user": self.user, "local": self.via == "local", "accounts": not self.app.users.empty()}
-        token = self._cookie(authmod.COOKIE) if self.user and self.via != "local" else None
+        local = self.trusted or (self.device is not None and self.via == "local")   # no browser sign-in to end or renew
+        body = {"user": self.user, "role": self.role, "local": local, "accounts": not self.app.users.none_made()}
+        token = self._cookie(authmod.COOKIE) if self.user and not local else None
         if not token:
             return body
         # Every page load asks this, so the browser keeps the cookie 30 days from the last visit, like the server.
@@ -1726,7 +2067,7 @@ class Handler(BaseHTTPRequestHandler):
                          {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
 
     def h_users_list(self):
-        return {"users": self.app.users.list(), "apps": self.app.users.apps()}
+        return {"users": self.app.users.list(), "apps": self.app.users.apps(), "accounts": self.app.users.detail()}
 
     def h_users_app_new(self, name):
         """A new app password for IPTV apps away from home, shown this once."""
@@ -1745,14 +2086,54 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_users_add(self):
         body = self._body_object()
-        self._users_call(self.app.users.add, body.get("name"), body.get("password"))
+        self._need_accounts_file()
+        name = str(body.get("name") or "").strip()
+        if name and not self.app.users.find_name(name):   # what is left of an earlier account of this name (users.json removed)
+            self._sign_out(name)
+        self._users_call(self.app.users.add, body.get("name"), body.get("password"), body.get("role", "admin"))
         return {"users": self.app.users.list()}
+
+    def _sign_out(self, name):
+        """End the account's sessions, devices and the links it approved."""
+        self.app.sessions.end_user(name)
+        self.app.devices.end_user(name)   # before the links: from here on nothing of the account can approve one
+        self.app.links.end_user(name)
+        self.app.devices.end_user(name)   # again: a link collected meanwhile is one of them
 
     def h_users_password(self, name):
         name = urllib.parse.unquote(name)
-        self.app.sessions.end_user(self._users_call(self.app.users.set_password, name,
-                                                    self._body_object().get("password")))
+        self._sign_out(self._users_call(self.app.users.set_password, name, self._body_object().get("password")))
         return {"users": self.app.users.list()}
+
+    def h_users_role(self, name):
+        name = urllib.parse.unquote(name)
+        self._sign_out(self._users_call(self.app.users.set_role, name, self._body_object().get("role")))
+        return self.h_users_list()
+
+    def _need_full_account(self):
+        """A device below its account's role (a TV linked as a viewer) changes nothing of the account, nor does one that
+        only switched to it: that takes a sign-in or link by the account, or its PIN. An admin's changes any account."""
+        if self.device and (self.role != self.app.users.role(self.user) or not (
+                self.is_admin or self.device["linked_by"].casefold() == self.user.casefold()
+                or self._pin_lifted(self.device))):
+            self.close_connection = True   # the body is left unread
+            raise ApiError(403, "this device cannot do this")
+
+    def _own_account(self, name):
+        self._need_full_account()
+        name = urllib.parse.unquote(name)
+        if not self.is_admin and name.strip().casefold() != self.user.casefold():
+            self.close_connection = True   # the body is left unread
+            raise ApiError(403, "your account cannot do this")
+        return name
+
+    def h_users_pin(self, name):
+        self._users_call(self.app.users.set_pin, self._own_account(name), self._body_object().get("pin"))
+        return {"pin": True}
+
+    def h_users_pin_clear(self, name):
+        self._users_call(self.app.users.clear_pin, self._own_account(name))
+        return {"pin": False}
 
     def h_users_delete(self, name):
         name = urllib.parse.unquote(name)
@@ -1761,8 +2142,325 @@ class Handler(BaseHTTPRequestHandler):
             # Deleting the last account would leave the tunnel on with nobody able to sign in remotely.
             raise bad_request("this is the only account and remote access (the tunnel) is on: "
                               "turn the tunnel off first, or add another account")
-        self.app.sessions.end_user(self._users_call(self.app.users.delete, name))
+        self._sign_out(self._users_call(self.app.users.delete, name))
         return {"users": self.app.users.list()}
+
+    def h_devices_list(self):
+        return {"devices": self.app.devices.list(None if self.is_admin else self.user)}
+
+    def _own_device(self, device_id):
+        """The device when the caller may change it: its own, or any for an admin."""
+        self._need_full_account()
+        device = next((d for d in self.h_devices_list()["devices"] if d["id"] == device_id), None)
+        if not device:
+            raise not_found("no such device")
+        return device
+
+    def h_devices_rename(self, device_id):
+        self._own_device(device_id)
+        try:
+            self.app.devices.rename(device_id, self._body_object().get("name"))
+        except ValueError as exc:
+            raise bad_request(str(exc))
+        return self.h_devices_list()
+
+    def h_devices_revoke(self, device_id):
+        device = self._own_device(device_id)
+        if self.app.devices.revoke(device_id):
+            self._audit("device_revoked", name=device["name"], kind=device["kind"])
+        return self.h_devices_list()
+
+    # -- the client API (app/clientapi.py)
+    def h_client_server(self):
+        return clientapi.server_info(self.app.identity["id"], self.app.store.get(), not self.app.users.none_made(),
+                                     self.app.tunnel)
+
+    def h_client_login(self):
+        body = self._login_body()
+        kind = body.get("kind")
+        try:   # before the password: a bad device never tells whether it was right
+            device_name = self.app.devices.check(body.get("device_name"), kind)
+        except ValueError as exc:
+            raise bad_request(str(exc))
+
+        def create(name):
+            role = self.app.users.role(name)
+            if not authmod.role_at_least(role, "viewer"):
+                raise ApiError(403, "your account cannot do this")
+            # Its cap is its account's role now, so only a PIN takes it above who signed it in.
+            return (role,) + self.app.devices.create(name, device_name, kind, role)
+        name, (role, device_id, token) = self._login(body, create, via_client=True)
+        self._audit("device_added", name=device_name, kind=kind)
+        return {"token": token, "device_id": device_id, "user": name, "role": role}
+
+    def h_client_logout(self):
+        if not self.device:
+            raise bad_request("this request has no device token")
+        self.app.devices.revoke(self.device["id"])
+        self._audit("logout", name=self.device["name"], via_client=True)
+        return {}
+
+    def h_client_me(self):
+        device = self.device and {k: self.device[k] for k in ("id", "name", "kind")}
+        return {"user": self.user, "role": self.role, "device": device, "home": self.via == "local"}
+
+    def _need_device_or_home(self):
+        """The profiles are for a device, and at home for a device about to get its token. Not for a browser."""
+        if not self.device and not self.trusted:
+            self.close_connection = True   # the body is left unread
+            raise ApiError(401, "sign in first")
+
+    def h_client_profiles(self):
+        self._need_device_or_home()
+        return [{k: u[k] for k in ("name", "role", "pin")} for u in self.app.users.detail()
+                if authmod.role_at_least(u["role"], "viewer")]
+
+    def _check_pin(self, name, pin):
+        """403 unless pin is the profile's. A wrong one counts for the address, and from a device also for the account that
+        signed it in and for the profile: a new device, another address or account gives no new tries, and neither does a
+        right PIN in between."""
+        if pin is None:
+            raise ApiError(403, "This profile needs its PIN.")
+        fails, held = self.app.pin_fails, []
+        keys = [self.client_address[0]]
+        if self.device:
+            keys += ["account " + self.device["linked_by"].casefold(), "profile " + name.casefold()]
+        for key in keys:
+            if not fails.reserve(key):
+                for other in held:
+                    fails.refund(other)
+                raise ApiError(429, "Too many wrong PINs. Try again in 15 minutes.")
+            held.append(key)
+        if not self.app.users.check_pin(name, pin):
+            self._audit("login_failed", name=name, pin=True, via_client=True)
+            raise ApiError(403, "Wrong PIN.")
+        for key in held:
+            fails.refund(key)
+
+    def _profile(self, name):
+        """The account called name, when it can have a device."""
+        name = self.app.users.find_name(name)
+        profile = next((u for u in self.app.users.detail() if u["name"] == name), None)
+        if not profile:
+            raise not_found("no such profile")
+        if not authmod.role_at_least(profile["role"], "viewer"):
+            raise ApiError(403, "your account cannot do this")
+        return profile
+
+    def _home_cap(self):
+        """The cap of a device made at home without a sign-in (Settings > Access)."""
+        return "admin" if self.app.store.get()["access"]["home_device_admin"] else "viewer"
+
+    def h_client_profiles_select(self):
+        """Switch this device to another profile, or at home give a device without a token its first one. Refusals
+        are 403: a 401 would tell the app that its token is gone."""
+        self._need_device_or_home()
+        body = self._body_object(limit=64 * 1024)
+        users, devices, device = self.app.users, self.app.devices, self.device
+        profile = self._profile(body.get("name"))
+        name, role = profile["name"], profile["role"]
+        if not device:
+            kind = body.get("kind", "home")
+            try:
+                device_name = devices.check(body.get("device_name") or "Home device", kind)
+            except ValueError as exc:
+                raise bad_request(str(exc))
+        pin = users.pin_mark(name)   # before the check: a PIN changed meanwhile lifts nothing
+        if pin:
+            self._check_pin(name, body.get("pin"))
+        elif device and not authmod.role_at_least(device["cap"], role) and name != device["linked_by"]:
+            raise ApiError(403, "This device cannot switch to that profile.")
+        out = {}
+        if device:
+            devices.set_user(device["id"], name, pin)
+            device_id, cap = device["id"], device["cap"]
+        else:
+            cap = self._home_cap()
+            device_id, out["token"] = devices.create(name, device_name, kind, cap, pin=pin)
+            self._audit("device_added", name=device_name, kind=kind, profile=name)
+        if users.role(name) != profile["role"]:   # deleted or another role meanwhile, which ended its devices before this
+            devices.revoke(device_id)
+            raise ApiError(403, "This profile was just changed. Sign in again.")
+        return dict(out, device_id=device_id, user=name, role=self._device_role(role, {"user": name, "cap": cap, "pin": pin}))
+
+    def h_client_link_start(self):
+        if not self.app.link_starts.attempt(self.client_address[0]):   # before the body, like _login_body
+            raise ApiError(429, "Too many codes. Try again in 15 minutes.")
+        body = self._body_object(limit=4096)
+        self._need_accounts()
+        kind = body.get("kind")
+        try:
+            name = self.app.devices.check(body.get("device_name"), kind)
+        except ValueError as exc:
+            raise bad_request(str(exc))
+        link = self.app.links.start(name, kind, self.client_address[0])
+        if not link:
+            raise ApiError(429, "Too many devices are waiting to be linked. Try again in 10 minutes.")
+        self._audit("link_started", name=name, kind=kind)
+        return link
+
+    def h_client_link_poll(self):
+        def create(user, name, kind, cap, linked_by, pin, top):
+            role = self.app.users.role(user)
+            if not authmod.role_at_least(role, "viewer"):
+                return "expired"
+            device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top)
+            self.user = user
+            self._audit("device_added", name=name, kind=kind)
+            return {"token": token, "device_id": device_id, "user": user,
+                    "role": self._device_role(role, {"user": user, "cap": cap, "pin": pin, "top": top})}
+        answer = self.app.links.poll(self._body_object(limit=4096).get("device_code"), create)
+        return {"status": answer} if isinstance(answer, str) else answer
+
+    def h_client_lineups(self):
+        return lazy("app.pvr").lineups(self.app.store.get())
+
+    def _catalog_stream(self, provider_id, stream_id):
+        """One catalog stream for app.pvr, from the on-disk catalogs (via CatalogCache): no catalog or a broken one
+        reads as no stream, never an error here."""
+        try:
+            entry = self.app.catalogs.get(provider_id)
+        except Exception:  # noqa: BLE001 - the clear stream stands without catalog data
+            log.warning("pvr: catalog of %s unreadable", provider_id, exc_info=True)
+            return None
+        return entry["by_id"].get(str(stream_id)) if entry else None
+
+    def h_client_channels(self, lineup_id):
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)   # 404 before the 409 of a missing address
+        base = self._xc_base()
+        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
+            cfg = self.app.with_provider_numbers(cfg)
+        hub = self.app.hub
+        # Asked per channel only when some lineup can say yes.
+        served = hub.channel_hls_direct if hub and any(lu.get("direct_hls") for lu in cfg["lineups"]) else None
+        return self._named(lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
+                                                    output=lazy("app.guide.output"), hls_served=served))
+
+    def h_client_epg(self, lineup_id):
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        now = int(time.time())
+        start = parse_int(self.query.get("start"), "start", default=now - 3 * 3600)
+        end = parse_int(self.query.get("end"), "end", default=start + 3 * 86400)
+        if end <= start:
+            raise bad_request("end must be after start")
+        if end - start > 14 * 86400:
+            raise bad_request("the EPG window can be at most 14 days")
+        only_uid = None
+        if "channel" in self.query:   # present-but-empty is a 400 (parse_int), not omitted
+            only_uid = parse_int(self.query.get("channel"), "channel")
+        try:
+            programmes = self.app.browser.programmes(lineup_id, start, end)
+        except KeyError:
+            raise not_found("unknown lineup %s" % lineup_id)
+        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
+            cfg = self.app.with_provider_numbers(cfg)
+        return lazy("app.pvr").epg(cfg, lineup_id, programmes or {}, only_uid=only_uid,
+                                   output=lazy("app.guide.output"), start=start, end=end)
+
+    def h_client_media_token(self, uid):
+        """A t= for the channel's own addresses, HLS or MPEG-TS. No line is tuned."""
+        if not self.device:
+            raise bad_request("this request has no device token")
+        found = lazy("app.pvr").listed_channel(self.app.store.get(), int(uid), lazy("app.guide.output"))
+        if found is None:
+            raise not_found("unknown channel %s" % uid)
+        return {"t": clientapi.mint(self.app.identity["key"], self.device["id"], str(found[0]["uuid"])),
+                "expires_in": clientapi.MEDIA_FOR}
+
+    def h_client_capabilities(self):
+        return clientapi.capabilities(self.app.store.get(), self.app.catalogs)
+
+    def _drm_source(self, uid, system):
+        """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404."""
+        pvr, cfg = lazy("app.pvr"), self.app.store.get()
+        found = pvr.listed_channel(cfg, int(uid), lazy("app.guide.output"))
+        if found is None:
+            raise not_found("unknown channel %s" % uid)
+        source = pvr.drm_source(cfg, found[0])
+        addresses = source and drmrelay.addresses(*source, system)
+        if not addresses:
+            raise not_found("this channel is not available with %s" % system)
+        return (found[1], *source, addresses)
+
+    def _drm_play(self, uid, channel, system):
+        self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
+
+    def h_client_drm_manifest(self, uid, system):
+        channel, provider, _entry, found = self._drm_source(uid, system)
+        try:
+            url = self.app.drm.manifest(provider, found)
+        except drmrelay.RelayError as exc:
+            raise ApiError(502, str(exc))
+        self._drm_play(uid, channel, system)
+        self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
+
+    def h_client_drm_certificate(self, uid):
+        _channel, provider, entry, found = self._drm_source(uid, "fairplay")
+        try:
+            body = self.app.drm.certificate(provider, entry, found)
+        except drmrelay.RelayError as exc:
+            raise ApiError(502, str(exc))
+        self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
+
+    def h_client_drm_license(self, uid, system):
+        try:
+            key_request = self._raw_body(drmrelay.MAX_KEY_REQUEST)   # read before any refusal: the connection lives on
+            if not key_request:
+                raise bad_request("send the player's key request as the body, with its Content-Length")
+        except ApiError:
+            self.close_connection = True   # the body is left unread
+            raise
+        channel, provider, _entry, found = self._drm_source(uid, system)
+        try:
+            body = self.app.drm.license(provider, found, key_request)
+        except drmrelay.RelayError as exc:
+            raise ApiError(502, str(exc))
+        self._drm_play(uid, channel, system)
+        self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
+
+    def h_client_link_approve(self):
+        """Link the device that shows user_code to the caller's account. A browser at home has no account (it is
+        "local"), so it names one, under the rules of a profile pick."""
+        body = self._body_object(limit=4096)
+        user, own, cap, pin, linked_by = self.user, self.role, "admin", None, None
+        if self.trusted:
+            if not body.get("name"):
+                raise bad_request("Choose the account this device is for.")
+            profile = self._profile(body["name"])
+            user, own, cap = profile["name"], profile["role"], self._home_cap()
+            pin = self.app.users.pin_mark(user)   # before the check, as in a profile pick
+            if not pin:
+                own = authmod.lower_role(own, cap)
+        elif self.device:   # the TV ends as its approver does: with whoever linked that
+            cap, linked_by = self.device["cap"], self.device["linked_by"]
+            pin = self.device["pin"] if self._pin_lifted(self.device) else None
+        role = own if body.get("role") is None else body["role"]
+        if role not in authmod.ROLES:
+            raise bad_request("A role is one of %s." % ", ".join(authmod.ROLES))
+        if not authmod.role_at_least(own, role):
+            raise ApiError(403, "This device can be at most a %s." % own)
+        if self.trusted and pin:
+            self._check_pin(user, body.get("pin"))
+        fails, address = self.app.fails, self.client_address[0]
+        if not fails.reserve(address):
+            raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
+
+        def still():
+            if self.device:
+                return any(d["id"] == self.device["id"] for d in self.app.devices.list())
+            return self.trusted or self.app.sessions.user_for(self._cookie(authmod.COOKIE)) == user
+        cap = authmod.lower_role(role, cap)
+        if cap == role:
+            pin = None   # else it is above the cap, and only while the PIN holds
+        device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role)
+        if not device:
+            self._audit("link_failed")
+            raise ApiError(403, "That code is wrong or has expired.")
+        fails.refund(address)   # not clear(): linking a device of one's own must give no new password tries
+        self._audit("link_approved", name=device[0], kind=device[1], role=role, account=user)
+        return {"device_name": device[0], "kind": device[1], "user": user, "role": role}
 
     def h_audit(self):
         try:
@@ -1958,56 +2656,6 @@ class Handler(BaseHTTPRequestHandler):
         text = self.app.lineup_m3u(cfg, lineup_id, livetv=True)
         self._send_bytes(200, text.encode("utf-8"), "audio/x-mpegurl; charset=utf-8", {"Cache-Control": "no-cache"})
 
-    # Kodi PVR API (/pvr/v1): LAN/Tailscale auth exactly like /stream (see _identify); unsigned remote
-    # gets 401, never a login redirect (the "/pvr/" prefix in _dispatch). Logic lives in app.pvr.
-    def h_pvr_lineups(self):
-        return lazy("app.pvr").lineups(self.app.store.get())
-
-    def _pvr_catalog_stream(self, provider_id, stream_id):
-        """One catalog stream for the PVR stream-kind decision, from the on-disk catalogs (via
-        CatalogCache): no catalog or a broken one reads as no stream, never an error here."""
-        try:
-            entry = self.app.catalogs.get(provider_id)
-        except Exception:  # noqa: BLE001 - the TS/HLS decision stands without catalog data
-            log.warning("pvr: catalog of %s unreadable", provider_id, exc_info=True)
-            return None
-        return entry["by_id"].get(str(stream_id)) if entry else None
-
-    def h_pvr_channels(self, lineup_id):
-        cfg = self.app.store.get()
-        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
-        if not (cfg["server"].get("base_url") or "").strip():
-            raise ApiError(409, "Set the Base URL in coax Settings first")
-        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
-            cfg = self.app.with_provider_numbers(cfg)
-        return lazy("app.pvr").channels(cfg, lineup_id, catalog_lookup=self._pvr_catalog_stream,
-                                        output=lazy("app.guide.output"))
-
-    def h_pvr_epg(self, lineup_id):
-        cfg = self.app.store.get()
-        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
-        now = int(time.time())
-        start = parse_int(self.query.get("start"), "start", default=now - 3 * 3600)
-        end = parse_int(self.query.get("end"), "end", default=start + 3 * 86400)
-        if end <= start:
-            raise bad_request("end must be after start")
-        if end - start > 14 * 86400:
-            raise bad_request("the EPG window can be at most 14 days")
-        only_uid = None
-        if "channel" in self.query:   # present-but-empty is a 400 (parse_int), not omitted
-            only_uid = parse_int(self.query.get("channel"), "channel")
-        try:
-            programmes = self.app.browser.programmes(lineup_id, start, end)
-        except KeyError:
-            raise not_found("unknown lineup %s" % lineup_id)
-        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
-            cfg = self.app.with_provider_numbers(cfg)
-        return lazy("app.pvr").epg(cfg, lineup_id, programmes or {}, only_uid=only_uid,
-                                   output=lazy("app.guide.output"), start=start, end=end)
-
-    def h_pvr_capabilities(self):
-        return lazy("app.pvr").capabilities(self.app.store.get(), catalogs=self.app.catalogs)
-
     def _stream_socket(self):
         """Time out a stalled write and notice a peer that vanished without closing (TCP keepalive)."""
         try:
@@ -2049,6 +2697,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 self.wfile.flush()
                 sent += len(chunk)
+                if self.media_token:   # one request can outlast it: still a use, so the player's reconnect is let in
+                    self.app.media_uses.allow(self.media_token, float("inf"))
         except DISCONNECT_ERRORS:
             pass
         except OSError as exc:
@@ -2152,13 +2802,21 @@ class Handler(BaseHTTPRequestHandler):
         # State/store bind to the serving session's instance (its own loop state file
         # and store dir), never to whatever session happens to be newest.
         state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
-        media = self._upstream_media_lines(ch)
+        media = self._upstream_media_lines(ch)   # the source's own addresses: never with coax's token
+        if not self.is_admin:   # a machine at home without a sign-in, such as Channels DVR, is one
+            # Only an admin is given an address with a login in it. The others stay: without them a channel
+            # whose sound is a separate track plays silent.
+            logins = lazy("app.guide").Logins(self.app.store.get())
+            media = [line for line in media if logins.link(line)]
+        token = self.media_token
+        if not token and self.device and self.query.get("t") == "1":
+            token = clientapi.mint(self.app.identity["key"], self.device["id"], uuid)
         desc = (ch.get("video") or {}) if isinstance(ch.get("video"), dict) else {}
         res = ""
         if desc.get("width") and desc.get("height"):
             res = "%sx%s" % (desc["width"], desc["height"])
         body = _output.master_playlist(media, bandwidth=desc.get("bandwidth") or 0,
-                                       resolution=res, variant="/stream/%s/variant.m3u8" % uuid)
+                                       resolution=res, variant="/stream/%s/variant.m3u8%s" % (uuid, token and "?t=" + token))
         self._send_raw(200, body.encode(), "application/vnd.apple.mpegurl")
 
     def h_stream_variant(self, uuid):
@@ -2173,7 +2831,8 @@ class Handler(BaseHTTPRequestHandler):
         state = {}
         for _ in range(16):
             state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
-            body = _output.variant_playlist(state)
+            # The same token each time: a segment whose address changes is a new one to a player.
+            body = _output.variant_playlist(state, self.media_token and "?t=" + self.media_token)
             if body is not None:
                 break
             time.sleep(0.5)
@@ -2424,9 +3083,59 @@ class Handler(BaseHTTPRequestHandler):
                 "number": channel["number"]}
 
     # ------------------------------------------------------------ config
-    def h_config_get(self):
+    def _config_view(self):
         cfg = self.app.store.masked()
         cfg["plex_available"] = configmod.plex_available()
+        if not self.is_admin:
+            cfg["xmltv_sources"] = [shown_source(s) for s in cfg["xmltv_sources"]]
+            label = self._group_label()
+            for provider in cfg["providers"]:
+                rename_groups(hide_logins(provider), label)
+            for lineup in cfg["lineups"]:
+                rename_groups(lineup, label)
+            cfg.pop("dvr_collections", None)   # coax's own record, by group name: no page reads it
+            logins = lazy("app.guide").Logins(self.app.store.get())   # the masked copy has none to look for
+            for channel in cfg["channels"]:
+                hide_text_logins(logins, channel, "Channel %s" % channel["id"])
+            cfg["logins_hidden"] = True
+        return cfg
+
+    @staticmethod
+    def _keep_for_admin(body, stored):
+        """A settings save by an account below admin (body, changed in place): refuse a delete, a new provider and a
+        moved one, and leave out what only an admin changes."""
+        body.pop("access", None)
+        body.pop("egress", None)   # provider requests, logins included, go through its endpoints
+        body.pop("dvr_collections", None)   # not shown to it (_config_view)
+        for key, fields in ADMIN_SETTINGS.items():
+            if isinstance(body.get(key), dict):
+                for field in fields:
+                    body[key].pop(field, None)
+            else:
+                body.pop(key, None)   # null would put the defaults back, the sign-in lost
+        for key, what in (("channels", "channel"), ("lineups", "lineup"), ("providers", "provider"),
+                          ("xmltv_sources", "guide source")):
+            if key not in body:
+                continue
+            rows = [r for r in body[key] if isinstance(r, dict)] if isinstance(body[key], list) else []
+            kept = {str(r.get("id")) for r in rows}
+            if any(str(r["id"]) not in kept for r in stored[key]):
+                raise ApiError(403, "only an admin can delete a %s" % what)
+            old = {str(r["id"]): r for r in stored[key]}
+            logins = lazy("app.guide").Logins(stored)
+            for row in rows:
+                before = old.get(str(row.get("id")))
+                if key == "xmltv_sources" and before:
+                    keep_source_url(row, before)
+                elif key == "channels" and before:
+                    keep_text_logins(logins, row, before)
+                elif key == "providers":
+                    if before is None:
+                        raise ApiError(403, "only an admin can add a provider")
+                    keep_logins(row, before)
+
+    def h_config_get(self):
+        cfg = self._config_view()
         try:
             name, source = lazy("app.tz").effective(self.app.store.get())
             cfg["timezone_effective"] = {"name": name, "source": source, "now": time.strftime("%Y-%m-%d %H:%M %Z")}
@@ -2450,6 +3159,9 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body_object()
 
         server = body.get("server") if isinstance(body.get("server"), dict) else None
+        if server is not None and not self.is_admin:
+            for field in ADMIN_SETTINGS["server"]:
+                server.pop(field, None)   # before it is asked below
         if isinstance(body.get("channels_dvr"), dict) and "url" in body["channels_dvr"]:
             body["channels_dvr"]["url"] = fix_url(body["channels_dvr"]["url"])
         if isinstance(body.get("plex"), dict) and "identity_url" in body["plex"]:
@@ -2469,6 +3181,10 @@ class Handler(BaseHTTPRequestHandler):
             if not server["base_url"]:
                 raise bad_request("Base URL is required: how Channels DVR reaches coax, e.g. http://192.168.1.50:7780")
             check_base_url(server["base_url"])
+        access = body.get("access") if self.is_admin and isinstance(body.get("access"), dict) else {}
+        if access.get("require_signin_at_home") and self.app.users.empty() \
+                and not (self.app.store.get().get("access") or {}).get("require_signin_at_home"):
+            raise bad_request("Add an account first: with none, nobody could sign in at home.")
         if "timezone" in body:
             tzname = str(body.get("timezone") or "").strip()
             if tzname and not lazy("app.tz").valid(tzname):
@@ -2479,6 +3195,15 @@ class Handler(BaseHTTPRequestHandler):
         body.pop("tunnel", None)   # Settings > Access > Tunnel saves it (PUT /api/tunnel), never a whole-config save
         body.pop("sports", None)   # the Sports page saves it (POST /api/sports/pin and /guide), never a whole-config save
         body.pop("plex_available", None)
+        body.pop("logins_hidden", None)
+        for provider in body["providers"] if isinstance(body.get("providers"), list) else []:
+            if isinstance(provider, dict):
+                provider.pop("logins_hidden", None)
+                rename_groups(provider, self._group_name(provider.get("id")))
+        group = self._collection_group()
+        for lineup in body["lineups"] if isinstance(body.get("lineups"), list) else []:
+            if isinstance(lineup, dict):
+                rename_groups(lineup, group)
         if not configmod.plex_available():
             body.pop("plex", None)   # Plex is off (PLEX not set): its saved settings stay as they are
         for src in body.get("xmltv_sources") or []:
@@ -2486,11 +3211,14 @@ class Handler(BaseHTTPRequestHandler):
                 src["url"] = fix_url(src["url"])
 
         def mutate(merged):
+            if not self.is_admin:
+                self._keep_for_admin(body, merged)
             configmod.unmask(body, merged)
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
             for key, value in body.items():
-                if key in ("server", "channels_dvr", "kodi", "plex", "jellyfin", "emby", "gracenote") and isinstance(value, dict):
+                if key in ("server", "channels_dvr", "plex", "jellyfin", "emby", "gracenote", "access") \
+                        and isinstance(value, dict):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}
                     merged[key].update(value)
@@ -2568,9 +3296,7 @@ class Handler(BaseHTTPRequestHandler):
         # Another Gracenote guide picked changes the game channels' descriptions: plan them now, not at the hour.
         if (self.app.store.get().get("gracenote") or {}).get("guide") != gracenote_guide:
             lazy("app.sports.channels").plan(self.app.store.get(), time.time(), self.app.health)    # never raises
-        cfg = self.app.store.masked()
-        cfg["plex_available"] = configmod.plex_available()
-        return cfg
+        return self._config_view()
 
     @staticmethod
     def _settle_sources(cfg, sources):
@@ -2610,7 +3336,7 @@ class Handler(BaseHTTPRequestHandler):
             view["fc_sync"] = {"at": sync.get("at"), "error": sync.get("error") or "",
                                "enabled": sync.get("enabled") or 0, "disabled": sync.get("disabled") or 0,
                                "owned": sync["owned"] if isinstance(sync.get("owned"), int) else len(state["owned"])}
-        return view
+        return view if self.is_admin else rename_groups(hide_logins(view), self._group_label())
 
     def h_providers_list(self):
         return {"providers": [self._provider_view(p) for p in self.app.store.get()["providers"]]}
@@ -2621,6 +3347,10 @@ class Handler(BaseHTTPRequestHandler):
     def _normalize_provider(self, body, existing=None):
         if not isinstance(body, dict):
             raise bad_request("provider must be a JSON object")
+        if not self.is_admin:
+            if existing is None:   # a new one, or a test of one that is not saved
+                raise ApiError(403, "only an admin can add a provider: it needs a login")
+            keep_logins(body, existing)
         provider = copy.deepcopy(existing) if existing else configmod.default_provider()
         for key in ("name", "type", "server", "m3u_url", "xmltv_url", "user_agent", "format", "refresh_hours",
                     "auto_add", "groups", "lines", "max_streams", "enabled"):
@@ -2743,7 +3473,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._provider_view(provider)
 
     def h_provider_update(self, provider_id):
-        body = self._body_object()
+        body = rename_groups(self._body_object(), self._group_name(provider_id))
 
         def mutate(cfg):
             for index, provider in enumerate(cfg["providers"]):
@@ -2850,7 +3580,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_provider_groups(self, provider_id):
         provider = find_provider(self.app.store.get(), provider_id)
         entry = self.app.catalogs.get(provider_id)
-        selected = set(provider["groups"])
+        selected, label = set(provider["groups"]), self._group_label()
         tags = provider.get("event_groups") or {}
         # A tag on a deselected group the catalog no longer lists is listed too, so the dialog shows it and can
         # remove it; a save that leaves it alone keeps it for when the group comes back.
@@ -2863,6 +3593,8 @@ class Handler(BaseHTTPRequestHandler):
                        for g in sorted(tags) if g not in selected]
             groups += [{"name": g, "count": 0, "selected": False, "event": None, "tv_only": True}
                        for g in sorted(tv_only) if g not in selected and g not in tags]
+            for g in groups:
+                g["name"] = label(g["name"])
             return {"provider": provider_id, "fetched_at": None, "groups": groups}
         names = list(entry["catalog"].get("groups") or [])
         seen = set(names)
@@ -2886,10 +3618,12 @@ class Handler(BaseHTTPRequestHandler):
                     found = None
                 if found:
                     g["suggested"] = found
+        for g in groups:
+            g["name"] = label(g["name"])
         return {"provider": provider_id, "fetched_at": entry["catalog"].get("fetched_at"), "groups": groups}
 
     def h_provider_groups_save(self, provider_id):
-        body = self._body_object()
+        body = rename_groups(self._body_object(), self._group_name(provider_id))
         groups = body.get("groups")
         if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
             raise bad_request("groups must be a list of group names")
@@ -2980,7 +3714,7 @@ class Handler(BaseHTTPRequestHandler):
         vod = provider.get("vod") or {}
         all_m, all_s = ondemand.vodlib.add_all(provider)
         adding = {"movies": set(all_m), "series": set(all_s)}
-        out = {"provider": provider_id, "fetched_at": counts.get("fetched_at")}
+        out, label = {"provider": provider_id, "fetched_at": counts.get("fetched_at")}, self._group_label()
         pick_m, pick_s = ondemand.vodlib.picks(provider)
         picked = {"movies": {}, "series": {}}   # group -> hand-picked titles in it
         if pick_m or pick_s:
@@ -2997,6 +3731,8 @@ class Handler(BaseHTTPRequestHandler):
             rows += [{"name": g, "count": 0, "selected": True, "add_all": g in adding[kind],
                       "picked": picked[kind].get(g, 0)}
                      for g in vod.get(kind) or [] if g not in {r["name"] for r in rows}]
+            for row in rows:
+                row["name"] = label(row["name"])
             out[kind] = rows
         out["library"] = self.app.vod.status(provider_id) if self.app.vod is not None else None
         return out
@@ -3005,7 +3741,7 @@ class Handler(BaseHTTPRequestHandler):
         """Which of the provider's movie and series groups are available on the On demand page. A group made
         unavailable leaves Channels DVR (its Add all and its hand-picks go); a group made available adds nothing
         by itself: its titles show in the On demand catalog to be picked, or added whole with Add all."""
-        body = self._body_object()
+        body = rename_groups(self._body_object(), self._group_name(provider_id))
         groups = {}
         for kind in ("movies", "series"):
             value = body.get(kind, [])
@@ -3038,7 +3774,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_ondemand(self):
         """The page's frame: each provider's available groups (counts, Add all, hand-picks) and library status."""
         cfg = self.app.store.get()
-        providers = []
+        providers, label = [], self._group_label()
         for p in self._ondemand_providers(cfg):
             titles, _by_key = self.app.ondemand_titles.get(p["id"])
             choices = ondemand.Choices(p)
@@ -3080,7 +3816,7 @@ class Handler(BaseHTTPRequestHandler):
                 groups[name] = []
                 for g in order:
                     c = counts.get((kind, g), [0] * 9)
-                    groups[name].append({"name": g, "count": c[0], "picked": c[1], "in_channels": c[2],
+                    groups[name].append({"name": label(g), "count": c[0], "picked": c[1], "in_channels": c[2],
                                          "add_all": g in choices.all[kind], "plex_picked": c[3], "in_plex": c[4],
                                          "plex_all": g in plex.all[kind], "jellyfin_picked": c[5],
                                          "in_jellyfin": c[6], "jellyfin_all": g in jellyfin.all[kind],
@@ -3121,8 +3857,9 @@ class Handler(BaseHTTPRequestHandler):
         if flt not in ("", "duplicates", "pending", "picked", "add_all", "draft", "chosen", "not_added", "in_channels",
                        "in_plex", "in_jellyfin", "in_emby"):
             raise bad_request("unknown filter")
-        group = q.get("group") or ""
+        wanted, label = q.get("group") or "", self._group_label()
         words = ondemand.query_words(q.get("q") or "")
+        logins = None if self.is_admin else lazy("app.guide").Logins(cfg)
         providers = self._ondemand_providers(cfg)
         if q.get("provider"):
             providers = [p for p in providers if p["id"] == q["provider"]]
@@ -3135,6 +3872,11 @@ class Handler(BaseHTTPRequestHandler):
             plex = ondemand.Choices(p, "plex", cfg)
             jellyfin = ondemand.Choices(p, "jellyfin", cfg)
             emby = ondemand.Choices(p, "emby", cfg)
+            group = wanted
+            if wanted and not self.is_admin:
+                group = next((g for g in choices.avail["m"] | choices.avail["s"] if label(g) == wanted), None)
+                if group is None:   # never looked for as it was sent: a search never tells what a hidden login is
+                    continue
             present = self.app.vod.present(pid) if self.app.vod is not None else set()
             changes = draft_pending.get(pid) or {}
             plex_changes = plex_pending.get(pid) or {}
@@ -3142,6 +3884,9 @@ class Handler(BaseHTTPRequestHandler):
             emby_changes = emby_pending.get(pid) or {}
             for t in titles:
                 if not choices.offered(t) or not ondemand.matches(t, kind, group, words):
+                    continue
+                # Also as it is shown: a search never tells what a hidden login is.
+                if words and logins and not all(w in ondemand.norm("%s %s" % (title_label(logins, t), t.year)) for w in words):
                     continue
                 vias = (choices.via(t), plex.via(t), jellyfin.via(t), emby.via(t))
                 drafts = (changes.get(t.key, ""), plex_changes.get(t.key, ""), jellyfin_changes.get(t.key, ""),
@@ -3233,7 +3978,12 @@ class Handler(BaseHTTPRequestHandler):
             return {"total": len(keys), "keys": keys}
         offset = parse_int(self.query.get("offset"), "offset", 0, 0)
         limit = parse_int(self.query.get("limit"), "limit", 100, 1, ondemand.MAX_LIMIT)
-        items = [ondemand.row(*r) for r in rows[offset:offset + limit]]
+        label = self._group_label()
+        items = [rename_groups(ondemand.row(*r), label) for r in rows[offset:offset + limit]]
+        if not self.is_admin:
+            logins = lazy("app.guide").Logins(cfg)
+            for item, r in zip(items, rows[offset:]):
+                item["name"] = title_label(logins, r[1])
         return {"total": len(rows), "offset": offset, "limit": limit, "items": items}
 
     def h_ondemand_draft_get(self):
@@ -3378,12 +4128,13 @@ class Handler(BaseHTTPRequestHandler):
             kind, group, on = change.get("kind"), change.get("group"), change.get("on")
             if kind not in ("movies", "series") or not isinstance(group, str) or not isinstance(on, bool):
                 raise bad_request("add_all needs kind (movies or series), group and on")
+            group = self._group_name(pid)(group)
             try:
                 ondemand.set_add_all(cfg, pid, "m" if kind == "movies" else "s", group, on, titles, dest)
             except ValueError as exc:
                 raise bad_request(str(exc))
         elif isinstance(avail, dict):
-            groups = {}
+            groups, avail = {}, rename_groups(avail, self._group_name(pid))
             for kind in ("movies", "series"):
                 value = avail.get(kind, [])
                 if not isinstance(value, list) or not all(isinstance(g, str) for g in value):
@@ -3415,6 +4166,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("%s is switched off in Settings" % ondemand.LABELS[dest])
         k = "m" if kind == "movies" else "s"
         find_provider(self.app.store.get(), pid)
+        group = self._group_name(pid)(group)
         catalog, by_key = self.app.ondemand_titles.get(pid)   # before the config is locked
 
         def mutate(cfg):
@@ -3476,6 +4228,14 @@ class Handler(BaseHTTPRequestHandler):
             for ref in channel["streams"]:
                 used[(ref["provider"], ref["stream_id"])].append(channel["id"])
         words = text.split()
+        logins, label = None if self.is_admin else lazy("app.guide").Logins(cfg), self._group_label()
+
+        def has_words(stream):
+            hay = ("%s %s %s" % (stream.get("name", ""), stream.get("tvg_id", ""), stream.get("stream_id", ""))).lower()
+            return all(w in hay for w in words)
+
+        def shown(stream):
+            return hide_text_logins(logins, dict(stream), "Stream %s" % stream.get("stream_id"))
         matches = []
         for pid in provider_ids:
             provider = find_provider(cfg, pid)
@@ -3483,19 +4243,20 @@ class Handler(BaseHTTPRequestHandler):
             if not entry:
                 continue
             selected = set(provider["groups"])
+            wanted = {g for g in entry["group_counts"] if label(g) == group} if group else ()
             for stream in entry["catalog"].get("streams") or []:
                 stream_group = stream.get("group") or ""
-                if group is not None and group != "" and stream_group != group:
+                if group and stream_group not in wanted:
                     continue
                 if not all_groups and stream_group not in selected:
                     continue
-                if words:
-                    hay = ("%s %s %s" % (stream.get("name", ""), stream.get("tvg_id", ""),
-                                          stream.get("stream_id", ""))).lower()
-                    if not all(w in hay for w in words):
-                        continue
+                # Also as it is shown: a search never tells what a hidden login is.
+                if words and not (has_words(stream) and (logins is None or has_words(shown(stream)))):
+                    continue
                 matches.append((pid, stream))
         page = matches[offset:offset + limit]
+        if logins is not None:
+            page = [(pid, shown(s)) for pid, s in page]
         items = [{
             "provider": pid, "stream_id": str(s.get("stream_id")), "name": s.get("name", ""),
             "group": s.get("group", ""), "logo": s.get("logo", ""), "tvg_id": s.get("tvg_id", ""),
@@ -3523,6 +4284,11 @@ class Handler(BaseHTTPRequestHandler):
         view["missing_streams"] = sum(1 for r in view["streams"] if r["missing"])
         view["provider_num"] = self._provider_num(channel)
         view["lineups"] = lineup_map.get(channel["id"], [])
+        if not self.is_admin:
+            logins = lazy("app.guide").Logins(cfg)
+            hide_text_logins(logins, view, "Channel %s" % channel["id"])
+            for ref in view["streams"]:
+                hide_text_logins(logins, ref, "Stream %s" % ref["stream_id"])
         return view
 
     def _provider_num(self, channel):
@@ -3611,7 +4377,7 @@ class Handler(BaseHTTPRequestHandler):
             view.update(checked_at=0, error="")
         if not dvr.is_on(cfg):
             view["dvr_off"] = True   # integration switched off: the page clears its comparison instead of going stale
-        return view
+        return self._named(view)     # last: the comparison is of the real names
 
     def h_channels_list(self):
         cfg = self.app.store.get()
@@ -3743,6 +4509,8 @@ class Handler(BaseHTTPRequestHandler):
                     and not any(not r.get("disabled") for r in body["streams"]):
                 raise ApiError(400, "keep at least one stream of the channel enabled",
                                {"code": "keep_one_enabled"})
+            if not self.is_admin:
+                keep_text_logins(lazy("app.guide").Logins(cfg), body, channel)
             for key in ("number", "name", "group", "logo", "enabled", "streams"):
                 if key in body:
                     channel[key] = body[key]
@@ -4456,7 +5224,7 @@ class Handler(BaseHTTPRequestHandler):
                 name = hub.stop(cid, int(inst))
             except LookupError as exc:
                 raise bad_request(str(exc))
-            return {"ok": True, "text": "%s stopped." % name}
+            return {"ok": True, "text": "%s stopped." % self._named({"channel_id": cid, "channel": name})["channel"]}
         if what == "vod":
             plays = self.app.vod_plays
             ip, pid = str(body.get("client_ip") or ""), str(body.get("provider_id") or "")
@@ -4492,7 +5260,7 @@ class Handler(BaseHTTPRequestHandler):
             cid = viewers.channel_of(p.get("device_id"), p.get("channel")) if p.get("kind") == "live" else None
             if cid is not None:
                 p["coax_id"] = cid
-        return snap
+        return self._named(snap)
 
     def h_dvrmon_stop(self):
         """Stop a session's playback on its Channels app. The browser names the session; coax knows its address."""
@@ -4514,8 +5282,10 @@ class Handler(BaseHTTPRequestHandler):
             days, offset, limit = (int(self.query.get(k) or d) for k, d in (("days", 7), ("offset", 0), ("limit", 50)))
         except ValueError:
             raise bad_request("days, offset and limit must be numbers")
-        return self._dvrmon("history", days, self.query.get("device") or "", self.query.get("q") or "",
-                            max(0, offset), max(1, min(limit, 500)))
+        # A search is of what is shown: it never tells what a hidden login is.
+        shown = str if self.is_admin else lazy("app.guide").Logins(self.app.store.get()).text
+        return self._named(self._dvrmon("history", days, self.query.get("device") or "", self.query.get("q") or "",
+                                        max(0, offset), max(1, min(limit, 500)), shown))
 
     def h_dvrmon_art(self, kind, ident):
         """An image the monitor names (a channel logo, a program's or job's artwork, a recording preview), looked up
@@ -4559,14 +5329,21 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("unknown Channels DVR client %s" % (cid,))
         return self._dvradm("client_settings", cid)
 
+    def _dvradm_rows(self, method):
+        """A raw read of Channels DVR's files: a recording of a stream without a name is named by its URL."""
+        rows = self._dvradm(method)
+        if rows is None:   # Channels DVR's null for an empty list; a handler's None sends no answer
+            return []
+        return rows if self.is_admin else hide_texts(lazy("app.guide").Logins(self.app.store.get()), rows)
+
     def h_dvradm_trash(self):
-        return self._dvradm("trash_list")
+        return self._dvradm_rows("trash_list")
 
     def h_dvradm_missing(self):
-        return self._dvradm("missing_content")
+        return self._dvradm_rows("missing_content")
 
     def h_dvradm_frames(self):
-        return self._dvradm("frames_status")
+        return self._dvradm_rows("frames_status")
 
     # DVR admin writes (maintenance + client settings). MANUAL GATE: these routes existing is
     # fine (API-only), but no UI button may ship for an action until the maintainer has clicked
@@ -4942,7 +5719,7 @@ class Handler(BaseHTTPRequestHandler):
         sessions = {"sessions": picked.get(found["league"]["key"])} if found["league"].get("sport") == "Motorsport" else {}
         return {**found, **sessions, "in_guide": found["league"]["key"] in follows[0],
                 "pinned": found["league"]["key"] in favs[0],
-                "games": self._sports_games(found["games"], plan, follows, picked)}
+                "games": self._named(self._sports_games(found["games"], plan, follows, picked))}
 
     def h_sports_team(self):
         found = lazy("app.sports.index").team(self.query.get("key") or "")
@@ -4953,7 +5730,7 @@ class Handler(BaseHTTPRequestHandler):
         follows = lazy("app.sports.guide").follows(cfg)
         return {**found, "in_guide": found["team"]["key"] in follows[1],
                 "pinned": found["team"]["key"] in self._sports_favorites(cfg)[1],
-                "games": self._sports_games(found["games"], plan, follows, lazy("app.sports.guide").sessions(cfg))}
+                "games": self._named(self._sports_games(found["games"], plan, follows, lazy("app.sports.guide").sessions(cfg)))}
 
     @staticmethod
     def _sports_favorites(cfg):
@@ -5059,9 +5836,9 @@ class Handler(BaseHTTPRequestHandler):
                   if f.ok("sports", s)]
         return {"date": date.isoformat(), "sport": sport,
                 "days": [{"date": d.isoformat(), "games": by_day.get((sport, d), 0)} for d in dates],
-                "leagues": sorted(leagues.values(), key=lambda x: (not x["pinned"], not x["in_guide"],
-                                                                   x["games"][0]["start"])),
-                "clubs": sorted(clubs.values(), key=lambda x: x["name"].lower()),
+                "leagues": self._named(sorted(leagues.values(), key=lambda x: (not x["pinned"], not x["in_guide"],
+                                                                               x["games"][0]["start"]))),
+                "clubs": self._named(sorted(clubs.values(), key=lambda x: x["name"].lower())),
                 "sports": sports, "counter": counter, "status": index.status(), "filters": f.active()}
 
     def h_sports_browse(self):
@@ -5737,7 +6514,11 @@ class Handler(BaseHTTPRequestHandler):
         return source
 
     def h_xmltv_sources_list(self):
-        return {"sources": copy.deepcopy(self.app.store.get()["xmltv_sources"])}
+        cfg = self.app.store.get()
+        return {"sources": [self._source_view(s) for s in cfg["xmltv_sources"]]}
+
+    def _source_view(self, source):
+        return copy.deepcopy(source) if self.is_admin else shown_source(source)
 
     def h_xmltv_sources_create(self):
         body = self._body_object()
@@ -5751,7 +6532,7 @@ class Handler(BaseHTTPRequestHandler):
         source = self.app.store.update(mutate)
         log.info("XMLTV source %s added", source["name"])
         wake_scheduler(guide=True)
-        return source
+        return self._source_view(source)
 
     def h_xmltv_source_update(self, source_id):
         body = self._body_object()
@@ -5759,11 +6540,13 @@ class Handler(BaseHTTPRequestHandler):
         def mutate(cfg):
             for source in cfg["xmltv_sources"]:
                 if source["id"] == source_id:
+                    if not self.is_admin:
+                        keep_source_url(body, source)
                     return self._source_fields(body, source)
             raise not_found("unknown XMLTV source %s" % source_id)
         source = self.app.store.update(mutate)
         wake_scheduler(guide=True)
-        return source
+        return self._source_view(source)
 
     def h_xmltv_source_delete(self, source_id):
         def mutate(cfg):
@@ -5821,14 +6604,14 @@ class Handler(BaseHTTPRequestHandler):
             return {"state": "none"}
         view = self._job_view(job)
         if job["state"] == "done" and self.query.get("result") == "1":
-            view["result"] = job["result"]
+            view["result"] = self._named(job["result"])
         return view
 
     def h_suggestions_get(self):
         app = self.app
         with app.suggestions_lock:
             d = app.suggestions
-            return {"rev": d.get("rev", 0), "job_id": d.get("job_id"), "pending": d.get("pending") or {},
+            return {"rev": d.get("rev", 0), "job_id": d.get("job_id"), "pending": self._named(d.get("pending") or {}),
                     "saved_at": d.get("saved_at")}
 
     def h_suggestions_put(self):
@@ -6184,7 +6967,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ lineups
     def h_lineups_list(self):
-        return {"lineups": copy.deepcopy(self.app.store.get()["lineups"])}
+        label = self._group_label()
+        return {"lineups": [rename_groups(l, label) for l in copy.deepcopy(self.app.store.get()["lineups"])]}
 
     @staticmethod
     def _lineup_source_clash(cfg, lineup):
@@ -6335,7 +7119,7 @@ class Handler(BaseHTTPRequestHandler):
                                   "delete one lineup and recreate it under another id"
                                   % (lineup["id"], clash[0], clash[1]))
             return lineup
-        return self.app.store.update(mutate)
+        return rename_groups(copy.deepcopy(self.app.store.update(mutate)), self._group_label())
 
     def h_lineup_delete(self, lineup_id):
         cfg = self.app.store.get()
@@ -6430,14 +7214,14 @@ class Handler(BaseHTTPRequestHandler):
         on = set(lineup.get("collections") or [])
         elsewhere = {g for l in cfg.get("lineups") or [] if l.get("id") != lineup_id and l.get("dvr")
                      for g in l.get("collections") or []}
-        records = cfg.get("dvr_collections") or {}
+        records, label = cfg.get("dvr_collections") or {}, self._group_label()
         groups = []
         for name in sorted(set(counts) | on, key=lambda n: n.casefold()):
             rec = records.get(name)
-            groups.append({"name": name, "count": counts.get(name, 0), "on": name in on,
+            groups.append({"name": label(name), "count": counts.get(name, 0), "on": name in on,
                            "elsewhere": name in elsewhere, "mode": rec.get("mode") if rec else None,
                            "separate": bool(rec and rec.get("separate")),
-                           "target": (rec.get("name") or ("%s (coax)" % name if rec.get("separate") else name))
+                           "target": label(rec.get("name") or ("%s (coax)" % name if rec.get("separate") else name))
                            if rec else None})
         return {"groups": groups, "all": bool(lineup.get("collections_all")),
                 "in_dvr": bool(lineup.get("dvr")), "error": syncer.collections_error(lineup_id),
@@ -6454,6 +7238,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("on must be true or false")
         if clash not in (None, "shared", "mine"):
             raise bad_request("clash must be shared or mine")
+        name = self._collection_group()(name)
         module, syncer = self._dvr()
         with syncer.collections_lock:   # never between a collections pass's read of the config and its writes
             return self._lineup_collection_set(module, lineup_id, name, on, clash)
@@ -6479,7 +7264,7 @@ class Handler(BaseHTTPRequestHandler):
         if on and not lineup.get("dvr"):
             raise bad_request("add the lineup to Channels DVR first")
         if on and name not in (lineup.get("collections") or []) and name not in self._lineup_groups(cfg, lineup_id):
-            raise bad_request("%s is not a group of this lineup" % name)
+            raise bad_request("%s is not a group of this lineup" % self._group_label()(name))
         rec = None
         colls = lazy("app.dvr_collections")
         if on and name not in (cfg.get("dvr_collections") or {}):
@@ -6488,8 +7273,9 @@ class Handler(BaseHTTPRequestHandler):
                 rec = self._dvr_call(colls.new_record, cfg, name, clash)
             except colls.Clash as exc:
                 theirs = exc.collection
-                raise ApiError(409, str(exc), {"clash": {"name": theirs.get("name") or name,
-                                                         "items": len(theirs.get("items") or [])}})
+                shown = self._group_label()(theirs.get("name") or name)
+                raise ApiError(409, "Channels DVR already has a collection named %s" % shown,
+                               {"clash": {"name": shown, "items": len(theirs.get("items") or [])}})
 
         def mutate(c):
             target = find_lineup(c, lineup_id)
@@ -6516,18 +7302,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_collection_mode(self):
         body = self._body_object()
-        name, mode = body.get("group"), body.get("mode")
+        group, mode = body.get("group"), body.get("mode")
         if mode not in ("shared", "mine"):
             raise bad_request("mode must be shared or mine")
+        name = self._collection_group()(group) if isinstance(group, str) else None
         module, syncer = self._dvr()
         with syncer.collections_lock:
             cfg = self.app.store.get()
-            if not isinstance(name, str) or name not in (cfg.get("dvr_collections") or {}):
-                raise not_found("no Channel collection for group %r" % (name,))
+            if name not in (cfg.get("dvr_collections") or {}):
+                raise not_found("no Channel collection for group %r" % (group,))
             colls = lazy("app.dvr_collections")
             self._dvr_call(module.dvr_url, cfg)
             rec = self._dvr_call(colls.change_mode, cfg, self.app.store, colls.state_path(self.app.store), name, mode)
-        return {"group": name, "record": rec}
+        return {"group": group, "record": dict(rec, name=self._group_label()(rec["name"])) if rec.get("name") else rec}
 
     def h_lineup_dvr_sync(self, lineup_id):
         module, syncer = self._dvr()
@@ -6792,23 +7579,23 @@ class Handler(BaseHTTPRequestHandler):
         return self.app.health
 
     def h_notes(self):
-        return self._feed_health().list()
+        return self._named(self._feed_health().list())
 
     def h_notes_read(self):
-        return self._feed_health().mark_read()
+        return self._named(self._feed_health().mark_read())
 
     def h_notes_clear(self):
-        return self._feed_health().clear()
+        return self._named(self._feed_health().clear())
 
     def h_note_dismiss(self, note_id):
         try:
-            return self._feed_health().dismiss(note_id)
+            return self._named(self._feed_health().dismiss(note_id))
         except KeyError:
             raise not_found("no notification %s" % note_id)
 
     def h_note_undo(self, note_id):
         try:
-            return self._feed_health().undo(note_id)
+            return self._named(self._feed_health().undo(note_id))
         except ValueError as exc:
             raise ApiError(409, str(exc))
         except KeyError:
@@ -7076,19 +7863,21 @@ class Handler(BaseHTTPRequestHandler):
         for s in sessions:
             if s.get("kind") != "watch" and watching.get(s.get("channel_id")):
                 s["watchers"] = [dict(w, **viewers.describe(w["ip"])) for w in watching[s["channel_id"]]]
-        for p in plays:
+        direct = self.app.drm.plays()
+        for p in plays + direct:
             seen = viewers.describe(p.get("client_ip"))
             if seen:
                 p.update(client_host=seen.get("host"), client_location=seen.get("location"))
-        return {
+        return self._named({
             "vod_plays": plays,
+            "drm_plays": direct,
             "uptime": round(time.time() - self.app.started, 1),
             "hub_running": hub is not None,
             "sessions": sessions,
             "lines": line_usage(cfg, hub, sessions),
             "refresh": {pid: r for pid, r in self.app.refresh_status().items() if pid not in off},
             "channels": {"total": len(shown), "enabled": sum(1 for c in shown if c["enabled"])},
-        }
+        })
 
     def h_log(self):
         since = parse_int(self.query.get("since"), "since", 0, 0)

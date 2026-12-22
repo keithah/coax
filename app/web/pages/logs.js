@@ -15,13 +15,13 @@ export async function mount(el) {
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Diagnostics</div><h1>Logs</h1>
     <p class="sub">Everything coax is doing, live: tunes, engine output, provider and guide refreshes, Channels DVR sync. Passwords are masked.</p></div>
     <div class="page-actions">
-      <div class="seg" role="group" aria-label="View"><button type="button" data-view="log" aria-pressed="true">Log</button><button type="button" data-view="audit" aria-pressed="false">Audit</button></div>
+      <div class="seg" role="group" aria-label="View"><button type="button" data-view="log" aria-pressed="true">Log</button><button type="button" data-view="audit" data-need="admin" aria-pressed="false">Audit</button></div>
       <button class="btn" data-pause>${icon("pause")}<span>Pause</span></button>
       <button class="btn" data-clear>${icon("trash")}Clear view</button>
-      <a class="btn" href="/api/log/download">${icon("download")}Download</a>
+      <a class="btn" href="/api/log/download" data-need="admin">${icon("download")}Download</a>
     </div></div>
   <section class="card" id="auditCard" hidden>
-    <div class="toolbar" style="padding:12px 14px;border-bottom:1px solid var(--border)"><span class="faint small">Sign-ins, failed sign-ins, changes and Watch plays, newest first. Local is your home network or Tailscale.</span>
+    <div class="toolbar" style="padding:12px 14px;border-bottom:1px solid var(--border)"><span class="faint small">Sign-ins, failed sign-ins, devices, changes and Watch plays, newest first. Local is someone on your home network or Tailscale who did not sign in.</span>
       <button class="btn btn-sm" data-arefresh style="margin-left:auto">${icon("refresh")}Refresh</button></div>
     <div class="table-wrap" id="audit"></div>
   </section>
@@ -59,16 +59,17 @@ function showView(which) {
   if (which === "audit") drawAudit();
 }
 
-const EVENT = { login: "Signed in", login_failed: "Failed sign-in", logout: "Signed out", change: "Change", watch: "Watch" };
+const EVENT = { login: "Signed in", login_failed: "Failed sign-in", logout: "Signed out", change: "Change", watch: "Watch",
+  device_added: "Device added", device_revoked: "Device revoked", link_started: "Link started", link_approved: "Link approved", link_failed: "Wrong link code" };
 export function auditRow(r) {
-  const who = r.via === "local" ? "local" : r.user;
   const from = r.host ? `${r.host} (${r.ip})` : r.ip;
   const what = r.event === "change" ? `${r.method} ${r.path} · ${r.status ?? "?"}`
     : r.event === "watch" ? r.channel || ""
-    : r.event === "login_failed" ? `as ${r.name || "?"}` : "";
-  const bad = r.event === "login_failed" || (r.event === "change" && Number(r.status) >= 400);
-  return `<tr><td class="mono small nowrap">${esc(new Date(r.at).toLocaleString())}</td><td>${esc(who || "")}</td>
-    <td class="mono small">${esc(from || "")}${r.via === "tunnel" ? ' <span class="badge">tunnel</span>' : ""}${r.via_app ? ' <span class="badge">IPTV app</span>' : ""}</td>
+    : r.event === "login_failed" ? `as ${r.name || "?"}${r.pin ? " (wrong PIN)" : ""}`
+    : [r.name, r.account || r.profile ? `for ${r.account || r.profile}` : "", r.role].filter(Boolean).join(" · ");   // a device and whose it is
+  const bad = r.event === "login_failed" || r.event === "link_failed" || (r.event === "change" && Number(r.status) >= 400);
+  return `<tr><td class="mono small nowrap">${esc(new Date(r.at).toLocaleString())}</td><td>${esc(r.user || "")}</td>
+    <td class="mono small">${esc(from || "")}${r.via === "tunnel" ? ' <span class="badge">tunnel</span>' : ""}${r.via_app ? ' <span class="badge">IPTV app</span>' : ""}${r.via_client ? ' <span class="badge">coax app</span>' : ""}</td>
     <td><span class="badge ${bad ? "badge-warn" : ""}">${esc(EVENT[r.event] || r.event)}</span></td><td class="mono small">${esc(what)}</td></tr>`;
 }
 

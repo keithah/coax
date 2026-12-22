@@ -1,0 +1,21 @@
+{
+  "uid": 3,
+  "number": "3",
+  "name": "FC One",
+  "logo": "",
+  "group": "",
+  "groups": [],
+  "playable": true,
+  "streams": [
+    {
+      "kind": "hls",
+      "is_realtime": true,
+      "drm": {
+        "type": "widevine",
+        "key_system": "com.widevine.alpha",
+        "manifest_url": "http://coax:7780/client/v1/drm/3/widevine/manifest",
+        "license_url": "http://coax:7780/client/v1/drm/3/widevine/license"
+      }
+    }
+  ]
+}

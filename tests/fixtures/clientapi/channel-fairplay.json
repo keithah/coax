@@ -1,0 +1,30 @@
+{
+  "uid": 3,
+  "number": "3",
+  "name": "FC One",
+  "logo": "",
+  "group": "",
+  "groups": [],
+  "playable": true,
+  "streams": [
+    {
+      "kind": "hls",
+      "is_realtime": true,
+      "drm": {
+        "type": "fairplay",
+        "key_system": "com.apple.fps",
+        "manifest_url": "http://coax:7780/client/v1/drm/3/fairplay/manifest",
+        "certificate_url": "http://coax:7780/client/v1/drm/3/fairplay/certificate",
+        "license_url": "http://coax:7780/client/v1/drm/3/fairplay/license",
+        "server_certificate": "Q0VSVA==",
+        "content_id": "asset-1",
+        "req_data": "UkVR",
+        "wrapper": "cbcs",
+        "unwrapper": "custom",
+        "unwrapper_params": {
+          "path_data": "cGF0aA=="
+        }
+      }
+    }
+  ]
+}

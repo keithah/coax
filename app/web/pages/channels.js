@@ -761,7 +761,7 @@ function selectionBar() {
     <button class="btn btn-sm btn-ghost" data-act="sel-enable">Enable</button>
     <button class="btn btn-sm btn-ghost" data-act="sel-disable">Disable</button>
     <button class="btn btn-sm btn-ghost" data-act="sel-lineup">${icon("lineups")}Lineups…</button>
-    <button class="btn btn-sm btn-ghost btn-danger" data-act="sel-delete">${icon("trash")}Delete</button>
+    <button class="btn btn-sm btn-ghost btn-danger" data-act="sel-delete" data-need="admin">${icon("trash")}Delete</button>
     <button class="btn btn-sm btn-ghost" data-act="sel-clear">Clear</button></div>`;
 }
 function selectionBarVisible() {
@@ -2821,7 +2821,7 @@ function editModal(c) {
       <div class="field full"><label for="eLogo">Logo URL</label><div class="row">${logo(c.logo, c.name)}<input class="input mono" id="eLogo" value="${esc(c.logo || "")}" placeholder="https://"></div></div>
       <div class="field full"><span class="label">Stream URL for this channel</span><div class="copy-field"><code class="mono">/stream/${esc(c.uuid || "")}.ts</code></div><span class="hint">Channel id <span class="num">${c.id}</span>. The uuid never changes.</span></div>
     </div>`,
-    foot: `<button class="btn btn-danger" data-del style="margin-right:auto">${icon("trash")}Delete</button><button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Save</button>`,
+    foot: `<button class="btn btn-danger" data-del data-need="admin" style="margin-right:auto">${icon("trash")}Delete</button><button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Save</button>`,
   });
   $("[data-save]", m.el).onclick = (e) => busy(e.currentTarget, async () => {
     const body = { name: $("#eName", m.el).value.trim(), number: $("#eNum", m.el).value.trim(), group: $("#eGroup", m.el).value.trim(), logo: $("#eLogo", m.el).value.trim() };

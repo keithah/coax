@@ -22,8 +22,8 @@ guide.
 It does one job and is built once: no auto-update, no code downloaded at runtime, no telemetry, no database
 server. Everything you set lives in one folder, `./data`.
 
-> **Home network first.** On your LAN and over Tailscale coax asks for no login. From anywhere else it asks
-> for a user name and password, and the supported way in from outside is a Cloudflare Tunnel (see
+> **Home network first.** On your LAN and over Tailscale coax asks for no login, unless you turn on *Require
+> sign-in at home*. From anywhere else it asks for a user name and password, and the supported way in from outside is a Cloudflare Tunnel (see
 > [Remote access](#remote-access)). Your provider passwords are in its config. Never port-forward 7780.
 
 > [!IMPORTANT]
@@ -65,6 +65,7 @@ server. Everything you set lives in one folder, `./data`.
 - [Live TV in Jellyfin](#live-tv-in-jellyfin)
 - [Live TV in Emby](#live-tv-in-emby)
 - [Live TV in Kodi](#live-tv-in-kodi)
+- [Client apps](#client-apps)
 - [GPU transcoding](#gpu-transcoding)
   - [Presets](#presets)
   - [How the GPU is used](#how-the-gpu-is-used)
@@ -483,9 +484,9 @@ and `DISCOVERY_BROADCAST` to the LAN's broadcast address (`ip -4 addr show eth0`
 `COMPOSE_FILE` too. With a VPN, use `docker-compose.vpn-discovery.yml` instead (see
 [Run it with a VPN](#run-it-with-a-vpn-gluetun)).
 
-The same discovery interface carries mDNS (DNS-SD) on UDP port 5353, which the Kodi add-on uses to find coax as
-`_coax._tcp.local`. On Docker's bridge or a VPN network, multicast does not reach coax, so automatic discovery in
-Kodi needs one of those discovery compose files. Without it, set coax's address by hand in Kodi.
+The same discovery interface carries mDNS (DNS-SD) on UDP port 5353, which the Kodi add-on and coax's [client apps](#client-apps) use
+to find coax as `_coax._tcp.local`. On Docker's bridge or a VPN network, multicast does not reach coax, so automatic
+discovery needs one of those discovery compose files. Without it, set coax's address by hand in Kodi or the app.
 
 A tool that names the compose file itself ignores `COMPOSE_FILE`, so the file goes in by hand there, with
 `DISCOVERY_PARENT` and `DISCOVERY_BROADCAST` set in the tool's environment variables:
@@ -1854,8 +1855,8 @@ history in `dvr-history.jsonl` in the data folder.
 
 The *Settings* page, in six sections picked from the menu beside it (above it on narrower screens): **General**,
 **Guide**, **Transcode**, **Outputs**, **VPN** and **Access**. Outputs is where channels and on demand titles go: Channels DVR,
-Kodi, Plex, Jellyfin and Emby, any number of them at once. A board at the top has an on/off switch for each platform, with
-each platform's settings below it. The Plex, Jellyfin and Emby switches cover both their on demand and Live TV features;
+Kodi, Plex, Jellyfin and Emby, any number of them at once. A board at the top has an on/off switch for each platform but
+Kodi, which needs none, with each platform's settings below it. The Plex, Jellyfin and Emby switches cover both their on demand and Live TV features;
 switching one off clears both. The menu shows what three sections are set to: the transcode format, which outputs are on,
 and whether the VPN is on with how many of its endpoints are switched on. One *Save* covers every section. Everything is
 saved in `data/config.json`.
@@ -1865,7 +1866,7 @@ saved in `data/config.json`.
 | General | Base URL | Required. The address written into the M3U stream links and the video on demand files. Must be reachable from the DVR. |
 | Outputs | Channels DVR | The Channels DVR switch in the Outputs board (on by default). Off is a pause: coax stops syncing lineups (and refuses *Add to Channels DVR*), stops extending recordings, and adds no on demand titles to Channels DVR; the lineup playlists are still served, and what is already in Channels DVR stays. Switched back on, it pushes what changed meanwhile. |
 | Outputs | DVR server URL | In the Channels DVR card. Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, Channels DVR's channels on the Guide page, video on demand and Add to Channels DVR. |
-| Outputs | Kodi | The Kodi switch in the Outputs board (on by default). The Kodi card shows the PVR API address and each lineup's ID for the `pvr.coax` addon, and explains Widevine CDM support. Off pauses the Kodi output: `/pvr/v1` returns no lineups, channels or EPG and `capabilities.drm` is false. |
+| Outputs | Kodi | The address and each lineup's ID to type in the `pvr.coax` add-on. There is nothing to switch on. See [Live TV in Kodi](#live-tv-in-kodi). |
 | General | Time zone | For the backup schedule, log times and the Guide page. Empty means the `TZ` variable, else UTC. |
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
@@ -1881,7 +1882,9 @@ saved in `data/config.json`.
 | Guide | Free Gracenote listings | Lineups from the public listings grid that zap2it became (United States and Canada, no account). Pick a country, type a postal code, press *Find lineups* and add your cable, satellite or antenna lineup; add as many as you like, then save. A channel with a Gracenote station and no programs from another guide then gets that station's next 14 days in the XMLTV coax serves to Kodi, Jellyfin and other players. Each lineup is downloaded in the background twice a day, and at once when a channel gets a station it carries. A failed download keeps the listings already there and is tried again after an hour. Channels DVR keeps using its own Gracenote guide, and the Guide page's search does not include these programs. It is an unofficial web address that the site can change or block at any time. |
 | Outputs | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). *Serve live channels to Jellyfin* (off by default) is separate: same URL and credential (an API key or a Quick Connect sign-in is accepted, but a Quick Connect token may lack the *ManageLiveTV* permission and Jellyfin refuses provisioning then — use an API key if that happens), one tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically. Off is a pause: the tuners stay in Jellyfin. See [Live TV in Jellyfin](#live-tv-in-jellyfin). |
 | Outputs | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). *Serve live channels to Emby* (off by default) is separate and uses the same URL and API key: one tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Emby](#live-tv-in-emby). A lineup added to a live destination carries a block on the lineup in `config.json` (`lineups[].jellyfin` or `lineups[].emby`: `{tuner_id, guide_id, name, added_at, dest_url}`); its presence is the opt-in, and coax only ever removes the tuner and guide whose ids it recorded there. |
-| Access | Accounts | The user names and passwords for signing in from outside your home network and Tailscale, and each account's *App password* for IPTV apps. See [Remote access](#remote-access). |
+| Access | Accounts | The user names and passwords for signing in, each account's role (Viewer, Recorder, Manager or Admin), its *App password* for IPTV apps and its *PIN* for coax's own apps. See [Remote access](#remote-access) and [Client apps](#client-apps). |
+| Access | Require sign-in at home | Off by default. On, browsers, coax's own apps and the Kodi add-on sign in on your home network and Tailscale too. It needs an account first. See [Remote access](#remote-access). |
+| Access | Devices | The devices signed in to coax's own apps and the Kodi add-on, with their account and when each was last used. *Revoke* signs one out, *Link a TV* opens the page where you type a TV's code. See [Client apps](#client-apps). |
 | Access | Tunnel | The Cloudflare Tunnel for reaching coax from anywhere without opening a port. See [Remote access](#remote-access). |
 | VPN | VPN and WARP | Where provider traffic leaves by, per provider. Add one endpoint per Gluetun container (one per VPN provider or location) and one for WARP, each with its SOCKS address; *Test this endpoint* proves the tunnel, its exit IP and, for WARP, that Cloudflare reports `warp=on`, then measures each provider through it. *Apply location now* moves a Gluetun to another country, city or server without a restart. *Test paths* measures every provider against every endpoint, one at a time. *Automatic* keeps each provider on its own best path, *Fixed* keeps your choice, and *Send every provider through* pins one path for everything. *Measure every* sets how often a round runs (6 hours by default). A new pick applies at the next tune; a playing stream keeps its address until it moves to another provider's stream (a Switch, or an HLS failover), which leaves by that provider's route. See [Choosing the path](#choosing-the-path-vpn-and-warp). |
 
@@ -1906,7 +1909,7 @@ server. On your home network and Tailscale the server address is coax's address 
 user name and password. Away from home, through the Cloudflare Tunnel, the server address is the tunnel's address and
 the login is an account's name with its *app password*: Settings > Access > Accounts > App password makes one and
 shows it once. The account's own password never works here, because an app puts its password in every stream
-address and playlist it saves, and the account's own password can change everything in coax; an app password only
+address and playlist it saves, and the account's own password can do everything its role allows; an app password only
 plays channels and reads the guide. Making a new one or Revoke stops the old one in every app. Plays through it are
 listed in Logs > Audit. The app gets every channel of the
 lineups that are switched on, each once, sorted into its group, with the lineups' guide. Streams play through coax
@@ -3259,29 +3262,78 @@ without it); scheduling stays in Emby's dashboard — coax does not write timers
 
 ## Live TV in Kodi
 
-For Kodi, coax serves a small read-only JSON API (the `pvr.coax` PVR addon, a separate project, consumes it;
-one addon instance is one coax lineup):
+The Kodi add-on `pvr.coax`, a separate project, gives Kodi coax's channels, channel groups and guide. It uses the same
+[client API](#client-apps) as coax's own apps. One add-on instance is one coax lineup, with the same channel numbers
+and groups as the lineup's M3U. Keep the add-on up to date.
 
-- `GET /pvr/v1/lineups` — every lineup, with `enabled` (disabled lineups included).
-- `GET /pvr/v1/lineups/<id>/channels` — the lineup's channels with the same numbers and groups as its M3U, and a
-  typed `stream` (`kind` `ts`, `hls` or `dash`; clear streams use the coax `/stream/<uuid>.ts` or `.m3u8` URL from the
-  Base URL, which must be set for this endpoint, and complete DRM streams carry the provider's manifest and license)
-  plus a flat `stream_url` mirror. Unknown lineup: 404; disabled lineup: `[]`. The Kodi output switch off returns `[]`.
-- `GET /pvr/v1/lineups/<id>/epg?channel=<uid>&start=<epoch>&end=<epoch>` — windowed guide programmes from coax's
-  indexes. Omitted bounds default to `[now−3h, now+3d)`; the window can be at most 14 days.
-- `GET /pvr/v1/capabilities` — `{"recorder":"none","recordings":false,"timers":false,"drm":<bool>}`: no recordings
-  or timers in this version, and `drm` only reports whether a channel Kodi is actually offered (in an enabled
-  lineup, listed with its merged stream complete: manifest, license and an explicit license type) would be
-  handed a DRM block — a complete stream no offered channel references does not set it.
+**Setting it up.** In the add-on's settings, *Server URL* is coax's address and *Lineup ID* one of the IDs in the Kodi
+card of Settings > Outputs. With an empty Server URL the add-on finds coax by itself on your home network when
+[discovery](#run-it-without-a-vpn) is set up, and with an empty Lineup ID it takes the first lineup that is switched
+on. The Base URL in coax's Settings must be set.
 
-The auth model is the same as `/stream`: from your home network (or Tailscale) no sign-in is needed; from outside,
-requests need a signed-in session and unsigned ones get `401`. A channel with complete DRM data (manifest, license,
-and a verified key system — Widevine for HLS or DASH) is handed to Kodi with the provider's own manifest and license,
-so Kodi plays it directly — those plays bypass coax's tuner accounting, failover and Status page (an accepted
-tradeoff, per channel); every other channel plays through coax as usual, and no channel is handed a DRM block
-without complete data. Kodi's addon translates the descriptor for both Omega and Piers; Widevine playback needs a
-Widevine CDM installed in Kodi on the device (Kodi ships or supports one on Android, and desktop builds need the
-platform CDM). The Kodi switch off in Settings, Outputs pauses all of this.
+**Signing in.** At home the add-on needs no account while *Require sign-in at home* is off. With that switch on, and
+away from home through the Cloudflare Tunnel, it signs in with an account's name and password, and a *Viewer* account
+is enough. Type the Server URL yourself then: the add-on never sends a password to an address it found by itself. Kodi
+is then one of the devices in Settings > Access, where you can sign it out.
+
+**How channels play.** Kodi plays channels as coax's own apps do, see [Client apps](#client-apps). A channel that has
+only Widevine needs a Widevine CDM on the device: Kodi has one on Android, and other devices need it installed.
+
+Kodi can also read a lineup's playlist and guide with its *IPTV Simple Client*, without the add-on: use the addresses
+in *For other players* in Settings > Outputs.
+
+## Client apps
+
+coax has an API for its own apps on phones, TVs and computers: `/client/v1`. coax does not come with an app. An app signs in with it, lists your
+lineups, channels and guide, and plays live channels. Recordings and on demand are not part of it. The API is written
+down in [docs/client-api/openapi.yaml](docs/client-api/openapi.yaml) for anyone building an app. The
+[Kodi add-on](#live-tv-in-kodi) uses it too. Channels DVR, Plex, Jellyfin, Emby and IPTV apps do not, and nothing about
+them depends on it.
+
+**Finding coax.** An app on your home network can find coax by itself when
+[discovery](#run-it-without-a-vpn) is set up. Otherwise type coax's address, or away from home the Cloudflare Tunnel's
+address.
+
+**Signing in.** Each device signs in once and then has a key of its own, never your password. An app can sign in with
+an account's name and password. What it may do is the account's role (see [Remote access](#remote-access)).
+
+**Linking a TV.** Instead of typing a password with a remote, the TV shows a 6-character code. On a phone or computer
+open *Settings > Access > Link a TV* (or `/link.html` on coax's address), type the code and choose what the TV may do,
+up to the account's own role. On a computer the page also shows a QR code that opens it on your phone, with the code typed
+so far; an app can show one that does the same. The code is only filled in: check that it is the one on the TV, then
+press *Link this TV*. At home without a sign-in you also pick the account the TV is for. The TV
+starts a few seconds later. A code works once and for 10 minutes.
+
+**Profiles.** Every account is also a profile, for a *Who's watching* screen. A device can switch between profiles
+without a password, but then never gets more rights than it was linked or signed in with. Give an account a *PIN* (4 to
+8 digits, at least 6 for a Manager or an Admin, in Settings > Access) and a device needs it to switch to that profile. Opened with its PIN, a profile has all
+the rights of its role, also on a device that was linked or signed in with fewer. That lasts until the device switches
+to another profile or the PIN is changed or removed, for a TV it linked too. A device cannot switch to a profile above its own rights that has
+no PIN (except back to the one it started with, with the rights it had), and one that switched to a profile without a PIN cannot set that profile's PIN or revoke its devices. A PIN never signs in to coax by itself. After 10 wrong PINs an address waits 15
+minutes; so do every device of the account they came from, and every device that wants that profile.
+
+At home, while *Require sign-in at home* is off, an app needs no password at all: it picks a profile, with its PIN if
+it has one. *Home devices without a sign-in can be admins* (Settings > Access) decides whether it then has that profile's
+role or is a Viewer. Anyone on your home network can change everything in coax then, PINs included, so a PIN keeps honest
+people out and nobody else.
+
+**Devices.** Settings > Access > Devices lists every device with its account and when it was last used. *Revoke* signs
+one out; something it is playing may go on until it is stopped. Changing an account's password or role, or deleting
+it, signs out its devices too. A device not used for 180 days has to sign in again; it
+leaves the list the next time coax starts.
+
+**How channels play.** A channel plays through coax like a Channels DVR tune, on one of your provider lines, with the
+reserve and recovery. It goes out as MPEG-TS, or as HLS when a lineup serves it that way (see
+[HLS or MPEG-TS](#hls-or-mpeg-ts)); an app that only plays HLS cannot play the others. The Base URL in Settings must be
+set.
+
+An encrypted FastChannels channel can also play straight from its source, when it is the channel's main stream and
+FastChannels has everything the player needs: Widevine, or FairPlay with its certificate. coax passes the certificate
+and the keys between FastChannels and the app, so this works away from home without reaching FastChannels, and the
+video goes from the source to the player. An app gets a channel's streams in the order coax would play them: the
+channel's main stream first. When coax can play the main stream itself, its own clear stream comes first; when the main
+stream is encrypted, this comes first and a clear backup after it. Such a play uses no provider line and has no reserve or failover. The Status
+page shows it as *direct (DRM)* until 2 minutes after its last key.
 
 ## GPU transcoding
 
@@ -3485,15 +3537,39 @@ on the host, then set `DOCKER_RUNTIME=nvidia` in `.env`. `NVIDIA_VISIBLE_DEVICES
 
 coax decides who has to sign in by the address a request comes from. Requests from your home network (the
 private ranges 10.x, 172.16-31.x, 192.168.x, link-local and IPv6 local addresses) and from Tailscale
-(100.64.0.0/10) never sign in, exactly as before. Everything else signs in with a user name and password. No
-header a client sends can make a request count as local.
+(100.64.0.0/10) do not sign in and can do everything, unless you turn on *Require sign-in at home* (below).
+Everything else signs in with a user name and password. No header a client sends can make a request count as local.
+Another web page cannot show coax inside a frame, so a dashboard can link to coax but not embed it.
 
-**Accounts.** In Settings > Access, add an account for each person who will help from outside. Every account can
-do everything (there are no roles). Until there is at least one account, nobody can get in from outside. Changing
-an account's password or deleting it signs that person out everywhere. Accounts are kept in `users.json`, apart
+**Accounts.** In Settings > Access, add an account for each person who will use coax from outside or in one of its
+[client apps](#client-apps). The first account is an admin, and an admin stays as long as there are other accounts.
+Until there is an account, nobody can get in from outside. The last account of all can be deleted with the tunnel off, and
+coax then works as before the first one. Changing an account's password or role, or deleting it, signs that person out
+everywhere, their devices included. A new account never takes over what an earlier one of its name had signed in. Accounts are kept in `users.json`, apart
 from your settings, so they are never in a backup and a restore never brings an old account or password back.
 A sign-in lasts 30 days from the last visit. After 10 wrong passwords from one address, that address waits 15
 minutes. For IPv6 the whole /64 network counts as one address, so devices sharing it wait together.
+
+**Roles.** What an account can do is its role:
+
+| Role | What it can do |
+| --- | --- |
+| Viewer | The Guide and Watch |
+| Recorder | The same as a Viewer |
+| Manager | Every page and most settings: channels, lineups, matching, guide sources, provider groups. Not deleting these, adding a provider or changing its address, changing the Base URL, the port or the Channels DVR address, seeing or changing provider logins, downloading, deleting or restoring backups, connecting Plex, Jellyfin or Emby, stopping recordings or doing maintenance in Channels DVR, downloading the log, Settings > VPN, Settings > Access or the audit |
+| Admin | Everything |
+
+**Require sign-in at home.** Turn it on in Settings > Access when not everyone on your home network should be able to
+change coax. Browsers, coax's own apps and the Kodi add-on then sign in at home and over Tailscale too, so be sure you
+know an admin's password first. Channels DVR, Plex, Jellyfin, Emby, HDHomeRun apps, IPTV apps at home and every playlist, guide
+and stream address keep working without an account. *Open in VLC* does not: VLC cannot sign in. Restoring a backup
+leaves the switch as it is.
+
+**Home devices without a sign-in can be admins.** While sign-in at home is off, a client app picks a profile without
+signing in, and that device keeps working away from home. With this on (the default) it can do everything its profile can.
+With it off the device is a Viewer, whichever profile it picks, unless it types that profile's PIN. The same goes for a TV
+linked on the *Link a TV* page without a sign-in. It counts for new
+devices: the ones you have keep their rights until you revoke them. It does not limit browsers at home.
 
 **App passwords.** An account can also have an app password (App password on its row), for IPTV apps away from
 home through the tunnel (see [IPTV apps](#settings-reference)). It only plays channels and reads the guide; it never
@@ -3524,18 +3600,20 @@ app's Xtream Codes requests with an app password instead), wherever it comes fro
 Status page and the audit. With the Gluetun compose file the tunnel's connection goes through the VPN, so remote
 access is down while the VPN is.
 
-**What works from outside.** The whole web UI, saving and Watch in the browser, once signed in. Channels DVR, the
-playlist and guide addresses, stream addresses, *Open in VLC* and on demand files are fetched by apps that cannot
-sign in, so they work on your LAN and over Tailscale only.
+**What works from outside.** The web UI and Watch in the browser, once signed in, as far as the account's role goes,
+IPTV apps with an app password, and coax's own [client apps](#client-apps). Channels DVR, the playlist and guide
+addresses, stream addresses in other players, *Open in VLC* and on demand files are fetched by apps that cannot sign
+in, so they work on your LAN and over Tailscale only.
 
 **Watching through Cloudflare.** Cloudflare's terms let it limit or switch off a site that serves mostly video
 through its network without one of its paid video products. Watch through the tunnel is at your own risk; over
 Tailscale the video never touches Cloudflare.
 
-**Audit.** Logs > Audit lists every sign-in, failed sign-in, sign-out, change (anything that saves, switches or
-deletes, with the address that was used and its result) and Watch play, with the user and where they came from.
+**Audit.** Logs > Audit lists every sign-in, failed sign-in (a wrong PIN too), sign-out, change (anything that saves,
+switches or deletes, with the address that was used and its result), Watch play and IPTV app play from
+outside, and every device that is linked, added or revoked, with the user and where they came from. What coax's own apps play is not listed.
 Sign-ins turned away by the 10-wrong-passwords limit are not listed one by one.
-Requests from your network show as `local`, with the device's name when it has one. Request contents (which can
+Requests from your network without a sign-in show as `local`, with the device's name when it has one. Request contents (which can
 hold provider passwords) are never written. The log is `audit.jsonl` in the data folder; past 5 MB it starts over
 and keeps the previous file as `audit.jsonl.1`.
 
@@ -3576,9 +3654,11 @@ data/
   suggestions.json       Auto-match suggestions waiting for Save or Discard
   ondemand-draft.json    On demand page changes waiting for Save or Dismiss
   automatch.json         the last finished Auto-match
-  users.json             sign-in accounts for remote access (mode 0600, password hashes only; not in backups)
-  sessions.json          who is signed in remotely (mode 0600; not in backups)
-  audit.jsonl            sign-ins, changes and Watch plays (audit.jsonl.1 is the one before; not in backups)
+  users.json             accounts with their roles (mode 0600, passwords and PINs as hashes only; not in backups)
+  sessions.json          who is signed in with a browser (mode 0600; not in backups)
+  devices.json           devices signed in to coax's own apps (mode 0600, keys as hashes only; not in backups)
+  server.json            this server's id, how coax's own apps know it, and a secret key (mode 0600; not in backups)
+  audit.jsonl            sign-ins, devices, changes and plays (audit.jsonl.1 is the one before; not in backups)
   cache/
     catalog-<provider>.json   last good catalog for each provider
     xmltv-<lineup>.xml        generated guide for each lineup
@@ -3788,6 +3868,9 @@ Actions by commit SHA.
   AGPL and nothing is taken from them), itself translated from [jef/zap2xml](https://github.com/jef/zap2xml) (MIT). The
   lineup finder and categories follow [zap2it-GuideScraping](https://github.com/daniel-widrick/zap2it-GuideScraping) by
   Daniel Widrick (MIT). Licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- The QR code on the Link a TV page is drawn by
+  [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 2.0.4 by Kazuhiko Arase (MIT), included unchanged
+  in `app/web/vendor/`. Its license is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Provider ingest, group selection, connection limits and refresh follow the behavior of
   [Dispatcharr](https://github.com/Dispatcharr/Dispatcharr).
 - [Gluetun](https://github.com/qdm12/gluetun) by qdm12 (MIT), used unmodified as a separate container.

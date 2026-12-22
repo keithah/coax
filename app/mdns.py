@@ -149,7 +149,7 @@ def _advert(config, probe):
     return "http://%s:%d" % (probe, _port(config)), probe_addr
 
 
-def reply(config, packet, ip, cache_flush=True):
+def reply(config, packet, ip, cache_flush=True, server_id=""):
     """The mDNS answer packet for one query asked of ip (the card that reaches the querier), or None when no
     answer is needed.
 
@@ -170,7 +170,8 @@ def reply(config, packet, ip, cache_flush=True):
         label = _instance()
         instance = "%s.%s" % (label, SERVICE)
         host = "coax-%08x.local" % (zlib.crc32(instance.encode("utf-8")) & 0xFFFFFFFF)
-        txt = _txt({"url": url, "path": "/pvr/v1", "name": label, "version": "1"})
+        txt = _txt({"url": url, "client": "/client/v1", "id": server_id, "name": label,
+                    "version": "1"})
         srv = struct.pack(">HHH", 0, 0, port) + _name(host)
         rclass = CACHE_FLUSH if cache_flush else CLASS_IN
         # An A record and never AAAA: coax's HTTP server listens on IPv4, so an IPv6 address would be a URL no
@@ -237,12 +238,13 @@ def _default_ip():
     return "" if ip.startswith("127.") else ip
 
 
-def serve(sock, get_config, multicast=(GROUP, PORT)):
+def serve(sock, get_config, multicast=(GROUP, PORT), server_id=""):
     while True:
         try:
             data, address = sock.recvfrom(9000)
             cfg = get_config() or {}
-            answer = reply(cfg, data, _local_ip(address), cache_flush=address[1] == PORT)
+            answer = reply(cfg, data, _local_ip(address), cache_flush=address[1] == PORT,
+                           server_id=server_id)
             if not answer:
                 continue
             if address[1] == PORT:
@@ -260,7 +262,7 @@ def serve(sock, get_config, multicast=(GROUP, PORT)):
             log.exception("mDNS listener failed")
 
 
-def _start_ipv6(store):
+def _start_ipv6(store, server_id):
     if not hasattr(socket, "AF_INET6"):
         return None
     sock = None
@@ -287,7 +289,7 @@ def _start_ipv6(store):
         if not joined:
             sock.close()
             return None
-        threading.Thread(target=serve, args=(sock, store.get, (GROUP6, PORT, 0, 0)),
+        threading.Thread(target=serve, args=(sock, store.get, (GROUP6, PORT, 0, 0), server_id),
                          name="mDNS discovery IPv6", daemon=True).start()
         return sock
     except (OSError, AttributeError) as exc:
@@ -297,7 +299,7 @@ def _start_ipv6(store):
         return None
 
 
-def start(store):
+def start(store, server_id):
     """Listen for mDNS queries on UDP 5353; None when no socket can listen."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -306,7 +308,7 @@ def start(store):
     except OSError as exc:
         sock.close()
         log.warning("mDNS discovery off: cannot listen on UDP port %d: %s", PORT, exc)
-        return _start_ipv6(store)
+        return _start_ipv6(store, server_id)
     joined = False
     for index, _card in socket.if_nameindex():
         try:   # ip_mreqn: group, any local address, the card
@@ -323,7 +325,8 @@ def start(store):
         except OSError as exc:
             sock.close()
             log.warning("mDNS discovery off: cannot join %s: %s", GROUP, exc)
-            return _start_ipv6(store)
-    threading.Thread(target=serve, args=(sock, store.get), name="mDNS discovery", daemon=True).start()
-    _start_ipv6(store)
+            return _start_ipv6(store, server_id)
+    threading.Thread(target=serve, args=(sock, store.get, (GROUP, PORT), server_id), name="mDNS discovery",
+                     daemon=True).start()
+    _start_ipv6(store, server_id)
     return sock

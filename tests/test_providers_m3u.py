@@ -1,5 +1,6 @@
 import os
 import shutil
+import socket
 import tempfile
 import unittest
 
@@ -175,6 +176,16 @@ class DownloadTests(unittest.TestCase):
         net.sleep = self._sleep
         self.fake.close()
         shutil.rmtree(self.tmp)
+
+    def test_an_address_with_the_login_in_its_path_is_in_no_error_and_no_log(self):
+        with socket.socket() as closed:   # nothing listens there once it is closed
+            closed.bind(("127.0.0.1", 0))
+            url = "http://127.0.0.1:%d/playlist/catlover77/hunter2meow/m3u_plus" % closed.getsockname()[1]
+        with self.assertLogs("coax", "WARNING") as logs, self.assertRaises(net.ProviderError) as failed:
+            m3u.download({"id": "p1", "type": "m3u", "m3u_url": url, "lines": []})
+        for text in (str(failed.exception), "\n".join(logs.output)):
+            self.assertIn("ConnectionError", text)
+            self.assertNotIn("hunter2meow", text)
 
     def test_plain_download_dedupes_by_url(self):
         self.fake.set("/list.m3u", (200, {}, fixture_bytes("playlist.m3u")))
