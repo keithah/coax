@@ -1312,7 +1312,9 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 ## Invariants
 
 - One DVR connection, one engine, one slot. Kill the engine before releasing the slot.
-- Never two connections on one provider line. Probes use other lines or the DVR's shared tuner.
+- Never two connections on one provider line beyond its limit. Probes use other lines or the DVR's shared tuner;
+  the one exception is the Switch format probe, which may take a free connection on the line playing when that
+  line's `max_streams` is 2 or more (never with a limit of 1, no limit set, or no room).
 - coax does not judge sound against picture; an out-of-sync feed is disabled by hand.
 - Never promote an unchecked stream; never move the order without real trouble; never rubber-band.
 - Never delete a user's stream; block it.
