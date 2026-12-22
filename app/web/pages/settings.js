@@ -82,7 +82,7 @@ export async function mount(el) {
     port: cfg.server?.port ?? 7780,
     dvr: cfg.channels_dvr?.url || "",
     dvr_on: cfg.channels_dvr?.enabled !== false,
-    signin_home: cfg.access?.require_signin_at_home === true,
+    ...accessOf(cfg),
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
     plex_guide: cfg.plex_guide?.enabled === true,
@@ -846,7 +846,9 @@ function render() {
       <div class="card-body stack" style="gap:14px">
         <div class="stack" id="acList" style="gap:8px"><span class="skel" style="height:40px"></span></div>
         <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" data-signinhome ${d.signin_home ? "checked" : ""}><span class="track"></span><span>Require sign-in at home</span></label>
-          <p class="faint small">Browsers, coax's own apps and the Kodi addon then sign in on your home network and Tailscale too, this browser included, so be sure you know an admin's password. Channels DVR, Plex, IPTV apps at home and every playlist, guide and stream address keep working without an account; Open in VLC does not, since VLC cannot sign in. While this is off, anyone on your home network can do everything here and use any profile without a PIN.</p></div></div></section>
+          <p class="faint small">Browsers, coax's own apps and the Kodi addon then sign in on your home network and Tailscale too, this browser included, so be sure you know an admin's password. Channels DVR, Plex, IPTV apps at home and every playlist, guide and stream address keep working without an account; Open in VLC does not, since VLC cannot sign in. While this is off, anyone on your home network can do everything here and use any profile without a PIN.</p></div>
+        <div class="stack" style="gap:4px"><label class="switch"><input type="checkbox" data-homeadmin ${d.home_admin ? "checked" : ""}><span class="track"></span><span>Home devices without a sign-in can be admins</span></label>
+          <p class="faint small">While sign-in at home is off, an app at home picks a profile without signing in, and that device then keeps working away from home too. On: it can do everything its profile can. Off: it is a Viewer, whichever profile it picks, unless it types that profile's PIN. This counts for new devices; the ones under Devices keep what they have. It does not limit browsers at home.</p></div></div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Devices</h2><p class="faint small">TVs, phones and computers signed in to one of coax's own apps. A device stays signed in until you revoke it, its account's password or role changes, or it is not used for 180 days.</p></div><a class="btn btn-sm" href="/link.html" target="_blank" rel="noopener">${icon("link")}Link a TV</a></div>
       <div class="card-body stack" id="dvList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account above.</p></div></div>
@@ -1578,6 +1580,8 @@ function wire() {
       drawOutputControls();
     } else if (t.matches("[data-signinhome]")) {
       draft.signin_home = t.checked;
+    } else if (t.matches("[data-homeadmin]")) {
+      draft.home_admin = t.checked;
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
     } else if (t.matches("[data-alang]")) {
@@ -1717,6 +1721,11 @@ function sourceOut(s, i) {
   if (s.plex) out.plex = s.plex;
   return out;
 }
+// The two switches of Settings > Access, as the draft holds them.
+function accessOf(cfg) {
+  return { signin_home: cfg.access?.require_signin_at_home === true, home_admin: cfg.access?.home_device_admin !== false };
+}
+
 async function save() {
   const d = draft;
   d.base_url = fixUrl(d.base_url); d.dvr = fixUrl(d.dvr);
@@ -1762,12 +1771,15 @@ async function save() {
   if (em.api_key) emby.api_key = em.api_key;
   else if (oldEmbyKey && !oldEmbyKey.includes("*")) emby.api_key = oldEmbyKey;
   const sources = d.xmltv_sources.map(sourceOut);
+  // Only what was changed here: a page left open from before must not switch it back.
+  const access = {}, was = accessOf(cfg);
+  if (d.signin_home !== was.signin_home) access.require_signin_at_home = d.signin_home;
+  if (d.home_admin !== was.home_admin) access.home_device_admin = d.home_admin;
   try {
     cfg = await api.putConfig({
       server: { base_url: d.base_url.replace(/\/+$/, ""), port: d.port },
       channels_dvr: { url: d.dvr.replace(/\/+$/, ""), enabled: !!d.dvr_on },
-      // Only when it was changed here: a page left open from before must not switch it back.
-      ...(d.signin_home !== (cfg.access?.require_signin_at_home === true) ? { access: { require_signin_at_home: d.signin_home } } : {}),
+      access,
       transcode: d.transcode,
       transcode_dolby: !!d.transcode_dolby,
       plex_guide: { enabled: !!d.plex_guide },
@@ -1803,8 +1815,10 @@ async function save() {
     invalidate("config");
     reloadDvrAdminIfDestChanged();   // a DVR URL/enabled change drops the old server's admin reads
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
-    d.signin_home = cfg.access?.require_signin_at_home === true;   // it may have been changed on another page meanwhile
-    const home = $("[data-signinhome]", root); if (home) home.checked = d.signin_home;
+    Object.assign(d, accessOf(cfg));   // they may have been changed on another page meanwhile
+    const home = $("[data-signinhome]", root), homeAdmin = $("[data-homeadmin]", root);
+    if (home) home.checked = d.signin_home;
+    if (homeAdmin) homeAdmin.checked = d.home_admin;
     savedPlex = JSON.stringify(d.plex);
     // The key fields empty again: a saved key is never shown back.
     d.thesportsdb_key = ""; d.thesportsdb_clear = false;

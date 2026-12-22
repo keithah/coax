@@ -3308,7 +3308,8 @@ to another profile or the PIN is changed or removed. A device cannot switch to a
 no PIN. A PIN never signs in to coax by itself. After 10 wrong PINs an address or a device waits 15 minutes.
 
 At home, while *Require sign-in at home* is off, an app needs no password at all: it picks a profile, with its PIN if
-it has one. Anyone on your home network can change everything in coax then, PINs included, so a PIN keeps honest
+it has one. *Home devices without a sign-in can be admins* (Settings > Access) decides whether it then has that profile's
+role or is a Viewer. Anyone on your home network can change everything in coax then, PINs included, so a PIN keeps honest
 people out and nobody else.
 
 **Devices.** Settings > Access > Devices lists every device with its account and when it was last used. *Revoke* signs
@@ -3555,6 +3556,11 @@ change coax. Browsers, coax's own apps and the Kodi add-on then sign in at home 
 know an admin's password first. Channels DVR, Plex, Jellyfin, Emby, HDHomeRun apps, IPTV apps at home and every playlist, guide
 and stream address keep working without an account. *Open in VLC* does not: VLC cannot sign in. Restoring a backup
 leaves the switch as it is.
+
+**Home devices without a sign-in can be admins.** While sign-in at home is off, a client app picks a profile without
+signing in, and that device keeps working away from home. With this on (the default) it can do everything its profile can.
+With it off the device is a Viewer, whichever profile it picks, unless it types that profile's PIN. It counts for new
+devices: the ones you have keep their rights until you revoke them. It does not limit browsers at home.
 
 **App passwords.** An account can also have an app password (App password on its row), for IPTV apps away from
 home through the tunnel (see [IPTV apps](#settings-reference)). It only plays channels and reads the guide; it never

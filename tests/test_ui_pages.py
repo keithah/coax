@@ -1394,7 +1394,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         js = source("settings.js")
         fn = "".join(re.search(r"^%s.*?\n" % re.escape(head), js, re.S | re.M).group(0)
                      for head in ("const fixUrl", "const urlOk"))
-        for name in ("sourceBad", "sourceOut"):
+        for name in ("sourceBad", "sourceOut", "accessOf"):
             fn += re.search(r"^function %s\(.*?^}\n" % name, js, re.S | re.M).group(0)
         fn += re.search(r"^async function save\(.*?^}\n", js, re.S | re.M).group(0)
         stubs = ("const location = { port: '' }; const calls = []; let dirty = true, savedPlex = '', root = {}, tab = '';"
@@ -1415,28 +1415,31 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
                   "console.log(JSON.stringify(out)); })();")
         self.assertEqual(got, [[["draw", "http://new:7780"]], [["draw", "http://new:7780"], ["load"]]])
 
-    def test_sign_in_at_home_is_sent_only_when_changed_here(self):
-        # A page left open from before the switch would else turn it off again with its next save.
-        line = re.search(r"^ +(\.\.\.\(d\.signin_home .*?),$", source("settings.js"), re.M).group(1)
-        got = run("const ask = (d, cfg) => ({ %s }); console.log(JSON.stringify([ask({ signin_home: false }, {}), "
-                  "ask({ signin_home: true }, {}), ask({ signin_home: true }, { access: { require_signin_at_home: true } }), "
-                  "ask({ signin_home: false }, { access: { require_signin_at_home: true } })]));" % line)
-        self.assertEqual(got, [{}, {"access": {"require_signin_at_home": True}}, {}, {"access": {"require_signin_at_home": False}}])
-
-    def test_a_switch_another_page_turned_on_stays_on_after_two_saves(self):
+    def test_access_switches_are_sent_only_when_changed_here(self):
+        """And taken from every answer: a page left open from before a change must not undo it, at its second save either."""
         js = source("settings.js")
-        line = re.search(r"^ +(\.\.\.\(d\.signin_home .*?),$", js, re.M).group(1)
-        after = "".join(re.findall(r"^    d\.signin_home = [^\n]*\n|^    [^\n]*data-signinhome[^\n]*checked = [^\n]*\n", js, re.M))
-        got = run("""const root = {}, box = { checked: false }, $ = () => box, sent = [];
-let cfg = { access: { require_signin_at_home: false } };
-const d = { signin_home: false };
-for (let i = 0; i < 2; i++) {
-  sent.push({ %s });
-  cfg = { access: { require_signin_at_home: true } };   // the server's answer: turned on somewhere else
-  %s
+        fn = re.search(r"^function accessOf\(.*?^}\n", js, re.S | re.M).group(0)
+        before = re.search(r"^  const access = \{\}.*?(?=^  try \{)", js, re.S | re.M).group(0)
+        after = re.search(r"^    Object\.assign\(d, accessOf\(cfg\)\);.*?(?=^    savedPlex = )", js, re.S | re.M).group(0)
+        self.assertRegex(js, r"(?m)^      access,$")
+        got = run(fn + """const root = {}, boxes = {}, $ = (sel) => (boxes[sel] ||= {}), out = [];
+const saved = (signin, admin) => ({ access: { require_signin_at_home: signin, home_device_admin: admin } });
+for (const [shown, click, answer] of [[{}, {}, saved(true, false)], [{}, { signin_home: true }, saved(true, true)],
+     [{}, { signin_home: true, home_admin: false }, saved(true, false)], [saved(true, false), { home_admin: true }, saved(true, true)]]) {
+  let cfg = shown;
+  const d = Object.assign(accessOf(cfg), click);
+  for (let i = 0; i < 2; i++) {
+    %s
+    out.push(access);
+    cfg = answer;
+    %s
+  }
+  out.push(Object.values(boxes).map((b) => b.checked));
 }
-console.log(JSON.stringify([sent, box.checked]));""" % (line, after))
-        self.assertEqual(got, [[{}, {}], True])
+console.log(JSON.stringify(out));""" % (before, after))
+        on = {"require_signin_at_home": True}
+        self.assertEqual(got, [{}, {}, [True, False], on, {}, [True, True], dict(on, home_device_admin=False), {}, [True, False],
+                               {"home_device_admin": True}, {}, [True, True]])
 
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")

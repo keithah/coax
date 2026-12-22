@@ -375,6 +375,29 @@ class ProfileTests(ClientApiCase):
         self.assertEqual(self.app.devices.list(), [])
         self.assertEqual(self.pick(name="Keith", pin="2468")[0], 200)
 
+    def test_a_home_device_as_a_viewer(self):
+        """Settings > Access: a device made at home without a sign-in is a viewer, unless a PIN says otherwise."""
+        before = self.pick(name="Keith")[1]["token"]
+        self.store.update(lambda cfg: cfg["access"].pop("home_device_admin"))   # a config from before the switch
+        self.assertEqual(self.role_of(self.pick(name="Keith")[1]["token"]), "admin")
+        cookie = {name: "%s=%s" % (auth.COOKIE, self.app.sessions.create(name)) for name in ("Keith", "Mia")}
+        off = {"access": {"home_device_admin": False}}
+        with remote():
+            self.assertEqual(self.request("PUT", "/api/config", off, headers={"Cookie": cookie["Mia"]})[0], 200)
+            self.assertIsNot(self.store.get()["access"].get("home_device_admin"), False)   # a manager changes nothing here
+            self.assertEqual(self.request("PUT", "/api/config", {"access": {"home_device_admin": "no"}},
+                                          headers={"Cookie": cookie["Keith"]})[0], 400)
+            self.assertEqual(self.request("PUT", "/api/config", off, headers={"Cookie": cookie["Keith"]})[0], 200)
+        self.assertEqual(self.store.get()["access"], {"require_signin_at_home": False, "home_device_admin": False})
+        for name in ("Keith", "Mia", "Sam"):
+            status, answer = self.pick(name=name)
+            self.assertEqual((status, answer["role"], self.role_of(answer["token"])), (200, "viewer", "viewer"), name)
+        self.assertEqual(self.role_of(before), "admin")   # a device keeps what it was made with
+        self.app.users.set_pin("Keith", "2468")
+        answer = self.pick(name="Keith", pin="2468")[1]
+        self.assertEqual((answer["role"], self.role_of(answer["token"])), ("admin", "admin"))
+        self.assertEqual(self.pick(answer["token"], "Mia")[0], 403)   # and the cap is there after it
+
     def test_a_device_switches_profile(self):
         token = self.pick(name="Keith")[1]["token"]
         with remote():
@@ -426,8 +449,8 @@ class ProfileTests(ClientApiCase):
     def test_an_account_deleted_during_the_pick_gets_no_device(self):
         create = self.app.devices.create
 
-        def slow(*args):
-            made = create(*args)
+        def slow(*args, **kwargs):
+            made = create(*args, **kwargs)
             self.app.users.delete("Sam")
             return made
         with mock.patch.object(self.app.devices, "create", slow):

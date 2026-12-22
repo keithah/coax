@@ -2156,14 +2156,15 @@ class Handler(BaseHTTPRequestHandler):
         out = {}
         if device:
             devices.set_user(device["id"], name, pin)
-            device_id, role = device["id"], self._device_role(role, dict(device, user=name, pin=pin))
+            device_id, cap = device["id"], device["cap"]
         else:
-            device_id, out["token"] = devices.create(name, device_name, kind, "admin")
+            cap = "admin" if self.app.store.get()["access"]["home_device_admin"] else "viewer"
+            device_id, out["token"] = devices.create(name, device_name, kind, cap, pin=pin)
             self._audit("device_added", name=device_name, kind=kind, profile=name)
         if users.role(name) != profile["role"]:   # deleted or another role meanwhile, which ended its devices before this
             devices.revoke(device_id)
             raise ApiError(403, "This profile was just changed. Sign in again.")
-        return dict(out, device_id=device_id, user=name, role=role)
+        return dict(out, device_id=device_id, user=name, role=self._device_role(role, {"user": name, "cap": cap, "pin": pin}))
 
     def h_client_link_start(self):
         if not self.app.link_starts.attempt(self.client_address[0]):   # before the body, like _login_body

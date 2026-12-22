@@ -138,8 +138,9 @@ def default_config():
         # trycloudflare.com address) or account (hostname on the user's own domain). api_token is what the user
         # pasted; the rest is what Connect stored. api_token and tunnel_token are masked like passwords.
         "tunnel": default_tunnel(),
-        # Settings > Access: True makes the web UI and coax's own apps sign in on the home network too.
-        "access": {"require_signin_at_home": False},
+        # Settings > Access: require_signin_at_home True makes the web UI and coax's own apps sign in on the home network
+        # too; home_device_admin False makes a device made there without a sign-in a viewer (its cap), not an admin.
+        "access": {"require_signin_at_home": False, "home_device_admin": True},
     }
 
 
@@ -631,6 +632,7 @@ def validate(cfg):
     _int_in((cfg.get("sports") or {}).get("game_limit"), SPORTS_GAME_LIMIT_MIN, SPORTS_GAME_LIMIT_MAX, "sports.game_limit")
     _require(isinstance(cfg.get("access"), dict) and isinstance(cfg["access"].get("require_signin_at_home"), bool),
              "access.require_signin_at_home must be true or false")
+    _require(isinstance(cfg["access"].get("home_device_admin"), bool), "access.home_device_admin must be true or false")
     tunnel = cfg.get("tunnel")
     _require(isinstance(tunnel, dict), "tunnel must be an object")
     _require(tunnel.get("mode") in TUNNEL_MODES, "tunnel.mode must be off, free or account")

@@ -369,9 +369,9 @@ class Devices:
     def _find(self, device_id):
         return next((k for k, v in self.items.items() if v["id"] == device_id), None)
 
-    def create(self, user, name, kind, cap, linked_by=None):
+    def create(self, user, name, kind, cap, linked_by=None, pin=None):
         """(device id, token). The token is returned this once. linked_by: the account it ends with too, user's own by
-        default."""
+        default. pin: as for set_user."""
         name = self.check(name, kind)
         Users._check_role(cap)
         token, device_id, now = secrets.token_urlsafe(32), secrets.token_hex(8), time.time()
@@ -379,7 +379,7 @@ class Devices:
             # linked_by: the account it was signed in with (for a TV linked by a device, that device's). "user" is the
             # profile it is on now.
             self.items[Sessions._key(token)] = {"id": device_id, "user": user, "linked_by": linked_by or user, "name": name,
-                                                "kind": kind, "cap": cap, "created": now, "used": now}
+                                                "kind": kind, "cap": cap, "pin": pin, "created": now, "used": now}
             _save(self.path, self.items)
         return device_id, token
 

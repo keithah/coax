@@ -142,7 +142,7 @@ mode gracenote|xmltv|none, station_id, xmltv_id, ...; one source only: `config.o
 drops the XMLTV id beside it, on every load and save; new channels start as gracenote with the provider tvg-id
 as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `lineups`
 (id, name, guide source, channel ids, sort, start_number, enabled, DVR options), `xmltv_sources`, `gracenote.regions`,
-`backups`, `timezone`, `access.require_signin_at_home` (false; saved by an admin only, kept through a restore), `plex` (`enabled` false, `port` 32499, `identity_dir` `/plex-identity`, `identity_url` ""
+`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true; saved by an admin only, kept through a restore), `plex` (`enabled` false, `port` 32499, `identity_dir` `/plex-identity`, `identity_url` ""
 and required when enabled; `PUT /api/config` merges it like `server`; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
 suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), `sports.game_limit` (100: the game channels one local day of
@@ -1144,7 +1144,8 @@ Stream ids, URLs and credentials never reach the browser.
   EPG. Every error below `/client/` is JSON, a 401 included;
   the DRM routes answer a redirect or raw bytes.
 - A device token comes from `login` (cap: the account's role), a link (cap: the role picked at the approval, up to the
-  approver's own) or, at home without a sign-in, `profiles/select` (cap: admin). Its rights are the lower of the
+  approver's own) or, at home without a sign-in, `profiles/select` (cap: admin, or
+  viewer with `access.home_device_admin` off). Its rights are the lower of the
   account's role and the cap, on every request, or the account's role while the PIN its profile was opened with is still
   that profile's (`Devices.set_user`'s `pin`, `Handler._device_role`). It ends with a logout, a revoke or `_sign_out` of its account or of the
   one that signed it in (`linked_by`, which a TV takes from the device that approved it, or from that device's profile when a
