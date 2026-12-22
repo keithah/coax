@@ -3327,8 +3327,9 @@ set.
 An encrypted FastChannels channel can also play straight from its source, when it is the channel's main stream and
 FastChannels has everything the player needs: Widevine, or FairPlay with its certificate. coax passes the certificate
 and the keys between FastChannels and the app, so this works away from home without reaching FastChannels, and the
-video goes from the source to the player. An app is offered this after coax's own clear stream, so it is used only when the
-channel has no clear stream the app can play. Such a play uses no provider line and has no reserve or failover. The Status
+video goes from the source to the player. An app gets a channel's streams in the order coax would play them: the
+channel's main stream first. When coax can play the main stream itself, its own clear stream comes first; when the main
+stream is encrypted, this comes first and a clear backup after it. Such a play uses no provider line and has no reserve or failover. The Status
 page shows it as *direct (DRM)* until 2 minutes after its last key.
 
 ## GPU transcoding

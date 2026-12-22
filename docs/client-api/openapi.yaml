@@ -536,7 +536,7 @@ components:
         playable: {type: boolean, description: "False when `streams` is empty: list the channel, but gray it out."}
         streams:
           type: array
-          description: Best first, a clear stream before any DRM one. Play the first one the device supports, and go to the next when it fails.
+          description: "In the order coax would play them: the channel's main stream first. Play the first one the device supports, and go to the next when it fails."
           items:
             oneOf:
               - {$ref: "#/components/schemas/ClearStream"}

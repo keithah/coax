@@ -860,7 +860,7 @@ class PvrStreamKindHttpTests(PvrChannelsCase):
 
 
 class PvrStreamsTests(PvrChannelsCase):
-    """"streams": every way to play a channel, best first."""
+    """"streams": every way to play a channel, the main stream first."""
     CLEAR = {"kind": "ts", "url": "http://coax:7780/stream/u3.ts", "is_realtime": True}
 
     def fc(self):
@@ -902,24 +902,28 @@ class PvrStreamsTests(PvrChannelsCase):
             self.resolve_fc(**entry)
             self.assertEqual(self.kinds(), [("dash", "widevine")], entry)
 
-    def test_the_clear_stream_comes_first_when_there_is_one(self):
+    def test_a_main_stream_coax_can_play_comes_first(self):
         self.resolve_fc()
         self.add_fc_channel_ref()
         self.assertEqual(self.kinds(), [("hls", "widevine")])
-        self.bridge_fc()
+        self.bridge_fc()   # encrypted at its source, clear over the bridge
         self.assertEqual(self.kinds(), [("ts", None), ("hls", "widevine")])
         self.assertEqual(self.fc()["streams"][0], self.CLEAR)
         self.resolve_fc(license_type="")
         self.assertEqual(self.fc()["streams"], [self.CLEAR])
 
-    def test_a_backup_that_is_not_encrypted_is_a_clear_stream(self):
+    def test_the_order_follows_the_main_stream(self):
         self.resolve_fc()
         self.add_fc_channel_ref()
-        backup = {"provider": "p1", "stream_id": "1"}
-        self.mutate(lambda cfg: cfg["channels"][-1]["streams"].append(backup))
-        self.assertEqual(self.kinds(), [("ts", None), ("hls", "widevine")])
-        self.mutate(lambda cfg: cfg["channels"][-1]["streams"][-1].update(disabled=True))
-        self.assertEqual(self.kinds(), [("hls", "widevine")])
+        clear, drm = {"provider": "p1", "stream_id": "1"}, {"provider": "fc1", "stream_id": "9"}
+        off = dict(clear, disabled=True)
+        for streams, want in (([drm, clear], [("hls", "widevine"), ("ts", None)]), ([clear, drm], [("ts", None)]),
+                              ([off, drm], [("hls", "widevine")]), ([off, drm, dict(clear, stream_id="2")], [("hls", "widevine"), ("ts", None)])):
+            self.mutate(lambda cfg: cfg["channels"][-1].update(streams=[dict(s) for s in streams]))
+            self.assertEqual(self.kinds(), want, streams)
+        self.mutate(lambda cfg: cfg["channels"][-1].update(streams=[dict(clear), dict(drm)]))
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "p1").update(enabled=False))
+        self.assertEqual(self.kinds(), [("hls", "widevine")])   # a provider switched off has no main stream
 
     def test_the_relay_is_fastchannels_only(self):
         self.stubs["app.providers.catalog"].next_catalog = {"streams": [{"stream_id": "1", "drm": dict(COMPLETE_DRM)}]}
