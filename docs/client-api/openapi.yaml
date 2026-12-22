@@ -190,7 +190,7 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "429":
-          description: Ten wrong PINs from this address or this device in 15 minutes.
+          description: Ten wrong PINs in 15 minutes from this address, from devices of this device's account, or for this profile.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}

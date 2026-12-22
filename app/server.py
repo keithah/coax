@@ -281,7 +281,7 @@ class App:
         self.identity = clientapi.identity(store.data_dir)   # {"id", "key"}: only the id is ever sent
         self.fails = authmod.FailLimit()
         self.xc_fails = authmod.FailLimit()   # app password retries never lock the web sign-in
-        self.pin_fails = authmod.FailLimit()  # profile PINs, by address and by device; a sign-in never clears it
+        self.pin_fails = authmod.FailLimit()  # profile PINs, see _check_pin; a sign-in never clears it
         self.links = authmod.Links()
         self.link_starts = authmod.FailLimit()   # every link a TV starts counts, by address
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
@@ -2113,12 +2113,16 @@ class Handler(BaseHTTPRequestHandler):
                 if authmod.role_at_least(u["role"], "viewer")]
 
     def _check_pin(self, name, pin):
-        """403 unless pin is the profile's. A wrong one counts for the address and for the device, each on its own: a
-        new device or another address gives no new tries, and neither does a right PIN in between."""
+        """403 unless pin is the profile's. A wrong one counts for the address, and from a device also for the account that
+        signed it in and for the profile: a new device, another address or account gives no new tries, and neither does a
+        right PIN in between."""
         if pin is None:
             raise ApiError(403, "This profile needs its PIN.")
         fails, held = self.app.pin_fails, []
-        for key in [self.client_address[0]] + (["device " + self.device["id"]] if self.device else []):
+        keys = [self.client_address[0]]
+        if self.device:
+            keys += ["account " + self.device["linked_by"].casefold(), "profile " + name.casefold()]
+        for key in keys:
             if not fails.reserve(key):
                 for other in held:
                     fails.refund(other)

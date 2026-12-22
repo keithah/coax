@@ -526,6 +526,22 @@ class ProfileTests(ClientApiCase):
             self.assertEqual(self.pick(token, "Keith", pin="2468")[0], 429)
         self.assertEqual(self.pick(name="Keith", pin="2468")[0], 200)   # what it was refused never locks its address
 
+    def test_wrong_pins_follow_the_account_and_the_profile(self):
+        """From new devices of one account, each at an address of its own, then from another account."""
+        self.app.users.set_pin("Keith", "2468")
+        self.app.users.add("Kid", PASSWORD, "viewer")
+        self.app.users.set_pin("Kid", "1111")
+
+        def guess(user, pin, name="Keith"):
+            self.app.pin_fails.clear("127.0.0.1")
+            return self.pick(self.login(user)[1]["token"], name, pin=pin)[0]
+        self.assertEqual([guess("Sam", "1357") for _ in range(auth.FAIL_LIMIT)], [403] * auth.FAIL_LIMIT)
+        self.assertEqual(guess("Sam", "2468"), 429)
+        self.assertEqual(guess("Sam", "1111", "Kid"), 429)    # the account
+        self.assertEqual(guess("Mia", "2468"), 429)           # the profile
+        self.assertEqual(guess("Mia", "1111", "Kid"), 200)
+        self.assertEqual(self.pick(name="Keith", pin="2468")[0], 200)   # at home without a sign-in only the address counts
+
     def test_pins(self):
         users = self.app.users
         for pin in ("123", "123456789", "12a4", "", None, 1234, "\u0661\u0662\u0663\u0664", "1234\n"):
