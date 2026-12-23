@@ -157,6 +157,24 @@ class StoreTests(unittest.TestCase):
         ns["store_up"][0] = ((90, 6.0),)            # the source is far ahead: three at least
         self.assertEqual(ns["store_first"](), first + 5)
 
+    def test_the_playlist_never_starts_further_back_than_it_did(self):
+        ns, audio = self.ns, ("main", ['#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="E",URI="a.m3u8"'], "http://a/")
+        for n in range(12):
+            ns["store_seg"](n, 6.0, b"A", "main", n // 3)
+        first = ns["store_win"][0][0]
+        ns["store_up"][0], ns["store_mst"][0] = tuple((n, 6.0) for n in range(7, 13)), audio
+        self.assertEqual(ns["store_first"](), first + 7)
+        ns["store_mst"][0] = ("backup", [], "http://b/")            # a stream without separate audio
+        self.assertEqual(ns["store_first"](), first + 7)
+        ns["store_mst"][0], ns["store_up"][0] = audio, tuple((n, 6.0) for n in range(4, 13))
+        self.assertEqual(ns["store_first"](), first + 7)
+        again = load_store(self.dir)
+        again["SEGSTORE"] = self.dir
+        again["store_reconcile"](ns["store_win"], False, ns["store_next"][0], 0, "main", 3, None, ns["store_first"](), list(ns["store_ns"].items()))
+        self.assertEqual(again["store_first"](), first + 7)         # the engine restarted and has read nothing yet
+        again["store_mst"][0], again["store_up"][0] = audio, tuple((n, 6.0) for n in range(8, 14))
+        self.assertEqual(again["store_first"](), first + 8)
+
     def test_a_stream_is_new_until_one_of_its_segments_is_fetched(self):
         ns = self.ns
         self.fetch(ns, [("a", 5)], "a")

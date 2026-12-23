@@ -859,6 +859,7 @@ store_nos = {}          # path -> break number of the segments fetched lately (w
 store_mst = [None]      # (stream, its EXT-X-MEDIA lines, the address they are relative to): the session this process reads
 tgt = 10                # playlist target duration (the fetch loop refreshes it per read)
 store_ns = {}           # output seq -> the provider's number of the segment, for those in the window
+store_lo = [None]       # the furthest output seq the served playlist started at (persisted as "from"): it never goes back
 store_up = [()]         # (seq, duration) of the segments in the provider's playlist as last read
 STORE_MAX = 30          # stored segments kept (the reserve window the server advertises)
 
@@ -875,11 +876,12 @@ def store_first():
     keeps segments longer than the source lists them, and a player that finds a section whole in the video but not in the
     audio waits for the rest of the sound for good (Kodi 21). Three segments at least."""
     if not (store_mst[0] and store_win and any("TYPE=AUDIO" in x and "URI=" in x for x in store_mst[0][1])):
-        return None
+        return store_lo[0]
     listed, at = {n for n, _d in store_up[0]}, len(store_win)
     while at and store_ns.get(store_win[at - 1][0]) in listed:
         at -= 1
-    return store_win[max(min(at, len(store_win) - 3), 0)][0]
+    store_lo[0] = max(store_win[max(min(at, len(store_win) - 3), 0)][0], store_lo[0] or 0)
+    return store_lo[0]
 
 def store_put(name, data):
     """Write one file into the store; True only once it is on disk. A failure is logged once
@@ -1066,6 +1068,7 @@ def _store_reset_win():
     """Clear the stored window/listings after a new init is safely stored (init.mp4 stays)."""
     store_dseq[0] += store_marks()
     store_win.clear()
+    store_ns.clear()
     del store_held[:]       # their files go with the old timeline (store_gc below)
     store_init[0] = True
     store_gc(SEGSTORE, {"init.mp4"})
@@ -1078,7 +1081,7 @@ def store_clear():
     store_init[0] = False
     store_gc(SEGSTORE, set())
 
-def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0, resumed_src=None, resumed_sx=None, resumed_brk=None):
+def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0, resumed_src=None, resumed_sx=None, resumed_brk=None, resumed_lo=None, resumed_ns=None):
     """Reconcile this process's store with its resumed state at startup: adopt the resumed
     window (files named by output seq, init flag as saved) and delete every other file, so
     segments left by earlier processes cannot grow the store past STORE_MAX unbounded.
@@ -1087,7 +1090,7 @@ def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0, res
     began again at 0 froze its picture. shortcut: segments under a second long for a whole session would outrun the
     clock; carry the old count over too if a feed ever has them.
     resumed_src: the stream of the newest segment served, so going on with it is not marked as a break; resumed_sx: its
-    break number; resumed_brk: (the number of the newest segment fetched, its stream, store_nos)."""
+    break number; resumed_brk: (the number of the newest segment fetched, its stream, store_nos); resumed_lo, resumed_ns: store_lo and store_ns."""
     if not SEGSTORE:
         return
     try:
@@ -1115,6 +1118,9 @@ def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0, res
         store_sx[0] = resumed_sx
         store_brk[:] = resumed_brk[0], None, resumed_brk[1]
         store_nos.update(resumed_brk[2])
+    if win:
+        store_lo[0] = resumed_lo
+        store_ns.update((a, b) for a, b in resumed_ns or [])
     if gone:
         log("segment store: removed %d stale file(s) from earlier runs" % len(gone))
 
@@ -1181,7 +1187,7 @@ try:
         pk = max(1, int(j.get("pk", 1)))
         rstk = bool(j.get("stk")) and RST
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
-        resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"), j.get("ssrc"), j.get("sx"), j.get("brk"))
+        resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"), j.get("ssrc"), j.get("sx"), j.get("brk"), j.get("from"), j.get("ns"))
         log("resuming after an engine restart")
     if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3:
         AOUT[0] = tuple(j["aout"])   # the same DVR connection keeps its audio format (engine restart, hand switch)
@@ -1203,7 +1209,7 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "from": store_first(), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass

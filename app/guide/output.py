@@ -784,12 +784,15 @@ def lineup_split(config, lineup_id):
 def served_window(state):
     """The engine's state with the window the playlists list: from its "from" on, the breaks up to that segment in "dseq".
     The segments before it stay on disk for a player that still has them listed."""
-    start, segs = state.get("from"), state.get("segs") or []
-    kept = [e for e in segs if e[0] >= start] if isinstance(start, int) else []
-    if not kept:
+    try:
+        start, segs = state.get("from"), state.get("segs") or []
+        kept = [e for e in segs if e[0] >= start] if isinstance(start, int) else []
+        if not kept:
+            return state
+        gone = sum(e[2] for e in segs if len(e) > 2 and e[0] <= kept[0][0])
+        return {**state, "segs": [kept[0][:2]] + kept[1:], "dseq": (state.get("dseq") or 0) + gone}
+    except (TypeError, IndexError):     # broken: variant_playlist leaves out what is
         return state
-    gone = sum(e[2] for e in segs if len(e) > 2 and e[0] <= kept[0][0])
-    return {**state, "segs": [kept[0][:2]] + kept[1:], "dseq": (state.get("dseq") or 0) + gone}
 
 
 def variant_playlist(state, query=""):
