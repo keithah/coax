@@ -83,6 +83,7 @@ XC_LIVE = r"/live/([^/]{1,200})/([^/]{1,200})/(\d+)(?:\.ts)?"
 DRM_LICENSE = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/license"   # a player's raw key request, no change
 # Where a media token (t=) counts, each form in full: "/stream/x/../../index.html" is the web UI.
 MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/init\.mp4|/media/" + renditions.NAME + ")"
+DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
                "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve")
@@ -1424,7 +1425,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_client_epg", "viewer"),
         ("GET", r"/client/v1/channels/([0-9]{1,10})/media-token", "h_client_media_token", "viewer"),
         ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
-        ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
+        ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest(\.mpd)?", "h_client_drm_manifest", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/fairplay/certificate", "h_client_drm_certificate", "viewer"),
         ("POST", DRM_LICENSE, "h_client_drm_license", "viewer"),
         ("GET", r"/api/audit", "h_audit", "admin"),
@@ -1683,11 +1684,12 @@ class Handler(BaseHTTPRequestHandler):
     def _media_device(self):
         """The device whose t= this stream address carries, or None. One that is not valid counts as none, so at home
         the stream plays on as for any machine."""
-        at = re.fullmatch(MEDIA_PATH, urllib.parse.urlsplit(self.path).path)
+        path = urllib.parse.urlsplit(self.path).path
+        at, mpd = re.fullmatch(MEDIA_PATH, path), re.fullmatch(DRM_MPD, path)
         token = self.query.get("t")
-        if not at or not token or self.command not in ("GET", "HEAD"):
+        if not (at or mpd) or not token or self.command not in ("GET", "HEAD"):
             return None
-        found = clientapi.media_device(self.app.identity["key"], token, at.group(1))
+        found = clientapi.media_device(self.app.identity["key"], token, at.group(1) if at else "drm/" + mpd.group(1))
         device = found and next((d for d in self.app.devices.list() if d["id"] == found[0]), None)
         if not device or not authmod.role_at_least(self.app.users.role(device["user"]), "viewer") \
                 or not self.app.media_uses.allow(token, found[1]):
@@ -2450,8 +2452,10 @@ class Handler(BaseHTTPRequestHandler):
         self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
 
     # A relay failure answers 424, not 502: Cloudflare puts its own page over a 502, and the app never sees why.
-    def h_client_drm_manifest(self, uid, system):
-        if self.query.get("as", "json") != "json":
+    def h_client_drm_manifest(self, uid, system, own):
+        """A redirect to the manifest (with as=json its address in a 200). One FastChannels serves itself is answered
+        at coax's own .mpd address: a player asks for that without the device's token, so the address carries a t=."""
+        if not own and self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
         channel, provider, _entry, found = self._drm_source(uid, system)
         try:
@@ -2459,6 +2463,11 @@ class Handler(BaseHTTPRequestHandler):
         except drmrelay.RelayError as exc:
             raise ApiError(424, str(exc))
         self._drm_play(uid, channel, system)
+        if isinstance(url, bytes):
+            if own:
+                return self._send_bytes(200, url, "application/dash+xml", {"Cache-Control": "no-store"})
+            token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
+            url = "%s/client/v1/drm/%s/%s/manifest.mpd%s" % (self._xc_base(), uid, system, "?t=" + token if token else "")
         if "as" in self.query:   # for a client that cannot read where a redirect leads
             return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})

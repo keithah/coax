@@ -25,6 +25,11 @@ WIDEVINE = {"license_type": "widevine", "xmltv_id": "src.9", "preview_url": "/pl
             "license_url": "/play/src/license/9", "license_headers": {"X-Source-Secret": "s"}}
 
 
+MPD = (b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><BaseURL>https://8.8.8.8/live/</BaseURL><AdaptationSet>'
+       b'<SegmentTemplate initialization="https://8.8.8.8/i.mp4" media="https://8.8.8.8/$Number$.m4s"/>'
+       b'<Representation id="v"/></AdaptationSet></Period></MPD>')
+
+
 class RelayCase(ClientApiCase, PvrChannelsCase):
     def setUp(self):
         super().setUp()
@@ -171,6 +176,53 @@ class RelayTests(RelayCase):
             self.assertEqual([s["drm"]["type"] for s in row["streams"]], ["fairplay"])
             self.assertEqual((self.drm("/3/widevine/manifest")[0], self.drm("/3/widevine/license", KEY_REQUEST)[0]), (404, 404))
             self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+
+    def self_served(self, mpd):
+        """A channel whose DASH manifest FastChannels serves itself, as the pairing probe stores it."""
+        self.resolve(WIDEVINE, manifest_own=True)
+        self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, mpd))
+        self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
+
+    def get(self, location, **headers):
+        """(status, content type, body) of an address coax redirected to, as a player that sends no token."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(conn.close)
+        conn.request("GET", location[location.index("/client/"):], headers=headers)
+        response = conn.getresponse()
+        return response.status, response.getheader("Content-Type"), response.read()
+
+    def test_a_self_contained_dash_manifest_is_served_by_coax(self):
+        self.self_served(MPD)
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        self.assertEqual([s["drm"]["type"] for s in row["streams"] if "drm" in s], ["widevine"])
+        with remote():
+            status, _, location = self.drm("/3/widevine/manifest")
+            self.assertEqual(status, 302)
+            self.assertTrue(location.startswith("http://coax:7780/client/v1/drm/3/widevine/manifest.mpd?t="), location)
+            self.assertEqual(self.get(location), (200, "application/dash+xml", MPD))
+            # The address is for this channel only, and needs its token away from home.
+            self.assertEqual(self.get(location.replace("/drm/3/", "/drm/2/"))[0], 401)
+            self.assertEqual(self.get(location.partition("?")[0])[0], 401)
+        self.assertEqual([r["channel"] != "" for r in self.rows()], [True])
+
+    def test_at_home_without_an_account_the_address_has_no_token(self):
+        self.self_served(MPD)
+        self.app.users = auth.Users(tempfile.mkdtemp(dir=self.dir))
+        status, _, location = self.drm("/3/widevine/manifest", token=False)
+        self.assertEqual((status, location), (302, "http://coax:7780/client/v1/drm/3/widevine/manifest.mpd"))
+        self.assertEqual(self.get(location), (200, "application/dash+xml", MPD))
+
+    def test_a_dash_manifest_that_needs_fastchannels_is_refused(self):
+        period = b'<Period><AdaptationSet><Representation id="v">%s</Representation></AdaptationSet></Period>'
+        for inside in (b'<SegmentTemplate media="seg/$Number$.m4s"/>',      # relative: the player would ask coax
+                       b'<SegmentTemplate media="http://192.168.1.5/$Number$.m4s"/>',   # not reachable from away
+                       b'<SegmentBase indexRange="0-99"/>',                 # the manifest's own address is the file
+                       b'<BaseURL>/proxy/</BaseURL>'):
+            self.self_served(b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">' + period % inside + b"</MPD>")
+            self.assertStep(self.drm("/3/widevine/manifest"), 424, "manifest: FastChannels answered HTTP 200")
+        for body in (b"#EXTM3U\n", b"<html/>", b"<MPD"):
+            self.self_served(body)
+            self.assertStep(self.drm("/3/widevine/manifest"), 424, "manifest: FastChannels answered HTTP 200")
 
     def test_a_manifest_fastchannels_serves_itself_is_not_named(self):
         cdn = FakeProvider()

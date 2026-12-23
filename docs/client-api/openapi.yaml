@@ -483,6 +483,8 @@ paths:
       summary: Where the source's encrypted manifest is.
       description: |
         The three DRM addresses come ready made in a channel's `streams`. The video goes from the source to the player.
+        A DASH manifest the source's server makes itself is passed on by coax: `Location` is then coax's own
+        `manifest.mpd`, with a `t=` for a signed-in device.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
         - {$ref: "#/components/parameters/System"}
@@ -503,10 +505,27 @@ paths:
                 properties:
                   location: {type: string}
         "302":
-          description: Go to `Location`, always an address on the public internet. Do not send it the device's token.
+          description: Go to `Location`, an address on the public internet or coax's own `manifest.mpd`. Do not send it the device's token.
           headers:
             Location: {schema: {type: string}}
         "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/NoDrm"}
+        "424": {$ref: "#/components/responses/DrmStep"}
+  /client/v1/drm/{uid}/{system}/manifest.mpd:
+    get:
+      summary: A DASH manifest passed on by coax.
+      description: Only ever reached from the redirect of `manifest`; `t=` stands for the device's token.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+        - {$ref: "#/components/parameters/System"}
+        - {name: t, in: query, required: false, schema: {type: string}}
+      responses:
+        "200":
+          description: The MPD. Every address in it is complete.
+          content:
+            application/dash+xml: {schema: {type: string}}
+        "302": {description: The source redirects again.}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
         "424": {$ref: "#/components/responses/DrmStep"}
