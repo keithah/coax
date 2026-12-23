@@ -1871,6 +1871,23 @@ class HlsServingTests(unittest.TestCase):
                 json.dump({"segs": [[7, 6.0]], "t": time.time() - (time.monotonic() - session.spawned_at) - age}, f)
             self.assertEqual(bool(h.loop_state(1, 0).get("segs")), served)
 
+    def test_the_tune_after_an_engine_died_goes_on_where_it_was(self):
+        h, _ = make(hls_config([("fc", "x"), ("fc", "y")], lines=(0, 0)))
+        self.addCleanup(h.shutdown)
+        envs, real = [], hubmod.subprocess.Popen
+        with mock.patch.object(hubmod.subprocess, "Popen", lambda cmd, **kw: envs.append(kw["env"]) or real(cmd, **kw)):
+            first, _ = h.hls_session("uuid-1", "ip", "ua")
+            first.proc.kill()
+            self.assertTrue(wait_for(lambda: first.closed, 5))
+            self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))   # after the wait of 1 s
+            second, _ = h.hls_session("uuid-1", "ip", "ua")
+            second.cur_key = ("fc", "y")   # switched by hand: the next tune plays x again, not from y's place
+            second.proc.kill()
+            self.assertTrue(wait_for(lambda: second.closed, 5))
+            self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 8))
+        self.assertEqual([(e.get("COAX_RESTART"), e.get("COAX_NEWSTREAM")) for e in envs],
+                         [(None, None), ("1", None), ("1", "1")])
+
     def test_any_instance_can_serve_hls(self):
         # A TS viewer already holds instance 0 on a free second line: the HLS tune lands on
         # instance 1 and must serve (per-instance store), not report the stream limit.

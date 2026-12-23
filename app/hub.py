@@ -992,7 +992,7 @@ class Hub:
         with self._lock:
             died = self.__dict__.setdefault("_hls_died", {})
             n = died.get(str(session.uuid), (0, 0.0))[0] + 1 if time.monotonic() - began < 60 else 1
-            died[str(session.uuid)] = (n, time.monotonic() + min(15.0, 2.0 ** (n - 1)))
+            died[str(session.uuid)] = (n, time.monotonic() + min(15.0, 2.0 ** (n - 1)), session.cur_key)
         try:
             self._health("problem", session.channel_id, session.cur_key, "dead")
         except Exception:  # noqa: BLE001
@@ -1089,6 +1089,13 @@ class Hub:
             return None, False
         if session is not None:
             session.hls_last_seen = time.time()   # before the spawn: it is what puts the engine in store mode
+            with self._lock:
+                died = self.__dict__.setdefault("_hls_died", {}).get(str(uuid))
+            if died and time.monotonic() - died[1] < 60:
+                # The player of the engine that died is still there: go on where that one was, as COAX_RESTART says.
+                # Without it an engine started over 4 s later joined a minute back, and the player's clock ran backwards.
+                session.spawns = 1
+                session.fresh = died[2] != session.cur_key   # another stream: only the window goes on, not the place in it
             self._ensure_started(session)
             self._prune_segstore(uuid, getattr(session, "instance", 0))
         return session, full

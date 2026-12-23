@@ -307,7 +307,8 @@ coax's own master playlist over one variant, served from the engine's segment st
   `EXT-X-DISCONTINUITY-SEQUENCE` from the state's `dseq` (marks that left the window).
 - **Nothing reads the engine's output**, so `_watch_hls_engine` waits on the process: an exit after a Switch
   (`fresh`) starts the next engine, any other exit closes the session and a later fetch tunes again, after a wait
-  that doubles to 15 s while engines die within a minute (`_hls_died`; the player asks every second or two).
+  that doubles to 15 s while engines die within a minute (`_hls_died`; the player asks every second or two). That
+  tune's engine gets `COAX_RESTART`, so it goes on where the dead one was.
 - **One tune per channel at a time** (`_hls_gates`): the master and the variant are asked for together, and the
   second fetch waits for the first's session. A Switch to a stream that only plays as MPEG-TS is refused.
 - The upstream master is read only for its `EXT-X-MEDIA` lines, through `providers.net.get` (user agent, route,
