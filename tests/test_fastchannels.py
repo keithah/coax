@@ -959,10 +959,15 @@ class ResolveTests(unittest.TestCase):
         self.serve_preview(channel=self.FAIRPLAY)
         self.serve_manifest(body=self.FP_M3U8)
         fastchannels.resolve(self.provider, "2709")
+        with fastchannels.state_lock("p9"):
+            state = fastchannels.load_state("p9")
+            state["resolved"]["2709"]["widevine"] = {"license_url": "/w"}
+            fastchannels.save_state("p9", state)
         with patch.object(fastchannels, "_manifest_paired",
                                return_value=(fastchannels._TRANSIENT, set(), "hls", False)):
             self.serve_preview()        # the later preview names no FairPlay field at all
             got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["widevine"], {"license_url": "/w"})   # what is beside it survives too
         block = fastchannels._catalog_drm(self.fake.url, got)
         self.assertEqual(block["license_type"], "fairplay")
         self.assertEqual({k: block.get(k) for k in self.FAIRPLAY}, self.FAIRPLAY)
@@ -1027,8 +1032,20 @@ class ResolveTests(unittest.TestCase):
             state["resolved"]["2709"]["widevine_at"] -= by
             fastchannels.save_state("p9", state)
 
+    def test_what_is_no_widevine_stream(self):
+        def answer(channel=None, **top):
+            self.serve_preview(channel=channel, **top)
+            return self.fake.routes[self.PATH][0]
+        for second in ((404, {}, b""), answer({"license_type": "fairplay"}), answer({"license_url": None}), answer(preview_url=None)):
+            self.serve_both(second)
+            got = fastchannels.resolve(self.provider, "2709")
+            self.assertEqual((got["license_type"], got["widevine"]), ("fairplay", {}))
+            self.assertTrue(fastchannels.widevine_known(got))
+            self.age_widevine()
+
+    @patch("app.providers.net.sleep", new=lambda seconds: None)
     def test_no_answer_about_widevine_keeps_what_was_known(self):
-        self.serve_both((404, {}, b""))
+        self.serve_both((503, {}, b""))
         self.assertNotIn("widevine", fastchannels.resolve(self.provider, "2709"))
         self.serve_both()
         known = fastchannels.resolve(self.provider, "2709")
@@ -1037,7 +1054,7 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(fastchannels.resolve(self.provider, "2709")["widevine"], known["widevine"])
         self.assertEqual(len(self.previews()), 1)   # known: not asked again
         self.age_widevine()
-        self.serve_both((404, {}, b""))
+        self.serve_both((503, {}, b""))
         got = fastchannels.resolve(self.provider, "2709")
         self.assertEqual(got["widevine"], known["widevine"])
         self.assertFalse(fastchannels.widevine_known(got))   # kept, and asked for again

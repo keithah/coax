@@ -998,8 +998,8 @@ def _widevine_beside(provider, path):
     try:
         data = _get_json(provider, path, "FastChannels preview", params={"detect": 0},
                          deadline=time.monotonic() + DRM_PAIR_DEADLINE)
-    except ProviderError:
-        return None
+    except ProviderError as exc:
+        return {} if _paired_status(exc) in _DEFINITE_STATUSES else None
     if not isinstance(data, dict):
         return None
     channel = data.get("channel") if isinstance(data.get("channel"), dict) else {}
@@ -1141,7 +1141,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
         if gen is not None and gen != resets(provider.get("id")):
             return entry
         state = load_state(provider.get("id"))
-        if fairplay:   # not asked: what is stored now, a sync may have asked meanwhile
+        if fairplay or has_fairplay(entry):   # not asked: what is stored now, a sync may have asked meanwhile
             prior = state["resolved"].get(fc_id) or {}
             entry.update(beside or {key: prior[key] for key in ("widevine", "widevine_at") if key in prior})
         state["resolved"][fc_id] = entry

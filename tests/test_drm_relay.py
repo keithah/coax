@@ -145,9 +145,12 @@ class RelayTests(RelayCase):
             self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
             self.assertEqual([(r["key"], r["headers"].get("X-Source-Secret")) for r in self.fake.requests],
                              [(FP + ".m3u8", None), (FP + "/license", None), ("/play/src/9.mpd", None), ("/play/src/license/9", "s")])
-        self.resolve(FAIRPLAY, widevine={})
-        self.assertEqual(self.drm("/3/widevine/manifest")[0], 404)
-        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        for widevine in ({}, dict(beside, manifest_own=True)):   # none, or one the relay cannot pass on
+            self.resolve(FAIRPLAY, widevine=widevine)
+            row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+            self.assertEqual([s["drm"]["type"] for s in row["streams"]], ["fairplay"])
+            self.assertEqual((self.drm("/3/widevine/manifest")[0], self.drm("/3/widevine/license", KEY_REQUEST)[0]), (404, 404))
+            self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
 
     def test_a_manifest_fastchannels_serves_itself_is_not_named(self):
         cdn = FakeProvider()
