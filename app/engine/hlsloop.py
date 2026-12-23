@@ -1081,7 +1081,7 @@ def store_clear():
     store_init[0] = False
     store_gc(SEGSTORE, set())
 
-def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0, resumed_src=None, resumed_sx=None, resumed_brk=None, resumed_lo=None, resumed_ns=None):
+def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0, resumed_src=None, resumed_sx=None, resumed_brk=None, resumed_lo=None, resumed_ns=None, same=None):
     """Reconcile this process's store with its resumed state at startup: adopt the resumed
     window (files named by output seq, init flag as saved) and delete every other file, so
     segments left by earlier processes cannot grow the store past STORE_MAX unbounded.
@@ -1090,9 +1090,14 @@ def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0, res
     began again at 0 froze its picture. shortcut: segments under a second long for a whole session would outrun the
     clock; carry the old count over too if a feed ever has them.
     resumed_src: the stream of the newest segment served, so going on with it is not marked as a break; resumed_sx: its
-    break number; resumed_brk: (the number of the newest segment fetched, its stream, store_nos); resumed_lo, resumed_ns: store_lo and store_ns."""
+    break number; resumed_brk: (the number of the newest segment fetched, its stream, store_nos); resumed_lo, resumed_ns: store_lo and store_ns.
+    same: (old, new) address of one stream, which another line's login changes: it is no other stream."""
     if not SEGSTORE:
         return
+    if same and resumed_src == same[0]:
+        resumed_src = same[1]
+    if same and resumed_brk and resumed_brk[1] == same[0]:
+        resumed_brk = [resumed_brk[0], same[1], resumed_brk[2]]
     try:
         win = [[int(e[0]), float(e[1])] + ([int(e[2])] if len(e) > 2 else []) for e in (resumed_win or [])]
     except (TypeError, ValueError, IndexError):
@@ -1153,6 +1158,7 @@ def newer(o, x):
         return None
 XJ = newer(st, st.replace("/tmp/hlsloop-", "/tmp/tsloop-", 1)) if os.environ.get("COAX_NEWSTREAM") else None
 resumed_store = None   # store_reconcile's arguments from the state file this process resumes, if it does
+resumed_same = None    # (its address then, now) of the stream that goes on, when it is restarted on another line
 try:
     j = XJ or json.load(open(st))
     if XJ:
@@ -1188,6 +1194,8 @@ try:
         rstk = bool(j.get("stk")) and RST
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
         resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"), j.get("ssrc"), j.get("sx"), j.get("brk"), j.get("from"), j.get("ns"))
+        if RST and not os.environ.get("COAX_NEWSTREAM") and j.get("src") != src:
+            resumed_same = (j.get("cur"), src)   # the hub says it is the stream that played: only the login in its address changed
         log("resuming after an engine restart")
     if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3:
         AOUT[0] = tuple(j["aout"])   # the same DVR connection keeps its audio format (engine restart, hand switch)
@@ -1198,7 +1206,7 @@ if SEGSTORE:
     # Adopt the resumed window (if any) and delete every other file a previous process left:
     # eviction alone only ever removes what this process tracked.
     try:
-        store_reconcile(*(resumed_store or ([], False, 0)))
+        store_reconcile(*(resumed_store or ([], False, 0)), same=resumed_same)
     except Exception as e:  # noqa: BLE001 - reconciliation must never stop the loop starting
         log("segment store reconcile failed (%s); continuing with an empty store" % e)
         store_win.clear()

@@ -87,6 +87,16 @@ class StoreTests(unittest.TestCase):
             ns["store_seg"](500, 6.0, b"A", stream)
             self.assertEqual(ns["store_win"][-1], [42, 6.0] + marks)
 
+    def test_a_restart_on_another_line_is_no_break(self):
+        # Each line has its own login in the stream's address.
+        # "main": the engine died after a failover, before it served the backup.
+        for served, expected in (("line a", ([False], 0)), ("main", ([1], 1))):
+            ns = load_store(self.dir)
+            ns["SEGSTORE"] = self.dir
+            ns["store_reconcile"]([[40, 6.0], [41, 6.0]], False, 42, 0, served, 5, [5, served, {"p1": 5}], None, [],
+                                  same=("line a", "line b"))
+            self.assertEqual(self.fetch(ns, [("p1", 5), ("p2", 5)], ["p2"], "line b"), expected)
+
     def fetch(self, ns, rows, new, stream="main"):
         """Fetch and serve the segments of `rows` ((path, break number in the playlist)) named in `new`."""
         segs = [{"n": n, "p": p, "x": x} for n, (p, x) in enumerate(rows)]
