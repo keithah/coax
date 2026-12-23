@@ -1014,7 +1014,10 @@ def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0):
     """Reconcile this process's store with its resumed state at startup: adopt the resumed
     window (files named by output seq, init flag as saved) and delete every other file, so
     segments left by earlier processes cannot grow the store past STORE_MAX unbounded.
-    Without a resumed window everything on disk is stale and goes."""
+    Without a resumed window everything on disk is stale and goes, and the output seqs start at the clock: a
+    player still on the last session's playlist only takes a segment numbered past the one it has, so a count that
+    began again at 0 froze its picture. shortcut: segments under a second long for a whole session would outrun the
+    clock; carry the old count over too if a feed ever has them."""
     if not SEGSTORE:
         return
     try:
@@ -1029,8 +1032,7 @@ def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0):
         nxt = int(resumed_next)
     except (TypeError, ValueError):
         nxt = 0
-    if win:
-        nxt = max(nxt, max(e[0] for e in win) + 1)
+    nxt = max(nxt, max(e[0] for e in win) + 1 if win else int(time.time()))
     keep = {"%d.ts" % e[0] for e in win}
     if resumed_init:
         keep.add("init.mp4")
@@ -1114,14 +1116,13 @@ hasseq = True
 if SEGSTORE:
     # Adopt the resumed window (if any) and delete every other file a previous process left:
     # eviction alone only ever removes what this process tracked.
-    _r = resumed_store or ([], False, 0, 0)
     try:
-        store_reconcile(_r[0], _r[1], _r[2], _r[3])
+        store_reconcile(*(resumed_store or ([], False, 0)))
     except Exception as e:  # noqa: BLE001 - reconciliation must never stop the loop starting
         log("segment store reconcile failed (%s); continuing with an empty store" % e)
         store_win.clear()
         store_init[0] = False
-        store_next[0] = 0
+        store_next[0] = int(time.time())
 
 def save():
     try:

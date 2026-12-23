@@ -919,11 +919,17 @@ class Hub:
 
     def loop_state(self, channel_id, instance=0):
         """That session instance's latest published state dict (its segment window lives there),
-        or {} when its loop has published nothing yet."""
+        or {} when its loop has published nothing yet: a file older than the session's engine is the last session's,
+        whose segments the new engine may be deleting (a player that came back took their numbers and froze)."""
         try:
             with open(self.loop_state_path(channel_id, instance), encoding="utf-8") as f:
                 state = json.load(f)
             if not isinstance(state, dict):
+                return {}
+            with self._lock:
+                spawned = next((s.spawned_at for s in self._sessions if not s.closed and s.instance == int(instance or 0)
+                                and str(s.channel_id) == str(channel_id)), None)
+            if spawned is not None and time.time() - state["t"] > time.monotonic() - spawned:
                 return {}
             if not isinstance(state.get("segs"), list):
                 state = dict(state, segs=[])   # a corrupt state file degrades to no window

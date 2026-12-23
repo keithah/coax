@@ -298,6 +298,9 @@ coax's own master playlist over one variant, served from the engine's segment st
   less than `store_lead()` ahead of real time (three target durations, at least 6 s). What is held is the reserve,
   so the reserve figure and the switching rules mean what they mean for MPEG-TS. Channels DVR holds about 6 s
   and plays at the newest segment: a window that advanced at fetch speed had no reserve.
+- **Output numbers never go back.** A player only takes a segment numbered past the one it has, so an engine that
+  resumes no window starts at the clock (`store_reconcile`), never at 0, and `hub.loop_state` ignores a state file
+  older than the session's engine (the last session's window).
 - **A failover is a discontinuity.** A segment of another stream, or the first after an engine restart, is stored
   as `[outseq, duration, 1]`; `output.variant_playlist` writes `EXT-X-DISCONTINUITY` before it and
   `EXT-X-DISCONTINUITY-SEQUENCE` from the state's `dseq` (marks that left the window).

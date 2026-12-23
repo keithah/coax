@@ -1,6 +1,8 @@
 """Tests for the ah4c-style hub: one DVR connection, one engine, one line slot."""
 
+import json
 import os
+import tempfile
 import threading
 import time
 import unittest
@@ -1854,6 +1856,20 @@ class HlsServingTests(unittest.TestCase):
         self.assertNotIn("~", os.path.basename(h.loop_state_path(9)))
         self.assertTrue(h.loop_state_path(9, 2).endswith("~2.json"))
         self.assertEqual(h.loop_state(424242, 0), {})   # nothing published for this channel:id
+
+    def test_the_last_sessions_window_is_not_served(self):
+        cfg = hls_config([("fc", "x")], lines=(0, 0))
+        h, _ = make(cfg)
+        self.addCleanup(h.shutdown)
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "state.json")
+        h.loop_state_path = lambda *a: path
+        for age, served in ((5.0, False), (-0.5, True)):   # written before, then after the engine started
+            with open(path, "w") as f:
+                json.dump({"segs": [[7, 6.0]], "t": time.time() - (time.monotonic() - session.spawned_at) - age}, f)
+            self.assertEqual(bool(h.loop_state(1, 0).get("segs")), served)
 
     def test_any_instance_can_serve_hls(self):
         # A TS viewer already holds instance 0 on a free second line: the HLS tune lands on

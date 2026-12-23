@@ -9,7 +9,9 @@ resume) is covered by the serving-layer tests in test_hdhomerun.py.
 import os
 import re
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "..", "app", "engine", "hlsloop.py")
@@ -21,7 +23,7 @@ def load_store(segstore):
     end = src.index("last = None", start)
     code = src[start:end]
     # The section reads its dir from SEGSTORE and logs through log(); provide both.
-    ns = {"os": os, "SEGSTORE": segstore, "log": lambda _m: None}
+    ns = {"os": os, "time": time, "SEGSTORE": segstore, "log": lambda _m: None}
     # HLS serving off unless the test opts in: default namespace has no SEGSTORE use until set.
     exec(code, ns)
     return ns
@@ -73,6 +75,19 @@ class StoreTests(unittest.TestCase):
         self.assertEqual((len(fresh["store_win"][-1]), fresh["store_dseq"][0]), (3, 1))
         fresh["store_seg"](50, 6.0, b"C", "backup")
         self.assertEqual(len(fresh["store_win"][-1]), 3)
+
+    def test_a_cold_start_never_numbers_below_the_last_session(self):
+        # A player still on the last session's playlist waits for a number past the one it has.
+        ns = self.ns
+        ns["store_reconcile"]([], False, 0)
+        first = ns["store_seg"](1, 6.0, b"A", "main")
+        with mock.patch("time.time", return_value=time.time() + 60):
+            again = load_store(self.dir)
+            again["SEGSTORE"] = self.dir
+            again["store_reconcile"]([], False, 0)
+        self.assertGreater(again["store_seg"](1, 6.0, b"A", "main"), first + 9)   # 60 s of 6 s segments
+        again["store_reconcile"]([], False, first + 1000)   # resumed right after a new init had emptied the window
+        self.assertEqual(again["store_next"][0], first + 1000)
 
     def test_held_segments_are_served_only_when_published(self):
         # The fetch loop holds a segment on disk; the writer publishes it at real-time pace. What is held is the
