@@ -283,12 +283,13 @@ class NamesTests(unittest.TestCase):
         names = renditions.Names(KEY)
         name = names.name("u1", "http://a/x.m3u8", ORIGIN, "m3u8")
         text = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:50\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n"
-                "#EXTINF:6,\n0.ts\n#EXTINF:6,\n1.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:6,\n2.ts\n#EXTINF:6,\n3.ts\n")
+                "#EXT-X-PROGRAM-DATE-TIME:2026-12-23T15:18:24.801Z\n#EXTINF:6,\n0.ts\n#EXTINF:6,\n1.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:6,\n2.ts\n#EXTINF:6,\n3.ts\n")
 
         def shape(start):
             text_ = names.playlist("u1", name, text, "http://a/x.m3u8", ORIGIN, "", 0.0, start)
             return "".join({"#EXT-X-DISCONTINUITY": "|"}.get(line, "." if line[0] != "#" else "k" if "-KEY" in line else "")
                            for line in text_.splitlines()), re.findall(r"SEQUENCE:(\d+)", text_)
+        self.assertNotIn("DATE", names.playlist("u1", name, text, "http://a/x.m3u8", ORIGIN))   # the video has none
         self.assertEqual(shape(None), ("k..|..", ["4", "50"]))
         self.assertEqual(shape(4), ("k..|..", ["4", "50"]))
         self.assertEqual(shape(2), ("||k..|..", ["2", "50"]))   # the video still lists two breaks more
