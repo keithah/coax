@@ -2397,12 +2397,13 @@ class Handler(BaseHTTPRequestHandler):
     def _drm_play(self, uid, channel, system):
         self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
 
+    # A relay failure answers 424, not 502: Cloudflare puts its own page over a 502, and the app never sees why.
     def h_client_drm_manifest(self, uid, system):
         channel, provider, _entry, found = self._drm_source(uid, system)
         try:
             url = self.app.drm.manifest(provider, found)
         except drmrelay.RelayError as exc:
-            raise ApiError(502, str(exc))
+            raise ApiError(424, str(exc))
         self._drm_play(uid, channel, system)
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
 
@@ -2411,7 +2412,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self.app.drm.certificate(provider, entry, found)
         except drmrelay.RelayError as exc:
-            raise ApiError(502, str(exc))
+            raise ApiError(424, str(exc))
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
     def h_client_drm_license(self, uid, system):
@@ -2426,7 +2427,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self.app.drm.license(provider, found, key_request)
         except drmrelay.RelayError as exc:
-            raise ApiError(502, str(exc))
+            raise ApiError(424, str(exc))
         self._drm_play(uid, channel, system)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
