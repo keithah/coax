@@ -108,13 +108,17 @@ def relay_drm(provider, entry):
     """{"fairplay": (kind, drm block), "widevine": ...}: the key systems coax's DRM relay can play a channel with, from
     its "resolved" entry in the FastChannels state, FairPlay first. The blocks still name the source's addresses.
 
-    A source with both systems is stored as Widevine beside the FairPlay fields. FastChannels names a certificate only
+    A source with both systems has its Widevine stream under "widevine", or is stored as Widevine beside the FairPlay
+    fields when one manifest carries both. FastChannels names a certificate only
     for a channel with a FairPlay variant, which is always HLS, also when the captured manifest is DASH."""
     fastchannels = importlib.import_module("app.providers.fastchannels")
     stored = str(entry.get("license_type") or "").strip().lower()
     out = {}
-    for system in {"fairplay": ("fairplay",), "widevine": ("fairplay", "widevine")}.get(stored, ()):
-        stream = {"drm": fastchannels._catalog_drm(fastchannels.base(provider), dict(entry, license_type=system))}
+    sources = {s: entry for s in {"fairplay": ("fairplay",), "widevine": ("fairplay", "widevine")}.get(stored, ())}
+    if entry.get("widevine"):
+        sources["widevine"] = entry["widevine"]
+    for system, source in sources.items():
+        stream = {"drm": fastchannels._catalog_drm(fastchannels.base(provider), dict(source, license_type=system))}
         complete = _complete_drm(stream)
         if complete is not None:
             out[system] = ("hls" if system == "fairplay" else _drm_kind(stream, complete[0]), complete[1])

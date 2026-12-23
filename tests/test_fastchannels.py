@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -975,6 +976,54 @@ class ResolveTests(unittest.TestCase):
         block = fastchannels._catalog_drm(self.fake.url, got)
         self.assertEqual(block["license_type"], "widevine")
         self.assertFalse(set(block) & set(self.FAIRPLAY))
+
+    def serve_both(self, *second):
+        """FC as it answers for a source with both systems: fairplay=1 puts FairPlay's addresses in Widevine's place."""
+        def answer(preview, license_url, **channel):
+            return 200, {"Content-Type": "application/json"}, json.dumps({
+                "play_url": "/play/bridge/x.ts", "preview_url": preview,
+                "channel": dict({"source_name": "drm_src", "source_channel_id": "x1", "license_url": license_url},
+                                **channel)}).encode()
+        self.fake.set(self.PATH, answer("/play/src/x/fairplay.m3u8", "/play/src/fairplay/license", license_type="fairplay",
+                                        **self.FAIRPLAY),
+                      *(second or (answer("/preview/drm/x.m3u8", "/play/src/license", custom_headers={"X-H": "1"}),)))
+        self.fake.set("/play/src/x/fairplay.m3u8", (200, {}, self.FP_M3U8.encode()))
+        self.serve_manifest(body=self.WV_M3U8)
+
+    def test_a_source_with_both_systems_keeps_both(self):
+        self.serve_both()
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual((got["license_type"], got["preview_url"], got["license_url"]),
+                         ("fairplay", "/play/src/x/fairplay.m3u8", "/play/src/fairplay/license"))
+        self.assertEqual(got["widevine"], {"license_type": "widevine", "preview_url": "/preview/drm/x.m3u8",
+                                           "license_url": "/play/src/license", "custom_headers": {"X-H": "1"},
+                                           "manifest_own": True})
+        self.assertEqual([r["query"] for r in self.previews()], [{"detect": "0", "fairplay": "1"}, {"detect": "0"}])
+        self.assertEqual([r for r in self.fake.requests if r["key"] == "/play/bridge/x.ts"], [])   # never starts a play
+
+    def test_no_widevine_beside_fairplay_is_remembered(self):
+        for body in (self.FP_M3U8, "#EXTM3U\n#EXTINF:6,\n/seg/x.ts\n"):
+            self.serve_both()
+            self.serve_manifest(body=body)
+            got = fastchannels.resolve(self.provider, "2709")
+            self.assertEqual((got["license_type"], got["widevine"]), ("fairplay", {}))
+        self.serve_preview()   # no FairPlay: FC is asked once
+        self.serve_manifest(body=self.WV_M3U8)
+        self.fake.requests.clear()
+        self.assertNotIn("widevine", fastchannels.resolve(self.provider, "2709"))
+        self.assertEqual(len(self.previews()), 1)
+
+    def test_no_answer_about_widevine_keeps_what_was_known(self):
+        self.serve_both((404, {}, b""))
+        self.assertNotIn("widevine", fastchannels.resolve(self.provider, "2709"))
+        self.serve_both()
+        known = fastchannels.resolve(self.provider, "2709")["widevine"]
+        self.serve_both((404, {}, b""))
+        self.assertEqual(fastchannels.resolve(self.provider, "2709")["widevine"], known)
+        self.serve_both()
+        with patch.object(fastchannels, "_widevine_beside", side_effect=AssertionError("a tune waits for it")):
+            got = fastchannels.resolve(self.provider, "2709", deadline=time.monotonic() + 3)
+        self.assertEqual(got["widevine"], known)
 
     def test_resolve_follows_an_hls_master_to_its_first_variant(self):
         self.serve_preview()

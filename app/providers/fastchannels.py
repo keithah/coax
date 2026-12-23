@@ -13,6 +13,8 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
                         "preview_url", "license_url", "license_type" (an explicit value or Widevine derived
                         from the manifest's key system), "manifest_kind" ("dash" when the manifest is DASH),
                         "manifest_own" (true when FC serves the manifest itself: the DRM relay plays no such channel),
+                        "widevine" (beside FairPlay's fields: the same fields of the source's Widevine stream, {} when it
+                        has none, missing when FC could not be asked yet),
                         "license_headers"/"custom_headers", "drm_unfetchable": true when the preview's manifest
                         candidate did not answer anonymously as a DRM playlist}},
    "owned": [fc_id], "in_use": [fc_id],
@@ -966,6 +968,50 @@ def _manifest_paired(provider, url, deadline):
     return (_PAIRED if types else _UNFETCHABLE), types, "hls", own
 
 
+def has_fairplay(entry):
+    """Whether a resolved entry has FairPlay's fields: FC names a certificate only for a FairPlay stream."""
+    return bool(entry.get("server_certificate") or entry.get("server_certificate_url"))
+
+
+def _license_fields(data, channel):
+    """A preview's license address and the headers that go with it."""
+    out = {"license_url": _preview_text(data, channel, ("license_url",))}
+    for key in ("license_headers", "custom_headers"):
+        headers = channel.get(key) if isinstance(channel.get(key), dict) else data.get(key)
+        if isinstance(headers, dict) and headers:
+            out[key] = {str(k): str(v) for k, v in headers.items()}
+    return out
+
+
+def _widevine_beside(provider, path):
+    """The Widevine stream of a source that also has FairPlay: fairplay=1 puts FairPlay's manifest and license in the
+    place of Widevine's, so FC is asked again without it. {} when there is none, None when no answer was reached."""
+    try:
+        data = _get_json(provider, path, "FastChannels preview", params={"detect": 0},
+                         deadline=time.monotonic() + DRM_PAIR_DEADLINE)
+    except ProviderError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    channel = data.get("channel") if isinstance(data.get("channel"), dict) else {}
+    manifest = data.get("preview_url")   # never play_url: that can be a bridge, which would start a play
+    kind = _preview_text(data, channel, ("license_type", "drm_type", "type")).lower()
+    fields = _license_fields(data, channel)
+    if not isinstance(manifest, str) or not manifest or not fields["license_url"] or kind not in ("", "widevine"):
+        return {}
+    paired, types, manifest_kind, own = _manifest_paired(provider, manifest, None)
+    if paired == _TRANSIENT:
+        return None
+    if paired != _PAIRED or "widevine" not in types:
+        return {}
+    fields.update(preview_url=manifest, license_type="widevine")
+    if manifest_kind == "dash":
+        fields["manifest_kind"] = "dash"
+    if own:
+        fields["manifest_own"] = True
+    return fields
+
+
 def resolve(provider, fc_id, deadline=None, gen=None):
     """Ask FC for a channel's play address and XMLTV id, and keep them in the state (not when gen, a resets() count
     from before, moved: the address is the old server's)."""
@@ -995,14 +1041,10 @@ def resolve(provider, fc_id, deadline=None, gen=None):
     license_url = _preview_text(data, channel, ("license_url",))
     outcome = None   # no pairing probe ran (no license_url): the fields just read are fresh, stamped below
     if license_url:
-        entry["license_url"] = license_url
+        entry.update(_license_fields(data, channel))
         kind = _preview_text(data, channel, ("license_type", "drm_type", "type"))
         if kind:
             entry["license_type"] = kind
-        for key in ("license_headers", "custom_headers"):
-            headers = channel.get(key) if isinstance(channel.get(key), dict) else data.get(key)
-            if isinstance(headers, dict) and headers:
-                entry[key] = {str(k): str(v) for k, v in headers.items()}
         for key in _FAIRPLAY_TEXT:
             value = _preview_text(data, channel, (key,))
             if value:
@@ -1073,6 +1115,14 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             entry["drm_unfetchable"] = True
             log.info("FastChannels channel %s: its DRM manifest did not answer anonymously as a DRM playlist; "
                      "no Kodi DRM handoff for it (the bridge still plays it)", fc_id)
+    if has_fairplay(entry):
+        # A tune (it has a deadline) does not wait for this; fcsync asks for what is missing.
+        widevine = _widevine_beside(provider, _path) if deadline is None else None
+        if widevine is None:
+            with state_lock(provider.get("id")):
+                widevine = (load_state(provider.get("id"))["resolved"].get(fc_id) or {}).get("widevine")
+        if widevine is not None:
+            entry["widevine"] = widevine
     if outcome != _TRANSIENT:
         entry["captured_at"] = time.time()   # a definite outcome now: fcsync re-resolves once it ages out
     with state_lock(provider.get("id")):
