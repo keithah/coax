@@ -389,7 +389,8 @@ class ReconcileTests(FcCase):
     def test_fairplay_without_its_widevine_asked_for_is_uncaptured(self):
         entry = {"preview_url": "/x", "server_certificate_url": "/c", "captured_at": time.time()}
         self.assertFalse(fcsync._captured(entry))                  # from before both were kept
-        self.assertTrue(fcsync._captured(dict(entry, widevine={})))
+        self.assertFalse(fcsync._captured(dict(entry, widevine={}, widevine_at=time.time() - 8 * 86400)))
+        self.assertTrue(fcsync._captured(dict(entry, widevine={}, widevine_at=time.time())))
 
     def test_bridged_definite_pairing_failure_stays_captured(self):
         # A definite 404 sets drm_unfetchable and the entry counts as captured: no later pass re-fetches it.

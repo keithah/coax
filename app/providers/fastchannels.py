@@ -14,7 +14,7 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
                         from the manifest's key system), "manifest_kind" ("dash" when the manifest is DASH),
                         "manifest_own" (true when FC serves the manifest itself: the DRM relay plays no such channel),
                         "widevine" (beside FairPlay's fields: the same fields of the source's Widevine stream, {} when it
-                        has none, missing when FC could not be asked yet),
+                        has none, missing when FC could not be asked yet) and "widevine_at" (when FC said so),
                         "license_headers"/"custom_headers", "drm_unfetchable": true when the preview's manifest
                         candidate did not answer anonymously as a DRM playlist}},
    "owned": [fc_id], "in_use": [fc_id],
@@ -85,6 +85,7 @@ _down = {}   # provider id -> time.monotonic() until which a tune does not ask F
 # (BRIDGED_RESOLVE_PER_RUN), populating this capture during normal catalog syncs.
 DRM_PAIR_DEADLINE = 10.0
 DRM_PAIR_CAP = 1 << 20
+WIDEVINE_FOR = 7 * 24 * 3600   # what FC said about the Widevine beside a FairPlay stream: asking can open a session at the source
 
 # Tuning (resolve) and the syncer (reconcile) both rewrite a provider's state file: each load_state ... save_state
 # runs under that provider's lock, held only around the file, never across a call to FC.
@@ -973,6 +974,12 @@ def has_fairplay(entry):
     return bool(entry.get("server_certificate") or entry.get("server_certificate_url"))
 
 
+def widevine_known(entry, now=None):
+    """Whether FC said within WIDEVINE_FOR what Widevine stream there is beside this entry's FairPlay one."""
+    at = entry.get("widevine_at")
+    return isinstance(at, (int, float)) and 0 <= (time.time() if now is None else now) - at < WIDEVINE_FOR
+
+
 def _license_fields(data, channel):
     """A preview's license address and the headers that go with it."""
     out = {"license_url": _preview_text(data, channel, ("license_url",))}
@@ -1040,6 +1047,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
         entry["preview_url"] = preview_url
     license_url = _preview_text(data, channel, ("license_url",))
     outcome = None   # no pairing probe ran (no license_url): the fields just read are fresh, stamped below
+    beside = {}
     if license_url:
         entry.update(_license_fields(data, channel))
         kind = _preview_text(data, channel, ("license_type", "drm_type", "type"))
@@ -1054,6 +1062,15 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             params = data.get("unwrapper_params")
         if isinstance(params, dict) and params:
             entry["unwrapper_params"] = {str(k): str(v) for k, v in params.items()}
+        if has_fairplay(entry):   # asked whatever FairPlay's own check says: FC names it for channels that have none
+            with state_lock(provider.get("id")):
+                prior = load_state(provider.get("id"))["resolved"].get(fc_id) or {}
+            beside = {key: prior[key] for key in ("widevine", "widevine_at") if key in prior}
+            # A tune (it has a deadline) does not wait for this: fcsync asks.
+            if deadline is None and not widevine_known(prior):
+                widevine = _widevine_beside(provider, _path)
+                if widevine is not None:
+                    beside = {"widevine": widevine, "widevine_at": time.time()}
         paired, types, manifest_kind, own = _manifest_paired(provider, entry.get("preview_url") or play, deadline)
         outcome = paired
         if manifest_kind == "dash" and paired == _PAIRED:
@@ -1115,14 +1132,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             entry["drm_unfetchable"] = True
             log.info("FastChannels channel %s: its DRM manifest did not answer anonymously as a DRM playlist; "
                      "no Kodi DRM handoff for it (the bridge still plays it)", fc_id)
-    if has_fairplay(entry):
-        # A tune (it has a deadline) does not wait for this; fcsync asks for what is missing.
-        widevine = _widevine_beside(provider, _path) if deadline is None else None
-        if widevine is None:
-            with state_lock(provider.get("id")):
-                widevine = (load_state(provider.get("id"))["resolved"].get(fc_id) or {}).get("widevine")
-        if widevine is not None:
-            entry["widevine"] = widevine
+    entry.update(beside)
     if outcome != _TRANSIENT:
         entry["captured_at"] = time.time()   # a definite outcome now: fcsync re-resolves once it ages out
     with state_lock(provider.get("id")):

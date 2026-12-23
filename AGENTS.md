@@ -1208,8 +1208,9 @@ Stream ids, URLs and credentials never reach the browser.
   manifest is a 302 to a public address, never a private one. A manifest FastChannels serves itself (`manifest_own`, found
   when the channel is resolved) is not relayed, so its DRM streams are not named either. Errors name the step and the status, never the answer.
   FastChannels' preview with `fairplay=1` puts FairPlay's manifest and license in the place of Widevine's, so a source with
-  FairPlay is asked again without it (`fastchannels._widevine_beside`, in a sync, never in a tune) and the Widevine stream is
-  kept under `widevine` in its entry: both are named, FairPlay first.
+  FairPlay is asked again without it (`fastchannels._widevine_beside`, in a sync, never in a tune, once in 7 days) and the
+  Widevine stream is kept under `widevine` in its entry: both are named, FairPlay first. This does not wait for FairPlay's own
+  manifest check: FastChannels names FairPlay for a whole source, and answers 503 for a channel that has none.
   No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key.
 
 ## Web UI (app/web)
