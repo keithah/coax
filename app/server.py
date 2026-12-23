@@ -2775,6 +2775,7 @@ class Handler(BaseHTTPRequestHandler):
             r = _net.get(url, provider, stream=True, label="master playlist", deadline=deadline)
             try:
                 text = _net.read_body(r, deadline, "master playlist", limit=1 << 20).decode("utf-8", "replace")
+                at = getattr(r, "url", None) or url   # it can have been moved: its addresses are beside where it is now
             finally:
                 r.close()
             from app.guide import output as _output
@@ -2785,7 +2786,7 @@ class Handler(BaseHTTPRequestHandler):
                 if (_spans.get("TYPE") or ("",))[0] in ("SUBTITLES", "AUDIO"):
                     _uri = _spans.get("URI")
                     if _uri and _uri[0]:
-                        abs_uri = urllib.parse.urljoin(url, _uri[0])
+                        abs_uri = urllib.parse.urljoin(at, _uri[0])
                         _off = len("#EXT-X-MEDIA:")
                         _quoted = _off + _uri[1] > 0 and line[_off + _uri[1] - 1] == '"'
                         if '"' in abs_uri or any(ord(c) < 32 or ord(c) == 127 for c in abs_uri):

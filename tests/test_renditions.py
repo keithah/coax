@@ -100,6 +100,14 @@ class RelayTests(ClientApiCase, BridgeHlsCase, PvrCase):
             text = self.get(subs)[1]   # it moved: its files are beside where it is now
             self.assertEqual(self.get(urllib.parse.urljoin(subs, text.splitlines()[-1]))[:2], (200, "WEBVTT"))
 
+    def test_a_master_that_moved(self):
+        def mutate(cfg):
+            next(c for c in cfg["channels"] if c["uuid"] == "u1")["streams"][0]["url"] = \
+                self.source.replace("/%s/" % LOGIN, "/moved/")
+        self.store.update(mutate)
+        with remote():
+            self.assertEqual(self.get(self.tracks()[0])[0], 200)
+
     def test_only_with_the_channels_token_and_only_what_it_lists(self):
         with remote():
             audio = self.tracks()[0]
