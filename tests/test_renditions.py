@@ -303,6 +303,11 @@ class NamesTests(unittest.TestCase):
         self.assertEqual(shape(5), ("k..", ["5", "52"]))        # the video starts after the track's first break
         self.assertEqual(shape(9), ("k..|..", ["4", "50"]))     # nothing in common: as it is
 
+    def test_the_track_never_enters_a_section_before_the_video(self):
+        names, text = renditions.Names(KEY), "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:6,\n0.ts\n#EXTINF:6,\n1.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:6,\n2.ts\n"
+        for end, count in ((0, 2), (1, 3), (None, 3)):
+            self.assertEqual(names.playlist("u1", "x.m3u8", text, "http://a/", ORIGIN, "", 0.0, 0, end).count(".ts"), count)
+
     def test_a_key_that_is_not_an_address_is_refused(self):
         with self.assertRaises(renditions.RenditionError):
             renditions.Names(KEY).playlist("u1", "x.m3u8", '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://x"\n', "http://a/", ORIGIN)

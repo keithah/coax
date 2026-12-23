@@ -858,6 +858,7 @@ store_brk = [None, None, None]   # break number of the newest segment fetched, w
 store_nos = {}          # path -> break number of the segments fetched lately (with the two above persisted as "brk")
 store_mst = [None]      # (stream, its EXT-X-MEDIA lines, the address they are relative to): the session this process reads
 tgt = 10                # playlist target duration (the fetch loop refreshes it per read)
+store_ns = {}           # output seq -> the provider's number of the segment, for those in the window
 store_up = [()]         # (seq, duration) of the segments in the provider's playlist as last read
 STORE_MAX = 30          # stored segments kept (the reserve window the server advertises)
 
@@ -868,6 +869,17 @@ def store_behind():
     if wlast is None or not store_win or not store_up[0]:
         return None
     return round(max(sum(d for n, d in store_up[0] if n > wlast), Qs[0], 0.0), 1)
+
+def store_first():
+    """The output seq the served playlist starts at while the source has separate audio, else None (the whole window). coax
+    keeps segments longer than the source lists them, and a player that finds a section whole in the video but not in the
+    audio waits for the rest of the sound for good (Kodi 21). Three segments at least."""
+    if not (store_mst[0] and store_win and any("TYPE=AUDIO" in x and "URI=" in x for x in store_mst[0][1])):
+        return None
+    listed, at = {n for n, _d in store_up[0]}, len(store_win)
+    while at and store_ns.get(store_win[at - 1][0]) in listed:
+        at -= 1
+    return store_win[max(min(at, len(store_win) - 3), 0)][0]
 
 def store_put(name, data):
     """Write one file into the store; True only once it is on disk. A failure is logged once
@@ -1009,10 +1021,12 @@ def store_publish(n):
     elif x is not None:
         store_dseq[0] = max(store_dseq[0], x)
     store_src[0], store_sx[0] = src, x
+    store_ns[outseq] = _n
     marks = store_marks() + disc
     gone = store_window_add(store_win, outseq, dur, disc=disc)
     store_dseq[0] += marks - store_marks()
     for old in gone:
+        store_ns.pop(old, None)
         try:
             os.remove(os.path.join(SEGSTORE, "%d.ts" % old))
         except OSError:
@@ -1189,7 +1203,7 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "from": store_first(), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass

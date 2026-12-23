@@ -2919,6 +2919,7 @@ class Handler(BaseHTTPRequestHandler):
         if provider is None:
             raise ApiError(404, "no such track")
         is_list = name.endswith(".m3u8")
+        from app.guide import output as _output
         state, behind = {}, None
         for _ in range(16 if is_list else 0):   # as the variant does: at a tune the engine has served nothing yet
             state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
@@ -2934,7 +2935,8 @@ class Handler(BaseHTTPRequestHandler):
             if is_list:
                 query = self.media_token and "?t=" + self.media_token
                 code, part, body = 200, None, names.playlist(uuid, name, body.decode("utf-8", "replace"), at, origin, query,
-                                                             behind, state.get("dseq") if behind is not None else None).encode()
+                                                             behind, _output.served_window(state).get("dseq") if behind is not None else None,
+                                                             state.get("sx")).encode()
         except renditions.RenditionError as exc:
             log.warning("channel %s: an audio or subtitle track was not read: %s", ch.get("name") or uuid, exc)
             raise ApiError(exc.status, str(exc))

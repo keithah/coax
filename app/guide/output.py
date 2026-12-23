@@ -781,6 +781,17 @@ def lineup_split(config, lineup_id):
     return any(served) and not all(served)
 
 
+def served_window(state):
+    """The engine's state with the window the playlists list: from its "from" on, the breaks up to that segment in "dseq".
+    The segments before it stay on disk for a player that still has them listed."""
+    start, segs = state.get("from"), state.get("segs") or []
+    kept = [e for e in segs if e[0] >= start] if isinstance(start, int) else []
+    if not kept:
+        return state
+    gone = sum(e[2] for e in segs if len(e) > 2 and e[0] <= kept[0][0])
+    return {**state, "segs": [kept[0][:2]] + kept[1:], "dseq": (state.get("dseq") or 0) + gone}
+
+
 def variant_playlist(state, query=""):
     """Media playlist text for the loop's stored segment window, or None when nothing is stored yet.
 
@@ -791,7 +802,7 @@ def variant_playlist(state, query=""):
     own): it gets that many EXT-X-DISCONTINUITY, and "dseq" counts those that already left the window.
     `query` ("?t=..." or empty) goes on every address: players do not carry the playlist's own over.
     """
-    state = state if isinstance(state, dict) else {}
+    state = served_window(state) if isinstance(state, dict) else {}
     segs = []
     for e in state.get("segs") or []:
         if not isinstance(e, (list, tuple)) or len(e) < 2:

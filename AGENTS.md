@@ -313,6 +313,9 @@ coax's own master playlist over one variant, served from the engine's segment st
   the key before leading breaks (Kodi keeps one encryption state for all tracks and copies it from part to part). Not
   covered: the source's own addresses (an unsigned machine at home), a source that marks breaks without
   `EXT-X-DISCONTINUITY-SEQUENCE`, and a failover to another stream.
+- **With separate audio both lists cover the same sections**, or Kodi waits for good. The video's starts where the
+  source's own does (`store_first`, state `from`, `output.served_window`; three segments at least, the files stay), and
+  the track never lists a section the video has not reached (state `sx`).
 - **Nothing reads the engine's output**, so `_watch_hls_engine` waits on the process: an exit after a Switch
   (`fresh`) starts the next engine, any other exit closes the session and a later fetch tunes again, after a wait
   that doubles to 15 s while engines die within a minute (`_hls_died`; the player asks every second or two). That

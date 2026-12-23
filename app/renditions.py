@@ -124,11 +124,12 @@ class Names:
                 found[3] = first + count - 1
         return count
 
-    def playlist(self, uuid, name, text, url, origin, query="", behind=0.0, start=None):
+    def playlist(self, uuid, name, text, url, origin, query="", behind=0.0, start=None, end=None):
         """The track's playlist, read from url, with coax's addresses in it: relative ones, beside its own. behind: how
         far the served video is behind the source, in seconds. start: the break number the video's playlist starts at,
         and so this one: the source lists fewer segments than coax serves, and Kodi 21 crashes when one of the two
-        still lists a break the other has dropped."""
+        still lists a break the other has dropped. end: the break number of the video's newest segment: a player that finds
+        the next section here first looks for its video, has none, and never asks again."""
         if not text.lstrip("\ufeff").startswith("#EXTM3U"):
             raise RenditionError("the source sent no playlist")
 
@@ -173,6 +174,8 @@ class Names:
         if start is not None and first is not None:
             skip = next((k for k, n in enumerate(breaks) if shift + n >= start), 0)
         count = self._hold_back(uuid, name, first, seconds, behind, LEAST + skip)
+        while end is not None and first is not None and count > skip + 1 and shift + breaks[count - 1] > end:
+            count -= 1
         out = out if count == len(ends) else out[:ends[count - 1]]
         lead = shift + breaks[skip] - start if start is not None and ends else -1
         if 0 <= lead <= 100:    # breaks the video still lists come first, without their segments

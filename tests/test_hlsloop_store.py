@@ -13,6 +13,8 @@ import time
 import unittest
 from unittest import mock
 
+from app.guide import output
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "..", "app", "engine", "hlsloop.py")
 
@@ -137,6 +139,23 @@ class StoreTests(unittest.TestCase):
         rows = [{"n": n, "p": p, "x": x} for n, (p, x) in enumerate([("ad", 1), ("s", 2), ("ad", 3)])]
         self.ns["store_breaks"](rows, rows, "main")
         self.assertEqual([q["x"] for q in rows], [1, 2, 3])
+
+    def test_with_separate_audio_the_playlist_starts_where_the_sources_does(self):
+        # A section whole in the video but cut in the audio: Kodi waited for the rest of the sound for good.
+        ns = self.ns
+        for n in range(8):
+            ns["store_seg"](n, 6.0, b"A", "main", n // 3)
+        first = ns["store_win"][0][0]
+        ns["store_up"][0] = tuple((n, 6.0) for n in range(4, 9))
+        self.assertIsNone(ns["store_first"]())      # no separate audio: all that is kept
+        ns["store_mst"][0] = ("main", ['#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="E",URI="a.m3u8"'], "http://a/")
+        self.assertEqual(ns["store_first"](), first + 4)
+        state = {"segs": ns["store_win"], "dseq": 0, "tgt": 6, "from": first + 4}
+        text = output.variant_playlist(state)
+        self.assertIn("MEDIA-SEQUENCE:%d\n#EXT-X-DISCONTINUITY-SEQUENCE:1\n#EXTINF" % (first + 4), text)
+        self.assertEqual((text.count("DISCONTINUITY\n"), text.count(".ts")), (1, 4))
+        ns["store_up"][0] = ((90, 6.0),)            # the source is far ahead: three at least
+        self.assertEqual(ns["store_first"](), first + 5)
 
     def test_a_stream_is_new_until_one_of_its_segments_is_fetched(self):
         ns = self.ns
