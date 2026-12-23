@@ -86,6 +86,7 @@ _down = {}   # provider id -> time.monotonic() until which a tune does not ask F
 DRM_PAIR_DEADLINE = 10.0
 DRM_PAIR_CAP = 1 << 20
 WIDEVINE_FOR = 7 * 24 * 3600   # what FC said about the Widevine beside a FairPlay stream: asking can open a session at the source
+NO_WIDEVINE_FOR = 24 * 3600   # a refusal is no Widevine too, and ends with a new plan or sign-in
 
 # Tuning (resolve) and the syncer (reconcile) both rewrite a provider's state file: each load_state ... save_state
 # runs under that provider's lock, held only around the file, never across a call to FC.
@@ -975,9 +976,10 @@ def has_fairplay(entry):
 
 
 def widevine_known(entry, now=None):
-    """Whether FC said within WIDEVINE_FOR what Widevine stream there is beside this entry's FairPlay one."""
+    """Whether what FC said about the Widevine stream beside this entry's FairPlay one still counts."""
     at = entry.get("widevine_at")
-    return isinstance(at, (int, float)) and 0 <= (time.time() if now is None else now) - at < WIDEVINE_FOR
+    lasts = WIDEVINE_FOR if entry.get("widevine") else NO_WIDEVINE_FOR
+    return isinstance(at, (int, float)) and 0 <= (time.time() if now is None else now) - at < lasts
 
 
 def _license_fields(data, channel):
