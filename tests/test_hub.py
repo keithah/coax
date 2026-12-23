@@ -823,6 +823,44 @@ class PassthroughNoFailoverTest(unittest.TestCase):
         self.assertEqual(h.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/b"])
         s.close()
 
+    STAYING = "[hlsloop] feed unreachable for 35s; no backup stream on this channel, so staying on this feed"
+
+    def _watch_a(self):
+        cfg = config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        r = Reader(s)
+        r.start()
+        self.assertTrue(wait_for(lambda: s.had_video))
+        self.addCleanup(r.finished.wait, 10)
+        self.addCleanup(r.stop)
+        return h, s
+
+    def _next_tune(self, h):
+        s = h.open("uuid-1", "ip", "ua")
+        self.addCleanup(s.close)
+        return s.cur_key
+
+    def test_a_stream_that_died_while_playing_is_not_the_next_tune(self):
+        # The engine may not leave it (passthrough), so nothing else marks it and the viewer who tunes again got it back.
+        h, s = self._watch_a()
+        s._watch(self.STAYING)
+        with mock.patch.object(hubmod, "LOST_VIDEO", 0):
+            s.close()
+        self.assertEqual(self._next_tune(h), ("p1", "b"))
+
+    def test_a_stream_that_came_back_is_still_the_next_tune(self):
+        h, s = self._watch_a()
+        s._watch(self.STAYING)     # a stall it recovered from: video reached the DVR just now
+        s.close()
+        self.assertEqual(self._next_tune(h), ("p1", "a"))
+
+    def test_a_quiet_close_without_a_stuck_engine_marks_nothing(self):
+        h, s = self._watch_a()
+        with mock.patch.object(hubmod, "LOST_VIDEO", 0):
+            s.close()
+        self.assertEqual(self._next_tune(h), ("p1", "a"))
+
     def test_transcoding_engine_gets_every_stream(self):
         cfg = config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])])
         h, _ = make(cfg)

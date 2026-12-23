@@ -1996,7 +1996,8 @@ checked.
 
 - **Order.** Backups are tried by [Smart Standby](#smart-standby) score, least troubled first, with the
   order the channel's streams are saved in breaking ties. A stream that failed recently, on any channel,
-  is tried last of its provider type, both for a new tune and for failover; among the rest, HDHomeRun
+  is tried last, both for a new tune and for failover. That includes a stream that died while you watched with
+  transcoding off: coax stays on it, but tuning the channel again starts on a backup. Among the rest, HDHomeRun
   streams come first, then FastChannels, then IPTV, with score and saved order deciding inside each type.
   Disabled streams are skipped, and streams Smart Standby has blocked are tried last. A failed feed is left
   alone for 1, 2, 4, 8, then 10 minutes, so a channel whose feeds are all down waits instead of hopping between

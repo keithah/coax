@@ -58,6 +58,7 @@ STOP_TIMEOUT = 3.0
 STARTUP_GRACE = 15.0      # keepalive within this long of an engine start is startup, not a correction
 STALL_TIMEOUT = 25.0       # no bytes at all from an engine that already sent video: frozen
 DEAD_TIMEOUT = 90.0        # bytes but no real video for this long: retune
+LOST_VIDEO = 10.0            # a session that ends this long after its last video, its engine stuck, lost the stream
 LINE_COOLDOWN = 5.0        # a line released this recently is used last
 VOD_STOP_WAIT = 8.0        # a tune waits this long for a stopped movie's provider connection to be gone (slow panels)
 HISTORY_MAX = 1024 * 1024  # per-channel history file is trimmed past this size
@@ -344,6 +345,7 @@ class Session:
         self._pos = 0               # bytes sent mod 188, so injected null packets stay aligned
         self.client_gone = None     # set by the server: callable, True once the DVR closed the connection
         self.had_video = False      # real video has reached the DVR at least once
+        self.video_at = 0.0         # when it last did (monotonic)
         self.tc_preset = _tc_preset(hub._config(), provider)   # the preset this session's engine transcodes with (None = passthrough)
         self.spawned_at = time.monotonic()
         self.instance = 0           # 0 for the first session of this channel, 1 for a second one, ...
@@ -642,7 +644,7 @@ class Session:
                         if not _has_video(chunk, self._pos) and self._dvr_left():
                             return
                     if (last_video is None or now - last_video >= 1.0) and _has_video(chunk, self._pos):
-                        last_video = now
+                        last_video = self.video_at = now
                         self.had_video = True
                         self.dead_retunes = 0
                     self.bytes_out += len(chunk)
@@ -734,6 +736,13 @@ class Session:
             self.on_air = False        # no longer on a route, so downloads stop following it
             proc, self.proc = self.proc, None
             reading = self.reading
+            key = self.cur_key
+            lost = self.had_video and self.stuck_on == key and time.monotonic() - self.video_at >= LOST_VIDEO
+        if lost:
+            # The stream died and the engine had to stay on it (passthrough): the viewer's next tune tries it last
+            # for a while instead of landing on it again. Not counted in Smart Standby.
+            with self.hub._lock:
+                self.hub._mark_bad_locked(key)
         self._kill(proc, close_stdout=not reading)
         self.hub._release(self)
         log.info("[%s] %s disconnected after %.0fs, %d bytes; line %s / %s released", self.name,
