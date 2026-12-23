@@ -8,7 +8,7 @@ import unittest
 import urllib.parse
 from unittest import mock
 
-from app import clientapi, renditions
+from app import auth, clientapi, renditions
 from app.providers import net
 from tests.test_client_api import ClientApiCase, PvrCase, remote
 from tests.test_hdhomerun import BridgeHlsCase
@@ -99,6 +99,14 @@ class RelayTests(ClientApiCase, BridgeHlsCase, PvrCase):
             self.assertEqual(answered.headers["Content-Type"], "video/mp4")   # never the source's
             text = self.get(subs)[1]   # it moved: its files are beside where it is now
             self.assertEqual(self.get(urllib.parse.urljoin(subs, text.splitlines()[-1]))[:2], (200, "WEBVTT"))
+
+    def test_an_admin_in_a_browser_away_from_home(self):
+        cookie = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create("Keith"))}
+        with remote():
+            status, master, _ = self.get("/stream/u1.m3u8", cookie)
+            self.assertEqual(status, 200)
+            self.assertNotIn("some", master)
+            self.assertEqual(self.get(re.search(r'(?<=URI=")[^"]*', master)[0], cookie)[0], 200)
 
     def test_a_master_that_moved(self):
         def mutate(cfg):

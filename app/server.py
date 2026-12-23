@@ -2814,7 +2814,7 @@ class Handler(BaseHTTPRequestHandler):
         if not token and self.device and self.query.get("t") == "1":
             token = clientapi.mint(self.app.identity["key"], self.device["id"], uuid)
         media = self._upstream_media_lines(ch)
-        if self.device or not self.is_admin:   # a machine at home without a sign-in, such as Channels DVR, is an admin
+        if not self.trusted:   # all but a machine at home without a sign-in, such as Channels DVR
             # The source's own addresses can hold its login, and can be out of reach away from home: coax's instead.
             media = self.app.renditions.tracks(uuid, media, self._origin(ch), token and "?t=" + token)
         desc = (ch.get("video") or {}) if isinstance(ch.get("video"), dict) else {}

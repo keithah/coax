@@ -1175,7 +1175,7 @@ Stream ids, URLs and credentials never reach the browser.
   `hub._REDACT` masks it. One that is not valid counts as none. `/client/v1/channels/<uid>/media-token` gives the same
   token before a play, for HLS and MPEG-TS (Kodi: a header would also go to the source's own audio addresses).
   Those addresses can have the provider's login in them and be out of reach away from home, so `h_stream_master` names
-  them only for a machine at home without a sign-in (Channels DVR). A device, an admin's too, or a `t=` gets
+  them only for a machine at home without a sign-in (Channels DVR). Everyone else, an admin too, gets
   `/stream/<uuid>/media/<name>` (`renditions.py`): coax reads the track's playlist, segments and keys over the provider's
   route when the player asks, with every address in them renamed. A name is keyed with server.json's key, the same after
   a restart, good for its channel only, and forgotten 15 minutes after its last use. Only the tags in `TAGS` are passed on,
@@ -1184,7 +1184,7 @@ Stream ids, URLs and credentials never reach the browser.
   not looked up, so only an address in numbers is caught. A name keeps the provider it came from, so a reorder does not
   change its route. The served video is behind the source by the reserve (`store_behind`, "behind" in the engine's state),
   and a track's playlist is held back as far (`Names._hold_back`): at the source's newest the sound started 36 s ahead of
-  the picture. A track has no reserve of its own: when the source stops, the picture goes on and the sound does not. Channels DVR reads the source's own track, not held back. The tracks are the main stream's, also after a failover.
+  the picture. A track is read beside the engine's own connection and not counted on the line, as when players read it themselves, and has no reserve of its own: when the source stops, the picture goes on and the sound does not. Channels DVR reads the source's own track, not held back. The tracks are the main stream's, also after a failover.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one. A manifest FastChannels serves itself (`manifest_own`, found
