@@ -67,7 +67,7 @@ class StoreTests(unittest.TestCase):
         for n in range(ns["STORE_MAX"]):                        # the marked segment slides out of the window
             ns["store_seg"](9 + n, 6.0, b"B", "backup")
         self.assertEqual(([e for e in ns["store_win"] if len(e) > 2], ns["store_dseq"][0]), ([], 1))
-        # a restart resumes the window and the count; its first segment may not continue the last one
+        # a restart resumes the window and the count; without the last segment's stream the first one is marked
         win, dseq = [list(e) for e in ns["store_win"]], ns["store_dseq"][0]
         fresh = load_store(self.dir)
         fresh["SEGSTORE"] = self.dir
@@ -75,6 +75,15 @@ class StoreTests(unittest.TestCase):
         self.assertEqual((len(fresh["store_win"][-1]), fresh["store_dseq"][0]), (3, 1))
         fresh["store_seg"](50, 6.0, b"C", "backup")
         self.assertEqual(len(fresh["store_win"][-1]), 3)
+
+    def test_a_restart_on_the_same_stream_is_no_break(self):
+        # Marked, Kodi's picture never came back on a channel with a separate audio track, which has no such mark.
+        for stream, marks in (("main", []), ("backup", [1])):
+            ns = load_store(self.dir)
+            ns["SEGSTORE"] = self.dir
+            ns["store_reconcile"]([[40, 6.0], [41, 6.0]], False, 42, 0, "main")
+            ns["store_seg"](500, 6.0, b"A", stream)
+            self.assertEqual(ns["store_win"][-1], [42, 6.0] + marks)
 
     def test_a_cold_start_never_numbers_below_the_last_session(self):
         # A player still on the last session's playlist waits for a number past the one it has.

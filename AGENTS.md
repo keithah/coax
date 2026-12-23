@@ -301,8 +301,9 @@ coax's own master playlist over one variant, served from the engine's segment st
 - **Output numbers never go back.** A player only takes a segment numbered past the one it has, so an engine that
   resumes no window starts at the clock (`store_reconcile`), never at 0, and `hub.loop_state` ignores a state file
   older than the session's engine (the last session's window).
-- **A failover is a discontinuity.** A segment of another stream, or the first after an engine restart, is stored
-  as `[outseq, duration, 1]`; `output.variant_playlist` writes `EXT-X-DISCONTINUITY` before it and
+- **A failover is a discontinuity.** A segment of another stream is stored as `[outseq, duration, 1]`; the first
+  after an engine restart on the same stream is not (`ssrc`): Kodi waits for the same mark in a separate audio
+  track, which has none. A real failover on a channel with separate audio still has that problem; `output.variant_playlist` writes `EXT-X-DISCONTINUITY` before it and
   `EXT-X-DISCONTINUITY-SEQUENCE` from the state's `dseq` (marks that left the window).
 - **Nothing reads the engine's output**, so `_watch_hls_engine` waits on the process: an exit after a Switch
   (`fresh`) starts the next engine, any other exit closes the session and a later fetch tunes again, after a wait

@@ -849,7 +849,7 @@ store_win = []          # [[outseq, duration], ...] newest last, mirrors the fil
 store_init = [False]    # an init segment is currently stored
 store_bad = [False]     # a store failure was already logged
 store_next = [0]        # next coax-owned output seq (persisted as "outseq" beside the window)
-store_src = [None]      # the stream the newest stored segment came from (None: this process stored none yet)
+store_src = [None]      # the stream the newest stored segment came from (None: not known, persisted as "ssrc")
 store_held = []         # [(upstream seq, file name, duration, stream)] fetched, on disk, not yet served: the reserve
 store_hn = [0]          # counter for the held files' names (q<n>.ts)
 store_dseq = [0]        # discontinuities that left the window (EXT-X-DISCONTINUITY-SEQUENCE, persisted as "dseq")
@@ -931,9 +931,10 @@ def store_publish(n):
     slides past 104 later. Held segments before it never reached the writer (a handoff
     dropped them): their files go. Only a file that is on disk joins the window.
 
-    A segment after one of another stream (a failover, a hand switch) or after a restart of this process is
-    marked: its timestamps, and maybe its format, do not continue the one before it, and the playlist must say
-    so (EXT-X-DISCONTINUITY)."""
+    A segment after one of another stream (a failover, a hand switch) is marked: its timestamps, and maybe its
+    format, do not continue the one before it, and the playlist must say so (EXT-X-DISCONTINUITY). A restart of
+    this process that goes on with the same stream is no break: marked, Kodi waited for the same mark in the
+    separate audio track, which has none, and its picture never came back."""
     if not SEGSTORE:
         return None
     at = next((i for i, held in enumerate(store_held) if held[0] == n), None)
@@ -1010,14 +1011,15 @@ def store_clear():
     store_init[0] = False
     store_gc(SEGSTORE, set())
 
-def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0):
+def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0, resumed_src=None):
     """Reconcile this process's store with its resumed state at startup: adopt the resumed
     window (files named by output seq, init flag as saved) and delete every other file, so
     segments left by earlier processes cannot grow the store past STORE_MAX unbounded.
     Without a resumed window everything on disk is stale and goes, and the output seqs start at the clock: a
     player still on the last session's playlist only takes a segment numbered past the one it has, so a count that
     began again at 0 froze its picture. shortcut: segments under a second long for a whole session would outrun the
-    clock; carry the old count over too if a feed ever has them."""
+    clock; carry the old count over too if a feed ever has them.
+    resumed_src: the stream of the newest segment served, so going on with it is not marked as a break."""
     if not SEGSTORE:
         return
     try:
@@ -1040,6 +1042,7 @@ def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0):
     store_win[:] = win[-STORE_MAX:]
     store_init[0] = bool(resumed_init)
     store_next[0] = nxt
+    store_src[0] = resumed_src if win else None
     if gone:
         log("segment store: removed %d stale file(s) from earlier runs" % len(gone))
 
@@ -1071,7 +1074,7 @@ def newer(o, x):
     except Exception:
         return None
 XJ = newer(st, st.replace("/tmp/hlsloop-", "/tmp/tsloop-", 1)) if os.environ.get("COAX_NEWSTREAM") else None
-resumed_store = None   # (segs, init, outseq, dseq) from the state file this process resumes, if it does
+resumed_store = None   # (segs, init, outseq, dseq, ssrc) from the state file this process resumes, if it does
 try:
     j = XJ or json.load(open(st))
     if XJ:
@@ -1106,7 +1109,7 @@ try:
         pk = max(1, int(j.get("pk", 1)))
         rstk = bool(j.get("stk")) and RST
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
-        resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"))
+        resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"), j.get("ssrc"))
         log("resuming after an engine restart")
     if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3:
         AOUT[0] = tuple(j["aout"])   # the same DVR connection keeps its audio format (engine restart, hand switch)
@@ -1128,7 +1131,7 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
