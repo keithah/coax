@@ -124,6 +124,20 @@ class StoreTests(unittest.TestCase):
         self.ns["store_nos"].update(brk[2])
         self.assertEqual(self.fetch(self.ns, [("b", 0), ("c", 1), ("d", 2)], "bcd")[1], 2)
 
+    def test_an_ad_played_before_does_not_set_the_count(self):
+        ns = self.ns
+        self.fetch(ns, [("s1", 0), ("ad", 1), ("s2", 2), ("ad2", 3)], ["s1", "ad", "s2", "ad2"])
+        ns["store_brk"][1] = None       # an outage longer than the playlist: all it lists is new, the same ad too
+        self.assertEqual(self.fetch(ns, [("t1", 3), ("ad", 4), ("s9", 5)], ["t1", "ad", "s9"])[1], 5)
+        self.assertEqual(ns["store_brk"][1], 0)
+
+    def test_a_restart_does_not_number_below_the_segment_served_last(self):
+        self.ns["store_brk"][:], self.ns["store_sx"][0] = [2, None, "main"], 1
+        self.ns["store_nos"].update({"ad": 1, "s": 2})
+        rows = [{"n": n, "p": p, "x": x} for n, (p, x) in enumerate([("ad", 1), ("s", 2), ("ad", 3)])]
+        self.ns["store_breaks"](rows, rows, "main")
+        self.assertEqual([q["x"] for q in rows], [1, 2, 3])
+
     def test_a_stream_is_new_until_one_of_its_segments_is_fetched(self):
         ns = self.ns
         self.fetch(ns, [("a", 5)], "a")

@@ -928,9 +928,14 @@ def store_breaks(segs, new, stream):
         shift = no + 1 - new[0]["x"] if new else None
     elif shift is None:
         known = [q for q in reversed(segs) if q["p"] in store_nos]
-        both = next((q for q in known if q not in new), known[0] if known else None)   # after a restart the reserve is new again
+        both = next((q for q in known if q not in new), None)
+        # After a restart the reserve is new again, though known; so is an ad that comes back at the same address, which must
+        # not number the next segment below the last one served.
+        fits = [k for k in (store_nos[q["p"]] - q["x"] for q in known) if new and new[0]["x"] + k >= (store_sx[0] or 0)]
         if both:
             shift = store_nos[both["p"]] - both["x"]
+        elif fits:
+            shift = min(fits)
         elif new:
             shift = no - new[0]["x"]
     if shift is None:
@@ -1184,7 +1189,7 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur == store_brk[2] and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1964,6 +1969,7 @@ while not gone():
         PHG[0] = None
         PHG[1] = False
         if media is None:
+            store_brk[1] = None
             store_mst[0] = (cur, [], r.url)     # no master playlist, so no separate tracks: said, or a player waits for them
         media = r.url
         seq = 0
