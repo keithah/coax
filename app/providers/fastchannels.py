@@ -1049,7 +1049,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
         entry["preview_url"] = preview_url
     license_url = _preview_text(data, channel, ("license_url",))
     outcome = None   # no pairing probe ran (no license_url): the fields just read are fresh, stamped below
-    beside = {}
+    fairplay, beside = False, {}
     if license_url:
         entry.update(_license_fields(data, channel))
         kind = _preview_text(data, channel, ("license_type", "drm_type", "type"))
@@ -1064,12 +1064,13 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             params = data.get("unwrapper_params")
         if isinstance(params, dict) and params:
             entry["unwrapper_params"] = {str(k): str(v) for k, v in params.items()}
-        if has_fairplay(entry):   # asked whatever FairPlay's own check says: FC names it for channels that have none
+        fairplay = has_fairplay(entry)
+        # Asked whatever FairPlay's own check says: FC names it for channels that have none. A tune (it has a deadline)
+        # does not wait for this: fcsync asks.
+        if fairplay and deadline is None:
             with state_lock(provider.get("id")):
                 prior = load_state(provider.get("id"))["resolved"].get(fc_id) or {}
-            beside = {key: prior[key] for key in ("widevine", "widevine_at") if key in prior}
-            # A tune (it has a deadline) does not wait for this: fcsync asks.
-            if deadline is None and not widevine_known(prior):
+            if not widevine_known(prior):
                 widevine = _widevine_beside(provider, _path)
                 if widevine is not None:
                     beside = {"widevine": widevine, "widevine_at": time.time()}
@@ -1134,13 +1135,15 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             entry["drm_unfetchable"] = True
             log.info("FastChannels channel %s: its DRM manifest did not answer anonymously as a DRM playlist; "
                      "no Kodi DRM handoff for it (the bridge still plays it)", fc_id)
-    entry.update(beside)
     if outcome != _TRANSIENT:
         entry["captured_at"] = time.time()   # a definite outcome now: fcsync re-resolves once it ages out
     with state_lock(provider.get("id")):
         if gen is not None and gen != resets(provider.get("id")):
             return entry
         state = load_state(provider.get("id"))
+        if fairplay:   # not asked: what is stored now, a sync may have asked meanwhile
+            prior = state["resolved"].get(fc_id) or {}
+            entry.update(beside or {key: prior[key] for key in ("widevine", "widevine_at") if key in prior})
         state["resolved"][fc_id] = entry
         save_state(provider.get("id"), state)
     return entry

@@ -1007,18 +1007,24 @@ class ResolveTests(unittest.TestCase):
             self.serve_both()
             self.serve_manifest(body=body)
             got = fastchannels.resolve(self.provider, "2709")
-            self.age_widevine()
             self.assertEqual((got["license_type"], got["widevine"]), ("fairplay", {}))
+            for days, asked in ((0, 1), (1, 2)):   # remembered for a day
+                self.age_widevine(days * 86400)
+                self.serve_both()
+                self.fake.requests.clear()
+                fastchannels.resolve(self.provider, "2709")
+                self.assertEqual(len(self.previews()), asked, days)
+            self.age_widevine()
         self.serve_preview()   # no FairPlay: FC is asked once
         self.serve_manifest(body=self.WV_M3U8)
         self.fake.requests.clear()
         self.assertNotIn("widevine", fastchannels.resolve(self.provider, "2709"))
         self.assertEqual(len(self.previews()), 1)
 
-    def age_widevine(self):
+    def age_widevine(self, by=fastchannels.WIDEVINE_FOR):
         with fastchannels.state_lock("p9"):
             state = fastchannels.load_state("p9")
-            state["resolved"]["2709"]["widevine_at"] -= fastchannels.WIDEVINE_FOR
+            state["resolved"]["2709"]["widevine_at"] -= by
             fastchannels.save_state("p9", state)
 
     def test_no_answer_about_widevine_keeps_what_was_known(self):
@@ -1039,6 +1045,20 @@ class ResolveTests(unittest.TestCase):
         with patch.object(fastchannels, "_widevine_beside", side_effect=AssertionError("a tune waits for it")):
             got = fastchannels.resolve(self.provider, "2709", deadline=time.monotonic() + 3)
         self.assertEqual(got["widevine"], known["widevine"])
+
+    def test_a_tune_during_a_sync_keeps_the_widevine_the_sync_found(self):
+        paired = fastchannels._manifest_paired
+        def sync_meanwhile(*args):
+            with fastchannels.state_lock("p9"):
+                state = fastchannels.load_state("p9")
+                state["resolved"]["2709"] = {"widevine": {"license_url": "/new"}, "widevine_at": time.time()}
+                fastchannels.save_state("p9", state)
+            return paired(*args)
+        self.serve_both()
+        with patch.object(fastchannels, "_manifest_paired", side_effect=sync_meanwhile):
+            got = fastchannels.resolve(self.provider, "2709", deadline=time.monotonic() + 3)
+        self.assertEqual((got["license_type"], got["widevine"]), ("fairplay", {"license_url": "/new"}))
+        self.assertEqual(fastchannels.load_state("p9")["resolved"]["2709"], got)
 
     def test_widevine_is_kept_whatever_the_fairplay_check_says(self):
         # FC names FairPlay for every channel of a source and answers 503 for one that has none.
