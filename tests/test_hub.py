@@ -825,9 +825,9 @@ class PassthroughNoFailoverTest(unittest.TestCase):
 
     STAYING = "[hlsloop] feed unreachable for 35s; no backup stream on this channel, so staying on this feed"
 
-    def _watch_a(self):
+    def _watch_a(self, *flags):
         cfg = config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
-        h, _ = make(cfg)
+        h, _ = make(cfg, *flags)
         s = h.open("uuid-1", "ip", "ua")
         r = Reader(s)
         r.start()
@@ -843,11 +843,28 @@ class PassthroughNoFailoverTest(unittest.TestCase):
 
     def test_a_stream_that_died_while_playing_is_not_the_next_tune(self):
         # The engine may not leave it (passthrough), so nothing else marks it and the viewer who tunes again got it back.
-        h, s = self._watch_a()
+        h, s = self._watch_a("--freeze-after", "0.5")
         s._watch(self.STAYING)
-        with mock.patch.object(hubmod, "LOST_VIDEO", 0):
+        time.sleep(2.5)            # the DVR gets keepalive only
+        with mock.patch.object(hubmod, "LOST_VIDEO", 1):
             s.close()
         self.assertEqual(self._next_tune(h), ("p1", "b"))
+
+    def test_a_player_that_stops_reading_does_not_fail_the_stream(self):
+        # The stream stalled once and came back. Then the DVR takes no data for a while and leaves: not its fault.
+        cfg = config([provider("p1", 0)], [channel(1, [("p1", "a"), ("p1", "b")])], transcode="off")
+        h, _ = make(cfg)
+        s = h.open("uuid-1", "ip", "ua")
+        data = s.iter_bytes()
+        while not s.had_video:
+            next(data)
+        s._watch(self.STAYING)
+        next(data)
+        time.sleep(1.5)            # blocked in the write, the iterator waits at its yield
+        with mock.patch.object(hubmod, "LOST_VIDEO", 1):
+            s.close()
+        data.close()
+        self.assertEqual(self._next_tune(h), ("p1", "a"))
 
     def test_a_stream_that_came_back_is_still_the_next_tune(self):
         h, s = self._watch_a()
