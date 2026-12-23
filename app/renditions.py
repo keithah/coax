@@ -179,7 +179,8 @@ class Names:
             tags = [line for line in out[1:cut] if line.startswith(LASTING + WHOLE)] + [line for line in out[cut:end] if line != BREAK]
             whole = ["#EXT-X-MEDIA-SEQUENCE:%d" % (first + skip) if skip and line.startswith("#EXT-X-MEDIA-SEQUENCE:") else line
                      for line in tags if line.startswith(WHOLE)]
-            out = out[:1] + whole + [BREAK] * lead + [line for line in tags if not line.startswith(WHOLE)] + out[end:]
+            lasting = [line for line in tags if line.startswith(LASTING)]   # first: Kodi copies "encrypted" from part to part
+            out = out[:1] + whole + lasting + [BREAK] * lead + [line for line in tags if not line.startswith(LASTING + WHOLE)] + out[end:]
             shift = start
         if shift > 0 or BREAK in out:   # a 0 too: without it Kodi puts the first segments in the part it is playing
             out[0] += "\n#EXT-X-DISCONTINUITY-SEQUENCE:%d" % max(shift, 0)

@@ -298,8 +298,8 @@ class NamesTests(unittest.TestCase):
         self.assertNotIn("DATE", names.playlist("u1", name, text, "http://a/x.m3u8", ORIGIN))   # the video has none
         self.assertEqual(shape(None), ("k..|..", ["4", "50"]))
         self.assertEqual(shape(4), ("k..|..", ["4", "50"]))
-        self.assertEqual(shape(2), ("||k..|..", ["2", "50"]))   # the video still lists two breaks more
-        self.assertEqual(shape(0), ("||||k..|..", ["0", "50"]))
+        self.assertEqual(shape(2), ("k||..|..", ["2", "50"]))   # the video still lists two breaks more; the key before them
+        self.assertEqual(shape(0), ("k||||..|..", ["0", "50"]))
         self.assertEqual(shape(5), ("k..", ["5", "52"]))        # the video starts after the track's first break
         self.assertEqual(shape(9), ("k..|..", ["4", "50"]))     # nothing in common: as it is
 
