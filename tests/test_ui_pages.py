@@ -1958,6 +1958,16 @@ console.log(JSON.stringify([role, dirty, draft]));""" % handler)
                 self.assertIn(what, text)
                 self.assertEqual((f'<a href="#/settings/{tab}">' in text, "An admin sets" in text), (role == "admin", role != "admin"))
 
+    def test_a_manager_is_not_sent_to_the_address_a_live_card_or_the_channels_page_needs(self):
+        stubs = ("const esc = String, icon = () => '', LIVE_DESTS_UI = { jellyfin: { name: 'Jellyfin' } };"
+                 "const live = { jellyfin: { a: { dest_url_set: false }, b: { base_url_set: false } } };")
+        block = re.search(r"^function liveBlock.*?^}\n", source("lineups.js"), re.S | re.M).group(0)
+        line = re.search(r"^  \$\{S\.config && .*Set the Base URL first.*$", source("channels.js"), re.M).group(0)
+        page = "const S = { config: {}, cat: {} }; console.log(JSON.stringify([liveBlock({ id: 'a' }, 'jellyfin'), liveBlock({ id: 'b' }, 'jellyfin'), `%s`]))" % line
+        for role in ("manager", "admin"):
+            for text in self.as_role(role, stubs + block + page):
+                self.assertEqual(('<a href="#/settings/' in text, "An admin sets it in Settings." in text), (role == "admin", role != "admin"), text)
+
     def test_a_manager_sends_no_provider_login_or_address(self):
         fn = re.search(r"^  const collect = \(\) => \{.*?^  \};\n  const validate = .*?^  \};\n", source("providers.js"), re.S | re.M).group(0)
         script = """
