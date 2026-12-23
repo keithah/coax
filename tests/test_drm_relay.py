@@ -102,14 +102,14 @@ class RelayTests(RelayCase):
             self.assertEqual((sent["body"], sent["headers"]["X-A"], sent["headers"]["Content-Type"], sent["headers"]["Host"]),
                              (KEY_REQUEST, "1", "text/plain", self.fake.url.partition("://")[2]))
         self.resolve(WIDEVINE, license_headers={"X-A": "bad\nvalue"})
-        self.assertStep(self.drm("/3/widevine/license", KEY_REQUEST), 502, "license: FastChannels did not answer")
+        self.assertStep(self.drm("/3/widevine/license", KEY_REQUEST), 424, "license: FastChannels did not answer")
         other = FakeProvider()
         self.addCleanup(other.close)
         self.resolve(WIDEVINE, license_url=other.url + "/license")
         self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 404)
         self.fake.set("/play/src/license/9", (307, {"Location": other.url + "/license"}, b""))
         self.resolve(WIDEVINE)
-        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 502)
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 424)
         self.assertEqual(other.requests, [])
 
     def test_the_routes_are_the_addresses_the_channel_list_names(self):
@@ -153,7 +153,7 @@ class RelayTests(RelayCase):
         self.assertEqual(self.drm("/3/fairplay/certificate"), (200, b"CERT", None))
         self.assertEqual(self.fake.requests, [])
         self.resolve(FAIRPLAY, server_certificate_url="", server_certificate="Q")
-        self.assertStep(self.drm("/3/fairplay/certificate"), 502, "certificate: the stored certificate cannot be read")
+        self.assertStep(self.drm("/3/fairplay/certificate"), 424, "certificate: the stored certificate cannot be read")
 
     def test_the_certificate_is_kept_an_hour(self):
         self.fake.set(FP + "/certificate", (503, {}, b""), (200, {}, b"CERT"), (200, {}, b"NEW"))
@@ -226,7 +226,7 @@ class NoOtherAddressTests(RelayCase):
                         "http://localhost/x", "http://8.8.8.8@10.0.0.1/x", "http://10.0.0.1\\@8.8.8.8/x",
                         "file:///etc/passwd", "ftp://8.8.8.8/x", "javascript:alert(1)"):
             self.fake.set(FP + ".m3u8", (302, {"Location": address}, b""))
-            self.assertStep(self.drm("/3/fairplay/manifest"), 502, "manifest: FastChannels gave no public address")
+            self.assertStep(self.drm("/3/fairplay/manifest"), 424, "manifest: FastChannels gave no public address")
         self.assertEqual(other.requests, [])
         self.assertEqual({r["key"] for r in self.fake.requests}, {FP + ".m3u8"})
         self.assertEqual(self.rows(), [])
@@ -234,7 +234,7 @@ class NoOtherAddressTests(RelayCase):
     def test_a_name_is_looked_up_before_the_player_gets_it(self):
         self.fake.set(FP + ".m3u8", (302, {"Location": "https://cdn.example/x"}, b""))
         real = socket.getaddrinfo
-        for found, status in (("10.0.0.7", 502), ("8.8.8.8", 302)):
+        for found, status in (("10.0.0.7", 424), ("8.8.8.8", 302)):
             with mock.patch.object(socket, "getaddrinfo", lambda host, *a, **k: [(2, 1, 6, "", (found, 0))]
                                    if host == "cdn.example" else real(host, *a, **k)):
                 self.assertEqual(self.drm("/3/fairplay/manifest")[0], status)
@@ -244,14 +244,14 @@ class NoOtherAddressTests(RelayCase):
         self.addCleanup(other.close)
         for step, body in (("certificate", None), ("license", KEY_REQUEST)):
             self.fake.set(FP + "/" + step, (307, {"Location": other.url + "/x"}, b""))
-            self.assertStep(self.drm("/3/fairplay/" + step, body), 502, step + ": FastChannels answered HTTP 307")
+            self.assertStep(self.drm("/3/fairplay/" + step, body), 424, step + ": FastChannels answered HTTP 307")
         self.assertEqual(other.requests, [])
 
     def test_a_stored_address_off_fastchannels(self):
         self.resolve(FAIRPLAY, preview_url=CDN)   # the source's own: the player gets it, nothing is asked
         self.assertEqual(self.drm("/3/fairplay/manifest"), (302, b"", CDN))
         self.resolve(FAIRPLAY, preview_url="http://192.168.1.1/x")
-        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 502)
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 424)
         for more in ({"license_url": "https://8.8.8.8/fairplay/license"}, {"server_certificate_url": "https://8.8.8.8/cert"}):
             self.resolve(FAIRPLAY, **more)
             self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[0], 404)
@@ -264,24 +264,24 @@ class FailureTests(RelayCase):
     def test_a_refusal_names_the_step_and_status_only(self):
         for step, path, body in self.STEPS:
             self.fake.set(FP + path, (403, {}, b"secret account details"))
-            self.assertStep(self.drm("/3/fairplay/" + step, body), 502, step + ": FastChannels answered HTTP 403")
+            self.assertStep(self.drm("/3/fairplay/" + step, body), 424, step + ": FastChannels answered HTTP 403")
         self.fake.set(FP + ".m3u8", (200, {}, b"#EXTM3U"))   # served by FastChannels itself: no address for the player
-        self.assertStep(self.drm("/3/fairplay/manifest"), 502, "manifest: FastChannels answered HTTP 200")
+        self.assertStep(self.drm("/3/fairplay/manifest"), 424, "manifest: FastChannels answered HTTP 200")
         self.fake.set(FP + "/license", (200, {}, b""))
-        self.assertStep(self.drm("/3/fairplay/license", KEY_REQUEST), 502, "license: FastChannels sent an empty answer")
+        self.assertStep(self.drm("/3/fairplay/license", KEY_REQUEST), 424, "license: FastChannels sent an empty answer")
         self.assertEqual(self.rows(), [])
 
     def test_fastchannels_down(self):
         self.fake.close()
         for step, _path, body in self.STEPS:
-            self.assertStep(self.drm("/3/fairplay/" + step, body), 502, step + ": FastChannels did not answer")
+            self.assertStep(self.drm("/3/fairplay/" + step, body), 424, step + ": FastChannels did not answer")
 
     def test_fastchannels_too_slow_or_too_large(self):
         with mock.patch.object(drmrelay, "MAX_ANSWER", 3):
-            self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[0], 502)
+            self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[0], 424)
         self.fake.delays[FP + "/license"] = 1
         with mock.patch.object(drmrelay, "DEADLINE", 0.2):
-            self.assertStep(self.drm("/3/fairplay/license", KEY_REQUEST), 502, "license: FastChannels did not answer")
+            self.assertStep(self.drm("/3/fairplay/license", KEY_REQUEST), 424, "license: FastChannels did not answer")
 
 
 class StatusTests(RelayCase):

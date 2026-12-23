@@ -472,7 +472,7 @@ paths:
             Location: {schema: {type: string}}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
-        "502": {$ref: "#/components/responses/DrmStep"}
+        "424": {$ref: "#/components/responses/DrmStep"}
   /client/v1/drm/{uid}/fairplay/certificate:
     get:
       summary: The source's FairPlay certificate.
@@ -485,7 +485,7 @@ paths:
             application/octet-stream: {schema: {type: string, format: binary}}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
-        "502": {$ref: "#/components/responses/DrmStep"}
+        "424": {$ref: "#/components/responses/DrmStep"}
   /client/v1/drm/{uid}/{system}/license:
     post:
       summary: The key for the player's raw key request.
@@ -506,7 +506,7 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
         "413": {$ref: "#/components/responses/Error"}
-        "502": {$ref: "#/components/responses/DrmStep"}
+        "424": {$ref: "#/components/responses/DrmStep"}
 components:
   parameters:
     Uid: {name: uid, in: path, required: true, schema: {type: integer}, description: "The channel's `uid`."}
