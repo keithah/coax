@@ -224,19 +224,15 @@ class MeasureTest(unittest.TestCase):
         self.assertGreaterEqual(detail["score"], 0.0)
 
     def test_an_unknown_headroom_is_not_scored_as_zero(self):
-        # Comparing two separate measurements would compare timing noise, so the counterfactual is built from the
-        # parts this measurement did observe: what the score would be if headroom were counted as zero.
+        # The score is the weighted misses of the parts this measurement did observe, and nothing for headroom. Checked
+        # exactly: the gap to a headroom counted as zero shrinks as the score grows, so on a busy machine a fixed
+        # margin failed.
         FakePanel.size = 20
         unknown = egressmod.measure(None, self.url)
-        parts = unknown["parts"]
-        weights = egressmod.WEIGHTS
-        measured = weights["consistency"] + weights["first_byte"] + weights["recovery"]
-        if_zero = (weights["consistency"] * (1 - parts["consistency"])
-                   + weights["first_byte"] * (1 - parts["first_byte"])
-                   + weights["recovery"] * (1 - parts["recovery"])
-                   + weights["headroom"]) / (measured + weights["headroom"])   # headroom as a total miss
-        self.assertLess(unknown["score"], if_zero - 0.1,
-                        "an unmeasurable headroom must not be charged as a failed one")
+        weights = {k: egressmod.WEIGHTS[k] for k in ("consistency", "first_byte", "recovery")}
+        observed = sum(w * (1 - unknown["parts"][k]) for k, w in weights.items()) / sum(weights.values())
+        self.assertAlmostEqual(unknown["score"], observed, delta=0.002,
+                               msg="an unmeasurable headroom must not be charged as a failed one")
 
     def test_the_score_is_worse_when_the_path_is_slower(self):
         # Two whole measurements differ by timing noise in every part (consistency and headroom on a local panel moved
