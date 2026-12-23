@@ -533,6 +533,26 @@ class GoneTest(unittest.TestCase):
         self.assertIsNone(ns["d"])
 
 
+class StallLimitTest(unittest.TestCase):
+    """How long hlsloop waits for new video before it leaves a stream whose reserve is low (cushlim)."""
+
+    def limit(self, tgt, dep):
+        ns = {"tgt": tgt, "dep": dep, "xb": 0.0}
+        return extract("hlsloop", {"CL", "STALL_MIN", "clcap", "cushlim"}, ns)["cushlim"]()
+
+    def test_a_cold_stream_with_short_first_segments_is_given_time(self):
+        # A DRM bridge starts with a few 2 s segments, then publishes about every 6 s (10 s at times): at 4 s
+        # CNBC's main stream was left three times in one evening and blocked for 12 hours (Dec 22, 2026).
+        for dep in (0, 2, 10, 60):
+            with self.subTest(dep=dep):
+                self.assertEqual(self.limit(2, dep), 12)
+
+    def test_longer_segments_keep_their_limits(self):
+        self.assertEqual(self.limit(6, 6), 12)
+        self.assertEqual(self.limit(6, 60), 18)
+        self.assertEqual(self.limit(10, 60), 30)
+
+
 class ColdEmptyTest(unittest.TestCase):
     """A live-but-empty playlist (DRM bridge cold start) polls fast before the first video, briefly."""
 
