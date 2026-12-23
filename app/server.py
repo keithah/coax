@@ -2934,7 +2934,7 @@ class Handler(BaseHTTPRequestHandler):
             if is_list:
                 query = self.media_token and "?t=" + self.media_token
                 code, part, body = 200, None, names.playlist(uuid, name, body.decode("utf-8", "replace"), at, origin, query,
-                                                             behind, state.get("dseq")).encode()
+                                                             behind, state.get("dseq") if behind is not None else None).encode()
         except renditions.RenditionError as exc:
             log.warning("channel %s: an audio or subtitle track was not read: %s", ch.get("name") or uuid, exc)
             raise ApiError(exc.status, str(exc))

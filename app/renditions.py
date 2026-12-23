@@ -143,7 +143,7 @@ class Names:
 
         with self._lock:
             shift = (self._urls.get((uuid, name)) or [None] * 5)[4] or 0
-        out, ends, seconds, first, breaks = ["#EXTM3U"], [], [], None, []
+        out, ends, seconds, first, breaks, count = ["#EXTM3U"], [], [], None, [], 0
         try:
             for line in text.lstrip("\ufeff").splitlines():
                 line = line.strip()
@@ -157,12 +157,13 @@ class Names:
                 elif line.startswith("#"):
                     if line[1:].partition(":")[0] in TAGS:
                         out.append(_with_uri(line, own))
+                        count += line == BREAK
                     if line.startswith("#EXT-X-MEDIA-SEQUENCE:"):
                         first = int(line[22:])
                 elif line:
                     out.append(own(line))
                     ends.append(len(out))
-                    breaks.append(out.count(BREAK))
+                    breaks.append(count)
         except ValueError:
             raise RenditionError("the source sent a broken playlist") from None
         if len(seconds) != len(ends):

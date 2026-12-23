@@ -91,7 +91,7 @@ class StoreTests(unittest.TestCase):
         fresh = [q for q in segs if q["p"] in new]
         ns["store_breaks"](segs, fresh, stream)
         for q in fresh:
-            ns["store_fetched"](q)
+            ns["store_fetched"](q, stream)
             ns["store_seg"](q["n"], 6.0, b"A", stream, q["x"])
         return [len(e) > 2 and e[2] for e in ns["store_win"]][-len(fresh):], ns["store_dseq"][0] + ns["store_marks"]()
 
@@ -116,6 +116,27 @@ class StoreTests(unittest.TestCase):
         ns["store_reconcile"](self.ns["store_win"], False, self.ns["store_next"][0], self.ns["store_dseq"][0], "main",
                               self.ns["store_sx"][0], brk)
         self.assertEqual(self.fetch(ns, [("a", 0), ("b", 1), ("c", 1), ("d", 2)], "cd"), ([False, 1], 4))
+
+    def test_a_restart_with_the_reserve_unserved_counts_its_breaks_once(self):
+        brk = [2, "main", {"a": 0, "b": 0, "c": 1, "d": 2}]     # a was served, the rest was fetched and lost
+        self.ns["store_reconcile"]([], False, 5, 0, "main", 0, brk)
+        self.ns["store_brk"][:], self.ns["store_sx"][0] = [2, None, "main"], 0
+        self.ns["store_nos"].update(brk[2])
+        self.assertEqual(self.fetch(self.ns, [("b", 0), ("c", 1), ("d", 2)], "bcd")[1], 2)
+
+    def test_a_stream_is_new_until_one_of_its_segments_is_fetched(self):
+        ns = self.ns
+        self.fetch(ns, [("a", 5)], "a")
+        for _ in range(2):      # the first try at its first segment failed, and the master was read again
+            ns["store_brk"][1] = None
+            q = {"n": 0, "p": "x", "x": 0}
+            ns["store_breaks"]([q], [q], "backup")
+            self.assertEqual(q["x"], 6)
+
+    def test_a_source_that_jumps_in_its_count_is_one_break(self):
+        self.fetch(self.ns, [("a", 0)], "a")
+        self.assertEqual(self.fetch(self.ns, [("b", 40), ("c", 41)], "bc"), ([1, 1], 2))
+        self.assertEqual(self.ns["store_sx"][0], 2)
 
     def test_a_new_init_segment_keeps_the_count_of_breaks(self):
         self.fetch(self.ns, [("a", 0), ("b", 1)], "ab")

@@ -927,22 +927,25 @@ def store_breaks(segs, new, stream):
     elif stream != was:
         shift = no + 1 - new[0]["x"] if new else None
     elif shift is None:
-        both = next((q for q in reversed(segs) if q["p"] in store_nos and q not in new), None)
+        known = [q for q in reversed(segs) if q["p"] in store_nos]
+        both = next((q for q in known if q not in new), known[0] if known else None)   # after a restart the reserve is new again
         if both:
             shift = store_nos[both["p"]] - both["x"]
         elif new:
             shift = no - new[0]["x"]
     if shift is None:
         return              # nothing new to number yet
-    if stream != was:
-        store_nos.clear()
-    store_brk[1:] = shift, stream
+    if no is not None and new and new[0]["x"] + shift - no > STORE_MAX:
+        shift = no + 1 - new[0]["x"]    # a source that jumps in its count: one break
+    store_brk[1] = shift
     for q in segs:
         q["x"] += shift
 
-def store_fetched(q):
-    """Remember the break number of a segment just fetched."""
-    store_brk[0] = q["x"]
+def store_fetched(q, stream):
+    """Remember the break number of a segment just fetched, and its stream: until one of a new stream is, it is new."""
+    if stream != store_brk[2]:
+        store_nos.clear()
+    store_brk[0], store_brk[2] = q["x"], stream
     store_nos.pop(q["p"], None)
     store_nos[q["p"]] = q["x"]
     while len(store_nos) > 30:
@@ -1927,8 +1930,8 @@ while not gone():
                 media = None
                 raise ValueError("master playlist does not lead to a media playlist")
             media = up.urljoin(r.url, max(v)[1])
-            store_mst[0] = (cur, [x for x in L if x.startswith("#EXT-X-MEDIA:")][:200], r.url)
             store_brk[1] = None   # maybe a new session at the source, with its own count of breaks
+            store_mst[0] = (cur, [x for x in L if x.startswith("#EXT-X-MEDIA:")][:200], r.url)
             continue
         MH[0] = 0
         if "#EXT-X-ENDLIST" in L:
@@ -1960,6 +1963,8 @@ while not gone():
             continue
         PHG[0] = None
         PHG[1] = False
+        if media is None:
+            store_mst[0] = (cur, [], r.url)     # no master playlist, so no separate tracks: said, or a player waits for them
         media = r.url
         seq = 0
         brk = 0
@@ -2196,7 +2201,7 @@ while not gone():
             if rpart and rpart[0] == n and (rpart[1] < len(d)):
                 o = rpart[1] - rpart[1] % 188
                 rpart = None
-            store_fetched(q)
+            store_fetched(q, cur)
             store_hold(n, q["d"] or tgt, d, cur, q["x"])   # before it is queued: the writer serves it from the store
             enq(["seg", d, q["d"] or tgt, n, p0, o])
             fmtnote(cur, d, q["d"] or tgt)
