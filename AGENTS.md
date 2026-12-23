@@ -309,7 +309,7 @@ coax's own master playlist over one variant, served from the engine's segment st
   differed. `store_breaks` numbers the segments as the source does. A source can count from 0 again in each session, so
   the track comes from the master playlist the engine plays (state `mst`: its lines, its address, what to add to its
   numbers; `server._tracks`), and `renditions.playlist` starts it at the video's `dseq`. It drops
-  `EXT-X-PROGRAM-DATE-TIME`, which the video has not. Not covered: the source's own addresses (an unsigned machine at
+  `EXT-X-PROGRAM-DATE-TIME`, which the video has not, and a `METHOD=NONE` key line where no segment has a key (Kodi took the subtitles' for the audio's). Not covered: the source's own addresses (an unsigned machine at
   home), a source that marks breaks without `EXT-X-DISCONTINUITY-SEQUENCE`, and a failover to another stream.
 - **Nothing reads the engine's output**, so `_watch_hls_engine` waits on the process: an exit after a Switch
   (`fresh`) starts the next engine, any other exit closes the session and a later fetch tunes again, after a wait

@@ -278,6 +278,12 @@ class NamesTests(unittest.TestCase):
             self.assertEqual(re.findall(r"SEQUENCE:(.*)", text), [listed])
             self.assertEqual((text.splitlines()[0], text.count("#EXTM3U"), text.count("DISCONTINUITY\n")), ("#EXTM3U", 1, 1))
 
+    def test_a_line_that_says_no_key_is_left_out_when_there_is_none(self):
+        # Kodi took it in the subtitles for the audio too, and played no sound after a break.
+        names, none, key = renditions.Names(KEY), "#EXT-X-KEY:METHOD=NONE\n#EXTINF:6,\n1.ts\n", '#EXT-X-KEY:METHOD=AES-128,URI="k"\n'
+        self.assertNotIn("-KEY", names.playlist("u1", "x.m3u8", "#EXTM3U\n" + none, "http://a/", ORIGIN))
+        self.assertIn("METHOD=NONE", names.playlist("u1", "x.m3u8", "#EXTM3U\n" + key + "#EXTINF:6,\n0.ts\n" + none, "http://a/", ORIGIN))
+
     def test_the_track_starts_at_the_same_break_as_the_video(self):
         # Kodi 21 crashed when the shorter audio playlist had dropped a break the video's still listed.
         names = renditions.Names(KEY)

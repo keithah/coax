@@ -167,6 +167,7 @@ class Names:
             raise RenditionError("the source sent a broken playlist") from None
         if len(seconds) != len(ends):
             raise RenditionError("the source sent a broken playlist")
+        bare = not any(line.startswith("#EXT-X-KEY") and "METHOD=NONE" not in line for line in out)
         skip = 0    # segments from before the video's first: not listed
         if start is not None and first is not None:
             skip = next((k for k, n in enumerate(breaks) if shift + n >= start), 0)
@@ -182,6 +183,8 @@ class Names:
             shift = start
         if shift > 0 or BREAK in out:   # a 0 too: without it Kodi puts the first segments in the part it is playing
             out[0] += "\n#EXT-X-DISCONTINUITY-SEQUENCE:%d" % max(shift, 0)
+        if bare:    # no segment has a key, which needs no line: Kodi takes one in the subtitles for the audio's too
+            out = [line for line in out if not line.startswith("#EXT-X-KEY")]
         return "\n".join(out) + "\n"
 
 
