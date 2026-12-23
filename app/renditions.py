@@ -25,6 +25,7 @@ DEADLINE = 20
 MAX_PLAYLIST = 2 << 20
 MAX_SEGMENT = 64 << 20
 HOPS = 5
+UNKNOWN = 45.0   # how far to hold a track back while the engine has not said: it joins about 60 s from the source's newest
 LEAST = 3   # segments a track's playlist keeps, however far it is held back: a player starts that many from the end
 KEEP = 900   # a name unused this long is forgotten: far longer than a live playlist lists a segment
 NAME = r"[0-9a-f]{32}\.[a-z0-9]{2,6}"
@@ -96,14 +97,16 @@ class Names:
     def _hold_back(self, uuid, name, first, seconds, behind):
         """How many of a track's segments to list. The video is served behind the source by its reserve, so the track
         is too, by whole segments: with both at their newest a player would start the sound that much too early.
-        A playlist never takes a segment back, unless the source started its numbers over. behind None: not known yet."""
+        A playlist never takes a segment back, unless the source started its numbers over (first None: it has none, so
+        two playlists cannot be compared). behind None: not known yet."""
+        behind = UNKNOWN if behind is None else behind
         count, held = len(seconds), 0.0
-        while count > LEAST and (behind is None or held + seconds[count - 1] / 2 <= behind):
+        while count > LEAST and held + seconds[count - 1] / 2 <= behind:
             count -= 1
             held += seconds[count]
         with self._lock:
             found = self._urls.get((uuid, name))
-            if found is not None:
+            if found is not None and first is not None:
                 given = found[3]
                 if given is not None and first + count - 1 < given < first + len(seconds):
                     count = given - first + 1
@@ -125,7 +128,7 @@ class Names:
             except ValueError:   # its text can hold the address
                 raise RenditionError("the source names a broken address") from None
 
-        out, ends, seconds, first = [], [], [], 0
+        out, ends, seconds, first = [], [], [], None
         try:
             for line in text.lstrip("\ufeff").splitlines():
                 line = line.strip()
@@ -161,26 +164,32 @@ def _with_uri(line, address):
     return tag + ":" + ",".join(out)
 
 
-def _at_home(host, resolve):
-    """Whether host is an address that is not on the internet, None when it has none. resolve False: a name is not
-    looked up, and taken as on the internet."""
+def _addresses(host, resolve):
+    """Whether each address of host is one at home: [] without one, or for a name when resolve is False."""
     host = (host or "").rstrip(".").lower()
     if host == "localhost" or host.endswith(".localhost"):
-        return True
+        return [True]
     try:
         found = [ipaddress.ip_address(host.partition("%")[0])]
     except ValueError:
         try:
             found = [ipaddress.ip_address(socket.inet_aton(host))]   # the old forms: 127.1, 2130706433, 0x7f.1
         except (OSError, UnicodeError):
-            if not resolve:
-                return False
             try:
                 found = [ipaddress.ip_address(info[4][0].partition("%")[0])
-                         for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
+                         for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)] if resolve else []
             except (OSError, UnicodeError):
                 found = []
-    return any(not (getattr(ip, "ipv4_mapped", None) or ip).is_global for ip in found) if found else None
+    return [not _inner(ip).is_global for ip in found]
+
+
+def _inner(ip):
+    """The IPv4 address an IPv6 one stands for (mapped, 6to4, NAT64, the old ::1.2.3.4), else the address."""
+    if ip.version == 4:
+        return ip
+    if int(ip) >> 32 in (0, 0x64ff9b << 64):
+        return ipaddress.ip_address(int(ip) & 0xffffffff)
+    return ip.ipv4_mapped or ip.sixtofour or ip
 
 
 def _checked(url, at_home, resolve):
@@ -190,9 +199,15 @@ def _checked(url, at_home, resolve):
     host = (urlsplit(url).hostname or "").strip("[]")
     asked = (urllib3.util.parse_url(url).host or "").strip("[]").lower()
     if urlsplit(url).scheme not in ("http", "https") or not host or host != asked or "%" in host \
-            or not at_home and _at_home(host, resolve) is not False:
+            or not at_home and not _on_internet(host, resolve):
         raise RenditionError("the source names an address coax does not read")
     return url
+
+
+def _on_internet(host, resolve):
+    """One address at home is enough to refuse it, and so is a name without any."""
+    found = _addresses(host, resolve)
+    return not any(found) if found else not resolve
 
 
 def read(provider, url, source, limit, byte_range=None):
@@ -205,7 +220,8 @@ def read(provider, url, source, limit, byte_range=None):
     provider = provider or {}
     # Over a proxy the names are the proxy's to look up: asking here would show them outside the VPN.
     resolve = not net.proxies_for(provider.get("id"), kind=provider.get("type"))
-    at_home = _at_home(urlsplit(source).hostname, resolve) is True
+    trusted = _addresses(urlsplit(source).hostname, resolve)
+    at_home = bool(trusted) and all(trusted)   # one address on the internet is enough not to trust it
     end = time.monotonic() + DEADLINE
     headers = {"Accept-Encoding": "identity"}
     if byte_range:

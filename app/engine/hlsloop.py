@@ -858,10 +858,10 @@ store_up = [()]         # (seq, duration) of the segments in the provider's play
 STORE_MAX = 30          # stored segments kept (the reserve window the server advertises)
 
 def store_behind():
-    """Seconds of the provider's playlist after the newest segment served (None: nothing served yet): how far a separate
+    """Seconds of the provider's playlist after the newest segment served (None: nothing served or read yet): how far a separate
     audio or subtitle track, which the server reads itself (app/renditions.py), has to be held back to go with the
     video. Never less than what is held: after a channel restart the numbers no longer compare."""
-    if wlast is None or not store_win:
+    if wlast is None or not store_win or not store_up[0]:
         return None
     return round(max(sum(d for n, d in store_up[0] if n > wlast), Qs[0], 0.0), 1)
 

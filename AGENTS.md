@@ -1180,11 +1180,11 @@ Stream ids, URLs and credentials never reach the browser.
   route when the player asks, with every address in them renamed. A name is keyed with server.json's key, the same after
   a restart, good for its channel only, and forgotten 15 minutes after its last use. Only the tags in `TAGS` are passed on,
   the content type goes by the name's ending, never by the source's, and a provider on the internet cannot name an address
-  at home (`_checked`, at each redirect, on the address as requests asks for it): coax is open there. Over a proxy a name is
+  at home (`_checked`, at each redirect, on the address as requests asks for it): coax is open there. A source is at home only when all its addresses are. Over a proxy a name is
   not looked up, so only an address in numbers is caught. A name keeps the provider it came from, so a reorder does not
   change its route. The served video is behind the source by the reserve (`store_behind`, "behind" in the engine's state),
   and a track's playlist is held back as far (`Names._hold_back`): at the source's newest the sound started 36 s ahead of
-  the picture. Channels DVR reads the source's own track, not held back. The tracks are the main stream's, also after a failover.
+  the picture. A track has no reserve of its own: when the source stops, the picture goes on and the sound does not. Channels DVR reads the source's own track, not held back. The tracks are the main stream's, also after a failover.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one. A manifest FastChannels serves itself (`manifest_own`, found

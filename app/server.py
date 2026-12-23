@@ -2887,6 +2887,11 @@ class Handler(BaseHTTPRequestHandler):
         if provider is None:
             raise ApiError(404, "no such track")
         is_list = name.endswith(".m3u8")
+        for _ in range(16 if is_list else 0):   # as the variant does: at a tune the engine has served nothing yet
+            behind = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0)).get("behind")
+            if behind is not None:
+                break
+            time.sleep(0.5)
         asked = self.headers.get("Range") or ""
         asked = asked if not is_list and re.fullmatch(r"bytes=\d+-\d*", asked) else None
         try:
@@ -2894,7 +2899,6 @@ class Handler(BaseHTTPRequestHandler):
                                                    else renditions.MAX_SEGMENT, asked)
             if is_list:
                 query = self.media_token and "?t=" + self.media_token
-                behind = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0)).get("behind")
                 code, part, body = 200, None, names.playlist(uuid, name, body.decode("utf-8", "replace"), at, origin, query,
                                                              behind).encode()
         except renditions.RenditionError as exc:

@@ -46,6 +46,8 @@ class StoreTests(unittest.TestCase):
         ns.update(wlast=None, Qs=[12.0])
         self.assertIsNone(ns["store_behind"]())                 # nothing served yet: not "in step"
         ns["store_seg"](11, 6.0, b"A", "main")
+        ns["wlast"] = 11
+        self.assertIsNone(ns["store_behind"]())                 # resumed, and the playlist is not read yet
         ns["store_up"][0] = tuple((n, 6.0) for n in range(10, 16))
         ns["wlast"] = 11
         self.assertEqual(ns["store_behind"](), 24.0)            # 12 to 15, fetched or not

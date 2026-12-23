@@ -141,6 +141,13 @@ class RelayTests(ClientApiCase, BridgeHlsCase, PvrCase):
                 self.assertEqual(self.get(urllib.parse.urljoin(audio, text.splitlines()[-1]))[0], 200)
             self.assertEqual({c.args[2]["id"] for c in sent.call_args_list}, {"fc"})
 
+    def test_a_track_waits_for_the_engine_to_serve(self):
+        states = [{}, {"behind": None}, {"behind": 0.0}]
+        self.hub.loop_state = lambda *a: states.pop(0) if len(states) > 1 else states[0]
+        with remote(), mock.patch("app.server.time.sleep") as slept:
+            self.assertIn("#EXTINF", self.get(self.tracks()[0])[1])
+        self.assertGreaterEqual(slept.call_count, 1)
+
     def test_a_head_reads_nothing(self):
         with remote():
             audio = self.tracks()[0]
@@ -164,7 +171,7 @@ class ReadTests(unittest.TestCase):
 
     def read(self, url, source, answers=(), dns=None, proxies=None):
         def lookup(host, *a, **k):
-            return [(0, 0, 0, "", ((dns or {}).get(host, "93.184.215.14"), 0))]
+            return [(0, 0, 0, "", (ip, 0)) for ip in (dns or {}).get(host, "93.184.215.14").split()]
         sent = []
 
         def send(method, address, provider, **k):
@@ -186,13 +193,18 @@ class ReadTests(unittest.TestCase):
     def test_an_address_at_home(self):
         far = "http://panel.example/m.m3u8"
         for url in ("http://127.0.0.1:7780/api/config", "http://192.168.1.5/x", "http://[::1]/x", "http://localhost/x",
-                    "http://[::ffff:10.0.0.1]/x", "http://169.254.169.254/x", "http://home.example/x", "file:///etc/passwd",
+                    "http://[::ffff:10.0.0.1]/x", "http://169.254.169.254/x", "http://home.example/x", "http://none.example/x",
+                    "file:///etc/passwd", "http://[::127.0.0.1]/x", "http://[64:ff9b::7f00:1]/x", "http://[2002:7f00:1::]/x",
                     "http://127.0.0.1:7780\\@panel.example/../api/config", "http://127.0.0.%31:7780/x", "http://127.1/x",
                     "http://2130706433/x", "http://panel.example@127.0.0.1/x", "http://127.0.0.1#@panel.example/x"):
-            self.assertEqual(self.read(url, far, dns={"home.example": "10.0.0.2"})[:2], ("refused", []), url)
+            self.assertEqual(self.read(url, far, dns={"home.example": "93.184.215.14 10.0.0.2",
+                                                          "none.example": ""})[:2], ("refused", []), url)
         self.assertEqual(self.read("http://cdn.example/a", far)[0], "read")
         self.assertEqual(self.read("http://cdn.example/a", far, {"http://cdn.example/a": "http://127.0.0.1/"})[:2],
                          ("refused", ["http://cdn.example/a"]))
+        both = {"panel.example": "93.184.215.14 10.0.0.1"}   # one address at home does not make a provider's name trusted
+        self.assertEqual(self.read("http://127.0.0.1:7780/api/config", far, dns=both)[:2], ("refused", []))
+        self.assertEqual(self.read("http://[2606:4700::1111]/a", far)[0], "read")
         self.assertEqual(self.read("http://192.168.1.60:8765/a", "http://192.168.1.60:8765/m.m3u8")[0], "read")
 
     def test_over_a_proxy_no_name_is_looked_up_here(self):
@@ -216,7 +228,7 @@ class NamesTests(unittest.TestCase):
         self.assertEqual(names.url("u1", new), ("http://a/2.ts", ORIGIN))
 
     def listed(self, names, name, first, count, behind, end=""):
-        text = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:%d\n" % first + "".join("#EXTINF:6.0,\n%d.ts\n" % n for n in
+        text = "#EXTM3U\n" + ("#EXT-X-MEDIA-SEQUENCE:%d\n" % first if first else "") + "".join("#EXTINF:6.0,\n%d.ts\n" % n for n in
                                                                          range(first, first + count)) + end
         out = names.playlist("u1", name, text, "http://a/x.m3u8", ORIGIN, "", behind)
         self.assertEqual("ENDLIST" in out, bool(end) and out.count("#EXTINF") == count)
@@ -231,9 +243,12 @@ class NamesTests(unittest.TestCase):
         self.assertEqual(self.listed(names, name, 2, 10, 40.0), 6)    # nothing given is taken back
         names.name("u1", "http://a/x.m3u8", ORIGIN, "m3u8")           # the master is asked for again
         self.assertEqual(self.listed(names, name, 2, 10, 60.0), 6)
-        self.assertEqual(self.listed(names, name, 0, 5, 0.0), 4)      # the source started over
+        self.assertEqual(self.listed(names, name, 1, 4, 0.0), 4)      # the source started over
+        self.assertEqual(self.listed(names, name, 1, 300, None), 292)   # a long playlist: near where the engine joins
         self.assertEqual(self.listed(names, name, 5, 6, 0.0, "#EXT-X-ENDLIST\n"), 10)
-        self.assertEqual(self.listed(names, name, 11, 2, 60.0), 12)
+        self.assertEqual(self.listed(names, name, 500, 2, 60.0), 501)
+        name = names.name("u1", "http://a/y.m3u8", ORIGIN, "m3u8")    # without numbers one low figure is not for good
+        self.assertEqual([self.listed(names, name, 0, 10, b) for b in (36.0, 0.0, 36.0)], [3, 9, 3])
 
     def test_a_key_that_is_not_an_address_is_refused(self):
         with self.assertRaises(renditions.RenditionError):
