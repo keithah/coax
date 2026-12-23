@@ -85,6 +85,43 @@ class StoreTests(unittest.TestCase):
             ns["store_seg"](500, 6.0, b"A", stream)
             self.assertEqual(ns["store_win"][-1], [42, 6.0] + marks)
 
+    def fetch(self, ns, rows, new, stream="main"):
+        """Fetch and serve the segments of `rows` ((path, break number in the playlist)) named in `new`."""
+        segs = [{"n": n, "p": p, "x": x} for n, (p, x) in enumerate(rows)]
+        fresh = [q for q in segs if q["p"] in new]
+        ns["store_breaks"](segs, fresh, stream)
+        for q in fresh:
+            ns["store_fetched"](q)
+            ns["store_seg"](q["n"], 6.0, b"A", stream, q["x"])
+        return [len(e) > 2 and e[2] for e in ns["store_win"]][-len(fresh):], ns["store_dseq"][0] + ns["store_marks"]()
+
+    def test_a_break_of_the_source_is_marked_and_counted_as_the_source_does(self):
+        # Kodi pairs the video with a separate audio track by this count: a break only one of them has stopped it.
+        ns = self.ns
+        self.assertEqual(self.fetch(ns, [("a", 7), ("b", 7), ("c", 8)], "abc"), ([False, False, 1], 8))
+        self.assertEqual(ns["store_dseq"][0], 7)                        # it starts at the source's number
+        self.assertEqual(self.fetch(ns, [("c", 8), ("d", 8), ("e", 10)], "de"), ([False, 2], 10))   # one was skipped whole
+        ns["store_brk"][1] = None                                       # the source opened a new session, counting from 0
+        self.assertEqual(self.fetch(ns, [("d", 0), ("e", 2), ("f", 2), ("g", 3)], "fg"), ([False, 1], 11))
+        self.assertEqual(ns["store_brk"][1], 8)                         # what the relayed audio's count needs added
+        self.assertEqual(self.fetch(ns, [("x", 0), ("y", 1)], "xy", "backup"), ([1, 1], 13))        # a failover is one break
+        ns["store_brk"][1] = None                                       # reopened, and nothing in it is known
+        self.assertEqual(self.fetch(ns, [("k", 4), ("l", 4)], "kl", "backup"), ([False, False], 13))
+
+    def test_a_restart_goes_on_with_the_count_of_breaks(self):
+        self.fetch(self.ns, [("a", 2), ("b", 3)], "ab")
+        brk = [self.ns["store_brk"][0], self.ns["store_brk"][2], dict(self.ns["store_nos"])]
+        ns = load_store(self.dir)
+        ns["SEGSTORE"] = self.dir
+        ns["store_reconcile"](self.ns["store_win"], False, self.ns["store_next"][0], self.ns["store_dseq"][0], "main",
+                              self.ns["store_sx"][0], brk)
+        self.assertEqual(self.fetch(ns, [("a", 0), ("b", 1), ("c", 1), ("d", 2)], "cd"), ([False, 1], 4))
+
+    def test_a_new_init_segment_keeps_the_count_of_breaks(self):
+        self.fetch(self.ns, [("a", 0), ("b", 1)], "ab")
+        self.ns["store_reinit"](b"INIT")
+        self.assertEqual(self.fetch(self.ns, [("b", 1), ("c", 2)], "c"), ([False], 2))
+
     def test_a_cold_start_never_numbers_below_the_last_session(self):
         # A player still on the last session's playlist waits for a number past the one it has.
         ns = self.ns

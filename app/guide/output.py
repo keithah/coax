@@ -787,7 +787,8 @@ def variant_playlist(state, query=""):
     `state` is the engine loop's published state dict (its "segs" window of [seq, duration]
     pairs plus "init"/"tgt"). Segment URIs are relative to the channel's variant URL
     (/stream/<uuid>/variant.m3u8), so they resolve beside it. A window entry with a third item is a segment
-    that does not continue the one before it (another stream after a failover or a Switch): it gets EXT-X-DISCONTINUITY, and "dseq" counts those that already left the window.
+    that does not continue the one before it (another stream after a failover or a Switch, or a break of the source's
+    own): it gets that many EXT-X-DISCONTINUITY, and "dseq" counts those that already left the window.
     `query` ("?t=..." or empty) goes on every address: players do not carry the playlist's own over.
     """
     state = state if isinstance(state, dict) else {}
@@ -824,7 +825,7 @@ def variant_playlist(state, query=""):
         lines.append('#EXT-X-MAP:URI="init.mp4%s"' % query)
     for e in segs:
         if len(e) > 2:
-            lines.append("#EXT-X-DISCONTINUITY")
+            lines += ["#EXT-X-DISCONTINUITY"] * (e[2] if isinstance(e[2], int) and 0 < e[2] < 100 else 1)
         lines.append(f"#EXTINF:{float(e[1]):.3f},")
         lines.append(f"seg/{int(e[0])}.ts{query}")
     return "\n".join(lines) + "\n"

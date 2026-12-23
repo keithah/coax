@@ -301,10 +301,15 @@ coax's own master playlist over one variant, served from the engine's segment st
 - **Output numbers never go back.** A player only takes a segment numbered past the one it has, so an engine that
   resumes no window starts at the clock (`store_reconcile`), never at 0, and `hub.loop_state` ignores a state file
   older than the session's engine (the last session's window).
-- **A failover is a discontinuity.** A segment of another stream is stored as `[outseq, duration, 1]`; the first
-  after an engine restart on the same stream is not (`ssrc`): Kodi waits for the same mark in a separate audio
-  track, which has none. A real failover on a channel with separate audio still has that problem; `output.variant_playlist` writes `EXT-X-DISCONTINUITY` before it and
-  `EXT-X-DISCONTINUITY-SEQUENCE` from the state's `dseq` (marks that left the window).
+- **A break is a discontinuity.** A segment of another stream, or after a break the source marks (an ad), is stored as
+  `[outseq, duration, breaks]`; the first after an engine restart on the same stream is not (`ssrc`).
+  `output.variant_playlist` writes that many `EXT-X-DISCONTINUITY` before it and `EXT-X-DISCONTINUITY-SEQUENCE` from the
+  state's `dseq` (breaks that left the window).
+- **The video and a relayed track count the same breaks.** Kodi pairs them by that number, and froze or crashed when they
+  differed. `store_breaks` numbers the segments as the source does. A source can count from 0 again in each session, so
+  the track comes from the master playlist the engine plays (state `mst`: its lines, its address, what to add to its
+  numbers; `server._tracks`), and `renditions.playlist` starts it at the video's `dseq`. Not covered: the source's own addresses (an unsigned machine at
+  home), a source that marks breaks without `EXT-X-DISCONTINUITY-SEQUENCE`, and a failover to another stream.
 - **Nothing reads the engine's output**, so `_watch_hls_engine` waits on the process: an exit after a Switch
   (`fresh`) starts the next engine, any other exit closes the session and a later fetch tunes again, after a wait
   that doubles to 15 s while engines die within a minute (`_hls_died`; the player asks every second or two). That

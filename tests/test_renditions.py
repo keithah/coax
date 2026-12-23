@@ -156,6 +156,17 @@ class RelayTests(ClientApiCase, BridgeHlsCase, PvrCase):
             self.assertIn("#EXTINF", self.get(self.tracks()[0])[1])
         self.assertGreaterEqual(slept.call_count, 1)
 
+    def test_the_tracks_are_those_of_the_session_the_engine_plays(self):
+        """Another session at the source can count its breaks from another start: the count is moved to the video's."""
+        self.session.cur_key = ("fc", "x")
+        self.state["mst"] = [['#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="E",URI="audio/en.m3u8"'], self.source, 4]
+        with remote():
+            with mock.patch("app.server.Handler._upstream_media_lines", side_effect=AssertionError("read again")):
+                audio, = self.tracks()
+            self.assertIn("\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n", self.get(audio)[1])
+            self.session.cur_key = ("fc", "backup")     # its tracks are not the main stream's
+            self.assertEqual(len(self.tracks()), 2)
+
     def test_a_head_reads_nothing(self):
         with remote():
             audio = self.tracks()[0]
@@ -257,6 +268,33 @@ class NamesTests(unittest.TestCase):
         self.assertEqual(self.listed(names, name, 500, 2, 60.0), 501)
         name = names.name("u1", "http://a/y.m3u8", ORIGIN, "m3u8")    # without numbers one low figure is not for good
         self.assertEqual([self.listed(names, name, 0, 10, b) for b in (36.0, 0.0, 36.0)], [3, 9, 3])
+
+    def test_the_break_count_is_moved_to_the_videos(self):
+        names = renditions.Names(KEY)
+        for shift, listed in ((0, "3"), (4, "7"), (-3, "0")):
+            line, = names.tracks("u1", ['#EXT-X-MEDIA:TYPE=AUDIO,URI="http://a/x.m3u8"'], ORIGIN, shift=shift)
+            text = names.playlist("u1", re.search(r"media/([^\"]*)", line)[1], "#EXTM3U\n#EXT-X-DISCONTINUITY-SEQUENCE:3\n"
+                                  "#EXTINF:6,\n1.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:6,\n2.ts\n", "http://a/x.m3u8", ORIGIN)
+            self.assertEqual(re.findall(r"SEQUENCE:(.*)", text), [listed])
+            self.assertEqual((text.splitlines()[0], text.count("#EXTM3U"), text.count("DISCONTINUITY\n")), ("#EXTM3U", 1, 1))
+
+    def test_the_track_starts_at_the_same_break_as_the_video(self):
+        # Kodi 21 crashed when the shorter audio playlist had dropped a break the video's still listed.
+        names = renditions.Names(KEY)
+        name = names.name("u1", "http://a/x.m3u8", ORIGIN, "m3u8")
+        text = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:50\n#EXT-X-DISCONTINUITY-SEQUENCE:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n"
+                "#EXTINF:6,\n0.ts\n#EXTINF:6,\n1.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:6,\n2.ts\n#EXTINF:6,\n3.ts\n")
+
+        def shape(start):
+            text_ = names.playlist("u1", name, text, "http://a/x.m3u8", ORIGIN, "", 0.0, start)
+            return "".join({"#EXT-X-DISCONTINUITY": "|"}.get(line, "." if line[0] != "#" else "k" if "-KEY" in line else "")
+                           for line in text_.splitlines()), re.findall(r"SEQUENCE:(\d+)", text_)
+        self.assertEqual(shape(None), ("k..|..", ["4", "50"]))
+        self.assertEqual(shape(4), ("k..|..", ["4", "50"]))
+        self.assertEqual(shape(2), ("||k..|..", ["2", "50"]))   # the video still lists two breaks more
+        self.assertEqual(shape(0), ("||||k..|..", ["0", "50"]))
+        self.assertEqual(shape(5), ("k..", ["5", "52"]))        # the video starts after the track's first break
+        self.assertEqual(shape(9), ("k..|..", ["4", "50"]))     # nothing in common: as it is
 
     def test_a_key_that_is_not_an_address_is_refused(self):
         with self.assertRaises(renditions.RenditionError):

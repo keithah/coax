@@ -45,6 +45,10 @@ TAGS = {"EXTM3U", "EXT-X-VERSION", "EXT-X-TARGETDURATION", "EXT-X-MEDIA-SEQUENCE
 ATTRIBUTES = {"TYPE", "URI", "GROUP-ID", "LANGUAGE", "ASSOC-LANGUAGE", "NAME", "DEFAULT", "AUTOSELECT", "FORCED",
               "INSTREAM-ID", "BIT-DEPTH", "SAMPLE-RATE", "CHARACTERISTICS", "CHANNELS",
               "METHOD", "IV", "KEYFORMAT", "KEYFORMATVERSIONS", "BYTERANGE"}
+BREAK = "#EXT-X-DISCONTINUITY"
+LASTING = ("#EXT-X-KEY", "#EXT-X-MAP")   # hold for every segment after them
+WHOLE = ("#EXT-X-VERSION", "#EXT-X-TARGETDURATION", "#EXT-X-MEDIA-SEQUENCE", "#EXT-X-PLAYLIST-TYPE",
+         "#EXT-X-INDEPENDENT-SEGMENTS", "#EXT-X-START")   # of the playlist, not of a segment
 
 
 class RenditionError(Exception):
@@ -62,7 +66,7 @@ class Names:
     def __init__(self, key):
         self._key = base64.b64decode(key)   # keyed: a plain hash would let a guess at the login be checked
         self._lock = threading.Lock()
-        self._urls = {}   # (channel uuid, name) -> [address, origin, last used, newest segment number given]
+        self._urls = {}   # (channel uuid, name) -> [address, origin, last used, newest segment number given, added to its break numbers]
         self._swept = 0.0
 
     def name(self, uuid, url, origin, ending=None):
@@ -77,7 +81,7 @@ class Names:
             if now - self._swept > 60:
                 self._urls = {k: v for k, v in self._urls.items() if now - v[2] < KEEP}
                 self._swept = now
-            self._urls[(uuid, name)] = [url, origin, now, self._urls.get((uuid, name), (None,))[-1]]
+            self._urls[(uuid, name)] = [url, origin, now, *(self._urls.get((uuid, name)) or [None] * 5)[3:]]
         return name
 
     def url(self, uuid, name):
@@ -89,19 +93,24 @@ class Names:
             found[2] = time.monotonic()
             return found[0], found[1]
 
-    def tracks(self, uuid, lines, origin, query=""):
-        """The master playlist's EXT-X-MEDIA lines (absolute addresses) with coax's addresses in them."""
-        return [_with_uri(line, lambda url: "/stream/%s/media/%s%s" % (uuid, self.name(uuid, url, origin, "m3u8"), query))
-                for line in lines]
+    def tracks(self, uuid, lines, origin, query="", shift=0):
+        """The master playlist's EXT-X-MEDIA lines (absolute addresses) with coax's addresses in them. shift: what the
+        served video's break numbers are ahead of the source's."""
+        def own(url):
+            name = self.name(uuid, url, origin, "m3u8")
+            with self._lock:
+                self._urls[(uuid, name)][4] = shift
+            return "/stream/%s/media/%s%s" % (uuid, name, query)
+        return [_with_uri(line, own) for line in lines]
 
-    def _hold_back(self, uuid, name, first, seconds, behind):
+    def _hold_back(self, uuid, name, first, seconds, behind, least=LEAST):
         """How many of a track's segments to list. The video is served behind the source by its reserve, so the track
         is too, by whole segments: with both at their newest a player would start the sound that much too early.
         A playlist never takes a segment back, unless the source started its numbers over (first None: it has none, so
         two playlists cannot be compared). behind None: not known yet."""
         behind = UNKNOWN if behind is None else behind
         count, held = len(seconds), 0.0
-        while count > LEAST and held + seconds[count - 1] / 2 <= behind:
+        while count > least and held + seconds[count - 1] / 2 <= behind:
             count -= 1
             held += seconds[count]
         with self._lock:
@@ -113,9 +122,11 @@ class Names:
                 found[3] = first + count - 1
         return count
 
-    def playlist(self, uuid, name, text, url, origin, query="", behind=0.0):
+    def playlist(self, uuid, name, text, url, origin, query="", behind=0.0, start=None):
         """The track's playlist, read from url, with coax's addresses in it: relative ones, beside its own. behind: how
-        far the served video is behind the source, in seconds."""
+        far the served video is behind the source, in seconds. start: the break number the video's playlist starts at,
+        and so this one: the source lists fewer segments than coax serves, and Kodi 21 crashes when one of the two
+        still lists a break the other has dropped."""
         if not text.lstrip("\ufeff").startswith("#EXTM3U"):
             raise RenditionError("the source sent no playlist")
 
@@ -128,13 +139,19 @@ class Names:
             except ValueError:   # its text can hold the address
                 raise RenditionError("the source names a broken address") from None
 
-        out, ends, seconds, first = [], [], [], None
+        with self._lock:
+            shift = (self._urls.get((uuid, name)) or [None] * 5)[4] or 0
+        out, ends, seconds, first, breaks = ["#EXTM3U"], [], [], None, []
         try:
             for line in text.lstrip("\ufeff").splitlines():
                 line = line.strip()
                 if line.startswith("#EXTINF:"):
                     out.append(line.partition(",")[0] + ",")   # without its title
                     seconds.append(float(out[-1][8:-1]))
+                elif line.startswith("#EXT-X-DISCONTINUITY-SEQUENCE:"):
+                    shift += int(line[30:])
+                elif line == "#EXTM3U":
+                    continue
                 elif line.startswith("#"):
                     if line[1:].partition(":")[0] in TAGS:
                         out.append(_with_uri(line, own))
@@ -143,12 +160,27 @@ class Names:
                 elif line:
                     out.append(own(line))
                     ends.append(len(out))
+                    breaks.append(out.count(BREAK))
         except ValueError:
             raise RenditionError("the source sent a broken playlist") from None
         if len(seconds) != len(ends):
             raise RenditionError("the source sent a broken playlist")
-        count = self._hold_back(uuid, name, first, seconds, behind)
-        return "\n".join(out if count == len(ends) else out[:ends[count - 1]]) + "\n"
+        skip = 0    # segments from before the video's first: not listed
+        if start is not None and first is not None:
+            skip = next((k for k, n in enumerate(breaks) if shift + n >= start), 0)
+        count = self._hold_back(uuid, name, first, seconds, behind, LEAST + skip)
+        out = out if count == len(ends) else out[:ends[count - 1]]
+        lead = shift + breaks[skip] - start if start is not None and ends else -1
+        if 0 <= lead <= 100:    # breaks the video still lists come first, without their segments
+            cut, end = ends[skip - 1] if skip else 1, ends[skip]
+            tags = [line for line in out[1:cut] if line.startswith(LASTING + WHOLE)] + [line for line in out[cut:end] if line != BREAK]
+            whole = ["#EXT-X-MEDIA-SEQUENCE:%d" % (first + skip) if skip and line.startswith("#EXT-X-MEDIA-SEQUENCE:") else line
+                     for line in tags if line.startswith(WHOLE)]
+            out = out[:1] + whole + [BREAK] * lead + [line for line in tags if not line.startswith(WHOLE)] + out[end:]
+            shift = start
+        if shift > 0 or BREAK in out:   # a 0 too: without it Kodi puts the first segments in the part it is playing
+            out[0] += "\n#EXT-X-DISCONTINUITY-SEQUENCE:%d" % max(shift, 0)
+        return "\n".join(out) + "\n"
 
 
 def _with_uri(line, address):
