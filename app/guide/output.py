@@ -781,17 +781,31 @@ def lineup_split(config, lineup_id):
     return any(served) and not all(served)
 
 
+def served_window(state):
+    """The engine's state with the window the playlists list: from its "from" on, the breaks up to that segment in "dseq".
+    The segments before it stay on disk for a player that still has them listed."""
+    try:
+        start, segs = state.get("from"), state.get("segs") or []
+        kept = [e for e in segs if e[0] >= start] if isinstance(start, int) else []
+        if not kept:
+            return state
+        gone = sum(e[2] for e in segs if len(e) > 2 and e[0] <= kept[0][0])
+        return {**state, "segs": [kept[0][:2]] + kept[1:], "dseq": (state.get("dseq") or 0) + gone}
+    except (TypeError, IndexError):     # broken: variant_playlist leaves out what is
+        return state
+
+
 def variant_playlist(state, query=""):
     """Media playlist text for the loop's stored segment window, or None when nothing is stored yet.
 
     `state` is the engine loop's published state dict (its "segs" window of [seq, duration]
     pairs plus "init"/"tgt"). Segment URIs are relative to the channel's variant URL
     (/stream/<uuid>/variant.m3u8), so they resolve beside it. A window entry with a third item is a segment
-    that does not continue the one before it (another stream after a failover or a Switch, or the engine
-    restarted): it gets EXT-X-DISCONTINUITY, and "dseq" counts those that already left the window.
+    that does not continue the one before it (another stream after a failover or a Switch, or a break of the source's
+    own): it gets that many EXT-X-DISCONTINUITY, and "dseq" counts those that already left the window.
     `query` ("?t=..." or empty) goes on every address: players do not carry the playlist's own over.
     """
-    state = state if isinstance(state, dict) else {}
+    state = served_window(state) if isinstance(state, dict) else {}
     segs = []
     for e in state.get("segs") or []:
         if not isinstance(e, (list, tuple)) or len(e) < 2:
@@ -825,7 +839,7 @@ def variant_playlist(state, query=""):
         lines.append('#EXT-X-MAP:URI="init.mp4%s"' % query)
     for e in segs:
         if len(e) > 2:
-            lines.append("#EXT-X-DISCONTINUITY")
+            lines += ["#EXT-X-DISCONTINUITY"] * (e[2] if isinstance(e[2], int) and 0 < e[2] < 100 else 1)
         lines.append(f"#EXTINF:{float(e[1]):.3f},")
         lines.append(f"seg/{int(e[0])}.ts{query}")
     return "\n".join(lines) + "\n"

@@ -849,11 +849,17 @@ store_win = []          # [[outseq, duration], ...] newest last, mirrors the fil
 store_init = [False]    # an init segment is currently stored
 store_bad = [False]     # a store failure was already logged
 store_next = [0]        # next coax-owned output seq (persisted as "outseq" beside the window)
-store_src = [None]      # the stream the newest stored segment came from (None: this process stored none yet)
-store_held = []         # [(upstream seq, file name, duration, stream)] fetched, on disk, not yet served: the reserve
+store_src = [None]      # the stream the newest stored segment came from (None: not known, persisted as "ssrc")
+store_held = []         # [(upstream seq, file name, duration, stream, break number)] fetched, on disk, not yet served: the reserve
 store_hn = [0]          # counter for the held files' names (q<n>.ts)
 store_dseq = [0]        # discontinuities that left the window (EXT-X-DISCONTINUITY-SEQUENCE, persisted as "dseq")
+store_sx = [None]       # break number of the newest segment served (persisted as "sx")
+store_brk = [None, None, None]   # break number of the newest segment fetched, what is added to the playlist's own numbers, stream
+store_nos = {}          # path -> break number of the segments fetched lately (with the two above persisted as "brk")
+store_mst = [None]      # (stream, its EXT-X-MEDIA lines, the address they are relative to): the session this process reads
 tgt = 10                # playlist target duration (the fetch loop refreshes it per read)
+store_ns = {}           # output seq -> the provider's number of the segment, for those in the window
+store_lo = [None]       # the furthest output seq the served playlist started at (persisted as "from"): it never goes back
 store_up = [()]         # (seq, duration) of the segments in the provider's playlist as last read
 STORE_MAX = 30          # stored segments kept (the reserve window the server advertises)
 
@@ -864,6 +870,18 @@ def store_behind():
     if wlast is None or not store_win or not store_up[0]:
         return None
     return round(max(sum(d for n, d in store_up[0] if n > wlast), Qs[0], 0.0), 1)
+
+def store_first():
+    """The output seq the served playlist starts at while the source has separate audio, else None (the whole window). coax
+    keeps segments longer than the source lists them, and a player that finds a section whole in the video but not in the
+    audio waits for the rest of the sound for good (Kodi 21). Three segments at least."""
+    if not (store_mst[0] and store_win and any("TYPE=AUDIO" in x and "URI=" in x for x in store_mst[0][1])):
+        return store_lo[0]
+    listed, at = {n for n, _d in store_up[0]}, len(store_win)
+    while at and store_ns.get(store_win[at - 1][0]) in listed:
+        at -= 1
+    store_lo[0] = max(store_win[max(min(at, len(store_win) - 3), 0)][0], store_lo[0] or 0)
+    return store_lo[0]
 
 def store_put(name, data):
     """Write one file into the store; True only once it is on disk. A failure is logged once
@@ -882,10 +900,10 @@ def store_put(name, data):
         return False
 
 def store_window_add(win, outseq, dur, keep=STORE_MAX, disc=False):
-    """Append [outseq, dur] to a stored window ([outseq, dur, 1] for a segment that does not continue the
+    """Append [outseq, dur] to a stored window ([outseq, dur, breaks] for a segment that does not continue the
     one before it), evicting the oldest past `keep`. Returns the evicted outseqs (their files go). Pure: the
     bookkeeping the tests drive without an engine."""
-    win.append([outseq, dur, 1] if disc else [outseq, dur])
+    win.append([outseq, dur, int(disc)] if disc else [outseq, dur])
     gone = []
     while len(win) > keep:
         gone.append(win.pop(0)[0])
@@ -909,7 +927,50 @@ def store_gc(directory, keep_names):
             pass
     return gone
 
-def store_hold(n, dur, data, src=None):
+def store_marks():
+    return sum(e[2] for e in store_win if len(e) > 2)
+
+def store_breaks(segs, new, stream):
+    """Give each segment its break number ("x"): how many EXT-X-DISCONTINUITY come before it. A player goes by that number
+    to pair the video with a separate audio track, so the served playlist says the source's own.
+    The source can count from 0 again in each session it opens (Pluto does, Dec 23, 2026), and without an
+    EXT-X-DISCONTINUITY-SEQUENCE its count drops as segments leave: then (store_brk[1] None) the count goes on from the last segments both have, and at another stream one break further."""
+    no, shift, was = store_brk
+    if no is None:
+        shift = 0
+    elif stream != was:
+        shift = no + 1 - new[0]["x"] if new else None
+    elif shift is None:
+        known = [q for q in reversed(segs) if q["p"] in store_nos]
+        both = next((q for q in known if q not in new), None)
+        # After a restart the reserve is new again, though known; so is an ad that comes back at the same address, which must
+        # not number the next segment below the last one served.
+        fits = [k for k in (store_nos[q["p"]] - q["x"] for q in known) if new and new[0]["x"] + k >= (store_sx[0] or 0)]
+        if both:
+            shift = store_nos[both["p"]] - both["x"]
+        elif fits:
+            shift = min(fits)
+        elif new:
+            shift = no - new[0]["x"]
+    if shift is None:
+        return              # nothing new to number yet
+    if no is not None and new and new[0]["x"] + shift - no > STORE_MAX:
+        shift = no + 1 - new[0]["x"]    # a source that jumps in its count: one break
+    store_brk[1] = shift
+    for q in segs:
+        q["x"] += shift
+
+def store_fetched(q, stream):
+    """Remember the break number of a segment just fetched, and its stream: until one of a new stream is, it is new."""
+    if stream != store_brk[2]:
+        store_nos.clear()
+    store_brk[0], store_brk[2] = q["x"], stream
+    store_nos.pop(q["p"], None)
+    store_nos[q["p"]] = q["x"]
+    while len(store_nos) > 30:
+        del store_nos[next(iter(store_nos))]
+
+def store_hold(n, dur, data, src=None, x=None):
     """Keep one fetched segment on disk, not yet in the served window: store_publish adds it when the writer
     reaches it. The segments held are the reserve. Channels DVR keeps only about 6 s of an HLS source (measured
     Dec 13, 2026 on a live direct-HLS stream, its own buffer_seconds 5.2 to 7.4) and plays at the newest segment
@@ -920,7 +981,7 @@ def store_hold(n, dur, data, src=None):
     name = "q%d.ts" % store_hn[0]
     if not store_put(name, data):
         return False
-    store_held.append((n, name, dur, src))
+    store_held.append((n, name, dur, src, x))
     return True
 
 def store_publish(n):
@@ -931,9 +992,11 @@ def store_publish(n):
     slides past 104 later. Held segments before it never reached the writer (a handoff
     dropped them): their files go. Only a file that is on disk joins the window.
 
-    A segment after one of another stream (a failover, a hand switch) or after a restart of this process is
-    marked: its timestamps, and maybe its format, do not continue the one before it, and the playlist must say
-    so (EXT-X-DISCONTINUITY)."""
+    A segment after one of another stream (a failover, a hand switch), or after a break the source itself marks (an
+    ad), is marked: its timestamps, and maybe its format, do not continue the one before it, and the playlist must
+    say so (EXT-X-DISCONTINUITY), once for each break so that the count stays the source's. A restart of
+    this process that goes on with the same stream is no break: marked, Kodi waited for the same mark in the
+    separate audio track, which has none, and its picture never came back."""
     if not SEGSTORE:
         return None
     at = next((i for i, held in enumerate(store_held) if held[0] == n), None)
@@ -946,28 +1009,35 @@ def store_publish(n):
             pass
     hit = store_held[at]
     del store_held[:at + 1]
-    _n, name, dur, src = hit
+    _n, name, dur, src, x = hit
     outseq = store_next[0]
     try:
         os.replace(os.path.join(SEGSTORE, name), os.path.join(SEGSTORE, "%d.ts" % outseq))
     except OSError:
         return None     # its file is gone (a new init cleared the store): the window keeps what it has
     store_next[0] = outseq + 1
-    disc = bool(store_win) and src != store_src[0]
-    store_src[0] = src
-    marks = sum(1 for e in store_win if len(e) > 2) + disc
+    disc = 0
+    if store_win:
+        disc = max(int(src != store_src[0]), x - store_sx[0] if None not in (x, store_sx[0]) else 0)
+        disc = disc if disc <= STORE_MAX else 1     # a source that jumps in its count
+    elif x is not None:
+        store_dseq[0] = max(store_dseq[0], x)
+    store_src[0], store_sx[0] = src, x
+    store_ns[outseq] = _n
+    marks = store_marks() + disc
     gone = store_window_add(store_win, outseq, dur, disc=disc)
-    store_dseq[0] += marks - sum(1 for e in store_win if len(e) > 2)
+    store_dseq[0] += marks - store_marks()
     for old in gone:
+        store_ns.pop(old, None)
         try:
             os.remove(os.path.join(SEGSTORE, "%d.ts" % old))
         except OSError:
             pass
     return outseq
 
-def store_seg(n, dur, data, src=None):
+def store_seg(n, dur, data, src=None, x=None):
     """Store one segment and serve it at once (hold, then publish): the output seq, or None."""
-    return store_publish(n) if store_hold(n, dur, data, src) else None
+    return store_publish(n) if store_hold(n, dur, data, src, x) else None
 
 def store_lead():
     """How far the served window may run ahead of real time: three target durations, what an HLS player starts
@@ -996,8 +1066,9 @@ def store_reinit(data):
 
 def _store_reset_win():
     """Clear the stored window/listings after a new init is safely stored (init.mp4 stays)."""
-    store_dseq[0] += sum(1 for e in store_win if len(e) > 2)
+    store_dseq[0] += store_marks()
     store_win.clear()
+    store_ns.clear()
     del store_held[:]       # their files go with the old timeline (store_gc below)
     store_init[0] = True
     store_gc(SEGSTORE, {"init.mp4"})
@@ -1010,15 +1081,25 @@ def store_clear():
     store_init[0] = False
     store_gc(SEGSTORE, set())
 
-def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0):
+def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0, resumed_src=None, resumed_sx=None, resumed_brk=None, resumed_lo=None, resumed_ns=None, same=None):
     """Reconcile this process's store with its resumed state at startup: adopt the resumed
     window (files named by output seq, init flag as saved) and delete every other file, so
     segments left by earlier processes cannot grow the store past STORE_MAX unbounded.
-    Without a resumed window everything on disk is stale and goes."""
+    Without a resumed window everything on disk is stale and goes, and the output seqs start at the clock: a
+    player still on the last session's playlist only takes a segment numbered past the one it has, so a count that
+    began again at 0 froze its picture. shortcut: segments under a second long for a whole session would outrun the
+    clock; carry the old count over too if a feed ever has them.
+    resumed_src: the stream of the newest segment served, so going on with it is not marked as a break; resumed_sx: its
+    break number; resumed_brk: (the number of the newest segment fetched, its stream, store_nos); resumed_lo, resumed_ns: store_lo and store_ns.
+    same: (old, new) address of one stream, which another line's login changes: it is no other stream."""
     if not SEGSTORE:
         return
+    if same and resumed_src == same[0]:
+        resumed_src = same[1]
+    if same and resumed_brk and resumed_brk[1] == same[0]:
+        resumed_brk = [resumed_brk[0], same[1], resumed_brk[2]]
     try:
-        win = [[int(e[0]), float(e[1])] + ([1] if len(e) > 2 else []) for e in (resumed_win or [])]
+        win = [[int(e[0]), float(e[1])] + ([int(e[2])] if len(e) > 2 else []) for e in (resumed_win or [])]
     except (TypeError, ValueError, IndexError):
         win = []
     try:
@@ -1029,8 +1110,7 @@ def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0):
         nxt = int(resumed_next)
     except (TypeError, ValueError):
         nxt = 0
-    if win:
-        nxt = max(nxt, max(e[0] for e in win) + 1)
+    nxt = max(nxt, max(e[0] for e in win) + 1 if win else int(time.time()))
     keep = {"%d.ts" % e[0] for e in win}
     if resumed_init:
         keep.add("init.mp4")
@@ -1038,6 +1118,14 @@ def store_reconcile(resumed_win, resumed_init, resumed_next, resumed_dseq=0):
     store_win[:] = win[-STORE_MAX:]
     store_init[0] = bool(resumed_init)
     store_next[0] = nxt
+    store_src[0] = resumed_src if win else None
+    if win and isinstance(resumed_sx, int) and resumed_brk:
+        store_sx[0] = resumed_sx
+        store_brk[:] = resumed_brk[0], None, resumed_brk[1]
+        store_nos.update(resumed_brk[2])
+    if win:
+        store_lo[0] = resumed_lo
+        store_ns.update((a, b) for a, b in resumed_ns or [])
     if gone:
         log("segment store: removed %d stale file(s) from earlier runs" % len(gone))
 
@@ -1069,7 +1157,8 @@ def newer(o, x):
     except Exception:
         return None
 XJ = newer(st, st.replace("/tmp/hlsloop-", "/tmp/tsloop-", 1)) if os.environ.get("COAX_NEWSTREAM") else None
-resumed_store = None   # (segs, init, outseq, dseq) from the state file this process resumes, if it does
+resumed_store = None   # store_reconcile's arguments from the state file this process resumes, if it does
+resumed_same = None    # (its address then, now) of the stream that goes on, when it is restarted on another line
 try:
     j = XJ or json.load(open(st))
     if XJ:
@@ -1104,7 +1193,9 @@ try:
         pk = max(1, int(j.get("pk", 1)))
         rstk = bool(j.get("stk")) and RST
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
-        resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"))
+        resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"), j.get("ssrc"), j.get("sx"), j.get("brk"), j.get("from"), j.get("ns"))
+        if RST and not os.environ.get("COAX_NEWSTREAM") and j.get("src") != src:
+            resumed_same = (j.get("cur"), src)   # the hub says it is the stream that played: only the login in its address changed
         log("resuming after an engine restart")
     if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3:
         AOUT[0] = tuple(j["aout"])   # the same DVR connection keeps its audio format (engine restart, hand switch)
@@ -1114,20 +1205,19 @@ hasseq = True
 if SEGSTORE:
     # Adopt the resumed window (if any) and delete every other file a previous process left:
     # eviction alone only ever removes what this process tracked.
-    _r = resumed_store or ([], False, 0, 0)
     try:
-        store_reconcile(_r[0], _r[1], _r[2], _r[3])
+        store_reconcile(*(resumed_store or ([], False, 0)), same=resumed_same)
     except Exception as e:  # noqa: BLE001 - reconciliation must never stop the loop starting
         log("segment store reconcile failed (%s); continuing with an empty store" % e)
         store_win.clear()
         store_init[0] = False
-        store_next[0] = 0
+        store_next[0] = int(time.time())
 
 def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1875,6 +1965,8 @@ while not gone():
                 media = None
                 raise ValueError("master playlist does not lead to a media playlist")
             media = up.urljoin(r.url, max(v)[1])
+            store_brk[1] = None   # maybe a new session at the source, with its own count of breaks
+            store_mst[0] = (cur, [x for x in L if x.startswith("#EXT-X-MEDIA:")][:200], r.url)
             continue
         MH[0] = 0
         if "#EXT-X-ENDLIST" in L:
@@ -1906,8 +1998,12 @@ while not gone():
             continue
         PHG[0] = None
         PHG[1] = False
+        if media is None:
+            store_brk[1] = None
+            store_mst[0] = (cur, [], r.url)     # no master playlist, so no separate tracks: said, or a player waits for them
         media = r.url
         seq = 0
+        brk = 0
         hasseq = False
         tgt = 10
         segs = []
@@ -1922,6 +2018,10 @@ while not gone():
             if x.startswith("#EXT-X-MEDIA-SEQUENCE:"):
                 seq = int(x[22:])
                 hasseq = True
+            elif re.fullmatch("#EXT-X-DISCONTINUITY-SEQUENCE:[0-9]{1,12}", x):
+                brk += int(x[30:])
+            elif x == "#EXT-X-DISCONTINUITY":
+                brk += 1
             elif x.startswith("#EXT-X-TARGETDURATION:"):
                 tgt = max(float(x[22:]), 1)
             elif x.startswith("#EXT-X-KEY:"):
@@ -1947,7 +2047,7 @@ while not gone():
                     of = int(of) if of else pe.get(pth, 0)
                     pe[pth] = of + ln
                     b = (ln, of)
-                segs.append(dict(n=seq, s=seq, u=u, p=pth + ("@%d" % b[1] if b else ""), k=key, m=mp, b=b, d=dur))
+                segs.append(dict(n=seq, s=seq, u=u, p=pth + ("@%d" % b[1] if b else ""), k=key, m=mp, b=b, d=dur, x=brk))
                 seq += 1
                 br = None
                 dur = 0.0
@@ -1977,6 +2077,8 @@ while not gone():
             if rseen:
                 last = max([q["n"] for q in segs if q["p"] in rseen], default=None)
         rseen = None
+        if not any(x.startswith("#EXT-X-DISCONTINUITY-SEQUENCE:") for x in L):
+            store_brk[1] = None
         store_up[0] = tuple((q["n"], q["d"] or tgt) for q in segs)
         err = 0
         e0 = None
@@ -1988,6 +2090,7 @@ while not gone():
         elif segs[-1]["n"] < last:
             if not {q["p"].rsplit("/", 1)[-1] for q in segs} & {x.rsplit("/", 1)[-1] for x in seen} or last - segs[-1]["n"] > 50 or (lag is not None and mono() - lag > 4 * tgt):
                 log("provider restarted the channel, rejoining at the live edge")
+                store_brk[1] = None
                 bad.clear()
                 k_ = [i for i, q in enumerate(segs) if q["p"] in seen]
                 new = segs[k_[-1] + 1:] if k_ else segs[-max(2, min(len(segs), int(-(-(mono() - got) // max(tgt, 1))))):]
@@ -2012,6 +2115,7 @@ while not gone():
                 log("lost %d segments that left the provider playlist; keeping timestamps continuous" % (new[0]["n"] - last - 1))
                 pend = True
                 plost = True
+        store_breaks(segs, new, cur)
         lim = max(cushlim(), DEADT)
         since = mono() - lnew
         if new:
@@ -2133,7 +2237,8 @@ while not gone():
             if rpart and rpart[0] == n and (rpart[1] < len(d)):
                 o = rpart[1] - rpart[1] % 188
                 rpart = None
-            store_hold(n, q["d"] or tgt, d, cur)   # before it is queued: the writer serves it from the store
+            store_fetched(q, cur)
+            store_hold(n, q["d"] or tgt, d, cur, q["x"])   # before it is queued: the writer serves it from the store
             enq(["seg", d, q["d"] or tgt, n, p0, o])
             fmtnote(cur, d, q["d"] or tgt)
             dq.append((mono(), q["d"] or tgt))

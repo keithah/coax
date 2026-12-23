@@ -930,11 +930,17 @@ class Hub:
 
     def loop_state(self, channel_id, instance=0):
         """That session instance's latest published state dict (its segment window lives there),
-        or {} when its loop has published nothing yet."""
+        or {} when its loop has published nothing yet: a file older than the session's engine is the last session's,
+        whose segments the new engine may be deleting (a player that came back took their numbers and froze)."""
         try:
             with open(self.loop_state_path(channel_id, instance), encoding="utf-8") as f:
                 state = json.load(f)
             if not isinstance(state, dict):
+                return {}
+            with self._lock:
+                spawned = next((s.spawned_at for s in self._sessions if not s.closed and s.instance == int(instance or 0)
+                                and str(s.channel_id) == str(channel_id)), None)
+            if spawned is not None and time.time() - state["t"] > time.monotonic() - spawned:
                 return {}
             if not isinstance(state.get("segs"), list):
                 state = dict(state, segs=[])   # a corrupt state file degrades to no window
@@ -997,7 +1003,7 @@ class Hub:
         with self._lock:
             died = self.__dict__.setdefault("_hls_died", {})
             n = died.get(str(session.uuid), (0, 0.0))[0] + 1 if time.monotonic() - began < 60 else 1
-            died[str(session.uuid)] = (n, time.monotonic() + min(15.0, 2.0 ** (n - 1)))
+            died[str(session.uuid)] = (n, time.monotonic() + min(15.0, 2.0 ** (n - 1)), session.cur_key)
         try:
             self._health("problem", session.channel_id, session.cur_key, "dead")
         except Exception:  # noqa: BLE001
@@ -1093,7 +1099,19 @@ class Hub:
             session.close()
             return None, False
         if session is not None:
-            session.hls_last_seen = time.time()   # before the spawn: it is what puts the engine in store mode
+            with self._lock:
+                deaths = self.__dict__.setdefault("_hls_died", {})
+                died = deaths.get(str(uuid))
+                if died:    # used once: after this session another stream may have played, which it does not name
+                    deaths[str(uuid)] = (died[0], died[1], None)
+            if died and died[2] and time.monotonic() - died[1] < 60:
+                # The player of the engine that died is still there: go on where that one was, as COAX_RESTART says.
+                # Without it an engine started over 4 s later joined a minute back, and the player's clock ran backwards.
+                session.spawns = 1
+                session.fresh = died[2] != session.cur_key   # another stream: only the window goes on, not the place in it
+            # Before the spawn: it is what puts the engine in store mode. After the restart state above: from here on
+            # another request finds this session and may start its engine first.
+            session.hls_last_seen = time.time()
             self._ensure_started(session)
             self._prune_segstore(uuid, getattr(session, "instance", 0))
         return session, full

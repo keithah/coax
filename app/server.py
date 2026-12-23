@@ -2745,6 +2745,27 @@ class Handler(BaseHTTPRequestHandler):
         ch = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
         return ch, session
 
+    def _tracks(self, ch, session):
+        """(the channel's EXT-X-MEDIA lines with absolute addresses, what to add to the break numbers of their
+        playlists). From the master playlist the engine plays: the source can count its breaks from 0 again in each
+        session it opens, and a player pairs video and audio by that count. Read here only when the engine has none, or
+        plays a backup."""
+        from app.guide import output as _output
+        cfg, key = self.app.store.get(), getattr(session, "cur_key", None)
+        main = next((s for s in ch.get("streams") or [] if not s.get("disabled")
+                     and s.get("provider") == (main_provider(cfg, ch) or {}).get("id")), None)
+        if main and key and (str(key[0]), str(key[1])) == (str(main.get("provider")), str(main.get("stream_id"))) \
+                and _output._hls_main_url(cfg, ch):
+            for _ in range(12):     # at a tune the engine has not read it yet
+                state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
+                if state.get("mst"):
+                    lines, at, shift = state["mst"]
+                    return self._media_lines(lines, at), shift
+                if state and "mst" not in state:
+                    break
+                time.sleep(0.25)
+        return self._upstream_media_lines(ch), 0
+
     def _upstream_media_lines(self, ch):
         """EXT-X-MEDIA SUBTITLES and AUDIO lines from the channel's upstream master, URIs
         absolutized, so separate audio renditions keep their language choices too (bridge
@@ -2778,30 +2799,40 @@ class Handler(BaseHTTPRequestHandler):
                 at = getattr(r, "url", None) or url   # it can have been moved: its addresses are beside where it is now
             finally:
                 r.close()
-            from app.guide import output as _output
-            for line in text.splitlines():
-                line = line.strip()
-                _spans = _output._hls_attr_spans(line[len("#EXT-X-MEDIA:"):]) \
-                    if line.startswith("#EXT-X-MEDIA:") else {}
-                if (_spans.get("TYPE") or ("",))[0] in ("SUBTITLES", "AUDIO"):
-                    _uri = _spans.get("URI")
-                    if _uri and _uri[0]:
-                        abs_uri = urllib.parse.urljoin(at, _uri[0])
-                        _off = len("#EXT-X-MEDIA:")
-                        _quoted = _off + _uri[1] > 0 and line[_off + _uri[1] - 1] == '"'
-                        if '"' in abs_uri or any(ord(c) < 32 or ord(c) == 127 for c in abs_uri):
-                            pass   # cannot be represented: drop the rendition
-                        elif not _quoted and any(c in abs_uri for c in ',"\t '):
-                            # An unquoted URI whose absolute form holds a comma/space must
-                            # be quoted, or clients re-split it at the comma.
-                            lines.append(line[:_off + _uri[1]] + '"%s"' % abs_uri + line[_off + _uri[2]:])
-                        else:
-                            lines.append(line[:_off + _uri[1]] + abs_uri + line[_off + _uri[2]:])
-                    # No URI span: drop the rendition rather than forward a relative URI
-                    # (it would resolve against the served master and 404).
+            lines = Handler._media_lines(text.splitlines(), at)
         except Exception:  # noqa: BLE001 - renditions are an enhancement, never fatal
             lines = []
         cache[url] = (time.time(), lines)
+        return lines
+
+    @staticmethod
+    def _media_lines(text, at):
+        """The audio and subtitle EXT-X-MEDIA lines of a master playlist read at `at`, with absolute addresses."""
+        from app.guide import output as _output
+        lines = []
+        for line in text:
+            line = line.strip()
+            _spans = _output._hls_attr_spans(line[len("#EXT-X-MEDIA:"):]) \
+                if line.startswith("#EXT-X-MEDIA:") else {}
+            if (_spans.get("TYPE") or ("",))[0] in ("SUBTITLES", "AUDIO"):
+                _uri = _spans.get("URI")
+                if _uri and _uri[0]:
+                    try:
+                        abs_uri = urllib.parse.urljoin(at, _uri[0])
+                    except ValueError:
+                        continue   # a broken address: no such track
+                    _off = len("#EXT-X-MEDIA:")
+                    _quoted = _off + _uri[1] > 0 and line[_off + _uri[1] - 1] == '"'
+                    if '"' in abs_uri or any(ord(c) < 32 or ord(c) == 127 for c in abs_uri):
+                        pass   # cannot be represented: drop the rendition
+                    elif not _quoted and any(c in abs_uri for c in ',"\t '):
+                        # An unquoted URI whose absolute form holds a comma/space must
+                        # be quoted, or clients re-split it at the comma.
+                        lines.append(line[:_off + _uri[1]] + '"%s"' % abs_uri + line[_off + _uri[2]:])
+                    else:
+                        lines.append(line[:_off + _uri[1]] + abs_uri + line[_off + _uri[2]:])
+                # No URI span: drop the rendition rather than forward a relative URI
+                # (it would resolve against the served master and 404).
         return lines
 
     def h_stream_master(self, uuid):
@@ -2813,10 +2844,10 @@ class Handler(BaseHTTPRequestHandler):
         token = self.media_token
         if not token and self.device and self.query.get("t") == "1":
             token = clientapi.mint(self.app.identity["key"], self.device["id"], uuid)
-        media = self._upstream_media_lines(ch)
+        media, shift = self._tracks(ch, session)
         if not self.trusted:   # all but a machine at home without a sign-in, such as Channels DVR
             # The source's own addresses can hold its login, and can be out of reach away from home: coax's instead.
-            media = self.app.renditions.tracks(uuid, media, self._origin(ch), token and "?t=" + token)
+            media = self.app.renditions.tracks(uuid, media, self._origin(ch), token and "?t=" + token, shift)
         desc = (ch.get("video") or {}) if isinstance(ch.get("video"), dict) else {}
         res = ""
         if desc.get("width") and desc.get("height"):
@@ -2879,7 +2910,8 @@ class Handler(BaseHTTPRequestHandler):
         names = self.app.renditions
         found = names.url(uuid, name)
         if found is None and name.endswith(".m3u8"):   # coax restarted: the player asks for this again, not for the master
-            names.tracks(uuid, self._upstream_media_lines(ch), self._origin(ch))
+            media, shift = self._tracks(ch, session)
+            names.tracks(uuid, media, self._origin(ch), shift=shift)
             found = names.url(uuid, name)
         url, origin = found or (None, (None, ""))
         provider = next((p for p in self.app.store.get()["providers"]
@@ -2887,8 +2919,11 @@ class Handler(BaseHTTPRequestHandler):
         if provider is None:
             raise ApiError(404, "no such track")
         is_list = name.endswith(".m3u8")
+        from app.guide import output as _output
+        state, behind = {}, None
         for _ in range(16 if is_list else 0):   # as the variant does: at a tune the engine has served nothing yet
-            behind = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0)).get("behind")
+            state = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0))
+            behind = state.get("behind")
             if behind is not None:
                 break
             time.sleep(0.5)
@@ -2900,7 +2935,8 @@ class Handler(BaseHTTPRequestHandler):
             if is_list:
                 query = self.media_token and "?t=" + self.media_token
                 code, part, body = 200, None, names.playlist(uuid, name, body.decode("utf-8", "replace"), at, origin, query,
-                                                             behind).encode()
+                                                             behind, _output.served_window(state).get("dseq") if behind is not None else None,
+                                                             state.get("sx")).encode()
         except renditions.RenditionError as exc:
             log.warning("channel %s: an audio or subtitle track was not read: %s", ch.get("name") or uuid, exc)
             raise ApiError(exc.status, str(exc))

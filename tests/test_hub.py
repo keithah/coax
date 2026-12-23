@@ -1,6 +1,8 @@
 """Tests for the ah4c-style hub: one DVR connection, one engine, one line slot."""
 
+import json
 import os
+import tempfile
 import threading
 import time
 import unittest
@@ -1909,6 +1911,70 @@ class HlsServingTests(unittest.TestCase):
         self.assertNotIn("~", os.path.basename(h.loop_state_path(9)))
         self.assertTrue(h.loop_state_path(9, 2).endswith("~2.json"))
         self.assertEqual(h.loop_state(424242, 0), {})   # nothing published for this channel:id
+
+    def test_the_last_sessions_window_is_not_served(self):
+        cfg = hls_config([("fc", "x")], lines=(0, 0))
+        h, _ = make(cfg)
+        self.addCleanup(h.shutdown)
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "state.json")
+        h.loop_state_path = lambda *a: path
+        for age, served in ((5.0, False), (-0.5, True)):   # written before, then after the engine started
+            with open(path, "w") as f:
+                json.dump({"segs": [[7, 6.0]], "t": time.time() - (time.monotonic() - session.spawned_at) - age}, f)
+            self.assertEqual(bool(h.loop_state(1, 0).get("segs")), served)
+
+    def test_the_tune_after_an_engine_died_goes_on_where_it_was(self):
+        h, _ = make(hls_config([("fc", "x"), ("fc", "y")], lines=(0, 0)))
+        self.addCleanup(h.shutdown)
+        envs, real = [], hubmod.subprocess.Popen
+        with mock.patch.object(hubmod.subprocess, "Popen", lambda cmd, **kw: envs.append(kw["env"]) or real(cmd, **kw)):
+            first, _ = h.hls_session("uuid-1", "ip", "ua")
+            first.proc.kill()
+            self.assertTrue(wait_for(lambda: first.closed, 5))
+            self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))   # after the wait of 1 s
+            second, _ = h.hls_session("uuid-1", "ip", "ua")
+            second.cur_key = ("fc", "y")   # switched by hand: the next tune plays x again, not from y's place
+            second.proc.kill()
+            self.assertTrue(wait_for(lambda: second.closed, 5))
+            self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 8))
+        self.assertEqual([(e.get("COAX_RESTART"), e.get("COAX_NEWSTREAM")) for e in envs],
+                         [(None, None), ("1", None), ("1", "1")])
+
+    def test_a_session_is_found_only_once_it_knows_it_goes_on_after_a_death(self):
+        # Another request that finds it starts its engine: without this that engine began as if nobody was watching.
+        h, _ = make(hls_config([("fc", "x")], lines=(0, 0)))
+        self.addCleanup(h.shutdown)
+        first, _ = h.hls_session("uuid-1", "ip", "ua")
+        first.proc.kill()
+        self.assertTrue(wait_for(lambda: first.closed, 5))
+        found = []
+
+        def record(session, name, value):
+            object.__setattr__(session, name, value)
+            if name == "hls_last_seen" and value is not None and session is not first:
+                found.append(session.spawns)
+        with mock.patch.object(type(first), "__setattr__", record):
+            self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))
+        self.assertEqual(found[0], 1)
+
+    def test_a_death_is_gone_on_from_once(self):
+        # x died and was tuned again, a Switch played y, the session was stopped: x is not y's stream going on.
+        h, _ = make(hls_config([("fc", "x"), ("fc", "y")], lines=(0, 0)))
+        self.addCleanup(h.shutdown)
+        first, _ = h.hls_session("uuid-1", "ip", "ua")
+        first.proc.kill()
+        self.assertTrue(wait_for(lambda: first.closed, 5))
+        self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))
+        second, _ = h.hls_session("uuid-1", "ip", "ua")
+        second.cur_key = ("fc", "y")
+        second.close()
+        envs, real = [], hubmod.subprocess.Popen
+        with mock.patch.object(hubmod.subprocess, "Popen", lambda cmd, **kw: envs.append(kw["env"]) or real(cmd, **kw)):
+            self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))
+        self.assertEqual([e.get("COAX_RESTART") for e in envs], [None])
 
     def test_any_instance_can_serve_hls(self):
         # A TS viewer already holds instance 0 on a free second line: the HLS tune lands on

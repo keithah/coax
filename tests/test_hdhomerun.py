@@ -273,6 +273,10 @@ class BridgeHlsStandbyTests(unittest.TestCase):
         self.assertIn("#EXT-X-VERSION:3", plain)
         self.assertNotIn("EXT-X-MAP", plain)
 
+    def test_variant_playlist_marks_each_break(self):
+        body = output.variant_playlist({"segs": [[7, 6.0], [8, 6.0, 2]], "init": False, "tgt": 7})
+        self.assertEqual(body.count("#EXT-X-DISCONTINUITY\n"), 2)
+
     def test_variant_playlist_marks_a_failover(self):
         body = output.variant_playlist({"segs": [[7, 6.0], [8, 6.0, 1], [9, 6.0]], "init": False, "tgt": 7, "dseq": 2})
         self.assertEqual(body.splitlines()[3:], [

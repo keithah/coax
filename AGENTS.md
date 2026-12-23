@@ -298,12 +298,28 @@ coax's own master playlist over one variant, served from the engine's segment st
   less than `store_lead()` ahead of real time (three target durations, at least 6 s). What is held is the reserve,
   so the reserve figure and the switching rules mean what they mean for MPEG-TS. Channels DVR holds about 6 s
   and plays at the newest segment: a window that advanced at fetch speed had no reserve.
-- **A failover is a discontinuity.** A segment of another stream, or the first after an engine restart, is stored
-  as `[outseq, duration, 1]`; `output.variant_playlist` writes `EXT-X-DISCONTINUITY` before it and
-  `EXT-X-DISCONTINUITY-SEQUENCE` from the state's `dseq` (marks that left the window).
+- **Output numbers never go back.** A player only takes a segment numbered past the one it has, so an engine that
+  resumes no window starts at the clock (`store_reconcile`), never at 0, and `hub.loop_state` ignores a state file
+  older than the session's engine (the last session's window).
+- **A break is a discontinuity.** A segment of another stream, or after a break the source marks (an ad), is stored as
+  `[outseq, duration, breaks]`; the first after an engine restart on the same stream is not (`ssrc`).
+  `output.variant_playlist` writes that many `EXT-X-DISCONTINUITY` before it and `EXT-X-DISCONTINUITY-SEQUENCE` from the
+  state's `dseq` (breaks that left the window).
+- **The video and a relayed track count the same breaks.** Kodi pairs them by that number, and froze or crashed when they
+  differed. `store_breaks` numbers the segments as the source does. A source can count from 0 again in each session, so
+  the track comes from the master playlist the engine plays (state `mst`: its lines, its address, what to add to its
+  numbers; `server._tracks`), and `renditions.playlist` starts it at the video's `dseq`. It drops
+  `EXT-X-PROGRAM-DATE-TIME`, which the video has not, and a `METHOD=NONE` key line where no segment has a key, and puts
+  the key before leading breaks (Kodi keeps one encryption state for all tracks and copies it from part to part). Not
+  covered: the source's own addresses (an unsigned machine at home), a source that marks breaks without
+  `EXT-X-DISCONTINUITY-SEQUENCE`, and a failover to another stream.
+- **With separate audio both lists cover the same sections**, or Kodi waits for good. The video's starts where the
+  source's own does (`store_first`, state `from`, `output.served_window`; three segments at least, the files stay), and
+  the track never lists a section the video has not reached (state `sx`).
 - **Nothing reads the engine's output**, so `_watch_hls_engine` waits on the process: an exit after a Switch
   (`fresh`) starts the next engine, any other exit closes the session and a later fetch tunes again, after a wait
-  that doubles to 15 s while engines die within a minute (`_hls_died`; the player asks every second or two).
+  that doubles to 15 s while engines die within a minute (`_hls_died`; the player asks every second or two). That
+  tune's engine gets `COAX_RESTART`, so it goes on where the dead one was.
 - **One tune per channel at a time** (`_hls_gates`): the master and the variant are asked for together, and the
   second fetch waits for the first's session. A Switch to a stream that only plays as MPEG-TS is refused.
 - The upstream master is read only for its `EXT-X-MEDIA` lines, through `providers.net.get` (user agent, route,
