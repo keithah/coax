@@ -854,7 +854,16 @@ store_held = []         # [(upstream seq, file name, duration, stream)] fetched,
 store_hn = [0]          # counter for the held files' names (q<n>.ts)
 store_dseq = [0]        # discontinuities that left the window (EXT-X-DISCONTINUITY-SEQUENCE, persisted as "dseq")
 tgt = 10                # playlist target duration (the fetch loop refreshes it per read)
+store_up = [()]         # (seq, duration) of the segments in the provider's playlist as last read
 STORE_MAX = 30          # stored segments kept (the reserve window the server advertises)
+
+def store_behind():
+    """Seconds of the provider's playlist after the newest segment served (None: nothing served yet): how far a separate
+    audio or subtitle track, which the server reads itself (app/renditions.py), has to be held back to go with the
+    video. Never less than what is held: after a channel restart the numbers no longer compare."""
+    if wlast is None or not store_win:
+        return None
+    return round(max(sum(d for n, d in store_up[0] if n > wlast), Qs[0], 0.0), 1)
 
 def store_put(name, data):
     """Write one file into the store; True only once it is on disk. A failure is logged once
@@ -1118,7 +1127,7 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "tgt": tgt, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1966,6 +1975,7 @@ while not gone():
             if rseen:
                 last = max([q["n"] for q in segs if q["p"] in rseen], default=None)
         rseen = None
+        store_up[0] = tuple((q["n"], q["d"] or tgt) for q in segs)
         err = 0
         e0 = None
         dead = 0

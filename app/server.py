@@ -1836,7 +1836,7 @@ class Handler(BaseHTTPRequestHandler):
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
                             "h_stream_variant": "application/vnd.apple.mpegurl", "h_stream_seg": "video/mp2t",
-                            "h_stream_init": "video/mp4", "h_stream_media": "application/octet-stream"}
+                            "h_stream_init": "video/mp4", "h_stream_media": renditions.TYPES.get(path.rpartition(".")[2])}
                 if method == "HEAD" and (name == "h_stream" or name in hls_head):
                     uuid = match.group(1)
                     cfg_now = self.app.store.get()
@@ -2815,7 +2815,7 @@ class Handler(BaseHTTPRequestHandler):
         media = self._upstream_media_lines(ch)
         if self.device or not self.is_admin:   # a machine at home without a sign-in, such as Channels DVR, is an admin
             # The source's own addresses can hold its login, and can be out of reach away from home: coax's instead.
-            media = self.app.renditions.tracks(uuid, media, token and "?t=" + token)
+            media = self.app.renditions.tracks(uuid, media, self._origin(ch), token and "?t=" + token)
         desc = (ch.get("video") or {}) if isinstance(ch.get("video"), dict) else {}
         res = ""
         if desc.get("width") and desc.get("height"):
@@ -2867,26 +2867,35 @@ class Handler(BaseHTTPRequestHandler):
     def h_stream_init(self, uuid):
         self._hls_store_file(uuid, "init.mp4", "video/mp4")
 
+    def _origin(self, ch):
+        """Where _upstream_media_lines' addresses are from, for renditions.Names."""
+        cfg = self.app.store.get()
+        return (main_provider(cfg, ch) or {}).get("id"), lazy("app.guide.output")._hls_main_url(cfg, ch)
+
     def h_stream_media(self, uuid, name):
         """A separate audio or subtitle track of the channel: its playlist, or a file that lists (app/renditions.py)."""
-        ch, _session = self._hls_channel(uuid)
-        cfg, names = self.app.store.get(), self.app.renditions
-        url = names.url(uuid, name)
-        if url is None and name.endswith(".m3u8"):   # coax restarted: the player asks for this again, not for the master
-            names.tracks(uuid, self._upstream_media_lines(ch))
-            url = names.url(uuid, name)
-        if url is None:
+        ch, session = self._hls_channel(uuid)
+        names = self.app.renditions
+        found = names.url(uuid, name)
+        if found is None and name.endswith(".m3u8"):   # coax restarted: the player asks for this again, not for the master
+            names.tracks(uuid, self._upstream_media_lines(ch), self._origin(ch))
+            found = names.url(uuid, name)
+        url, origin = found or (None, (None, ""))
+        provider = next((p for p in self.app.store.get()["providers"]
+                         if p["id"] == origin[0] and p.get("enabled", True) is not False), None)
+        if provider is None:
             raise ApiError(404, "no such track")
         is_list = name.endswith(".m3u8")
         asked = self.headers.get("Range") or ""
         asked = asked if not is_list and re.fullmatch(r"bytes=\d+-\d*", asked) else None
-        source = lazy("app.guide.output")._hls_main_url(cfg, ch)
         try:
-            code, body, at, part = renditions.read(main_provider(cfg, ch), url, source, renditions.MAX_PLAYLIST if is_list
+            code, body, at, part = renditions.read(provider, url, origin[1], renditions.MAX_PLAYLIST if is_list
                                                    else renditions.MAX_SEGMENT, asked)
             if is_list:
                 query = self.media_token and "?t=" + self.media_token
-                code, part, body = 200, None, names.playlist(uuid, body.decode("utf-8", "replace"), at, query).encode()
+                behind = self.app.hub.loop_state(ch.get("id"), getattr(session, "instance", 0)).get("behind")
+                code, part, body = 200, None, names.playlist(uuid, name, body.decode("utf-8", "replace"), at, origin, query,
+                                                             behind).encode()
         except renditions.RenditionError as exc:
             log.warning("channel %s: an audio or subtitle track was not read: %s", ch.get("name") or uuid, exc)
             raise ApiError(exc.status, str(exc))

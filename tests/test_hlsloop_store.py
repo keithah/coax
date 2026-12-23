@@ -41,6 +41,17 @@ class StoreTests(unittest.TestCase):
     def files(self):
         return sorted(os.listdir(self.dir)) if os.path.isdir(self.dir) else []
 
+    def test_how_far_the_served_video_is_behind_the_source(self):
+        ns = self.ns
+        ns.update(wlast=None, Qs=[12.0])
+        self.assertIsNone(ns["store_behind"]())                 # nothing served yet: not "in step"
+        ns["store_seg"](11, 6.0, b"A", "main")
+        ns["store_up"][0] = tuple((n, 6.0) for n in range(10, 16))
+        ns["wlast"] = 11
+        self.assertEqual(ns["store_behind"](), 24.0)            # 12 to 15, fetched or not
+        ns["wlast"] = 500                                       # the provider started its numbers over
+        self.assertEqual(ns["store_behind"](), 12.0)
+
     def test_a_segment_of_another_stream_is_marked_and_counted_when_it_leaves(self):
         ns = self.ns
         for n in range(3):

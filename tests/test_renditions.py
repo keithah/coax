@@ -13,6 +13,7 @@ from app.providers import net
 from tests.test_client_api import ClientApiCase, PvrCase, remote
 from tests.test_hdhomerun import BridgeHlsCase
 
+ORIGIN = ("fc", "http://a/main.m3u8")
 LOGIN = "someuser/somepass"
 KEY = base64.b64encode(b"k" * 32).decode()
 MASTER = ('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",LANGUAGE="en",URI="audio/en.m3u8"\n'
@@ -31,9 +32,10 @@ FILES = {"/%s/main.m3u8" % LOGIN: MASTER, "/%s/audio/en.m3u8" % LOGIN: AUDIO,
 class Source(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path == "/moved/subs.m3u8":
+        moved = {"/moved/subs.m3u8": "/%s/s/subs.m3u8" % LOGIN, "/moved/main.m3u8": "/%s/main.m3u8" % LOGIN}.get(path)
+        if moved:
             self.send_response(302)
-            self.send_header("Location", "/%s/s/subs.m3u8" % LOGIN)
+            self.send_header("Location", moved)
             self.send_header("Content-Length", "0")
             return self.end_headers()
         body, part = FILES.get(path), re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range") or "")
@@ -65,6 +67,7 @@ class RelayTests(ClientApiCase, BridgeHlsCase, PvrCase):
         def mutate(cfg):
             next(c for c in cfg["channels"] if c["uuid"] == "u1")["streams"][0]["url"] = self.source
         self.store.update(mutate)
+        self.state["behind"] = 0.0
         login = self.login()[1]
         self.query = "?t=" + clientapi.mint(self.app.identity["key"], login["device_id"], "u1")
 
@@ -113,11 +116,29 @@ class RelayTests(ClientApiCase, BridgeHlsCase, PvrCase):
             self.app._hls_subs_cache = {}
             self.assertEqual(self.get(audio)[0], 200)
 
+    def test_a_reorder_leaves_what_plays_alone(self):
+        """The old main stream's names are still read as its provider's, by its route and what it may name."""
+        with remote():
+            audio = self.tracks()[0]
+
+            def mutate(cfg):
+                cfg["providers"].append({"id": "p9", "name": "Far", "type": "m3u", "m3u_url": "http://far.example/x",
+                                         "lines": [{"id": "l9"}]})
+                next(c for c in cfg["channels"] if c["uuid"] == "u1")["streams"].insert(0, {
+                    "provider": "p9", "stream_id": "y", "format": "hls", "url": "http://far.example/m.m3u8"})
+            self.store.update(mutate)
+            with mock.patch.object(net, "send", side_effect=net.send) as sent:
+                status, text, _ = self.get(audio)
+                self.assertEqual(status, 200)
+                self.assertEqual(self.get(urllib.parse.urljoin(audio, text.splitlines()[-1]))[0], 200)
+            self.assertEqual({c.args[2]["id"] for c in sent.call_args_list}, {"fc"})
+
     def test_a_head_reads_nothing(self):
         with remote():
             audio = self.tracks()[0]
             with mock.patch.object(renditions, "read", side_effect=AssertionError("read")):
-                self.assertEqual(self.request("HEAD", audio)[0], 200)
+                status, _, answered = self.request("HEAD", audio)
+            self.assertEqual((status, answered.headers["Content-Type"]), (200, "application/vnd.apple.mpegurl"))
 
     def test_an_error_names_no_address(self):
         with remote():
@@ -157,7 +178,9 @@ class ReadTests(unittest.TestCase):
     def test_an_address_at_home(self):
         far = "http://panel.example/m.m3u8"
         for url in ("http://127.0.0.1:7780/api/config", "http://192.168.1.5/x", "http://[::1]/x", "http://localhost/x",
-                    "http://[::ffff:10.0.0.1]/x", "http://169.254.169.254/x", "http://home.example/x", "file:///etc/passwd"):
+                    "http://[::ffff:10.0.0.1]/x", "http://169.254.169.254/x", "http://home.example/x", "file:///etc/passwd",
+                    "http://127.0.0.1:7780\\@panel.example/../api/config", "http://127.0.0.%31:7780/x", "http://127.1/x",
+                    "http://2130706433/x", "http://panel.example@127.0.0.1/x", "http://127.0.0.1#@panel.example/x"):
             self.assertEqual(self.read(url, far, dns={"home.example": "10.0.0.2"})[:2], ("refused", []), url)
         self.assertEqual(self.read("http://cdn.example/a", far)[0], "read")
         self.assertEqual(self.read("http://cdn.example/a", far, {"http://cdn.example/a": "http://127.0.0.1/"})[:2],
@@ -167,7 +190,8 @@ class ReadTests(unittest.TestCase):
     def test_over_a_proxy_no_name_is_looked_up_here(self):
         far, proxy = "http://panel.example/m.m3u8", {"http": "socks5h://vpn:1080"}
         self.assertEqual(self.read("http://cdn.example/a", far, proxies=proxy), ("read", ["http://cdn.example/a"], 0))
-        self.assertEqual(self.read("http://10.0.0.1/a", far, proxies=proxy)[0], "refused")
+        for url in ("http://10.0.0.1/a", "http://2130706433/a", "http://localhost/a"):
+            self.assertEqual(self.read(url, far, proxies=proxy)[0], "refused", url)
 
     def test_a_redirect_loop_ends(self):
         self.assertEqual(self.read("http://a.example/", "http://a.example/", {"http://a.example/": "/"})[0], "refused")
@@ -177,15 +201,40 @@ class NamesTests(unittest.TestCase):
     def test_a_name_unused_for_long_is_forgotten(self):
         names = renditions.Names(KEY)
         with mock.patch("app.renditions.time.monotonic", return_value=100.0) as now:
-            old = names.name("u1", "http://a/1.ts")
+            old = names.name("u1", "http://a/1.ts", ORIGIN)
             now.return_value += renditions.KEEP + 1
-            new = names.name("u1", "http://a/2.ts")
+            new = names.name("u1", "http://a/2.ts", ORIGIN)
         self.assertIsNone(names.url("u1", old))
-        self.assertEqual(names.url("u1", new), "http://a/2.ts")
+        self.assertEqual(names.url("u1", new), ("http://a/2.ts", ORIGIN))
+
+    def listed(self, names, name, first, count, behind, end=""):
+        text = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:%d\n" % first + "".join("#EXTINF:6.0,\n%d.ts\n" % n for n in
+                                                                         range(first, first + count)) + end
+        out = names.playlist("u1", name, text, "http://a/x.m3u8", ORIGIN, "", behind)
+        self.assertEqual("ENDLIST" in out, bool(end) and out.count("#EXTINF") == count)
+        return first + out.count("#EXTINF") - 1
+
+    def test_a_track_is_held_back_with_the_video(self):
+        names = renditions.Names(KEY)
+        name = names.name("u1", "http://a/x.m3u8", ORIGIN, "m3u8")
+        self.assertEqual(self.listed(names, name, 1, 10, None), 3)    # nothing served yet
+        self.assertEqual(self.listed(names, name, 1, 10, 36.0, "#EXT-X-ENDLIST\n"), 4)
+        self.assertEqual(self.listed(names, name, 1, 10, 26.0), 6)    # by whole segments, the nearest
+        self.assertEqual(self.listed(names, name, 2, 10, 40.0), 6)    # nothing given is taken back
+        names.name("u1", "http://a/x.m3u8", ORIGIN, "m3u8")           # the master is asked for again
+        self.assertEqual(self.listed(names, name, 2, 10, 60.0), 6)
+        self.assertEqual(self.listed(names, name, 0, 5, 0.0), 4)      # the source started over
+        self.assertEqual(self.listed(names, name, 5, 6, 0.0, "#EXT-X-ENDLIST\n"), 10)
+        self.assertEqual(self.listed(names, name, 11, 2, 60.0), 12)
 
     def test_a_key_that_is_not_an_address_is_refused(self):
         with self.assertRaises(renditions.RenditionError):
-            renditions.Names(KEY).playlist("u1", '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://x"\n', "http://a/")
+            renditions.Names(KEY).playlist("u1", "x.m3u8", '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://x"\n', "http://a/", ORIGIN)
+
+    def test_an_attribute_that_is_not_known_is_left_out(self):
+        line = '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="A, B",X-ALT="http://h/user/pass",URI=http://h/user/pass/a.m3u8'
+        self.assertRegex(renditions.Names(KEY).tracks("u1", [line], ORIGIN)[0],
+                         r'^#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="A, B",URI="/stream/u1/media/[0-9a-f]{32}\.m3u8"$')
 
 
 if __name__ == "__main__":
