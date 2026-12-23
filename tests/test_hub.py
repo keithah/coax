@@ -1888,6 +1888,23 @@ class HlsServingTests(unittest.TestCase):
         self.assertEqual([(e.get("COAX_RESTART"), e.get("COAX_NEWSTREAM")) for e in envs],
                          [(None, None), ("1", None), ("1", "1")])
 
+    def test_a_session_is_found_only_once_it_knows_it_goes_on_after_a_death(self):
+        # Another request that finds it starts its engine: without this that engine began as if nobody was watching.
+        h, _ = make(hls_config([("fc", "x")], lines=(0, 0)))
+        self.addCleanup(h.shutdown)
+        first, _ = h.hls_session("uuid-1", "ip", "ua")
+        first.proc.kill()
+        self.assertTrue(wait_for(lambda: first.closed, 5))
+        found = []
+
+        def record(session, name, value):
+            object.__setattr__(session, name, value)
+            if name == "hls_last_seen" and value is not None and session is not first:
+                found.append(session.spawns)
+        with mock.patch.object(type(first), "__setattr__", record):
+            self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))
+        self.assertEqual(found[0], 1)
+
     def test_any_instance_can_serve_hls(self):
         # A TS viewer already holds instance 0 on a free second line: the HLS tune lands on
         # instance 1 and must serve (per-instance store), not report the stream limit.

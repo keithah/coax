@@ -1088,7 +1088,6 @@ class Hub:
             session.close()
             return None, False
         if session is not None:
-            session.hls_last_seen = time.time()   # before the spawn: it is what puts the engine in store mode
             with self._lock:
                 died = self.__dict__.setdefault("_hls_died", {}).get(str(uuid))
             if died and time.monotonic() - died[1] < 60:
@@ -1096,6 +1095,9 @@ class Hub:
                 # Without it an engine started over 4 s later joined a minute back, and the player's clock ran backwards.
                 session.spawns = 1
                 session.fresh = died[2] != session.cur_key   # another stream: only the window goes on, not the place in it
+            # Before the spawn: it is what puts the engine in store mode. After the restart state above: from here on
+            # another request finds this session and may start its engine first.
+            session.hls_last_seen = time.time()
             self._ensure_started(session)
             self._prune_segstore(uuid, getattr(session, "instance", 0))
         return session, full
