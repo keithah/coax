@@ -1905,6 +1905,22 @@ class HlsServingTests(unittest.TestCase):
             self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))
         self.assertEqual(found[0], 1)
 
+    def test_a_death_is_gone_on_from_once(self):
+        # x died and was tuned again, a Switch played y, the session was stopped: x is not y's stream going on.
+        h, _ = make(hls_config([("fc", "x"), ("fc", "y")], lines=(0, 0)))
+        self.addCleanup(h.shutdown)
+        first, _ = h.hls_session("uuid-1", "ip", "ua")
+        first.proc.kill()
+        self.assertTrue(wait_for(lambda: first.closed, 5))
+        self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))
+        second, _ = h.hls_session("uuid-1", "ip", "ua")
+        second.cur_key = ("fc", "y")
+        second.close()
+        envs, real = [], hubmod.subprocess.Popen
+        with mock.patch.object(hubmod.subprocess, "Popen", lambda cmd, **kw: envs.append(kw["env"]) or real(cmd, **kw)):
+            self.assertTrue(wait_for(lambda: h.hls_session("uuid-1", "ip", "ua")[0], 5))
+        self.assertEqual([e.get("COAX_RESTART") for e in envs], [None])
+
     def test_any_instance_can_serve_hls(self):
         # A TS viewer already holds instance 0 on a free second line: the HLS tune lands on
         # instance 1 and must serve (per-instance store), not report the stream limit.

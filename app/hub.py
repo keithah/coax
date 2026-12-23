@@ -1089,8 +1089,11 @@ class Hub:
             return None, False
         if session is not None:
             with self._lock:
-                died = self.__dict__.setdefault("_hls_died", {}).get(str(uuid))
-            if died and time.monotonic() - died[1] < 60:
+                deaths = self.__dict__.setdefault("_hls_died", {})
+                died = deaths.get(str(uuid))
+                if died:    # used once: after this session another stream may have played, which it does not name
+                    deaths[str(uuid)] = (died[0], died[1], None)
+            if died and died[2] and time.monotonic() - died[1] < 60:
                 # The player of the engine that died is still there: go on where that one was, as COAX_RESTART says.
                 # Without it an engine started over 4 s later joined a minute back, and the player's clock ran backwards.
                 session.spawns = 1
