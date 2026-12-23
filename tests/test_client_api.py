@@ -749,42 +749,23 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
             self.assertEqual(self.get(found[0], self.token)[1], again[1])
         self.assertNotIn(self.token, master)
 
-    def test_the_sources_own_addresses_with_a_login_are_an_admins(self):
-        """One without a login is everyone's: a channel whose sound is a separate track would else be silent."""
+    def test_the_sources_own_addresses_are_for_a_machine_at_home(self):
+        """A device, an admin's too, gets coax's (app/renditions.py): the source's can have its login in them."""
         own = 'URI="%s"' % urllib.parse.urljoin(BRIDGE_URL, "a0.m3u8")
-        with remote():
-            self.assertIn(own, self.get("/stream/u1.m3u8?t=1", self.token)[1])
-        # The folder the rendition is in, standing for a login in the provider's address.
-        self.store.update(lambda cfg: cfg["providers"][0].update(
-            lines=[{"id": "l1", "username": "fc", "password": "channel-x"}]))
         admin = self.login("Keith")[1]["token"]
-        with remote():
-            master = self.get("/stream/u1.m3u8?t=1", admin)[1]
-            self.assertIn(own, master)
-            self.assertNotIn(admin, master)
-            self.assertRegex(master, r"variant\.m3u8\?t=")   # and none of them gets coax's token
-            self.assertNotRegex(master, r"a0\.m3u8\?")
-            for path, token in (("/stream/u1.m3u8", self.token), ("/stream/u1.m3u8?t=1", self.token),
+        for place in (remote, contextlib.nullcontext):
+            for path, token in (("/stream/u1.m3u8", self.token), ("/stream/u1.m3u8?t=1", admin),
                                 ("/stream/u1.m3u8?t=" + self.mint(), None)):
-                status, master = self.get(path, token)
-                self.assertEqual((status, "EXT-X-MEDIA" in master, "AUDIO=" in master), (200, False, False), path)
+                with place():
+                    status, master = self.get(path, token)
+                self.assertEqual((status, BRIDGE_URL.rpartition("/")[0] in master, 'AUDIO="aac"' in master),
+                                 (200, False, True), path)
+                self.assertRegex(master, r'URI="/stream/u1/media/[0-9a-f]{32}\.m3u8%s"'
+                                 % (r"\?t=[\w-]+" if "t=" in path else ""))
+                self.assertNotIn(admin, master)
         for signs_in in (False, True):   # Channels DVR, which never signs in
             self.store.update(lambda cfg: cfg.update(access={"require_signin_at_home": signs_in}))
             self.assertIn(own, self.get("/stream/u1.m3u8")[1])
-
-    def test_a_login_of_any_name_in_the_playlist_address_is_an_admins(self):
-        for address, uri, seen in (("user=bobuser&pass=s3cretpw", "/live/bobuser/s3cretpw/a0.m3u8", False),
-                                   ("token=s3cretpw99", "/a0.m3u8?token=s3cretpw99", False),
-                                   ("api_key=s3cretpw99", "/a0.m3u8?api_key=s3cretpw99", False),
-                                   ("token=s3cretpw99", "/a0.m3u8?token=of-the-cdn", True)):   # dropped, the channel plays silent
-            with self.subTest(uri=uri):
-                self.store.update(lambda cfg: cfg["providers"][0].update(m3u_url="http://list.example/get?" + address))
-                self.app._hls_subs_cache = {}
-                text = '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",URI="%s"\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n' % uri
-                net.get.return_value.iter_content.side_effect = lambda *a, **k: iter([text.encode()])
-                with remote():
-                    status, master = self.get("/stream/u1.m3u8", self.token)
-                self.assertEqual((status, uri in master), (200, seen))
 
     def test_the_route_for_a_player_without_headers(self):
         """An address with its t= in it, HLS or MPEG-TS, before anything is tuned."""
