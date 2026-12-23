@@ -1425,7 +1425,8 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_client_epg", "viewer"),
         ("GET", r"/client/v1/channels/([0-9]{1,10})/media-token", "h_client_media_token", "viewer"),
         ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
-        ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest(\.mpd)?", "h_client_drm_manifest", "viewer"),
+        ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
+        ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest\.mpd", "h_client_drm_mpd", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/fairplay/certificate", "h_client_drm_certificate", "viewer"),
         ("POST", DRM_LICENSE, "h_client_drm_license", "viewer"),
         ("GET", r"/api/audit", "h_audit", "admin"),
@@ -2452,7 +2453,7 @@ class Handler(BaseHTTPRequestHandler):
         self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
 
     # A relay failure answers 424, not 502: Cloudflare puts its own page over a 502, and the app never sees why.
-    def h_client_drm_manifest(self, uid, system, own):
+    def h_client_drm_manifest(self, uid, system, own=False):
         """A redirect to the manifest (with as=json its address in a 200). One FastChannels serves itself is answered
         at coax's own .mpd address: a player asks for that without the device's token, so the address carries a t=."""
         if not own and self.query.get("as", "json") != "json":
@@ -2471,6 +2472,9 @@ class Handler(BaseHTTPRequestHandler):
         if "as" in self.query:   # for a client that cannot read where a redirect leads
             return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
+
+    def h_client_drm_mpd(self, uid, system):
+        self.h_client_drm_manifest(uid, system, own=True)
 
     def h_client_drm_certificate(self, uid):
         _channel, provider, entry, found = self._drm_source(uid, "fairplay")
