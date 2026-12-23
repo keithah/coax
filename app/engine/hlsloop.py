@@ -1435,9 +1435,11 @@ def clcap():
     dp = dep or 3 * tgt
     return max(min(CL, dp * 2 / 3), dp - 2 * tgt)
 
+STALL_MIN = 12.0   # two 6 s segments: a playlist that starts with 2 s segments may still publish every 6 to 10 s
+
 def cushlim():
     dp = dep or 3 * tgt
-    return max(min(3 * tgt, dp - min(CL + xb, clcap())), 2 * tgt)
+    return max(min(3 * tgt, dp - min(CL + xb, clcap())), 2 * tgt, STALL_MIN)
 
 def watch():
     global xb, pk, lj

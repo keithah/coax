@@ -385,7 +385,8 @@ threads). `hlsloop.py` is the recommended path.
   that gets a busy answer (429/503/509, `BZ`) does not mark the backup (up to three rounds in a row, `BZN`):
   the next backup is tried, and if only busy answers came back the next round is in about 5 s, not 30. hlsloop continues the output timeline (`pend`, `plost`) over video lost on the same stream: a skipped
   broken segment, or segments that left the playlist during an outage ("lost N segments ...").
-  No new video for 60 s hands off, sooner when the reserve is nearly empty (HLS about three segments, TS about 8 s).
+  No new video for 60 s hands off, sooner when the reserve is nearly empty (HLS about three segments and at least
+  `STALL_MIN`, 12 s, since a DRM bridge starts with 2 s segments and then publishes every 6 to 10 s; TS about 8 s).
   A session that ends `LOST_VIDEO` (10 s) after its last video with its engine stuck on the stream (passthrough)
   marks that stream failed, so the next tune starts on another; Smart Standby does not count it. Slow feed: HLS below 0.75x while the reserve drains, TS below 0.85x with the reserve nearly empty, for
   5 minutes.
