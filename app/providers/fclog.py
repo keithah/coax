@@ -1,92 +1,75 @@
-"""What FastChannels' own log says about a failed channel, and the cleaning of any text FastChannels wrote.
+"""Why FastChannels could not play a channel or read a source, in coax's own words.
 
-FastChannels (FC) masks only its debug lines. From INFO up its log holds addresses with tokens, answer bodies and
-viewers' IP addresses, so nothing of a line leaves this module without clean(). Pure functions: fastchannels.py
-does the asking.
+FastChannels (FC) masks only its debug lines: its log and a source's last_error can hold addresses with tokens, answer
+bodies and viewers' IP addresses. So nothing FC wrote leaves this module: a message only picks one of the fixed
+sentences below, and at most an HTTP status is put into one. Pure functions: fastchannels.py does the asking.
 """
 
-import os.path
 import re
-from urllib.parse import urlsplit
 
-MASK = "********"
-MAX_IN = 1000    # characters clean() reads of a text
-MAX_OUT = 200    # and gives back at most
-
-_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-# requests' error text: only what went wrong is kept, never the host, port and path.
-_POOL = re.compile(r"HTTPS?ConnectionPool\(.*?(?:Caused by (\w+).*|(Read timed out).*|$)")
-# What follows an HTTP status is most often the start of the answer's body ("HTTP 403: {...}", "failed (401): ...").
-_STATUS = re.compile(r"(\b(?:HTTP(?:/[\d.]+)?(?:\s+[a-z]+){0,2}|status(?:[ _]code)?)\s*[:=]?\s*\d{3}\b\)?|"
-                     r"\(\d{3}\)).*", re.I)
-# To the end of the text: a body, JSON or HTML, cookies, an authorization header, and a password or a user's name, which
-# can hold spaces.
-_REST = re.compile(r"(?:\b(?:body|response|payload|content|text)\s*[=:]|[{<]|\[[\"'{\[]|"
-                   r"\b[\w-]*(?:cookies?|authori[sz]ation|passw(?:or)?ds?|passphrase|pwd?|pass|user(?:[_-]?name)?|login)"
-                   r"[\"']?\s*[=:]|(?<=in as )).*", re.I)
-_URL = re.compile(r"([a-z][a-z0-9+.-]*://\S*)", re.I)
-_VALUE = r"(?:\"[^\"]*\"?|'[^']*'?|\S+)"
-_MASKED = [re.compile(p, re.I) for p in (
-    r"\S*%[0-9a-f]{2}\S*",                                          # percent-encoded: an address in an address
-    r"\S*@\S*",                                                     # email, user:password@host
-    r"\S*\?\S+",                                                    # a query
-    r"(?<!\S)(?=\S*/)(?![a-z]+/[a-z]+[^\w\s/]*(?:\s|$))\S+",        # a path, host/path; not "and/or"
-    r"(?<![\w.-])[a-z][\w.-]*:\d{2,5}\b\S*",                        # host:port
-    r"\b(?:[\w-]+\.)+(?:local|localdomain|lan|home|internal|arpa)\b",
-    r"\b(?!status(?:_code)?\s*=)[\w-]+[\"']?\s*=\s*" + _VALUE,      # name=value, whatever its name
-    r"\b(?:[\w-]*(?:token|secret|api_?key|auth|session|credential|signature|jwt|user|e-?mail|account|profile|device|"
-    r"subscriber|passcode)(?:[_-]?(?:id|name|value))?|(?:[\w-]*[_-])?(?:code|otp|key|sig|sid|uid|ip|pin))"
-    r"[\"']?\s*:\s*" + _VALUE,                                      # a name that tells of a secret: "token": "value"
-    r"\b(?:bearer|basic|digest)\s+\S+",
-    r"\b(?:user(?:name)?|account|login|profile|password|passcode)\s+(?!(?:is|isn't|was|are|has|not|does|did|cannot|agent|"
-    r"account|session|and|or|to|in|with|for|required|failed|expired|refused|rejected|missing|returned|name|password)\b)" + _VALUE,
-    r"\b(?:token|pin|key|code(?!\s+\d{3}\b))\s+(?:\"[^\"]*\"?|'[^']*'?|(?=\S*\d)\S+)",
-    r"\beyJ[\w.-]+",                                                # JWT
-    r"(?<![\w-])(?=[\w+/=~-]*\d)(?=[\w+/=~-]*[a-z])[\w+/=~-]{16,}",   # letters and digits this long: a token
-    r"(?<![\w-])[a-z_+/=~-]{32,}",
-    r"[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,}[\w.%]*",                  # IPv6 (and a MAC address, or a time)
-    r"\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?",                            # IPv4
-    r"\d{9,}",
-)]
-_LONG_LABEL = re.compile(r"(?=[\w-]*\d)[\w-]{16,}")
-_PRIVATE = (".local", ".localhost", ".localdomain", ".lan", ".home", ".internal", ".intranet", ".private", ".corp",
-            ".arpa", ".ts.net")
-_IP_NAME = re.compile(r"\d{1,3}(?:[.-]\d{1,3}){3}")   # 192-168-1-60.example.net
+_NO_DRM = "FastChannels has no DRM bridge set up, and this stream needs one."
+_GONE = "FastChannels says this channel is gone at its source."
 
 
-def _address(url):
-    """Scheme and host of a public address, else the mask."""
-    try:
-        host = urlsplit(url).hostname or ""
-    except ValueError:
-        host = ""
-    host = host.rstrip(".,;:)]}>'\"")
-    if not re.fullmatch(r"(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*", host) or host.endswith(_PRIVATE) \
-            or _IP_NAME.search(host) or any(map(_LONG_LABEL.fullmatch, host.split("."))):
-        return MASK
-    return url[:url.index("://")].lower() + "://" + host
+def _table(*rows):
+    return [(re.compile(pattern, re.I), sentence) for pattern, sentence in rows]
 
 
-def _mask(text):
-    for pattern in _MASKED:
-        text = pattern.sub(MASK, text)
-    return text
+# The first row that fits counts. Whole phrases, never a word such as "timeout" or "sign-in", which other failures and
+# titles hold too.
+_STREAM = _table(
+    (r"\bhas ended\b", "FastChannels says this event is over."),
+    (r"stream isn.t up yet|hasn.t started yet|not started yet|no live stream yet|no stream for this event yet|"
+     r"off the air right now|has no live feed right now|no current broadcast|no local CBS stream right now",
+     "FastChannels says this channel is not on the air right now."),
+    (r"already streaming on another device|concurrent stream",
+     "FastChannels says too many streams run on this account."),
+    (r"stream is DRM-protected|proprietary DRM", "FastChannels cannot play this stream's DRM protection."),
+    (r"\b(?:channel|broadcast|game) not found|channel not playable", _GONE),
+)
+_ANY = _table(
+    (r"contentGeoRestricted|account is registered to ZIP|outside the home location|is US-only",
+     "FastChannels says the source blocks this in your region."),
+    (r"not entitled|not in subscription|denied playback entitlement|(?:doesn.t|does not) include|has no access|"
+     r"this channel isn.t available to this account|no active pass|no playable membership|needs an ESPN\+ account|"
+     r"not a participating provider|no subscription|subscription found",
+     "FastChannels says your account or plan does not include this."),
+    (r"rate.limit(?:ing|ed)", "FastChannels has asked the source too often and has to wait a while."),
+    (r"not signed in|\bsign in (?:on|with|again|to|from)\b|not authenticated|\bauth failed|[\]—] no session\b|"
+     r"(?:session|token|sign-in)(?: has)? expired|credentials are not configured|a username and password|"
+     r"(?:username|email) and password (?:are|in)\b",
+     "FastChannels is not signed in to the source, or its sign-in has expired."),
+    (r"(?:HTTP(?: Error| status)?|status(?: code)?|answered) ?[=:]? ?([45][0-9]{2})\b|failed \(([45][0-9]{2})\)|"
+     r"returned ([45][0-9]{2}) (?:for|or)\b|\b([45][0-9]{2}) (?:Client|Server) Error",
+     "FastChannels got HTTP {} from the source."),
+    (r"timed out(?! waiting)|(?:Read|Connect)Timeout|Max retries exceeded|(?:NewConnection|NameResolution)Error|"
+     r"Connection(?:Reset)?Error|Connection (?:refused|reset|aborted)|Network unavailable|could not reach",
+     "FastChannels could not reach the source, or got no answer in time."),
+)
+# What FC says of the failure itself, for when its detail fits no row.
+_WHAT = {
+    "unknown channel": "FastChannels does not have this channel any more.",
+    "channel confirmed dead": _GONE,
+    "is Widevine and no bridge is set up": _NO_DRM,
+    "channel not authorized": "FastChannels says your account may not play this right now.",
+    "TVE authorization unavailable": "FastChannels could not confirm your TV provider sign-in.",
+}
+UNPLAYED = "FastChannels could not play it; its log says why."
+UNREAD = "The last update of this source failed; see FastChannels."
 
 
-def clean(text):
-    """One short line of a text FastChannels wrote, without addresses, logins, tokens or answer bodies."""
-    from app.hub import _redact   # lazy: app.hub imports the providers
-    text = _ANSI.sub("", str(text))
-    # First of all: an invisible character inside a token would hide it from every pattern below.
-    text = "".join(" " if c.isspace() else c for c in text if c.isspace() or c.isprintable())
-    if len(text) > MAX_IN:
-        text = text[:MAX_IN].rpartition(" ")[0]   # never half a token, which no pattern would know
-    text = _POOL.sub(lambda m: m[1] or m[2] or "", _redact(text))
-    text = _REST.sub("", _STATUS.sub(r"\1", text))
-    parts = _URL.split(text)
-    text = "".join(_address(p) if i % 2 else _mask(p) for i, p in enumerate(parts))
-    text = " ".join(text.split()).strip(" :;,-(=")
-    return text if len(text) <= MAX_OUT else text[:MAX_OUT - 1].rstrip() + "…"
+def _cause(text, table):
+    text = re.split(r"[{<]", text[:1000], maxsplit=1)[0]   # an answer's body is not FC's own words
+    for pattern, sentence in table:
+        match = pattern.search(text)
+        if match:
+            return sentence.format(match[match.lastindex or 0])   # only the HTTP row has a place for it, and groups
+    return ""
+
+
+def source_error(text):
+    """The sentence for a source's last_error, or "" without one."""
+    return (_cause(text, _ANY) or UNREAD) if isinstance(text, str) and text.strip() else ""
 
 
 _LINE = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} ([A-Z]+) +app\.routes\.\S+: (.*)")
@@ -103,37 +86,45 @@ def reason(lines, source, channel_id):
 
     Only a warning or error that names this channel of this source and stands after the newest request to play it: no
     clocks are compared, and an older reason is over. A line that names only the source can be about another of its
-    channels, so it does not count, nor does a line from outside the play routes (a guide or channel check). A message's further lines (a traceback, a body) are never read."""
+    channels, so it does not count, nor does a line from outside the play routes (a guide or channel check), nor one
+    about a single segment or key, which FC recovers from. A message's further lines (a traceback, a body) are never
+    read."""
     if not source or not channel_id or not isinstance(lines, list):
         return ""
+    here = "%s/%s" % (re.escape(source), re.escape(channel_id))
     named = "source=%s channel_id=%s" % (re.escape(source), re.escape(channel_id))
     request = re.compile(r"\[play\] (?:request_id=\S+ ip=\S+|request ip=\S+) %s channel_name=(.*)" % named)
-    unknown = re.compile(r"\[play\] request ip=\S+ unknown channel %s/%s" % (re.escape(source), re.escape(channel_id)))
-    failed = re.compile(r"\[play\] ([A-Za-z ]+?) (?:request_id=\S+ )?(?:ip=\S+ )?%s(?: channel_name=(.*)|: (.*))" % named)
+    unknown = re.compile(r"\[play\] request ip=\S+ unknown channel " + here)
+    failed = re.compile(r"\[play\] ([A-Za-z ]+?) (?:request_id=\S+ )?(?:ip=\S+ )?%s(?: channel_name=(.*)|: (.*))"
+                        % named)
+    bridge = re.compile(r"\[play\] %s (is Widevine and no bridge is set up)" % here)
     # Most proxies cut an id to 40 characters, so one that long can be the start of another channel's.
-    proxied = re.compile(r"((?:[\w-]+ )+)for %s(?:: (.*)|( answered HTTP \d+).*)?" % re.escape(channel_id))
-    found, title = "", None
+    proxied = re.compile(r"((?:[\w-]+ )+)for %s(?:: (.*)|( answered HTTP [0-9]+).*)?" % re.escape(channel_id))
+    found, name = None, None   # (what failed, the detail)
     for line in lines:
         match = _LINE.match(line) if isinstance(line, str) else None
         if not match:
             continue
         level, message = match[1], match[2].rstrip()
         asked = request.fullmatch(message)
-        if asked:
-            found, title = "", asked[1]   # the channel's name, then the numbers it has in FC's playlists
+        if asked:   # the channel's name, then the numbers it has in FC's playlists ("; main #12, Kids #3")
+            found, name = None, re.sub(r"; [^;]*#[^;]*$", "", asked[1])
             continue
         if unknown.fullmatch(message):
-            found, title = "unknown channel", None
+            found, name = ("unknown channel", ""), None
             continue
-        if title is None or level not in ("WARNING", "ERROR", "CRITICAL"):
+        if name is None or level not in ("WARNING", "ERROR", "CRITICAL"):
             continue
         own = failed.fullmatch(message)
         if own:
-            why = own[3] or ""
-            if own[2] is not None:   # "<name>: <why>", and a name can hold ": " too
-                rest = own[2][len(os.path.commonprefix([title, own[2]])):]
-                why = rest[2:] if rest.startswith(": ") else ""
-            found = "%s: %s" % (own[1], why)
+            detail = own[3] or ""
+            if own[2] is not None:   # "<name>: <detail>", and a name can hold ": " too
+                detail = own[2][len(name) + 2:] if own[2].startswith(name + ": ") else ""
+            found = own[1], detail
+            continue
+        own = bridge.fullmatch(message)
+        if own:
+            found = own[1], ""
             continue
         tagged = _PROXY.fullmatch(message) if len(channel_id) < 40 else None
         if not tagged:
@@ -142,6 +133,11 @@ def reason(lines, source, channel_id):
         if tag == "browser-proxy" and text.startswith(source + " "):
             tag, text = source, text[len(source) + 1:]
         match = proxied.fullmatch(text) if _source_of(tag) == source else None
-        if match:
-            found = match[1].strip() + (match[3] or ": " + (match[2] or ""))
-    return clean(found)
+        if match and not re.search(r"\b(?:segment|key)\b", match[1]):
+            found = match[1].strip(), match[2] or match[3] or ""
+    if not found:
+        return ""
+    what, detail = found
+    for own in filter(None, (name, channel_id)):   # a title can hold the words of a row
+        detail = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(own), "", detail)
+    return _cause(detail, _STREAM + _ANY) or _WHAT.get(what) or UNPLAYED

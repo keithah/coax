@@ -333,10 +333,10 @@ console.log(JSON.stringify(toChannels));""" % line
         card = lambda **extra: self.provider_card(self.fc_provider(
             fc_sync={"at": 1, "error": "", "enabled": 0, "disabled": 0, "owned": 7}, **extra))
         html = card(source_errors={"Roku": "HTTP 403"})
-        self.assertIn("FastChannels had a problem with Roku: HTTP 403", html)
+        self.assertIn(">Roku: HTTP 403</div>", html)
         self.assertIn("7 channels turned on in FastChannels", html)
-        self.assertNotIn("had a problem", card() + card(source_errors={}))
-        self.assertRegex(source("providers.js"), r"problem with \$\{esc\(source\)\}: \$\{esc\(error\)\}")
+        self.assertNotIn("Roku", card() + card(source_errors={}))
+        self.assertRegex(source("providers.js"), r">\$\{esc\(source\)\}: \$\{esc\(error\)\}")
 
     def test_transcode_off_warns_only_with_an_hdhomerun(self):
         fn = re.search(r"^function hdhrWarn\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)

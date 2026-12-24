@@ -118,7 +118,7 @@ function cardHtml(p) {
   const fcLine = !fc || !p.fc_sync ? ""
     : p.fc_sync.error ? `<div class="small" style="color:var(--warn);margin-top:6px">${esc(p.fc_sync.error)}</div>`
     : `<div class="faint small" style="margin-top:6px">${fmtInt(p.fc_sync.owned || 0)} channel${Number(p.fc_sync.owned) === 1 ? "" : "s"} turned on in FastChannels</div>`;
-  const sourceErrors = Object.entries(p.source_errors || {}).map(([source, error]) => `<div class="small" style="color:var(--warn);margin-top:6px;overflow-wrap:anywhere">FastChannels had a problem with ${esc(source)}: ${esc(error)}</div>`).join("");
+  const sourceErrors = Object.entries(p.source_errors || {}).map(([source, error]) => `<div class="small" style="color:var(--warn);margin-top:6px;overflow-wrap:anywhere">${esc(source)}: ${esc(error)}</div>`).join("");
   const on = p.enabled !== false;
   // Xtream plan expiry, when the panel reports one: warns in the last week, red once it has passed.
   const exp = Number(cat.expires) > 0 ? new Date(Number(cat.expires) * 1000) : null;

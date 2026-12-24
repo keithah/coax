@@ -565,7 +565,7 @@ def unmark_drm(provider, fc_id):
 
 
 def source_names(provider):
-    """({source name: display name}, {display name: FC's last error with that source, cleaned})."""
+    """({source name: display name}, {display name: why FC's last read of that source failed})."""
     data = _get_json(provider, "/api/sources", "FastChannels sources")
     if isinstance(data, dict):
         data = data.get("sources")
@@ -573,7 +573,7 @@ def source_names(provider):
     for source in data if isinstance(data, list) else []:
         if isinstance(source, dict) and source.get("name"):
             name = names[source["name"]] = source.get("display_name") or source["name"]
-            error = fclog.clean(source.get("last_error") or "") if source.get("is_enabled") is not False else ""
+            error = fclog.source_error(source.get("last_error")) if source.get("is_enabled") is not False else ""
             if error:
                 errors[name] = error
     return names, errors
@@ -585,7 +585,7 @@ LOG_DEADLINE = 5.0
 
 
 def failure_reason(provider, fc_id):
-    """What FC's own log says about why this channel does not play, short and cleaned, or "" (see fclog.reason). One
+    """What FC's own log says about why this channel does not play, or "" (see fclog.reason). One
     request, no retries. FC's log knows a channel by its source's name and its id there, which the guide id of a
     resolved channel is made of ("<source>.<id>", and no source name holds a dot). A bridged channel is never
     asked for: FC's log has no request of coax's for it."""

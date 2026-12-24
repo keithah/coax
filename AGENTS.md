@@ -115,7 +115,7 @@ app/
                      index.py (refresh, merge into canonical leagues, teams and games; tree, league, team,
                      games, search)
   providers/         xtream.py, m3u.py (streaming parser), catalog.py (cache), scheduler.py, net.py,
-                     fclog.py (the reason for a failed channel in FastChannels' log, cleaned),
+                     fclog.py (the reason for a failed channel in FastChannels' log, as a fixed sentence),
                      vod.py (movie and series lists, episodes, title cleanup, M3U VOD split), hdhomerun.py (a
                      tuner's /lineup.json, DRM channels left out, one group), dvrhdhr.py (the same tuner read
                      through Channels DVR /devices, played via DVR stream.mpg; auto-provisioned id dvr-hdhr by
@@ -205,10 +205,11 @@ their last-seen time on the next start).
    socket, flushing every chunk.
 4. The engine logs to stderr. `Session._watch` parses those lines into the Status timeline, the speed/transcode
    pills, history, and Smart Standby signals.
-   When a FastChannels stream fails, `Hub._ask_fastchannels` adds FC's own reason in a thread of its own (once a
+   When a FastChannels stream fails, `Hub._ask_fastchannels` adds the reason from FC's log in a thread of its own (once a
    minute per stream, one read at a time per provider): `fastchannels.failure_reason` reads `/api/logs` and
-   `providers/fclog.py` picks the line and cleans it. It charges, blocks and delays nothing. FC masks only its debug
-   lines, so any text FC wrote (its log, a source's `last_error`) goes through `fclog.clean` before it is kept or shown.
+   `providers/fclog.py` picks the line and turns it into a sentence of its table. It charges, blocks and delays
+   nothing. FC masks only its debug lines, so nothing of its log or of a source's `last_error` is kept, logged or
+   shown: only a fixed sentence of `fclog.py`, with at most an HTTP status in it.
 5. The engine calls back into coax on 127.0.0.1 only: `/internal/channels/<id>/streams` (failover list, from
    `Hub.backup_urls`: playing stream first, then by Smart Standby rank, disabled streams never, blocked streams
    left out while any other remains; `server.fallback_stream_urls` also skips disabled streams) and

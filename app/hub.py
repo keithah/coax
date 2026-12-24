@@ -1356,7 +1356,7 @@ class Hub:
         return provider if (provider or {}).get("type") == "fastchannels" else None
 
     def _ask_fastchannels(self, session, key):
-        """A FastChannels stream failed: put FastChannels' own reason on the channel's timeline, when its log has a sure
+        """A FastChannels stream failed: put the reason in FastChannels' log on the channel's timeline, when its log has a sure
         one. It only explains: nothing waits for it and it charges nothing. Off the engine's log thread, as _mark_drm. A
         stream that fails while this provider's log is being read is not asked about, and may be at its next failure."""
         provider = self._fastchannels(key)
@@ -1374,7 +1374,7 @@ class Hub:
                 from app.providers import fastchannels
                 reason = fastchannels.failure_reason(provider, key[1])
                 if reason and not session.closed:
-                    session.event("error", "FastChannels: " + reason, "warn")
+                    session.event("error", reason, "warn")
             except Exception as exc:  # noqa: BLE001 - an older FastChannels, or one that is down: nothing to show
                 log.debug("FastChannels' log was not read: %s", type(exc).__name__)
             finally:

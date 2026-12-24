@@ -1,4 +1,4 @@
-"""FastChannels' own reason for a failed channel: which log line counts, and what never leaves a line."""
+"""FastChannels' own reason for a failed channel: which log line counts, and which sentence it becomes."""
 
 import json
 import threading
@@ -29,27 +29,157 @@ def failed(why, cid="abc", source="fubo", name="Raccoon News", what="resolve fai
                % (what, source, cid, name, why), "ERROR")
 
 
+GONE = "FastChannels says this channel is gone at its source."
+PLAN = "FastChannels says your account or plan does not include this."
+SIGNED_OUT = "FastChannels is not signed in to the source, or its sign-in has expired."
+OFF_AIR = "FastChannels says this channel is not on the air right now."
+REGION = "FastChannels says the source blocks this in your region."
+WAIT = "FastChannels has asked the source too often and has to wait a while."
+NO_ANSWER = "FastChannels could not reach the source, or got no answer in time."
+TV_SIGN_IN = "FastChannels could not confirm your TV provider sign-in."
+MAY_NOT = "FastChannels says your account may not play this right now."
+
+
+def http(status):
+    return "FastChannels got HTTP %d from the source." % status
+
+
+# What FastChannels says -> what coax says, for a stream.
+STREAM = (
+    ("ESPN event has ended", "FastChannels says this event is over."),
+    ("MLB: this game's stream isn't up yet (it starts about 30 minutes before first pitch)", OFF_AIR),
+    ("Paramount+: this game hasn't started yet", OFF_AIR),
+    ("beIN: the stream config had no HLS URL (off air, or not started yet)", OFF_AIR),
+    ("Hulu + Live TV: this channel is off the air right now", OFF_AIR),
+    ("MLB: MLB Network has no live feed right now", OFF_AIR),
+    ("B1G+: this account is already streaming on another device", "FastChannels says too many streams run on this account."),
+    ("[spectrum] channel 5: account at its concurrent stream session limit — not a dead session, sessions should free up "
+     "shortly.", "FastChannels says too many streams run on this account."),
+    ("NCAA: stream is DRM-protected", "FastChannels cannot play this stream's DRM protection."),
+    ("Fubo channel 5 uses WURL proprietary DRM — not supported", "FastChannels cannot play this stream's DRM protection."),
+    ("[roku] channel not found (HTTP 404): 5", GONE),
+    ("[plex] channel not playable (HTTP 403): 5", GONE),
+    ("NSN: broadcast not found", GONE),
+)
+# The same for a stream or a source's last error.
+ANY = (
+    ("Hulu + Live TV: this channel is outside the home location set on the source (Hulu: Roaming Geo).", REGION),
+    ("RSN: X won't play Y for this subscription from here (contentGeoRestricted, device ZIP 00000).", REGION),
+    ("[localnow] Local Now is US-only and this server's IP appears to be outside the US", REGION),
+    ("FOX One: not entitled for asset 5: Session expired, the request timed out", PLAN),
+    ("Fubo channel 5 not in subscription: 403", PLAN),
+    ("Discovery denied playback entitlement HTTP 403: no", PLAN),
+    ("Paramount+: this channel isn't available to this account", PLAN),
+    ("Paramount+: your plan doesn't include this local CBS stream", PLAN),
+    ("ESPN: this event needs an ESPN+ account; a TV-provider sign-in doesn't include it", PLAN),
+    ("REELZ: signed in, but this REELZ+ account has no access to the live channel.", PLAN),
+    ("RSN: no X subscription found on the account a@example.com for Y (Z). Sign in with the email your subscription is "
+     "under", PLAN),
+    ("SundanceTV: Sundance is rate-limiting sign-in renewals; try again in a few minutes.", WAIT),
+    ("Roku rate-limited (403) — cooldown active, ~9 min remaining. Previous channel data kept.", WAIT),
+    ("MLB: sign in on the Sources page.", SIGNED_OUT),
+    ("ESPN is not signed in — use the Sources page to sign in.", SIGNED_OUT),
+    ("DirecTV Stream: session expired (401) — will re-authenticate next run", SIGNED_OUT),
+    ("DirecTV Stream: session token expired — refreshing in the background", SIGNED_OUT),
+    ("Adobe authorize: session has expired (pendingLogout) — authn_token needs re-pairing.", SIGNED_OUT),
+    ("[philo] no session; keeping previous channel data", SIGNED_OUT),
+    ("[plex] cannot resolve — playback auth failed", SIGNED_OUT),
+    ("Frndly TV requires a username and password — configure credentials in Sources", SIGNED_OUT),
+    ("Fubo TV: username and password are required", SIGNED_OUT),
+    ("403 Client Error: Forbidden for url: https://cdn.example.com/a", http(403)),
+    ("Paramount+ sign-in returned HTTP 500: the request timed out", http(500)),
+    ("upstream returned 451 for X", http(451)),
+    ("[philo] op failed (404)", http(404)),
+    ("HTTPSConnectionPool(host='cdn.example.com', port=443): Read timed out. (read timeout=10)", NO_ANSWER),
+    ("HTTPSConnectionPool(host='a', port=443): Max retries exceeded with url: /a (Caused by X('y'))", NO_ANSWER),
+    ("ConnectTimeout", NO_ANSWER),
+    ("Could not reach Philo sign-in: x", NO_ANSWER),
+    ("Network unavailable: DNS resolution failed. FastChannels will retry automatically.", NO_ANSWER),
+    ("[roku] channels phase timed out after 300s", NO_ANSWER),
+)
+# Words and numbers that only look like a cause.
+NEITHER = ("Philo sign-in is unavailable right now (no init URL).", "no stream URL returned for port=443", "asset 450",
+           "Channel refresh returned 412 channels where 900 were expected.", "HTTP 200", "HTTP 600", "HTTP 4031",
+           "HTTP \u0664\u0660\u0663", "timeout", "[spectrum] timed out waiting for stream session lock", 'x {"a": "HTTP 403"}',
+           "<html>session expired", "{}")
+WHATS = (("resolve failed", fclog.UNPLAYED), ("channel confirmed dead", GONE), ("channel not authorized", MAY_NOT),
+         ("TVE authorization unavailable", TV_SIGN_IN), ("something new", fclog.UNPLAYED))
+HOSTILE = ("https://bob:SECRET@SECRET.example.com/SECRET?token=SECRET", "token=SECRET", "Bearer SECRET", "SECRET@example.com",
+           '{"a": "SECRET"}', "<b>SECRET</b>", "203.0.113.9 SECRET", "{0} {SECRET} %s", "\x1b[31mSECRET\x00", "SECRET " * 500)
+
+
 class ReasonTests(unittest.TestCase):
     def reason(self, *lines, source="fubo", cid="abc"):
         return fclog.reason(list(lines), source, cid)
 
-    def test_the_reason_after_the_newest_request(self):
-        self.assertEqual(self.reason(asked(), failed("no stream URL returned")), "resolve failed: no stream URL returned")
-        self.assertEqual(self.reason(asked(), row("[play] channel confirmed dead ip=::1 source=fubo channel_id=abc "
-                                                  "channel_name=Raccoon News: gone", "ERROR")), "channel confirmed dead: gone")
-        self.assertEqual(self.reason(asked(), row("[play] TVE authorization unavailable request_id=- source=fubo "
-                                                  "channel_id=abc: sign in again")), "TVE authorization unavailable: sign in again")
-        self.assertEqual(self.reason(asked(), failed("first"), failed("second")), "resolve failed: second")
+    def test_a_cause_of_the_table(self):
+        for why, want in STREAM + ANY:
+            self.assertEqual(self.reason(asked(), failed(why)), want, why)
+            # The detail counts more than what FastChannels calls the failure.
+            self.assertEqual(self.reason(asked(), failed(why, what="channel confirmed dead")), want, why)
 
-    def test_an_older_reason_is_over(self):
-        self.assertEqual(self.reason(asked(), failed("old"), asked()), "")
+    def test_a_failure_without_a_known_cause(self):
+        for what, want in WHATS:
+            for why in NEITHER + ("",):
+                self.assertEqual(self.reason(asked(), failed(why, what=what)), want, why)
+        self.assertEqual(self.reason(asked(), failed(
+            "MLB: this stream isn't playable on this account (no access, blacked out, or not live)",
+            what="channel not authorized")), MAY_NOT)
+
+    def test_a_sources_last_error(self):
+        for text, want in ANY:
+            self.assertEqual(fclog.source_error(text), want, text)
+        for text in NEITHER + ("ESPN event has ended",):
+            self.assertEqual(fclog.source_error(text), fclog.UNREAD, text)
+        for text in (None, "", " \n", {"a": 1}, 5):
+            self.assertEqual(fclog.source_error(text), "")
+
+    def test_only_fixed_sentences_come_out(self):
+        rows = [sentence for _, sentence in fclog._STREAM + fclog._ANY] + list(fclog._WHAT.values())
+        fixed = {fclog.UNPLAYED, fclog.UNREAD}.union(*({r.format(n) for n in range(400, 600)} for r in rows))
+        seen = set()
+        for bad in HOSTILE:
+            for why in [w for w, _ in STREAM + ANY] + list(NEITHER):
+                for text in ("%s %s" % (why, bad), "%s %s" % (bad, why), "%s: %s" % (bad, bad)):
+                    for what, _ in WHATS:
+                        seen.add(self.reason(asked(), failed(text, what=what)))
+                    seen.add(self.reason(asked(), row("[fubo-proxy] resolve failed for abc: " + text)))
+                    seen.add(fclog.source_error(text))
+        self.assertLessEqual(seen, fixed)
+        self.assertGreater(len(seen), 15)
+        self.assertNotIn("SECRET", str(fixed))
+
+    def test_a_title_or_an_id_is_no_cause(self):
+        for name in ("Session Expired", "Not Found: HTTP 404", "Connection Reset; the Show", "What Has Ended"):
+            asking = asked(name=name + "; main #12, Kids #403")
+            self.assertEqual(self.reason(asking, failed("no luck", name=name)), fclog.UNPLAYED, name)
+            self.assertEqual(self.reason(asking, failed("no luck with %s today" % name, name=name)), fclog.UNPLAYED, name)
+            self.assertEqual(self.reason(asking, failed("timed out", name=name)), NO_ANSWER, name)
+            self.assertEqual(self.reason(asked(name=name), failed("HTTP 502", name=name)), http(502), name)
+            self.assertEqual(self.reason(asking, failed("no luck", name="A new name: " + name)), fclog.UNPLAYED, name)
+        self.assertEqual(self.reason(asked("not signed in"), row("[fubo-proxy] resolve failed for not signed in: not signed in")),
+                         "")
+        self.assertEqual(self.reason(asked("has ended"), failed("no has ended", cid="has ended"), cid="has ended"), fclog.UNPLAYED)
+
+    def test_the_newest_request_counts(self):
+        self.assertEqual(self.reason(asked(), failed("HTTP 500"), failed("HTTP 502")), http(502))
+        self.assertEqual(self.reason(asked(), failed("HTTP 500"), asked()), "")
         self.assertEqual(self.reason(failed("no request seen")), "")
         self.assertEqual(self.reason(asked(), failed("old"), row(
             "[play] request ip=::1 source=fubo channel_id=abc channel_name=Raccoon News", "INFO")), "")
 
+    def test_the_other_shapes_of_a_line(self):
+        self.assertEqual(self.reason(asked(), row("[play] channel confirmed dead ip=::1 source=fubo channel_id=abc "
+                                                  "channel_name=Raccoon News: x", "ERROR")), GONE)
+        self.assertEqual(self.reason(asked(), row("[play] TVE authorization unavailable request_id=- source=fubo "
+                                                  "channel_id=abc: HTTP 502")), http(502))
+        bridge = row("[play] fubo/abc is Widevine and no bridge is set up")
+        self.assertEqual(self.reason(asked(), bridge), "FastChannels has no DRM bridge set up, and this stream needs one.")
+        self.assertEqual(self.reason(asked(), bridge.replace("/abc", "/abcd")), "")
+
     def test_an_unknown_channel_is_a_request_and_its_reason(self):
         gone = row("[play] request ip=203.0.113.9 unknown channel fubo/abc")
-        self.assertEqual(self.reason(asked(), failed("old"), gone), "unknown channel")
+        self.assertEqual(self.reason(asked(), failed("old"), gone), "FastChannels does not have this channel any more.")
         self.assertEqual(self.reason(asked(), gone.replace("/abc", "/abcd")), "")
 
     def test_another_channel_or_source_is_ignored(self):
@@ -57,37 +187,42 @@ class ReasonTests(unittest.TestCase):
         self.assertEqual(self.reason(asked(), failed("x", source="roku")), "")
         self.assertEqual(self.reason(asked(), row("[roku-proxy] resolve failed for abc: x")), "")
         self.assertEqual(self.reason(asked(), row("[fubo] session refused")), "")            # names only the source
-        self.assertEqual(self.reason(asked(), failed("mine"), asked("xyz")), "resolve failed: mine")
+        self.assertEqual(self.reason(asked(), failed("mine"), asked("xyz")), fclog.UNPLAYED)
 
     def test_ids_that_start_alike(self):
         for other in ("abcd", "abc-2", "abc:2", "xabc"):
             self.assertEqual(self.reason(asked(), failed("x", cid=other)), "", other)
             self.assertEqual(self.reason(asked(), row("[fubo-proxy] resolve failed for %s: x" % other)), "", other)
-            self.assertEqual(self.reason(asked(), failed("mine"), asked(other)), "resolve failed: mine", other)
+            self.assertEqual(self.reason(asked(), failed("mine"), asked(other)), fclog.UNPLAYED, other)
         # A proxy cuts an id to 40 characters: one as long could be another channel's.
         cid = "a" * 40
         self.assertEqual(self.reason(asked(cid), row("[fubo-proxy] resolve failed for %s: x" % cid), cid=cid), "")
-        self.assertEqual(self.reason(asked(cid), failed("x", cid=cid), cid=cid), "resolve failed: x")
+        self.assertEqual(self.reason(asked(cid), failed("x", cid=cid), cid=cid), fclog.UNPLAYED)
         self.assertEqual(self.reason(asked("a.c"), failed("x", cid="abc"), cid="a.c"), "")     # not a pattern
 
     def test_the_proxies(self):
         for source, line, want in (
-                ("fubo", "[fubo-proxy] master fetch failed for abc: timed out", "master fetch failed: timed out"),
-                ("free_networks", "[free_networks proxy] resolve failed for abc: no", "resolve failed: no"),
-                ("warner_tve", "[warner-tve] master for abc answered HTTP 403", "master answered HTTP 403"),
-                ("tubi", "[browser-proxy] tubi resolve failed for abc: no", "resolve failed: no")):
+                ("fubo", "[fubo-proxy] master fetch failed for abc: timed out", NO_ANSWER),
+                ("fubo", "[fubo-proxy] channel confirmed dead for abc: x", GONE),
+                ("free_networks", "[free_networks proxy] resolve failed for abc: no", fclog.UNPLAYED),
+                ("warner_tve", "[warner-tve] master for abc answered HTTP 403", http(403)),
+                ("tubi", "[browser-proxy] tubi resolve failed for abc: no", fclog.UNPLAYED)):
             self.assertEqual(self.reason(asked(source=source), row(line), source=source), want)
         self.assertEqual(self.reason(asked(), row("[browser-proxy] tubi resolve failed for abc: no")), "")
 
-    def test_a_channel_name_with_a_colon(self):
-        self.assertEqual(self.reason(asked(name="CSI: Miami; main #4"), failed("timed out", name="CSI: Miami")),
-                         "resolve failed: timed out")
-        self.assertEqual(self.reason(asked(name="Old"), failed("x", name="New")), "resolve failed")
+    def test_a_segment_or_a_key_is_no_reason(self):
+        for text in ("segment fetch failed for abc: ReadTimeout", "segment for abc answered HTTP 502", "key fetch failed for abc: x",
+                     "segment stream interrupted for abc: x", "key for abc answered HTTP 403 (12 bytes)",
+                     "key token unavailable for abc: x", "key fetch for abc answered HTTP 403"):
+            line = row("[warner-tve] " + text)
+            self.assertEqual(self.reason(asked(source="warner_tve"), line, source="warner_tve"), "", text)
+            self.assertEqual(self.reason(asked(source="warner_tve"), failed("HTTP 500", source="warner_tve"), line,
+                                         source="warner_tve"), http(500), text)
 
     def test_a_message_of_several_lines(self):
         self.assertEqual(self.reason(asked(), failed("bad answer"), "Traceback (most recent call last):\n",
-                                     '  File "x.py", line 1\n', "[fubo-proxy] resolve failed for abc: inner\n", "\n"),
-                         "resolve failed: bad answer")
+                                     '  File "x.py", line 1\n', "[fubo-proxy] resolve failed for abc: HTTP 500\n", "\n"),
+                         fclog.UNPLAYED)
 
     def test_a_background_job_is_not_the_reason(self):
         for logger in ("app.scrapers.fubo", "app.worker", "__main__"):
@@ -97,75 +232,15 @@ class ReasonTests(unittest.TestCase):
         self.assertEqual(self.reason(asked(), row("[fubo-proxy] resolve failed for abc: x", "INFO")), "")
 
     def test_lines_that_are_not_text(self):
-        self.assertEqual(self.reason(None, 5, {"a": 1}, asked(), ["x"], failed("why"), True), "resolve failed: why")
+        self.assertEqual(self.reason(None, 5, {"a": 1}, asked(), ["x"], failed("why"), True), fclog.UNPLAYED)
         for lines in (None, "text", {"a": 1}, 5):
             self.assertEqual(fclog.reason(lines, "fubo", "abc"), "")
 
-
-class CleanTests(unittest.TestCase):
-    def test_no_secret_survives(self):
-        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln"
-        for text in (
-                "at https://cdn.example.com/live/SECRET/x.m3u8?hdnts=SECRET", "at https://SECRET:pw@cdn.example.com/x",
-                "at http://192.168.1.60:5523/SECRET", "with url: /play/SECRET/x", "see cdn.example.com/a/SECRET.ts",
-                "see //cdn.example.com/SECRET", "u=https%3A%2F%2Fcdn.example.com%2FSECRET", "index.m3u8?x=SECRET",
-                "token=SECRET", "access_token: SECRET", '"refreshToken": "SECRET x"', "apikey = SECRET", "x-api-key: SECRET",
-                "password=my SECRET", "passwd: SECRET", "Cookie: a=1; b=SECRET", "Set-Cookie: SECRET",
-                "Authorization: Basic SECRET", "sent Bearer SECRET", "Proxy-Authorization: Digest a, b=SECRET",
-                "logged in as SECRET", "signed in as Raccoon SECRET", "user SECRET not found", "username 'SECRET one'", "account=SECRET", "login: SECRET",
-                "email SECRET@example.com", "SECRET.b+c@example.com failed", "deviceId=SECRET", "session_id='SECRET'",
-                "body=SECRET", "code=1 body=b'SECRET'", "HTTP 403: SECRET", "failed (401): SECRET", "HTTP Error 500: SECRET",
-                "status=502 SECRET", 'got {"a": "SECRET"}', "got <html>SECRET", 'got ["SECRET"]',
-                "HTTPSConnectionPool(host='SECRET', port=443): Max retries exceeded with url: /SECRET (Caused by X('SECRET'))",
-                "to\u200bken=SECRET", "pass\x00word=SECRET", "tok\x1b[31men=SECRET", "Bearer\u00a0SECRET", "Bearer\nSECRET",
-                "http://nas:8080/SECRET", "http://SECRET.lan/x", "http://SECRET.local", "SECRET.local refused", "SECRET:8080 refused",
-                "https://SECRET1234567890.example.com/", "for url: https://cdn.example.com/a'b/SECRET/x.m3u8",
-                'at https://cdn.example.com/a"b?x=SECRET', "at /a'b/SECRET", "x'y?z=SECRET", "hls/bob/SECRET/1.ts", "hls/SECRET1.ts",
-                "pw=SECRET", "passcode: SECRET", "activation code: SECRET", "otp=SECRET", "hdnts=SECRET", "anything=SECRET",
-                "anything='a SECRET'", "username: John SECRET", "login=John SECRET", "password SECRET refused",
-                "account SECRET refused", "code SECRET1", "token SECRET1", "token='abc,SECRET'", "token=abc,SECRET"):
-            self.assertNotIn("SECRET", fclog.clean("failed " + text), text)
-        for secret in ("203.0.113.9", "192.168.1.60", "2001:db8::1", "2001:db8:0:0:1:2:3:4", "fe80::1%en0", "::ffff:10.0.0.1",
-                       jwt, "a1b2c3d4e5f6a7b8", "1234567890", "9f8b7c6d-1a2b-4c3d-8e9f-001122334455"):
-            for text in ("ip=%s", "from %s.", "(%s)", "[%s]:80", "x %s", '"%s"', "http://[%s]/", "https://%s/a", "a/%s"):
-                self.assertNotIn(secret, fclog.clean(text % secret), text % secret)
-        self.assertNotIn("10.0.0.1", fclog.clean("x ::ffff:10.0.0.1"))
-
-    def test_a_configured_login_is_masked(self):
-        with mock.patch.object(hubmod, "_SECRETS", ["raccoonlogin"]):
-            self.assertNotIn("raccoonlogin", fclog.clean("refused raccoonlogin today"))
-
-    def test_what_is_useful_stays(self):
-        for text, want in (
-                ("403 Client Error: Forbidden for url: https://raccoon:x@cdn.example.com:8443/a?b=c",
-                 "403 Client Error: Forbidden for url: https://cdn.example.com"),
-                ("Discovery login returned HTTP 403: {}", "Discovery login returned HTTP 403"),
-                ("[roku] channel not found (HTTP 404): abc", "[roku] channel not found (HTTP 404)"),
-                ("HTTPSConnectionPool(host='x', port=443): Read timed out. (read timeout=10)", "Read timed out"),
-                ("a:HTTPConnectionPool(host='x'): Max retries (Caused by NewConnectionError('y'))", "a:NewConnectionError"),
-                ("TV provider sign-in expired; sign in again", "TV provider sign-in expired; sign in again"),
-                ("username and password are required", "username and password are required"),
-                ("Request failed with status code 403", "Request failed with status code 403"),
-                ("no audio and/or video", "no audio and/or video"),
-                ("two\nlines\tand  spaces", "two lines and spaces")):
-            self.assertEqual(fclog.clean(text), want)
-        self.assertEqual(fclog.clean("body=x"), "")
-
-    def test_one_short_line(self):
-        text = fclog.clean("word " * 500)
-        self.assertLessEqual(len(text), 200)
-        self.assertTrue(text.endswith("…"))
-        for n in range(960, 1010):     # a token across the end of what is read, brought near by a long address before it
-            text = "https://cdn.example.com/" + "a" * (n - 24) + " eyJSECRETaaaaaaaaaaaaaaaaaaaa"
-            self.assertNotIn("eyJ", fclog.clean(text), n)
-            self.assertNotIn("SEC", fclog.clean(text), n)
-
     def test_hostile_lines_are_quick(self):
-        for text in ("?" * 5000, "a." * 5000, "a:" * 5000, "a-" * 5000, "/" * 5000, "token" * 2000, "1." * 5000, "=" * 5000,
-                     "a/" * 5000, "HTTPConnectionPool(" * 500, "https://" * 900, "'" * 5000, "@" * 5000, "a1_" * 3000, "%a" * 3000):
+        for text in ("? " * 5000, "a " * 9000, "[" * 9000, "no " * 5000, "; #" * 5000, "HTTP " * 3000, "abc" * 5000):
             began = time.monotonic()
-            fclog.clean(text)
-            fclog.reason([asked(), failed(text), row("[fubo-proxy] " + "a " * 5000), row("[play] " + text)], "fubo", "abc")
+            fclog.source_error(text)
+            self.reason(asked(name=text), failed(text), row("[fubo-proxy] " + text), row("[play] " + text))
             self.assertLess(time.monotonic() - began, 1.0, text[:20])
 
 
@@ -184,7 +259,7 @@ class AskTests(FcCase):
 
     def test_one_request_gives_the_reason(self):
         self.serve([asked("a.b"), failed("no", cid="a.b")])
-        self.assertEqual(self.ask(), "resolve failed: no")
+        self.assertEqual(self.ask(), fclog.UNPLAYED)
         self.assertEqual([(r["key"], r["query"]) for r in self.fake.requests], [("/api/logs", {"n": "1000"})])
 
     def test_no_route_or_no_sense_shows_nothing_and_is_not_asked_again(self):
@@ -239,16 +314,16 @@ class TimelineTests(unittest.TestCase):
         self.session._watch("[hlsloop stream] %s [ref %s]" % (text, self.ref(sid, pid)))
 
     def said(self):
-        return [e["text"] for e in self.session.events if e["text"].startswith("FastChannels: ")]
+        return [e["text"] for e in self.session.events if e["text"].startswith("FastChannels ")]
 
     def idle(self):
         return wait_for(lambda: not self.hub._fc_asking)
 
     def test_a_failure_puts_the_reason_on_the_timeline(self):
-        with mock.patch.object(fastchannels, "failure_reason", return_value="channel confirmed dead") as ask:
+        with mock.patch.object(fastchannels, "failure_reason", return_value=GONE) as ask:
             self.fail("7")
             self.assertTrue(wait_for(self.said))
-            self.assertEqual(self.said(), ["FastChannels: channel confirmed dead"])
+            self.assertEqual(self.said(), [GONE])
             self.assertEqual(ask.call_args.args[1], "7")
             self.idle()
             self.fail("8", text="backup stream 2 of 3 is not answering; not trying it again for 60s")
@@ -260,7 +335,7 @@ class TimelineTests(unittest.TestCase):
             self.assertEqual(ask.call_count, 2)
 
     def test_a_channel_without_a_backup(self):
-        with mock.patch.object(fastchannels, "failure_reason", return_value="no") as ask:
+        with mock.patch.object(fastchannels, "failure_reason", return_value=GONE) as ask:
             self.session._watch("[hlsloop stream] feed unreachable for 9s; no backup stream on this channel, so staying on "
                                 "this feed")
             self.assertTrue(wait_for(self.said))
@@ -301,7 +376,7 @@ class TimelineTests(unittest.TestCase):
     def test_an_answer_after_the_end_of_the_session_is_dropped(self):
         def close(*a):
             self.session.close()
-            return "late"
+            return GONE
         with mock.patch.object(fastchannels, "failure_reason", side_effect=close):
             self.fail("7")
             self.assertTrue(self.idle())
@@ -323,7 +398,7 @@ class WarningTests(FcCase):
         from app.providers import catalog
         catalog.refresh(self.provider)
         saved = catalog.load("p9")
-        self.assertEqual(saved["source_errors"], {"Roku": "HTTP 403"})
+        self.assertEqual(saved["source_errors"], {"Roku": http(403)})
         self.assertEqual({s["stream_id"]: s["fc_missed"] for s in saved["streams"] if "fc_missed" in s}, {"1": 3})
         self.assertEqual({s["fc_state"] for s in saved["streams"]}, {""})      # it still plays
 
