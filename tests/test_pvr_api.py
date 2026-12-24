@@ -420,6 +420,11 @@ class PvrEpgTests(PvrChannelsCase):
         for genres, want in ((["Football", "Sports event"], "sports"), (["Sports news"], "sports"), (["ice hockey"], "sports"),
                              (["Drama", "Football", "Movie"], "movie"), (["News", "Series"], "news"),
                              (["Children", "Series"], "kids"), (["Comedy", "Episode", "Series"], "series"),
+                             (["Movie / Drama"], "movie"), (["movie/drama (general)"], "movie"), (["TV Movie"], "movie"),
+                             (["Football, Sports"], "sports"), (["Horse racing"], "sports"), (["College basketball"], "sports"),
+                             (["Kids & Family"], "kids"), (["Talk show"], "series"), (["Kids TV"], "kids"), (["Kids Series"], "kids"), (["Movie - Comedy"], "movie"),
+                             (["Newsmagazine", "Series"], "news"),
+                             (["Children\u2019s"], "kids"), (["Football", "Series"], "series"),
                              (["Football comedy"], ""), (["Comedy"], ""), ([], "")):
             self.assertEqual(pvr.category(genres), want, genres)
 

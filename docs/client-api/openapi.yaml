@@ -412,7 +412,7 @@ paths:
                     category:
                       type: string
                       enum: [sports, movie, news, kids, series, ""]
-                      description: "The program's one category, from its genres. Empty: not known. Absent from an older server."
+                      description: "The program's one category, from the English words among its genres; a game channel's is always sports. Empty: not known. Absent from an older server."
                     genres:
                       type: array
                       items: {type: string}

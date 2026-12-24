@@ -392,6 +392,7 @@ class Reader:
             self.meta = {"read_at": int(rows["read_at"]), "programs": int(rows["programs"])}
             self.origin = rows.get("origin", "")
             columns = {row[1] for row in self._db.execute("PRAGMA table_info(program)")}
+            self._later = [c for c in _LATER if c in columns]
             self._fields = ", ".join([_FIELDS] + ["p." + c if c in columns else "'' AS " + c for c in _LATER])
             self._tracks_stops = {"episode", "explicit_stop"} <= columns
         except BaseException:
@@ -451,10 +452,12 @@ class Reader:
         """Whether the source gave this program's end. Older indexes kept only the final time."""
         if not self._tracks_stops:
             return False
-        # Match all fields because two shows can occupy the same slot.
+        # Match all fields that the file has, because two shows can occupy the same slot.
+        fields = ", ".join([_FIELDS] + ["p." + c for c in self._later])
+        values = [*program[:8], *(getattr(program, c) for c in self._later)]
         return self._db.execute(
-            f"SELECT 1 FROM program p WHERE ({self._fields}) = ({', '.join('?' * len(program))})"
-            " AND p.explicit_stop = 1 LIMIT 1", program).fetchone() is not None
+            f"SELECT 1 FROM program p WHERE ({fields}) = ({', '.join('?' * len(values))})"
+            " AND p.explicit_stop = 1 LIMIT 1", values).fetchone() is not None
 
     @_guarded(list)
     def search(self, text, channels, start, stop, limit):

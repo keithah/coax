@@ -249,23 +249,24 @@ def season_episode(episode):
     return part(parts[0]) if parts else 0, part(parts[1]) if len(parts) > 1 else 0
 
 
-# Which words of a guide make which category: the first line with one of a program's words decides. A film about a sport
-# is a film, and sports news is sports.
-_CATEGORIES = (
-    ("movie", re.compile(r"movies?|(feature )?films?", re.I)),
-    ("sports", re.compile(r"sports?\b.*|(american |college |pro )?football|soccer|basketball|baseball|softball|(ice )?hockey"
-                          r"|golf|tennis|boxing|mixed martial arts|mma|wrestling|motorsports?|auto racing|rugby|cricket"
-                          r"|volleyball|lacrosse", re.I)),
-    ("news", re.compile(r"news.*", re.I)),
-    ("kids", re.compile(r"kids|children('s)?\b.*", re.I)),
-    ("series", re.compile(r"(tv )?series|episode|shows?|sitcom|soap( opera)?", re.I)),
-)
+# Which words of a guide make which category: the first line that finds one of a program's words decides. A film about a
+# sport is a film, sports news is sports, and a series that only names a sport is a series.
+_CATEGORIES = tuple((name, re.compile(r"(.* )?(%s)( \(.*\))?" % words, re.I)) for name, words in (
+    ("movie", "movies?|films?"),
+    ("sports", r"e?sports?( .*)?|motorsports?|olympics"),
+    ("news", "news.*"),
+    ("kids", r"kids( .*)?|children(['\u2019]s)?( .*)?"),
+    ("series", "series|miniseries|episode|shows?|sitcom|soap( opera)?"),
+    ("sports", "football|soccer|basketball|baseball|softball|hockey|golf|tennis|boxing|martial arts|mma|wrestling|racing"
+               "|rugby|cricket|volleyball|lacrosse"),
+))
 
 
 def category(genres):
-    """A program's one category from its guide's words, "" when they name none."""
-    for name, words in _CATEGORIES:
-        if any(words.fullmatch(g) for g in genres):
+    """A program's one category from its guide's words, "" when they name none. English words only."""
+    words = [w.strip() for g in genres for w in re.split(r"[/,;|&]| - ", g)]
+    for name, wanted in _CATEGORIES:
+        if any(wanted.fullmatch(w) for w in words):
             return name
     return ""
 
