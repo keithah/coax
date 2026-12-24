@@ -101,26 +101,27 @@ def reason(lines, source, channel_id):
     bridge = re.compile(r"\[play\] %s (is Widevine and no bridge is set up)" % here)
     # Most proxies cut an id to 40 characters, so one that long can be the start of another channel's.
     proxied = re.compile(r"((?:[\w-]+ )+)for %s(?:: (.*)|( answered HTTP [0-9]+).*)?" % re.escape(channel_id))
-    found, name = None, None   # (what failed, the detail)
+    found, names = None, ()   # (what failed, the detail)
     for line in lines:
         match = _LINE.match(line) if isinstance(line, str) else None
         if not match:
             continue
         level, message = match[1], match[2].rstrip()
         asked = request.fullmatch(message)
-        if asked:   # the channel's name, then the numbers it has in FC's playlists ("; main #12, Kids #3")
-            found, name = None, re.sub(r"; [^;]*#[^;]*$", "", asked[1][:1000])
+        if asked:   # the channel's name, and most often the numbers it has in FC's playlists ("; main #12, Kids #3")
+            name = asked[1][:1000]
+            found, names = None, (name, re.sub(r"; [^;]*#[^;]*$", "", name))
             continue
         if unknown.fullmatch(message):
-            found, name = ("unknown channel", ""), None
+            found, names = ("unknown channel", ""), ()
             continue
-        if name is None or level not in ("WARNING", "ERROR", "CRITICAL"):
+        if not names or level not in ("WARNING", "ERROR", "CRITICAL"):
             continue
         own = failed.fullmatch(message)
         if own:
             detail = own[3] or ""
             if own[2] is not None:   # "<name>: <detail>", and a name can hold ": " too
-                detail = own[2][len(name) + 2:] if own[2].startswith(name + ": ") else ""
+                detail = next((own[2][len(name) + 2:] for name in names if own[2].startswith(name + ": ")), "")
             found = own[1], detail
             continue
         own = bridge.fullmatch(message)
@@ -139,6 +140,6 @@ def reason(lines, source, channel_id):
     if not found:
         return ""
     what, detail = found
-    for own in filter(None, (name, channel_id)):   # a title can hold the words of a row
+    for own in filter(None, (*names, channel_id)):   # a title can hold the words of a row
         detail = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(own), "", detail)
     return _cause(detail, _STREAM + _ANY) or _WHAT.get(what) or UNPLAYED

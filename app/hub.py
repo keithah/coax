@@ -1373,8 +1373,12 @@ class Hub:
             try:
                 from app.providers import fastchannels
                 reason = fastchannels.failure_reason(provider, key[1])
-                if reason and not session.closed:
-                    session.event("error", "Stream %s: %s" % (key[1], reason), "warn")   # it can be a backup's
+                text = "Stream %s: %s" % (key[1], reason)   # it can be a backup's
+                # A stream that stays down fails each minute: said again only an hour later, or the timeline holds
+                # nothing else.
+                said = any(e["text"] == text and time.time() - e["t"] < 3600 for e in list(session.events))
+                if reason and not said and not session.closed:
+                    session.event("error", text, "warn")
             except Exception as exc:  # noqa: BLE001 - an older FastChannels, or one that is down: nothing to show
                 log.debug("FastChannels' log was not read: %s", type(exc).__name__)
             finally:

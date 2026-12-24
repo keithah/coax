@@ -114,6 +114,11 @@ class ReasonTests(unittest.TestCase):
     def reason(self, *lines, source="fubo", cid="abc"):
         return fclog.reason(list(lines), source, cid)
 
+    def test_a_name_that_ends_like_the_playlist_numbers(self):
+        for numbers in ("", "; main #12, Kids #3"):
+            lines = asked(name="News; Channel #1" + numbers), failed("HTTP 403", name="News; Channel #1")
+            self.assertEqual(self.reason(*lines), http(403))
+
     def test_a_source_with_a_hyphen_in_its_name(self):
         said = row("[lg-channels-proxy] resolve failed for abc: HTTP 403", "WARNING")
         self.assertEqual(self.reason(asked(source="lg-channels"), said, source="lg-channels"), http(403))
@@ -317,7 +322,7 @@ class TimelineTests(unittest.TestCase):
     def ref(self, sid, pid="p9"):
         return next(r for r, hit in self.hub._refs.items() if (hit[0], hit[2]) == (pid, sid))
 
-    def fail(self, sid, pid="p9", text="stream 1 of 3 failed; not using it again for 60s"):
+    def stream_fails(self, sid, pid="p9", text="stream 1 of 3 failed; not using it again for 60s"):
         self.session._watch("[hlsloop stream] %s [ref %s]" % (text, self.ref(sid, pid)))
 
     def said(self):
@@ -328,18 +333,34 @@ class TimelineTests(unittest.TestCase):
 
     def test_a_failure_puts_the_reason_on_the_timeline(self):
         with mock.patch.object(fastchannels, "failure_reason", return_value=GONE) as ask:
-            self.fail("7")
+            self.stream_fails("7")
             self.assertTrue(wait_for(self.said))
             self.assertEqual(self.said(), ["Stream 7: " + GONE])
             self.assertEqual(ask.call_args.args[1], "7")
             self.idle()
-            self.fail("8", text="backup stream 2 of 3 is not answering; not trying it again for 60s")
+            self.stream_fails("8", text="backup stream 2 of 3 is not answering; not trying it again for 60s")
             self.assertTrue(wait_for(lambda: ask.call_count == 2))
             self.assertEqual(ask.call_args.args[1], "8")
             self.idle()
-            self.fail("9", "p1")                                     # another provider's stream
+            self.stream_fails("9", "p1")                                     # another provider's stream
             self.session._watch("[hlsloop stream] playlist error (HTTP 503); retry 1 in 1s")
             self.assertEqual(ask.call_count, 2)
+
+    def test_a_stream_that_stays_down_is_explained_once_an_hour(self):
+        def again():
+            self.hub._fc_asked.clear()
+            self.stream_fails("7")
+            return self.idle()
+        with mock.patch.object(fastchannels, "failure_reason", return_value=GONE) as ask:
+            self.assertTrue(again() and again())
+            self.assertEqual((ask.call_count, len(self.said())), (2, 1))
+            ask.return_value = PLAN                                  # another reason is news
+            self.assertTrue(again())
+            self.assertEqual(len(self.said()), 2)
+            for event in self.session.events:
+                event["t"] -= 3600
+            self.assertTrue(again())
+            self.assertEqual(len(self.said()), 3)
 
     def test_a_channel_without_a_backup(self):
         with mock.patch.object(fastchannels, "failure_reason", return_value=GONE) as ask:
@@ -363,19 +384,19 @@ class TimelineTests(unittest.TestCase):
         self.addCleanup(gate.set)
         with mock.patch.object(fastchannels, "failure_reason", side_effect=lambda *a: gate.wait(5) and "x") as ask:
             began = time.monotonic()
-            self.fail("7")
-            self.fail("8")
-            self.fail("7")
+            self.stream_fails("7")
+            self.stream_fails("8")
+            self.stream_fails("7")
             self.assertLess(time.monotonic() - began, 1.0)           # the engine's log thread does not wait for the answer
             self.assertTrue(wait_for(lambda: ask.call_count == 1))
             gate.set()
             self.assertTrue(self.idle())
-            self.fail("7")
+            self.stream_fails("7")
             self.assertEqual(ask.call_count, 1)
-            self.fail("8")                                           # not read while busy, so its minute is not used up
+            self.stream_fails("8")                                           # not read while busy, so its minute is not used up
             self.assertTrue(wait_for(lambda: ask.call_count == 2) and self.idle())
             self.hub._fc_asked[("p9", "7")] -= hubmod.FC_REASON_EVERY
-            self.fail("7")
+            self.stream_fails("7")
             self.assertTrue(wait_for(lambda: ask.call_count == 3) and self.idle())
 
     def test_a_failed_read_is_silent_and_charges_nothing(self):
@@ -395,7 +416,7 @@ class TimelineTests(unittest.TestCase):
             self.session.close()
             return GONE
         with mock.patch.object(fastchannels, "failure_reason", side_effect=close):
-            self.fail("7")
+            self.stream_fails("7")
             self.assertTrue(self.idle())
         self.assertEqual(self.said(), [])
 
