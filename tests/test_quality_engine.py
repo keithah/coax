@@ -5,6 +5,9 @@ import itertools
 import json
 import re
 import sys
+import textwrap
+import time
+import types
 import unittest
 import urllib.parse
 
@@ -25,7 +28,7 @@ def namespace(name, hw="cpu", gpudec=True, spa=1.0, audio=AUDIO[0], preset="1080
               AOUT=[audio], OFS=[12.4], tout=11.0, ADJ=[0.0], FEED=aslots.Feeder("", lambda m: None, "ffmpeg"), TRANSCODE=True)
     extract(name, {"TCP"}, ns)
     ns["TC_HEIGHT"], ns["TC_FPS"], ns["TC_VBITRATE"] = ns["TCP"][preset]
-    ns["TC_BUFSIZE"], ns["TC_ABITRATE"] = ns["TC_VBITRATE"], ""
+    ns["TC_BUFSIZE"], ns["TC_ABITRATE"], ns["VIEWER"] = ns["TC_VBITRATE"], "", None
     return ns
 
 
@@ -78,6 +81,10 @@ class LimitedCommandTest(unittest.TestCase):
             self.assertEqual(vf.count("scale"), 1, vf)
             self.assertIn("fps=30000/1001" if want["kbps"] < 3000 else "fps=60000/1001", vf)
             self.assertIn("field" if want["kbps"] >= 3000 else "frame", vf)    # interlaced: one frame per field above 40 fps
+            # Captions in the picture: every encoder writes them unless told not to, and VAAPI's pairs carry them once.
+            self.assertFalse({"-a53cc", "-sei", "-extra_sei"} & set(cmd))
+            self.assertEqual("rate=field:auto=1,sidedata=mode=delete:type=A53_CC:enable='mod(n,2)',fps=" in vf,
+                             (hw, gpu) == ("vaapi", True) and want["kbps"] >= 3000)
             self.assertEqual(after("-g"), "60" if want["kbps"] < 3000 else "120")
 
     def test_the_slowdown_keeps_the_step(self):
@@ -85,6 +92,35 @@ class LimitedCommandTest(unittest.TestCase):
             cmd, want = self.command(name, (0, 2000), spa=1.03)
             self.assertIn("setpts=PTS*1.0300", cmd[cmd.index("-vf") + 1])
             self.assertEqual(cmd[cmd.index("-maxrate") + 1], "%dk" % want["video"])
+
+    def resumed(self, name, limit, state, restart=True, dolby=True):
+        """(sound's format, step) an engine starts with, from its own lines and the state file of the one before."""
+        src = engine_source(name)
+        setup = re.search(r"^LIMIT = .*?^QN = ", src, re.S | re.M).group(0).rpartition("\n")[0]
+        lines = src[src.index("    if VIEWER and RST and time.time()"):]
+        resume = lines[:lines.index("STEPS[:] = ")].rpartition("\n        if VIEWER:")[0]
+        ns = namespace(name)
+        ns.update(quality=quality, TRANSCODE=True, DOLBY51=dolby, RST=restart, RSW=60 if restart else 4, time=time,
+                  AOUT=[("ac3", 6, "5.1") if dolby else ("aac", 2, "stereo")], j=dict(state, t=time.time()),
+                  os=types.SimpleNamespace(environ={"COAX_LIMIT": quality.text(*limit)} if limit else {}))
+        exec(setup + "\n" + textwrap.dedent(resume), ns)
+        return ns["AOUT"][0][0], ns["VIEWER"] and ns["VIEWER"].step
+
+    def test_the_sound_is_chosen_once_for_a_connection(self):
+        """Every engine of a connection (respawn, retune, hand switch, the other engine) starts from the last one's state."""
+        for name in ENGINES:
+            state = {"aout": ["ac3", 6, "5.1"], "lim": [0, 4000], "q": [3, 60]}
+            self.assertEqual(self.resumed(name, (0, 4000), {}), ("ac3", 0))
+            self.assertEqual(self.resumed(name, (0, 2000), {}), ("aac", 0))
+            self.assertEqual(self.resumed(name, (720, 0), {}), ("ac3", 0))
+            self.assertEqual(self.resumed(name, (480, 0), {}), ("aac", 0))
+            self.assertEqual(self.resumed(name, (0, 4000), {}, dolby=False), ("aac", 0))
+            self.assertEqual(self.resumed(name, (0, 4000), state), ("ac3", 3))                    # the lowest steps too
+            self.assertEqual(self.resumed(name, (0, 4000), state, dolby=False), ("ac3", 3))       # Settings changed meanwhile
+            self.assertEqual(self.resumed(name, (0, 4000), state, restart=False), ("ac3", 0))     # a new connection: the top
+            self.assertEqual(self.resumed(name, (0, 1000), state, restart=False), ("aac", 0))     # and another quality
+            low = {"aout": ["aac", 2, "stereo"], "lim": [0, 1000], "q": [0, 60]}
+            self.assertEqual(self.resumed(name, None, low, restart=False), ("ac3", None))         # Channels DVR next
 
 
 class StepsTest(unittest.TestCase):
