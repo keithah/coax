@@ -2253,7 +2253,7 @@ function orderList(el, streams, { first = false, keepOne = false, onDraw = null,
     $("#bList", el).innerHTML = streams.length ? streams.map((s, i) => `<div class="backup-item ${i === primary ? "primary" : ""} ${s.missing ? "missing" : ""} ${s.disabled ? "off" : ""}" data-i="${i}">
       <button class="drag-handle" data-bdrag aria-label="Move ${esc(s.name || s.stream_id)}, Alt plus arrow keys">${icon("grip")}</button>
       <span class="order">${i + 1}</span>
-      <span class="b-main" style="flex:1;min-width:0"><span class="ellip" style="display:block;font-weight:560" data-pop="${esc(s.name || s.stream_id)}">${esc(s.name || s.stream_id)}</span><span class="faint small">${esc(providerName(S.providers, s.provider))} · <span class="num">${esc(streamTag(S.providers, s))}</span>${s.missing ? ' · <span style="color:var(--bad)">vanished</span>' : ""}</span></span>
+      <span class="b-main" style="flex:1;min-width:0"><span class="ellip" style="display:block;font-weight:560" data-pop="${esc(s.name || s.stream_id)}">${esc(s.name || s.stream_id)}</span><span class="faint small">${esc(providerName(S.providers, s.provider))} · <span class="num">${esc(streamTag(S.providers, s))}</span>${s.missing ? ' · <span style="color:var(--bad)">vanished</span>' : ""}${s.fc_missed ? ` · <span style="color:var(--warn)">missing from the source in the last ${s.fc_missed > 1 ? `${esc(s.fc_missed)} checks` : "check"}</span>` : ""}</span></span>
       ${fcPill(s)}
       ${i === primary ? `<span class="badge badge-accent">Primary</span>` : ""}
       ${s.disabled ? `<span class="badge badge-bad">Disabled</span>` : ""}

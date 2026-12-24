@@ -185,6 +185,8 @@ def refresh(provider, get_config=None):
             expires = xtream.expiry((previous or {}).get("expires"))   # the read failed this time: keep the last one
         if expires:
             catalog["expires"] = expires   # Xtream plan expiry (Unix time)
+        if fresh.get("source_errors"):
+            catalog["source_errors"] = fresh["source_errors"]   # FastChannels' last error with a source, by group
         if pending:
             with publication_lock:
                 _check_fastchannels_settings(provider, get_config)

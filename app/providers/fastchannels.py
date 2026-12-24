@@ -63,8 +63,8 @@ def _abs_url(root, play):
 import requests
 import urllib3
 
-from . import catalog, m3u
-from .net import RETRY_STATUSES, ProviderError, get, get_json, read_body
+from . import catalog, fclog, m3u
+from .net import RETRY_STATUSES, ProviderError, get, get_json, read_body, read_json, send
 
 log = logging.getLogger("coax.providers")
 
@@ -565,15 +565,45 @@ def unmark_drm(provider, fc_id):
 
 
 def source_names(provider):
-    """{source name: display name}."""
+    """({source name: display name}, {display name: why FC's last read of that source failed})."""
     data = _get_json(provider, "/api/sources", "FastChannels sources")
     if isinstance(data, dict):
         data = data.get("sources")
-    names = {}
+    names, errors = {}, {}
     for source in data if isinstance(data, list) else []:
         if isinstance(source, dict) and source.get("name"):
-            names[source["name"]] = source.get("display_name") or source["name"]
-    return names
+            name = names[source["name"]] = source.get("display_name") or source["name"]
+            error = fclog.source_error(source.get("last_error")) if source.get("is_enabled") is not False else ""
+            if error:
+                errors[name] = error
+    return names, errors
+
+
+LOG_LINES = 1000
+LOG_LIMIT = 1 << 20    # bytes; FC's lines are about 150 each
+LOG_DEADLINE = 5.0
+
+
+def failure_reason(provider, fc_id):
+    """What FC's own log says about why this channel does not play, or "" (see fclog.reason). One
+    request, no retries. FC's log knows a channel by its source's name and its id there, which the guide id of a
+    resolved channel is made of ("<source>.<id>", and no source name holds a dot). A bridged channel is never
+    asked for: FC's log has no request of coax's for it."""
+    fc_id = str(fc_id)
+    if fc_id in bridged(provider):
+        return ""
+    entry = load_state(provider.get("id"))["resolved"].get(fc_id) or {}
+    source, _, channel_id = str(entry.get("xmltv_id") or "").partition(".")
+    if not channel_id:
+        return ""
+    deadline = time.monotonic() + LOG_DEADLINE
+    resp = send("GET", "%s/api/logs?n=%d" % (base(provider), LOG_LINES), provider, label="FastChannels log",
+                deadline=deadline, follow=False, stream=True)
+    try:
+        data = read_json(resp, deadline, "FastChannels log", LOG_LIMIT) if resp.status_code == 200 else None
+    finally:
+        resp.close()
+    return fclog.reason(data.get("lines") if isinstance(data, dict) else None, source, channel_id)
 
 
 def guide_url(provider):
@@ -698,15 +728,16 @@ def _catalog_drm(root, resolved):
 
 
 def fetch_catalog(provider, save=True, pending=None):
-    """{"groups", "streams"}, and with bridge playlists "bridged" (total routed) and "bridge_error" (per-tuner errors).
+    """{"groups", "streams"}, "source_errors" (see source_names) when FC has any, and with bridge playlists "bridged"
+    (total routed) and "bridge_error" (per-tuner errors).
     save=False (a Test) leaves the state as it is."""
     channels = list_channels(provider)
     try:
-        names = source_names(provider)
+        names, source_errors = source_names(provider)
     except ProviderError as exc:
         # Display names only: the channels are what matters, so their own source names group them meanwhile.
         log.warning("FastChannels sources of provider %s failed (%s); grouping by source name", provider.get("id"), exc)
-        names = {}
+        names, source_errors = {}, {}
     feed_down = False
     try:
         feed = feed_ids(provider, save=save, pending=pending)
@@ -730,6 +761,8 @@ def fetch_catalog(provider, save=True, pending=None):
     for channel in channels:
         sid = str(channel.get("id"))
         reason = channel_state(channel)
+        missed = channel.get("missed_scrapes")   # its source's checks in a row that did not list it; it still plays
+        missed = missed if type(missed) is int and missed > 0 else 0
         num, name = str(channel.get("number") or ""), channel.get("name") or ""
         bridge_tvg = guides.get(sid, "")
         if sid in bridge:
@@ -771,6 +804,7 @@ def fetch_catalog(provider, save=True, pending=None):
             "url": _abs_url(root, play),
             "format": fmt,
             "fc_state": reason,
+            **({"fc_missed": missed} if missed else {}),
             # FC's own guide id of a bridged channel, empty while only the bridge names one: the guide fill writes
             # only this (a bridge id saved as the guide would outlive FC's feed coming back).
             # Only the feed's id is ever saved: a preview-resolved id ("<source>.<id>", built
@@ -793,6 +827,8 @@ def fetch_catalog(provider, save=True, pending=None):
     elif save:
         publish_routes(pid, {"bridged": bridge, "bridge_lines": owners})
     result = {"groups": groups, "streams": streams}
+    if source_errors:
+        result["source_errors"] = source_errors
     if formats:
         result.update(bridged=len(bridge), bridge_error=bridge_error)
     return result

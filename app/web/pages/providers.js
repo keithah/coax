@@ -118,6 +118,7 @@ function cardHtml(p) {
   const fcLine = !fc || !p.fc_sync ? ""
     : p.fc_sync.error ? `<div class="small" style="color:var(--warn);margin-top:6px">${esc(p.fc_sync.error)}</div>`
     : `<div class="faint small" style="margin-top:6px">${fmtInt(p.fc_sync.owned || 0)} channel${Number(p.fc_sync.owned) === 1 ? "" : "s"} turned on in FastChannels</div>`;
+  const sourceErrors = Object.entries(p.source_errors || {}).map(([source, error]) => `<div class="small" style="color:var(--warn);margin-top:6px;overflow-wrap:anywhere">${esc(source)}: ${esc(error)}</div>`).join("");
   const on = p.enabled !== false;
   // Xtream plan expiry, when the panel reports one: warns in the last week, red once it has passed.
   const exp = Number(cat.expires) > 0 ? new Date(Number(cat.expires) * 1000) : null;
@@ -132,7 +133,7 @@ function cardHtml(p) {
         <div class="faint small mono ellip" style="margin-top:4px">${esc(redact(host || ""))}</div>
         ${r.state === "error" && r.error ? `<div class="small" style="color:var(--bad);margin-top:6px">${esc(r.error)}</div>` : ""}
         ${fc ? bridges.map((bridge, index) => `<div class="faint small mono ellip" style="margin-top:4px">DRM bridge ${index + 1}, ${fmtInt(Number(bridge.max_streams) || 1)} tune${Number(bridge.max_streams) === 1 ? "" : "s"}: ${esc(bridgeLabel(bridge.url))}</div>`).join("") : ""}
-        ${fcLine}
+        ${fcLine}${sourceErrors}
         ${r.vanished_count ? `<div class="small" style="color:var(--warn);margin-top:6px">${fmtInt(r.vanished_count)} streams vanished in the last refresh. Affected channels are flagged on the Channels page.</div>` : ""}
       </div>
       <div class="row" style="flex:none">

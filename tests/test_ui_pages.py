@@ -329,6 +329,15 @@ console.log(JSON.stringify(toChannels));""" % line
         self.assertNotIn("turned on in FastChannels", html)
         self.assertIn("var(--warn)", html)
 
+    def test_fc_card_names_a_source_with_a_problem(self):
+        card = lambda **extra: self.provider_card(self.fc_provider(
+            fc_sync={"at": 1, "error": "", "enabled": 0, "disabled": 0, "owned": 7}, **extra))
+        html = card(source_errors={"Roku": "HTTP 403"})
+        self.assertIn(">Roku: HTTP 403</div>", html)
+        self.assertIn("7 channels turned on in FastChannels", html)
+        self.assertNotIn("Roku", card() + card(source_errors={}))
+        self.assertRegex(source("providers.js"), r">\$\{esc\(source\)\}: \$\{esc\(error\)\}")
+
     def test_transcode_off_warns_only_with_an_hdhomerun(self):
         fn = re.search(r"^function hdhrWarn\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
         show = lambda has, tc: "display:none" not in run("let hasHdhr = %s;" % has + fn + "console.log(JSON.stringify(hdhrWarn(%s)))" % json.dumps(tc))
@@ -493,6 +502,16 @@ console.log(JSON.stringify([p, {...p, bridges:[]}, {...p, server:"http://moved"}
         self.assertIn("badge-warn", got[0])
         self.assertEqual(got[1:3], ["", ""])
         self.assertIn("&lt;b>", got[3])
+
+    def test_stream_editor_counts_missed_checks(self):
+        note = re.search(r"\$\{(s\.fc_missed \? .*? : \"\")\}</span></span>$", source("channels.js"), re.M).group(1)
+        got = run("const esc = String; console.log(JSON.stringify([{fc_missed: 3}, {fc_missed: 1}, {}].map((s) => %s)))" % note)
+        self.assertIn("missing from the source in the last 3 checks<", got[0])
+        self.assertIn("missing from the source in the last check<", got[1])
+        self.assertEqual(got[2], "")
+
+    def test_timeline_text_is_escaped(self):
+        self.assertIn('<span class="ev-x">${esc(e.text)}</span>', source("status.js"))
 
     def test_catalog_rows_and_stream_editor_use_the_fc_pill(self):
         src = source("channels.js")
