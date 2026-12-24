@@ -1415,8 +1415,20 @@ def cold_empty(empty, sent, first_err, now, window=15.0):
     # those schedules.
     return bool(empty and not sent and first_err is not None and now - first_err < window)
 
+def rejoin(d, n):
+    """Where a restarted engine goes on in segment n, the first it has: the offset, or None to leave the rest of it out."""
+    global rpart
+    part, rpart = rpart, None
+    if not part or part[0] != n or part[1] >= len(d):
+        return 0
+    if d[:1] == b"G":
+        return part[1] - part[1] % 188
+    # fMP4 decodes only from a segment's start. Sent again, the encoder's clock goes on; passed through, the
+    # provider's would step back.
+    return 0 if TRANSCODE else None
+
 def handoff(why, depth=None, fl=None, failback=False, take=None):
-    global stalled, got, cur, media, last, lag, pend, rseen, bad, gap, fst, lsw, lpr, ost, plost
+    global stalled, got, cur, media, last, lag, pend, rseen, bad, gap, fst, lsw, lpr, ost, plost, rpart
     fl = not_drm(fl or feeds(), cur, drms())   # every path: a probe cannot tell a DRM playlist from a live one
     if len(fl) < 2:
         if not stalled:
@@ -1504,7 +1516,7 @@ def handoff(why, depth=None, fl=None, failback=False, take=None):
     media = None
     last = None
     lag = None
-    rseen = None
+    rseen = rpart = None
     seen.clear()
     bad.clear()
     pend = True
@@ -2314,10 +2326,12 @@ while not gone():
                 cmap = None
             if g:
                 sig = g
-            o = 0
-            if rpart and rpart[0] == n and rpart[1] < len(d) and cmap is None:   # fMP4 decodes only from a segment's start: it is sent again
-                o = rpart[1] - rpart[1] % 188
-                rpart = None
+            o = rejoin(d, n)
+            if o is None:
+                last = wlast = n
+                bad.discard(n)
+                seen.append(q["p"])
+                continue
             store_fetched(q, cur)
             store_hold(n, q["d"] or tgt, d, cur, q["x"])   # before it is queued: the writer serves it from the store
             enq(["seg", d, q["d"] or tgt, n, p0, o])

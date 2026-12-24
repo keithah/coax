@@ -32,7 +32,7 @@ class Feed(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         path = os.path.join(self.directory, self.path.lstrip("/"))
         live = time.monotonic() - Feed.begun + 15
-        if path.endswith("live.m3u8"):
+        if path.endswith(".m3u8"):
             with open(path) as f:
                 head, *segments = re.split(r"(?=#EXTINF)", f.read())
             segments = segments[:int(live // 2)]
@@ -63,10 +63,10 @@ class Feed(http.server.SimpleHTTPRequestHandler):
 
 
 class Output:
-    """What an engine writes: the picture's times in the order shown so far, and the codecs of its program tables."""
+    """What an engine writes: the times of picture and sound as they come, and the codecs of its program tables."""
 
     def __init__(self, proc):
-        self.proc, self.times, self.types, self.log = proc, [], set(), []
+        self.proc, self.times, self.sound, self.types, self.log = proc, [], [], set(), []
         self.kbps = None        # what the viewer's connection carries
         threading.Thread(target=self.read, daemon=True).start()
         threading.Thread(target=lambda: self.log.extend(x.decode() for x in proc.stderr), daemon=True).start()
@@ -78,9 +78,9 @@ class Output:
             body = p[4 + (p[4] + 1 if p[3] & 32 else 0):]
             if not p[1] & 64:
                 continue
-            if body[:3] == b"\0\0\1" and 224 <= body[3] <= 239 and body[7] & 128:
+            if body[:3] == b"\0\0\1" and 192 <= body[3] <= 239 and body[7] & 128:
                 q = body[9:14]
-                self.times.append(((q[0] >> 1 & 7) << 30 | q[1] << 22 | q[2] >> 1 << 15 | q[3] << 7 | q[4] >> 1) / 90000)
+                (self.times if body[3] > 223 else self.sound).append(((q[0] >> 1 & 7) << 30 | q[1] << 22 | q[2] >> 1 << 15 | q[3] << 7 | q[4] >> 1) / 90000)
             elif body[:2] == b"\0\2":       # the program map: each stream's type
                 at, end = 13 + ((body[11] & 15) << 8 | body[12]), 4 + ((body[2] & 15) << 8 | body[3]) - 4
                 while at < end:
@@ -108,7 +108,15 @@ class LimitInTheEnginesTest(unittest.TestCase):
         source = [FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30", "-f", "lavfi", "-i", "sine=r=48000"]
         hls = ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0"]
         subprocess.run(source + made + ["-f", "mpegts", "live.ts"] + made + hls + ["ts/live.m3u8"] + made + hls +
-                       ["-hls_segment_type", "fmp4", "fmp4/live.m3u8"], cwd=cls.dir, check=True)
+                       ["-hls_segment_type", "fmp4", "-hls_segment_options", "frag_duration=200000", "fmp4/live.m3u8"], cwd=cls.dir, check=True)
+        init, first = (os.path.join(cls.dir, "fmp4", name) for name in ("init.mp4", "live0.m4s"))
+        with open(init, "rb") as f:
+            head, *rest = re.split(rb"(?=.{4}moof)", f.read(), maxsplit=1, flags=re.S)
+        with open(first, "rb") as f:        # with short fragments, ffmpeg puts the first segment's into init.mp4
+            rest.append(f.read())
+        for path, data in ((init, head), (first, b"".join(rest))):
+            with open(path, "wb") as f:
+                f.write(data)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Feed, directory=cls.dir))
         cls.addClassCleanup(server.server_close)
         cls.addClassCleanup(server.shutdown)
@@ -173,6 +181,35 @@ class LimitInTheEnginesTest(unittest.TestCase):
     def test_fmp4(self):
         """Limited from the start: the hub ends a passthrough one, whose format it cannot know."""
         self.play("hlsloop", "fmp4/live.m3u8", "0:1000")
+
+    def cut(self, path):
+        """A passthrough engine stopped inside a segment, then another: the seconds of picture and of sound missing between."""
+        Feed.begun = time.monotonic()
+        state = lambda: [f for f in glob.glob("/tmp/hlsloop-*.json") if self.mine(f)]
+        self.addCleanup(lambda: [os.remove(f) for f in state()])
+        part = lambda: next((json.load(open(f))["part"] for f in state()), None)
+        size = os.path.getsize(glob.glob(os.path.join(self.dir, os.path.dirname(path), "live5.*"))[0])
+        old = self.engine("hlsloop", self.base + path)
+        old.wait(lambda: len(old.times) > 60 and part() and 0.4 < part()[1] / size < 0.7)
+        old.proc.terminate()
+        old.proc.wait(10)
+        self.assertTrue(0.3 < part()[1] / size < 0.9)
+        time.sleep(0.3)
+        new = self.engine("hlsloop", self.base + path, COAX_RESTART="1")
+        new.wait(lambda: len(new.times) > 90 and len(new.sound) > 9)
+        for a, b in ((old.times, new.times), (old.sound, new.sound)):
+            self.assertEqual(a + b, sorted(a + b))         # no time ever steps back
+        return new.times[0] - old.times[-1], new.sound[0] - old.sound[-1]
+
+    def test_passthrough_cut_inside_a_segment(self):
+        self.assertLess(max(self.cut("fmp4/live.m3u8")), 2.5)       # from the next segment, of 2 s; sound comes in lumps of 0.3 s
+        with open(os.path.join(self.dir, "ts", "live0.ts"), "rb") as f, open(os.path.join(self.dir, "ts", "tables.ts"), "wb") as out:
+            out.write(f.read(188 * 3))
+        with open(os.path.join(self.dir, "ts", "live.m3u8")) as f, open(os.path.join(self.dir, "ts", "map.m3u8"), "w") as out:
+            out.write(f.read().replace("#EXTINF", '#EXT-X-MAP:URI="tables.ts"\n#EXTINF', 1))
+        picture, sound = self.cut("ts/map.m3u8")        # MPEG-TS goes on where it was, EXT-X-MAP or not
+        self.assertLess(sound, 0.5)
+        self.assertLess(picture, 2.2)                   # copied from the next keyframe on
 
     def test_mpegts(self):
         self.play("tsloop", "live.ts")
