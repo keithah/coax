@@ -730,7 +730,3 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     machine being ignored.
   - Still proposals in `docs/research/teamarr-events.md`: the Groups dialog's zone hint, D1 group detection, E3 combat lengths, P3, P4.
   - Auto-match's Dec 9 rules on a live lineup (dry run over 1,439 real names only).
-- Quality limits (Dec 24): the VAAPI and NVENC command lines are pinned by tests and never ran on a GPU, their bitrate
-  included; not tested through the Cloudflare Tunnel, whose own buffering may hide a slow viewer for a while.
-- An unlimited VAAPI transcode at 50 or 59.94 fps probably garbles CEA-608 captions: `deinterlace_vaapi` puts each frame's
-  captions on both output frames. Seen in a CPU model of it only; limited streams already drop the second copy.
