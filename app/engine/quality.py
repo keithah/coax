@@ -102,10 +102,11 @@ class Viewer:
     HOLD_MAX = 600.0
     DRAIN = 512 * 1024   # sent before the new encoder's bytes, at the old rate: not judged after a change
 
-    def __init__(self, ladder, step=0, hold=HOLD):
+    def __init__(self, ladder, step=0, hold=HOLD, failed=None):
         self.ladder = ladder
         self.step = min(max(int(step), 0), len(ladder) - 1)      # wanted
         self.hold = min(max(float(hold), self.HOLD), self.HOLD_MAX)
+        self.failed = failed     # the best step that was tried and failed: only it, or a better one, ends the longer hold
         self.sending = None      # the step of the encoder whose output goes out now
         self.drain = 0
         self.trial = False       # the last change was a step up that has not had a calm minute yet
@@ -171,15 +172,18 @@ class Viewer:
         if behind > 0.5:
             self.calm = now
         if behind > self.LATE and self.step < len(self.ladder) - 1:
+            if self.trial:
+                self.failed = self.step if self.failed is None else min(self.failed, self.step)
+                self.hold = min(self.hold * 2, self.HOLD_MAX)
             reads = self.size * 0.008 / max(now - self.since - self.pause, 0.1)    # what the connection carries, kbps
             self.step = next((k for k in range(self.step + 1, len(self.ladder)) if self.ladder[k]["kbps"] <= 0.9 * reads),
                              len(self.ladder) - 1)
-            if self.trial:
-                self.hold = min(self.hold * 2, self.HOLD_MAX)
             self.trial = False
             return True
         if self.trial and now - self.calm >= self.HOLD:
-            self.trial, self.hold = False, self.HOLD
+            self.trial = False
+            if self.failed is None or self.step <= self.failed:
+                self.hold, self.failed = self.HOLD, None
         if self.step and now - self.calm >= self.hold:
             self.step -= 1
             self.trial = True

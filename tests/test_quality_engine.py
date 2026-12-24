@@ -371,6 +371,23 @@ class ViewerTest(unittest.TestCase):
         link.play(1500, 20000)
         self.assertEqual((link.v.step, link.v.hold), (0, 60), hold)       # it recovered: a minute again
 
+    def test_a_step_between_that_holds_does_not_shorten_the_wait(self):
+        """At 2600, 4600 and 4800 a drop passes over a step the connection does carry."""
+        for kbps in (2600, 3000, 4600, 4800):
+            link = Link()
+            link.play(2 * 3600, kbps)
+            tops = [t for t, step in link.moves if step == min(s for _, s in link.moves[1:])]
+            self.assertLess(len([t for t, _ in link.moves if t > 3600]), 20, kbps)
+            self.assertGreater(tops[-1] - tops[-2], 600, kbps)
+            self.assertEqual(link.v.hold, 600, kbps)
+
+    def test_a_step_that_failed_once_and_then_holds_ends_the_wait(self):
+        link = Link()
+        link.play(1500, 4600)
+        self.assertGreater(link.v.hold, 200)
+        link.play(1300, 20000)
+        self.assertEqual((link.v.step, link.v.hold), (0, 60))
+
     def test_after_the_last_step_a_better_connection_counts_at_once(self):
         link = Link()
         link.play(300, 300)
