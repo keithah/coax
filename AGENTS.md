@@ -85,6 +85,7 @@ app/
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
+    quality.py       quality limits: the steps under a limit, and Viewer, which picks one from the writes to the viewer
     fmtprobe.py      reads the provider's format (codecs, resolution, frame rate, bitrates) for the Status card
   guide/
     gracenote.py     station search and matching through Channels DVR's Gracenote data; region lineup index.
@@ -381,6 +382,23 @@ threads). `hlsloop.py` is the recommended path.
     `remux()` never mistakes them for a GPU decoding failure (which would move decode to the CPU for good).
   - Any change here: run the candidate command for a few seconds offline on real data of the affected feed
     before it reaches a live server (`-map 0:a:0` with a short probe crash-looped a live stream).
+- **Quality limits** (`quality.py`): `server._limit()` takes the lower of Settings' `quality.home`/`quality.away` and the
+  address's `max_height`/`max_kbps` (home: only with a device token; away: everyone; 400 before any line is taken) and
+  `Session.limit_to` holds the connection to it for good. The hub passes `COAX_LIMIT="<height>:<kbps>"` (0: not set) to every
+  engine of the session, transcoded at `1080p60` when Settings have no preset. Without a limit the variable is absent and the
+  engine's commands are what they were (a hash in `tests/test_quality_engine.py` pins them all).
+  - `STEPS` are the rungs under the limit; `kbps` is the whole stream, and `video_kbps` takes out sound, MPEG-TS and rate
+    control overshoot. The audio codec, layout and rate (`AOUT`) are chosen once per connection: a player froze 11 s on a
+    change. `qset()` puts the step into `ffcmd()`.
+  - `pump()` times each write to the hub against the output's own timestamps and tells `Viewer`. Writes that wait while the
+    video falls behind are a slow connection; one long wait that is then made up is a pause. The writer sees
+    `VIEWER.step` change (`qstep`) and restarts the encoder at the next keyframe, as the refill does. `h_stream` gives a
+    limited viewer's socket a small send buffer, or seconds of video would hide a slow link.
+  - The step survives an engine restart in the state file (`q`, only with the same limit); a new connection starts at the top.
+  - HLS (`/stream/<uuid>.m3u8` and everything under it) is the source's own video, so a limited request gets 404 and the
+    client API lists the channel as `ts`.
+  - Captions in the picture pass every step. `deinterlace_vaapi` at one frame per field doubles them, so a limited stream
+    drops the second copy (`sidedata`).
 - **Provider format:** `fmtprobe.py` reads the incoming stream once per stream and the engine logs
   `provider format: {json}`; the hub turns it into the card's "From provider" line. With transcoding off a
   Switch probes the other stream's format first (`streamprobe.py`) and keeps playing when it differs from the
