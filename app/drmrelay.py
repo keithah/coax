@@ -40,9 +40,11 @@ def addresses(provider, entry, system):
     relay asks for one channel and key system, or None when the stored fields do not name them. "headers" are those
     FastChannels names for a license request: they go there with it, and nowhere else.
 
-    FastChannels gives one license address per channel. For a source with both systems it is asked for the FairPlay
-    fields, so that address counts only as FairPlay's, and only when its path says so: Widevine has none then."""
+    A source with both systems has its Widevine stream, license included, under "widevine". Without that the one stored
+    address counts only as FairPlay's, and only when its path says so: Widevine has none then."""
     from app.providers import fastchannels
+    if entry.get("widevine"):
+        entry = entry["widevine"] if system == "widevine" else {k: v for k, v in entry.items() if k != "widevine"}
     found = pvr.relay_drm(provider, entry)
     if system not in found or entry.get("manifest_own") or (system == "fairplay" and entry.get("manifest_kind") == "dash"):
         return None

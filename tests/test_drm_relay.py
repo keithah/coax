@@ -130,6 +130,28 @@ class RelayTests(RelayCase):
                 self.assertStep(self.drm("/3/widevine/" + path, body), 404, "this channel is not available with widevine")
         self.assertEqual([r["key"] for r in self.fake.requests], [FP + ".m3u8"])
 
+    def test_a_source_with_both_systems_plays_with_either(self):
+        beside = {k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}
+        self.fake.set("/play/src/9.mpd", (302, {"Location": "https://8.8.8.8/w.mpd"}, b""))
+        self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
+        for more in ({}, {"license_type": "widevine"}):   # the second: one manifest with both, asked for again
+            self.resolve(FAIRPLAY, widevine=beside, **more)
+            self.fake.requests.clear()
+            row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+            self.assertEqual([(s["kind"], s["drm"]["type"]) for s in row["streams"]], [("hls", "fairplay"), ("dash", "widevine")])
+            self.assertEqual(self.drm("/3/fairplay/manifest"), (302, b"", CDN))
+            self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST), (200, b"\x00CKC\xff", None))
+            self.assertEqual(self.drm("/3/widevine/manifest"), (302, b"", "https://8.8.8.8/w.mpd"))
+            self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
+            self.assertEqual([(r["key"], r["headers"].get("X-Source-Secret")) for r in self.fake.requests],
+                             [(FP + ".m3u8", None), (FP + "/license", None), ("/play/src/9.mpd", None), ("/play/src/license/9", "s")])
+        for widevine in ({}, dict(beside, manifest_own=True)):   # none, or one the relay cannot pass on
+            self.resolve(FAIRPLAY, widevine=widevine)
+            row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+            self.assertEqual([s["drm"]["type"] for s in row["streams"]], ["fairplay"])
+            self.assertEqual((self.drm("/3/widevine/manifest")[0], self.drm("/3/widevine/license", KEY_REQUEST)[0]), (404, 404))
+            self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+
     def test_a_manifest_fastchannels_serves_itself_is_not_named(self):
         cdn = FakeProvider()
         self.addCleanup(cdn.close)

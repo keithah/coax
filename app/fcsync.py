@@ -78,8 +78,11 @@ def _captured(entry, now=None):
     before resolve stamped definite outcomes) is stale: preview/license addresses rotate,
     and a bridged channel that stays bridged must re-resolve eventually or Kodi keeps the
     stale handoff forever. A channel that stops being bridged is re-resolved every pass
-    again like any other, so a stale capture is never pinned by this either way."""
+    again like any other, so a stale capture is never pinned by this either way. One with FairPlay whose Widevine FC
+    is not known (from before both were kept, or FC did not answer) is uncaptured too."""
     if not isinstance(entry, dict) or not any(k in entry for k in ("preview_url", "license_url", "drm_unfetchable")):
+        return False
+    if fastchannels.has_fairplay(entry) and not fastchannels.widevine_known(entry, now):
         return False
     stamp = entry.get("captured_at")
     return isinstance(stamp, (int, float)) and 0 <= (time.time() if now is None else now) - stamp < CAPTURE_TTL
