@@ -56,7 +56,7 @@ _WHAT = {
     "TVE authorization unavailable": "FastChannels could not confirm your TV provider sign-in.",
 }
 UNPLAYED = "FastChannels could not play it; its log says why."
-UNREAD = "The last update of this source failed; see FastChannels."
+UNREAD = "FastChannels reported a problem with the last update of this source."
 
 
 def _cause(text, table):
@@ -109,7 +109,7 @@ def reason(lines, source, channel_id):
         level, message = match[1], match[2].rstrip()
         asked = request.fullmatch(message)
         if asked:   # the channel's name, then the numbers it has in FC's playlists ("; main #12, Kids #3")
-            found, name = None, re.sub(r"; [^;]*#[^;]*$", "", asked[1])
+            found, name = None, re.sub(r"; [^;]*#[^;]*$", "", asked[1][:1000])
             continue
         if unknown.fullmatch(message):
             found, name = ("unknown channel", ""), None
