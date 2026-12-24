@@ -3424,11 +3424,12 @@ Pick one on the *Settings* page, under *Transcode*. Every channel leaves coax in
 - **A bitrate is everything the stream uses,** sound included, averaged over any 10 seconds. A height is only a
   ceiling: a smaller picture is never enlarged.
 - **Home** applies only to devices signed in to coax's apps. Channels DVR and everything else at home are never
-  limited. **Away** applies to every live stream that leaves your home network, IPTV apps with an app password included.
+  limited. **Away** applies to every live stream an app plays outside your home network, IPTV apps with an app password
+  included. A device connected through Tailscale counts as at home.
 - **A device can choose less** in its app, never more than the limit set here.
 - **It adapts.** When a viewer's connection cannot keep up, coax goes down a step (smaller picture, lower bitrate,
-  below 3 Mbps half the frame rate) and comes back up after a calm minute. The change happens in the running stream, without
-  a new connection to the provider. Pausing does not lower the quality.
+  below 3 Mbps half the frame rate) and comes back up after a calm minute, or after up to 10 minutes when it has failed before.
+  The change happens in the running stream, without a new connection to the provider. Pausing does not lower the quality.
 - **A change you save reaches the streams playing now.** A stream that had no limit skips about 2 seconds, or stops for a
   moment while the app connects again when its sound or picture has to change format.
 - **A limited stream is always transcoded,** once for each viewer, even with Transcode off, so every limited viewer
@@ -3436,10 +3437,10 @@ Pick one on the *Settings* page, under *Transcode*. Every channel leaves coax in
   at least 3 Mbps or 720p, else AAC stereo.
 - **Closed captions stay.** The captions carried in the picture (CEA-608 and 708) are in the limited stream too. A separate
   subtitle track of the provider's (DVB subtitles, for one) is not, as with any transcoded channel.
-- **Not limited:** on demand titles, *Watch* in the browser, and channels a device plays straight from the source because they are
-  encrypted.
+- **Not limited:** on demand titles, *Watch* in the browser (at home and away, also when you open it in VLC), and channels a
+  device plays straight from the source because they are encrypted.
 - A limited device gets live channels as MPEG-TS, never as HLS: coax serves HLS as the provider's own video, which nothing
-  can hold to a limit.
+  can hold to a limit. With an Away limit, the playlist of a lineup set to direct HLS therefore does not play outside your home.
 
 ### How the GPU is used
 

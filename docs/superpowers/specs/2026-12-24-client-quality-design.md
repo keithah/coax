@@ -16,7 +16,12 @@ exceed it; the picture adapts up to the limit; the server sets limits for everyb
   keyframe with the output timeline continued, as the 3% refill does. No ladder of parallel encoders.
 - A source smaller than the height is never scaled up.
 - Channels DVR and every other machine at home without a device token are never limited by the server's home limit.
-  Away, every stream coax sends is.
+  Away, every live stream an app or a player opens is, with or without a token. Home and away are the sign-in rule's:
+  Tailscale counts as home.
+- Not limited: on demand titles, and *Watch* in the browser (its address played in VLC too). Watch makes its own MP4 in a
+  second ffmpeg, which copies the engine's picture: one that changes size at a step does not fit into it, and Watch of a
+  Channels DVR stream has no engine.
+- The 10 s clip that says every line is busy stays 1080p under a height limit (about 310 kbps, so under every bitrate limit).
 - DRM streams go from the source to the player, so coax cannot hold them: the app sets its player's own maximums.
 
 ## Config and web UI

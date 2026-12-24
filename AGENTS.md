@@ -392,17 +392,19 @@ threads). `hlsloop.py` is the recommended path.
     change. `qset()` puts the step into `ffcmd()`.
   - `pump()` times each write to the hub against the output's own timestamps and tells `Viewer`. Writes that wait while the
     video falls behind are a slow connection; waits that together bring under 200 kbps are one pause, and the longest pause
-    never counts. The writer sees
-    `VIEWER.step` change (`qstep`) and restarts the encoder at the next keyframe, as the refill does. `h_stream` gives a
+    never counts. Only the step that failed, or a better one, ends the longer wait after a failed attempt
+    (`failed`). The writer sees `VIEWER.step` change (`qstep`) and restarts the encoder at the next keyframe, as the refill does. `h_stream` gives a
     limited viewer's socket a small send buffer, or seconds of video would hide a slow link.
   - A saved Settings change goes to every stream playing (`App.relimit`, `Session.relimit`, each with the place and address
     limits it was opened with). A limited engine reads the new limit from its stdin (`quality.listen`) and steps to it; a
     lifted limit is `quality.OPEN` until the next tune. An unlimited engine is replaced as for a hand switch and goes on from
     the old one's output end (`copy` in the state file: it passed through, on the provider's clock). The connection ends
-    instead when the player would get another codec or sound layout. An HLS session ends once all its viewers are limited.
-  - The step survives an engine restart in the state file (`q`, only with the same limit); a new connection starts at the top.
+    instead when the player would get another codec or sound layout, or had a choice of audio tracks (`input_tracks`).
+    An HLS session ends once all its viewers are limited.
+  - The step survives an engine restart in the state file (`q`: step, wait, failed step; only with the same limit); a new connection starts at the top.
   - HLS (`/stream/<uuid>.m3u8` and everything under it) is the source's own video, so a limited request gets 404 and the
     client API lists the channel as `ts`.
+  - Not limited: *Watch* (`watch.py` copies the picture into one MP4, whose size cannot change at a step) and on demand.
   - Captions in the picture pass every step. `deinterlace_vaapi` at one frame per field doubles them, so a limited stream
     drops the second copy (`sidedata`).
 - **Provider format:** `fmtprobe.py` reads the incoming stream once per stream and the engine logs
