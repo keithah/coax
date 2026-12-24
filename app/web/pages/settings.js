@@ -85,7 +85,7 @@ export async function mount(el) {
     ...accessOf(cfg),
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
-    quality: { home: cfg.quality?.home || null, away: cfg.quality?.away || null },
+    quality: qualityOf(cfg),
     plex_guide: cfg.plex_guide?.enabled === true,
     zap2it: JSON.parse(JSON.stringify(cfg.zap2it?.lineups || [])),
     audio_language: cfg.audio_language || "",
@@ -1743,6 +1743,10 @@ function sourceOut(s, i) {
 function accessOf(cfg) {
   return { signin_home: cfg.access?.require_signin_at_home === true, home_admin: cfg.access?.home_device_admin !== false };
 }
+// Settings > Transcode > Quality limits, one per place.
+function qualityOf(cfg) {
+  return { home: cfg.quality?.home || null, away: cfg.quality?.away || null };
+}
 
 async function save() {
   const d = draft;
@@ -1790,6 +1794,8 @@ async function save() {
   else if (oldEmbyKey && !oldEmbyKey.includes("*")) emby.api_key = oldEmbyKey;
   const sources = d.xmltv_sources.map(sourceOut);
   // Only what was changed here: a page left open from before must not switch it back.
+  const quality = {}, limits = qualityOf(cfg);
+  for (const place in limits) if (JSON.stringify(d.quality[place]) !== JSON.stringify(limits[place])) quality[place] = d.quality[place];
   const access = {}, was = accessOf(cfg);
   if (d.signin_home !== was.signin_home) access.require_signin_at_home = d.signin_home;
   if (d.home_admin !== was.home_admin) access.home_device_admin = d.home_admin;
@@ -1800,7 +1806,7 @@ async function save() {
       access,
       transcode: d.transcode,
       transcode_dolby: !!d.transcode_dolby,
-      quality: d.quality,
+      quality,
       plex_guide: { enabled: !!d.plex_guide },
       zap2it: { lineups: d.zap2it },
       audio_language: d.audio_language || "",
@@ -1834,6 +1840,11 @@ async function save() {
     invalidate("config");
     reloadDvrAdminIfDestChanged();   // a DVR URL/enabled change drops the old server's admin reads
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
+    d.quality = qualityOf(cfg);
+    for (const place in d.quality) {
+      const choice = $(`[data-quality="${place}"]`, root);
+      if (choice) choice.innerHTML = qualityOptions(d.quality[place]);
+    }
     Object.assign(d, accessOf(cfg));   // they may have been changed on another page meanwhile
     const home = $("[data-signinhome]", root), homeAdmin = $("[data-homeadmin]", root);
     if (home) home.checked = d.signin_home;
