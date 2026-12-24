@@ -84,9 +84,11 @@ CHANNELS_DVR, TRANSCODE, COAX_PORT, DOLBY51, ALANG = load_settings()
 TCP = {"1080p60": (1080, 59.94, "6M"), "1080p30": (1080, 29.97, "4.5M"), "720p60": (720, 59.94, "4.5M"), "720p30": (720, 29.97, "3M"), "1080p50": (1080, 50, "6M"), "1080p25": (1080, 25, "4.5M"), "720p50": (720, 50, "4.5M"), "720p25": (720, 25, "3M")}
 TC_HEIGHT, TC_FPS, TC_VBITRATE = TCP.get(str(TRANSCODE).lower().strip(), (0, 0, ""))
 TRANSCODE = TC_HEIGHT > 0
+TC_BUFSIZE, TC_ABITRATE = TC_VBITRATE, ""   # a quality limit sets both (qset)
 TC_LEAD = 4.0
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aslots  # noqa: E402
+import quality  # noqa: E402
 try:
     import requests
 except ImportError:
@@ -369,16 +371,16 @@ def ffcmd():
     # a 25/29.97 preset one per frame. Decided by the preset: the source rate is unknown here and feeds differ.
     fld = TC_FPS > 40
     bm = "send_field" if fld else "send_frame"
-    vf = "bwdif=mode=%s:deint=interlaced," % bm + ("setpts=PTS*%.4f," % SPA if SPA != 1.0 else "") + "fps=%s,scale=-2:%d:flags=fast_bilinear" % (fr, TC_HEIGHT)
-    rc = ["-b:v", TC_VBITRATE, "-maxrate", TC_VBITRATE, "-bufsize", TC_VBITRATE, "-g", g]
+    vf = "bwdif=mode=%s:deint=interlaced," % bm + ("setpts=PTS*%.4f," % SPA if SPA != 1.0 else "") + "fps=%s,scale=-2:%s:flags=fast_bilinear" % (fr, TC_HEIGHT)
+    rc = ["-b:v", TC_VBITRATE, "-maxrate", TC_VBITRATE, "-bufsize", TC_BUFSIZE, "-g", g]
     sp_ = "setpts=PTS*%.4f," % SPA if SPA != 1.0 else ""
     if h == "vaapi" and GPUDEC[0]:
         # Decode, deinterlace, frame rate, scale and encode all on the GPU; frames never touch the CPU.
         b += ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi"]
-        vc = ["-vf", "deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame") + sp_ + "fps=%s,scale_vaapi=w=-2:h=%d:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
+        vc = ["-vf", "deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame") + sp_ + "fps=%s,scale_vaapi=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
     elif h == "nvenc" and GPUDEC[0]:
         b += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
-        vc = ["-vf", "bwdif_cuda=mode=%s:deint=interlaced," % bm + sp_ + "fps=%s,scale_cuda=w=-2:h=%d:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
+        vc = ["-vf", "bwdif_cuda=mode=%s:deint=interlaced," % bm + sp_ + "fps=%s,scale_cuda=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
     elif h == "vaapi":
         b += ["-vaapi_device", "/dev/dri/renderD128"]
         vc = ["-vf", vf + ",format=nv12,hwupload", "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
@@ -394,6 +396,8 @@ def ffcmd():
     # slowdown the audio timestamps are scaled from 0 like the video's (setpts=PTS*x).
     ac, an, lay = AOUT[0]
     ar = ["-c:a", ac, "-b:a", "640k" if ac == "ac3" else "192k", "-ac", str(an), "-ar", "48000", "-output_ts_offset", "%.3f" % (OFS[0]), "-f", "mpegts", "pipe:1"]
+    if TC_ABITRATE:
+        ar[3] = TC_ABITRATE
     tempo = ",asetpts=PTS*%.4f,atempo=%.6f" % (SPA, 1 / SPA) if SPA != 1.0 else ""
     slots = FEED.plan() if FEED else None
     if slots is None:   # not MPEG-TS (fMP4 HLS): ffmpeg takes the provider's audio itself
@@ -420,6 +424,29 @@ def ffcmd():
         fc += ";" + "".join("[s%d]" % k for k in range(len(slots))) + "amix=inputs=%d:normalize=0:duration=longest" % len(slots) + tempo + "[ao]"
     return b + ["-i", "pipe:0", "-filter_complex", fc, "-map", "0:v:0?", "-map", "[ao]", "-sn", "-dn"] + vc + ar
 
+def qset():
+    # The encoder about to start holds the step this viewer is at (quality.py): never scaled up, half a second of buffer.
+    global TC_HEIGHT, TC_FPS, TC_VBITRATE, TC_BUFSIZE, TC_ABITRATE
+    k = VIEWER.step
+    q = STEPS[k]
+    QD[0], QD[1] = k, None
+    TC_HEIGHT, TC_FPS = "'2*trunc(min(ih,%d)/2)'" % q["height"], q["fps"]
+    TC_VBITRATE, TC_BUFSIZE, TC_ABITRATE = "%dk" % q["video"], "%dk" % (q["video"] // 2), "%dk" % q["audio"]
+    log("quality: %s" % qtext(q))
+
+def qtext(q):
+    return "%dp%d, %.1f Mbps" % (q["height"], round(q["fps"]), q["kbps"] / 1000.0)
+
+def qstep(now):
+    # Called by the writer: another step is another encoder, started at the next keyframe as for the refill. The wait for
+    # that keyframe is counted in video sent: a slow viewer holds the writer up.
+    k = VIEWER.step
+    if not RP[0] and k != QD[0]:
+        RP[0] = "the viewer's connection is %s; now %s" % ("slow" if k > QD[0] else "keeping up", qtext(STEPS[k]))
+        QD[1] = tout
+    if RP[0] and QD[1] is not None and not SWP[0]:
+        RP[1] = now - (tout - QD[1])
+
 def rtgt():
     return dep or 3 * tgt
 
@@ -440,6 +467,8 @@ def remux(why=None, ofs=None):
         FET.pop(old.pid, None)
     SPA = SPD
     RP[0] = None
+    if VIEWER:
+        qset()
     OFS[0] = ofs if ofs is not None else tout + 1.4 - ADJ[0]
     if old:
         EI.pop(old.pid, None)
@@ -456,6 +485,7 @@ def remux(why=None, ofs=None):
     EI[ff.pid] = [OFS[0], SPA, None, None, None]
     with fql:
         fq.append(ff)
+        QN[ff.pid] = QD[0]
     if old:
         shut[old.pid] = mono()
         try:
@@ -473,6 +503,16 @@ SV = [False]    # this process has fed video to the encoder (rwait's before-firs
                 # tout: tout is restored from the previous engine's state file on a resume)
 AOUT = [("ac3", 6, "5.1") if DOLBY51 else ("aac", 2, "stereo")]   # output audio of this DVR connection
 FEED = aslots.Feeder(ALANG, log, FF) if TRANSCODE else None
+# A quality limit (the hub's COAX_LIMIT): one Viewer picks the step from the writes to it.
+LIMIT = quality.parse(os.environ.get("COAX_LIMIT")) if TRANSCODE else None
+STEPS, VIEWER = [], None
+if LIMIT:
+    AOUT[0] = ("ac3", 6, "5.1") if DOLBY51 and quality.surround(LIMIT) else ("aac", 2, "stereo")
+    STEPS = quality.steps(LIMIT, TC_HEIGHT, TC_FPS, AOUT[0][0] == "ac3")
+    VIEWER = quality.Viewer(STEPS)
+QD = [0, None]   # step of the newest encoder; the output clock when another was asked for
+QN = {}          # encoder pid -> its step
+INIT = [b""]     # fMP4: the init segment every encoder needs first
 
 QF = set()   # encoders replaced before any input; their ffmpeg messages are dropped
 DECN = re.compile(r"^\[(h264|hevc|mpeg2video|aac|ac3|eac3|mp2|mp3) @ 0x[0-9a-f]+\] |\[dec:[a-z0-9_]+ @ 0x[0-9a-f]+\] |^\s*Last message repeated")
@@ -550,6 +590,7 @@ def silent(pid, b):
 def pump():
     global skf
     ob = 0
+    qp = None  # the encoder whose output VIEWER judges
     lw = mono()
     ka = None
     t0p = mono()
@@ -632,11 +673,19 @@ def pump():
             if not b:
                 continue
         try:
+            if VIEWER:
+                if p.pid != qp:
+                    qp = p.pid
+                    VIEWER.encoder(QN.pop(qp, 0))
+                qa, qz = quality.last_time(b, -ob % 188), len(b)
+                qw = mono()
             while b:
                 n = os.write(1, b)
                 b = b[n:]
                 ob += n
                 OWT[0] = mono()
+            if VIEWER:
+                VIEWER.sent(mono(), mono() - qw, qa, qz)
             if ka is not None:
                 if not kq or mono() - ka > 8:
                     inc("ka", mono() - ka)
@@ -1197,8 +1246,12 @@ try:
         if RST and not os.environ.get("COAX_NEWSTREAM") and j.get("src") != src:
             resumed_same = (j.get("cur"), src)   # the hub says it is the stream that played: only the login in its address changed
         log("resuming after an engine restart")
-    if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3:
+    if VIEWER and RST and time.time() - j["t"] < RSW and j.get("lim") == list(LIMIT):
+        VIEWER = quality.Viewer(STEPS, *j["q"])   # the same viewer goes on where it was
+    if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3 and j.get("lim") == (LIMIT and list(LIMIT)):
         AOUT[0] = tuple(j["aout"])   # the same DVR connection keeps its audio format (engine restart, hand switch)
+        if VIEWER:
+            STEPS[:] = quality.steps(LIMIT, TC_HEIGHT, TC_FPS, AOUT[0][0] == "ac3")
 except Exception:
     pass
 hasseq = True
@@ -1217,7 +1270,7 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1861,6 +1914,8 @@ def writer():
                     else:
                         remux(it[1])
                 else:
+                    if VIEWER:
+                        INIT[0] = it[1]
                     put(it[1])
                 continue
             dp = rtgt()
@@ -1889,8 +1944,12 @@ def writer():
             e = it[5] + k
             cd = (it[2] if e >= len(d) else tpos(it[6], e, it[2])) - tpos(it[6], it[5], it[2]) if it[6] else it[2] * k / max(len(d), 1)
             cd = max(cd, 0.0)
+            if VIEWER:
+                qstep(now)
             if RP[0]:
                 k_ = kfo(d, it[5], e) if now - RP[1] < 10 else it[5]
+                if VIEWER and FEED.bypass:
+                    k_ = None if it[5] else 0   # fMP4: an encoder can only start with a segment, after its init
                 if k_ is not None:
                     if FEED:
                         FEED.learn(d)   # the new encoder is built for the audio this stream really has
@@ -1910,6 +1969,8 @@ def writer():
                     else:
                         ADJ[0] = av_
                         remux(w_)
+                    if VIEWER and FEED.bypass:
+                        put(INIT[0])
                     put(d[k_:e])
                 elif not SWP[0]:
                     put(d[it[5]:e])
