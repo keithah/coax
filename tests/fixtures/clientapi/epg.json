@@ -11,6 +11,7 @@
     "episode": 4,
     "year": 0,
     "category": "news",
-    "genres": ["News", "Talk"]
+    "genres": ["News", "Talk"],
+    "image": ""
   }
 ]

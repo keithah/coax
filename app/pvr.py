@@ -13,6 +13,7 @@ import logging
 import re
 import time
 
+from app import guide
 from app.guide import xmltv
 
 log = logging.getLogger("coax.pvr")
@@ -363,6 +364,7 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
     except Exception:  # noqa: BLE001 - game EPG is a bonus: ordinary EPG still answers
         log.exception("pvr: game entries lookup failed for lineup %s", lineup_id)
         return []
+    logins = guide.Logins(cfg)
     by_uid = {}
     for elem in progs or []:
         channel = elem.get("channel") or ""
@@ -384,6 +386,7 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
         if not (stop_ts > win_start and start_ts < win_end):
             continue
         season, episode = _elem_episode(elem)
+        icon = elem.find("icon")
         by_uid.setdefault(uid, []).append({
             "epg_uid": epg_uid(uid, start_ts),
             "channel_uid": uid,
@@ -397,6 +400,7 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
             "year": 0,
             "category": "sports",
             "genres": [c.text for c in elem.findall("category") if c.text],
+            "image": logins.link(xmltv._icon_url(icon.get("src") if icon is not None else "")),
         })
     out = []
     for uid in wanted:      # numbered() row order, as for ordinary channels
@@ -417,6 +421,7 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
     arrive already windowed by the caller's browser.programmes call.
     """
     output = _output(output)
+    logins = guide.Logins(cfg)
     out = []
     game_uids = []
     for ch, _number, _name in output.numbered(cfg, lineup_id):
@@ -445,6 +450,7 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
                 "year": 0,
                 "category": category(genres),
                 "genres": genres,
+                "image": logins.link(xmltv._icon_url(_field(prog, "image", ""))),
             })
     out.extend(_game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end,
                                    game_entries, now))

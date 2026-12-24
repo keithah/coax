@@ -417,6 +417,9 @@ paths:
                       type: array
                       items: {type: string}
                       description: "The guide's own words, such as Football or Comedy. Each guide has its own. Absent from an older server."
+                    image:
+                      type: string
+                      description: "The address of a picture for the program, from its guide: any size, often on another server, so without the token. Empty: none. Absent from an older server."
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}

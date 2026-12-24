@@ -368,9 +368,9 @@ class PvrPureChannelsTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Task 2: EPG
 
-def _prog(start, stop, title="Show", subtitle="", desc="", episode="", genres=""):
+def _prog(start, stop, title="Show", subtitle="", desc="", episode="", genres="", image=""):
     return guide_index.Program(channel="x", start=start, stop=stop, title=title,
-                               subtitle=subtitle, desc=desc, image="", program_id="", episode=episode, genres=genres)
+                               subtitle=subtitle, desc=desc, image=image, program_id="", episode=episode, genres=genres)
 
 
 class PvrEpgTests(PvrChannelsCase):
@@ -398,7 +398,7 @@ class PvrEpgTests(PvrChannelsCase):
         self.assertEqual(len(data), 3)   # the unlisted channel 999 is dropped
         first = data[0]
         self.assertEqual(set(first), {"epg_uid", "channel_uid", "start", "end", "title", "subtitle",
-                                      "plot", "season", "episode", "year", "category", "genres"})
+                                      "plot", "season", "episode", "year", "category", "genres", "image"})
         self.assertEqual([(p["category"], p["genres"]) for p in data], [("news", ["News", "Talk"]), ("", []), ("", [])])
         self.assertEqual((first["channel_uid"], first["start"], first["end"]), (1, self.T0, self.T0 + 3600))
         self.assertEqual((first["title"], first["subtitle"], first["plot"]), ("News", "Morning", "The news"))
@@ -471,6 +471,14 @@ class PvrEpgTests(PvrChannelsCase):
         status, data, _res = self.epg("?channel=%d&start=%d&end=%d" % (1_000_006_001, self.T0, self.T0 + 3600))
         self.assertEqual((status, data), (200, []))
 
+    def test_a_picture_without_a_login(self):
+        self.mutate(lambda cfg: cfg["providers"][0]["lines"].append({"id": "l9", "username": "catfan", "password": "secret99"}))
+        pictures = ["https://img.example/cat.jpg", "http://panel.example/catfan/secret99/1.jpg", "file:///etc/passwd", ""]
+        self.stub_browser({1: [_prog(self.T0 + 60 * i, self.T0 + 60 * i + 60, "P%d" % i, image=url)
+                               for i, url in enumerate(pictures)]})
+        _status, data, _res = self.epg("?start=%d&end=%d" % (self.T0, self.T0 + 3600))
+        self.assertEqual([p["image"] for p in data], ["https://img.example/cat.jpg", "", "", ""])
+
     def test_game_epg_from_game_entries(self):
         # I1: game channels are not Browser.programmes rows, so their EPG comes from
         # xmltv.game_entries elements merged into the PVR EPG under the game uid.
@@ -487,6 +495,7 @@ class PvrEpgTests(PvrChannelsCase):
         ET.SubElement(elem, "sub-title").text = "Premier League"
         ET.SubElement(elem, "desc").text = "Home v Away, Premier League."
         ET.SubElement(elem, "category").text = "Soccer"
+        ET.SubElement(elem, "icon", src="https://img.example/game.png")
         self.stubs["app.guide.xmltv"].game_entries = lambda cfg, lid, now=None: ([], [elem])
         status, data, _res = self.epg("?channel=%d" % (1_000_006_000,))
         self.assertEqual(status, 200)
@@ -497,6 +506,7 @@ class PvrEpgTests(PvrChannelsCase):
                          ("Home v Away", "Premier League", "Home v Away, Premier League."))
         self.assertEqual((game["season"], game["episode"], game["year"]), (0, 0, 0))
         self.assertEqual((game["category"], game["genres"]), ("sports", ["Soccer"]))
+        self.assertEqual(game["image"], "https://img.example/game.png")
         self.assertEqual((game["start"], game["end"]), (now - 600, now + 3600))
         # channel= omitted includes the game alongside ordinary channels.
         status, data, _res = self.epg("?start=%d&end=%d" % (now - 7200, now + 86400))
