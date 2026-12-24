@@ -95,7 +95,8 @@ class Output:
             time.sleep(0.05)
 
 
-@unittest.skipUnless("version 8.1.3" in VERSION, "needs ffmpeg 8.1.3")
+@unittest.skipUnless("version 8.1.3" in VERSION, "needs ffmpeg 8.1.3 first in PATH: the jellyfin-ffmpeg release the Dockerfile pins, "
+                     "from github.com/jellyfin/jellyfin-ffmpeg/releases")
 class LimitInTheEnginesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
