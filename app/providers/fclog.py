@@ -20,7 +20,7 @@ def _table(*rows):
 _STREAM = _table(
     (r"\bhas ended\b", "FastChannels says this event is over."),
     (r"stream isn.t up yet|hasn.t started yet|not started yet|no live stream yet|no stream for this event yet|"
-     r"off the air right now|has no live feed right now|no current broadcast|no local CBS stream right now",
+     r"off the air right now|has no live feed right now|no current broadcast|no local\b.{0,9}stream right now",
      "FastChannels says this channel is not on the air right now."),
     (r"already streaming on another device|concurrent stream",
      "FastChannels says too many streams run on this account."),
@@ -35,7 +35,7 @@ _ANY = _table(
      r"not a participating provider|no subscription|subscription found",
      "FastChannels says your account or plan does not include this."),
     (r"rate.limit(?:ing|ed)", "FastChannels has asked the source too often and has to wait a while."),
-    (r"not signed in|\bsign in (?:on|with|again|to|from)\b|not authenticated|\bauth failed|[\]—] no session\b|"
+    (r"not signed in|\bsign in (?:on|with|again|to|from)\b|not authenticated|\bauth failed|[\]\u2014] no session\b|"
      r"(?:session|token|sign-in)(?: has)? expired|credentials are not configured|a username and password|"
      r"(?:username|email) and password (?:are|in)\b",
      "FastChannels is not signed in to the source, or its sign-in has expired."),
@@ -43,7 +43,8 @@ _ANY = _table(
      r"returned ([45][0-9]{2}) (?:for|or)\b|\b([45][0-9]{2}) (?:Client|Server) Error",
      "FastChannels got HTTP {} from the source."),
     (r"timed out(?! waiting)|(?:Read|Connect)Timeout|Max retries exceeded|(?:NewConnection|NameResolution)Error|"
-     r"Connection(?:Reset)?Error|Connection (?:refused|reset|aborted)|Network unavailable|could not reach",
+     r"Connection(?:Reset)?Error|Connection (?:refused|reset|aborted)|Network unavailable|"
+     r"could not (?:reach|resolve host)|failed to connect to",
      "FastChannels could not reach the source, or got no answer in time."),
 )
 # What FC says of the failure itself, for when its detail fits no row.

@@ -93,6 +93,8 @@ ANY = (
     ("HTTPSConnectionPool(host='cdn.example.com', port=443): Read timed out. (read timeout=10)", NO_ANSWER),
     ("HTTPSConnectionPool(host='a', port=443): Max retries exceeded with url: /a (Caused by X('y'))", NO_ANSWER),
     ("ConnectTimeout", NO_ANSWER),
+    ("Failed to perform, curl: (6) Could not resolve host: cdn.example.com", NO_ANSWER),
+    ("Failed to perform, curl: (7) Failed to connect to cdn.example.com port 443", NO_ANSWER),
     ("Could not reach Philo sign-in: x", NO_ANSWER),
     ("Network unavailable: DNS resolution failed. FastChannels will retry automatically.", NO_ANSWER),
     ("[roku] channels phase timed out after 300s", NO_ANSWER),
@@ -157,6 +159,7 @@ class ReasonTests(unittest.TestCase):
             self.assertEqual(self.reason(asking, failed("timed out", name=name)), NO_ANSWER, name)
             self.assertEqual(self.reason(asked(name=name), failed("HTTP 502", name=name)), http(502), name)
             self.assertEqual(self.reason(asking, failed("no luck", name="A new name: " + name)), fclog.UNPLAYED, name)
+        self.assertEqual(self.reason(asked(name="CBS"), failed("Paramount+: no local CBS stream right now", name="CBS")), OFF_AIR)
         self.assertEqual(self.reason(asked("not signed in"), row("[fubo-proxy] resolve failed for not signed in: not signed in")),
                          "")
         self.assertEqual(self.reason(asked("has ended"), failed("no has ended", cid="has ended"), cid="has ended"), fclog.UNPLAYED)
