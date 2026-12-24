@@ -5,6 +5,7 @@ kbps is everything coax sends: video, sound and the MPEG-TS around them.
 """
 import math
 import os
+import threading
 
 RUNGS = ((1080, 8000), (720, 4500), (540, 2500), (480, 1500), (360, 800))
 OPEN = (2160, 0)   # a limit lifted while its stream plays: any step
@@ -25,12 +26,15 @@ def parse(value):
 
 
 def listen(changes):
-    """A limit changed while its stream plays: the hub writes it to the engine's stdin, one text() a line. Runs in a thread
-    of its own and adds each to `changes`. fd 0 is emptied first: every ffmpeg the engine starts inherits it."""
+    """A limit changed while its stream plays: the hub writes it to the engine's stdin, one text() a line, and a thread adds
+    each to `changes`. Call it before the first ffmpeg starts: one that inherited fd 0 would read the lines."""
     fd, null = os.dup(0), os.open(os.devnull, os.O_RDONLY)
     os.dup2(null, 0)
-    while data := os.read(fd, 1024):
-        changes.extend(filter(None, map(parse, data.decode("ascii", "replace").split())))
+
+    def read():
+        while data := os.read(fd, 1024):
+            changes.extend(filter(None, map(parse, data.decode("ascii", "replace").split())))
+    threading.Thread(target=read, daemon=True).start()
 
 
 def surround(limit):

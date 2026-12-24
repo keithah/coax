@@ -2021,10 +2021,10 @@ try:
             tout = oend - 1.4   # a limit set while it passed through: the encoder goes on where the provider's own clock was
 except Exception:
     pass
+if VIEWER:
+    quality.listen(NEWLIM)
 remux()
 threading.Thread(target=pump, daemon=True).start()
-if VIEWER:
-    threading.Thread(target=quality.listen, args=(NEWLIM,), daemon=True).start()
 threading.Thread(target=writer, daemon=True).start()
 threading.Thread(target=watch, daemon=True).start()
 threading.Thread(target=stat, daemon=True).start()

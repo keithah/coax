@@ -4,6 +4,7 @@ import hashlib
 import itertools
 import json
 import re
+import subprocess
 import sys
 import textwrap
 import time
@@ -138,6 +139,16 @@ class ChangedLimitTest(unittest.TestCase):
             ns["qstep"](102.0)
             self.assertEqual((ns["LIMIT"], ns["RP"][0]), ((0, 1000), "the quality limit changed; now 480p30, 1.0 Mbps"))
             self.assertEqual({s["audio"] for s in ns["STEPS"]}, {192})      # still Dolby, though 1000 alone would be AAC
+
+    def test_only_the_engine_reads_what_the_hub_writes(self):
+        for name in ENGINES:
+            self.assertIn("\nif VIEWER:\n    quality.listen(NEWLIM)\nremux()\n", engine_source(name))
+        code = ("import quality, subprocess, sys, time; got = []; quality.listen(got);"
+                "print(subprocess.run([sys.executable, '-c', 'import sys; print(len(sys.stdin.read()))'],"
+                "capture_output=True, text=True).stdout.strip(), flush=True); time.sleep(0.5); print(got)")
+        out = subprocess.run([sys.executable, "-c", code], input="720:0\nx\n0:900\n", capture_output=True, text=True,
+                             cwd=str(ENGINE_DIR), timeout=20).stdout
+        self.assertEqual(out.split("\n")[:2], ["0", "[(720, 0), (0, 900)]"])
 
     def test_the_viewer_keeps_its_place(self):
         top, low = quality.steps((0, 8000), 1080, 59.94, False), quality.steps((0, 2000), 1080, 59.94, False)
