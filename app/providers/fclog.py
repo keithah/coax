@@ -85,23 +85,24 @@ def _source_of(tag):
 def reason(lines, source, channel_id):
     """Why FC could not play the channel (its source's name and its id there), from FC's log lines, or "".
 
-    Only a warning or error that names this channel of this source and stands after the newest request to play it: no
-    clocks are compared, and an older reason is over. A line that names only the source can be about another of its
-    channels, so it does not count, nor does a line from outside the play routes (a guide or channel check), nor one
-    about a single segment or key, which FC recovers from. A message's further lines (a traceback, a body) are never
-    read."""
+    Only a warning or error that names this channel of this source and stands after the newest request to play it, and
+    is not an older request's by its id: no clocks are compared, and an older reason is over. A line that names only
+    the source can be about another of its channels, so it does not count, nor does a line from outside the play routes
+    (a guide or channel check), nor one about a single segment or key, which FC recovers from. A message's further
+    lines (a traceback, a body) are never read."""
     if not source or not channel_id or not isinstance(lines, list):
         return ""
     here = "%s/%s" % (re.escape(source), re.escape(channel_id))
     named = "source=%s channel_id=%s" % (re.escape(source), re.escape(channel_id))
-    request = re.compile(r"\[play\] (?:request_id=\S+ ip=\S+|request ip=\S+) %s channel_name=(.*)" % named)
+    request = re.compile(r"\[play\] (?:request_id=(\S+) ip=\S+|request ip=\S+) %s channel_name=(.*)" % named)
     unknown = re.compile(r"\[play\] request ip=\S+ unknown channel " + here)
-    failed = re.compile(r"\[play\] ([A-Za-z ]+?) (?:request_id=\S+ )?(?:ip=\S+ )?%s(?: channel_name=(.*)|: (.*))"
+    failed = re.compile(r"\[play\] ([A-Za-z ]+?) (?:request_id=(\S+) )?(?:ip=\S+ )?%s(?: channel_name=(.*)|: (.*))"
                         % named)
     bridge = re.compile(r"\[play\] %s (is Widevine and no bridge is set up)" % here)
     # Most proxies cut an id to 40 characters, so one that long can be the start of another channel's.
     proxied = re.compile(r"((?:[\w-]+ )+)for %s(?:: (.*)|( answered HTTP [0-9]+).*)?" % re.escape(channel_id))
     found, names = None, ()   # (what failed, the detail)
+    newest, older = None, set()   # request ids; some lines have none, or "-"
     for line in lines:
         match = _LINE.match(line) if isinstance(line, str) else None
         if not match:
@@ -109,7 +110,9 @@ def reason(lines, source, channel_id):
         level, message = match[1], match[2].rstrip()
         asked = request.fullmatch(message)
         if asked:   # the channel's name, and most often the numbers it has in FC's playlists ("; main #12, Kids #3")
-            name = asked[1][:1000]
+            older.add(newest)
+            newest, name = asked[1], asked[2][:1000]
+            older -= {newest, None, "-"}
             found, names = None, (name, re.sub(r"; [^;]*#[^;]*$", "", name))
             continue
         if unknown.fullmatch(message):
@@ -119,9 +122,11 @@ def reason(lines, source, channel_id):
             continue
         own = failed.fullmatch(message)
         if own:
-            detail = own[3] or ""
-            if own[2] is not None:   # "<name>: <detail>", and a name can hold ": " too
-                detail = next((own[2][len(name) + 2:] for name in names if own[2].startswith(name + ": ")), "")
+            if own[2] in older:   # it ended late
+                continue
+            detail = own[4] or ""
+            if own[3] is not None:   # "<name>: <detail>", and a name can hold ": " too
+                detail = next((own[3][len(name) + 2:] for name in names if own[3].startswith(name + ": ")), "")
             found = own[1], detail
             continue
         own = bridge.fullmatch(message)
@@ -140,6 +145,7 @@ def reason(lines, source, channel_id):
     if not found:
         return ""
     what, detail = found
-    for own in filter(None, (*names, channel_id)):   # a title can hold the words of a row
+    # A title or an id can hold the words of a row. An id of digits cannot, but can be the status.
+    for own in filter(None, (*names, "" if channel_id.isdigit() else channel_id)):
         detail = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(own), "", detail)
     return _cause(detail, _STREAM + _ANY) or _WHAT.get(what) or UNPLAYED

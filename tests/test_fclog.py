@@ -20,13 +20,14 @@ def row(message, level="WARNING", logger="app.routes.play"):
     return "2026-12-20 10:00:00,123 %-8s %s: %s\n" % (level, logger, message)
 
 
-def asked(cid="abc", source="fubo", name="Raccoon News; main #12"):
-    return row("[play] request_id=r1 ip=203.0.113.9 source=%s channel_id=%s channel_name=%s" % (source, cid, name), "INFO")
+def asked(cid="abc", source="fubo", name="Raccoon News; main #12", by="r1"):
+    return row("[play] request_id=%s ip=203.0.113.9 source=%s channel_id=%s channel_name=%s"
+               % (by, source, cid, name), "INFO")
 
 
-def failed(why, cid="abc", source="fubo", name="Raccoon News", what="resolve failed"):
-    return row("[play] %s request_id=r1 ip=203.0.113.9 source=%s channel_id=%s channel_name=%s: %s"
-               % (what, source, cid, name, why), "ERROR")
+def failed(why, cid="abc", source="fubo", name="Raccoon News", what="resolve failed", by="r1"):
+    return row("[play] %s request_id=%s ip=203.0.113.9 source=%s channel_id=%s channel_name=%s: %s"
+               % (what, by, source, cid, name, why), "ERROR")
 
 
 GONE = "FastChannels says this channel is gone at its source."
@@ -179,6 +180,19 @@ class ReasonTests(unittest.TestCase):
         self.assertEqual(self.reason(failed("no request seen")), "")
         self.assertEqual(self.reason(asked(), failed("old"), row(
             "[play] request ip=::1 source=fubo channel_id=abc channel_name=Raccoon News", "INFO")), "")
+
+    def test_a_late_failure_of_an_older_request(self):
+        self.assertEqual(self.reason(asked(), asked(by="r2"), failed("Not signed in")), "")
+        self.assertEqual(self.reason(asked(), asked(by="r2"), failed("HTTP 403", by="r2"), failed("Not signed in")), http(403))
+        no_id = row("[play] request ip=::1 source=fubo channel_id=abc channel_name=Raccoon News", "INFO")
+        self.assertEqual(self.reason(asked(), no_id, failed("Not signed in")), "")
+        # Not every request is logged: one that was not seen is no older one.
+        self.assertEqual(self.reason(asked(), failed("HTTP 403", by="r2")), http(403))
+        no_id = row("[play] resolve failed source=fubo channel_id=abc channel_name=Raccoon News: HTTP 403")
+        self.assertEqual(self.reason(asked(), no_id), http(403))
+
+    def test_an_id_that_looks_like_a_status(self):
+        self.assertEqual(self.reason(asked("403"), failed("HTTP 403", "403"), cid="403"), http(403))
 
     def test_the_other_shapes_of_a_line(self):
         self.assertEqual(self.reason(asked(), row("[play] channel confirmed dead ip=::1 source=fubo channel_id=abc "
