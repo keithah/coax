@@ -1,0 +1,182 @@
+"""A quality limit through the real engines and ffmpeg, offline: an engine is replaced by a limited one, which then changes its
+encoder in place for a new limit and for a slow viewer. Needs the ffmpeg coax ships (8.1.3): 9 runs the engines' audio graph far too slowly."""
+import functools
+import glob
+import http.server
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+from tests.test_engine_adapt import ENGINE_DIR
+
+FFMPEG = shutil.which("ffmpeg")
+VERSION = subprocess.run([FFMPEG, "-version"], capture_output=True, text=True).stdout if FFMPEG else ""
+CLOCK = 5000        # where the provider's timestamps are: far from an encoder's own, which count from 0
+SECONDS = 60
+
+
+class Feed(http.server.SimpleHTTPRequestHandler):
+    """The folder over HTTP: a live playlist, or live.ts in real time after a burst of 15 s."""
+    begun = 0.0
+
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        path = os.path.join(self.directory, self.path.lstrip("/"))
+        live = time.monotonic() - Feed.begun + 15
+        if path.endswith("live.m3u8"):
+            with open(path) as f:
+                head, *segments = re.split(r"(?=#EXTINF)", f.read())
+            segments = segments[:int(live // 2)]
+            first = max(len(segments) - 10, 0)
+            body = (head.replace("SEQUENCE:0", "SEQUENCE:%d" % first) + "".join(segments[first:])).replace("#EXT-X-ENDLIST\n", "").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif path.endswith("live.ts"):
+            rate = os.path.getsize(path) / SECONDS
+            at = int(max(live - 15, 0) * rate) // 188 * 188
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp2t")
+            self.end_headers()
+            with open(path, "rb") as f:
+                f.seek(at)
+                while data := f.read(188 * 100):
+                    time.sleep(max(at / rate - (time.monotonic() - Feed.begun + 15), 0))
+                    at += len(data)
+                    try:
+                        self.wfile.write(data)
+                    except OSError:
+                        return
+        else:
+            super().do_GET()
+
+
+class Output:
+    """What an engine writes: the picture's times in the order shown so far, and the codecs of its program tables."""
+
+    def __init__(self, proc):
+        self.proc, self.times, self.types, self.log = proc, [], set(), []
+        self.kbps = None        # what the viewer's connection carries
+        threading.Thread(target=self.read, daemon=True).start()
+        threading.Thread(target=lambda: self.log.extend(x.decode() for x in proc.stderr), daemon=True).start()
+
+    def read(self):
+        while p := self.proc.stdout.read(188):
+            if self.kbps:
+                time.sleep(188 * 0.008 / self.kbps)
+            body = p[4 + (p[4] + 1 if p[3] & 32 else 0):]
+            if not p[1] & 64:
+                continue
+            if body[:3] == b"\0\0\1" and 224 <= body[3] <= 239 and body[7] & 128:
+                q = body[9:14]
+                self.times.append(((q[0] >> 1 & 7) << 30 | q[1] << 22 | q[2] >> 1 << 15 | q[3] << 7 | q[4] >> 1) / 90000)
+            elif body[:2] == b"\0\2":       # the program map: each stream's type
+                at, end = 13 + ((body[11] & 15) << 8 | body[12]), 4 + ((body[2] & 15) << 8 | body[3]) - 4
+                while at < end:
+                    self.types.add(body[at])
+                    at += 5 + ((body[at + 3] & 15) << 8 | body[at + 4])
+
+    def wait(self, what, seconds=30):
+        end = time.monotonic() + seconds
+        while not what():
+            if time.monotonic() > end or self.proc.poll() is not None:
+                raise AssertionError("nothing after %d pictures\n%s" % (len(self.times), "".join(self.log[-12:])))
+            time.sleep(0.05)
+
+
+@unittest.skipUnless("version 8.1.3" in VERSION, "needs ffmpeg 8.1.3")
+class LimitInTheEnginesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, cls.dir, ignore_errors=True)
+        for name in ("ts", "fmp4"):
+            os.mkdir(os.path.join(cls.dir, name))
+        made = ["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "1500k", "-g", "60", "-c:a", "aac", "-ac", "2", "-ar", "48000",
+                "-output_ts_offset", str(CLOCK), "-t", str(SECONDS)]
+        source = [FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30", "-f", "lavfi", "-i", "sine=r=48000"]
+        hls = ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0"]
+        subprocess.run(source + made + ["-f", "mpegts", "live.ts"] + made + hls + ["ts/live.m3u8"] + made + hls +
+                       ["-hls_segment_type", "fmp4", "fmp4/live.m3u8"], cwd=cls.dir, check=True)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Feed, directory=cls.dir))
+        cls.addClassCleanup(server.server_close)
+        cls.addClassCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cls.base = "http://127.0.0.1:%d/" % server.server_address[1]
+        cls.config = os.path.join(cls.dir, "config.json")
+        with open(cls.config, "w") as f:
+            json.dump({"transcode": "off", "transcode_dolby": True}, f)
+
+    def engine(self, name, url, **env):
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("COAX_")}, "COAX_CONFIG": self.config, **env}
+        proc = subprocess.Popen([sys.executable, str(ENGINE_DIR / (name + ".py")), url, "test"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        self.addCleanup(proc.communicate)
+        self.addCleanup(proc.terminate)
+        return Output(proc)
+
+    def play(self, name, path, limit=None):
+        Feed.begun = time.monotonic()
+        self.addCleanup(lambda: [os.remove(f) for f in glob.glob("/tmp/%s-*.json" % name) if self.mine(f)])
+        first = {"COAX_TRANSCODE": "1080p60", "COAX_LIMIT": limit} if limit else {}
+        old = self.engine(name, self.base + path, **first)
+        old.wait(lambda: len(old.times) > 90)
+        self.assertEqual(old.times[0] > CLOCK, not limit)       # passed through: the provider's own clock
+        old.proc.terminate()
+        old.proc.wait(10)
+        new = self.engine(name, self.base + path, COAX_RESTART="1", COAX_TRANSCODE="1080p60", COAX_LIMIT="0:1000")
+        new.wait(lambda: len(new.times) > 60)
+        self.assertTrue(-0.1 < min(new.times[:9]) - max(old.times) < 5, (max(old.times), new.times[:3]))   # the same clock goes on
+        self.assertEqual(new.types & {0x0F, 0x81}, {0x0F})      # AAC, by this limit: Dolby is set, but it was never sent
+        new.proc.stdin.write(b"0:4000\n0:500\n")
+        new.proc.stdin.flush()
+        new.wait(lambda: any("quality limit changed" in x for x in new.log))
+        seen = len(new.times)
+        new.wait(lambda: len(new.times) > seen + 150)
+        said = [re.sub(r".*quality(:| limit changed; now) ", "", x).strip() for x in new.log if "quality" in x]
+        self.assertEqual(list(dict.fromkeys(said)), ["480p30, 1.0 Mbps", "360p30, 0.5 Mbps"])      # the newest limit only
+        self.assertEqual(sum("limit changed" in x for x in new.log), 1)
+        shown = sorted(new.times)
+        self.assertLess(max(b - a for a, b in zip(shown, shown[1:])), 0.2)
+        self.assertLess(max(max(new.times[:k + 1]) - t for k, t in enumerate(new.times)), 0.3)     # pictures out of order only as encoded
+
+    def test_a_slow_viewer(self):
+        Feed.begun = time.monotonic()
+        self.addCleanup(lambda: [os.remove(f) for f in glob.glob("/tmp/hlsloop-*.json") if self.mine(f)])
+        out = self.engine("hlsloop", self.base + "ts/live.m3u8", COAX_TRANSCODE="1080p60", COAX_LIMIT="0:1000")
+        out.wait(lambda: len(out.times) > 60)
+        out.kbps = 400
+        out.wait(lambda: any("connection is slow; now 360p30, 0.8 Mbps" in x for x in out.log))
+        out.kbps, seen = None, len(out.times)
+        out.wait(lambda: len(out.times) > seen + 150)
+        shown = sorted(out.times)
+        self.assertLess(max(b - a for a, b in zip(shown, shown[1:])), 0.2)
+
+    def mine(self, path):
+        with open(path) as f:
+            return self.base in f.read()
+
+    def test_hls(self):
+        self.play("hlsloop", "ts/live.m3u8")
+
+    def test_fmp4(self):
+        """Limited from the start: the hub ends a passthrough one, whose format it cannot know."""
+        self.play("hlsloop", "fmp4/live.m3u8", "0:1000")
+
+    def test_mpegts(self):
+        self.play("tsloop", "live.ts")
+
+
+if __name__ == "__main__":
+    unittest.main()

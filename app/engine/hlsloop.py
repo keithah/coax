@@ -2315,7 +2315,7 @@ while not gone():
             if g:
                 sig = g
             o = 0
-            if rpart and rpart[0] == n and (rpart[1] < len(d)):
+            if rpart and rpart[0] == n and rpart[1] < len(d) and cmap is None:   # fMP4 decodes only from a segment's start: it is sent again
                 o = rpart[1] - rpart[1] % 188
                 rpart = None
             store_fetched(q, cur)
