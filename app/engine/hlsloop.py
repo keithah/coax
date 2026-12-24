@@ -444,7 +444,8 @@ def qstep(now):
     # that keyframe is counted in video sent: a slow viewer holds the writer up.
     global LIMIT, STEPS, VIEWER
     if NEWLIM and not RP[0]:
-        LIMIT = NEWLIM.pop(0)
+        while NEWLIM:      # only the newest: each would be another encoder
+            LIMIT = NEWLIM.pop(0)
         STEPS = quality.steps(LIMIT, *TCMAX, AOUT[0][0] == "ac3")   # the sound's format stays, whatever the limit
         VIEWER = VIEWER.moved(STEPS)
         RP[0], QD[1] = "the quality limit changed; now " + qtext(STEPS[VIEWER.step]), tout

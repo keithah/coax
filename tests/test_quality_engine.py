@@ -131,13 +131,13 @@ class ChangedLimitTest(unittest.TestCase):
             ns = dict(quality=quality, LIMIT=(0, 8000), STEPS=old, VIEWER=quality.Viewer(old), NEWLIM=[(0, 4000), (0, 1000)],
                       TCMAX=(1080, 59.94, "6M"), AOUT=[("ac3", 6, "5.1")], RP=[None, 0], QD=[0, None], SWP=[False], tout=50.0)
             extract(name, {"qstep", "qtext"}, ns)
-            ns["qstep"](100.0)
-            self.assertEqual((ns["LIMIT"], ns["RP"][0]), ((0, 4000), "the quality limit changed; now 720p60, 4.0 Mbps"))
-            ns["qstep"](101.0)
-            self.assertEqual(ns["LIMIT"], (0, 4000))        # one at a time: the encoder for it has not started
+            ns["RP"][0] = "another"
+            ns["qstep"](99.0)
+            self.assertEqual(ns["LIMIT"], (0, 8000))        # the encoder that is about to start goes first
             ns["RP"][0] = None
-            ns["qstep"](102.0)
-            self.assertEqual((ns["LIMIT"], ns["RP"][0]), ((0, 1000), "the quality limit changed; now 480p30, 1.0 Mbps"))
+            ns["qstep"](100.0)      # the newest of those that wait, with one encoder
+            self.assertEqual((ns["LIMIT"], ns["NEWLIM"], ns["RP"][0]),
+                             ((0, 1000), [], "the quality limit changed; now 480p30, 1.0 Mbps"))
             self.assertEqual({s["audio"] for s in ns["STEPS"]}, {192})      # still Dolby, though 1000 alone would be AAC
 
     def test_only_the_engine_reads_what_the_hub_writes(self):
