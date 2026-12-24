@@ -326,7 +326,8 @@ class DrmKeyTest(unittest.TestCase):
         for transcode, data, part, n, want in (
                 (False, ts, [7, 1000], 7, 940), (True, ts, [7, 1000], 7, 940),      # at a packet, with EXT-X-MAP or not
                 (True, fmp4, [7, 1000], 7, 0), (False, fmp4, [7, 1000], 7, None),   # again, or the rest left out: never back
-                (False, fmp4, [7, 1880], 7, 0), (False, fmp4, None, 7, 0),          # cut at its end, or not at all
+                (False, ts, [7, 1880], 7, 0), (True, fmp4, [7, 1880], 7, 0), (False, fmp4, [7, 1880], 7, None),     # all of it sent
+                (False, fmp4, None, 7, 0),
                 (False, ts, [7, 1000], 8, 0), (False, fmp4, [7, 1000], 8, 0)):      # it left the playlist meanwhile
             ns = extract("hlsloop", {"rejoin"}, {"TRANSCODE": transcode, "rpart": part})
             self.assertEqual(ns["rejoin"](data, n), want, (transcode, data[:1], part, n))

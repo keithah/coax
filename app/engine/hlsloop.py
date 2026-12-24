@@ -1419,10 +1419,10 @@ def rejoin(d, n):
     """Where a restarted engine goes on in segment n, the first it has: the offset, or None to leave the rest of it out."""
     global rpart
     part, rpart = rpart, None
-    if not part or part[0] != n or part[1] >= len(d):
+    if not part or part[0] != n:
         return 0
     if d[:1] == b"G":
-        return part[1] - part[1] % 188
+        return part[1] - part[1] % 188 if part[1] < len(d) else 0
     # fMP4 decodes only from a segment's start. Sent again, the encoder's clock goes on; passed through, the
     # provider's would step back.
     return 0 if TRANSCODE else None
