@@ -451,10 +451,10 @@ FEED = aslots.Feeder(ALANG, log, FF) if TRANSCODE else None
 # A quality limit (the hub's COAX_LIMIT): one Viewer picks the step from the writes to it.
 LIMIT = quality.parse(os.environ.get("COAX_LIMIT")) if TRANSCODE else None
 STEPS, VIEWER, NEWLIM = [], None, []
-TCMAX = TC_HEIGHT, TC_FPS
+TCMAX = TC_HEIGHT, TC_FPS, TC_VBITRATE
 if LIMIT:
     AOUT[0] = ("ac3", 6, "5.1") if DOLBY51 and quality.surround(LIMIT) else ("aac", 2, "stereo")
-    STEPS = quality.steps(LIMIT, TC_HEIGHT, TC_FPS, AOUT[0][0] == "ac3")
+    STEPS = quality.steps(LIMIT, *TCMAX, AOUT[0][0] == "ac3")
     VIEWER = quality.Viewer(STEPS)
 QD = [0, None]   # step of the newest encoder; the output clock when another was asked for
 QN = {}          # encoder pid -> its step
@@ -779,7 +779,7 @@ try:
     if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3 and (j.get("lim") == (LIMIT and list(LIMIT)) or VIEWER and RST and not j.get("copy")):
         AOUT[0] = tuple(j["aout"])   # the same DVR connection keeps its audio format (engine restart, hand switch)
         if VIEWER:
-            STEPS[:] = quality.steps(LIMIT, TC_HEIGHT, TC_FPS, AOUT[0][0] == "ac3")
+            STEPS[:] = quality.steps(LIMIT, *TCMAX, AOUT[0][0] == "ac3")
 except Exception:
     pass
 if os.environ.get("COAX_NEWSTREAM"):

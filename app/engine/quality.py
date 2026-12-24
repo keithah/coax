@@ -44,10 +44,10 @@ def surround(limit):
     return (not height or height >= 720) and (not kbps or kbps >= 3000)
 
 
-def steps(limit, height, fps, dolby):
+def steps(limit, height, fps, rate, dolby):
     """What this limit allows, best first: [{height, fps, kbps, video, audio}], video and audio in kbps of their own.
 
-    height and fps: the Transcode preset's, which stays a maximum too. The first step is the lowest of RUNGS that still
+    height, fps and rate ("6M"): the Transcode preset's, which stay maximums too. The first step is the lowest of RUNGS that still
     reaches the limit; each step is cut to it."""
     max_height, max_kbps = limit
     max_height = min(max_height or height, height)
@@ -56,12 +56,12 @@ def steps(limit, height, fps, dolby):
     for h, total in RUNGS[first:]:
         total = min(total, max_kbps or total)
         low = total < 3000
-        rate = min(fps, 25 if round(fps) in (25, 50) else 29.97) if low else fps
+        frames = min(fps, 25 if round(fps) in (25, 50) else 29.97) if low else fps
         audio = (384 if total >= 1500 else 192) if low else 640
         if not dolby:
             audio = 192 if not low else 128 if total >= 1000 else 96
-        out.append({"height": min(h, max_height) // 2 * 2, "fps": rate, "kbps": total, "audio": audio,
-                    "video": video_kbps(total, rate, audio)})
+        out.append({"height": min(h, max_height) // 2 * 2, "fps": frames, "kbps": total, "audio": audio,
+                    "video": min(video_kbps(total, frames, audio), int(float(rate[:-1]) * 1000))})
     return out
 
 

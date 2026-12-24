@@ -58,7 +58,7 @@ class LimitedCommandTest(unittest.TestCase):
     def command(self, name, limit, step=0, audio=AUDIO[0], **kw):
         ns = namespace(name, audio=audio, **kw)
         ns.update(quality=quality, QD=[0, None], log=lambda m: None)
-        ns["STEPS"] = quality.steps(limit, ns["TC_HEIGHT"], ns["TC_FPS"], audio[0] == "ac3")
+        ns["STEPS"] = quality.steps(limit, ns["TC_HEIGHT"], ns["TC_FPS"], ns["TC_VBITRATE"], audio[0] == "ac3")
         ns["VIEWER"] = quality.Viewer(ns["STEPS"], step)
         extract(name, {"qset", "qtext", "frs", "ffcmd"}, ns)
         ns["qset"]()
@@ -127,9 +127,9 @@ class LimitedCommandTest(unittest.TestCase):
 class ChangedLimitTest(unittest.TestCase):
     def test_the_writer_takes_it_and_starts_another_encoder(self):
         for name in ENGINES:
-            old = quality.steps((0, 8000), 1080, 59.94, True)
+            old = quality.steps((0, 8000), 1080, 59.94, "6M", True)
             ns = dict(quality=quality, LIMIT=(0, 8000), STEPS=old, VIEWER=quality.Viewer(old), NEWLIM=[(0, 4000), (0, 1000)],
-                      TCMAX=(1080, 59.94), AOUT=[("ac3", 6, "5.1")], RP=[None, 0], QD=[0, None], SWP=[False], tout=50.0)
+                      TCMAX=(1080, 59.94, "6M"), AOUT=[("ac3", 6, "5.1")], RP=[None, 0], QD=[0, None], SWP=[False], tout=50.0)
             extract(name, {"qstep", "qtext"}, ns)
             ns["qstep"](100.0)
             self.assertEqual((ns["LIMIT"], ns["RP"][0]), ((0, 4000), "the quality limit changed; now 720p60, 4.0 Mbps"))
@@ -151,7 +151,7 @@ class ChangedLimitTest(unittest.TestCase):
         self.assertEqual(out.split("\n")[:2], ["0", "[(720, 0), (0, 900)]"])
 
     def test_the_viewer_keeps_its_place(self):
-        top, low = quality.steps((0, 8000), 1080, 59.94, False), quality.steps((0, 2000), 1080, 59.94, False)
+        top, low = quality.steps((0, 8000), 1080, 59.94, "6M", False), quality.steps((0, 2000), 1080, 59.94, "6M", False)
         self.assertEqual(quality.Viewer(low).moved(top).step, 0)            # at its best, so at the new best
         self.assertEqual(quality.Viewer(top, 3, 240.0).moved(low).step, 1)  # 480p30 at 1500 before and after
         self.assertEqual(quality.Viewer(top, 3, 240.0).moved(low).hold, 240.0)
@@ -161,7 +161,7 @@ class ChangedLimitTest(unittest.TestCase):
 
 class StepsTest(unittest.TestCase):
     def ladder(self, height, kbps, preset=(1080, 59.94), dolby=False):
-        return [(s["height"], s["fps"], s["kbps"]) for s in quality.steps((height, kbps), *preset, dolby)]
+        return [(s["height"], s["fps"], s["kbps"]) for s in quality.steps((height, kbps), *preset, "6M", dolby)]
 
     def test_from_the_limit_down(self):
         low = [(480, 29.97, 1500), (360, 29.97, 800)]
@@ -177,13 +177,20 @@ class StepsTest(unittest.TestCase):
         self.assertEqual(self.ladder(0, 8000, (720, 50)), [(720, 50, 4500), (540, 25, 2500), (480, 25, 1500), (360, 25, 800)])
         self.assertEqual(self.ladder(0, 8000, (720, 29.97))[0], (720, 29.97, 4500))   # the preset stays a maximum
 
+    def test_no_step_has_more_than_the_preset(self):
+        presets = extract("hlsloop", {"TCP"}, {})["TCP"]
+        for (name, preset), limit, dolby in itertools.product(presets.items(), ((0, 50000), (2160, 0), (0, 8000)), (True, False)):
+            for step in quality.steps(limit, *preset, dolby):
+                self.assertLessEqual(step["video"], float(preset[2][:-1]) * 1000, (name, limit))
+        self.assertEqual(quality.steps((0, 12000), *presets["1080p30"], False)[0]["video"], 4500)
+
     def test_no_step_passes_a_bound(self):
         for height, kbps in itertools.product((0, 144, 333, 480, 720, 1080, 2160), (0, 500, 1000, 2999, 3000, 50000)):
             for preset, dolby in itertools.product(((1080, 59.94), (720, 25)), (False, True)):
                 if not height and not kbps:
                     continue
                 limit = (height, kbps)
-                ladder = quality.steps(limit, *preset, dolby and quality.surround(limit))
+                ladder = quality.steps(limit, *preset, "6M", dolby and quality.surround(limit))
                 for a, b in zip(ladder, ladder[1:]):
                     self.assertGreater(a["kbps"], b["kbps"])
                 for s in ladder:
@@ -193,8 +200,8 @@ class StepsTest(unittest.TestCase):
                     self.assertGreater(s["video"], 200)
 
     def test_sound(self):
-        self.assertEqual([s["audio"] for s in quality.steps((0, 8000), 1080, 59.94, True)], [640, 640, 384, 384, 192])
-        self.assertEqual([s["audio"] for s in quality.steps((0, 8000), 1080, 59.94, False)], [192, 192, 128, 128, 96])
+        self.assertEqual([s["audio"] for s in quality.steps((0, 8000), 1080, 59.94, "6M", True)], [640, 640, 384, 384, 192])
+        self.assertEqual([s["audio"] for s in quality.steps((0, 8000), 1080, 59.94, "6M", False)], [192, 192, 128, 128, 96])
         for limit, dolby in (((0, 3000), True), ((720, 0), True), ((1080, 8000), True), ((0, 2999), False), ((480, 0), False),
                              ((719, 8000), False), ((1080, 2000), False)):
             self.assertIs(quality.surround(limit), dolby, limit)
@@ -230,7 +237,7 @@ class Link:
     kbps is None (it reads at real time). The steps' bitrates are what is sent."""
 
     def __init__(self, limit=(0, 8000), at=0.0, **kw):
-        self.v = quality.Viewer(quality.steps(limit, 1080, 59.94, False), **kw)
+        self.v = quality.Viewer(quality.steps(limit, 1080, 59.94, "6M", False), **kw)
         self.now, self.pts, self.owed, self.moves = 1000.0, at, 0.0, []
         self.v.encoder(self.v.step)
         self.sending = self.v.step
