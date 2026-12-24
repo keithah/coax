@@ -10,6 +10,7 @@ import datetime
 import hashlib
 import importlib
 import logging
+import re
 import time
 
 from app.guide import xmltv
@@ -248,6 +249,27 @@ def season_episode(episode):
     return part(parts[0]) if parts else 0, part(parts[1]) if len(parts) > 1 else 0
 
 
+# Which words of a guide make which category: the first line with one of a program's words decides. A film about a sport
+# is a film, and sports news is sports.
+_CATEGORIES = (
+    ("movie", re.compile(r"movies?|(feature )?films?", re.I)),
+    ("sports", re.compile(r"sports?\b.*|(american |college |pro )?football|soccer|basketball|baseball|softball|(ice )?hockey"
+                          r"|golf|tennis|boxing|mixed martial arts|mma|wrestling|motorsports?|auto racing|rugby|cricket"
+                          r"|volleyball|lacrosse", re.I)),
+    ("news", re.compile(r"news.*", re.I)),
+    ("kids", re.compile(r"kids|children('s)?\b.*", re.I)),
+    ("series", re.compile(r"(tv )?series|episode|shows?|sitcom|soap( opera)?", re.I)),
+)
+
+
+def category(genres):
+    """A program's one category from its guide's words, "" when they name none."""
+    for name, words in _CATEGORIES:
+        if any(words.fullmatch(g) for g in genres):
+            return name
+    return ""
+
+
 def _field(prog, name, default=""):
     if isinstance(prog, dict):
         value = prog.get(name, default)
@@ -372,6 +394,8 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
             "season": season,
             "episode": episode,
             "year": 0,
+            "category": "sports",
+            "genres": [c.text for c in elem.findall("category") if c.text],
         })
     out = []
     for uid in wanted:      # numbered() row order, as for ordinary channels
@@ -386,8 +410,8 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
 
     Only uids output.numbered() lists can appear: programmes for any other coax id are
     dropped, and a requested uid with no listed channel is simply absent (the handler
-    answers 200 []). year is always 0 (the guide index has no year field) and genre/rating
-    are omitted for the same reason. Unknown lineup: numbered raises KeyError.
+    answers 200 []). year is always 0 (the guide index has no year field) and the rating
+    is omitted for the same reason. Unknown lineup: numbered raises KeyError.
     `start`/`end` bound the game programmes (see _game_epg_records); ordinary programmes
     arrive already windowed by the caller's browser.programmes call.
     """
@@ -406,6 +430,7 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
             if stop <= start_ts:
                 continue
             season, episode = season_episode(_field(prog, "episode", ""))
+            genres = str(_field(prog, "genres", "") or "").splitlines()
             out.append({
                 "epg_uid": epg_uid(uid, start_ts),
                 "channel_uid": uid,
@@ -417,6 +442,8 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
                 "season": season,
                 "episode": episode,
                 "year": 0,
+                "category": category(genres),
+                "genres": genres,
             })
     out.extend(_game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end,
                                    game_entries, now))

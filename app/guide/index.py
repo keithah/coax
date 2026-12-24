@@ -47,10 +47,14 @@ RESERVE = 500 * 1024 * 1024     # with fewer bytes free no index goes on: downlo
 MAX_GUESSED_STOP_GAP = 6 * 3600
 
 # episode: the season and episode number a guide gives beside the subtitle, "1.4" ("" or ".4" when not known).
-Program = namedtuple("Program", "channel start stop title subtitle desc image program_id episode", defaults=("",))
+# genres: the guide's own words ("Football", "Sports event"), one a line.
+Program = namedtuple("Program", "channel start stop title subtitle desc image program_id episode genres",
+                     defaults=("", ""))
+GENRES_MAX = 8
+GENRE_MAX = 60
 
-_FIELDS = "p.channel, p.start, p.stop, p.title, p.subtitle, p.desc, p.image, p.program_id, p.episode"
-_OLD_FIELDS = _FIELDS.replace("p.episode", "'' AS episode")      # a file from before the episode column
+_FIELDS = "p.channel, p.start, p.stop, p.title, p.subtitle, p.desc, p.image, p.program_id"
+_LATER = ("episode", "genres")      # columns that a file from an older coax does not have
 
 _SCHEMA = """
 CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
@@ -66,6 +70,7 @@ CREATE TABLE program (
     image TEXT NOT NULL,
     program_id TEXT NOT NULL,
     episode TEXT NOT NULL DEFAULT '',
+    genres TEXT NOT NULL DEFAULT '',
     explicit_stop INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE ends (channel TEXT PRIMARY KEY, stop INTEGER NOT NULL);
@@ -248,7 +253,8 @@ class Writer:
         self._db.execute("INSERT OR REPLACE INTO channel (id, data) VALUES (?, ?)",
                          (_no_surrogates(channel), json.dumps(data, ensure_ascii=True)))   # ascii + stripped id: surrogate-safe sqlite storage
 
-    def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id="", episode=""):
+    def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id="", episode="",
+                genres=()):
         from app.guide import xmltv as _xmltv
         if not self._stored(channel):
             return
@@ -267,17 +273,25 @@ class Writer:
                            _no_surrogates(self.logins.text(subtitle)),
                            _no_surrogates(self.logins.text(desc)[:DESC_MAX]), _xmltv._icon_url(self.logins.link(image)),
                            _no_surrogates(one_program_id(program_id)),
-                           _no_surrogates(episode or "")[:16], stop is not None))
+                           _no_surrogates(episode or "")[:16], self._genres(genres), stop is not None))
         self.programs += 1
         if len(self._rows) >= BATCH:
             self._flush()
+
+    def _genres(self, words):
+        """Each word once, in the order given."""
+        found = {}
+        for word in words:
+            if isinstance(word, str) and (word := " ".join(self.logins.text(word).split())[:GENRE_MAX]):
+                found.setdefault(word.lower(), word)
+        return _no_surrogates("\n".join(list(found.values())[:GENRES_MAX]))
 
     def _flush(self):
         _check_room(os.path.dirname(self.tmp))
         if self._rows:
             self._db.executemany(
-                "INSERT INTO program (channel, start, stop, title, subtitle, desc, image, program_id, episode, explicit_stop)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", self._rows)
+                "INSERT INTO program (channel, start, stop, title, subtitle, desc, image, program_id, episode, genres,"
+                " explicit_stop) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", self._rows)
             self._rows = []
 
     def commit(self, empty=False):
@@ -378,7 +392,7 @@ class Reader:
             self.meta = {"read_at": int(rows["read_at"]), "programs": int(rows["programs"])}
             self.origin = rows.get("origin", "")
             columns = {row[1] for row in self._db.execute("PRAGMA table_info(program)")}
-            self._fields = _FIELDS if "episode" in columns else _OLD_FIELDS
+            self._fields = ", ".join([_FIELDS] + ["p." + c if c in columns else "'' AS " + c for c in _LATER])
             self._tracks_stops = {"episode", "explicit_stop"} <= columns
         except BaseException:
             self._db.close()
@@ -439,7 +453,7 @@ class Reader:
             return False
         # Match all fields because two shows can occupy the same slot.
         return self._db.execute(
-            f"SELECT 1 FROM program p WHERE ({_FIELDS}) = (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            f"SELECT 1 FROM program p WHERE ({self._fields}) = ({', '.join('?' * len(program))})"
             " AND p.explicit_stop = 1 LIMIT 1", program).fetchone() is not None
 
     @_guarded(list)
@@ -697,7 +711,8 @@ class Sink:
                 break
         self._writer.program(
             xid, start, parse_time(elem.get("stop")), title, subtitle, (elem.findtext("desc") or "").strip(),
-            _xmltv._icon_url(icon.get("src", "") if icon is not None else ""), progid, episode_number(nums))
+            _xmltv._icon_url(icon.get("src", "") if icon is not None else ""), progid, episode_number(nums),
+            [c.text for c in elem.findall("category")])
 
     def commit(self):
         if self._closed:

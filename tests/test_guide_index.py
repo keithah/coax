@@ -572,6 +572,21 @@ class ProviderIndexTest(XmltvTestBase):
         self.assertEqual({c: p.episode for c, [p] in got.items()},
                          {"a": "1.4", "b": ".5", "c": "2.7", "d": "2.", "e": "", "f": "", "g": ".4"})
 
+    def test_genres_are_kept_once_each_and_cut(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            logins = guide.Logins({"providers": [{"lines": [{"username": "someuser", "password": "somepass"}]}]})
+            w = index.Writer("xmltv-p1", now=1000, logins=logins)
+            w.channel("a", {"names": ["Cats"]})
+            w.program("a", 1000, 2000, "One", genres=["Football", " football ", "Sports\nevent", "", None, 5])
+            w.program("a", 2000, 3000, "Two", genres=["%d " % n + "x" * 99 for n in range(20)])
+            w.program("a", 3000, 4000, "Three", genres=["http://host.example/live/someuser/somepass/9.ts"])
+            w.commit()
+            with index.Reader("xmltv-p1") as r:
+                one, two, three = r.programs(["a"], 0, 9999)["a"]
+            self.assertEqual(one.genres, "Football\nSports event")
+            self.assertEqual([len(g) for g in two.genres.split("\n")], [index.GENRE_MAX] * index.GENRES_MAX)
+            self.assertNotIn("somepass", three.genres)
+
     def test_file_from_before_episode_numbers_is_read(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
             w = index.Writer("xmltv-p1", now=1000)
@@ -580,6 +595,7 @@ class ProviderIndexTest(XmltvTestBase):
             w.commit()
             db = sqlite3.connect(index.path("xmltv-p1"))
             db.execute("ALTER TABLE program DROP COLUMN episode")
+            db.execute("ALTER TABLE program DROP COLUMN genres")
             db.commit()
             db.close()
             with index.Reader("xmltv-p1") as r:

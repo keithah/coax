@@ -133,7 +133,8 @@ class ReadTest(GuideCase):
         programs = self.programs(MAIN + "/coax-1")
         self.assertEqual(programs[0], index.Program(
             MAIN + "/coax-1", NOW - 1800, NOW + 1800, "Raccoon Rescue", "The Attic",
-            "A family of raccoons is found in the attic.", "http://images.example/rescue.jpg", "EP990000010003"))
+            "A family of raccoons is found in the attic.", "http://images.example/rescue.jpg", "EP990000010003",
+            genres="Reality\nEpisode\nSeries"))
         self.assertEqual([p.title for p in programs],
                          ["Raccoon Rescue", "Raccoon Network", "Paid Programming", "The Great Trash Heist",
                           "Critter Football", "Raccoon Midnight"])
@@ -168,6 +169,12 @@ class ReadTest(GuideCase):
         self.assertEqual(subtitles["Critter Football"], "Badgers at Otters")
         self.assertEqual(subtitles["Raccoon Midnight"], "Across the Line")
         self.assertEqual(subtitles["The Great Trash Heist"], "")
+
+    def test_genres_and_categories(self):
+        self.dvr.add(MAIN, "101", NOW + 5 * DAY, "Otter Bowl", Genres=["Football"], Categories=["Sports event", "football"])
+        self.dvr.add(MAIN, "101", NOW + 5 * DAY + HOUR, "Badger Hour", Genres=None, Categories="Series")
+        self.read()
+        self.assertEqual([p.genres for p in self.programs(MAIN + "/coax-1")[-2:]], ["Football\nSports event", ""])
 
     def test_long_titles_and_subtitles_are_cut(self):
         self.dvr.add(MAIN, "101", NOW + 5 * DAY, "Cats " * 1000, EpisodeTitle="Derby, new" * 1000)

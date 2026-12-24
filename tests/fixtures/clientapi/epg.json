@@ -9,6 +9,8 @@
     "plot": "The news",
     "season": 1,
     "episode": 4,
-    "year": 0
+    "year": 0,
+    "category": "news",
+    "genres": ["News", "Talk"]
   }
 ]

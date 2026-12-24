@@ -171,7 +171,8 @@ def _day(rows, device_id, channels, newest, writer):
             writer.program(
                 _key(data), start, start + length if isinstance(length, int) else None, title, subtitle,
                 _text(a.get("FullSummary")) or _text(a.get("Summary")), _text(a.get("Image")),
-                _text(a.get("ProgramID")) if gracenote else "")     # the writer keeps the ids of one program
+                _text(a.get("ProgramID")) if gracenote else "",     # the writer keeps the ids of one program
+                genres=[g for key in ("Genres", "Categories") if isinstance(a.get(key), list) for g in a[key]])
 
 
 def _url(config):
