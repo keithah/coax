@@ -805,7 +805,7 @@ def rename_groups(row, name):
     for key in ("groups", "tv_only_groups", "movies", "series", "collections", "collections_off"):
         if isinstance(row.get(key), list):
             row[key] = [name(g) if isinstance(g, str) else g for g in row[key]]
-    for key in ("event_groups", "tv_only_changes"):
+    for key in ("event_groups", "tv_only_changes", "source_errors"):
         if isinstance(row.get(key), dict):
             row[key] = {name(g): value for g, value in row[key].items()}
     for key in ("vod", "library", "all", "plex_all", "jellyfin_all", "emby_all"):   # not the picks: title ids
@@ -3420,6 +3420,11 @@ class Handler(BaseHTTPRequestHandler):
             view["fc_sync"] = {"at": sync.get("at"), "error": sync.get("error") or "",
                                "enabled": sync.get("enabled") or 0, "disabled": sync.get("disabled") or 0,
                                "owned": sync["owned"] if isinstance(sync.get("owned"), int) else len(state["owned"])}
+            errors = (entry["catalog"].get("source_errors") if entry else None) or {}
+            if errors and provider.get("enabled", True) is not False:   # only the sources a channel plays from
+                used = lazy("app.fcsync").desired(self.app.store.get(), provider["id"])
+                groups = {(entry["by_id"].get(sid) or {}).get("group") for sid in used}
+                view["source_errors"] = {group: error for group, error in errors.items() if group in groups}
         return view if self.is_admin else rename_groups(hide_logins(view), self._group_label())
 
     def h_providers_list(self):
@@ -4365,6 +4370,9 @@ class Handler(BaseHTTPRequestHandler):
             ref["name"] = stream.get("name", "") if stream else ""
             ref["group"] = stream.get("group", "") if stream else ""
             ref["fc_state"] = (stream.get("fc_state") or "") if stream else ""
+            if stream and stream.get("fc_missed") and not (ref["fc_state"] or ref["provider_off"] or ref.get("disabled")
+                                                           or channel.get("enabled") is False):
+                ref["fc_missed"] = stream["fc_missed"]
         view["missing_streams"] = sum(1 for r in view["streams"] if r["missing"])
         view["provider_num"] = self._provider_num(channel)
         view["lineups"] = lineup_map.get(channel["id"], [])

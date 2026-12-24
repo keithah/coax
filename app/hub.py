@@ -59,6 +59,7 @@ STARTUP_GRACE = 15.0      # keepalive within this long of an engine start is sta
 STALL_TIMEOUT = 25.0       # no bytes at all from an engine that already sent video: frozen
 DEAD_TIMEOUT = 90.0        # bytes but no real video for this long: retune
 LOST_VIDEO = 10.0          # a session that ends after this long without video from its stuck engine lost the stream
+FC_REASON_EVERY = 60.0     # FastChannels' log is asked about one stream at most this often
 LINE_COOLDOWN = 5.0        # a line released this recently is used last
 VOD_STOP_WAIT = 8.0        # a tune waits this long for a stopped movie's provider connection to be gone (slow panels)
 HISTORY_MAX = 1024 * 1024  # per-channel history file is trimmed past this size
@@ -508,6 +509,7 @@ class Session:
             charge = "on this channel" in line and not self.stuck_free
             self.stuck_free = False
             self.hub._engine_stuck(self, charge)
+            self.hub._ask_fastchannels(self, self.cur_key)   # the only failure line of a channel without a backup
         m = REF.search(line)
         if m:
             if "switching to stream" in line:
@@ -517,6 +519,9 @@ class Session:
                 # connections still delivers: try it last for a while, but do not count it in Smart Standby.
                 self.hub._note_bad(m.group(1), self, charge=not any(
                     p in line for p in ("during provider proxy errors", "after short connections")))
+                hit = self.hub._refs.get(m.group(1))
+                if hit:
+                    self.hub._ask_fastchannels(self, (hit[0], hit[2]))
                 if "is not answering" in line and self.stuck_on == self.cur_key:
                     # The engine logs that it stays on its feed once per stall; a backup it was still trying (busy,
                     # or not reached yet) has now failed, so the hub looks again for a stream of the other engine.
@@ -875,6 +880,8 @@ class Hub:
         self._released = {}             # (provider_id, line_id) -> monotonic time it was last released
         self.health = None              # app.feedhealth.FeedHealth, set by main
         self._evicting = {}             # provider id -> {owner: monotonic deadline}: tunes freeing a line there
+        self._fc_asking = set()         # provider ids whose FastChannels log is being read
+        self._fc_asked = {}             # (provider_id, stream_id) -> monotonic time its log was last read
         self._watches = 0               # browser watches opened so far (their engines run as channel "w<n>")
         self._direct_only = frozenset()   # provider ids that never leave by an endpoint (FastChannels, HDHomeRun);
                                           # refreshed by _config, read by _live_egress_locked under _lock
@@ -1339,19 +1346,50 @@ class Hub:
         if session is not None and charge:
             self._health("problem", session.channel_id, key, "dead")
 
+    def _fastchannels(self, key):
+        """The provider of a stream when it is a FastChannels one, else None."""
+        try:
+            provider = self._providers(self._config()).get(key[0]) if key else None
+        except Exception:  # noqa: BLE001 - only marks and explains, never breaks streaming
+            log.exception("hub: could not read the provider of stream %s", key)
+            return None
+        return provider if (provider or {}).get("type") == "fastchannels" else None
+
+    def _ask_fastchannels(self, session, key):
+        """A FastChannels stream failed: put FastChannels' own reason on the channel's timeline, when its log has a sure
+        one. It only explains: nothing waits for it and it charges nothing. Off the engine's log thread, as _mark_drm. A
+        stream that fails while this provider's log is being read is not asked about, and may be at its next failure."""
+        provider = self._fastchannels(key)
+        if provider is None:
+            return
+        now = time.monotonic()
+        with self._lock:
+            if key[0] in self._fc_asking or now - self._fc_asked.get(key, -FC_REASON_EVERY) < FC_REASON_EVERY:
+                return
+            self._fc_asking.add(key[0])
+            self._fc_asked[key] = now
+
+        def ask():
+            try:
+                from app.providers import fastchannels
+                reason = fastchannels.failure_reason(provider, key[1])
+                if reason and not session.closed:
+                    session.event("error", "FastChannels: " + reason, "warn")
+            except Exception as exc:  # noqa: BLE001 - an older FastChannels, or one that is down: nothing to show
+                log.debug("FastChannels' log was not read: %s", type(exc).__name__)
+            finally:
+                with self._lock:
+                    self._fc_asking.discard(key[0])
+        threading.Thread(target=ask, name="fc-reason", daemon=True).start()
+
     def _mark_drm(self, key):
         """A stream the engine found DRM-protected: FastChannels keeps the mark, so from the next catalog refresh the
         stream is listed only while a channel uses it and is never turned on in FC (FC itself flags DRM only after its
         audit or with a bridge on). Off the engine's log thread, which drains the engine's stderr: the mark writes the
         provider's state file under its lock, and a slow disk must never hold up the engine's own log writes."""
-        try:
-            provider = self._providers(self._config()).get(key[0]) if key else None
-        except Exception:  # noqa: BLE001 - a mark never breaks streaming
-            log.exception("hub: could not read the provider of stream %s", key)
+        provider = self._fastchannels(key)
+        if provider is None:
             return
-        if (provider or {}).get("type") != "fastchannels":
-            return
-
         from app.providers import fastchannels
         seen = fastchannels.unmarks(provider, key[1])   # now, so an Unblock before the thread runs still wins
 
