@@ -397,7 +397,7 @@ class Session:
             end = not had and self.had_video and not self._same_codecs(limit)
             if not end:
                 self.limit_to(limit)
-                if had and proc is not None:
+                if had and proc is not None and proc.stdin:   # none: an unlimited one that is being replaced
                     try:
                         proc.stdin.write(quality.text(*limit).encode() + b"\n")
                     except OSError:

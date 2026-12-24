@@ -261,6 +261,16 @@ class RelimitTests(HubLimitTests):
         self.assertTrue(wait_for(lambda: len(envs) == 3))
         self.assertEqual(envs[2]["COAX_LIMIT"], "0:900")
 
+    def test_two_saves_at_once(self):
+        """The second finds the unlimited engine still there, dying: only its successor can take a limit."""
+        hub, s, _r, envs = self.play(None, transcode="off")
+        with mock.patch.object(s, "_kill"):
+            self.limit(hub, (0, 4000))
+            self.limit(hub, (0, 2000))
+        s._kill(s.proc, close_stdout=False)
+        self.assertTrue(wait_for(lambda: len(envs) == 2))
+        self.assertEqual(envs[1]["COAX_LIMIT"], "0:2000")
+
     def test_channels_dvr_is_left_alone(self):
         hub, s, _r, envs = self.play(None, viewer=(None, (0, 0)), transcode="off")
         proc = s.proc
