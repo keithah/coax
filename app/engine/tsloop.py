@@ -543,7 +543,7 @@ def pump():
             time.sleep(0.05)
             continue
         r, _, _ = select.select([p.stdout], [], [], 0.5)
-        if not r and mono() - wb > 10 and mono() - wk > 10:
+        if not r and mono() - max(wb, OWT[0] if VIEWER else 0.0) > 10 and mono() - wk > 10:
             # The writer is blocked feeding the CURRENT encoder (fq[0] is the old one draining; put() writes
             # to ff, the newest): put() has no timeout, so kill ff to unblock the writer with EPIPE and let
             # remux restart in-process (as hlsloop's pump does). (Dec 2026 review)
@@ -624,7 +624,13 @@ def pump():
                 ob += n
                 OWT[0] = mono()
             if VIEWER:
-                VIEWER.sent(mono(), mono() - qw, qa, qz)
+                qw = mono() - qw
+                VIEWER.sent(mono(), qw, qa, qz)
+                # The viewer kept these waiting, not the encoder: no reason to restart one (silent) or to cut its end off.
+                AQ["t0"] += qw
+                AQ["a"] = AQ["a"] and AQ["a"] + qw
+                if p.pid in shut:
+                    shut[p.pid] += qw
             lw = mono()
             kag = False
             if kas is not None:

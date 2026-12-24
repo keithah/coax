@@ -76,13 +76,13 @@ class Viewer:
     """Which step this viewer gets, from the writes to it alone.
 
     A viewer that reads slower than real time makes writes wait. Waiting alone says nothing: a player with a full buffer
-    (after a pause) reads at exactly real time and every write waits for it. So `lag` counts the seconds spent waiting that
-    brought less than as many seconds of video. A provider or an encoder that is slow makes no write wait, and counts
-    nothing. One long wait after steady reading is a pause; long waits with bursts between them are a slow connection
-    behind a proxy that passes video on in lumps."""
-    LAG = 2.0        # seconds behind before a step down; a player holds about 4 s
-    GAP = 0.5        # a longer wait for one write is a pause, or a lump of a slow connection
-    PAUSE = 10.0     # longer than this it is always a pause
+    reads at exactly real time, often in lumps of seconds, and every write waits for it. So `late` counts the seconds spent
+    waiting that brought less than as many seconds of video. One pause makes a viewer late too, but once: the longest
+    wait never counts (`pause`), and it is forgotten when the viewer then stays no later than it was. A provider or
+    an encoder that is slow makes no write wait, and counts nothing."""
+    LATE = 2.0       # seconds behind before a step down; a player holds about 4 s
+    FORGET = 5.0     # seconds without falling further behind that make the longest wait a pause that is over
+    STOPPED = 200    # kbps; waits that together bring less are one pause: TCP lets a little through now and then in one
     HOLD = 60.0      # calm seconds before a step up
     HOLD_MAX = 600.0
     DRAIN = 512 * 1024   # sent before the new encoder's bytes, at the old rate: not judged after a change
@@ -94,15 +94,17 @@ class Viewer:
         self.sending = None      # the step of the encoder whose output goes out now
         self.drain = 0
         self.trial = False       # the last change was a step up that has not had a calm minute yet
-        self.calm = self.last = None
+        self.calm = None
         self.top = None          # newest timestamp sent
         self._clear()
 
     def _clear(self):
-        self.lag = self.ahead = 0.0
-        self.since = None        # (time, bytes) of when the lag began
-        self.media = self.wall = math.inf   # since the last long wait; the first one counts as a pause (a player that starts)
-        self.size = 0
+        self.late = self.pause = 0.0
+        self.stop = (0.0, 0)     # seconds and bytes of the waits that may be one pause
+        self.since = None        # when it began to be late
+        self.size = 0            # sent since then
+        self.low = math.inf      # the least late it was since `check`, and in the FORGET seconds before
+        self.was = self.check = None
 
     def encoder(self, step):
         """Another encoder's output goes out from here on."""
@@ -119,45 +121,35 @@ class Viewer:
             if self.top is None or not -10 < got <= 0:   # audio and video are a little apart; a real jump starts over
                 self.top = at
             got = got if 0 < got < 10 else 0.0
-        wall, self.last = now - self.last if self.last is not None else took, now
         if self.calm is None:
             self.calm = now
-        if took > self.GAP:
-            paused = took > self.PAUSE or self.media >= 1 and self.media <= 2 * self.wall
-            if paused:                  # no proof of anything: as if it had not been
-                self.calm += took
-                if self.since:
-                    self.since[0] += took
-            wait = 0.0 if paused else max(took - self.ahead, 0.0)
-            if not paused and self.since is None:     # it began with the last lump
-                self.since = [now - took - self.wall, self.size]
-            self.media, self.wall, self.size, self.ahead = got, 0.0, size, 0.0
-        else:
-            wait = 0.98 * took          # a player's clock may run a little slow
-            self.media += got
-            self.wall += wall
-            self.size += size
         if self.sending != self.step or self.drain > 0:
             self.drain -= size
-            self.lag, self.since, self.calm = 0.0, None, now
-            return False
-        lag = self.lag + wait - got
-        self.ahead = max(self.ahead + max(-lag, 0.0) - wall, 0.0)
-        self.lag = min(max(lag, 0.0), self.LAG + 1)   # at the last step a viewer can be behind for long; that is over at once
-        if not self.lag:
-            self.since = None
-        elif self.since is None:
-            self.since = [now - took, 0]
-        reads = 0.0                 # what the connection carries, kbps
-        if self.since:
-            before = now - took - self.since[0]    # without the last wait: what comes in lumps comes after the wait
-            if before > 0.5:
-                reads = self.since[1] / before
-            self.since[1] += size
-            reads = max(reads, self.since[1] / max(now - self.since[0], 0.1)) * 0.008
-        if self.lag > 0.5:
             self.calm = now
-        if self.lag > self.LAG and self.step < len(self.ladder) - 1:
+            self._clear()
+            return False
+        self.late = max(self.late + 0.98 * took - got, 0.0)      # a player's clock may run a little slow
+        if not self.late:
+            self._clear()
+        else:
+            if self.since is None:
+                self.since = self.check = now - took
+            waited, size_ = self.stop[0] + took, self.stop[1] + size
+            self.stop = (waited, size_) if size_ * 0.008 < self.STOPPED * waited else (took, size)
+            self.pause = max(self.pause, self.stop[0])
+            self.size += size
+            self.low = min(self.low, self.late)
+            if now - self.check >= self.FORGET and took < self.pause:
+                if self.pause > 1 and self.was is not None and self.low <= self.was + 0.05:
+                    self._clear()
+                else:
+                    self.was, self.low, self.check = self.low, math.inf, now
+        behind = self.late - self.pause
+        self.late = min(self.late, self.pause + self.LATE + 1)   # at the last step a viewer can be behind for long
+        if behind > 0.5:
+            self.calm = now
+        if behind > self.LATE and self.step < len(self.ladder) - 1:
+            reads = self.size * 0.008 / max(now - self.since - self.pause, 0.1)    # what the connection carries, kbps
             self.step = next((k for k in range(self.step + 1, len(self.ladder)) if self.ladder[k]["kbps"] <= 0.9 * reads),
                              len(self.ladder) - 1)
             if self.trial:

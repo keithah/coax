@@ -48,9 +48,9 @@ class UnlimitedTest(unittest.TestCase):
             src = engine_source(name)
             self.assertIn('TC_BUFSIZE, TC_ABITRATE = TC_VBITRATE, ""', src)
             self.assertIn('LIMIT = quality.parse(os.environ.get("COAX_LIMIT")) if TRANSCODE else None', src)
-            for line in ("        qset()", "                VIEWER.sent(mono(), mono() - qw, qa, qz)", "                qstep(now)"):
+            for line in ("        qset()", "                VIEWER.sent(mono(), qw, qa, qz)", "                qstep(now)"):
                 i = src.index(line)
-                self.assertTrue(src[:i].rstrip().splitlines()[-1].endswith("if VIEWER:"), (name, line))
+                self.assertIn("if VIEWER:", "".join(src[:i].rstrip().splitlines()[-2:]), (name, line))
 
 
 class LimitedCommandTest(unittest.TestCase):
@@ -260,6 +260,46 @@ class ViewerTest(unittest.TestCase):
                 link.pause(pause)
                 link.play(20)        # its buffer is full: every write waits, at real time
             self.assertEqual(link.moves, [], pause)
+
+    def lumps(self, link, seconds, lump=300000):
+        """A player with a full buffer through real sockets: the buffers empty, then fill at once (measured: 0.5 to 0.6 s
+        at 4 Mbps, so seconds at the low steps)."""
+        end = link.now + seconds
+        while link.now < end:
+            wait = lump / (link.v.ladder[link.sending]["kbps"] * 125.0)
+            link.write(wait, wait)
+            for _ in range(lump // 65536):
+                link.write(0.001, 0.001)
+
+    def test_a_player_that_reads_in_lumps_is_not_a_slow_connection(self):
+        for step in range(5):
+            link = Link(step=step)
+            self.lumps(link, 58)
+            self.assertEqual(link.moves, [], step)
+            self.lumps(link, 400)
+            self.assertEqual([m[1] for m in link.moves], list(range(step - 1, -1, -1)))     # and it goes up from any step
+            for pause in (1, 3, 5, 9, 15):
+                before = list(link.moves)
+                link.pause(pause)
+                self.lumps(link, 25)
+                self.assertEqual(link.moves, before, (step, pause))
+
+    def test_a_pause_that_lets_a_little_through_is_one_pause(self):
+        """As measured: a TCP window probe takes a few packets 5 s into a pause."""
+        for waits in ((5.05, 16.07), (5, 10, 20, 40, 60), (0.6, 4.7, 2)):
+            link = Link(limit=(0, 4000))
+            self.lumps(link, 20)
+            for took in waits:
+                link.write(took, took, 16168)
+            self.lumps(link, 30)
+            self.assertEqual(link.moves, [], waits)
+
+    def test_a_pause_does_not_hide_a_connection_that_became_slow(self):
+        link = Link()
+        self.lumps(link, 20)
+        link.pause(30)
+        link.play(20, 3000)
+        self.assertEqual([m[1] for m in link.moves], [2])
 
     def test_a_player_that_waits_once_at_the_start(self):
         link = Link()
