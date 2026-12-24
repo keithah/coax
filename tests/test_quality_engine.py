@@ -154,7 +154,8 @@ class ChangedLimitTest(unittest.TestCase):
         top, low = quality.steps((0, 8000), 1080, 59.94, "6M", False), quality.steps((0, 2000), 1080, 59.94, "6M", False)
         self.assertEqual(quality.Viewer(low).moved(top).step, 0)            # at its best, so at the new best
         self.assertEqual(quality.Viewer(top, 3, 240.0).moved(low).step, 1)  # 480p30 at 1500 before and after
-        self.assertEqual(quality.Viewer(top, 3, 240.0).moved(low).hold, 240.0)
+        moved = quality.Viewer(top, 3, 240.0, 2).moved(low)
+        self.assertEqual((moved.hold, moved.failed), (60, None))           # other steps: what failed says nothing about them
         v = quality.Viewer(top, 0).moved(low)
         self.assertFalse(any(v.sent(k, 1.0, k * 0.1, 9999) for k in range(20)))     # the old encoder's bytes say nothing
 
@@ -387,6 +388,23 @@ class ViewerTest(unittest.TestCase):
             self.assertLess(len([t for t, _ in link.moves if t > 3600]), 20, kbps)
             self.assertGreater(tops[-1] - tops[-2], 600, kbps)
             self.assertEqual(link.v.hold, 600, kbps)
+
+    def test_only_the_step_that_failed_waits_longer(self):
+        link = Link()
+        link.play(2400, 4600)                    # 40 minutes on the edge of the best step
+        link.play(400, 20000)                    # then good, but for one dip
+        link.play(15, 300)
+        dip = link.now - 1000
+        self.assertEqual(link.v.step, 4)
+        link.play(900, 20000)
+        self.assertEqual(link.v.step, 0)
+        self.assertLess(next(t for t, step in link.moves if t > dip and step == 1) - dip, 240)
+
+    def test_a_connection_that_got_worse_settles_again(self):
+        link = Link()
+        link.play(1500, 4600)
+        link.play(7200, 2000)                    # now another step is the one that fails
+        self.assertLess(len([t for t, _ in link.moves if t > 1500 + 3600]), 24)
 
     def test_a_step_that_failed_once_and_then_holds_ends_the_wait(self):
         link = Link()

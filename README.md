@@ -3428,7 +3428,8 @@ Pick one on the *Settings* page, under *Transcode*. Every channel leaves coax in
   included. A device connected through Tailscale counts as at home.
 - **A device can choose less** in its app, never more than the limit set here.
 - **It adapts.** When a viewer's connection cannot keep up, coax goes down a step (smaller picture, lower bitrate,
-  below 3 Mbps half the frame rate) and comes back up after a calm minute, or after up to 10 minutes when it has failed before.
+  below 3 Mbps half the frame rate) and comes back up a step after each calm minute. A step the connection could not hold is
+  tried again later, after 10 minutes at most.
   The change happens in the running stream, without a new connection to the provider. Pausing does not lower the quality.
 - **A change you save reaches the streams playing now.** A stream that had no limit skips about 2 seconds, or stops for a
   moment while the app connects again when its sound or picture has to change format.

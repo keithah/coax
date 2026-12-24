@@ -392,8 +392,8 @@ threads). `hlsloop.py` is the recommended path.
     change. `qset()` puts the step into `ffcmd()`.
   - `pump()` times each write to the hub against the output's own timestamps and tells `Viewer`. Writes that wait while the
     video falls behind are a slow connection; waits that together bring under 200 kbps are one pause, and the longest pause
-    never counts. Only the step that failed, or a better one, ends the longer wait after a failed attempt
-    (`failed`). The writer sees `VIEWER.step` change (`qstep`) and restarts the encoder at the next keyframe, as the refill does. `h_stream` gives a
+    never counts. Only the step that failed last and the better ones wait longer than a minute, and only a
+    calm minute there ends that (`failed`). The writer sees `VIEWER.step` change (`qstep`) and restarts the encoder at the next keyframe, as the refill does. `h_stream` gives a
     limited viewer's socket a small send buffer, or seconds of video would hide a slow link.
   - A saved Settings change goes to every stream playing (`App.relimit`, `Session.relimit`, each with the place and address
     limits it was opened with). A limited engine reads the new limit from its stdin (`quality.listen`) and steps to it; a

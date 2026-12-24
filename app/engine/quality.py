@@ -106,7 +106,7 @@ class Viewer:
         self.ladder = ladder
         self.step = min(max(int(step), 0), len(ladder) - 1)      # wanted
         self.hold = min(max(float(hold), self.HOLD), self.HOLD_MAX)
-        self.failed = failed     # the best step that was tried and failed: only it, or a better one, ends the longer hold
+        self.failed = failed     # the step that was tried and failed last: only it and better ones wait for `hold`, or end it
         self.sending = None      # the step of the encoder whose output goes out now
         self.drain = 0
         self.trial = False       # the last change was a step up that has not had a calm minute yet
@@ -117,7 +117,7 @@ class Viewer:
     def moved(self, ladder):
         """The Viewer of the same connection under a changed limit: at its best step if it was, else no faster than now."""
         now = self.ladder[self.step]["kbps"] if self.step else math.inf
-        new = Viewer(ladder, next((k for k, s in enumerate(ladder) if s["kbps"] <= now), len(ladder) - 1), self.hold)
+        new = Viewer(ladder, next((k for k, s in enumerate(ladder) if s["kbps"] <= now), len(ladder) - 1))
         new.sending = -1       # what goes out now is the old limit's
         return new
 
@@ -173,7 +173,7 @@ class Viewer:
             self.calm = now
         if behind > self.LATE and self.step < len(self.ladder) - 1:
             if self.trial:
-                self.failed = self.step if self.failed is None else min(self.failed, self.step)
+                self.failed = self.step
                 self.hold = min(self.hold * 2, self.HOLD_MAX)
             reads = self.size * 0.008 / max(now - self.since - self.pause, 0.1)    # what the connection carries, kbps
             self.step = next((k for k in range(self.step + 1, len(self.ladder)) if self.ladder[k]["kbps"] <= 0.9 * reads),
@@ -184,7 +184,7 @@ class Viewer:
             self.trial = False
             if self.failed is None or self.step <= self.failed:
                 self.hold, self.failed = self.HOLD, None
-        if self.step and now - self.calm >= self.hold:
+        if self.step and now - self.calm >= (self.HOLD if self.failed is None or self.step - 1 > self.failed else self.hold):
             self.step -= 1
             self.trial = True
             return True
