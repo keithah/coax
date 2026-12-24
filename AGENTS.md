@@ -391,9 +391,15 @@ threads). `hlsloop.py` is the recommended path.
     control overshoot. The audio codec, layout and rate (`AOUT`) are chosen once per connection: a player froze 11 s on a
     change. `qset()` puts the step into `ffcmd()`.
   - `pump()` times each write to the hub against the output's own timestamps and tells `Viewer`. Writes that wait while the
-    video falls behind are a slow connection; one long wait that is then made up is a pause. The writer sees
+    video falls behind are a slow connection; waits that together bring under 200 kbps are one pause, and the longest pause
+    never counts. The writer sees
     `VIEWER.step` change (`qstep`) and restarts the encoder at the next keyframe, as the refill does. `h_stream` gives a
     limited viewer's socket a small send buffer, or seconds of video would hide a slow link.
+  - A saved Settings change goes to every stream playing (`App.relimit`, `Session.relimit`, each with the place and address
+    limits it was opened with). A limited engine reads the new limit from its stdin (`quality.listen`) and steps to it; a
+    lifted limit is `quality.OPEN` until the next tune. An unlimited engine is replaced as for a hand switch and goes on from
+    the old one's output end (`copy` in the state file: it passed through, on the provider's clock). The connection ends
+    instead when the player would get another codec or sound layout. An HLS session ends once all its viewers are limited.
   - The step survives an engine restart in the state file (`q`, only with the same limit); a new connection starts at the top.
   - HLS (`/stream/<uuid>.m3u8` and everything under it) is the source's own video, so a limited request gets 404 and the
     client API lists the channel as `ts`.

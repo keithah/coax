@@ -4,8 +4,10 @@ Used by both engines (as aslots is) and by the hub, which passes a limit as COAX
 kbps is everything coax sends: video, sound and the MPEG-TS around them.
 """
 import math
+import os
 
 RUNGS = ((1080, 8000), (720, 4500), (540, 2500), (480, 1500), (360, 800))
+OPEN = (2160, 0)   # a limit lifted while its stream plays: any step
 WR = 95443.717688888   # MPEG-TS timestamps wrap here, in seconds
 
 
@@ -20,6 +22,15 @@ def parse(value):
     except ValueError:
         return None
     return (height, kbps) if height > 0 or kbps > 0 else None
+
+
+def listen(changes):
+    """A limit changed while its stream plays: the hub writes it to the engine's stdin, one text() a line. Runs in a thread
+    of its own and adds each to `changes`. fd 0 is emptied first: every ffmpeg the engine starts inherits it."""
+    fd, null = os.dup(0), os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    while data := os.read(fd, 1024):
+        changes.extend(filter(None, map(parse, data.decode("ascii", "replace").split())))
 
 
 def surround(limit):
@@ -97,6 +108,13 @@ class Viewer:
         self.calm = None
         self.top = None          # newest timestamp sent
         self._clear()
+
+    def moved(self, ladder):
+        """The Viewer of the same connection under a changed limit: at its best step if it was, else no faster than now."""
+        now = self.ladder[self.step]["kbps"] if self.step else math.inf
+        new = Viewer(ladder, next((k for k, s in enumerate(ladder) if s["kbps"] <= now), len(ladder) - 1), self.hold)
+        new.sending = -1       # what goes out now is the old limit's
+        return new
 
     def _clear(self):
         self.late = self.pause = 0.0

@@ -385,6 +385,12 @@ def qtext(q):
 def qstep(now):
     # Called by the writer: another step is another encoder, started at the next keyframe as for the refill. The wait for
     # that keyframe is counted in video sent: a slow viewer holds the writer up.
+    global LIMIT, STEPS, VIEWER
+    if NEWLIM and not RP[0]:
+        LIMIT = NEWLIM.pop(0)
+        STEPS = quality.steps(LIMIT, *TCMAX, AOUT[0][0] == "ac3")   # the sound's format stays, whatever the limit
+        VIEWER = VIEWER.moved(STEPS)
+        RP[0], QD[1] = "the quality limit changed; now " + qtext(STEPS[VIEWER.step]), tout
     k = VIEWER.step
     if not RP[0] and k != QD[0]:
         RP[0] = "the viewer's connection is %s; now %s" % ("slow" if k > QD[0] else "keeping up", qtext(STEPS[k]))
@@ -444,7 +450,8 @@ AOUT = [("ac3", 6, "5.1") if DOLBY51 else ("aac", 2, "stereo")]   # output audio
 FEED = aslots.Feeder(ALANG, log, FF) if TRANSCODE else None
 # A quality limit (the hub's COAX_LIMIT): one Viewer picks the step from the writes to it.
 LIMIT = quality.parse(os.environ.get("COAX_LIMIT")) if TRANSCODE else None
-STEPS, VIEWER = [], None
+STEPS, VIEWER, NEWLIM = [], None, []
+TCMAX = TC_HEIGHT, TC_FPS
 if LIMIT:
     AOUT[0] = ("ac3", 6, "5.1") if DOLBY51 and quality.surround(LIMIT) else ("aac", 2, "stereo")
     STEPS = quality.steps(LIMIT, TC_HEIGHT, TC_FPS, AOUT[0][0] == "ac3")
@@ -769,7 +776,7 @@ try:
         log("resuming after an engine restart")
     if VIEWER and RST and time.time() - j["t"] < RSW and j.get("lim") == list(LIMIT):
         VIEWER = quality.Viewer(STEPS, *j["q"])   # the same viewer goes on where it was
-    if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3 and j.get("lim") == (LIMIT and list(LIMIT)):
+    if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3 and (j.get("lim") == (LIMIT and list(LIMIT)) or VIEWER and RST and not j.get("copy")):
         AOUT[0] = tuple(j["aout"])   # the same DVR connection keeps its audio format (engine restart, hand switch)
         if VIEWER:
             STEPS[:] = quality.steps(LIMIT, TC_HEIGHT, TC_FPS, AOUT[0][0] == "ac3")
@@ -787,7 +794,7 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"dl": {str(k): v for k, v in dl.items()}, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold]} if VIEWER else {}), "t": time.time()}, f)
+                json.dump({"dl": {str(k): v for k, v in dl.items()}, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold]} if VIEWER else {}), "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1350,10 +1357,14 @@ try:
     j_ = XJ or json.load(open(st))
     if time.time() - j_["t"] < RSW and (j_.get("src") == src or RST):
         tout = float(j_.get("to", 0.0))
+        if VIEWER and j_.get("copy") and prim in last:
+            tout = off + last[prim] - 1.4   # a limit set while it passed through: the encoder goes on where the provider's own clock was
 except Exception:
     pass
 remux()
 threading.Thread(target=pump, daemon=True).start()
+if VIEWER:
+    threading.Thread(target=quality.listen, args=(NEWLIM,), daemon=True).start()
 threading.Thread(target=writer, daemon=True).start()
 threading.Thread(target=watch, daemon=True).start()
 err = 0

@@ -33,6 +33,9 @@ Transcode, "Quality limits for coax's apps": one choice for Home and one for Awa
   query, always MPEG-TS, with the same token rules as `url`. Absent when coax cannot hold the stream to a limit.
 - `/stream/<uuid>.ts?max_height=..&max_kbps=..`: a value that is not a number in range answers 400. The server's limit
   applies whether or not the query is there.
+- A server limit set, lowered or lifted while a stream plays reaches it at once. A limited stream moves in place. An
+  unlimited one is respawned into the limit when the codecs and the sound layout stay, and ended when not (the app reconnects).
+  An HLS session ends when every player of it is limited; the old `.m3u8` address then answers 404.
 - A device the server limits right now gets `kind: ts` for its clear streams, never `hls`, so an older app obeys too.
 - `abr` keeps its meaning (coax's own HLS has several qualities) and stays false.
 

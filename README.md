@@ -3429,6 +3429,8 @@ Pick one on the *Settings* page, under *Transcode*. Every channel leaves coax in
 - **It adapts.** When a viewer's connection cannot keep up, coax goes down a step (smaller picture, lower bitrate,
   below 3 Mbps half the frame rate) and comes back up after a calm minute. The change happens in the running stream, without
   a new connection to the provider. Pausing does not lower the quality.
+- **A change you save reaches the streams playing now.** A stream that had no limit skips about 2 seconds, or stops for a
+  moment while the app connects again when its sound or picture has to change format.
 - **A limited stream is always transcoded,** once for each viewer, even with Transcode off, so every limited viewer
   costs one encode. The sound keeps one format for the whole stream: Dolby Digital 5.1 when that setting is on and the limit is
   at least 3 Mbps or 720p, else AAC stereo.

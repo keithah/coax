@@ -442,6 +442,12 @@ def qtext(q):
 def qstep(now):
     # Called by the writer: another step is another encoder, started at the next keyframe as for the refill. The wait for
     # that keyframe is counted in video sent: a slow viewer holds the writer up.
+    global LIMIT, STEPS, VIEWER
+    if NEWLIM and not RP[0]:
+        LIMIT = NEWLIM.pop(0)
+        STEPS = quality.steps(LIMIT, *TCMAX, AOUT[0][0] == "ac3")   # the sound's format stays, whatever the limit
+        VIEWER = VIEWER.moved(STEPS)
+        RP[0], QD[1] = "the quality limit changed; now " + qtext(STEPS[VIEWER.step]), tout
     k = VIEWER.step
     if not RP[0] and k != QD[0]:
         RP[0] = "the viewer's connection is %s; now %s" % ("slow" if k > QD[0] else "keeping up", qtext(STEPS[k]))
@@ -507,7 +513,8 @@ AOUT = [("ac3", 6, "5.1") if DOLBY51 else ("aac", 2, "stereo")]   # output audio
 FEED = aslots.Feeder(ALANG, log, FF) if TRANSCODE else None
 # A quality limit (the hub's COAX_LIMIT): one Viewer picks the step from the writes to it.
 LIMIT = quality.parse(os.environ.get("COAX_LIMIT")) if TRANSCODE else None
-STEPS, VIEWER = [], None
+STEPS, VIEWER, NEWLIM = [], None, []
+TCMAX = TC_HEIGHT, TC_FPS
 if LIMIT:
     AOUT[0] = ("ac3", 6, "5.1") if DOLBY51 and quality.surround(LIMIT) else ("aac", 2, "stereo")
     STEPS = quality.steps(LIMIT, TC_HEIGHT, TC_FPS, AOUT[0][0] == "ac3")
@@ -1256,7 +1263,7 @@ try:
         log("resuming after an engine restart")
     if VIEWER and RST and time.time() - j["t"] < RSW and j.get("lim") == list(LIMIT):
         VIEWER = quality.Viewer(STEPS, *j["q"])   # the same viewer goes on where it was
-    if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3 and j.get("lim") == (LIMIT and list(LIMIT)):
+    if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3 and (j.get("lim") == (LIMIT and list(LIMIT)) or VIEWER and RST and not j.get("copy")):
         AOUT[0] = tuple(j["aout"])   # the same DVR connection keeps its audio format (engine restart, hand switch)
         if VIEWER:
             STEPS[:] = quality.steps(LIMIT, TC_HEIGHT, TC_FPS, AOUT[0][0] == "ac3")
@@ -1278,7 +1285,7 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": wpart, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -2010,10 +2017,14 @@ try:
     j_ = XJ or json.load(open(st))
     if time.time() - j_["t"] < RSW and (j_.get("src") == src or RST):
         tout = float(j_.get("to", 0.0))
+        if VIEWER and j_.get("copy") and oend is not None:
+            tout = oend - 1.4   # a limit set while it passed through: the encoder goes on where the provider's own clock was
 except Exception:
     pass
 remux()
 threading.Thread(target=pump, daemon=True).start()
+if VIEWER:
+    threading.Thread(target=quality.listen, args=(NEWLIM,), daemon=True).start()
 threading.Thread(target=writer, daemon=True).start()
 threading.Thread(target=watch, daemon=True).start()
 threading.Thread(target=stat, daemon=True).start()

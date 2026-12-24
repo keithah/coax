@@ -744,7 +744,7 @@ function render() {
     <section class="card" data-tab="transcode"><div class="card-head"><div><h2>Quality limits for coax's apps</h2><p class="faint small">The most a live stream may use, sound included. A device can choose less, never more. When its connection is slow, coax lowers the quality and raises it again, up to the limit.</p></div></div><div class="card-body form-grid">
       <div class="field"><label for="sQHome">Home</label><select class="input" id="sQHome" data-quality="home">${qualityOptions(d.quality.home)}</select><span class="hint">Only devices signed in to coax's apps. Never Channels DVR or anything else at home.</span></div>
       <div class="field"><label for="sQAway">Away</label><select class="input" id="sQAway" data-quality="away">${qualityOptions(d.quality.away)}</select><span class="hint">Every live stream that leaves your home network, IPTV apps included.</span></div>
-      <p class="faint small" style="grid-column:1/-1;margin:0">A limited stream is always transcoded, once for each viewer, even with Transcode off. On demand titles and channels a device plays straight from the source (DRM) are not limited here. Applies to channels tuned after you save.</p>
+      <p class="faint small" style="grid-column:1/-1;margin:0">A limited stream is always transcoded, once for each viewer, even with Transcode off. On demand titles and channels a device plays straight from the source (DRM) are not limited here. A change reaches the streams playing now as well.</p>
     </div></section>
 
 

@@ -34,6 +34,9 @@ info:
     and back up when it can: size, frame rate and bitrate then change in the stream, the codecs never do. The server's own limit
     (`quality` in the capabilities) holds with or without a query, and the lower of the two counts. While it applies to a
     device, clear streams are `ts` and an hls address answers 404.
+    A server limit saved while a stream plays reaches that stream at once. It usually plays on at its new quality. When the
+    sound or the picture would need another codec, the stream ends instead: open the same address again. An hls stream ends
+    (404 from then on): read the channel list again for its `ts` entry.
 
     Every error is JSON: `{"error": "<what went wrong>"}`. Ignore keys you do not know: new ones can be added.
 servers:

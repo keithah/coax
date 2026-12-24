@@ -123,6 +123,31 @@ class LimitedCommandTest(unittest.TestCase):
             self.assertEqual(self.resumed(name, None, low, restart=False), ("ac3", None))         # Channels DVR next
 
 
+class ChangedLimitTest(unittest.TestCase):
+    def test_the_writer_takes_it_and_starts_another_encoder(self):
+        for name in ENGINES:
+            old = quality.steps((0, 8000), 1080, 59.94, True)
+            ns = dict(quality=quality, LIMIT=(0, 8000), STEPS=old, VIEWER=quality.Viewer(old), NEWLIM=[(0, 4000), (0, 1000)],
+                      TCMAX=(1080, 59.94), AOUT=[("ac3", 6, "5.1")], RP=[None, 0], QD=[0, None], SWP=[False], tout=50.0)
+            extract(name, {"qstep", "qtext"}, ns)
+            ns["qstep"](100.0)
+            self.assertEqual((ns["LIMIT"], ns["RP"][0]), ((0, 4000), "the quality limit changed; now 720p60, 4.0 Mbps"))
+            ns["qstep"](101.0)
+            self.assertEqual(ns["LIMIT"], (0, 4000))        # one at a time: the encoder for it has not started
+            ns["RP"][0] = None
+            ns["qstep"](102.0)
+            self.assertEqual((ns["LIMIT"], ns["RP"][0]), ((0, 1000), "the quality limit changed; now 480p30, 1.0 Mbps"))
+            self.assertEqual({s["audio"] for s in ns["STEPS"]}, {192})      # still Dolby, though 1000 alone would be AAC
+
+    def test_the_viewer_keeps_its_place(self):
+        top, low = quality.steps((0, 8000), 1080, 59.94, False), quality.steps((0, 2000), 1080, 59.94, False)
+        self.assertEqual(quality.Viewer(low).moved(top).step, 0)            # at its best, so at the new best
+        self.assertEqual(quality.Viewer(top, 3, 240.0).moved(low).step, 1)  # 480p30 at 1500 before and after
+        self.assertEqual(quality.Viewer(top, 3, 240.0).moved(low).hold, 240.0)
+        v = quality.Viewer(top, 0).moved(low)
+        self.assertFalse(any(v.sent(k, 1.0, k * 0.1, 9999) for k in range(20)))     # the old encoder's bytes say nothing
+
+
 class StepsTest(unittest.TestCase):
     def ladder(self, height, kbps, preset=(1080, 59.94), dolby=False):
         return [(s["height"], s["fps"], s["kbps"]) for s in quality.steps((height, kbps), *preset, dolby)]
