@@ -204,6 +204,27 @@ class HubLimitTests(unittest.TestCase):
         self.assertFalse(s.slow)
 
 
+class LimitByTests(unittest.TestCase):
+    """Session.limit_by itself, as h_stream calls it between the tune and the first byte."""
+    def test_the_viewer_is_known_before_its_engine_starts(self):
+        cfg = config([provider("p1", 2)], [channel(1, [("p1", "a")])], transcode="off")
+        for limits, limit, preset in (({"home": (720, 0)}, (720, 0), "1080p60"), ({}, None, None)):
+            hub = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand())
+            s = hub.open("uuid-1", "ip", "ua")
+            self.addCleanup(s.close)
+            asked = []
+
+            def limit_of(place, own):
+                asked.append((place, own, s._lock.locked()))      # a save cannot come between the look and the use
+                return limits.get(place)
+            s.limit_by(("home", (0, 900)), limit_of)
+            self.assertEqual((s.limit, s.tc_preset, s.viewer), (limit, preset, ("home", (0, 900))))
+            self.assertEqual(asked, [("home", (0, 900), True)])
+            limits["home"] = (480, 0)
+            hub.relimit(limit_of)                                 # before the first engine: it only has to start with it
+            self.assertEqual((s.limit, s.spawns, s.limit_msg), ((480, 0), 0, None))
+
+
 class RelimitTests(HubLimitTests):
     """Settings change while a stream plays."""
     AAC = {"video": "H.264 · 1280x720 · 59.94 fps · 4.1 Mbps", "audio": "AAC-LC · 48 kHz stereo · 128 kbps"}
