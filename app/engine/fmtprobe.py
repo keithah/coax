@@ -17,7 +17,7 @@ def _rate(s):
 
 
 def summarize(streams, nbytes, dur):
-    """{"video": "...", "audio": "..."} from ffprobe streams, the segment size and its duration in seconds."""
+    """{"video": "...", "audio": "...", "tracks": audio tracks if more than one} from ffprobe streams, the segment size and its duration in seconds."""
     v = next((x for x in streams if x.get("codec_type") == "video"), None)
     a = next((x for x in streams if x.get("codec_type") == "audio"), None)
     total = nbytes * 8 / dur if dur and dur > 0 else 0
@@ -42,6 +42,9 @@ def summarize(streams, nbytes, dur):
         if abr:
             p.append("%d kbps" % round(abr / 1000))
         out["audio"] = " · ".join(p)
+        tracks = sum(x.get("codec_type") == "audio" for x in streams)
+        if tracks > 1:      # beside the text: another number of tracks is not another format (streamprobe.same)
+            out["tracks"] = tracks
     return out
 
 

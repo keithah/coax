@@ -342,6 +342,7 @@ class Session:
         self.stream_no = 1          # which of the channel's streams is playing (1 = main)
         self.fresh = False          # next engine starts a stream chosen by hand (no stream state carried over)
         self.switch_msg = None      # why the engine is being restarted on another stream
+        self.input_tracks = 1       # how many audio tracks it has
         self.input_fmt = {}         # what the provider sends on the stream playing now ("video", "audio")
         self.extra_slots = []       # (provider_id, line_id) held for backups on other providers
         self.drop_after_kill = []   # slots a hand switch gave up; released once the old engine is dead
@@ -418,6 +419,8 @@ class Session:
         dolby = self.hub._config().get("transcode_dolby") is True and quality.surround(limit)
         sound = "Dolby Digital · 48 kHz 5.1" if dolby else "AAC-LC · 48 kHz stereo"
         fmt = self.input_fmt or {}
+        if self.input_tracks > 1:
+            return False     # passed through they were all there, and the player may be on another than the one left
         return (fmt.get("video") or "").startswith("H.264 ") and ((fmt.get("audio") or "") + " · ").startswith(sound + " · ")
 
     def limit_to(self, limit):
@@ -524,8 +527,10 @@ class Session:
         if m:
             try:
                 # A later line may carry only the audio (the provider switched format, say a stereo ad): merge it.
-                self.input_fmt = dict(self.input_fmt or {}, **{k: str(v) for k, v in json.loads(m.group(1)).items()
-                                                               if k in ("video", "audio")})
+                said = json.loads(m.group(1))
+                self.input_fmt = dict(self.input_fmt or {}, **{k: str(v) for k, v in said.items() if k in ("video", "audio")})
+                if "video" in said:
+                    self.input_tracks = _int(said.get("tracks")) or 1
             except ValueError:
                 pass
         m = re.search(r"transcoding with (.+)$", line)

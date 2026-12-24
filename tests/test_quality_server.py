@@ -1,10 +1,13 @@
 """Which requests a quality limit holds (app/server.py), what the hub gives the engine, and the config."""
 import contextlib
+import json
 import unittest
 from unittest import mock
 
 from app import config as configmod
 from app import hub as hubmod
+from app import streamprobe
+from app.engine import fmtprobe
 from tests.fixtures.hub.support import EngineCommand, Reader, channel, config, fake_stream_url, provider, wait_for
 from tests.test_auth_server import remote
 from tests.test_client_api import MediaTokenTests as _MediaTokenCase
@@ -246,6 +249,22 @@ class RelimitTests(HubLimitTests):
                 self.assertTrue(r.finished.wait(5))
                 self.assertEqual(len(envs), 1)
                 self.assertFalse(hub.busy_lines("p1"))                    # the app's next connection gets the line
+            else:
+                self.assertTrue(wait_for(lambda: len(envs) == 2))         # before the next stream is counted
+
+    def test_it_ends_when_the_player_has_a_choice_of_tracks(self):
+        """Passthrough sends every audio track, a limited engine one."""
+        video = {"codec_type": "video", "codec_name": "h264", "width": 1280, "height": 720, "avg_frame_rate": "60/1"}
+        audio = {"codec_type": "audio", "codec_name": "aac", "profile": "LC", "sample_rate": "48000", "channels": 2}
+        said = [fmtprobe.summarize([video] + [audio] * n, 10 ** 6, 2.0) for n in (1, 2)]
+        self.assertTrue(streamprobe.same(*said))                 # what a Switch compares is as it was
+        for lines, preset, ends in (([1], "off", False), ([2], "off", True), ([2], "1080p60", False), ([2, 1], "off", False)):
+            hub, s, _r, _envs = self.play(None, transcode=preset)
+            for n in lines:
+                s._watch("[hlsloop stream] provider format: " + json.dumps(said[n - 1]))
+            s._watch('[hlsloop stream] provider format: {"audio": "%s"}' % said[0]["audio"])     # the sound alone: the count stays
+            self.limit(hub, (0, 2000))
+            self.assertEqual(s.closed, ends, (lines, preset))
 
     def test_a_limited_engine_is_told(self):
         hub, s, r, envs = self.play((720, 0), transcode="off")
