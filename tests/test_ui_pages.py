@@ -345,6 +345,16 @@ console.log(JSON.stringify(toChannels));""" % line
         self.assertFalse(show("true", "1080p60"))
         self.assertFalse(show("false", "off"))
 
+    def test_quality_limits_keep_one_saved_through_the_api(self):
+        src = source("settings.js")
+        fn = re.search(r"^const QUALITY = .*?^}\n", src, re.S | re.M).group(0)
+        chosen = lambda limit: run("const esc = String;" + fn + """const o = [...qualityOptions(%s).matchAll(/value="(.*?)" (selected)?>(.*?)</g)];
+            console.log(JSON.stringify([o.length, o.filter((m) => m[2]).map((m) => [m[1], m[3]])]))""" % json.dumps(limit))
+        self.assertEqual(chosen(None), [11, [["", "No limit"]]])
+        self.assertEqual(chosen({"max_height": 720}), [11, [["max_height:720", "720p"]]])
+        self.assertEqual(chosen({"max_kbps": 2500}), [12, [["max_kbps:2500", "2.5 Mbps"]]])
+        self.assertIn("quality: d.quality,", src)
+
     def test_cards_have_priority_arrows(self):
         html = self.provider_card(self.fc_provider())
         self.assertIn('data-act="up" aria-label="Move FastChannels up in Auto-match priority"', html)

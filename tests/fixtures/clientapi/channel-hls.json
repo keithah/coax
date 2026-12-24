@@ -12,6 +12,7 @@
     {
       "kind": "hls",
       "url": "http://coax:7780/stream/u4.m3u8",
+      "limit_url": "http://coax:7780/stream/u4.ts",
       "is_realtime": true
     }
   ]

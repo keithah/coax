@@ -49,6 +49,7 @@ log = logging.getLogger("coax.hub")
 
 READ_SIZE = 64 * 1024
 from app import USER_AGENT
+from app.engine import quality
 from app.guide import _url_logins
 ENGINE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine")
 RESTART_WINDOW = 600.0     # restarts within this window make the next one wait longer
@@ -217,6 +218,10 @@ EVENT_RULES = [
     (_r(r"recording: (.+) extended by (\d+)s"), "recording", "ok",
      lambda m: "Recording %s extended by %ss" % (m.group(1)[:40], m.group(2))),
     (_r(r"viewer buffer: (\d+) viewers"), "viewers", "info", lambda m: "%s viewers; new viewer given a head start" % m.group(1)),
+    (_r(r"the viewer's connection is slow; now (.+)$"), "speed", "warn",
+     lambda m: "The viewer's connection could not keep up; now %s" % m.group(1)),
+    (_r(r"the viewer's connection is keeping up; now (.+)$"), "speed", "ok",
+     lambda m: "The viewer's connection keeps up; now %s" % m.group(1)),
     (_r(r"transcoding with (.+)$"), "transcode", "info", lambda m: "Transcoding with %s" % m.group(1)),
     (_r(r"resuming after an engine restart"), "restart", "info", "Resumed after an engine restart"),
 ]
@@ -238,14 +243,15 @@ def _clock(cfg, epoch):
         return time.strftime("%H:%M", time.localtime(epoch))
 
 
-def _tc_preset(cfg, provider):
+def _tc_preset(cfg, provider, limit=None):
     """The transcode preset a session on this provider plays with: the global preset when transcoding
-    is on; else "1080p60" (the recommended preset) when the provider has "Transcode on input" on;
-    else None (passthrough). One decision, used at tune, at every spawn and on the Status card."""
+    is on; else "1080p60" (the recommended preset) when the provider has "Transcode on input" on, or the
+    session a quality limit; else None (passthrough). One decision, used at tune, at every spawn and on
+    the Status card."""
     glob = str((cfg or {}).get("transcode") or "off").strip().lower()
     if glob != "off":
         return glob
-    return "1080p60" if (provider or {}).get("transcode_input") is True else None
+    return "1080p60" if limit or (provider or {}).get("transcode_input") is True else None
 
 
 def _is_uhd(provider_id, stream):
@@ -348,6 +354,8 @@ class Session:
         self.had_video = False      # real video has reached the DVR at least once
         self.no_video = 0.0         # seconds the engine has sent none; not the time the DVR takes to read
         self.tc_preset = _tc_preset(hub._config(), provider)   # the preset this session's engine transcodes with (None = passthrough)
+        self.limit = None           # (max height, max kbps) of this connection for good, 0 for one not set (limit_to)
+        self.quality = None         # with a limit: the step the engine last said it sends, "720p60, 4.5 Mbps"
         self.spawned_at = time.monotonic()
         self.instance = 0           # 0 for the first session of this channel, 1 for a second one, ...
         self.proc = None
@@ -361,6 +369,12 @@ class Session:
         self.on_air = False        # True between the tune and the end of the session: a live stream on this route
         self._lock = threading.Lock()  # guards proc and closed
 
+    def limit_to(self, limit):
+        """Hold this connection to a quality limit, before its engine starts. It is transcoded then, whatever Settings
+        say, and the engine picks the step the viewer can keep up with (app/engine/quality.py)."""
+        self.limit = limit
+        self.tc_preset = self.tc_preset or _tc_preset({}, None, limit)
+
     # -- engine process ---------------------------------------------------------
 
     def _spawn(self):
@@ -372,11 +386,15 @@ class Session:
         # switch to another provider re-decides; the engine reads it over the config file's preset.
         cfg_now = self.hub._config()
         prov_now = next((p for p in cfg_now.get("providers") or [] if str(p.get("id")) == str(self.provider_id)), None)
-        self.tc_preset = _tc_preset(cfg_now, prov_now or {})
+        self.tc_preset = _tc_preset(cfg_now, prov_now or {}, self.limit)
         if self.tc_preset:
             env["COAX_TRANSCODE"] = self.tc_preset
         else:
             env.pop("COAX_TRANSCODE", None)
+        if self.limit:
+            env["COAX_LIMIT"] = quality.text(*self.limit)
+        else:
+            env.pop("COAX_LIMIT", None)
         # Two DVR connections can run the same channel at once; keep their engine state files
         # apart. The first session keeps the plain names (so files do not pile up in /tmp).
         env["COAX_SESSION"] = "~%d" % self.instance if self.instance else ""
@@ -462,6 +480,9 @@ class Session:
         m = re.search(r"transcoding with (.+)$", line)
         if m:
             self.encoder = m.group(1).strip()
+        m = re.search(r"\] quality: (.+)$", line)
+        if m:
+            self.quality = m.group(1)
 
     def _watch(self, line):
         """Pick transcode and real-time state out of the engine's log lines (display only)."""
@@ -2627,7 +2648,7 @@ class Hub:
                 "line_id": s.line_id, "line": s.line_name, "stream_id": s.stream_id,
                 "uptime": round(now - s.started_at, 1), "bytes": s.bytes_out,
                 "bitrate_bps": int(s.bytes_out * 8 / up), "restarts": len(s.restarts),
-                "transcode": {"on": bool(s.encoder), "profile": getattr(s, "tc_preset", None) or (self._config().get("transcode") or "off"),
+                "transcode": {"on": bool(s.encoder), "profile": getattr(s, "quality", None) or getattr(s, "tc_preset", None) or (self._config().get("transcode") or "off"),
                               "encoder": s.encoder},
                 "speed": {"slow": s.slow, "since": s.slow_since,
                           "reserve": self._live_reserve(s) if self._live_reserve(s) is not None else s.reserve,

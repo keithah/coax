@@ -257,6 +257,7 @@ class ChannelTests(ClientApiCase, PvrChannelsCase):
 
     def test_lineups_and_capabilities(self):
         self.assertAnswer(self.ask("GET", "/lineups", self.token)[1], "lineups")
+        self.mutate(lambda cfg: cfg.update(quality={"home": None, "away": {"max_kbps": 4000}}))
         answer = self.ask("GET", "/capabilities", self.token)[1]
         self.assertEqual(answer, self.fixture("capabilities"))
 

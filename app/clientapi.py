@@ -100,6 +100,9 @@ def server_info(server_id, cfg, accounts, tunnel):
             "remote_url": state["url"] if state.get("state") == "connected" else ""}
 
 
-def capabilities(cfg, catalogs):
+def capabilities(cfg, catalogs, place):
+    """place: "home" or "away", where the caller is now."""
+    limits = cfg.get("quality") or {}
     return dict(pvr.capabilities(cfg, catalogs=catalogs), roles=True, profiles=True, link=True,
-                hls_everywhere=False, abr=False)
+                hls_everywhere=False, abr=False,
+                quality={"now": place, "home": limits.get("home"), "away": limits.get("away")})
