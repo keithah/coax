@@ -261,6 +261,19 @@ class RelimitTests(HubLimitTests):
         self.assertTrue(wait_for(lambda: len(envs) == 3))
         self.assertEqual(envs[2]["COAX_LIMIT"], "0:900")
 
+    def test_a_message_never_outlives_its_engine(self):
+        """A freeze found first: the next crash is a crash, not a change by hand."""
+        with mock.patch.object(hubmod, "STALL_TIMEOUT", 0.5):
+            cfg = config([provider("p1", 1)], [channel(1, [("p1", "a")])])
+            hub = hubmod.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=EngineCommand("--freeze-after", "0.2"))
+            s = hub.open("uuid-1", "ip", "ua")
+            self.addCleanup(s.close)
+            Reader(s).start()
+            self.assertTrue(wait_for(lambda: s.had_video))
+            s.limit_msg = s.switch_msg = "by hand"
+            self.assertTrue(wait_for(lambda: s.spawns == 2))
+        self.assertEqual((s.limit_msg, s.switch_msg, len(s.restarts)), (None, None, 1))
+
     def test_two_saves_at_once(self):
         """The second finds the unlimited engine still there, dying: only its successor can take a limit."""
         hub, s, _r, envs = self.play(None, transcode="off")

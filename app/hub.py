@@ -776,11 +776,11 @@ class Session:
                     self.event("failover", self.switch_msg, "warn")
                 if self.limit_msg:
                     self.event("speed", self.limit_msg)
-                self.switch_msg = self.limit_msg = None
                 hand = True   # chosen by hand, not a crash: start the new stream at once
             else:
                 log.warning("[%s] engine exited (code %s); restarting it on the same line", self.name, code)
                 self.event("restart", "Engine stopped (code %s); restarted on the same line" % code, "warn")
+            self.switch_msg = self.limit_msg = None      # said, or overtaken by a freeze: never for a later crash
             if self._pos:   # finish the packet the old engine left half-written
                 pad = b"\xff" * (188 - self._pos)
                 self._pos = 0
