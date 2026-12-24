@@ -133,7 +133,7 @@ def reason(lines, source, channel_id):
         tag, text = tagged[1], tagged[2]
         if tag == "browser-proxy" and text.startswith(source + " "):
             tag, text = source, text[len(source) + 1:]
-        match = proxied.fullmatch(text) if _source_of(tag) == source else None
+        match = proxied.fullmatch(text) if _source_of(tag) == _source_of(source) else None
         if match and not re.search(r"\b(?:segment|key)\b", match[1]):
             found = match[1].strip(), match[2] or match[3] or ""
     if not found:

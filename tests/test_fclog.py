@@ -114,6 +114,10 @@ class ReasonTests(unittest.TestCase):
     def reason(self, *lines, source="fubo", cid="abc"):
         return fclog.reason(list(lines), source, cid)
 
+    def test_a_source_with_a_hyphen_in_its_name(self):
+        said = row("[lg-channels-proxy] resolve failed for abc: HTTP 403", "WARNING")
+        self.assertEqual(self.reason(asked(source="lg-channels"), said, source="lg-channels"), http(403))
+
     def test_a_cause_of_the_table(self):
         for why, want in STREAM + ANY:
             self.assertEqual(self.reason(asked(), failed(why)), want, why)
@@ -317,7 +321,7 @@ class TimelineTests(unittest.TestCase):
         self.session._watch("[hlsloop stream] %s [ref %s]" % (text, self.ref(sid, pid)))
 
     def said(self):
-        return [e["text"] for e in self.session.events if e["text"].startswith("FastChannels ")]
+        return [e["text"] for e in self.session.events if ": FastChannels " in e["text"]]
 
     def idle(self):
         return wait_for(lambda: not self.hub._fc_asking)
@@ -326,7 +330,7 @@ class TimelineTests(unittest.TestCase):
         with mock.patch.object(fastchannels, "failure_reason", return_value=GONE) as ask:
             self.fail("7")
             self.assertTrue(wait_for(self.said))
-            self.assertEqual(self.said(), [GONE])
+            self.assertEqual(self.said(), ["Stream 7: " + GONE])
             self.assertEqual(ask.call_args.args[1], "7")
             self.idle()
             self.fail("8", text="backup stream 2 of 3 is not answering; not trying it again for 60s")
@@ -339,6 +343,16 @@ class TimelineTests(unittest.TestCase):
 
     def test_a_channel_without_a_backup(self):
         with mock.patch.object(fastchannels, "failure_reason", return_value=GONE) as ask:
+            self.session._watch("[hlsloop stream] feed unreachable for 9s; no backup stream on this channel, so staying on "
+                                "this feed")
+            self.assertTrue(wait_for(self.said))
+            self.assertEqual(ask.call_args.args[1], "7")
+
+    def test_the_failed_stream_is_asked_about_when_the_switch_is_quicker(self):
+        def switched(session, charge=False):
+            session.cur_key = ("p1", "9")
+        with mock.patch.object(fastchannels, "failure_reason", return_value=GONE) as ask, \
+                mock.patch.object(self.hub, "_engine_stuck", side_effect=switched):
             self.session._watch("[hlsloop stream] feed unreachable for 9s; no backup stream on this channel, so staying on "
                                 "this feed")
             self.assertTrue(wait_for(self.said))

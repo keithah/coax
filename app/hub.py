@@ -504,12 +504,12 @@ class Session:
         if "no backup stream" in line and "staying on this feed" in line:
             # The engine wants to fail over and has no stream left it can play itself: the hub may have one of the
             # other format (or, for MPEG-TS, on another route), which needs a new engine.
-            self.stuck_on = self.cur_key
+            self.stuck_on = failed = self.cur_key
             # "On this channel": the engine logged no failed line (that line charges a stream), so a switch charges it.
             charge = "on this channel" in line and not self.stuck_free
             self.stuck_free = False
             self.hub._engine_stuck(self, charge)
-            self.hub._ask_fastchannels(self, self.cur_key)   # the only failure line of a channel without a backup
+            self.hub._ask_fastchannels(self, failed)   # the only failure line of a channel without a backup
         m = REF.search(line)
         if m:
             if "switching to stream" in line:
@@ -1374,7 +1374,7 @@ class Hub:
                 from app.providers import fastchannels
                 reason = fastchannels.failure_reason(provider, key[1])
                 if reason and not session.closed:
-                    session.event("error", reason, "warn")
+                    session.event("error", "Stream %s: %s" % (key[1], reason), "warn")   # it can be a backup's
             except Exception as exc:  # noqa: BLE001 - an older FastChannels, or one that is down: nothing to show
                 log.debug("FastChannels' log was not read: %s", type(exc).__name__)
             finally:
