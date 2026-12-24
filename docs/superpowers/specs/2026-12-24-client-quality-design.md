@@ -40,7 +40,11 @@ Transcode, "Quality limits for coax's apps": one choice for Home and one for Awa
 
 From the limit downward: heights 1080, 720, 540, 480, 360 with total bitrates of about 8, 4.5, 2.5, 1.5 and 0.8 Mbps, each
 cut to the limit; 30 fps (25 for 25/50 Hz presets) under 3 Mbps. Down soon after the viewer falls behind, up only after a
-calm minute, longer after an attempt that failed. Hysteresis as in lesson 30. Sound: AAC stereo at 128k or less under 3 Mbps, else as Settings says when it fits the limit.
+calm minute, longer after an attempt that failed. Hysteresis as in lesson 30. Only size, frame rate
+and bitrates change at a step. The sound's codec, channel layout and sample rate are chosen once, when the connection
+starts, and hold for all of it (failover, hand switch, retune and engine respawn too): a change from AC-3 to AAC froze the
+player for about 11 s. With the Dolby Digital 5.1 setting on and a limit of 3 Mbps or more (or a height of 720 or more),
+AC-3 5.1, its bitrate falling with the steps: 640k, 384k, 192k. Otherwise AAC stereo, 192k falling to 96k.
 
 ## Not in this change
 
