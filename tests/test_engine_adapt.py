@@ -505,7 +505,7 @@ class GoneTest(unittest.TestCase):
                           e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
                           FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
                           BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
-                          RLOW=5, QUIET=5, COLDT=10, cold_empty=lambda *args: False)
+                          RLOW=5, QUIET=5, COLDT=10, SEGSTORE="", cold_empty=lambda *args: False)
                 exec(compile(test, name, "exec"), ns)
                 handoff.assert_called_once()
                 ns["time"].sleep.assert_not_called()
@@ -535,12 +535,12 @@ class GoneTest(unittest.TestCase):
         failure = OSError("HTTP error")
         consts = extract("hlsloop", {"BUSY", "COLDT"}, {})
 
-        def run(sent, status=404, e0=None):
+        def run(sent, status=404, e0=None, serving=""):
             failure.response = SimpleNamespace(status_code=status, headers={}) if status else None
             handoff = Mock()
             ns = dict(failure=failure, gone_streak=0, handoff=handoff, mono=lambda: 1, e0=e0, got=1, err=0,
                       stalled=False, DEADT=60, cushlim=lambda: 30, Qs=[0], wlead=0, time=Mock(),
-                      log=Mock(), inc=Mock(), SV=[sent], cold_empty=lambda *args: False, **consts)
+                      log=Mock(), inc=Mock(), SV=[sent], SEGSTORE=serving, cold_empty=lambda *args: False, **consts)
             exec(compile(test, "hlsloop", "exec"), ns)
             return handoff, ns
 
@@ -557,6 +557,9 @@ class GoneTest(unittest.TestCase):
         run(False, 500, late)[0].assert_called_once_with("feed unreachable for 11s")
         run(False, 403, late)[0].assert_called_once()
         run(True, 500, late)[0].assert_not_called()            # after video: the usual clock
+        # A serving session never sets SV (put() returns first), so it keeps the usual clock throughout.
+        run(False, 404, serving="/segs")[0].assert_not_called()
+        run(False, 500, late, serving="/segs")[0].assert_not_called()
         # The line's own answers say nothing about the stream, and neither does no answer at all.
         for status in (429, 503, 509, 407, 0):
             run(False, status, late)[0].assert_not_called()

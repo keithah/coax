@@ -2412,8 +2412,9 @@ while not gone():
         # to keep, so no waiting out the clock (41 s of keepalive beside a working backup, Dec 25, 2026).
         # Any other HTTP error gets COLDT of retries first (FastChannels' HTTP 500 at the tune, Dec 11). Not a busy
         # answer or a proxy error, which are the line's, and not a failed connection, which names no stream.
-        nf = c == 404 and not SV[0]
-        nf = nf or (not SV[0] and c >= 400 and c != 407 and c not in BUSY and mono() - e0 > COLDT)
+        # Not on a serving session (SEGSTORE): put() never sets SV there, so "before the first video" cannot be told.
+        cold = not SV[0] and not SEGSTORE
+        nf = cold and (c == 404 or (c >= 400 and c != 407 and c not in BUSY and mono() - e0 > COLDT))
         if c == 410 or nf or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
             handoff("HTTP 410 Gone" if c == 410 else "HTTP 404 Not Found" if nf and c == 404 else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
