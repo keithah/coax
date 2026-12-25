@@ -1799,6 +1799,8 @@ async function save() {
   const access = {}, was = accessOf(cfg);
   if (d.signin_home !== was.signin_home) access.require_signin_at_home = d.signin_home;
   if (d.home_admin !== was.home_admin) access.home_device_admin = d.home_admin;
+  const choices = $$("[data-quality]", root);
+  for (const c of choices) c.disabled = true;   // they show the saved limits after this: one picked meanwhile would be lost
   try {
     cfg = await api.putConfig({
       server: { base_url: d.base_url.replace(/\/+$/, ""), port: d.port },
@@ -1873,6 +1875,7 @@ async function save() {
     if (tab === "guide" || tab === "outputs") loadGuide();   // else it is read when the tab opens; outputs: the Plex guide card
     toast("Settings saved", cfg?.server?.port && cfg.server.port !== location.port * 1 && location.port ? "Restart coax for a port change to take effect." : "", "ok");
   } catch (e) { toastError("Could not save settings", e); }
+  finally { for (const c of choices) c.disabled = false; }
 }
 
 // ---------- Auto-match region and backups ----------

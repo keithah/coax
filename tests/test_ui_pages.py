@@ -360,13 +360,15 @@ console.log(JSON.stringify(toChannels));""" % line
         part = lambda first: re.search(r"^%s.*?^}\n" % re.escape(first), src, re.S | re.M).group(0)
         got = run("""
             const root = null, none = () => {}, stored = { home: null, away: null }, sent = [], selects = { home: {}, away: {} };
-            const $ = (q) => selects[/quality="(.*)"/.exec(q)?.[1]] || null, $$ = () => [];
+            const $ = (q) => selects[/quality="(.*)"/.exec(q)?.[1]] || null, $$ = (q) => q === "[data-quality]" ? Object.values(selects) : [];
             const esc = String, can = () => true, toast = none, keyHint = none, keySaved = none, jfKeySaved = none, jfSignedIn = none;
             const [invalidate, reloadDvrAdminIfDestChanged, drawSave, loadPlexStatus, loadJellyfinStatus, loadEmbyStatus, drawGuide] = Array(7).fill(none);
             const warnAt = (...x) => { throw new Error(x.join()); }, toastError = (_t, e) => { throw e; }, location = { port: "" };
             const config = () => ({ plex_available: false, quality: structuredClone(stored) });
-            const api = { putConfig: async (body) => { sent.push(body.quality); Object.assign(stored, body.quality); return config(); } };
-            let cfg = config(), dirty, savedPlex, tab = "";
+            const api = { putConfig: async (body) => { sent.push(body.quality); locked.push(selects.home.disabled && selects.away.disabled);
+              if (fail) throw new Error("refused"); Object.assign(stored, body.quality); return config(); } };
+            let cfg = config(), dirty, savedPlex, tab = "", fail = false;
+            const locked = [];
             """ + re.search(r"^const fixUrl = .*?^}\n", src, re.S | re.M).group(0)
             + "".join(part("function %s(" % f) for f in ("sourceOut", "accessOf", "qualityOf")) + part("const QUALITY = ") + part("async function save(") + """
             const page = { base_url: "http://192.168.1.5:7780", dvr: "", xmltv_sources: [], regions: [], zap2it: [], backups: {}, egress: {},
@@ -381,9 +383,12 @@ console.log(JSON.stringify(toChannels));""" % line
               await save();                                        // nothing changed here
               draft.quality.away = null;
               await save();
-              console.log(JSON.stringify({ sent, stored, shown }));
+              fail = true;
+              await save().catch(() => {});
+              console.log(JSON.stringify({ sent, stored, shown, locked, open: !selects.home.disabled && !selects.away.disabled }));
             })();""")
-        self.assertEqual(got["sent"], [{"home": {"max_height": 720}}, {}, {"away": None}])
+        self.assertEqual(got["sent"], [{"home": {"max_height": 720}}, {}, {"away": None}, {}])
+        self.assertEqual((got["locked"], got["open"]), ([True] * 4, True))     # no choice is lost to the answer
         self.assertEqual(got["stored"], {"home": {"max_height": 480}, "away": None})
         self.assertEqual((got["shown"]["home"], got["shown"]["away"]), ({"max_height": 720}, {"max_kbps": 4000}))
         self.assertIn('value="max_kbps:4000" selected', got["shown"]["away_shown"])
@@ -1530,7 +1535,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
                  " transcode: 'off', backups: {}, thesportsdb_key: '', thesportsdb_clear: false, egress: { endpoints: [] },"
                  " plex: { port: 32499 }, jellyfin: { folder: '', jellyfin_folder: '' }, emby: { folder: '', emby_folder: '' }, quality: {} };"
                  "const api = { putConfig: async (b) => ({ server: b.server }) };"
-                 "const $ = () => null; const noop = () => {};"
+                 "const $ = () => null, $$ = () => []; const noop = () => {};"
                  "const invalidate = noop, drawSave = noop, toast = noop, loadPlexStatus = noop, loadJellyfinStatus = noop,"
                  " reloadDvrAdminIfDestChanged = noop,"
                  " loadEmbyStatus = noop, tsdbClearHtml = () => '', keyHint = () => '', keySaved = () => false,"
@@ -1566,7 +1571,7 @@ const api = { users: async () => answer() };
         before = re.search(r"^  const access = \{\}.*?(?=^  try \{)", js, re.S | re.M).group(0)
         after = re.search(r"^    Object\.assign\(d, accessOf\(cfg\)\);.*?(?=^    savedPlex = )", js, re.S | re.M).group(0)
         self.assertRegex(js, r"(?m)^      access,$")
-        got = run(fn + """const root = {}, boxes = {}, $ = (sel) => (boxes[sel] ||= {}), out = [];
+        got = run(fn + """const root = {}, boxes = {}, $ = (sel) => (boxes[sel] ||= {}), $$ = () => [], out = [];
 const saved = (signin, admin) => ({ access: { require_signin_at_home: signin, home_device_admin: admin } });
 for (const [shown, click, answer] of [[{}, {}, saved(true, false)], [{}, { signin_home: true }, saved(true, true)],
      [{}, { signin_home: true, home_admin: false }, saved(true, false)], [saved(true, false), { home_admin: true }, saved(true, true)]]) {
