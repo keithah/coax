@@ -908,6 +908,39 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(stored, want)
         self.assertEqual(self.previews()[0]["query"], {"detect": "0"})
 
+    # -- FairPlay, asked at tune time -----------------------------------------------------------------------------
+
+    def fairplay_preview(self, channel, preview_url="https://cdn.example/live/master.m3u8"):
+        body = {"channel": channel, "play_url": preview_url, "preview_url": preview_url}
+        self.fake.set(self.PATH, (200, {"Content-Type": "application/json"}, json.dumps(body).encode()))
+        return fastchannels.fairplay(self.provider, "2709")
+
+    def test_fairplay_hands_on_the_service_urls_and_keeps_nothing(self):
+        got = self.fairplay_preview({
+            "license_type": "fairplay", "license_url": "https://lic.example/fps", "server_certificate": "Q0VSVA==",
+            "license_headers": {"Authorization": "Bearer t"}, "req_data": "e0NIQS1CNjR9", "content_id": "{SKD-HOST}",
+            "unwrapper": "json,base64", "unwrapper_params": {"path_data": "licenseData/0"}, "name": "A&E"})
+        self.assertEqual(got, ("https://cdn.example/live/master.m3u8", {
+            "license_url": "https://lic.example/fps", "server_certificate": "Q0VSVA==",
+            "license_headers": {"Authorization": "Bearer t"}, "req_data": "e0NIQS1CNjR9", "content_id": "{SKD-HOST}",
+            "unwrapper": "json,base64", "unwrapper_params": {"path_data": "licenseData/0"}}))
+        self.assertEqual(self.previews()[0]["query"], {"detect": "0", "fairplay": "1"})
+        self.assertEqual(fastchannels.load_state("p9")["resolved"], {})
+
+    def test_fairplay_through_the_fc_proxy_gets_absolute_urls(self):
+        manifest, drm = self.fairplay_preview({
+            "license_type": "fairplay", "license_url": self.fake.url + "/play/peacock/fairplay/license?channel_id=7",
+            "server_certificate_url": "/play/peacock/fairplay/certificate?channel_id=7"},
+            preview_url="/play/peacock/7/fairplay.m3u8")
+        self.assertEqual(manifest, self.fake.url + "/play/peacock/7/fairplay.m3u8")
+        self.assertEqual(drm, {
+            "license_url": self.fake.url + "/play/peacock/fairplay/license?channel_id=7",
+            "server_certificate_url": self.fake.url + "/play/peacock/fairplay/certificate?channel_id=7"})
+
+    def test_no_fairplay_for_a_channel_is_none(self):
+        self.assertIsNone(self.fairplay_preview({"license_url": "/play/x/license", "name": "Widevine only"}))
+        self.assertIsNone(self.fairplay_preview({"license_type": "fairplay", "license_url": "https://lic.example"}))
+
     # -- Kodi handoff capture (Plan A Task 5): raw preview fields, never a guessed type ----------------------------
 
     DRM_M3U8 = ('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="https://lic.example/x",KEYID=0x1\n'

@@ -1214,6 +1214,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/pvr/v1/lineups", "h_pvr_lineups"),
         ("GET", r"/pvr/v1/lineups/([A-Za-z0-9_-]+)/channels", "h_pvr_channels"),
         ("GET", r"/pvr/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_pvr_epg"),
+        ("GET", r"/pvr/v1/lineups/([A-Za-z0-9_-]+)/channels/(\d+)/stream", "h_pvr_stream"),
         ("GET", r"/pvr/v1/capabilities", "h_pvr_capabilities"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.ts", "h_stream"),
         ("GET", r"/stream/([A-Za-z0-9-]+)\.m3u8", "h_stream_master"),
@@ -1982,6 +1983,19 @@ class Handler(BaseHTTPRequestHandler):
             cfg = self.app.with_provider_numbers(cfg)
         return lazy("app.pvr").channels(cfg, lineup_id, catalog_lookup=self._pvr_catalog_stream,
                                         output=lazy("app.guide.output"))
+
+    def h_pvr_stream(self, lineup_id, uid):
+        cfg = self.app.store.get()
+        lineup = find_lineup(cfg, lineup_id)   # 404 for unknown lineup
+        if not (cfg["server"].get("base_url") or "").strip():
+            raise ApiError(409, "Set the Base URL in coax Settings first")
+        if lineup.get("sort") == "provider":   # the same _pnum injection lineup_m3u applies
+            cfg = self.app.with_provider_numbers(cfg)
+        desc = lazy("app.pvr").tune(cfg, lineup_id, int(uid), drm=(self.query.get("drm") or "").strip().lower(),
+                                    catalog_lookup=self._pvr_catalog_stream, output=lazy("app.guide.output"))
+        if desc is None:
+            raise not_found("unknown channel %s" % uid)
+        return desc
 
     def h_pvr_epg(self, lineup_id):
         cfg = self.app.store.get()

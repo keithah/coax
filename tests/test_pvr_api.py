@@ -17,6 +17,7 @@ from app.guide import index as guide_index
 from app.guide import output as real_output
 from app.providers import stream_format as real_stream_format
 import app.providers as real_providers_pkg
+from app.providers import fastchannels as real_fastchannels   # imported before the stubs go in
 
 PATHS = ("/pvr/v1/lineups", "/pvr/v1/lineups/main/channels", "/pvr/v1/lineups/main/epg",
          "/pvr/v1/capabilities")
@@ -334,6 +335,62 @@ class PvrLineupsTests(PvrChannelsCase):
         one = next(c for c in after if c["name"] == "Example HD")
         self.assertEqual(one["uid"], uid_before["Example HD"])
         self.assertEqual(one["number"], "9.1")
+
+
+class PvrTuneTests(PvrChannelsCase):
+    """GET /pvr/v1/lineups/<id>/channels/<uid>/stream: the stream object at tune time."""
+
+    FOUND = ("https://cdn.example/live/master.m3u8",
+             {"license_url": "https://lic.example/fps", "server_certificate": "Q0VSVA==",
+              "license_headers": {"Authorization": "Bearer t"}, "req_data": "e0NIQS1CNjR9",
+              "unwrapper": "json,base64", "unwrapper_params": {"path_data": "licenseData/0"}})
+
+    def stream(self, uid, drm=None, lineup="main"):
+        path = "/pvr/v1/lineups/%s/channels/%s/stream" % (lineup, uid)
+        status, data, _res = self.request("GET", path + ("?drm=%s" % drm if drm else ""))
+        return status, data
+
+    def fc_channel(self):
+        self.add_fc_provider_with_catalog([{"stream_id": "9", "name": "FC One"}])
+        self.add_fc_channel_ref()
+
+    def test_plain_tune_is_the_listed_stream(self):
+        status, data = self.stream(1)
+        self.assertEqual(status, 200)
+        self.assertEqual(data, self.channels()[1][0]["stream"])
+
+    def test_unknown_channel_and_lineup_are_404(self):
+        self.assertEqual(self.stream(77)[0], 404)
+        self.assertEqual(self.stream(1, lineup="nope")[0], 404)
+
+    def test_fairplay_tune_asks_fastchannels_now(self):
+        self.fc_channel()
+        with mock.patch.object(real_fastchannels, "fairplay", return_value=self.FOUND) as ask:
+            status, data = self.stream(3, drm="fairplay")
+        self.assertEqual(status, 200)
+        self.assertEqual(ask.call_args[0][1], "9")
+        self.assertEqual(data, {
+            "kind": "hls", "url": "https://cdn.example/live/master.m3u8", "is_realtime": True,
+            "drm": {"type": "fairplay", "key_system": "com.apple.fps", "license_url": "https://lic.example/fps",
+                    "server_certificate": "Q0VSVA==", "req_data": "e0NIQS1CNjR9", "unwrapper": "json,base64",
+                    "license_headers": {"Authorization": "Bearer t"},
+                    "unwrapper_params": {"path_data": "licenseData/0"}}})
+
+    def test_fairplay_is_only_asked_for_when_the_player_says_so(self):
+        self.fc_channel()
+        with mock.patch.object(real_fastchannels, "fairplay", return_value=self.FOUND) as ask:
+            status, data = self.stream(3)
+            self.assertEqual(self.stream(1, drm="fairplay")[1]["kind"], "ts")   # not a FastChannels channel
+        self.assertEqual(ask.call_count, 0)
+        self.assertEqual((status, data["kind"]), (200, "ts"))
+
+    def test_no_fairplay_or_a_failed_ask_serves_the_ordinary_stream(self):
+        self.fc_channel()
+        for answer in ({"return_value": None}, {"side_effect": RuntimeError("FC is down")}):
+            with mock.patch.object(real_fastchannels, "fairplay", **answer):
+                status, data = self.stream(3, drm="fairplay")
+            self.assertEqual((status, data), (200, {"kind": "ts", "url": "http://coax:7780/stream/u3.ts",
+                                                    "is_realtime": True}))
 
 
 class PvrPureChannelsTests(unittest.TestCase):

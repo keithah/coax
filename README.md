@@ -3255,6 +3255,12 @@ one addon instance is one coax lineup):
   typed `stream` (`kind` `ts`, `hls` or `dash`; clear streams use the coax `/stream/<uuid>.ts` or `.m3u8` URL from the
   Base URL, which must be set for this endpoint, and complete DRM streams carry the provider's manifest and license)
   plus a flat `stream_url` mirror. Unknown lineup: 404; disabled lineup: `[]`. The Kodi output switch off returns `[]`.
+- `GET /pvr/v1/lineups/<id>/channels/<uid>/stream` — one channel's `stream` at the moment it is tuned: the same
+  object the channel list carries. With `?drm=fairplay` (the addon sends it on Apple devices, where Kodi can play
+  FairPlay), a channel from a FastChannels provider gets that service's FairPlay HLS with its license URL,
+  certificate and request templates, asked from FastChannels for this tune; that data lasts minutes, so it is
+  never in the channel list. No FairPlay for the channel, or FastChannels not answering within 10 seconds: the
+  ordinary stream. Unknown lineup or channel: 404.
 - `GET /pvr/v1/lineups/<id>/epg?channel=<uid>&start=<epoch>&end=<epoch>` — windowed guide programmes from coax's
   indexes. Omitted bounds default to `[now−3h, now+3d)`; the window can be at most 14 days.
 - `GET /pvr/v1/capabilities` — `{"recorder":"none","recordings":false,"timers":false,"drm":<bool>}`: no recordings

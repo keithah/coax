@@ -2,8 +2,9 @@
 
 Read-only JSON for the pvr.coax addon: lineups, channels (numbers/groups verbatim from
 app.guide.output, so they cannot drift from the M3U), windowed EPG from the guide indexes
-(Browser.programmes) and capabilities. No network reads happen here: catalog data comes
-through the caller's lookup (the server's CatalogCache, fed from the on-disk catalogs).
+(Browser.programmes) and capabilities. Catalog data comes through the caller's lookup (the
+server's CatalogCache, fed from the on-disk catalogs). The one network read is tune()'s: a
+FairPlay player's tune asks FastChannels for license data that only lasts minutes.
 """
 
 import datetime
@@ -152,6 +153,59 @@ def stream_desc(cfg, lineup_id, ch, base_url, catalog_lookup=None, direct_hls=No
     # Step 3 (default): coax's MPEG-TS stream - including bridged FastChannels channels, whose
     # bridge-clear HLS the hub tunes on the bridge line (no drm block: nothing to decrypt).
     return {"kind": "ts", "url": "%s/stream/%s.ts" % (base, uuid), "is_realtime": True}
+
+
+# How long a tune waits for FastChannels to open a FairPlay session before the channel's ordinary stream is
+# served instead.
+FAIRPLAY_DEADLINE = 10.0   # under the add-on's 15 s request timeout
+FAIRPLAY_TEXT = ("server_certificate", "server_certificate_url", "req_data", "content_id", "wrapper", "unwrapper")
+
+
+def _fairplay_desc(cfg, ch, fairplay):
+    """A FairPlay HLS stream object for the channel, asked from its FastChannels provider now, or None."""
+    ref, providers = _main_ref(cfg, ch)
+    provider = providers.get(ref.get("provider")) if ref is not None else None
+    if provider is None or provider.get("type") != "fastchannels":
+        return None
+    try:
+        if fairplay is None:
+            fairplay = importlib.import_module("app.providers.fastchannels").fairplay
+        found = fairplay(provider, ref.get("stream_id"), deadline=time.monotonic() + FAIRPLAY_DEADLINE)
+    except Exception as exc:  # noqa: BLE001 - FC down or slow: the ordinary stream still plays
+        log.warning("pvr: FairPlay lookup failed for channel %s: %s", ch.get("id"), exc)
+        return None
+    if not found:
+        return None
+    manifest, fields = found
+    wire = {"type": "fairplay", "key_system": "com.apple.fps", "license_url": str(fields["license_url"])}
+    for key in FAIRPLAY_TEXT:
+        if fields.get(key):
+            wire[key] = str(fields[key])
+    for key in ("license_headers", "unwrapper_params"):
+        if isinstance(fields.get(key), dict) and fields[key]:
+            wire[key] = {str(k): str(v) for k, v in fields[key].items()}
+    return {"kind": "hls", "url": str(manifest), "is_realtime": True, "drm": wire}
+
+
+def tune(cfg, lineup_id, uid, drm="", catalog_lookup=None, output=None, fairplay=None):
+    """The stream object for one channel at the moment it is tuned, None for a uid the lineup does not offer.
+
+    The same object channels() lists, except for a player that says it can play FairPlay (drm="fairplay",
+    Kodi on an Apple device): a channel of a FastChannels provider then gets that service's FairPlay HLS with
+    license data asked from FastChannels now. That data lasts minutes, which is why it is not in channels().
+    """
+    output = _output(output)
+    if not enabled(cfg):
+        return None
+    for ch, _number, _name in output.numbered(cfg, lineup_id):
+        if channel_uid(ch, output) != uid:
+            continue
+        if drm == "fairplay" and D_A1_APPROVED:
+            desc = _fairplay_desc(cfg, ch, fairplay)
+            if desc is not None:
+                return desc
+        return stream_desc(cfg, lineup_id, ch, _base_url(cfg), catalog_lookup=catalog_lookup, output=output)
+    return None
 
 
 def channels(cfg, lineup_id, catalog_lookup=None, output=None):

@@ -956,6 +956,47 @@ def _manifest_paired(provider, url, deadline):
     return (_PAIRED if types else _UNFETCHABLE), types, "hls"
 
 
+# The avplayer.drm license keys FC's FairPlay preview may carry beside the license URL and the certificate.
+_FAIRPLAY_TEXT = ("req_data", "content_id", "wrapper", "unwrapper")
+
+
+def fairplay(provider, fc_id, deadline=None):
+    """(manifest URL, drm fields) for playing a channel with FairPlay on an Apple device, asked from FC now, or
+    None when FC has no FairPlay for it. Nothing is kept: FC opens a playback session at the service for this
+    answer, and the URLs and tokens in it are good for minutes. The fields are the ones Kodi's AVPlayer takes:
+    license_url, license_headers, server_certificate or server_certificate_url, and the request and answer
+    templates. FC points them at the service itself where it can, at its own proxy where it cannot."""
+    fc_id = str(fc_id)
+    try:
+        path = "/api/channels/%s/preview" % quote(fc_id, safe="")
+    except UnicodeError:
+        raise ProviderError("FastChannels channel id cannot be encoded") from None
+    data = _get_json(provider, path, "FastChannels FairPlay preview", params={"detect": 0, "fairplay": 1},
+                     deadline=deadline)
+    channel = data.get("channel") if isinstance(data, dict) and isinstance(data.get("channel"), dict) else {}
+    if str(channel.get("license_type") or "").strip().lower() != "fairplay":
+        return None
+    root = base(provider)
+    manifest = data.get("preview_url") or data.get("play_url")
+    license_url = channel.get("license_url")
+    if not isinstance(manifest, str) or not manifest or not isinstance(license_url, str) or not license_url:
+        return None
+    drm = {"license_url": _abs_url(root, license_url)}
+    if isinstance(channel.get("server_certificate"), str) and channel["server_certificate"]:
+        drm["server_certificate"] = channel["server_certificate"]
+    elif isinstance(channel.get("server_certificate_url"), str) and channel["server_certificate_url"]:
+        drm["server_certificate_url"] = _abs_url(root, channel["server_certificate_url"])
+    else:
+        return None
+    for key in _FAIRPLAY_TEXT:
+        if isinstance(channel.get(key), str) and channel[key]:
+            drm[key] = channel[key]
+    for key in ("license_headers", "unwrapper_params"):
+        if isinstance(channel.get(key), dict) and channel[key]:
+            drm[key] = {str(k): str(v) for k, v in channel[key].items()}
+    return _abs_url(root, manifest), drm
+
+
 def resolve(provider, fc_id, deadline=None, gen=None):
     """Ask FC for a channel's play address and XMLTV id, and keep them in the state (not when gen, a resets() count
     from before, moved: the address is the old server's)."""
