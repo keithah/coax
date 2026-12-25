@@ -116,6 +116,10 @@ def _stands_alone(provider, body):
             if key.rpartition("}")[2] in ("media", "initialization", "sourceURL", "index", "href") \
                     and not public(urljoin(base, value)):
                 return False
+        # A clock the player asks over HTTP ("direct" holds the time itself, "ntp" names no web address).
+        if name == "UTCTiming" and (element.get("schemeIdUri") or "").startswith("urn:mpeg:dash:utc:http-") \
+                and not all(public(urljoin(base, value)) for value in (element.get("value") or "").split()):
+            return False
         return all(walk(child, base, templated) for child in element)
 
     try:

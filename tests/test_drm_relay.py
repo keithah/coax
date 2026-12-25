@@ -244,6 +244,12 @@ class RelayTests(RelayCase):
                        b'<BaseURL>/proxy/</BaseURL>'):
             self.self_served(b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">' + period % inside + b"</MPD>")
             self.assertStep(self.drm("/3/widevine/manifest"), 424, "manifest: FastChannels answered HTTP 200")
+        clock = b'<UTCTiming schemeIdUri="urn:mpeg:dash:utc:%s:2014" value="%s"/>'
+        for scheme, value, status in ((b"http-iso", b"http://192.168.1.5/clock", 424), (b"http-xsdate", b"/time", 424),
+                                      (b"http-head", b"https://8.8.8.8/a http://192.168.1.5/b", 424),
+                                      (b"http-iso", b"https://8.8.8.8/clock", 302), (b"direct", b"2026-01-01T00:00:00Z", 302)):
+            self.self_served(MPD.replace(b"<Period>", clock % (scheme, value) + b"<Period>"))
+            self.assertEqual(self.drm("/3/widevine/manifest")[0], status, (scheme, value))
         for body in (b"#EXTM3U\n", b"<html/>", b"<MPD"):
             self.self_served(body)
             self.assertStep(self.drm("/3/widevine/manifest"), 424, "manifest: FastChannels answered HTTP 200")
