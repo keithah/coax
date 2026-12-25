@@ -2415,11 +2415,15 @@ class Handler(BaseHTTPRequestHandler):
     # A relay failure answers 424, not 502: Cloudflare puts its own page over a 502, and the app never sees why.
     def h_client_drm_manifest(self, uid, system):
         channel, provider, _entry, found = self._drm_source(uid, system)
+        if self.query.get("as", "json") != "json":
+            raise bad_request("as can only be json")
         try:
             url = self.app.drm.manifest(provider, found)
         except drmrelay.RelayError as exc:
             raise ApiError(424, str(exc))
         self._drm_play(uid, channel, system)
+        if "as" in self.query:   # a page's code cannot read where a redirect leads
+            return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
 
     def h_client_drm_certificate(self, uid):

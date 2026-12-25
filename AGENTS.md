@@ -1237,7 +1237,7 @@ Stream ids, URLs and credentials never reach the browser.
   the picture. A track is read beside the engine's own connection and not counted on the line, as when players read it themselves, and has no reserve of its own: when the source stops, the picture goes on and the sound does not. Channels DVR reads the source's own track, not held back. The tracks are the main stream's, also after a failover.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
-  manifest is a 302 to a public address, never a private one. A manifest FastChannels serves itself (`manifest_own`, found
+  manifest is a 302 to a public address, never a private one (with `as=json` the address in a 200, for a page's code). A manifest FastChannels serves itself (`manifest_own`, found
   when the channel is resolved) is not relayed, so its DRM streams are not named either. Errors name the step and the status, never the answer.
   FastChannels' preview with `fairplay=1` puts FairPlay's manifest and license in the place of Widevine's, so a source with
   FairPlay is asked again without it (`fastchannels._widevine_beside`, in a sync, never in a tune, once in 7 days, or a day when it had none) and the

@@ -71,6 +71,25 @@ class RelayTests(RelayCase):
         self.assertEqual((sent["body"], sent["headers"]["Content-Type"]), (KEY_REQUEST, "application/octet-stream"))
         self.assertEqual([k for r in self.fake.requests for k in r["headers"] if k.lower() in ("authorization", "cookie")], [])
 
+    def test_the_manifest_address_as_json(self):
+        """For a page's own code, which cannot read where a redirect leads."""
+        with remote():
+            status, answer, response = self.request("GET", "/client/v1/drm/3/fairplay/manifest?as=json",
+                                                    headers={"Authorization": "Bearer " + self.token})
+            self.assertEqual((status, answer, response.getheader("Location"), response.getheader("Cache-Control")),
+                             (200, {"location": CDN}, None, "no-store"))
+            self.assertAnswer(answer, "drm-manifest")
+            self.assertEqual(self.drm("/3/fairplay/manifest?as=json", token=False)[0], 401)
+        self.assertEqual(self.fake.requests[0]["query"], {})
+        self.fake.set(FP + ".m3u8", (403, {}, b""))
+        self.assertStep(self.drm("/3/fairplay/manifest?as=json"), 424, "manifest: FastChannels answered HTTP 403")
+        self.assertStep(self.drm("/99/fairplay/manifest?as=json"), 404, "unknown channel 99")
+
+    def test_another_form_of_the_manifest_is_refused(self):
+        for value in ("", "xml", "JSON"):
+            self.assertStep(self.drm("/3/fairplay/manifest?as=" + value), 400, "as can only be json")
+        self.assertEqual((self.fake.requests, self.rows()), ([], []))
+
     def test_kodi_at_home_without_an_account(self):
         self.resolve(WIDEVINE)
         self.fake.set("/play/src/9.mpd", (302, {"Location": CDN}, b""))
@@ -325,6 +344,17 @@ class StatusTests(RelayCase):
         self.assertEqual(self.rows(), [])
         self.drm("/3/fairplay/license", KEY_REQUEST)
         self.assertLess(self.rows()[0]["seconds"], 100)   # a new play
+
+    def test_both_forms_of_the_manifest_count_the_same(self):
+        seen = []
+        for query in ("", "?as=json"):
+            self.app.drm._plays.clear()
+            audited = len(audit.read(self.store.data_dir))
+            self.drm("/3/fairplay/manifest" + query)
+            row, = self.rows()
+            seen.append({k: v for k, v in row.items() if k != "seconds"})
+            self.assertEqual(len(audit.read(self.store.data_dir)), audited)
+        self.assertEqual(seen[0], seen[1])
 
     def test_old_plays_go_without_the_status_page(self):
         drm = self.app.drm

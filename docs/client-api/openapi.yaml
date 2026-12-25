@@ -486,11 +486,27 @@ paths:
       parameters:
         - {$ref: "#/components/parameters/Uid"}
         - {$ref: "#/components/parameters/System"}
+        - name: as
+          in: query
+          schema: {type: string, enum: [json]}
+          description: |
+            `json`: the address comes in a 200 answer instead of a redirect, for a client that cannot read where a
+            redirect leads, such as code in a web page. An older server ignores it and redirects.
       responses:
+        "200":
+          description: Only with `as=json`. The address the redirect would lead to, under the same rule.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [location]
+                properties:
+                  location: {type: string}
         "302":
           description: Go to `Location`, always an address on the public internet. Do not send it the device's token.
           headers:
             Location: {schema: {type: string}}
+        "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/NoDrm"}
         "424": {$ref: "#/components/responses/DrmStep"}
