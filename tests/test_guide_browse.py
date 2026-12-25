@@ -948,6 +948,12 @@ class GridTest(GuideCase):
         self.config["channels"] = [channel(7, "Raccoon News", "p1/1", "p1/2"), channel(8, "No stream")]
         self.assertEqual({r["key"]: r["feed"] for r in self.grid()["rows"]}, {"c:7": "One - News", "c:8": ""})
 
+    def test_a_coax_channel_of_a_provider_without_a_name_reads_its_id(self):
+        self.catalog("p1", stream("1", "Raccoon News"))
+        self.config["providers"][0]["name"] = ""
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1")]
+        self.assertEqual([r["feed"] for r in self.grid()["rows"]], ["p1 - News"])
+
     def test_a_coax_channel_on_fastchannels_reads_fc(self):
         self.catalog("p1", stream("1", "Raccoon News", group="Fubo TV"))
         self.config["providers"][0]["type"] = "fastchannels"

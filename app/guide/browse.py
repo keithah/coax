@@ -1352,9 +1352,10 @@ def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False):
                                               covered) or ("", "", "")
         data = [d for _key, d, _lineup in copies]
         provider = providers.get(str(ref.get("provider"))) if ref else None
-        feed = " - ".join(part for part in (
-            "FC" if provider.get("type") == "fastchannels" else logins.text(provider.get("name")),
-            logins.text((main or {}).get("group"))) if part) if provider else ""
+        # The provider's id when it has no name, as its stream rows say.
+        named = provider and ("FC" if provider.get("type") == "fastchannels"
+                              else logins.text(provider.get("name")) or str(provider.get("id")))
+        feed = " - ".join(part for part in (named, logins.text((main or {}).get("group"))) if part) if provider else ""
         rows.append(Row(
             key="c:%s" % ch.get("id"), kind="coax", name=channel_name(ch, logins),
             number=next((str(d["number"]) for d in data if d.get("number")), str(ch.get("number") or "")),
