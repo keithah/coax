@@ -3634,7 +3634,7 @@ one account first):
 
 The token and the tunnel's own secret are kept in the config, masked in the UI and in logs. The tunnel reaches
 coax on port 7781 inside the container, which listens on 127.0.0.1 only: every request on it, except for
-the sign-in page and the files of a [client page](#client-apps), signs in (an IPTV
+what signing in itself needs and the files of a [client page](#client-apps), signs in (an IPTV
 app's Xtream Codes requests with an app password instead), wherever it comes from, and coax reads the visitor's address from the `CF-Connecting-IP` header there, and only there, for the
 Status page and the audit. With the Gluetun compose file the tunnel's connection goes through the VPN, so remote
 access is down while the VPN is.
