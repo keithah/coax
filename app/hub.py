@@ -357,6 +357,7 @@ class Session:
         self.had_video = False      # real video has reached the DVR at least once
         self.no_video = 0.0         # seconds the engine has sent none; not the time the DVR takes to read
         self.tc_preset = _tc_preset(hub._config(), provider)   # the preset this session's engine transcodes with (None = passthrough)
+        self.transcoded = False     # whether the newest engine transcodes; tc_preset can already be the next one's
         self.limit = None           # (max height, max kbps) of this connection for good, 0 for one not set (limit_to)
         self.viewer = None          # (place, limits asked for) of a /stream client, see limit_by
         self.hls_viewers = {}       # the same of those who read it as HLS: when each last asked
@@ -395,7 +396,7 @@ class Session:
             if limit == self.limit:
                 return
             had, proc = self.limit, self.proc
-            end = not had and self.had_video and not self._same_codecs(limit)
+            end = self.had_video and not self._same_codecs(limit)
             if not end:
                 self.limit_to(limit)
                 if had and proc is not None and proc.stdin:   # none: an unlimited one that is being replaced
@@ -414,7 +415,7 @@ class Session:
 
     def _same_codecs(self, limit):
         """Whether a limited engine's output has the codecs and sound layout this connection has had so far."""
-        if self.tc_preset:
+        if self.transcoded:
             return True      # transcoded already: the engine keeps the sound's format over a restart
         dolby = self.hub._config().get("transcode_dolby") is True and quality.surround(limit)
         sound = "Dolby Digital · 48 kHz 5.1" if dolby else "AAC-LC · 48 kHz stereo"
@@ -441,6 +442,7 @@ class Session:
         cfg_now = self.hub._config()
         prov_now = next((p for p in cfg_now.get("providers") or [] if str(p.get("id")) == str(self.provider_id)), None)
         self.tc_preset = _tc_preset(cfg_now, prov_now or {}, self.limit)
+        self.transcoded = bool(self.tc_preset)
         if self.tc_preset:
             env["COAX_TRANSCODE"] = self.tc_preset
         else:

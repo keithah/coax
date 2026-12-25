@@ -324,6 +324,23 @@ class RelimitTests(HubLimitTests):
         self.assertTrue(wait_for(lambda: len(envs) == 2))
         self.assertEqual(envs[1]["COAX_LIMIT"], "0:2000")
 
+    def test_a_second_save_is_judged_by_what_the_player_has(self):
+        """5.1 so far: the first limit keeps it, the second, before the new engine is there, would not."""
+        for second, ends in (((0, 2000), True), ((0, 5000), False), (None, False)):
+            for gone in (False, True):
+                hub, s, _r, envs = self.play(None, transcode="off")
+                hub._config()["transcode_dolby"] = True
+                s.input_fmt["audio"] = "Dolby Digital · 48 kHz 5.1 · 384 kbps"
+                with mock.patch.object(s, "_kill"):
+                    self.limit(hub, (0, 4000))
+                    self.assertFalse(s.closed)
+                    proc = s.proc
+                    s.proc = None if gone else proc        # between two engines
+                    self.limit(hub, second)
+                    s.proc = proc
+                self.assertEqual(s.closed, ends, (second, gone))
+                s._kill(proc, close_stdout=False)
+
     def test_channels_dvr_is_left_alone(self):
         hub, s, _r, envs = self.play(None, viewer=(None, (0, 0)), transcode="off")
         proc = s.proc
