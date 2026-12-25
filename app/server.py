@@ -67,11 +67,13 @@ REQUEST_TIMEOUT = 30
 ONDEMAND_PACE = {"movies_first": 95, "movies_slow": 45, "movies_slow_at": 92000, "episodes": 110}
 DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
-TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in
-# What a request from outside the home network may reach without signing in: the sign-in page and what it loads.
+TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in, but for OPEN_PATHS and OPEN_PREFIXES
+# What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
+# static files the owner put into the data folder's tv folder (_serve_page).
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
-              "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll")
-OPEN_PREFIXES = ("/brand/", "/vendor/fonts/")
+              "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/")
+# "/tv/" is in both: normpath drops the slash, so the folder's own address never begins with its prefix.
+OPEN_PREFIXES = ("/brand/", "/vendor/fonts/", "/tv/")
 # What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
 MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/vod/", "/hdhr/")
 # Xtream Codes routes carry their own login (an IPTV app sends no cookie); their handlers check it.
@@ -106,6 +108,7 @@ MIME_TYPES = {
     ".otf": "font/otf",
     ".txt": "text/plain; charset=utf-8",
     ".md": "text/plain; charset=utf-8",
+    ".wasm": "application/wasm",
 }
 
 
@@ -1818,6 +1821,8 @@ class Handler(BaseHTTPRequestHandler):
                 urllib.parse.unquote(path)).startswith(OPEN_PREFIXES))
             is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
+                if path.startswith("/tv/"):   # it leads out of that folder: there is nothing to sign in for
+                    raise ApiError(404, "not found")
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(MACHINE_PREFIXES) \
                         and re.fullmatch(HDHR_ROOT, path) is None:
                     code = self.query.get("code", "")   # the TV's QR code opens link.html with it; no other query is kept
@@ -1872,7 +1877,8 @@ class Handler(BaseHTTPRequestHandler):
             if is_api or path.startswith("/internal/"):
                 raise not_found("no such API route: %s %s" % (method, path))
             if method in ("GET", "HEAD"):
-                return self._serve_static(path, head_only=(method == "HEAD"))
+                serve = self._serve_page if path == "/tv" or path.startswith("/tv/") else self._serve_static
+                return serve(path, head_only=(method == "HEAD"))
             raise ApiError(405, "method not allowed")
         except ApiError as exc:
             if exc.data and is_api:
@@ -1996,23 +2002,42 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     # -- static files
-    def _serve_static(self, path, head_only=False):
+    def _serve_page(self, path, head_only=False):
+        """/tv/: static files the owner put into <data folder>/tv, for anybody. Nothing else of the data folder."""
+        root = os.path.join(self.app.store.data_dir, "tv")
+        # No link: one to backups/ would give the backups to anybody.
+        if any(part.startswith(".") for part in urllib.parse.unquote(path).split("/")) or not os.path.isdir(root) \
+                or os.path.islink(root):
+            raise ApiError(404, "not found")
+        if path == "/tv":
+            return self._send_bytes(302, b"", "text/plain", {"Location": "/tv/", "Cache-Control": "no-store"})
+        self._serve_static(path[len("/tv"):], head_only, root)
+
+    def _serve_static(self, path, head_only=False, root=WEB_DIR):
         if path in ("", "/"):
             path = "/index.html"
         relative = posixpath.normpath(urllib.parse.unquote(path)).lstrip("/")
         if relative.startswith("..") or "\x00" in relative:
             raise ApiError(404, "not found")
-        full = os.path.realpath(os.path.join(WEB_DIR, relative))
-        root = os.path.realpath(WEB_DIR)
+        own, root = root == WEB_DIR, os.path.realpath(root)
+        full = os.path.realpath(os.path.join(root, relative))
         if not (full == root or full.startswith(root + os.sep)) or not os.path.isfile(full):
             raise ApiError(404, "not found")
-        stat = os.stat(full)
+        try:
+            handle = open(full, "rb")
+        except OSError:   # not readable, or gone since the check
+            raise ApiError(404, "not found")
+        with handle:
+            self._send_static(handle, relative, own, head_only)
+
+    def _send_static(self, handle, relative, own, head_only):
+        stat = os.fstat(handle.fileno())
         etag = '"%x-%x"' % (stat.st_mtime_ns, stat.st_size)
-        ext = os.path.splitext(full)[1].lower()
+        ext = os.path.splitext(handle.name)[1].lower()
         content_type = MIME_TYPES.get(ext, "application/octet-stream")
         if relative == "index.html" or ext == ".html":
             cache = "no-cache"
-        elif relative.startswith("vendor/"):
+        elif own and relative.startswith("vendor/"):
             cache = "public, max-age=604800"
         else:
             cache = "no-cache"   # revalidated with the ETag; cheap and never stale after an upgrade
@@ -2027,9 +2052,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header(key, value)
             self.end_headers()
             return
-        with open(full, "rb") as handle:
-            body = handle.read()
-        self._send_bytes(200, body, content_type, headers, head_only=head_only)
+        self.send_response(200)
+        for key, value in {"Content-Type": content_type, "Content-Length": str(stat.st_size), **headers}.items():
+            self.send_header(key, value)
+        self.end_headers()
+        left = 0 if head_only else stat.st_size
+        while left:   # in pieces: many slow readers of a large file must not fill the memory
+            try:
+                chunk = handle.read(min(left, 256 * 1024))
+            except OSError:
+                chunk = b""
+            if not chunk:   # the file was cut short: the promised length cannot be sent
+                self.close_connection = True
+                return
+            self.wfile.write(chunk)
+            left -= len(chunk)
 
     # ------------------------------------------------------------ plain routes
     # -- sign-in, accounts, audit
@@ -2414,12 +2451,16 @@ class Handler(BaseHTTPRequestHandler):
 
     # A relay failure answers 424, not 502: Cloudflare puts its own page over a 502, and the app never sees why.
     def h_client_drm_manifest(self, uid, system):
+        if self.query.get("as", "json") != "json":
+            raise bad_request("as can only be json")
         channel, provider, _entry, found = self._drm_source(uid, system)
         try:
             url = self.app.drm.manifest(provider, found)
         except drmrelay.RelayError as exc:
             raise ApiError(424, str(exc))
         self._drm_play(uid, channel, system)
+        if "as" in self.query:   # for a client that cannot read where a redirect leads
+            return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
 
     def h_client_drm_certificate(self, uid):
